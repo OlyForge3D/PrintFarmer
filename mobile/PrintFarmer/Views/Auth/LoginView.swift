@@ -281,7 +281,7 @@ struct LoginView: View {
             Group {
                 if authViewModel.isLoading {
                     ProgressView()
-                        .tint(.white)
+                        .tint(Color.pfTextSecondary)
                 } else {
                     Text("Sign In")
                         .fontWeight(.semibold)

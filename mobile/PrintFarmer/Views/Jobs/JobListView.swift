@@ -144,19 +144,17 @@ struct JobListView: View {
         .sheet(isPresented: $showsJobHistory) {
             NavigationStack(path: $historyNavigationPath) {
                 Group {
-                    if viewModel.completedHistoryJobs.isEmpty {
-                        ContentUnavailableView(
-                            "No Job History",
-                            systemImage: "clock.arrow.circlepath",
-                            description: Text("Completed and cancelled jobs will appear here.")
-                        )
-                    } else {
-                        List {
-                            ForEach(viewModel.completedHistoryJobs) { item in
-                                recentJobRow(item)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(spacing: 0) {
+                            HStack {
+                                Spacer()
+                                jobHistoryDoneButton
                             }
+                            .padding(.horizontal)
+                            jobHistoryContent
                         }
-                        .listStyle(.plain)
+                    } else {
+                        jobHistoryContent
                     }
                 }
                 .navigationTitle("Job History")
@@ -165,14 +163,9 @@ struct JobListView: View {
                     destinationView(for: destination)
                 }
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button {
-                            showsJobHistory = false
-                        } label: {
-                            Text("Done")
-                                .font(.body)
-                                .foregroundStyle(Color.pfTextPrimary)
-                                .frame(minWidth: 44, minHeight: 44)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        ToolbarItem(placement: .confirmationAction) {
+                            jobHistoryDoneButton
                         }
                     }
                 }
@@ -181,6 +174,37 @@ struct JobListView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("jobList.root")
+    }
+
+    @ViewBuilder
+    private var jobHistoryContent: some View {
+        if viewModel.completedHistoryJobs.isEmpty {
+            ContentUnavailableView(
+                "No Job History",
+                systemImage: "clock.arrow.circlepath",
+                description: Text("Completed and cancelled jobs will appear here.")
+            )
+        } else {
+            List {
+                ForEach(viewModel.completedHistoryJobs) { item in
+                    recentJobRow(item)
+                }
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    private var jobHistoryDoneButton: some View {
+        Button {
+            showsJobHistory = false
+        } label: {
+            Text("Done")
+                .font(.body)
+                .foregroundStyle(Color.pfTextPrimary)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(ActionButtonStyle())
+        .accessibilityIdentifier("jobList.history.done")
     }
     
     // MARK: - Job List
@@ -396,6 +420,7 @@ struct JobListView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(item.displayName)
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.pfTextPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                         StatusBadge(jobStatus: item.job.jobStatus)
                         HStack(alignment: .top, spacing: 12) {
@@ -534,7 +559,9 @@ struct JobListView: View {
                                 HStack {
                                     Text(item.displayName)
                                         .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
+                                        .foregroundStyle(Color.pfTextPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .layoutPriority(1)
                                     Spacer()
                                 }
                                 queuedJobDetails(item, stacksMetadata: false)
@@ -692,7 +719,7 @@ struct JobListView: View {
             Task { await viewModel.rerunFailedJob(id: id) }
         } label: {
             Text("Retry")
-                .font(.subheadline.weight(.semibold))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(Color.pfTextPrimary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
@@ -700,7 +727,6 @@ struct JobListView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .fixedSize()
         .disabled(!viewModel.canRerunFailedJobs || viewModel.rerunningFailedJobIDs.contains(id))
         .accessibilityHint("Creates a new queued copy of this failed job.")
         .accessibilityIdentifier("job.retry.\(id.uuidString.lowercased())")

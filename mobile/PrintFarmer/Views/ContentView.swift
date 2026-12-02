@@ -145,7 +145,7 @@ struct ContentView: View {
             showScan = true
         } label: {
             Label("Scan", systemImage: "barcode.viewfinder")
-                .font(.subheadline.weight(.semibold))
+                .font(.body.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
@@ -220,7 +220,10 @@ struct ContentView: View {
                             .font(.system(size: 18, weight: .semibold))
                             .frame(height: 21)
                         Text(tab.title)
-                            .font(.caption.weight(router.selectedTab == tab ? .semibold : .regular))
+                            .font(
+                                (dynamicTypeSize.isAccessibilitySize ? Font.body : Font.caption)
+                                    .weight(router.selectedTab == tab ? .semibold : .regular)
+                            )
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: dynamicTypeSize.isAccessibilitySize, vertical: true)
                     }

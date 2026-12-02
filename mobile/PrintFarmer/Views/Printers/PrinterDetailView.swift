@@ -335,7 +335,7 @@ struct PrinterDetailView: View {
                 Self.returnToFarm(router: router)
             } label: {
                 Text("‹ Farm")
-                    .font(.subheadline.weight(.medium))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(Color.pfTextPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 44)
@@ -1104,10 +1104,10 @@ struct PrinterDetailView: View {
     private func statusFact(_ title: String, value: String, id: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.caption)
+                .font(.body)
                 .foregroundStyle(Color.pfTextSecondary)
             Text(value)
-                .font(.subheadline.weight(.semibold))
+                .font(.body.weight(.semibold))
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel(value)
@@ -1432,7 +1432,6 @@ struct PrinterDetailView: View {
                     .contentShape(Circle())
             }
             .padding(8)
-            .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
             .accessibilityLabel(viewModel.showLivestream ? "Switch to snapshot" : "Switch to livestream")
             .accessibilityIdentifier("printer.detail.camera.livetoggle")
         }

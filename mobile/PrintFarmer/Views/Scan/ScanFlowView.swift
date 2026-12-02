@@ -14,6 +14,7 @@ struct ScanFlowView: View {
     @Environment(AppRouter.self) private var router
     @Environment(ServiceContainer.self) private var services
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel = ScanViewModel()
     @State private var isErrorAlertPresented = false
 
@@ -35,11 +36,14 @@ struct ScanFlowView: View {
             }
             .navigationTitle("Scan")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button { dismiss() } label: {
+                        Text("Done")
+                            .font(.body)
+                    }
                 }
             }
             .overlay {
@@ -194,9 +198,10 @@ struct ScanFlowView: View {
                         .foregroundStyle(Color.pfTextPrimary)
 
                     Text(scanDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.body)
+                        .foregroundStyle(Color.pfTextPrimary)
                         .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
@@ -227,8 +232,9 @@ struct ScanFlowView: View {
                 "Read a spool tag to open the spool or add a new one.",
                 systemImage: "wave.3.right"
             )
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            .font(.body)
+            .foregroundStyle(Color.pfTextPrimary)
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("scan.nfc.hint")
         } header: {
             Text("NFC Tags")

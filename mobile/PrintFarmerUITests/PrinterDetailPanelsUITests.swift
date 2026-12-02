@@ -824,7 +824,7 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             let emergency = app.buttons["printer.detail.control.emergencyStop"]
             if title == "Control" {
                 XCTAssertTrue(emergency.isHittable)
-                XCTAssertGreaterThanOrEqual(emergency.frame.height, 44)
+                XCTAssertGreaterThan(emergency.frame.height, 44, "Emergency Stop must grow with the largest text size")
                 XCTAssertGreaterThanOrEqual(emergency.frame.width, 44)
                 XCTAssertEqual(emergency.label, "Emergency stop printer")
             } else {
@@ -1668,13 +1668,9 @@ final class Issue3484MissingRuntimeFactorsUITests: PrinterDetailPanelsUITests.Is
 }
 
 @MainActor
-final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests.Issue3259MockupTestBase {
+final class Issue3259ControlIdleAccessibilityUITests: Issue3259ControlIdleUITests {
     override var contentSizeCategory: String {
         "UICTContentSizeCategoryAccessibilityXXXL"
-    }
-
-    override var additionalLaunchArguments: [String] {
-        super.additionalLaunchArguments + ["--uitesting-issue3259-control-idle"]
     }
 
     func testPositionReadoutsAndMotionControlsAtLargestTextSize() {

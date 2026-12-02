@@ -110,6 +110,7 @@ public struct PrinterRunActionBar: View {
                 PrinterRunActionLabels.title(for: kind),
                 systemImage: PrinterRunActionLabels.systemImage(for: kind)
             )
+            .font(.body.weight(.semibold))
             .fullWidthActionButton()
         }
         .buttonStyle(.bordered)
@@ -135,6 +136,7 @@ public struct PrinterRunActionBar: View {
                     Image(systemName: PrinterRunActionLabels.systemImage(for: .emergencyStop))
                 }
                 Text(PrinterRunActionLabels.title(for: .emergencyStop))
+                    .lineLimit(nil)
                     .multilineTextAlignment(.center)
             }
             .fixedSize(horizontal: false, vertical: true)

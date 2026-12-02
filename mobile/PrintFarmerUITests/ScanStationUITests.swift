@@ -242,7 +242,7 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         XCTAssertTrue(addSpool.waitForExistence(timeout: 5))
         attachScreenshot(named: "unrecognized-app-link")
         addSpool.tap()
-        XCTAssertTrue(app.navigationBars["Add Spool"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["addSpool.title"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.navigationBars["Barcode Intake"].exists, "an app link is never remembered")
     }
 
@@ -260,7 +260,7 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         let addSpool = app.buttons["scan.unrecognized.addSpool"]
         XCTAssertTrue(addSpool.waitForExistence(timeout: 5))
         addSpool.tap()
-        XCTAssertTrue(app.navigationBars["Add Spool"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["addSpool.title"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.navigationBars["Barcode Intake"].exists, "a spool link never enters GTIN intake")
     }
 

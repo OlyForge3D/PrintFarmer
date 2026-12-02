@@ -2,12 +2,126 @@ import XCTest
 import UIKit
 import CryptoKit
 
+private struct ScreenshotPixelRect: Equatable {
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+
+    init(x: Int, y: Int, width: Int, height: Int) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    init?(points: CGRect, window: CGRect, imageWidth: Int, imageHeight: Int) {
+        guard window.width > 0, window.height > 0, points.width > 0, points.height > 0 else {
+            return nil
+        }
+        let scaleX = CGFloat(imageWidth) / window.width
+        let scaleY = CGFloat(imageHeight) / window.height
+        let minX = Int(floor((points.minX - window.minX) * scaleX))
+        let minY = Int(floor((points.minY - window.minY) * scaleY))
+        let maxX = Int(ceil((points.maxX - window.minX) * scaleX))
+        let maxY = Int(ceil((points.maxY - window.minY) * scaleY))
+        guard minX >= 0, minY >= 0, maxX <= imageWidth, maxY <= imageHeight else {
+            return nil
+        }
+        x = minX
+        y = minY
+        width = maxX - minX
+        height = maxY - minY
+    }
+
+    func contains(x pointX: Int, y pointY: Int) -> Bool {
+        pointX >= x && pointX < x + width && pointY >= y && pointY < y + height
+    }
+
+    func isValid(in frame: ScreenshotPixelBuffer) -> Bool {
+        x >= 0 && y >= 0 && width > 0 && height > 0
+            && x + width <= frame.width && y + height <= frame.height
+    }
+}
+
+private struct ScreenshotPixelBuffer {
+    let width: Int
+    let height: Int
+    let rgba: [UInt8]
+
+    init(width: Int, height: Int, rgba: [UInt8]) {
+        self.width = width
+        self.height = height
+        self.rgba = rgba
+    }
+
+    init?(pngData: Data) {
+        guard let image = UIImage(data: pngData), let cgImage = image.cgImage else { return nil }
+        self.init(cgImage: cgImage)
+    }
+
+    init?(cgImage: CGImage) {
+        width = cgImage.width
+        height = cgImage.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.interpolationQuality = .none
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        rgba = pixels
+    }
+
+    func hasSamePixels(as other: Self, outside region: ScreenshotPixelRect) -> Bool {
+        guard width == other.width, height == other.height,
+              rgba.count == other.rgba.count,
+              region.isValid(in: self), region.isValid(in: other) else {
+            return false
+        }
+        for y in 0..<height {
+            for x in 0..<width where !region.contains(x: x, y: y) {
+                let offset = (y * width + x) * 4
+                for channel in 0..<4 where rgba[offset + channel] != other.rgba[offset + channel] {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    func hasDifferentPixels(from other: Self, inside region: ScreenshotPixelRect) -> Bool {
+        guard width == other.width, height == other.height,
+              rgba.count == other.rgba.count,
+              region.isValid(in: self), region.isValid(in: other) else {
+            return false
+        }
+        for y in region.y..<(region.y + region.height) {
+            for x in region.x..<(region.x + region.width) {
+                let offset = (y * width + x) * 4
+                for channel in 0..<4 where rgba[offset + channel] != other.rgba[offset + channel] {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
+
 @MainActor
 class ScreenshotCaptureUITestCase: QueueUITestBase {
     var capturesCatalog: Bool { false }
     var captureThemeMode = "dark"
     var captureContentSize = "UICTContentSizeCategoryL"
-    private(set) var catalogAuditFailures: [String] = []
+    /// XCTest invokes teardown outside the main-actor-isolated test body.
+    nonisolated(unsafe) private(set) var catalogAuditFailures: [String] = []
     override var waitsForNavigationReadiness: Bool { true }
     override var additionalLaunchArguments: [String] {
         [
@@ -160,6 +274,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                     auditIssues.append("\(issue.compactDescription): \(issue.detailedDescription)\n\(element)")
                     return true
                 }
+                try restoreAfterAccessibilityAudit(for: name)
                 // The audit changes Dynamic Type temporarily. Require the original
                 // bytes to settle again, without re-running the audit during restoration.
                 auditedFrame = data
@@ -238,6 +353,227 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
         let stage = auditedFrame == nil ? "initial rendering" : "restoration of the audited rendering"
         XCTFail("Store screen \(name) did not settle within 20 seconds for \(stage).")
     }
+
+    private func restoreJobDetailScrollPositionAfterAudit() {
+        let detail = app.scrollViews.containing(
+            .button,
+            identifier: "jobDetail.harvestToInventory"
+        ).firstMatch
+        let collapsedTitle = app.navigationBars.staticTexts["benchy calibration, G-code file"]
+        guard detail.exists else { return }
+        for _ in 0..<6 where collapsedTitle.exists {
+            detail.swipeDown()
+        }
+    }
+
+    func restoreAfterAccessibilityAudit(for name: String) throws {
+        if name == "08-account" {
+            let accountList = app.collectionViews.firstMatch
+            guard accountList.waitForExistence(timeout: 10) else {
+                XCTFail("Account must expose its destination list after the accessibility audit.")
+                return
+            }
+            for _ in 0..<3 {
+                accountList.swipeDown()
+            }
+        } else if name == "19-harvest" {
+            restoreHarvestSheetAfterAudit()
+        } else if name == "10-notifications" {
+            let backButton = app.navigationBars.buttons["Account"]
+            guard backButton.waitForExistence(timeout: 10) else {
+                XCTFail("Notifications must expose the Account back button after the accessibility audit.")
+                return
+            }
+            backButton.tap()
+            let notificationsButton = app.buttons["account.destination.notifications"]
+            guard notificationsButton.waitForExistence(timeout: 10) else {
+                XCTFail("Account must expose Notifications after dismissing the audited screen.")
+                return
+            }
+            notificationsButton.tap()
+            XCTAssertTrue(
+                app.staticTexts["notifications.title"].waitForExistence(timeout: 10),
+                "Notifications must be restored after the accessibility audit."
+            )
+        } else if app.buttons["jobDetail.harvestToInventory"].exists {
+            restoreJobDetailScrollPositionAfterAudit()
+        }
+    }
+
+    private func restoreHarvestSheetAfterAudit() {
+        let accessibilityCancel = app.buttons["harvest.cancel"]
+        let cancel = accessibilityCancel.exists ? accessibilityCancel : app.buttons["Cancel"]
+        guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
+            XCTFail("Harvest must expose a hittable Cancel action after the accessibility audit.")
+            return
+        }
+        cancel.tap()
+        restoreJobDetailScrollPositionAfterAudit()
+        let harvest = app.buttons["jobDetail.harvestToInventory"]
+        let detail = app.scrollViews.containing(.button, identifier: "jobDetail.harvestToInventory").firstMatch
+        for _ in 0..<4 where !harvest.isHittable {
+            detail.swipeUp()
+        }
+        guard harvest.waitForExistence(timeout: 10), harvest.isHittable else {
+            XCTFail("Job Detail must expose Harvest after dismissing the audited sheet.")
+            return
+        }
+        harvest.tap()
+        XCTAssertTrue(app.navigationBars["Harvest Plate"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textFields["harvest.binCode"].waitForExistence(timeout: 10))
+    }
+
+    /// Captures an animated loading state only when its named activity indicator
+    /// moves and every pixel outside that element's exact bounds remains identical.
+    func captureAnimated(
+        _ name: String,
+        activityIdentifier: String,
+        activityLabel: String
+    ) throws {
+        let activity = app.descendants(matching: .any)
+            .matching(identifier: activityIdentifier).firstMatch
+        guard activity.waitForExistence(timeout: 10), activity.isHittable,
+              activity.label.contains(activityLabel) else {
+            catalogAuditFailures.append("\(name) is missing its accessible active indicator.")
+            return
+        }
+
+        let initialScreenshot = XCUIScreen.main.screenshot()
+        let initialData = initialScreenshot.pngRepresentation
+        guard let baseline = ScreenshotPixelBuffer(pngData: initialData),
+              let region = ScreenshotPixelRect(
+                points: activity.frame,
+                window: app.windows.firstMatch.frame,
+                imageWidth: baseline.width,
+                imageHeight: baseline.height
+              ),
+              region.isValid(in: baseline) else {
+            catalogAuditFailures.append("\(name) has an invalid spinner pixel region.")
+            return
+        }
+
+        let beforeAudit = sampleAnimatedFrames(
+            baseline: baseline,
+            baselineData: initialData,
+            region: region
+        )
+        var auditIssues: [String] = []
+        try app.performAccessibilityAudit(for: .all) { issue in
+            let element = issue.element?.debugDescription ?? "Element unavailable"
+            auditIssues.append("\(issue.compactDescription): \(issue.detailedDescription)\n\(element)")
+            return true
+        }
+        let afterAudit = sampleAnimatedFrames(
+            baseline: baseline,
+            baselineData: initialData,
+            region: region
+        )
+
+        var contractIssues: [String] = []
+        if !beforeAudit.staticPixelsMatch {
+            contractIssues.append("static pixels changed before the accessibility audit")
+        }
+        if !beforeAudit.activityChanged {
+            contractIssues.append("spinner pixels did not change before the accessibility audit")
+        }
+        if !afterAudit.staticPixelsMatch {
+            contractIssues.append("static pixels changed after the accessibility audit")
+        }
+        if !afterAudit.activityChanged {
+            contractIssues.append("spinner pixels did not change after the accessibility audit")
+        }
+        if !activity.exists || !activity.isHittable || !activity.label.contains(activityLabel) {
+            contractIssues.append("accessible active indicator disappeared after the accessibility audit")
+        }
+        catalogAuditFailures.append(contentsOf: auditIssues.map { "\(name): \($0)" })
+        catalogAuditFailures.append(contentsOf: contractIssues.map { "\(name): \($0)" })
+
+        guard contractIssues.isEmpty, let finalData = afterAudit.finalFrame else {
+            for (label, data) in [
+                ("initial", initialData),
+                ("last-before-audit", beforeAudit.finalFrame),
+                ("last-after-audit", afterAudit.finalFrame),
+            ] {
+                if let data {
+                    let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+                    attachment.name = "catalog-animated-\(name)-\(label)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+            }
+            if !auditIssues.isEmpty {
+                let attachment = XCTAttachment(string: auditIssues.joined(separator: "\n"))
+                attachment.name = "catalog-animated-\(name)-audit-issues"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            let contract = XCTAttachment(string: contractIssues.joined(separator: "\n"))
+            contract.name = "catalog-animated-\(name)-contract-failures"
+            contract.lifetime = .keepAlways
+            add(contract)
+            return
+        }
+
+        let image = XCTAttachment(data: finalData, uniformTypeIdentifier: "public.png")
+        image.name = "catalog-image-\(name)"
+        image.lifetime = .keepAlways
+        add(image)
+        let receipt: [String: String] = [
+            "scenarioId": name,
+            "audit": auditIssues.isEmpty ? "passed" : "failed",
+            "auditIssues": auditIssues.joined(separator: "\n"),
+            "sha256": SHA256.hash(data: finalData).map { String(format: "%02x", $0) }.joined(),
+            "appearance": captureThemeMode == "system"
+                ? (XCUIDevice.shared.appearance == .light ? "light" : "dark")
+                : captureThemeMode,
+            "themeMode": captureThemeMode,
+            "contentSize": captureContentSize,
+            "locale": Locale.current.identifier,
+            "orientation": XCUIDevice.shared.orientation == .portrait ? "portrait"
+                : (XCUIDevice.shared.orientation == .landscapeLeft
+                    || XCUIDevice.shared.orientation == .landscapeRight ? "landscape" : "other"),
+            "device": ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? "unknown",
+            "runtime": UIDevice.current.systemVersion,
+            "staticPixels": "exact outside activity bounds",
+            "dynamicRegion": activityIdentifier,
+            "dynamicPixels": "changed before and after audit",
+            "maskedPixels": "activity element bounds only",
+        ]
+        let receiptAttachment = XCTAttachment(
+            data: try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys]),
+            uniformTypeIdentifier: "public.json"
+        )
+        receiptAttachment.name = "catalog-receipt-\(name)"
+        receiptAttachment.lifetime = .keepAlways
+        add(receiptAttachment)
+    }
+
+    private func sampleAnimatedFrames(
+        baseline: ScreenshotPixelBuffer,
+        baselineData: Data,
+        region: ScreenshotPixelRect
+    ) -> (staticPixelsMatch: Bool, activityChanged: Bool, finalFrame: Data?) {
+        var staticPixelsMatch = true
+        var activityChanged = false
+        var finalFrame: Data?
+        for _ in 0..<4 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            let data = XCUIScreen.main.screenshot().pngRepresentation
+            guard let frame = ScreenshotPixelBuffer(pngData: data) else {
+                staticPixelsMatch = false
+                continue
+            }
+            staticPixelsMatch = staticPixelsMatch
+                && baseline.hasSamePixels(as: frame, outside: region)
+            activityChanged = activityChanged
+                || baseline.hasDifferentPixels(from: frame, inside: region)
+            finalFrame = data
+        }
+        if finalFrame == nil {
+            finalFrame = baselineData
+        }
+        return (staticPixelsMatch, activityChanged, finalFrame)
+    }
 }
 
 @MainActor
@@ -251,8 +587,31 @@ final class AppStoreScreenshotUITests: ScreenshotCaptureUITestCase {
 final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     override var capturesCatalog: Bool { true }
 
+    func testAnimatedCaptureContractMasksOnlySpinnerBounds() {
+        let baseline = ScreenshotPixelBuffer(
+            width: 4,
+            height: 4,
+            rgba: [UInt8](repeating: 0, count: 4 * 4 * 4)
+        )
+        let spinner = ScreenshotPixelRect(x: 1, y: 1, width: 2, height: 2)
+        var changedSpinnerPixels = baseline.rgba
+        changedSpinnerPixels[(1 * 4 + 1) * 4] = 255
+        let changedSpinner = ScreenshotPixelBuffer(width: 4, height: 4, rgba: changedSpinnerPixels)
+        XCTAssertTrue(baseline.hasSamePixels(as: changedSpinner, outside: spinner))
+        XCTAssertTrue(baseline.hasDifferentPixels(from: changedSpinner, inside: spinner))
+
+        var changedStaticPixels = baseline.rgba
+        changedStaticPixels[(0 * 4 + 0) * 4] = 255
+        let changedStatic = ScreenshotPixelBuffer(width: 4, height: 4, rgba: changedStaticPixels)
+        XCTAssertFalse(baseline.hasSamePixels(as: changedStatic, outside: spinner))
+        XCTAssertFalse(baseline.hasDifferentPixels(from: changedStatic, inside: spinner))
+    }
+
     override func tearDownWithError() throws {
-        XCTAssertTrue(catalogAuditFailures.isEmpty, catalogAuditFailures.joined(separator: "\n"))
+        let failures = catalogAuditFailures
+        if !failures.isEmpty {
+            XCTFail(failures.joined(separator: "\n"))
+        }
         try super.tearDownWithError()
     }
 
@@ -323,6 +682,15 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try require(app.descendants(matching: .any)["jobList.section.printing"])
         let list = app.descendants(matching: .any)["jobList.root"]
         try require(list)
+        let queuedJob = app.buttons["job.row.32590000-0000-0000-0000-000000000106"]
+        for _ in 0..<12 where !queuedJob.isHittable {
+            list.swipeUp()
+        }
+        try require(queuedJob)
+        let queuedJobName = queuedJob.staticTexts["gear_set_v4"]
+        try require(queuedJobName)
+        XCTAssertEqual(queuedJobName.label, "gear_set_v4")
+        XCTAssertGreaterThan(queuedJobName.frame.height, 35)
         let retry = app.buttons["job.retry.30000000-0003-0000-0000-000000000009"]
         for _ in 0..<12 where !retry.isHittable {
             list.swipeUp()
@@ -422,7 +790,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     func testCaptureNotifications() throws {
         try openAccount()
         try tapRequired(app.buttons["account.destination.notifications"])
-        try require(app.navigationBars["Notifications"])
+        try require(app.staticTexts["notifications.title"])
         try capture("10-notifications")
     }
 
@@ -450,7 +818,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     func testCaptureAddSpool() throws {
         try openFilament()
         try tapRequired(app.buttons["inventory.addSpool"])
-        try require(app.navigationBars["Add Spool"])
+        try require(app.staticTexts["addSpool.title"])
         try capture("13-add-spool")
     }
 
@@ -479,7 +847,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         filters.swipeLeft()
         XCTAssertLessThan(all.frame.minX, originalX - 16, "Large filters must scroll")
         try tapRequired(app.buttons["inventory.addSpool"])
-        try require(app.navigationBars["Add Spool"])
+        try require(app.staticTexts["addSpool.title"])
         for label in ["Total weight in grams", "Spool weight in grams"] {
             let field = app.textFields[label]
             for _ in 0..<8 where !field.isHittable { app.swipeUp() }
@@ -527,6 +895,68 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try tapRequired(app.buttons["inventory.scan.barcodeIntake"])
         try require(app.navigationBars["Barcode Intake"])
         try capture("16-barcode-intake")
+    }
+
+    func testBarcodeEmptyStateTextScalesAtAccessibilitySize() throws {
+        let description = "Scanned spools will appear here and can be edited later from inventory."
+        try openFilament()
+        try tapRequired(app.buttons["inventory.actions"])
+        try tapRequired(app.buttons["inventory.scan.barcodeIntake"])
+        let normalText = app.staticTexts[description]
+        let normalTitle = app.staticTexts["No Imports Yet"]
+        let normalHeader = app.staticTexts["Imported This Session (0)"]
+        let normalList = app.scrollViews.firstMatch
+        try require(normalList)
+        for _ in 0..<4 where !normalText.exists || !normalTitle.exists || !normalHeader.exists {
+            normalList.swipeUp()
+        }
+        try require(normalText)
+        try require(normalTitle)
+        try require(normalHeader)
+        let normalHeight = normalText.frame.height
+        let normalTitleHeight = normalTitle.frame.height
+        let normalHeaderHeight = normalHeader.frame.height
+
+        var launchArguments = app.launchArguments
+        guard let sizeArgumentIndex = launchArguments.firstIndex(of: "-UIPreferredContentSizeCategoryName"),
+              launchArguments.indices.contains(sizeArgumentIndex + 1) else {
+            XCTFail("The normal Dynamic Type launch category is required for comparison.")
+            return
+        }
+        launchArguments[sizeArgumentIndex + 1] = "UICTContentSizeCategoryAccessibilityXXXL"
+        app.launchArguments = launchArguments
+        relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only"])
+
+        try openFilament()
+        try tapRequired(app.buttons["inventory.actions"])
+        try tapRequired(app.buttons["inventory.scan.barcodeIntake"])
+        let accessibilityText = app.staticTexts[description]
+        let accessibilityTitle = app.staticTexts["No Imports Yet"]
+        let accessibilityHeader = app.staticTexts["Imported This Session (0)"]
+        let accessibilityList = app.scrollViews.firstMatch
+        try require(accessibilityList)
+        for _ in 0..<12 where
+            !accessibilityText.exists || !accessibilityTitle.exists || !accessibilityHeader.exists {
+            accessibilityList.swipeUp()
+        }
+        try require(accessibilityText)
+        try require(accessibilityTitle)
+        try require(accessibilityHeader)
+        XCTAssertGreaterThan(
+            accessibilityText.frame.height,
+            normalHeight + 20,
+            "The empty-state description should grow at the largest Dynamic Type size."
+        )
+        XCTAssertGreaterThan(
+            accessibilityTitle.frame.height,
+            normalTitleHeight + 10,
+            "The empty-state title should grow at the largest Dynamic Type size."
+        )
+        XCTAssertGreaterThan(
+            accessibilityHeader.frame.height,
+            normalHeaderHeight + 10,
+            "The imported-session section header should grow at the largest Dynamic Type size."
+        )
     }
 
     func testCapturePartLookup() throws {
@@ -618,6 +1048,95 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try capture("19-harvest")
     }
 
+    func testHarvestTextScalesAtAccessibilitySize() throws {
+        func openHarvest() throws {
+            relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])
+            XCUIDevice.shared.orientation = .portrait
+            openJobHistoryMenuAndSelect()
+            try tapRequired(app.buttons["job.row.30000000-0003-0000-0000-000000000007"])
+            let harvest = app.buttons["jobDetail.harvestToInventory"]
+            let detail = app.scrollViews.containing(.button, identifier: "jobDetail.harvestToInventory").firstMatch
+            for _ in 0..<4 where !harvest.isHittable {
+                detail.swipeUp()
+            }
+            try tapRequired(harvest)
+            try require(app.navigationBars["Harvest Plate"])
+        }
+
+        captureContentSize = "UICTContentSizeCategoryL"
+        app.launchArguments = ["--uitesting"] + additionalLaunchArguments
+        try openHarvest()
+        let normalForm = app.collectionViews.firstMatch
+        try require(normalForm)
+        let normalFooter = app.staticTexts[
+            "Quantities are prefilled from the plate's output mapping. Adjust if the actual harvested count differs."
+        ]
+        let normalHeader = app.staticTexts["Destination Bin"]
+        let normalScanLabel = app.staticTexts["Scan or Select Bin"]
+        try require(normalFooter)
+        try require(normalHeader)
+        try require(normalScanLabel)
+        let normalFooterHeight = normalFooter.frame.height
+        let normalHeaderHeight = normalHeader.frame.height
+        let normalScanHeight = normalScanLabel.frame.height
+
+        captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
+        app.launchArguments = ["--uitesting"] + additionalLaunchArguments
+        try openHarvest()
+        let accessibilityForm = app.collectionViews.firstMatch
+        try require(accessibilityForm)
+        let accessibilityCancel = app.buttons["harvest.cancel"]
+        try require(accessibilityCancel)
+        XCTAssertTrue(accessibilityCancel.isHittable)
+        XCTAssertGreaterThanOrEqual(accessibilityCancel.frame.height, 44)
+        let accessibilityFooter = app.staticTexts[
+            "Quantities are prefilled from the plate's output mapping. Adjust if the actual harvested count differs."
+        ]
+        let accessibilityHeader = app.staticTexts["Destination Bin"]
+        let accessibilityScanLabel = app.staticTexts["Scan or Select Bin"]
+        for _ in 0..<12 where !accessibilityFooter.exists {
+            accessibilityForm.swipeUp()
+        }
+        try require(accessibilityFooter)
+        let accessibilityFooterHeight = accessibilityFooter.frame.height
+        for _ in 0..<12 where !accessibilityHeader.exists {
+            accessibilityForm.swipeUp()
+        }
+        try require(accessibilityHeader)
+        let accessibilityHeaderHeight = accessibilityHeader.frame.height
+        for _ in 0..<12 where !accessibilityScanLabel.exists {
+            accessibilityForm.swipeUp()
+        }
+        try require(accessibilityScanLabel)
+        XCTAssertGreaterThan(accessibilityFooterHeight, normalFooterHeight + 20)
+        XCTAssertGreaterThan(accessibilityHeaderHeight, normalHeaderHeight + 10)
+        XCTAssertGreaterThan(accessibilityScanLabel.frame.height, normalScanHeight + 10)
+    }
+
+    func testJobHistoryDoneScalesAtAccessibilitySize() throws {
+        func openHistory() throws {
+            relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])
+            XCUIDevice.shared.orientation = .portrait
+            openJobHistoryMenuAndSelect()
+            try require(app.descendants(matching: .any)["jobList.history"])
+        }
+
+        captureContentSize = "UICTContentSizeCategoryL"
+        app.launchArguments = ["--uitesting"] + additionalLaunchArguments
+        try openHistory()
+        let normalDone = app.buttons["jobList.history.done"]
+        try require(normalDone)
+        let normalDoneHeight = normalDone.frame.height
+
+        captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
+        app.launchArguments = ["--uitesting"] + additionalLaunchArguments
+        try openHistory()
+        let accessibilityDone = app.buttons["jobList.history.done"]
+        try require(accessibilityDone)
+        XCTAssertTrue(accessibilityDone.isHittable)
+        XCTAssertGreaterThan(accessibilityDone.frame.height, normalDoneHeight + 10)
+    }
+
     func testJobDetailsAtLargestText() throws {
         captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
         app.launchArguments = ["--uitesting"] + additionalLaunchArguments
@@ -632,11 +1151,11 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try tapRequired(historyJob)
         let title = app.staticTexts["job.detail.title"]
         try require(title)
-        XCTAssertEqual(title.label, "benchy_calibration.gcode")
+        XCTAssertEqual(title.label, "benchy calibration, G-code file")
         XCTAssertGreaterThan(title.frame.height, 40)
         let detail = app.scrollViews.containing(.button, identifier: "jobDetail.harvestToInventory").firstMatch
         try require(detail)
-        let filename = detail.staticTexts["benchy_calibration.gcode"].firstMatch
+        let filename = detail.staticTexts["benchy calibration, G-code file"].firstMatch
         for _ in 0..<12 where !filename.isHittable { detail.swipeUp() }
         try require(filename)
         XCTAssertTrue(filename.isHittable)
@@ -735,7 +1254,10 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     }
 
     override func tearDownWithError() throws {
-        XCTAssertTrue(catalogAuditFailures.isEmpty, catalogAuditFailures.joined(separator: "\n"))
+        let failures = catalogAuditFailures
+        if !failures.isEmpty {
+            XCTFail(failures.joined(separator: "\n"))
+        }
         try super.tearDownWithError()
     }
 
@@ -830,7 +1352,11 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     func testCaptureLaunchSplash() throws {
         relaunchCatalogRoot("splash")
         XCTAssertTrue(app.descendants(matching: .any)["launchSplash"].waitForExistence(timeout: 10))
-        try capture("33-launch-splash")
+        try captureAnimated(
+            "33-launch-splash",
+            activityIdentifier: "launchSplash.activity",
+            activityLabel: "Starting PrintFarmer"
+        )
     }
 
     func testCaptureFirstServer() throws {
@@ -845,6 +1371,20 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertTrue(app.staticTexts["Add Your First Server"].waitForExistence(timeout: 10))
         let form = app.collectionViews.firstMatch
         XCTAssertTrue(form.waitForExistence(timeout: 10))
+        let reachability = app.staticTexts["Reachability"]
+        for _ in 0..<5 where !reachability.isHittable {
+            form.swipeUp()
+        }
+        XCTAssertTrue(reachability.isHittable)
+        XCTAssertGreaterThan(reachability.frame.height, 30)
+        let reachabilityHelp = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "PrintFarmer checks /health and /healthz.")
+        ).firstMatch
+        for _ in 0..<5 where !reachabilityHelp.isHittable {
+            form.swipeUp()
+        }
+        XCTAssertTrue(reachabilityHelp.isHittable)
+        XCTAssertGreaterThan(reachabilityHelp.frame.height, 40)
         let save = app.buttons["saveServerButton"]
         for _ in 0..<5 where !save.isHittable {
             form.swipeUp()
@@ -868,7 +1408,11 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         relaunchCatalogRoot("loading")
         XCTAssertTrue(app.descendants(matching: .any)["backendConnectionGate"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Connecting to services..."].exists)
-        try capture("35-backend-loading")
+        try captureAnimated(
+            "35-backend-loading",
+            activityIdentifier: "launchSplash.activity",
+            activityLabel: "Connecting to backend services"
+        )
     }
 
     func testCaptureSnapshotActivation() throws {
@@ -895,13 +1439,18 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
 
     func testCaptureSyntheticCertificate() throws {
         relaunchCatalogRoot("certificate")
-        XCTAssertTrue(app.descendants(matching: .any)["certificateTrustSheet"].waitForExistence(timeout: 10))
+        let sheet = app.descendants(matching: .any)["certificateTrustSheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
         let endpoint = app.staticTexts.matching(identifier: "certificateTrustEndpointText")
             .matching(NSPredicate(format: "label CONTAINS %@", "synthetic.printfarmer.invalid")).firstMatch
         XCTAssertTrue(endpoint.exists)
-        XCTAssertTrue(app.buttons["certificateTrustCancelButton"].exists)
+        let accept = app.buttons["certificateTrustAcceptButton"]
+        let cancel = app.buttons["certificateTrustCancelButton"]
+        XCTAssertTrue(accept.exists)
+        XCTAssertTrue(cancel.exists)
+        XCTAssertLessThanOrEqual(sheet.scrollViews.firstMatch.frame.maxY, accept.frame.minY)
         try capture("37-certificate-trust")
-        app.buttons["certificateTrustCancelButton"].tap()
+        cancel.tap()
         let dismissed = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"),
             object: app.descendants(matching: .any)["certificateTrustSheet"]

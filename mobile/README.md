@@ -669,6 +669,14 @@ original PNG bytes to settle again before a confirming identical frame.
 Initial settling and post-audit restoration each have a 20-second budget and
 require three consecutive identical comparisons; the audit runs once per
 candidate, not repeatedly during its temporary Dynamic Type changes.
+The animated launch-splash and backend-loading candidates use a separate
+strict contract: the accessible spinner must remain visible and labeled, its
+pixels must change both before and after the audit, and every pixel outside
+the spinner element's exact bounds must match the initial frame byte-for-byte.
+Only those spinner bounds are excluded from comparison; the accessibility
+audit still records every finding and any finding still fails the candidate.
+No other changing region is masked or treated as acceptable, and these
+temporary captures do not create screenshot baselines.
 Settling failures retain the pre-audit image (when available), final two
 frames, accessibility tree and audit findings as diagnostics, not receipts.
 They join the test's failure ledger so later scenes are still attempted;
@@ -689,10 +697,9 @@ system-dark variants, VoiceOver traversal or physical-keyboard behavior.
 
 The check retains screenshots, hashed JSON receipts, host/Xcode/runtime/device
 metadata, `.xcresult`, build/test logs and runner timing/events for three days.
-The operator capture invocation has a 2100-second ceiling inside a 36-minute
-step: the 1440-second default truncated a measured iPhone run before bundle
-finalization. Root capture retains the default 1440-second invocation ceiling
-and 25-minute step. The 131-minute family job reserves at least 20 minutes
+The operator capture invocation has a 2700-second ceiling inside a 46-minute
+step. Root capture retains the default 1440-second invocation ceiling and
+25-minute step. The 141-minute family job reserves at least 20 minutes
 beyond the explicit setup/build/capture step budgets for checkout, simulator
 startup, exports, reporting and artifact upload. Audit, settling and failure
 rules are unchanged.

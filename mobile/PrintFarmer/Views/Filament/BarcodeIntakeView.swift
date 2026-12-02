@@ -3,6 +3,8 @@ import SwiftUI
 struct BarcodeIntakeView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var barcodeIconSize = 48
     @State private var viewModel = BarcodeIntakeViewModel()
 
     /// A code handed off by the shared scanner — a valid GTIN (known or not)
@@ -23,26 +25,36 @@ struct BarcodeIntakeView: View {
                 Section {
                     VStack(spacing: 16) {
                         Image(systemName: "barcode.viewfinder")
-                            .font(.system(size: 48))
+                            .font(.system(size: barcodeIconSize))
                             .foregroundStyle(Color.pfAccent)
 
                         Text("Scan spool barcodes")
                             .font(.headline)
                             .foregroundStyle(Color.pfTextPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
 
                         Text("Known barcodes import instantly. For a new code, choose or create its filament once; later scans of the same code add another spool of it.")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.pfTextSecondary)
+                            .foregroundStyle(Color.pfTextPrimary)
                             .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
 
                         Button {
                             viewModel.scanNext()
                         } label: {
-                            Label(viewModel.importedThisSession.isEmpty ? "Start Scanning" : "Scan Next", systemImage: "barcode.viewfinder")
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 8) {
+                                Image(systemName: "barcode.viewfinder")
+                                    .accessibilityHidden(true)
+                                Text(viewModel.importedThisSession.isEmpty ? "Start Scanning" : "Scan Next")
+                                    .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(Color.pfAccent)
+                        .tint(Color.pfButtonPrimary)
+                        .foregroundStyle(Color.pfButtonPrimaryText)
                         .disabled(viewModel.isScanning || viewModel.isBusy)
                         .accessibilityLabel("Scan next barcode")
                     }
@@ -93,27 +105,53 @@ struct BarcodeIntakeView: View {
                     }
                 }
 
-                Section("Imported This Session (\(viewModel.importedCount))") {
+                Section {
                     if viewModel.importedThisSession.isEmpty {
-                        ContentUnavailableView {
-                            Label("No Imports Yet", systemImage: "tray")
-                        } description: {
+                        VStack(spacing: 8) {
+                            Group {
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    Image(systemName: "tray")
+                                        .accessibilityHidden(true)
+                                    Text("No Imports Yet")
+                                        .font(.headline)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                } else {
+                                    Label("No Imports Yet", systemImage: "tray")
+                                        .font(.headline)
+                                }
+                            }
+                            .foregroundStyle(Color.pfTextPrimary)
                             Text("Scanned spools will appear here and can be edited later from inventory.")
+                                .foregroundStyle(Color.pfTextPrimary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
                     } else {
                         ForEach(viewModel.importedThisSession) { spool in
                             SpoolInventoryRowView(spool: spool)
                         }
                     }
+                } header: {
+                    Text("Imported This Session (\(viewModel.importedCount))")
+                        .font(.headline)
+                        .foregroundStyle(Color.pfTextPrimary)
+                        .textCase(nil)
+                        .accessibilityAddTraits(.isHeader)
                 }
             }
             .navigationTitle("Barcode Intake")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button { dismiss() } label: {
+                        Text("Done")
+                            .font(.body)
+                    }
+                        .tint(Color.pfTextPrimary)
                         .accessibilityLabel("Done with barcode intake")
                 }
             }

@@ -71,7 +71,7 @@ private struct RootNavigationChromeModifier<ScreenActions: View>: ViewModifier {
     private var compactHeader: some View {
         HStack(spacing: 12) {
             Text(tab.title)
-                .font(.headline.weight(.semibold))
+                .font(.title2.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(Color.pfTextPrimary)
                 .accessibilityAddTraits(.isHeader)

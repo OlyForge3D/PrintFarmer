@@ -43,7 +43,7 @@ struct JobDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "" : (viewModel.job?.name ?? "Job"))
+        .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "" : readableJobName(viewModel.job?.name ?? "Job"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
         #endif
@@ -109,7 +109,7 @@ struct JobDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if dynamicTypeSize.isAccessibilitySize {
-                    Text(job.name)
+                    Text(readableJobName(job.name))
                         .font(.largeTitle.bold())
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
@@ -132,6 +132,16 @@ struct JobDetailView: View {
             }
             .padding()
         }
+    }
+
+    private func readableJobName(_ name: String) -> String {
+        let fileURL = URL(fileURLWithPath: name)
+        let stem = fileURL.deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: "_", with: " ")
+        let fileType = fileURL.pathExtension.lowercased() == "gcode"
+            ? "G-code"
+            : fileURL.pathExtension
+        return fileType.isEmpty ? stem : "\(stem), \(fileType) file"
     }
 
     // MARK: - Thumbnail
@@ -221,7 +231,12 @@ struct JobDetailView: View {
                 )
 
             VStack(spacing: 0) {
-                infoRow(label: "File", value: job.gcodeFileName, icon: "doc")
+                infoRow(
+                    label: "File",
+                    value: job.gcodeFileName,
+                    icon: "doc",
+                    accessibilityLabel: readableJobName(job.gcodeFileName)
+                )
 
                 if let printerName = job.assignedPrinterName {
                     Divider()
@@ -250,12 +265,22 @@ struct JobDetailView: View {
 
                 if let filamentUsage = filamentUsageSummary(job) {
                     Divider()
-                    infoRow(label: "Filament Usage", value: filamentUsage, icon: "scalemass")
+                    infoRow(
+                        label: "Filament Usage",
+                        value: filamentUsage,
+                        icon: "scalemass",
+                        accessibilityLabel: filamentUsageAccessibilityLabel(job)
+                    )
                 }
 
                 if let cost = costSummary(job) {
                     Divider()
-                    infoRow(label: "Cost", value: cost, icon: "dollarsign.circle")
+                    infoRow(
+                        label: "Cost",
+                        value: cost,
+                        icon: "dollarsign.circle",
+                        accessibilityLabel: costAccessibilityLabel(job)
+                    )
                 }
 
                 if let eta = job.estimatedPrintTime {
@@ -454,7 +479,12 @@ struct JobDetailView: View {
 
     // MARK: - Helpers
 
-    private func infoRow(label: String, value: String, icon: String) -> some View {
+    private func infoRow(
+        label: String,
+        value: String,
+        icon: String,
+        accessibilityLabel: String? = nil
+    ) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout())
@@ -470,6 +500,7 @@ struct JobDetailView: View {
             Text(value)
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(accessibilityLabel ?? value)
         }
         .padding(.vertical, 6)
     }
@@ -484,12 +515,35 @@ struct JobDetailView: View {
         return nil
     }
 
+    private func filamentUsageAccessibilityLabel(_ job: PrintJob) -> String? {
+        if let actual = job.actualFilamentUsage, actual > 0 {
+            return String(format: "%.1f grams", actual)
+        }
+        if let estimated = job.estimatedFilamentUsage, estimated > 0 {
+            return String(format: "%.1f grams estimated", estimated)
+        }
+        return nil
+    }
+
     private func costSummary(_ job: PrintJob) -> String? {
         if let actual = job.actualCost, actual > 0 {
             return currencyString(actual)
         }
         if let estimated = job.estimatedCost, estimated > 0 {
             return "\(currencyString(estimated)) est."
+        }
+        return nil
+    }
+
+    private func costAccessibilityLabel(_ job: PrintJob) -> String? {
+        if let actual = job.actualCost, actual > 0 {
+            return String(format: "%.2f US dollars", NSDecimalNumber(decimal: actual).doubleValue)
+        }
+        if let estimated = job.estimatedCost, estimated > 0 {
+            return String(
+                format: "%.2f US dollars estimated",
+                NSDecimalNumber(decimal: estimated).doubleValue
+            )
         }
         return nil
     }

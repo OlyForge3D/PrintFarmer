@@ -131,6 +131,7 @@ struct SpoolPickerView: View {
                 .foregroundStyle(Color.pfTextPrimary)
                 .frame(minWidth: 44, minHeight: 44)
         }
+        .buttonStyle(ActionButtonStyle())
     }
 
     // MARK: - Material Selection View

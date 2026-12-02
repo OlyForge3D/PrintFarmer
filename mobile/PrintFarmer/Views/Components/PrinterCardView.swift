@@ -95,7 +95,6 @@ struct PrinterCardView: View {
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(Color.pfBorder, lineWidth: 1)
         }
-        .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(presentation.accessibilityLabel)
         .accessibilityRepresentation {

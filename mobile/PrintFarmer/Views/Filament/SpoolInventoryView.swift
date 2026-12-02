@@ -251,9 +251,9 @@ struct SpoolInventoryView: View {
             let activeCount = (viewModel.selectedMaterial.map(additionalInventoryMaterials.contains) == true ? 1 : 0)
                 + (viewModel.showOnlyMissingNFC ? 1 : 0)
             Text(activeCount == 0 ? "More" : "More \(activeCount)")
-                .font(.caption.weight(.medium))
+                .font(.body.weight(.medium))
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(activeCount > 0 ? .white : Color.pfTextSecondary)
+                .foregroundStyle(activeCount > 0 ? .white : Color.pfTextPrimary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .frame(minWidth: 44, minHeight: 44)
@@ -329,9 +329,9 @@ struct SpoolInventoryView: View {
     ) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.caption.weight(.medium))
+                .font(.body.weight(.medium))
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(selected ? .white : Color.pfTextSecondary)
+                .foregroundStyle(selected ? .white : Color.pfTextPrimary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .frame(minHeight: 44)
@@ -351,7 +351,7 @@ struct SpoolInventoryView: View {
                         showAddSpool = true
                     } label: {
                         Label("Add spool", systemImage: "plus")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.body.weight(.semibold))
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.vertical, 8)
                             .frame(maxWidth: .infinity, minHeight: 48)
@@ -516,7 +516,7 @@ struct SpoolInventoryRowView: View {
                     }
                     HStack(alignment: .top) {
                         Text("Remaining")
-                            .font(.caption)
+                            .font(.body)
                             .foregroundStyle(Color.pfTextSecondary)
                         Spacer(minLength: 8)
                         weightSummary
@@ -547,18 +547,18 @@ struct SpoolInventoryRowView: View {
 
             if let assignedPrinterName {
                 Label("On \(assignedPrinterName)", systemImage: "printer.fill")
-                    .font(.caption)
-                    .foregroundStyle(Color.pfAccent)
+                    .font(.body)
+                    .foregroundStyle(Color.pfTextPrimary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
             } else if spool.inUse || !assignmentsLoaded {
                 Text("Printer assignment unavailable")
-                    .font(.caption)
+                    .font(.body)
                     .foregroundStyle(Color.pfTextSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(spool.location.map { "\($0) · unassigned" } ?? "Unassigned")
-                    .font(.caption)
+                    .font(.body)
                     .foregroundStyle(Color.pfTextSecondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
@@ -599,16 +599,16 @@ struct SpoolInventoryRowView: View {
 
     private var materialName: some View {
         Text(spool.material)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(Color.pfTextSecondary)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Color.pfTextPrimary)
     }
 
     @ViewBuilder
     private var vendorName: some View {
         if let vendor = spool.vendor, !vendor.isEmpty {
             Text("· \(vendor)")
-                .font(.caption2)
-                .foregroundStyle(Color.pfTextSecondary)
+                .font(.footnote)
+                .foregroundStyle(Color.pfTextPrimary)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -631,8 +631,8 @@ struct SpoolInventoryRowView: View {
             if let initial = spool.initialWeightG, initial.isFinite, initial > 0,
                let remaining = spool.remainingWeightG, remaining.isFinite, remaining >= 0 {
                 Text("of \(Int(initial.rounded())) g")
-                    .font(.caption2)
-                    .foregroundStyle(Color.pfTextSecondary)
+                    .font(.footnote)
+                    .foregroundStyle(Color.pfTextPrimary)
                 if let weightPercent {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
@@ -646,13 +646,13 @@ struct SpoolInventoryRowView: View {
                 }
                 if let weightPercent, weightPercent < 0.2 {
                     Text("Low")
-                        .font(.caption2.weight(.semibold))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(Color.pfError)
                 }
             } else {
                 Text("Weight unavailable")
-                    .font(.caption2)
-                    .foregroundStyle(Color.pfTextTertiary)
+                    .font(.footnote)
+                    .foregroundStyle(Color.pfTextPrimary)
             }
         }
     }

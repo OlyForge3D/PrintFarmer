@@ -1,4 +1,36 @@
 import SwiftUI
+import UIKit
+
+private struct HarvestDynamicTypeText: UIViewRepresentable {
+    let text: String
+    var weight: UIFont.Weight = .regular
+    var textColor: UIColor = .label
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        label.textColor = textColor
+        label.isAccessibilityElement = true
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        label.text = text
+        label.accessibilityLabel = text
+        label.textColor = textColor
+        label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: UIFont.systemFont(ofSize: 17, weight: weight),
+            compatibleWith: label.traitCollection
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        uiView.preferredMaxLayoutWidth = width
+        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+}
 
 enum HarvestBinScanResolution: Equatable {
     case code(String)
@@ -37,6 +69,7 @@ enum HarvestBinScanner {
 struct HarvestSheetView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: HarvestViewModel
     @State private var activeTasks: [Task<Void, Never>] = []
     @State private var showOverrideSheet = false
@@ -75,12 +108,18 @@ struct HarvestSheetView: View {
             }
             .navigationTitle("Harvest Plate")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(viewModel.isSubmitting)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { dismiss() } label: {
+                            Text("Cancel")
+                                .font(.body)
+                        }
+                            .tint(Color.pfTextPrimary)
+                            .disabled(viewModel.isSubmitting)
+                    }
                 }
             }
             .alert("Harvest Failed", isPresented: .constant(viewModel.errorMessage != nil)) {
@@ -116,6 +155,22 @@ struct HarvestSheetView: View {
 
     private var formView: some View {
         Form {
+            if dynamicTypeSize.isAccessibilitySize {
+                Section {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("Cancel")
+                            .font(.body)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.pfTextPrimary)
+                    .disabled(viewModel.isSubmitting)
+                    .accessibilityIdentifier("harvest.cancel")
+                }
+            }
+
             Section {
                 LabeledContent("Job", value: viewModel.job.name)
                 if viewModel.job.isMultiCopy {
@@ -138,8 +193,9 @@ struct HarvestSheetView: View {
                     }
                 } else if viewModel.outputs.isEmpty {
                     Text("No output mapping found for this job. Add the SKU(s) produced by this plate below, or configure a mapping on the web.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                            .font(.body)
+                        .foregroundStyle(Color.pfTextPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     ForEach($viewModel.outputs) { $output in
                         outputRow($output)
@@ -153,16 +209,25 @@ struct HarvestSheetView: View {
                     viewModel.addManualOutputRow()
                 } label: {
                     Label("Add SKU", systemImage: "plus.circle")
+                        .foregroundStyle(Color.pfTextPrimary)
                 }
+                .tint(Color.pfTextPrimary)
                 .accessibilityIdentifier("harvest.addSku")
             } header: {
                 Text("Confirm Quantity")
             } footer: {
                 Text("Quantities are prefilled from the plate's output mapping. Adjust if the actual harvested count differs.")
+                    .font(.body)
+                    .foregroundStyle(Color.pfTextPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section {
-                TextField("Bin code", text: $viewModel.sharedBinCode)
+                TextField(
+                    "Bin code",
+                    text: $viewModel.sharedBinCode,
+                    prompt: Text("Bin code").foregroundStyle(Color.pfTextSecondary)
+                )
                     #if os(iOS)
                     .textInputAutocapitalization(.characters)
                     #endif
@@ -173,8 +238,19 @@ struct HarvestSheetView: View {
                     let task = Task { await scanBin() }
                     activeTasks.append(task)
                 } label: {
-                    Label("Scan or Select Bin", systemImage: "barcode.viewfinder")
+                    HStack(spacing: 8) {
+                        Image(systemName: "barcode.viewfinder")
+                            .accessibilityHidden(true)
+                        HarvestDynamicTypeText(
+                            text: "Scan or Select Bin",
+                            textColor: UIColor(Color.pfTextPrimary)
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .tint(Color.pfTextPrimary)
                 .accessibilityIdentifier("harvest.scanBin")
 
                 if viewModel.outputs.count > 1 {
@@ -192,9 +268,18 @@ struct HarvestSheetView: View {
                     }
                 }
             } header: {
-                Text("Destination Bin")
+                HarvestDynamicTypeText(
+                    text: "Destination Bin",
+                    weight: .semibold,
+                    textColor: UIColor(Color.pfTextPrimary)
+                )
+                .fixedSize(horizontal: false, vertical: true)
+                    .textCase(nil)
             } footer: {
                 Text("Scan or enter the bin code where these parts were placed. Leave blank to use each SKU's default bin.")
+                    .font(.body)
+                    .foregroundStyle(Color.pfTextPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if viewModel.hasInvalidOutputEdits {
@@ -235,7 +320,8 @@ struct HarvestSheetView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color.pfAccent)
+                .tint(Color.pfButtonPrimary)
+                .foregroundStyle(Color.pfButtonPrimaryText)
                 .disabled(!viewModel.canSubmit || viewModel.isLoadingContext)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("harvest.submit")
@@ -486,7 +572,8 @@ struct HarvestSheetView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color.pfAccent)
+            .tint(Color.pfButtonPrimary)
+            .foregroundStyle(Color.pfButtonPrimaryText)
             .frame(minHeight: 44)
             .accessibilityIdentifier("harvest.done")
         }

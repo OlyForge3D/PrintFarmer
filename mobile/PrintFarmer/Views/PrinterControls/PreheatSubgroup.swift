@@ -137,9 +137,12 @@ struct ControlNumberField: UIViewRepresentable {
         context.coordinator.onBeginEditing = onBeginEditing
         if field.text != text { field.text = text }
         // A stepper's placeholder is the live target, so it reads as the value.
-        let valueFont = stepperValueStyle
-            ? UIFont.monospacedSystemFont(ofSize: fontSize, weight: .medium)
-            : UIFont.systemFont(ofSize: fontSize)
+        let valueFont = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: stepperValueStyle
+                ? UIFont.monospacedSystemFont(ofSize: 16, weight: .medium)
+                : UIFont.systemFont(ofSize: 16),
+            compatibleWith: field.traitCollection
+        )
         field.attributedPlaceholder = NSAttributedString(
             string: placeholder,
             attributes: [
@@ -148,6 +151,7 @@ struct ControlNumberField: UIViewRepresentable {
             ]
         )
         field.font = valueFont
+        field.adjustsFontForContentSizeCategory = true
         field.isEnabled = isEnabled
         field.accessibilityLabel = label
         field.accessibilityIdentifier = identifier
@@ -304,17 +308,17 @@ struct HeatTargetRow: View {
             layout {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.subheadline.weight(.medium))
+                        .font(isAccessibilitySize ? .body.weight(.medium) : .subheadline.weight(.medium))
                         .foregroundStyle(Color.pfTextPrimary)
                         .lineLimit(isAccessibilitySize ? nil : 1)
                         .minimumScaleFactor(isAccessibilitySize ? 1 : 0.8)
                         .fixedSize(horizontal: false, vertical: isAccessibilitySize)
-                    // One line at every width so all rows share one height.
                     Text(measuredText)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(Color.pfTextSecondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .font((isAccessibilitySize ? Font.body : Font.caption).monospacedDigit())
+                        .foregroundStyle(Color.pfTextPrimary)
+                        .lineLimit(isAccessibilitySize ? nil : 1)
+                        .minimumScaleFactor(isAccessibilitySize ? 1 : 0.7)
+                        .fixedSize(horizontal: false, vertical: isAccessibilitySize)
                         .accessibilityIdentifier("\(identifier).measured")
                         .accessibilityLabel(measuredAccessibilityLabel)
                 }
@@ -496,7 +500,6 @@ struct ControlActionButton: UIViewRepresentable {
 
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.action = action
-        let fontSize = fontScale / 16 * textSize
         var configuration = UIButton.Configuration.plain()
         // An empty title still reserves label space and pushes a lone symbol off-centre.
         configuration.title = title.isEmpty ? nil : title
@@ -526,13 +529,16 @@ struct ControlActionButton: UIViewRepresentable {
         )
         configuration.background.strokeColor = UIColor(Color.pfBorder)
         configuration.background.strokeWidth = segmented || prominent || textOnly ? 0 : 1
-        let font = UIFont.systemFont(ofSize: fontSize, weight: prominent || selected || textOnly ? .semibold : .regular)
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
-            var attributes = $0
-            attributes.font = font
-            return attributes
-        }
+        let font = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: UIFont.systemFont(
+                ofSize: textSize,
+                weight: prominent || selected || textOnly ? .semibold : .regular
+            ),
+            compatibleWith: button.traitCollection
+        )
         button.configuration = configuration
+        button.titleLabel?.font = font
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.menu = menu
         if let button = button as? NativeControlButton {
             button.pendingIndicator.color = UIColor(Color.pfTextSecondary)
@@ -816,9 +822,10 @@ struct PreheatSubgroup: View {
         } label: {
             HStack(spacing: 3) {
                 Text("More")
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .font((dynamicTypeSize.isAccessibilitySize ? Font.body : Font.caption).weight(.semibold))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.8)
+                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
                     .accessibilityHidden(true)
@@ -1005,15 +1012,17 @@ struct PreheatSubgroup: View {
                     .accessibilityHidden(true)
             } else {
                 Text(preset.displayLabel)
-                    .font(.caption.weight(.semibold))
+                    .font((dynamicTypeSize.isAccessibilitySize ? Font.body : Font.caption).weight(.semibold))
                     .foregroundStyle(isPending ? Color.pfPresetHeatingName : Color.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.8)
+                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                 Text(Self.compactTargetsText(preset, hasBed: viewModel.supports(.bed)))
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(Color.pfTextSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                    .font(.system(dynamicTypeSize.isAccessibilitySize ? .body : .caption2, design: .monospaced))
+                    .foregroundStyle(Color.pfTextPrimary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.6)
+                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
                     .accessibilityHidden(true)
             }
         }
