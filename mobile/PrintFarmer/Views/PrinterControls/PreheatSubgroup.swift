@@ -529,15 +529,18 @@ struct ControlActionButton: UIViewRepresentable {
         )
         configuration.background.strokeColor = UIColor(Color.pfBorder)
         configuration.background.strokeWidth = segmented || prominent || textOnly ? 0 : 1
-        let font = UIFontMetrics(forTextStyle: .body).scaledFont(
-            for: UIFont.systemFont(
-                ofSize: textSize,
-                weight: prominent || selected || textOnly ? .semibold : .regular
-            ),
-            compatibleWith: button.traitCollection
-        )
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { [weak button] incoming in
+            var outgoing = incoming
+            outgoing.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+                for: UIFont.systemFont(
+                    ofSize: textSize,
+                    weight: prominent || selected || textOnly ? .semibold : .regular
+                ),
+                compatibleWith: button?.traitCollection
+            )
+            return outgoing
+        }
         button.configuration = configuration
-        button.titleLabel?.font = font
         button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.menu = menu
         if let button = button as? NativeControlButton {

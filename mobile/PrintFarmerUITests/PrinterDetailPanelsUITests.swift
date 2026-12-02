@@ -1668,9 +1668,13 @@ final class Issue3484MissingRuntimeFactorsUITests: PrinterDetailPanelsUITests.Is
 }
 
 @MainActor
-final class Issue3259ControlIdleAccessibilityUITests: Issue3259ControlIdleUITests {
+final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests.Issue3259MockupTestBase {
     override var contentSizeCategory: String {
         "UICTContentSizeCategoryAccessibilityXXXL"
+    }
+
+    override var additionalLaunchArguments: [String] {
+        super.additionalLaunchArguments + ["--uitesting-issue3259-control-idle"]
     }
 
     func testPositionReadoutsAndMotionControlsAtLargestTextSize() {
@@ -1690,6 +1694,11 @@ final class Issue3259ControlIdleAccessibilityUITests: Issue3259ControlIdleUITest
             let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
+        func scrollDownGently() {
+            let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
         for axis in ["x", "y", "z"] {
             let readout = app.staticTexts["printer.controls.position.\(axis)"]
             for _ in 0..<20 where !readout.isHittable { scrollDown() }
@@ -1704,8 +1713,25 @@ final class Issue3259ControlIdleAccessibilityUITests: Issue3259ControlIdleUITest
         attachScreen("control-largest-motion")
         for value in ["1", "10", "50"] {
             let step = app.buttons["printer.controls.jog.step.\(value)"]
-            for _ in 0..<20 where !step.isHittable { scrollDown() }
-            XCTAssertTrue(step.isHittable, "Jog distance \(value) remains reachable")
+            for _ in 0..<20 where !step.isHittable { scrollDownGently() }
+            if !step.isHittable {
+                let geometry = XCTAttachment(string: """
+                    Jog distance \(value)
+                    exists: \(step.exists)
+                    label: \(step.label)
+                    frame: \(step.frame)
+                    scroll frame: \(scroll.frame)
+                    emergency stop frame: \(app.buttons["printer.detail.control.emergencyStop"].frame)
+                    """)
+                geometry.name = "Jog distance \(value) reachability"
+                geometry.lifetime = .keepAlways
+                add(geometry)
+                attachScreen("control-largest-jog-distance-\(value)-unreachable")
+            }
+            XCTAssertTrue(
+                step.isHittable,
+                "Jog distance \(value) remains reachable; exists: \(step.exists), frame: \(step.frame)"
+            )
             XCTAssertGreaterThan(step.frame.height, 44, "Jog distance \(value) grows with Dynamic Type")
         }
         attachScreen("control-largest-jog-distance")
