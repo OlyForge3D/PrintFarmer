@@ -141,7 +141,7 @@ class CoverageReportTests(unittest.TestCase):
     def test_catalog_scenarios_match_real_capture_calls(self):
         import re
         source = (MOBILE / "PrintFarmerUITests/AppStoreScreenshotUITests.swift").read_text(encoding="utf-8")
-        captures = re.findall(r'try capture\("([^"]+)"\)', source)
+        captures = re.findall(r'try capture(?:Animated)?\(\s*"([^"]+)"', source)
         self.assertEqual(set(MODULE.validate_catalog(self.catalog)), set(captures))
         self.assertEqual(len(captures), 49)
         self.assertIn("try app.performAccessibilityAudit(for: .all)", source)
@@ -150,7 +150,8 @@ class CoverageReportTests(unittest.TestCase):
             'auditIssues.append("\\(issue.compactDescription): \\(issue.detailedDescription)\\n\\(element)")',
             source,
         )
-        self.assertIn("XCTAssertTrue(catalogAuditFailures.isEmpty", source)
+        self.assertIn("if !failures.isEmpty {", source)
+        self.assertIn('XCTFail(failures.joined(separator: "\\n"))', source)
 
     def test_scenario_profiles_are_strict_and_cannot_change_environment_pins(self):
         for scenario in self.catalog["scenarioProfileOverrides"]:
@@ -173,6 +174,7 @@ class CoverageReportTests(unittest.TestCase):
             MODULE.validate_catalog(malformed)
 
     def test_catalog_restoration_and_root_isolation_source_guards(self):
+        import re
         # Lexical regression guards only; native execution must prove frame stability.
         source = (MOBILE / "PrintFarmerUITests/AppStoreScreenshotUITests.swift").read_text(encoding="utf-8")
         capture = source.split("    func capture(_ name: String) throws {")[1].split("\n@MainActor")[0]
@@ -202,8 +204,8 @@ class CoverageReportTests(unittest.TestCase):
             ("testCaptureSnapshotActivation", "36-snapshot-activation"),
         ]:
             body = root.split(f"    func {method}() throws {{")[1].split("\n    }")[0]
-            self.assertIn(f'try capture("{scenario}")', body)
-            self.assertEqual(body.count("try capture("), 1)
+            self.assertRegex(body, rf'try capture(?:Animated)?\(\s*"{re.escape(scenario)}"')
+            self.assertEqual(len(re.findall(r"try capture(?:Animated)?\(", body)), 1)
         self.assertNotIn("testCaptureHeldRootStates", root)
 
     def test_account_navigation_selects_button_not_toolbar_wrapper(self):
