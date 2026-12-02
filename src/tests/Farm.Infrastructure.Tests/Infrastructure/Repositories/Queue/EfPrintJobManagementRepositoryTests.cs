@@ -226,6 +226,154 @@ public class EfPrintJobManagementRepositoryTests
     }
 
     [Fact]
+    public async Task GetAverageWaitTimeMinutesAsync_SqliteHistory_PreservesFiltersAndLeavesTrackerEmpty()
+    {
+        await using SqliteConnection connection = new("Data Source=:memory:;Foreign Keys=False");
+        await connection.OpenAsync();
+        var interceptor = new PrintJobQueryInterceptor();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection).AddInterceptors(interceptor).Options;
+        DateTimeOffset now = new(2031, 4, 5, 6, 7, 8, TimeSpan.Zero);
+        var clock = new Mock<TimeProvider>();
+        clock.Setup(value => value.GetUtcNow()).Returns(() => now);
+        Guid modelId = Guid.NewGuid();
+        Guid otherModelId = Guid.NewGuid();
+        DateTime cutoff = now.UtcDateTime.AddDays(-30);
+        var printer = new Printer { Id = Guid.NewGuid(), Name = "matching", ServerUrl = "http://matching.invalid", ModelId = modelId };
+        var otherPrinter = new Printer { Id = Guid.NewGuid(), Name = "other", ServerUrl = "http://other.invalid", ModelId = otherModelId };
+        PrintJob Job(DateTime queuedAt, double? seconds, Printer? assigned, PrintJobStatus status = PrintJobStatus.Completed)
+        {
+            PrintJob job = CreateJob(status);
+            job.QueuedAt = queuedAt;
+            job.ActualStartTime = seconds.HasValue ? queuedAt.AddSeconds(seconds.Value) : null;
+            job.AssignedPrinter = assigned;
+            job.AssignedPrinterId = assigned?.Id;
+            return job;
+        }
+
+        await using (AppDbContext seed = new(options))
+        {
+            await seed.Database.EnsureCreatedAsync();
+            seed.PrintJobs.AddRange(
+                Job(cutoff, 30, printer),
+                Job(cutoff.AddDays(1), -60, printer),
+                Job(cutoff.AddDays(1), 60, null),
+                Job(cutoff.AddDays(1), 150, otherPrinter),
+                Job(cutoff.AddTicks(-1), 6000, printer),
+                Job(cutoff.AddDays(1), null, printer),
+                Job(cutoff.AddDays(1), 6000, printer, PrintJobStatus.Printing));
+            await seed.SaveChangesAsync();
+        }
+
+        interceptor.Reset();
+        await using AppDbContext db = new(options);
+        var repository = new EfPrintJobManagementRepository(db, clock.Object);
+        Assert.Equal(1, await repository.GetAverageWaitTimeMinutesAsync());
+        Assert.Equal(0.25, await repository.GetAverageWaitTimeMinutesAsync(modelId));
+        Assert.Equal(2.5, await repository.GetAverageWaitTimeMinutesAsync(otherModelId));
+        Assert.Equal(0, await repository.GetAverageWaitTimeMinutesAsync(Guid.NewGuid()));
+        now = now.AddDays(32);
+        Assert.Equal(0, await repository.GetAverageWaitTimeMinutesAsync());
+        Assert.Empty(db.ChangeTracker.Entries());
+        string[] commands = interceptor.PrintJobCommands.ToArray();
+        Assert.Equal(5, commands.Length);
+        Assert.All(commands, sql =>
+        {
+            Assert.StartsWith("SELECT \"p\".\"QueuedAt\", \"p\".\"ActualStartTime\"", sql, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"Name\"", sql, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(299999999L, 0)]
+    [InlineData(300000000L, 0)]
+    [InlineData(300000001L, 1)]
+    public async Task GetAverageWaitTimeMinutesAsync_FractionalWait_PreservesRoundingBoundary(long waitTicks, int rounded)
+    {
+        await using SqliteConnection connection = new("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using AppDbContext db = new(options);
+        await db.Database.EnsureCreatedAsync();
+        PrintJob job = CreateJob(PrintJobStatus.Completed);
+        job.QueuedAt = DateTime.UtcNow.AddMinutes(-1);
+        job.ActualStartTime = job.QueuedAt.AddTicks(waitTicks);
+        db.PrintJobs.Add(job);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        double average = await new EfPrintJobManagementRepository(db).GetAverageWaitTimeMinutesAsync();
+
+        Assert.Equal(TimeSpan.FromTicks(waitTicks).TotalMinutes, average);
+        Assert.Equal(rounded, (int)Math.Round(average));
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetAverageWaitTimeMinutesAsync_CancelledBeforeReading_PropagatesCancellation(bool afterCommand)
+    {
+        await using SqliteConnection connection = new("Data Source=:memory:");
+        await connection.OpenAsync();
+        using var cancellation = new CancellationTokenSource();
+        var interceptor = new CancelWaitTimeQueryInterceptor(cancellation);
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection).AddInterceptors(interceptor).Options;
+        await using AppDbContext db = new(options);
+        await db.Database.EnsureCreatedAsync();
+        PrintJob job = CreateJob(PrintJobStatus.Completed);
+        job.QueuedAt = DateTime.UtcNow.AddMinutes(-1);
+        job.ActualStartTime = job.QueuedAt.AddSeconds(30);
+        db.PrintJobs.Add(job);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        if (afterCommand)
+        {
+            interceptor.Enabled = true;
+        }
+        else
+        {
+            cancellation.Cancel();
+        }
+
+        var repository = new EfPrintJobManagementRepository(db);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            repository.GetAverageWaitTimeMinutesAsync(ct: cancellation.Token));
+        Assert.Equal(afterCommand, interceptor.CancelledAfterCommand);
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Theory]
+    [InlineData("sqlite", false)]
+    [InlineData("sqlite", true)]
+    [InlineData("postgres", false)]
+    [InlineData("postgres", true)]
+    [InlineData("sqlserver", false)]
+    [InlineData("sqlserver", true)]
+    public void BuildAverageWaitTimeQuery_SupportedProvider_SelectsOnlyTimestampInputs(string provider, bool filterModel)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>();
+        _ = provider switch
+        {
+            "sqlite" => options.UseSqlite("Data Source=:memory:"),
+            "postgres" => options.UseNpgsql("Host=localhost;Database=printfarmer"),
+            "sqlserver" => options.UseSqlServer("Server=(localdb)\\MSSQLLocalDB;Database=printfarmer"),
+            _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, "Unsupported provider test case."),
+        };
+        using var db = new AppDbContext(options.Options);
+        string sql = EfPrintJobManagementRepository.BuildAverageWaitTimeQuery(
+            db.PrintJobs, new DateTime(2031, 1, 1, 0, 0, 0, DateTimeKind.Utc), filterModel ? Guid.NewGuid() : null).ToQueryString();
+        string select = Assert.Single(sql.Split('\n'), line => line.StartsWith("SELECT ", StringComparison.Ordinal));
+        Assert.Equal(provider == "sqlserver"
+            ? "SELECT [p].[QueuedAt], [p].[ActualStartTime]"
+            : "SELECT p.\"QueuedAt\", p.\"ActualStartTime\"", select.Replace("\"p\".", "p.", StringComparison.Ordinal).TrimEnd('\r'));
+        Assert.Equal(filterModel, sql.Contains("JOIN", StringComparison.Ordinal));
+        Assert.Contains("IS NOT NULL", sql, StringComparison.Ordinal);
+        Assert.Contains(">=", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task GetEnabledPrintersAsync_WhenServiceStateExists_LoadsServiceStateForWatermarkReads()
     {
         string dbName = $"GetEnabledPrintersAsync_{Guid.NewGuid():N}";
@@ -810,6 +958,159 @@ public class EfPrintJobManagementRepositoryTests
         Assert.Contains("COUNT", sql, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task GetTimelineJobsAsync_Sqlite_MatchesLegacyEntityGraphWithNarrowUntrackedQuery()
+    {
+        await using SqliteConnection connection = new("Data Source=:memory:;Foreign Keys=False");
+        await connection.OpenAsync();
+        var interceptor = new PrintJobQueryInterceptor();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection).AddInterceptors(interceptor).Options;
+        DateTime origin = new(2031, 4, 5, 6, 0, 0, DateTimeKind.Utc);
+        var printer = new Printer { Id = Guid.NewGuid(), Name = "alpha", ServerUrl = "http://alpha.invalid" };
+        var file = new GcodeFile
+        {
+            Id = Guid.NewGuid(),
+            Name = "benchy.gcode",
+            FileName = "upload-0001.gcode",
+            FilePath = "/tmp",
+            FileHash = string.Empty,
+            FolderId = Guid.NewGuid(),
+            CalibrationManifestJson = "{\"wide\":true}",
+        };
+        int sequence = 0;
+        PrintJob Job(PrintJobStatus status, GcodeFile? gcode = null, Guid? gcodeId = null, Printer? assigned = null,
+            Guid? printerId = null, TimeSpan? actual = null, TimeSpan? estimated = null, DateTime? start = null,
+            DateTime? end = null, DateTime? queuedAt = null)
+        {
+            PrintJob job = CreateJob(status);
+            sequence++;
+            job.Name = $"job-{sequence}";
+            job.QueuePosition = sequence;
+            job.CreatedAt = origin.AddMinutes(sequence).AddTicks(sequence);
+            job.QueuedAt = queuedAt ?? origin.AddHours(sequence);
+            job.GcodeFileId = gcode?.Id ?? gcodeId;
+            job.AssignedPrinterId = assigned?.Id ?? printerId;
+            job.ActualPrintTime = actual;
+            job.EstimatedPrintTime = estimated;
+            job.ActualStartTime = start;
+            job.ActualEndTime = end;
+            return job;
+        }
+
+        await using (AppDbContext seed = new(options))
+        {
+            await seed.Database.EnsureCreatedAsync();
+            seed.Printers.Add(printer);
+            seed.GcodeFiles.Add(file);
+            seed.PrintJobs.AddRange(
+                Job(PrintJobStatus.Queued, file, assigned: printer, estimated: TimeSpan.FromSeconds(90.9)),
+                Job(PrintJobStatus.Printing, start: origin.AddHours(3), estimated: TimeSpan.Zero),
+                Job(PrintJobStatus.Completed, file, assigned: printer, actual: TimeSpan.FromMilliseconds(1500.7),
+                    estimated: TimeSpan.FromSeconds(1), start: origin.AddHours(4), end: origin.AddHours(5)),
+                Job(PrintJobStatus.Failed, gcodeId: Guid.NewGuid(), printerId: Guid.NewGuid(),
+                    actual: TimeSpan.FromTicks(1), end: origin.AddHours(6)),
+                Job(PrintJobStatus.Cancelled, assigned: printer, actual: TimeSpan.Zero,
+                    estimated: TimeSpan.FromHours(2), start: origin.AddHours(7)),
+                Job(PrintJobStatus.Completed, file, start: origin.AddDays(-2), end: origin.AddHours(-1),
+                    queuedAt: origin.AddDays(-3)),
+                Job(PrintJobStatus.Assigned, assigned: printer, start: origin.AddHours(2)));
+            await seed.SaveChangesAsync();
+        }
+
+        (DateTime? From, DateTime? To, Guid? PrinterId, PrintJobStatus? Status, int Limit)[] cases =
+        [
+            (null, null, null, null, 100),
+            (null, null, null, null, 3),
+            (origin.AddHours(2), null, null, null, 100),
+            (null, origin.AddHours(4), null, null, 100),
+            (origin.AddHours(1), origin.AddHours(5), printer.Id, null, 100),
+            (null, null, null, PrintJobStatus.Completed, 100),
+            (null, null, printer.Id, PrintJobStatus.Queued, 0),
+        ];
+
+        await using AppDbContext db = new(options);
+        var repository = new EfPrintJobManagementRepository(db);
+        foreach (var c in cases)
+        {
+            IQueryable<PrintJob> legacy = db.PrintJobs.AsNoTracking()
+                .Include(pj => pj.GcodeFile).Include(pj => pj.AssignedPrinter);
+            if (c.From.HasValue)
+            {
+                legacy = legacy.Where(pj => pj.QueuedAt >= c.From.Value || pj.ActualStartTime >= c.From.Value);
+            }
+
+            if (c.To.HasValue)
+            {
+                legacy = legacy.Where(pj => pj.QueuedAt <= c.To.Value || pj.ActualEndTime <= c.To.Value);
+            }
+
+            if (c.PrinterId.HasValue)
+            {
+                legacy = legacy.Where(pj => pj.AssignedPrinterId == c.PrinterId.Value);
+            }
+
+            if (c.Status.HasValue)
+            {
+                legacy = legacy.Where(pj => pj.Status == c.Status.Value);
+            }
+
+            List<PrintJobTimelineRow> expected = (await legacy.OrderByDescending(pj => pj.QueuedAt).Take(c.Limit).ToListAsync())
+                .Select(pj => new PrintJobTimelineRow(pj.Id, pj.Name, pj.GcodeFile?.Name, pj.AssignedPrinter?.Name,
+                    pj.Status, pj.CreatedAt, pj.ActualStartTime, pj.ActualEndTime, pj.ActualPrintTime, pj.EstimatedPrintTime))
+                .ToList();
+
+            interceptor.Reset();
+            List<PrintJobTimelineRow> actual = await repository.GetTimelineJobsAsync(
+                c.From, c.To, c.PrinterId, c.Status, c.Limit);
+
+            Assert.Equal(expected, actual);
+            string sql = Assert.Single(interceptor.PrintJobCommands);
+            Assert.DoesNotContain("CalibrationManifestJson", sql, StringComparison.Ordinal);
+            Assert.DoesNotContain("ServerUrl", sql, StringComparison.Ordinal);
+            Assert.DoesNotContain("FilePath", sql, StringComparison.Ordinal);
+            Assert.Empty(db.ChangeTracker.Entries());
+        }
+
+        List<PrintJobTimelineRow> all = await repository.GetTimelineJobsAsync();
+        Assert.Equal(7, all.Count);
+        Assert.Contains(all, row => row.GcodeFileName is null && row.AssignedPrinterName is null && row.Status == PrintJobStatus.Failed);
+        Assert.Contains(all, row => row.GcodeFileName == "benchy.gcode" && row.AssignedPrinterName == "alpha"
+            && row.ActualPrintTime == TimeSpan.FromMilliseconds(1500.7));
+    }
+
+    [Theory]
+    [InlineData("sqlite")]
+    [InlineData("postgres")]
+    [InlineData("sqlserver")]
+    public void BuildTimelineQuery_SupportedProvider_SelectsOnlyTimelineInputs(string provider)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>();
+        _ = provider switch
+        {
+            "sqlite" => options.UseSqlite("Data Source=:memory:"),
+            "postgres" => options.UseNpgsql("Host=localhost;Database=printfarmer"),
+            "sqlserver" => options.UseSqlServer("Server=(localdb)\\MSSQLLocalDB;Database=printfarmer"),
+            _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, "Unsupported provider test case."),
+        };
+        using var db = new AppDbContext(options.Options);
+        DateTime from = new(2031, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        string sql = EfPrintJobManagementRepository.BuildTimelineQuery(
+            db.PrintJobs, from, from.AddDays(1), Guid.NewGuid(), PrintJobStatus.Completed, 500).ToQueryString();
+
+        Assert.Equal(2, sql.Split("LEFT JOIN").Length - 1);
+        Assert.Contains("ORDER BY", sql, StringComparison.Ordinal);
+        Assert.Contains("QueuedAt", sql, StringComparison.Ordinal);
+        Assert.Contains("ActualPrintTime", sql, StringComparison.Ordinal);
+        Assert.Contains("EstimatedPrintTime", sql, StringComparison.Ordinal);
+        Assert.Contains("AssignedPrinterId", sql, StringComparison.Ordinal);
+        foreach (string unused in new[] { "CalibrationManifestJson", "FilePath", "ServerUrl", "ApiKey", "FailureReason", "RequiredMaterialType" })
+        {
+            Assert.DoesNotContain(unused, sql, StringComparison.Ordinal);
+        }
+    }
+
     private static PrintJob CreateJob(PrintJobStatus status)
     {
         PrintJob job = new PrintJobBuilder()
@@ -819,6 +1120,25 @@ public class EfPrintJobManagementRepositoryTests
         job.GcodeFileId = null;
         job.GcodeFile = null;
         return job;
+    }
+
+    private sealed class CancelWaitTimeQueryInterceptor(CancellationTokenSource cancellation) : DbCommandInterceptor
+    {
+        public bool Enabled { get; set; }
+        public bool CancelledAfterCommand { get; private set; }
+
+        public override ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, DbDataReader result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Enabled && command.CommandText.Contains("FROM \"PrintJobs\"", StringComparison.Ordinal))
+            {
+                CancelledAfterCommand = true;
+                cancellation.Cancel();
+            }
+
+            return base.ReaderExecutedAsync(command, eventData, result, cancellationToken);
+        }
     }
 
     private sealed class PrintJobQueryInterceptor : DbCommandInterceptor
