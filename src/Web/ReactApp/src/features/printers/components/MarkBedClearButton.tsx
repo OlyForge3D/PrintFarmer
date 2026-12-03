@@ -38,6 +38,7 @@ export function MarkBedClearButton({
   const hasActiveJob = (queueSummary?.printingCount ?? 0) > 0;
   const isEligible =
     hasPermission('queue', 'acknowledge-bed-clear') &&
+    hasPermission('queue', 'start') &&
     isOnline &&
     isComplete &&
     !queueSummaryPending &&

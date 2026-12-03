@@ -9,7 +9,7 @@ const { api, auth, toast, fleet } = vi.hoisted(() => ({
     getPrinterBedClear: vi.fn(),
     markPrinterBedClear: vi.fn(),
   },
-  auth: { hasPermission: vi.fn(() => true) },
+  auth: { hasPermission: vi.fn<(resource: string, action: string) => boolean>(() => true) },
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   fleet: { data: undefined as { printingCount: number } | undefined, isPending: false },
 }));
@@ -67,12 +67,16 @@ describe('MarkBedClearButton', () => {
     expect(api.getPrinterBedClear).not.toHaveBeenCalled();
   });
 
-  it('is hidden without the bed-clear permission or with an active job', () => {
-    auth.hasPermission.mockReturnValue(false);
+  it.each([
+    ['acknowledge-bed-clear', 'start'],
+    ['start', 'acknowledge-bed-clear'],
+  ])('is hidden without queue:%s even with queue:%s', (missing) => {
+    auth.hasPermission.mockImplementation((_resource: string, action: string) => action !== missing);
     renderButton();
     expect(screen.queryByRole('button', { name: /mark bed clear/i })).toBeNull();
+  });
 
-    auth.hasPermission.mockReturnValue(true);
+  it('is hidden with an active job', () => {
     fleet.data = { printingCount: 1 };
     renderButton();
     expect(screen.queryByRole('button', { name: /mark bed clear/i })).toBeNull();

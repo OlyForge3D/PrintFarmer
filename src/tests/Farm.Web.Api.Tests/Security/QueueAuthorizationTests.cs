@@ -24,6 +24,8 @@ public sealed class QueueAuthorizationTests : IAsyncLifetime, IDisposable
         { HttpMethod.Post, $"/api/job-queue/{Guid.NewGuid()}/cancel", PrintFarmerPermissions.Queue.Cancel },
         { HttpMethod.Post, "/api/job-queue/sync-orphaned", PrintFarmerPermissions.Queue.Reconcile },
         { HttpMethod.Post, $"/api/auto-dispatch/{Guid.NewGuid()}/ready", PrintFarmerPermissions.Queue.AcknowledgeBedClear },
+        { HttpMethod.Get, $"/api/auto-dispatch/{Guid.NewGuid()}/bed-clear", PrintFarmerPermissions.Queue.Read },
+        { HttpMethod.Post, $"/api/auto-dispatch/{Guid.NewGuid()}/bed-clear", PrintFarmerPermissions.Queue.AcknowledgeBedClear },
         { HttpMethod.Get, "/api/dispatch-settings", PrintFarmerPermissions.DispatchSettings.Manage },
     };
 
@@ -98,6 +100,23 @@ public sealed class QueueAuthorizationTests : IAsyncLifetime, IDisposable
 
         _ = response.StatusCode.Should().NotBe(HttpStatusCode.Unauthorized);
         _ = response.StatusCode.Should().NotBe(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task MarkPrinterBedClear_WithoutQueueStart_ReturnsPermissionDenied()
+    {
+        using HttpClient client = CreateOperatorClient(PrintFarmerPermissions.Queue.AcknowledgeBedClear);
+        using HttpRequestMessage request = CreateRequest(
+            HttpMethod.Post,
+            $"/api/auto-dispatch/{Guid.NewGuid()}/bed-clear");
+
+        HttpResponseMessage response = await client.SendAsync(request);
+        string body = await response.Content.ReadAsStringAsync();
+
+        _ = response.StatusCode.Should().Be(HttpStatusCode.Forbidden, body);
+        using JsonDocument document = JsonDocument.Parse(body);
+        _ = document.RootElement.GetProperty("code").GetString()
+            .Should().Be("permission_denied");
     }
 
     [Fact]

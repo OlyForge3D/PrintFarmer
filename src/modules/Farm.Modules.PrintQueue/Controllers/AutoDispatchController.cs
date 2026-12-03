@@ -351,6 +351,7 @@ public class AutoDispatchController(
     /// </summary>
     [HttpPost("{printerId:guid}/bed-clear")]
     [RequirePermission(PrintFarmerPermissions.Queue.AcknowledgeBedClear)]
+    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
     [ProducesResponseType(typeof(PrinterBedClearStatusDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
