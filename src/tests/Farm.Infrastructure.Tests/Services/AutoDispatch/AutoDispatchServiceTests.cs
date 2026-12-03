@@ -680,6 +680,75 @@ public sealed class AutoDispatchServiceTests : IDisposable
         result.RequiresFilamentOverride.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData("PETG", FilamentCheckOutcome.Compatible, false)]
+    [InlineData("PLA", FilamentCheckOutcome.Incompatible, true)]
+    public async Task MarkReadyAsync_WhenJobUsesOnlySecondTool_ComparesThatToolsRequiredMaterial(
+        string t1SpoolMaterial,
+        FilamentCheckOutcome expectedOutcome,
+        bool expectedMismatch)
+    {
+        Printer printer = await CreatePrinterAsync();
+        printer.DispatchState = new PrinterDispatchState
+        {
+            PrinterId = printer.Id,
+            AutoDispatchState = AutoDispatchState.PendingReady,
+        };
+        for (int index = 0; index < 2; index++)
+        {
+            _db.Toolheads.Add(new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printer.Id,
+                Name = $"T{index}",
+                Index = index,
+                IsPrimary = index == 0,
+                ToolheadType = ToolheadType.Physical,
+                CurrentSpoolId = 110 + index,
+            });
+        }
+
+        await _db.SaveChangesAsync();
+        PrintJob queuedJob = await CreateQueuedJobAsync(printer, "second-tool-job", queuePosition: 1);
+        queuedJob.RequiredMaterialType = "PLA";
+        queuedJob.RequiredMaterialsPerTool =
+        [
+            new PrintJobToolMaterialRequirement(1, "PETG", null, 50),
+        ];
+        queuedJob.EstimatedFilamentUsage = 50;
+        await _db.SaveChangesAsync();
+        Mock<ISpoolmanService> spoolmanService = new(MockBehavior.Strict);
+        spoolmanService
+            .Setup(service => service.GetSpoolByIdAsync(111, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(111, "T1 spool", t1SpoolMaterial, 800, null, false));
+        var (hubContext, _) = CreateHubContextMockWithProxy();
+        Mock<IJobDispatchService> jobDispatchService = new();
+        jobDispatchService
+            .Setup(dispatch => dispatch.DispatchBedClearConfirmedJobAsync(
+                queuedJob.Id,
+                printer.Id,
+                QueueActorIdentity.AutoDispatch,
+                It.IsAny<string>(),
+                It.IsAny<byte[]>(),
+                It.IsAny<FilamentOverrideAuthorization>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AcceptedDispatch(queuedJob.Id, printer.Id));
+        AutoDispatchService service = new(
+            _db,
+            hubContext.Object,
+            NullLogger<AutoDispatchService>.Instance,
+            spoolmanService: spoolmanService.Object,
+            dispatchTrigger: new Mock<IAutoDispatchTrigger>().Object,
+            jobDispatchService: jobDispatchService.Object);
+
+        AutoDispatchReadyResult result = await service.MarkReadyAsync(printer.Id);
+
+        result.FilamentCheck!.Outcome.Should().Be(expectedOutcome);
+        result.FilamentCheck.MaterialMismatch.Should().Be(expectedMismatch);
+        result.FilamentCheck.RequiredMaterial.Should().Be("PETG");
+        result.FilamentCheck.LoadedMaterial.Should().Be(t1SpoolMaterial);
+    }
+
     [Fact]
     public async Task MarkReadyAsync_WhenMultiToolJobCannotIdentifyToolhead_ReturnsUnknown()
     {

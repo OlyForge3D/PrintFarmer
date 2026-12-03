@@ -57,10 +57,11 @@ public static class FilamentPreflightEvaluator
         var result = new FilamentCheckResult
         {
             RequiredWeightG = job.EstimatedFilamentUsage,
-            RequiredMaterial = job.RequiredMaterialType,
         };
 
         SpoolTarget target = ResolveTargetSpool(printer, toolheads, job);
+        string? requiredMaterial = ResolveRequiredMaterial(job, target.GcodeTool);
+        result.RequiredMaterial = requiredMaterial;
         if (target.UnknownMessage is not null)
         {
             result.Outcome = FilamentCheckOutcome.Unknown;
@@ -114,7 +115,7 @@ public static class FilamentPreflightEvaluator
             result.RemainingWeightG = spool.RemainingWeightG;
             result.LoadedMaterial = spool.Material;
 
-            if (string.IsNullOrWhiteSpace(job.RequiredMaterialType))
+            if (string.IsNullOrWhiteSpace(requiredMaterial))
             {
                 result.Outcome = FilamentCheckOutcome.Unknown;
                 result.Message =
@@ -131,14 +132,14 @@ public static class FilamentPreflightEvaluator
             }
 
             if (!string.Equals(
-                    job.RequiredMaterialType,
+                    requiredMaterial,
                     spool.Material,
                     StringComparison.OrdinalIgnoreCase))
             {
                 result.Outcome = FilamentCheckOutcome.Incompatible;
                 result.MaterialMismatch = true;
                 result.Message =
-                    $"Material mismatch: loaded {spool.Material}, job requires {job.RequiredMaterialType}";
+                    $"Material mismatch: loaded {spool.Material}, job requires {requiredMaterial}";
                 return result;
             }
 
@@ -200,20 +201,26 @@ public static class FilamentPreflightEvaluator
         if (sources.Count == 0)
         {
             return printer.CurrentSpoolId is int legacySpoolId
-                ? new SpoolTarget(legacySpoolId, null)
-                : new SpoolTarget(null, "No spool is assigned to the printer.");
+                ? new SpoolTarget(legacySpoolId, null, null)
+                : new SpoolTarget(null, null, "No spool is assigned to the printer.");
         }
 
-        List<int> usedTools = ParsePerExtruder(job.GcodeFile?.FilamentPerExtruderWeightG)
-            ?.Select((grams, index) => (grams, index))
-            .Where(entry => entry.grams > 0)
-            .Select(entry => entry.index)
-            .ToList() ?? [];
+        // Per-tool material requirements are authoritative about which tools a job uses;
+        // G-code extrusion weights are the fallback for jobs without them.
+        IReadOnlyList<PrintJobToolMaterialRequirement>? perTool = job.RequiredMaterialsPerTool;
+        List<int> usedTools = perTool is { Count: > 0 }
+            ? perTool.Select(r => r.Tool).Where(tool => tool >= 0).Distinct().ToList()
+            : ParsePerExtruder(job.GcodeFile?.FilamentPerExtruderWeightG)
+                ?.Select((grams, index) => (grams, index))
+                .Where(entry => entry.grams > 0)
+                .Select(entry => entry.index)
+                .ToList() ?? [];
 
         Toolhead? target;
         if (usedTools.Count > 1 || (usedTools.Count == 0 && job.GcodeFile?.ExtruderCount is > 1))
         {
             return new SpoolTarget(
+                null,
                 null,
                 "This job uses multiple toolheads, so its spools could not be verified.");
         }
@@ -227,6 +234,7 @@ public static class FilamentPreflightEvaluator
             {
                 return new SpoolTarget(
                     null,
+                    gcodeTool,
                     $"This job uses tool T{gcodeTool}, which is not configured on the printer.");
             }
         }
@@ -236,19 +244,42 @@ public static class FilamentPreflightEvaluator
         }
         else
         {
-            return new SpoolTarget(null, UndeterminedToolheadMessage);
+            return new SpoolTarget(null, null, UndeterminedToolheadMessage);
         }
 
+        int? targetTool = ToolheadIndexMapper.ToFilamentSourceGcodeToolIndex(target, allToolheads);
         int? spoolId = target.CurrentSpoolId ?? (target.IsPrimary ? printer.CurrentSpoolId : null);
         if (spoolId is null)
         {
-            int? targetTool = ToolheadIndexMapper.ToFilamentSourceGcodeToolIndex(target, allToolheads);
             return new SpoolTarget(
                 null,
+                targetTool,
                 $"No spool is assigned to toolhead T{targetTool ?? target.Index}.");
         }
 
-        return new SpoolTarget(spoolId, null);
+        return new SpoolTarget(spoolId, targetTool, null);
+    }
+
+    /// <summary>
+    /// Returns the material the job requires on <paramref name="gcodeTool"/>. Per-tool
+    /// requirements are authoritative when present, so a tool without an entry has no
+    /// known requirement; jobs without per-tool data keep the legacy scalar requirement.
+    /// </summary>
+    private static string? ResolveRequiredMaterial(PrintJob job, int? gcodeTool)
+    {
+        IReadOnlyList<PrintJobToolMaterialRequirement>? perTool = job.RequiredMaterialsPerTool;
+        if (perTool is not { Count: > 0 })
+        {
+            return job.RequiredMaterialType;
+        }
+
+        if (gcodeTool is int tool)
+        {
+            return perTool.FirstOrDefault(r => r.Tool == tool)?.MaterialType;
+        }
+
+        List<string?> materials = perTool.Select(r => r.MaterialType).Distinct().ToList();
+        return materials.Count == 1 ? materials[0] : job.RequiredMaterialType;
     }
 
     private static double[]? ParsePerExtruder(string? json)
@@ -268,7 +299,7 @@ public static class FilamentPreflightEvaluator
         }
     }
 
-    private sealed record SpoolTarget(int? SpoolId, string? UnknownMessage);
+    private sealed record SpoolTarget(int? SpoolId, int? GcodeTool, string? UnknownMessage);
 
     /// <summary>
     /// Produces a stable fingerprint of every operator-visible filament-check field.
