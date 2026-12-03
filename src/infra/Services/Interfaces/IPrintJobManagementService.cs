@@ -234,6 +234,20 @@ public interface IPrintJobManagementService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Dispatches the exact job an operator released through the bed-clear ready gate.
+    /// Identical to <see cref="DispatchReviewedJobAsync"/> except the claim may accept a
+    /// printer still reporting the finished-print <c>Complete</c> state, because the
+    /// operator has confirmed the previous print was removed.
+    /// </summary>
+    Task<QueuedPrintJobDto> DispatchBedClearConfirmedJobAsync(
+        string jobId,
+        string userId,
+        string ifMatchJobRowVersion,
+        byte[] expectedDispatchStateRowVersion,
+        FilamentOverrideAuthorization? filamentOverride,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Dispatches an exact reviewed job with an explicit one-use filament override.
     /// </summary>
     Task<QueuedPrintJobDto> DispatchJobWithFilamentOverrideAsync(

@@ -256,10 +256,22 @@ public sealed class DispatchClaimService(
                 "The printer backend does not advertise a telemetry freshness SLA.");
         }
 
+        // A finished print leaves backends such as PrusaLink reporting a terminal "Complete"
+        // state until the operator clears the printer screen. That state is accepted only when
+        // the bed-clear ready gate confirmed this exact, still-armed dispatch-state revision
+        // (fenced above). Manual dispatch and calibration still require an explicit idle state.
+        bool allowCompletedState =
+            request.BedClearConfirmed &&
+            request.ExpectedDispatchStateRowVersion is { Length: > 0 } &&
+            job.JobKind != JobKind.FilamentCalibration &&
+            (dispatchState.BedPreConfirmed ||
+             dispatchState.AutoDispatchState is AutoDispatchState.PendingReady or AutoDispatchState.Ready);
+
         DispatchClaimResult? telemetryGate = EvaluateTelemetryGates(
             snapshot,
             request.PrinterId,
-            telemetryFreshnessLimit);
+            telemetryFreshnessLimit,
+            allowCompletedState);
         if (telemetryGate is not null)
         {
             await WriteDeniedAuditAsync(request, telemetryGate, job, dispatchState, ct);
@@ -1658,7 +1670,8 @@ public sealed class DispatchClaimService(
     private DispatchClaimResult? EvaluateTelemetryGates(
         PrinterStatusSnapshot? snapshot,
         Guid printerId,
-        TimeSpan telemetryFreshnessLimit)
+        TimeSpan telemetryFreshnessLimit,
+        bool allowCompletedState = false)
     {
         // Every physical start fails closed without authoritative telemetry.
         if (snapshot is null)
@@ -1690,7 +1703,8 @@ public sealed class DispatchClaimService(
                 $"Printer {printerId} is not online per telemetry.");
         }
 
-        if (!IsExplicitlyIdle(snapshot.Status.State))
+        if (!IsExplicitlyIdle(snapshot.Status.State) &&
+            !(allowCompletedState && IsCompletedState(snapshot.Status.State)))
         {
             string busyDetail =
                 $"Printer {printerId} is not in an explicitly idle state per telemetry " +
@@ -1705,6 +1719,9 @@ public sealed class DispatchClaimService(
 
     private static bool IsExplicitlyIdle(string? state) =>
         !string.IsNullOrWhiteSpace(state) && ExplicitIdleStates.Contains(state.Trim());
+
+    private static bool IsCompletedState(string? state) =>
+        string.Equals(state?.Trim(), "Complete", StringComparison.OrdinalIgnoreCase);
 
     private static string BuildBackendFileName(Guid attemptId, string? requestedName)
     {

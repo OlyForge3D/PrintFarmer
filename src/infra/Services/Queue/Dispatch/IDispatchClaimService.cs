@@ -105,6 +105,13 @@ public sealed record DispatchClaimResult(
 /// <param name="FilamentOverride">
 /// Exact-job operator authorization to bypass only the filament gate, or null.
 /// </param>
+/// <param name="BedClearConfirmed">
+/// True only for the ready-gate bed-clear-confirmed start path (operator "Mark Ready" or an
+/// operator bed pre-clear). Together with a fenced <paramref name="ExpectedDispatchStateRowVersion"/>
+/// it lets the claim accept a printer that still reports the finished-print <c>Complete</c>
+/// state, because the operator has confirmed that finished print was removed. It never relaxes
+/// freshness, online, busy, paused, or unknown-state checks.
+/// </param>
 public sealed record DispatchClaimRequest(
     Guid JobId,
     Guid PrinterId,
@@ -113,7 +120,8 @@ public sealed record DispatchClaimRequest(
     string? AcknowledgementIdempotencyKey,
     byte[]? ExpectedJobRowVersion,
     byte[]? ExpectedDispatchStateRowVersion,
-    FilamentOverrideAuthorization? FilamentOverride = null);
+    FilamentOverrideAuthorization? FilamentOverride = null,
+    bool BedClearConfirmed = false);
 
 /// <summary>
 /// Exact-job authorization to bypass only the filament safety gate during an operator-confirmed

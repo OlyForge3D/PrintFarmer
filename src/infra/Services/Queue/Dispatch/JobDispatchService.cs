@@ -175,7 +175,8 @@ public class JobDispatchService(
             ifMatchJobRowVersion,
             expectedDispatchStateRowVersion,
             filamentOverride,
-            ct);
+            ct,
+            bedClearConfirmed: true);
     }
 
     public Task<QueuedPrintJobDto> DispatchJobWithFilamentOverrideAsync(
@@ -217,7 +218,8 @@ public class JobDispatchService(
         string? ifMatchJobRowVersion,
         byte[]? expectedDispatchStateRowVersion,
         FilamentOverrideAuthorization? filamentOverride,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool bedClearConfirmed = false)
     {
         PrintJob? job = await db.PrintJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct)
             ?? throw new InvalidOperationException($"Print job {jobId} not found");
@@ -444,6 +446,17 @@ public class JobDispatchService(
                 reviewedDispatchState?.RowVersion ??
                 expectedDispatchStateRowVersion ??
                 [];
+            if (bedClearConfirmed)
+            {
+                return await printJobManagement.DispatchBedClearConfirmedJobAsync(
+                    jobId.ToString(),
+                    userId,
+                    postAssignmentEtag,
+                    postAssignmentDispatchVersion,
+                    filamentOverride,
+                    ct);
+            }
+
             return await printJobManagement.DispatchReviewedJobAsync(
                 jobId.ToString(),
                 userId,

@@ -395,7 +395,7 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
 
     private void SetupAcceptedDispatch(PrintJob job, Printer printer, bool expectOverride) =>
         _management
-            .Setup(service => service.DispatchReviewedJobAsync(
+            .Setup(service => service.DispatchBedClearConfirmedJobAsync(
                 job.Id.ToString(),
                 It.IsAny<string>(),
                 It.IsAny<string>(),
@@ -416,7 +416,7 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
 
     private void VerifyDispatchedOnce(PrintJob job) =>
         _management.Verify(
-            service => service.DispatchReviewedJobAsync(
+            service => service.DispatchBedClearConfirmedJobAsync(
                 job.Id.ToString(),
                 It.IsAny<string>(),
                 It.IsAny<string>(),

@@ -205,6 +205,94 @@ public sealed class DispatchPhaseIntegrityTests
         result.ErrorCode.Should().Be("telemetry_stale");
     }
 
+    // A finished PrusaLink print reports FINISHED (normalized "Complete") until the operator
+    // clears the printer screen. Only a bed-clear-confirmed claim fenced to an armed ready-gate
+    // dispatch-state revision may start on that terminal state; every other unsafe or
+    // unproven telemetry condition still fails closed.
+    [Theory]
+    [InlineData("Complete", true, true, AutoDispatchState.PendingReady, false, true, 1, null)]
+    [InlineData("complete", true, true, AutoDispatchState.Ready, false, true, 1, null)]
+    [InlineData("Complete", true, true, AutoDispatchState.None, true, true, 1, null)]
+    [InlineData("Complete", false, true, AutoDispatchState.PendingReady, false, true, 1, "printer_busy_telemetry")]
+    [InlineData("Complete", true, false, AutoDispatchState.PendingReady, false, true, 1, "printer_busy_telemetry")]
+    [InlineData("Complete", true, true, AutoDispatchState.None, false, true, 1, "printer_busy_telemetry")]
+    [InlineData("Complete", true, true, AutoDispatchState.Dismissed, false, true, 1, "printer_busy_telemetry")]
+    [InlineData("Printing", true, true, AutoDispatchState.PendingReady, false, true, 1, "printer_busy_telemetry")]
+    [InlineData("Paused", true, true, AutoDispatchState.PendingReady, false, true, 1, "printer_busy_telemetry")]
+    [InlineData("Error", true, true, AutoDispatchState.PendingReady, false, true, 1, "printer_busy_telemetry")]
+    [InlineData("Unknown", true, true, AutoDispatchState.PendingReady, false, true, 1, "printer_busy_telemetry")]
+    [InlineData(null, true, true, AutoDispatchState.PendingReady, false, true, 1, "printer_busy_telemetry")]
+    [InlineData("Complete", true, true, AutoDispatchState.PendingReady, false, false, 1, "printer_offline")]
+    [InlineData("Complete", true, true, AutoDispatchState.PendingReady, false, true, 120, "telemetry_stale")]
+    public async Task AcquireClaimAsync_CompletedTelemetry_AcceptedOnlyForFencedBedClearConfirmation(
+        string? telemetryState,
+        bool bedClearConfirmed,
+        bool fenceDispatchState,
+        AutoDispatchState autoDispatchState,
+        bool bedPreConfirmed,
+        bool isOnline,
+        int observedAgeSeconds,
+        string? expectedErrorCode)
+    {
+        DateTime now = DateTime.UtcNow;
+        FakeTimeProvider clock = new(now);
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        DbContextOptions<AppDbContext> options =
+            new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using var db = new AppDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        ProviderFixture fixture = await SeedFixtureAsync(db, "completed-telemetry");
+        PrinterDispatchState dispatchState = await db.PrinterDispatchStates
+            .SingleAsync(state => state.PrinterId == fixture.PrinterId);
+        dispatchState.AutoDispatchState = autoDispatchState;
+        dispatchState.BedPreConfirmed = bedPreConfirmed;
+        await db.SaveChangesAsync();
+        byte[]? reviewedDispatchVersion = fenceDispatchState
+            ? dispatchState.RowVersion?.ToArray()
+            : null;
+        if (fenceDispatchState)
+        {
+            reviewedDispatchVersion.Should().NotBeNullOrEmpty();
+        }
+
+        DateTime observedAt = now.AddSeconds(-observedAgeSeconds);
+        var snapshots = new Mock<IPrinterStatusSnapshotReader>();
+        snapshots.Setup(reader => reader.GetStatusSnapshot(fixture.PrinterId))
+            .Returns(new PrinterStatusSnapshot(
+                new PrinterStatusDto(fixture.PrinterId, IsOnline: isOnline, State: telemetryState),
+                observedAt,
+                observedAt,
+                "test"));
+        var service = new DispatchClaimService(
+            db,
+            snapshots.Object,
+            new DbOutboxSequenceAllocator(),
+            NullLogger<DispatchClaimService>.Instance,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(TimeSpan.FromMinutes(1)),
+            timeProvider: clock);
+
+        DispatchClaimResult result = await service.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId,
+            fixture.PrinterId,
+            Guid.NewGuid().ToString(),
+            "BedClearConfirmed",
+            null,
+            null,
+            reviewedDispatchVersion,
+            BedClearConfirmed: bedClearConfirmed));
+
+        if (expectedErrorCode is null)
+        {
+            result.Success.Should().BeTrue(result.ErrorDetail);
+        }
+        else
+        {
+            result.Success.Should().BeFalse();
+            result.ErrorCode.Should().Be(expectedErrorCode);
+        }
+    }
+
     private static DispatchClaimRequest Request(ProviderFixture fixture) =>
         new(
             fixture.JobId,

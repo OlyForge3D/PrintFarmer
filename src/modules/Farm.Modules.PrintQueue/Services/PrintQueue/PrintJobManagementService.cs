@@ -1464,6 +1464,7 @@ public class PrintJobManagementService(
             ifMatchJobRowVersion,
             expectedDispatchStateRowVersion: null,
             filamentOverride: null,
+            bedClearConfirmed: false,
             cancellationToken);
 
     /// <inheritdoc />
@@ -1480,6 +1481,24 @@ public class PrintJobManagementService(
             ifMatchJobRowVersion,
             expectedDispatchStateRowVersion,
             filamentOverride,
+            bedClearConfirmed: false,
+            cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<QueuedPrintJobDto> DispatchBedClearConfirmedJobAsync(
+        string jobId,
+        string userId,
+        string ifMatchJobRowVersion,
+        byte[] expectedDispatchStateRowVersion,
+        FilamentOverrideAuthorization? filamentOverride,
+        CancellationToken cancellationToken = default) =>
+        await DispatchJobCoreAsync(
+            jobId,
+            userId,
+            ifMatchJobRowVersion,
+            expectedDispatchStateRowVersion,
+            filamentOverride,
+            bedClearConfirmed: true,
             cancellationToken);
 
     /// <inheritdoc />
@@ -1496,6 +1515,7 @@ public class PrintJobManagementService(
             ifMatchJobRowVersion,
             expectedDispatchStateRowVersion,
             filamentOverride,
+            bedClearConfirmed: false,
             cancellationToken);
 
     private async Task<QueuedPrintJobDto> DispatchJobCoreAsync(
@@ -1504,6 +1524,7 @@ public class PrintJobManagementService(
         string? ifMatchJobRowVersion,
         byte[]? expectedDispatchStateRowVersion,
         FilamentOverrideAuthorization? filamentOverride,
+        bool bedClearConfirmed,
         CancellationToken cancellationToken)
     {
         PrintJob? dispatchJob = null;
@@ -1603,7 +1624,8 @@ public class PrintJobManagementService(
                     null,
                     expectedJobRowVersion,
                     expectedDispatchStateRowVersion,
-                    filamentOverride),
+                    filamentOverride,
+                    BedClearConfirmed: bedClearConfirmed),
                 cancellationToken);
 
             if (!claimResult.Success || claimResult.Attempt is null)
