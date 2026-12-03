@@ -16,7 +16,6 @@ interface MarkBedClearButtonProps {
   printerName: string;
   isOnline: boolean;
   state: string;
-  variant: 'icon' | 'full';
 }
 
 const CONFIRMED_TITLE =
@@ -27,7 +26,6 @@ export function MarkBedClearButton({
   printerName,
   isOnline,
   state,
-  variant,
 }: MarkBedClearButtonProps) {
   const { hasPermission } = useAuth();
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
@@ -63,36 +61,21 @@ export function MarkBedClearButton({
 
   return (
     <>
-      {variant === 'icon' ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => setIsConfirmOpen(true)}
-          disabled={isConfirmed || markBedClear.isPending}
-          className={`h-11 w-11 p-0 ${
-            isConfirmed
-              ? 'text-pf-success-text'
-              : 'text-pf-text-secondary enabled:hover:text-pf-text-primary'
-          }`}
-          aria-label={isConfirmed ? `Bed marked clear for ${printerName}` : `Mark bed clear for ${printerName}`}
-          title={isConfirmed ? CONFIRMED_TITLE : label}
-          iconCenter={<CheckCircle className="h-4 w-4" aria-hidden="true" />}
-        />
-      ) : (
-        <Button
-          type="button"
-          variant={isConfirmed ? 'secondary' : 'primary'}
-          size="sm"
-          onClick={() => setIsConfirmOpen(true)}
-          disabled={isConfirmed || markBedClear.isPending}
-          className="w-full justify-center"
-          title={isConfirmed ? CONFIRMED_TITLE : undefined}
-          iconLeft={<CheckCircle className="h-4 w-4" aria-hidden="true" />}
-        >
-          {label}
-        </Button>
-      )}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={() => setIsConfirmOpen(true)}
+        disabled={isConfirmed || markBedClear.isPending}
+        className={`h-11 w-11 p-0 ${
+          isConfirmed
+            ? 'text-pf-success-text'
+            : 'text-pf-text-secondary enabled:hover:text-pf-text-primary'
+        }`}
+        aria-label={isConfirmed ? `Bed marked clear for ${printerName}` : `Mark bed clear for ${printerName}`}
+        title={isConfirmed ? CONFIRMED_TITLE : label}
+        iconCenter={<CheckCircle className="h-4 w-4" aria-hidden="true" />}
+      />
       <ConfirmationModal
         isOpen={isConfirmOpen}
         title="Mark bed clear?"

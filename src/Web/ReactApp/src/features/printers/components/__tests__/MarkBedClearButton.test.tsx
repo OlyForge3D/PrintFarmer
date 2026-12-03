@@ -37,7 +37,6 @@ function renderButton(props: Partial<Parameters<typeof MarkBedClearButton>[0]> =
         printerName="Core One"
         isOnline
         state="Complete"
-        variant="full"
         {...props}
       />
     </QueryClientProvider>
@@ -87,18 +86,18 @@ describe('MarkBedClearButton', () => {
     });
     renderButton();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear for Core One' }));
     expect(api.markPrinterBedClear).not.toHaveBeenCalled();
     expect(screen.getByText(/build plate on Core One is empty/)).toBeInTheDocument();
 
-    const dialogButtons = screen.getAllByRole('button', { name: 'Mark bed clear' });
-    await userEvent.click(dialogButtons[dialogButtons.length - 1]);
+    const confirmButton = screen.getByRole('button', { name: 'Mark bed clear' });
+    await userEvent.click(confirmButton);
 
     await waitFor(() => expect(api.markPrinterBedClear).toHaveBeenCalledWith('printer-1'));
     await waitFor(() =>
       expect(toast.success).toHaveBeenCalledWith('Bed marked clear — starting the next queued job')
     );
-    expect(await screen.findByRole('button', { name: 'Bed marked clear' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Bed marked clear for Core One' })).toBeDisabled();
   });
 
   it('shows the server error when the confirmation is rejected', async () => {
@@ -107,9 +106,9 @@ describe('MarkBedClearButton', () => {
     );
     renderButton();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    const dialogButtons = screen.getAllByRole('button', { name: 'Mark bed clear' });
-    await userEvent.click(dialogButtons[dialogButtons.length - 1]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear for Core One' }));
+    const confirmButton = screen.getByRole('button', { name: 'Mark bed clear' });
+    await userEvent.click(confirmButton);
 
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
@@ -121,6 +120,6 @@ describe('MarkBedClearButton', () => {
   it('is disabled while a valid confirmation already exists', async () => {
     api.getPrinterBedClear.mockResolvedValue({ ...unconfirmed, confirmed: true });
     renderButton();
-    expect(await screen.findByRole('button', { name: 'Bed marked clear' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Bed marked clear for Core One' })).toBeDisabled();
   });
 });

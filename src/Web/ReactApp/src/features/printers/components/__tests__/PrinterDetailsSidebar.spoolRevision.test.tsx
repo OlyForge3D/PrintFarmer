@@ -55,8 +55,6 @@ vi.mock('@/common/hooks/useSpoolmanConfigured', () => ({
 
 vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchStatus: () => ({ data: undefined }),
-  usePrinterBedClear: () => ({ data: undefined }),
-  useMarkPrinterBedClear: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 vi.mock('@/features/printers/components/PrinterHistoryModal', () => ({ PrinterHistoryModal: () => null }));

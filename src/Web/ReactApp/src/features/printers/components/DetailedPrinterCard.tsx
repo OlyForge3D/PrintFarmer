@@ -435,7 +435,6 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
               printerName={printer.name}
               isOnline={isOnline}
               state={state}
-              variant="icon"
             />
         </div>
         </div>

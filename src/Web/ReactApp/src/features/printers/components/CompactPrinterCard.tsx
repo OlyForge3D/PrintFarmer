@@ -469,7 +469,6 @@ export const CompactPrinterCard = React.memo(function CompactPrinterCard({
             printerName={printer.name}
             isOnline={isOnline}
             state={state}
-            variant="icon"
           />
         </div>
       </div>
