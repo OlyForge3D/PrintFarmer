@@ -52,6 +52,7 @@ import { MmuProtocol } from '@/features/printers/constants/mmuProtocol';
 import { MmuControlBox } from '@/features/printers/components/MmuControlBox';
 import { MaterialLoadout } from '@/features/printers/components/MaterialLoadout';
 import { useAutoDispatchStatus } from '@/features/printers/hooks/useAutoDispatch';
+import { MarkBedClearButton } from '@/features/printers/components/MarkBedClearButton';
 import { Modal } from '@/common/components/modals/Modal';
 import { toast } from 'sonner';
 
@@ -458,6 +459,15 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
         ref={scrollRef}
         className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 bg-pf-sidebar"
       >
+        {printerId && (
+          <MarkBedClearButton
+            printerId={printerId}
+            printerName={printer.name}
+            isOnline={isOnline}
+            state={rawState}
+            variant="full"
+          />
+        )}
         {/* Statistics */}
         <CollapsibleSection
           title="Statistics"

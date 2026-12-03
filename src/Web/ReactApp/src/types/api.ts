@@ -4325,6 +4325,18 @@ export type BedClearAcknowledgementResult =
       detail?: string;
     };
 
+/**
+ * Printer-level operator bed-clear confirmation (GET/POST /api/auto-dispatch/{printerId}/bed-clear).
+ */
+export interface PrinterBedClearStatus {
+  printerId: string;
+  confirmed: boolean;
+  confirmationId?: string | null;
+  confirmedAtUtc?: string | null;
+  confirmedAfterPrintJobId?: string | null;
+  dispatchInitiated: boolean;
+}
+
 // ── Printer Groups ──────────────────────────────────────────────
 
 /**
