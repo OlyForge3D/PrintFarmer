@@ -183,6 +183,14 @@ active lifecycle controls carry the exact job and attempt. No later dispatch may
 claim the printer while that barrier is held. Direct manual-motion uncertainty
 uses the release rules below, not print-start reconciliation.
 
+A queue claim also accepts telemetry state `Complete` (for example Prusa
+`FINISHED`) only when the requesting operator confirmed bed clear for that exact
+job and printer after the printer's most recent tracked terminal print, within
+15 minutes. Either the dispatch-state acknowledgement or a job-bound
+`BedClearEvaluation` qualifies. System actors, older confirmations, or an
+unknown last print keep `printer_busy_telemetry`. Ad-hoc starts still reject
+`Complete`; freshness, online, and database-busy gates are unchanged.
+
 ### Printer materials and spool assignment
 
 Detailed printer cards and the sidebar share one `FilamentSlots` presentation,
