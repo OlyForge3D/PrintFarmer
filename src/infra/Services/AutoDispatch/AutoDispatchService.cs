@@ -4,6 +4,7 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Interfaces;
+using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
@@ -94,6 +95,24 @@ public interface IAutoDispatchService
         Guid printerId,
         string actorSubject,
         byte[] expectedDispatchStateVersion,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Records an operator's printer-level confirmation that the bed of a printer whose
+    /// telemetry reports <c>Complete</c> is clear, without queuing or starting a specific job.
+    /// When auto-dispatch is enabled, the exact queue head is then dispatched through every
+    /// existing gate.
+    /// </summary>
+    Task<PrinterBedClearStatusDto> MarkPrinterBedClearAsync(
+        Guid printerId,
+        string actorSubject,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Gets whether a valid printer-level bed-clear confirmation currently exists.
+    /// </summary>
+    Task<PrinterBedClearStatusDto> GetPrinterBedClearStatusAsync(
+        Guid printerId,
         CancellationToken ct = default);
 
     /// <summary>
@@ -279,6 +298,33 @@ public class AutoDispatchStatusDto
     public string? AttentionMessage { get; set; }
 }
 
+/// <summary>
+/// Printer-level operator bed-clear confirmation state.
+/// </summary>
+public class PrinterBedClearStatusDto
+{
+    public Guid PrinterId { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether a confirmation is currently valid for dispatch.
+    /// </summary>
+    public bool Confirmed { get; set; }
+
+    public Guid? ConfirmationId { get; set; }
+
+    public DateTime? ConfirmedAtUtc { get; set; }
+
+    /// <summary>
+    /// Gets or sets the most recent terminal print the confirmation follows, if any.
+    /// </summary>
+    public Guid? ConfirmedAfterPrintJobId { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether this request started the queue head.
+    /// </summary>
+    public bool DispatchInitiated { get; set; }
+}
+
 public class ReadyGateCheckDto
 {
     public string Name { get; set; } = string.Empty;
@@ -307,7 +353,8 @@ public class AutoDispatchService(
     IDispatchScorer? dispatchScorer = null,
     IFilamentCoverageBroadcaster? coverageBroadcaster = null,
     IJobDispatchService? jobDispatchService = null,
-    TimeProvider? timeProvider = null) : IAutoDispatchService
+    TimeProvider? timeProvider = null,
+    IPrinterStatusSnapshotReader? statusReader = null) : IAutoDispatchService
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
@@ -396,97 +443,7 @@ public class AutoDispatchService(
         // re-evaluate and dispatch the exact current queue head.
         if (printer.DispatchState?.BedPreConfirmed == true)
         {
-            PrintJob reviewedJob = queuedJobs.NextJob!;
-            FilamentCheckResult filamentCheck =
-                await CheckFilamentAsync(printer, reviewedJob, ct);
-            if (filamentCheck.Outcome != FilamentCheckOutcome.Compatible)
-            {
-                logger.LogWarning(
-                    ReadyGateLogPrefix + " Pre-cleared printer {PrinterId} requires explicit filament confirmation for job {JobId}: {Outcome}: {FilamentCheckMessage}",
-                    printerId,
-                    reviewedJob.Id,
-                    filamentCheck.Outcome,
-                    filamentCheck.Message);
-                await RequirePendingReadyConfirmationAsync(printer, ct);
-                return;
-            }
-
-            if (jobDispatchService is null ||
-                reviewedJob.RowVersion is null ||
-                printer.RowVersion is null ||
-                printer.DispatchState.RowVersion is null)
-            {
-                logger.LogWarning(
-                    ReadyGateLogPrefix + " Exact pre-cleared dispatch is unavailable for printer {PrinterId}; requiring operator confirmation",
-                    printerId);
-                await RequirePendingReadyConfirmationAsync(printer, ct);
-                return;
-            }
-
-            byte[] filamentCheckVersion =
-                FilamentPreflightEvaluator.ComputeVersion(filamentCheck);
-            FilamentOverrideAuthorization review = new(
-                filamentCheck.Outcome.ToString(),
-                filamentCheck.Message ?? "Filament is compatible.",
-                filamentCheck.LoadedMaterial,
-                filamentCheck.RequiredMaterial,
-                filamentCheck.RemainingWeightG,
-                filamentCheck.RequiredWeightG,
-                filamentCheckVersion,
-                printer.RowVersion.ToArray(),
-                OverrideApproved: false);
-            try
-            {
-                QueuedPrintJobDto dispatched =
-                    await jobDispatchService.DispatchBedClearConfirmedJobAsync(
-                        reviewedJob.Id,
-                        printerId,
-                        QueueActorIdentity.AutoDispatch,
-                        Convert.ToBase64String(reviewedJob.RowVersion),
-                        printer.DispatchState.RowVersion,
-                        review,
-                        ct);
-                DispatchAttemptOutcome? outcome =
-                    dispatched.DispatchResult?.Outcome;
-                if (outcome is not (
-                        DispatchAttemptOutcome.Accepted or
-                        DispatchAttemptOutcome.Unknown))
-                {
-                    logger.LogWarning(
-                        ReadyGateLogPrefix + " Exact pre-cleared dispatch was not accepted for printer {PrinterId}, job {JobId}: {Outcome}",
-                        printerId,
-                        reviewedJob.Id,
-                        outcome?.ToString() ?? "Unavailable");
-                    await RequirePendingReadyConfirmationAsync(printer, ct);
-                    return;
-                }
-
-                AutoDispatchStatusDto dispatchedStatus =
-                    await BuildStatusDtoAsync(printer, ct);
-                await hub.Clients.Group(
-                        AuthorizedHubGroups.Printer(printerId))
-                    .SendAsync(
-                        AutoDispatchStateChangedEventName,
-                        dispatchedStatus,
-                        ct);
-                if (outcome == DispatchAttemptOutcome.Accepted)
-                {
-                    webhookService?.Enqueue(
-                        AutoDispatchReadyWebhookEventName,
-                        new { printerId, printerName = printer.Name });
-                }
-            }
-            catch (FilamentCheckChangedException ex)
-            {
-                logger.LogWarning(
-                    ReadyGateLogPrefix + " Filament evidence changed before exact pre-cleared dispatch for printer {PrinterId}, job {JobId}: {Outcome}: {FilamentCheckMessage}",
-                    printerId,
-                    reviewedJob.Id,
-                    ex.CurrentCheck.Outcome,
-                    ex.CurrentCheck.Message);
-                await RequirePendingReadyConfirmationAsync(printer, ct);
-            }
-
+            _ = await DispatchConfirmedQueueHeadAsync(printer, queuedJobs.NextJob!, ct);
             return;
         }
 
@@ -500,6 +457,113 @@ public class AutoDispatchService(
         await hub.Clients.Group(AuthorizedHubGroups.Printer(printerId)).SendAsync(AutoDispatchStateChangedEventName, status, ct);
 
         webhookService?.Enqueue(AutoDispatchPendingWebhookEventName, new { printerId, printerName = printer.Name });
+    }
+
+    /// <summary>
+    /// Dispatches the exact current queue head after the bed has been confirmed clear, through
+    /// the reviewed-dispatch path so every scorer, filament, telemetry, and claim gate applies.
+    /// Anything other than a compatible, accepted dispatch returns the printer to PendingReady.
+    /// </summary>
+    /// <returns><see langword="true"/> when the dispatch was accepted or is pending reconciliation.</returns>
+    private async Task<bool> DispatchConfirmedQueueHeadAsync(
+        Printer printer,
+        PrintJob reviewedJob,
+        CancellationToken ct)
+    {
+        Guid printerId = printer.Id;
+        FilamentCheckResult filamentCheck =
+            await CheckFilamentAsync(printer, reviewedJob, ct);
+        if (filamentCheck.Outcome != FilamentCheckOutcome.Compatible)
+        {
+            logger.LogWarning(
+                ReadyGateLogPrefix + " Pre-cleared printer {PrinterId} requires explicit filament confirmation for job {JobId}: {Outcome}: {FilamentCheckMessage}",
+                printerId,
+                reviewedJob.Id,
+                filamentCheck.Outcome,
+                filamentCheck.Message);
+            await RequirePendingReadyConfirmationAsync(printer, ct);
+            return false;
+        }
+
+        if (jobDispatchService is null ||
+            reviewedJob.RowVersion is null ||
+            printer.RowVersion is null ||
+            printer.DispatchState?.RowVersion is null)
+        {
+            logger.LogWarning(
+                ReadyGateLogPrefix + " Exact pre-cleared dispatch is unavailable for printer {PrinterId}; requiring operator confirmation",
+                printerId);
+            await RequirePendingReadyConfirmationAsync(printer, ct);
+            return false;
+        }
+
+        byte[] filamentCheckVersion =
+            FilamentPreflightEvaluator.ComputeVersion(filamentCheck);
+        FilamentOverrideAuthorization review = new(
+            filamentCheck.Outcome.ToString(),
+            filamentCheck.Message ?? "Filament is compatible.",
+            filamentCheck.LoadedMaterial,
+            filamentCheck.RequiredMaterial,
+            filamentCheck.RemainingWeightG,
+            filamentCheck.RequiredWeightG,
+            filamentCheckVersion,
+            printer.RowVersion.ToArray(),
+            OverrideApproved: false);
+        try
+        {
+            QueuedPrintJobDto dispatched =
+                await jobDispatchService.DispatchBedClearConfirmedJobAsync(
+                    reviewedJob.Id,
+                    printerId,
+                    QueueActorIdentity.AutoDispatch,
+                    Convert.ToBase64String(reviewedJob.RowVersion),
+                    printer.DispatchState!.RowVersion,
+                    review,
+                    ct);
+            DispatchAttemptOutcome? outcome =
+                dispatched.DispatchResult?.Outcome;
+            if (outcome is not (
+                    DispatchAttemptOutcome.Accepted or
+                    DispatchAttemptOutcome.Unknown))
+            {
+                logger.LogWarning(
+                    ReadyGateLogPrefix + " Exact pre-cleared dispatch was not accepted for printer {PrinterId}, job {JobId}: {Outcome}",
+                    printerId,
+                    reviewedJob.Id,
+                    outcome?.ToString() ?? "Unavailable");
+                await RequirePendingReadyConfirmationAsync(printer, ct);
+                return false;
+            }
+
+            AutoDispatchStatusDto dispatchedStatus =
+                await BuildStatusDtoAsync(printer, ct);
+            await hub.Clients.Group(
+                    AuthorizedHubGroups.Printer(printerId))
+                .SendAsync(
+                    AutoDispatchStateChangedEventName,
+                    dispatchedStatus,
+                    ct);
+            if (outcome == DispatchAttemptOutcome.Accepted)
+            {
+                webhookService?.Enqueue(
+                    AutoDispatchReadyWebhookEventName,
+                    new { printerId, printerName = printer.Name });
+            }
+
+            return true;
+        }
+        catch (FilamentCheckChangedException ex)
+        {
+            logger.LogWarning(
+                ReadyGateLogPrefix + " Filament evidence changed before exact pre-cleared dispatch for printer {PrinterId}, job {JobId}: {Outcome}: {FilamentCheckMessage}",
+                printerId,
+                reviewedJob.Id,
+                ex.CurrentCheck.Outcome,
+                ex.CurrentCheck.Message);
+            await RequirePendingReadyConfirmationAsync(printer, ct);
+        }
+
+        return false;
     }
 
     private async Task RequirePendingReadyConfirmationAsync(
@@ -987,6 +1051,7 @@ public class AutoDispatchService(
         db.BedClearEvaluations.Add(sample);
         try
         {
+            await PrinterBedClearConfirmation.StampAsync(db, sample, ct);
             await db.SaveChangesAsync(ct);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -1125,6 +1190,132 @@ public class AutoDispatchService(
 
         return status;
     }
+
+    public async Task<PrinterBedClearStatusDto> MarkPrinterBedClearAsync(
+        Guid printerId,
+        string actorSubject,
+        CancellationToken ct = default)
+    {
+        Printer printer = await db.Printers
+            .Include(p => p.DispatchState)
+            .FirstOrDefaultAsync(p => p.Id == printerId, ct)
+            ?? throw new KeyNotFoundException($"Printer {printerId} not found");
+
+        if (!PrinterBedClearConfirmation.IsOperatorSubject(actorSubject))
+        {
+            throw new InvalidOperationException(
+                "Only an operator can confirm that a printer bed is clear.");
+        }
+
+        bool hasOccupyingJob = await db.PrintJobs
+            .WhereOccupiesPrinter()
+            .AnyAsync(j => j.AssignedPrinterId == printerId, ct);
+        if (hasOccupyingJob)
+        {
+            throw new InvalidOperationException(
+                $"Cannot mark the bed clear while a job occupies printer {printer.Name}.");
+        }
+
+        DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+        PrinterStatusSnapshot? snapshot = statusReader?.GetStatusSnapshot(printerId);
+        if (!IsFreshCompleteSnapshot(snapshot, now))
+        {
+            throw new InvalidOperationException(
+                $"Printer {printer.Name} must be online with fresh telemetry reporting Complete to mark the bed clear.");
+        }
+
+        var confirmation = new BedClearEvaluation
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printerId,
+            PrintJobId = null,
+            BedTypeId = printer.BedTypeId,
+            SourceAcknowledgementId = Guid.NewGuid(),
+            AcknowledgedBySubject = actorSubject,
+            AcknowledgedAtUtc = now,
+            CreatedAtUtc = now,
+        };
+        await PrinterBedClearConfirmation.StampAsync(db, confirmation, ct);
+        db.BedClearEvaluations.Add(confirmation);
+        _ = QueueAuditWriter.Add(
+            db,
+            actorSubject,
+            QueueAuditOperations.SafetyOverride,
+            QueueAuditOutcomes.Success,
+            nameof(Printer),
+            resourceId: printerId,
+            printerId: printerId,
+            reasonCode: "printer_bed_clear_confirmed",
+            dispatchStateRowVersion: printer.DispatchState?.RowVersion,
+            detail: new
+            {
+                confirmationId = confirmation.Id,
+                confirmedAfterPrintJobId = confirmation.ConfirmedAfterPrintJobId,
+            },
+            timeProvider: _timeProvider);
+        await db.SaveChangesAsync(ct);
+
+        logger.LogInformation(
+            ReadyGateLogPrefix + " Operator {ActorSubject} confirmed the bed clear on printer {PrinterId} after print {PrintJobId}",
+            actorSubject,
+            printerId,
+            confirmation.ConfirmedAfterPrintJobId);
+
+        bool dispatchInitiated = false;
+        if (printer.AutoDispatchEnabled)
+        {
+            QueuedJobSelection queuedJobs =
+                await GetQueuedJobSelectionAsync(printerId, includeGcodeFile: true, ct);
+            if (queuedJobs.NextJob is { JobKind: not JobKind.FilamentCalibration } nextJob)
+            {
+                dispatchInitiated = await DispatchConfirmedQueueHeadAsync(printer, nextJob, ct);
+            }
+        }
+
+        return ToBedClearStatus(printerId, confirmation, dispatchInitiated);
+    }
+
+    public async Task<PrinterBedClearStatusDto> GetPrinterBedClearStatusAsync(
+        Guid printerId,
+        CancellationToken ct = default)
+    {
+        if (!await db.Printers.AnyAsync(p => p.Id == printerId, ct))
+        {
+            throw new KeyNotFoundException($"Printer {printerId} not found");
+        }
+
+        DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+        PrinterStatusSnapshot? snapshot = statusReader?.GetStatusSnapshot(printerId);
+        BedClearEvaluation? confirmation = IsFreshCompleteSnapshot(snapshot, now)
+            ? await PrinterBedClearConfirmation.FindValidAsync(db, printerId, snapshot, now, ct)
+            : null;
+        return ToBedClearStatus(printerId, confirmation, dispatchInitiated: false);
+    }
+
+    private static bool IsFreshCompleteSnapshot(PrinterStatusSnapshot? snapshot, DateTime utcNow)
+    {
+        DateTime? observedAt = snapshot?.ObservedAtUtc ?? snapshot?.LastSeenAtUtc;
+        return snapshot is not null &&
+               snapshot.Status.IsOnline &&
+               PrinterBedClearConfirmation.IsCompleteState(snapshot.Status.State) &&
+               observedAt is DateTime observed &&
+               observed <= utcNow &&
+               utcNow - observed <= PrinterStatusFreshness.MaximumAge;
+    }
+
+    private static PrinterBedClearStatusDto ToBedClearStatus(
+        Guid printerId,
+        BedClearEvaluation? confirmation,
+        bool dispatchInitiated) =>
+        new()
+        {
+            PrinterId = printerId,
+            Confirmed = confirmation is not null,
+            ConfirmationId = confirmation?.Id,
+            ConfirmedAtUtc = confirmation?.AcknowledgedAtUtc,
+            ConfirmedAfterPrintJobId = confirmation?.ConfirmedAfterPrintJobId,
+            DispatchInitiated = dispatchInitiated,
+        };
 
     public async Task<AutoDispatchStatusDto> GetStatusAsync(Guid printerId, CancellationToken ct = default)
     {

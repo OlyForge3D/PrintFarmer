@@ -27,10 +27,6 @@ public sealed class DispatchClaimService(
     ISpoolmanService? spoolmanService = null,
     TimeProvider? timeProvider = null) : IDispatchClaimService
 {
-    // Post-print state (e.g. Prusa FINISHED). Never idle on its own; see
-    // HasPostCompletionBedClearConfirmationAsync.
-    private const string CompleteTelemetryState = "Complete";
-
     private static readonly HashSet<string> ExplicitIdleStates = new(StringComparer.OrdinalIgnoreCase)
     {
         "idle",
@@ -38,8 +34,6 @@ public sealed class DispatchClaimService(
         "standby",
         "operational",
     };
-
-    private static readonly TimeSpan CompleteStateConfirmationMaxAge = TimeSpan.FromMinutes(15);
 
     private readonly AppDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
     private readonly IPrinterStatusSnapshotReader _statusReader = statusReader ?? throw new ArgumentNullException(nameof(statusReader));
@@ -267,16 +261,23 @@ public sealed class DispatchClaimService(
             request.PrinterId,
             telemetryFreshnessLimit);
         if (telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
-            IsCompleteState(snapshot!.Status.State) &&
-            await HasPostCompletionBedClearConfirmationAsync(job, dispatchState, request, ct))
-        {
-            // A printer that reports "Complete" still has the finished print on the bed. It is
-            // dispatchable only after the requesting operator confirmed the bed is clear for this
-            // job, and that confirmation must post-date the printer's most recent terminal print.
-            _logger.LogInformation(
-                "Accepting telemetry state Complete for printer {PrinterId} job {JobId}: operator bed-clear confirmation post-dates the last terminal print",
+            PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State) &&
+            await PrinterBedClearConfirmation.FindValidAsync(
+                _db,
                 request.PrinterId,
-                request.JobId);
+                snapshot,
+                _timeProvider.GetUtcNow().UtcDateTime,
+                ct) is BedClearEvaluation confirmation)
+        {
+            // A printer that reports "Complete" may still have the finished print on the bed. It
+            // is dispatchable only while an operator's printer-level bed-clear confirmation remains
+            // valid: recorded after the latest terminal print, within the current uninterrupted
+            // Complete telemetry epoch. Freshness and online gates above still apply.
+            _logger.LogInformation(
+                "Accepting telemetry state Complete for printer {PrinterId} job {JobId}: operator bed-clear confirmation {ConfirmationId} is valid",
+                request.PrinterId,
+                request.JobId,
+                confirmation.Id);
             telemetryGate = null;
         }
 
@@ -1725,71 +1726,6 @@ public sealed class DispatchClaimService(
 
     private static bool IsExplicitlyIdle(string? state) =>
         !string.IsNullOrWhiteSpace(state) && ExplicitIdleStates.Contains(state.Trim());
-
-    private static bool IsCompleteState(string? state) =>
-        string.Equals(state?.Trim(), CompleteTelemetryState, StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Returns whether the requesting operator recorded a bed-clear confirmation for this job
-    /// and printer after the printer's most recent terminal print. Fails closed when no
-    /// terminal print is known, when the actor is a system identity, or when the confirmation
-    /// is older than <see cref="CompleteStateConfirmationMaxAge"/>.
-    /// </summary>
-    private async Task<bool> HasPostCompletionBedClearConfirmationAsync(
-        PrintJob job,
-        PrinterDispatchState dispatchState,
-        DispatchClaimRequest request,
-        CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(request.ActorSubject) ||
-            QueueActorIdentity.IsTrustedSystemActor(request.ActorSubject))
-        {
-            return false;
-        }
-
-        DateTime? lastTerminalAt = await _db.PrintJobs
-            .AsNoTracking()
-            .Where(candidate =>
-                candidate.AssignedPrinterId == request.PrinterId &&
-                candidate.Id != job.Id &&
-                candidate.ActualStartTime != null &&
-                (candidate.Status == PrintJobStatus.Completed ||
-                 candidate.Status == PrintJobStatus.Failed ||
-                 candidate.Status == PrintJobStatus.Cancelled))
-            .Select(candidate => (DateTime?)(candidate.ActualEndTime ?? candidate.UpdatedAt))
-            .MaxAsync(ct);
-        if (lastTerminalAt is null)
-        {
-            return false;
-        }
-
-        DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
-        DateTime oldestAccepted = now - CompleteStateConfirmationMaxAge;
-        DateTime confirmedAfter = lastTerminalAt.Value > oldestAccepted
-            ? lastTerminalAt.Value
-            : oldestAccepted;
-
-        if (dispatchState.AcknowledgedJobId == job.Id &&
-            string.Equals(dispatchState.AcknowledgedBySubject, request.ActorSubject, StringComparison.Ordinal) &&
-            dispatchState.AcknowledgedAtUtc is DateTime acknowledgedAt &&
-            acknowledgedAt > confirmedAfter &&
-            acknowledgedAt <= now &&
-            dispatchState.AcknowledgementExpiresAtUtc > now)
-        {
-            return true;
-        }
-
-        return await _db.BedClearEvaluations
-            .AsNoTracking()
-            .AnyAsync(
-                evaluation =>
-                    evaluation.PrinterId == request.PrinterId &&
-                    evaluation.PrintJobId == job.Id &&
-                    evaluation.AcknowledgedBySubject == request.ActorSubject &&
-                    evaluation.AcknowledgedAtUtc > confirmedAfter &&
-                    evaluation.AcknowledgedAtUtc <= now,
-                ct);
-    }
 
     private static string BuildBackendFileName(Guid attemptId, string? requestedName)
     {

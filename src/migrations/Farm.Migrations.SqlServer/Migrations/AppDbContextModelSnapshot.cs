@@ -17,7 +17,7 @@ namespace Farm.Migrations.SqlServer.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -407,6 +407,12 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<DateTime?>("CapturedAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<Guid?>("ConfirmedAfterPrintJobId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("ConfirmsPrinterBedClear")
+                        .HasColumnType("bit");
+
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime2");
 
@@ -484,6 +490,9 @@ namespace Farm.Migrations.SqlServer.Migrations
 
                     b.HasIndex("State")
                         .HasDatabaseName("IX_BedClearEvaluations_State");
+
+                    b.HasIndex("PrinterId", "ConfirmsPrinterBedClear", "AcknowledgedAtUtc")
+                        .HasDatabaseName("IX_BedClearEvaluations_PrinterConfirmation");
 
                     b.HasIndex("PrinterId", "CameraId", "BedTypeId", "IsActiveReference", "GroundTruth")
                         .HasDatabaseName("IX_BedClearEvaluations_ReferenceScope");
