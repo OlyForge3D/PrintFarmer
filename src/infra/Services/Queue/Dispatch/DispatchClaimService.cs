@@ -4,6 +4,7 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.Spoolman;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -25,7 +26,8 @@ public sealed class DispatchClaimService(
     IStoredGcodeIntegrityVerifier? integrityVerifier = null,
     IQueueResourceAuthorizationService? resourceAuthorization = null,
     ISpoolmanService? spoolmanService = null,
-    TimeProvider? timeProvider = null) : IDispatchClaimService
+    TimeProvider? timeProvider = null,
+    IFilamentCoverageSpoolResolver? spoolResolver = null) : IDispatchClaimService
 {
     private static readonly HashSet<string> ExplicitIdleStates = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -49,6 +51,7 @@ public sealed class DispatchClaimService(
         resourceAuthorization;
 
     private readonly ISpoolmanService? _spoolmanService = spoolmanService;
+    private readonly IFilamentCoverageSpoolResolver? _spoolResolver = spoolResolver;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />
@@ -131,7 +134,9 @@ public sealed class DispatchClaimService(
             FilamentCheckResult currentCheck =
                 await FilamentPreflightEvaluator.CheckAsync(
                     printer,
+                    printer.Toolheads.ToList(),
                     job,
+                    _spoolResolver,
                     _spoolmanService,
                     _logger,
                     ct);
@@ -610,11 +615,13 @@ public sealed class DispatchClaimService(
             {
                 Printer? currentPrinter = await _db.Printers
                     .AsNoTracking()
+                    .Include(candidate => candidate.Toolheads)
                     .FirstOrDefaultAsync(
                         candidate => candidate.Id == request.PrinterId,
                         ct);
                 PrintJob? currentJob = await _db.PrintJobs
                     .AsNoTracking()
+                    .Include(candidate => candidate.GcodeFile)
                     .FirstOrDefaultAsync(
                         candidate => candidate.Id == request.JobId,
                         ct);
@@ -623,7 +630,9 @@ public sealed class DispatchClaimService(
                     FilamentCheckResult currentCheck =
                         await FilamentPreflightEvaluator.CheckAsync(
                             currentPrinter,
+                            currentPrinter.Toolheads.ToList(),
                             currentJob,
+                            _spoolResolver,
                             _spoolmanService,
                             _logger,
                             ct);

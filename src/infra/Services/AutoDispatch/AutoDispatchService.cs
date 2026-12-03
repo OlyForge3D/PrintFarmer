@@ -307,7 +307,8 @@ public class AutoDispatchService(
     IDispatchScorer? dispatchScorer = null,
     IFilamentCoverageBroadcaster? coverageBroadcaster = null,
     IJobDispatchService? jobDispatchService = null,
-    TimeProvider? timeProvider = null) : IAutoDispatchService
+    TimeProvider? timeProvider = null,
+    IFilamentCoverageSpoolResolver? spoolResolver = null) : IAutoDispatchService
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
@@ -1760,10 +1761,18 @@ public class AutoDispatchService(
     }
 
     private async Task<FilamentCheckResult> CheckFilamentAsync(Printer printer, PrintJob nextJob, CancellationToken ct)
-        => await FilamentPreflightEvaluator.CheckAsync(
+    {
+        List<Toolhead> toolheads = await db.Toolheads
+            .AsNoTracking()
+            .Where(toolhead => toolhead.PrinterId == printer.Id)
+            .ToListAsync(ct);
+        return await FilamentPreflightEvaluator.CheckAsync(
             printer,
+            toolheads,
             nextJob,
+            spoolResolver,
             spoolmanService,
             logger,
             ct);
+    }
 }
