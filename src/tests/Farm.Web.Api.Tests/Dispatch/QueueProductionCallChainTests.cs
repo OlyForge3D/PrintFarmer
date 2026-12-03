@@ -234,6 +234,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 candidate => candidate.Id == fixture.PrinterId);
             printer.CurrentMaterial = "PLA";
             printer.CurrentSpoolId = 42;
+            // Unbind the fixture's primary toolhead so the scalar spool is the effective one.
+            foreach (Toolhead toolhead in await seed.Toolheads
+                .Where(candidate => candidate.PrinterId == fixture.PrinterId)
+                .ToListAsync())
+            {
+                toolhead.CurrentSpoolId = null;
+            }
             await seed.SaveChangesAsync();
         }
 
@@ -276,7 +283,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             FilamentCheckResult reviewedCheck =
                 await FilamentPreflightEvaluator.CheckAsync(
                     reviewedPrinter,
+                    await claimContext.Toolheads.AsNoTracking()
+                        .Where(candidate => candidate.PrinterId == fixture.PrinterId).ToListAsync(),
                     reviewedJob,
+                    spoolResolver: null,
                     spoolmanService.Object,
                     NullLogger.Instance,
                     CancellationToken.None);
@@ -332,6 +342,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             Printer printer = await seed.Printers.SingleAsync(
                 candidate => candidate.Id == fixture.PrinterId);
             printer.CurrentSpoolId = 42;
+            // Unbind the fixture's primary toolhead so the scalar spool is the effective one.
+            foreach (Toolhead toolhead in await seed.Toolheads
+                .Where(candidate => candidate.PrinterId == fixture.PrinterId)
+                .ToListAsync())
+            {
+                toolhead.CurrentSpoolId = null;
+            }
             await seed.SaveChangesAsync();
         }
 
@@ -364,7 +381,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         FilamentCheckResult reviewedCheck =
             await FilamentPreflightEvaluator.CheckAsync(
                 reviewedPrinter,
+                await claimContext.Toolheads.AsNoTracking()
+                    .Where(candidate => candidate.PrinterId == fixture.PrinterId).ToListAsync(),
                 reviewedJob,
+                spoolResolver: null,
                 spoolmanService.Object,
                 NullLogger.Instance,
                 CancellationToken.None);
@@ -416,6 +436,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             Printer printer = await seed.Printers.SingleAsync(
                 candidate => candidate.Id == fixture.PrinterId);
             printer.CurrentSpoolId = 42;
+            // Unbind the fixture's primary toolhead so the scalar spool is the effective one.
+            foreach (Toolhead toolhead in await seed.Toolheads
+                .Where(candidate => candidate.PrinterId == fixture.PrinterId)
+                .ToListAsync())
+            {
+                toolhead.CurrentSpoolId = null;
+            }
             await seed.SaveChangesAsync();
         }
 
@@ -442,7 +469,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             FilamentCheckResult reviewedCheck =
                 await FilamentPreflightEvaluator.CheckAsync(
                     reviewedPrinter,
+                    await reviewContext.Toolheads.AsNoTracking()
+                        .Where(candidate => candidate.PrinterId == fixture.PrinterId).ToListAsync(),
                     reviewedJob,
+                    spoolResolver: null,
                     spoolmanService.Object,
                     NullLogger.Instance,
                     CancellationToken.None);
