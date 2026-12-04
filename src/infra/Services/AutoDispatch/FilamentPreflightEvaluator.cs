@@ -30,7 +30,7 @@ public static class FilamentPreflightEvaluator
     /// <param name="printer">Printer being dispatched to.</param>
     /// <param name="toolheads">
     /// Every configured toolhead row for <paramref name="printer"/>. Passed explicitly so a caller
-    /// cannot silently fall back to the legacy printer-level spool by forgetting to load them.
+    /// cannot silently miss the loaded spool by forgetting to load them.
     /// </param>
     /// <param name="job">Exact job under review, with its G-code file when available.</param>
     /// <param name="spoolResolver">
@@ -59,7 +59,7 @@ public static class FilamentPreflightEvaluator
             RequiredWeightG = job.EstimatedFilamentUsage,
         };
 
-        SpoolTarget target = ResolveTargetSpool(printer, toolheads, job);
+        SpoolTarget target = ResolveTargetSpool(toolheads, job);
         string? requiredMaterial = ResolveRequiredMaterial(job, target.GcodeTool);
         result.RequiredMaterial = requiredMaterial;
         if (target.UnknownMessage is not null)
@@ -188,7 +188,6 @@ public static class FilamentPreflightEvaluator
     /// instead of guessing when the job's toolhead cannot be identified.
     /// </summary>
     private static SpoolTarget ResolveTargetSpool(
-        Printer printer,
         IReadOnlyCollection<Toolhead> toolheads,
         PrintJob job)
     {
@@ -197,11 +196,11 @@ public static class FilamentPreflightEvaluator
             .Where(t => ToolheadIndexMapper.IsFilamentSource(t, allToolheads))
             .ToList();
 
-        // Printers without materialized filament sources keep the legacy printer-level spool.
+        // Printers without materialized filament sources use the active toolhead's spool.
         if (sources.Count == 0)
         {
-            return printer.CurrentSpoolId is int legacySpoolId
-                ? new SpoolTarget(legacySpoolId, null, null)
+            return PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(allToolheads) is int activeSpoolId
+                ? new SpoolTarget(activeSpoolId, null, null)
                 : new SpoolTarget(null, null, "No spool is assigned to the printer.");
         }
 
@@ -248,7 +247,7 @@ public static class FilamentPreflightEvaluator
         }
 
         int? targetTool = ToolheadIndexMapper.ToFilamentSourceGcodeToolIndex(target, allToolheads);
-        int? spoolId = PrinterLoadedSpoolResolver.ResolveToolheadSpoolId(target, printer.CurrentSpoolId);
+        int? spoolId = target.CurrentSpoolId;
         if (spoolId is null)
         {
             return new SpoolTarget(

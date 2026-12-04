@@ -531,10 +531,15 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
     }
 
     /// <inheritdoc/>
-    public async Task<Printer?> FindByCurrentSpoolIdAsync(int spoolId, CancellationToken ct)
+    public async Task<IReadOnlyList<Toolhead>> FindToolheadsByCurrentSpoolIdAsync(int spoolId, CancellationToken ct)
     {
-        return await _db.Printers
-            .FirstOrDefaultAsync(p => p.CurrentSpoolId == spoolId, ct)
+        return await _db.Set<Toolhead>()
+            .AsNoTracking()
+            .Include(t => t.Printer)
+            .Where(t => t.CurrentSpoolId == spoolId)
+            .OrderBy(t => t.PrinterId)
+            .ThenBy(t => t.Index)
+            .ToListAsync(ct)
             .ConfigureAwait(false);
     }
 

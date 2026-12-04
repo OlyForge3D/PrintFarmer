@@ -185,7 +185,15 @@ public class PrintJobManagementServiceQueuePositionTests
         Printer printer = await db.Printers.SingleAsync(value => value.Id == printerId);
         printer.AutoDispatchEnabled = true;
         printer.IsAvailable = true;
-        printer.CurrentSpoolId = 42;
+        _ = db.Toolheads.Add(new Toolhead
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printerId,
+            Name = "Extruder 1",
+            Index = 0,
+            IsPrimary = true,
+            CurrentSpoolId = 42,
+        });
         printer.DispatchState = new PrinterDispatchState
         {
             PrinterId = printerId,

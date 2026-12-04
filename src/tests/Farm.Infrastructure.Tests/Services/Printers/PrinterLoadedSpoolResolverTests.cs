@@ -14,105 +14,47 @@ using Xunit;
 namespace Farm.Infrastructure.Tests.Services.Printers;
 
 /// <summary>
-/// The printer summary spool (<c>PrinterDto.spoolInfo</c>), which start-print validation reads,
-/// must agree with the toolhead-level assignment shown in the Materials panel. Previously it was
-/// built from <see cref="Printer.CurrentSpoolId"/> only, so a spool loaded on the primary toolhead
-/// produced a false "No Spool Loaded" warning.
+/// <see cref="Toolhead.CurrentSpoolId"/> is the single source of truth for loaded spools. The
+/// printer summary spool (<c>PrinterDto.spoolInfo</c>), which start-print validation reads, is
+/// derived from the active toolhead so a spool loaded only on the primary toolhead no longer
+/// produces a false "No Spool Loaded" warning (issue #3947).
 /// </summary>
 public sealed class PrinterLoadedSpoolResolverTests
 {
     [Fact]
-    public void ResolveToolheadSpoolId_PrefersToolheadSpool()
+    public void ResolvePrinterSpoolId_NullToolheads_ReturnsNull()
     {
-        Toolhead toolhead = Physical(0, isPrimary: true, spoolId: 110);
-
-        PrinterLoadedSpoolResolver.ResolveToolheadSpoolId(toolhead, printerSpoolId: 7).Should().Be(110);
+        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(toolheads: null).Should().BeNull();
     }
 
     [Fact]
-    public void ResolveToolheadSpoolId_PrimaryWithoutSpool_FallsBackToPrinterSpool()
+    public void ResolvePrinterSpoolId_NoToolheads_ReturnsNull()
     {
-        Toolhead toolhead = Physical(0, isPrimary: true, spoolId: null);
-
-        PrinterLoadedSpoolResolver.ResolveToolheadSpoolId(toolhead, printerSpoolId: 7).Should().Be(7);
+        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(toolheads: []).Should().BeNull();
     }
 
     [Fact]
-    public void ResolveToolheadSpoolId_NonPrimaryWithoutSpool_DoesNotInheritPrinterSpool()
+    public void ResolvePrinterSpoolId_SingleToolheadSpool_UsesToolheadSpool()
     {
-        Toolhead toolhead = Physical(1, isPrimary: false, spoolId: null);
-
-        PrinterLoadedSpoolResolver.ResolveToolheadSpoolId(toolhead, printerSpoolId: 7).Should().BeNull();
-    }
-
-    [Fact]
-    public void ResolvePrinterSpoolId_NullToolheads_UsesPrinterSpool()
-    {
-        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printerSpoolId: 7, toolheads: null).Should().Be(7);
-    }
-
-    [Fact]
-    public void ResolvePrinterSpoolId_NoToolheads_UsesPrinterSpool()
-    {
-        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printerSpoolId: 7, toolheads: []).Should().Be(7);
-    }
-
-    [Fact]
-    public void ResolvePrinterSpoolId_SingleToolheadSpoolWithoutPrinterSpool_UsesToolheadSpool()
-    {
-        // The production col1 shape: printer-level spool null, spool 110 on the primary toolhead.
         int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
-            printerSpoolId: null,
             [Physical(0, isPrimary: true, spoolId: 110)]);
 
         resolved.Should().Be(110);
     }
 
     [Fact]
-    public void ResolvePrinterSpoolId_SingleToolheadWithoutSpool_UsesPrinterSpool()
+    public void ResolvePrinterSpoolId_NoSpoolLoaded_ReturnsNull()
     {
         int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
-            printerSpoolId: 7,
-            [Physical(0, isPrimary: true, spoolId: null)]);
-
-        resolved.Should().Be(7);
-    }
-
-    [Fact]
-    public void ResolvePrinterSpoolId_SingleToolheadSpool_WinsOverPrinterSpool()
-    {
-        int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
-            printerSpoolId: 7,
-            [Physical(0, isPrimary: true, spoolId: 110)]);
-
-        resolved.Should().Be(110);
-    }
-
-    [Fact]
-    public void ResolvePrinterSpoolId_NoSpoolAnywhere_ReturnsNull()
-    {
-        int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
-            printerSpoolId: null,
             [Physical(0, isPrimary: true, spoolId: null)]);
 
         resolved.Should().BeNull();
     }
 
     [Fact]
-    public void ResolvePrinterSpoolId_MultipleSources_PrefersPrinterSpool()
+    public void ResolvePrinterSpoolId_MultipleSources_UsesPrimarySourceSpool()
     {
         int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
-            printerSpoolId: 7,
-            [Physical(0, isPrimary: true, spoolId: 110), Physical(1, isPrimary: false, spoolId: 220)]);
-
-        resolved.Should().Be(7);
-    }
-
-    [Fact]
-    public void ResolvePrinterSpoolId_MultipleSourcesWithoutPrinterSpool_UsesPrimarySourceSpool()
-    {
-        int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
-            printerSpoolId: null,
             [Physical(1, isPrimary: false, spoolId: 220), Physical(0, isPrimary: true, spoolId: 110)]);
 
         resolved.Should().Be(110);
@@ -123,10 +65,18 @@ public sealed class PrinterLoadedSpoolResolverTests
     {
         // Choosing a secondary tool's spool as the printer summary would be a guess; leave it unset.
         int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
-            printerSpoolId: null,
             [Physical(0, isPrimary: true, spoolId: null), Physical(1, isPrimary: false, spoolId: 220)]);
 
         resolved.Should().BeNull();
+    }
+
+    [Fact]
+    public void ResolvePrinterSpoolId_MultipleSourcesWithoutPrimaryFlag_UsesLowestIndex()
+    {
+        int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
+            [Physical(1, isPrimary: false, spoolId: 220), Physical(0, isPrimary: false, spoolId: 110)]);
+
+        resolved.Should().Be(110);
     }
 
     [Fact]
@@ -134,7 +84,6 @@ public sealed class PrinterLoadedSpoolResolverTests
     {
         // With MMU gates, the physical hotend is not a filament source; gate 1 is.
         int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
-            printerSpoolId: null,
             [
                 Physical(0, isPrimary: true, spoolId: 999),
                 new Toolhead { Index = 1, ToolheadType = ToolheadType.MmuGate, CurrentSpoolId = 55 },
@@ -144,18 +93,25 @@ public sealed class PrinterLoadedSpoolResolverTests
     }
 
     [Fact]
+    public void ResolveActiveSpoolToolhead_ReturnsSoleFilamentSource()
+    {
+        Toolhead gate = new() { Index = 1, ToolheadType = ToolheadType.MmuGate };
+
+        PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead([Physical(0, isPrimary: true, spoolId: null), gate])
+            .Should().BeSameAs(gate);
+    }
+
+    [Fact]
     public void ResolvePrinterSpoolId_PrinterOverload_ReadsPrinterToolheads()
     {
         Printer printer = new()
         {
             Id = Guid.NewGuid(),
-            CurrentSpoolId = null,
             Toolheads = [Physical(0, isPrimary: true, spoolId: 110)],
         };
 
         PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer).Should().Be(110);
     }
-
     [Fact]
     public async Task ManagedSpoolProvider_ToolheadOnlySpool_ReportsActiveSpool()
     {
@@ -170,7 +126,6 @@ public sealed class PrinterLoadedSpoolResolverTests
         {
             Id = Guid.NewGuid(),
             Backend = (int)PrinterBackend.PrusaLink,
-            CurrentSpoolId = null,
             Toolheads = [Physical(0, isPrimary: true, spoolId: 110)],
         };
 
@@ -194,7 +149,6 @@ public sealed class PrinterLoadedSpoolResolverTests
         Printer printer = new()
         {
             Id = Guid.NewGuid(),
-            CurrentSpoolId = null,
             Toolheads = [Physical(0, isPrimary: true, spoolId: 110)],
         };
 
@@ -211,7 +165,6 @@ public sealed class PrinterLoadedSpoolResolverTests
         Printer printer = new()
         {
             Id = Guid.NewGuid(),
-            CurrentSpoolId = null,
             Toolheads = [Physical(0, isPrimary: true, spoolId: null)],
         };
 

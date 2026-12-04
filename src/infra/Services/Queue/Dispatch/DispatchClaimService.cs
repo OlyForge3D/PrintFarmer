@@ -403,7 +403,7 @@ public sealed class DispatchClaimService(
                 .Property(candidate => candidate.Revision)
                 .OriginalValue = RevisionETag.Decode(review.PrinterRowVersion);
             _db.Entry(printer)
-                .Property(candidate => candidate.CurrentSpoolId)
+                .Property(candidate => candidate.CurrentMaterial)
                 .IsModified = true;
         }
 

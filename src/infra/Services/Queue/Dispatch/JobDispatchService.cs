@@ -4,6 +4,7 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.PartsInventory;
+using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Spoolman;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -222,7 +223,9 @@ public class JobDispatchService(
         PrintJob? job = await db.PrintJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct)
             ?? throw new InvalidOperationException($"Print job {jobId} not found");
 
-        Printer? printer = await db.Printers.FirstOrDefaultAsync(p => p.Id == printerId, ct)
+        Printer? printer = await db.Printers
+            .Include(p => p.Toolheads)
+            .FirstOrDefaultAsync(p => p.Id == printerId, ct)
             ?? throw new InvalidOperationException($"Printer {printerId} not found");
 
         if (resourceAuthorization is not null &&
@@ -329,24 +332,25 @@ public class JobDispatchService(
         job.DispatchMode = (int)DispatchMode.Suggested;
 
         // If the job doesn't have a SpoolmanFilamentId, inherit from the printer's active spool
-        if (job.JobKind != JobKind.FilamentCalibration && printer.CurrentSpoolId.HasValue)
+        int? activeSpoolId = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer);
+        if (job.JobKind != JobKind.FilamentCalibration && activeSpoolId is int inheritedSpoolId)
         {
             try
             {
-                var spool = await spoolmanService.GetSpoolByIdAsync(printer.CurrentSpoolId.Value, ct);
-                job.SpoolmanSpoolId = printer.CurrentSpoolId.Value;
+                var spool = await spoolmanService.GetSpoolByIdAsync(inheritedSpoolId, ct);
+                job.SpoolmanSpoolId = inheritedSpoolId;
 
                 if (!job.SpoolmanFilamentId.HasValue && spool?.FilamentId != null)
                 {
                     job.SpoolmanFilamentId = spool.FilamentId;
                     logger.LogInformation(
                         "Inherited SpoolmanFilamentId {FilamentId} from printer {PrinterName} spool {SpoolId}",
-                        spool.FilamentId, printer.Name, printer.CurrentSpoolId.Value);
+                        spool.FilamentId, printer.Name, inheritedSpoolId);
                 }
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Failed to look up spool {SpoolId} for filament inheritance", printer.CurrentSpoolId.Value);
+                logger.LogWarning(ex, "Failed to look up spool {SpoolId} for filament inheritance", inheritedSpoolId);
             }
         }
 

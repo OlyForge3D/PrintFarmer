@@ -55,7 +55,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
     public async Task MarkPreClearAsync_WhenQueuedJobsAlreadyExist_NotifiesDispatchTrigger()
     {
         Printer printer = await CreatePrinterAsync();
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         PrintJob queuedJob = await CreateQueuedJobAsync(printer, "queued-job", queuePosition: 1);
         queuedJob.RequiredMaterialType = "PLA";
         queuedJob.EstimatedFilamentUsage = 10;
@@ -223,7 +223,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
     {
         Printer printer = await CreatePrinterAsync();
         printer.DispatchState = new PrinterDispatchState { PrinterId = printer.Id, AutoDispatchState = AutoDispatchState.PendingReady };
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
 
         PrintJob queuedJob = await CreateQueuedJobAsync(printer, "queued-job-1", queuePosition: 1);
@@ -286,7 +286,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
         PrintJob queuedJob = await CreateQueuedJobAsync(
             printer,
@@ -357,7 +357,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
             AutoDispatchState = AutoDispatchState.None,
             BedPreConfirmed = true,
         };
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
         PrintJob reviewedJob = await CreateQueuedJobAsync(
             printer,
@@ -418,7 +418,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
         PrintJob queuedJob = await CreateQueuedJobAsync(printer, "mismatch-job", queuePosition: 1);
         queuedJob.RequiredMaterialType = "PETG";
@@ -467,7 +467,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
         PrintJob queuedJob = await CreateQueuedJobAsync(printer, "mismatch-job", queuePosition: 1);
         queuedJob.RequiredMaterialType = "PETG";
@@ -579,7 +579,6 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
-        printer.CurrentSpoolId = null;
         _db.Toolheads.Add(new Toolhead
         {
             Id = Guid.NewGuid(),
@@ -641,7 +640,6 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
-        printer.CurrentSpoolId = 42;
         _db.Toolheads.Add(new Toolhead
         {
             Id = Guid.NewGuid(),
@@ -862,7 +860,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
         PrintJob queuedJob = await CreateQueuedJobAsync(
             printer,
@@ -924,7 +922,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
         PrintJob queuedJob = await CreateQueuedJobAsync(
             printer,
@@ -1012,7 +1010,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
         PrintJob queuedJob = await CreateQueuedJobAsync(printer, "spoolman-error-job", queuePosition: 1);
         queuedJob.RequiredMaterialType = "PLA";
@@ -1285,7 +1283,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
     public async Task MarkPreClearAsync_WhenQueuedJobExists_PopulatesReadyAttentionMessage()
     {
         Printer printer = await CreatePrinterAsync();
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         PrintJob queuedJob = await CreateQueuedJobAsync(
             printer,
             "queued-job-1",
@@ -1513,7 +1511,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
 
         PrintJob unassignedJob = await CreateUnassignedQueuedJobAsync("now-dispatched-job", queuePosition: 1);
@@ -1595,6 +1593,18 @@ public sealed class AutoDispatchServiceTests : IDisposable
         await _db.SaveChangesAsync();
         return job;
     }
+
+    private void LoadSpool(Printer printer, int spoolId) =>
+        _db.Toolheads.Add(new Toolhead
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            Name = "Extruder 1",
+            Index = 0,
+            IsPrimary = true,
+            ToolheadType = ToolheadType.Physical,
+            CurrentSpoolId = spoolId,
+        });
 
     private async Task<Printer> CreatePrinterAsync()
     {

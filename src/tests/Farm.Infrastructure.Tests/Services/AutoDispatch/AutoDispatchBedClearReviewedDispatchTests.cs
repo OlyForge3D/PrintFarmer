@@ -266,16 +266,9 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
             printer.Id,
             reviewedDispatchVersion);
         job.RequiredNozzleDiameter = 0.8m;
-        _db.Toolheads.Add(new Toolhead
-        {
-            Id = Guid.NewGuid(),
-            PrinterId = printer.Id,
-            Name = "T0",
-            Index = 0,
-            IsPrimary = true,
-            NozzleDiameter = 0.4,
-            CurrentMaterial = "ASA",
-        });
+        Toolhead primary = printer.Toolheads.Single(toolhead => toolhead.Index == 0);
+        primary.NozzleDiameter = 0.4;
+        primary.CurrentMaterial = "ASA";
         await _db.SaveChangesAsync();
 
         Func<Task> act = () => ConfirmOverrideAsync(
@@ -492,8 +485,16 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
             IsEnabled = true,
             IsAvailable = true,
             CurrentMaterial = "ASA",
-            CurrentSpoolId = SpoolId,
         };
+        printer.Toolheads.Add(new Toolhead
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            Name = "Extruder 1",
+            Index = 0,
+            IsPrimary = true,
+            CurrentSpoolId = SpoolId,
+        });
         _db.AddRange(manufacturer, model, printer);
         await _db.SaveChangesAsync();
         printer.DispatchState = new PrinterDispatchState

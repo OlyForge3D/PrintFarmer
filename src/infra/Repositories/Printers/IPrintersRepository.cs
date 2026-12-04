@@ -169,13 +169,14 @@ public interface IPrintersRepository
     void EncryptSensitiveFieldsOnTrackedEntities();
 
     /// <summary>
-    /// Finds a printer that currently has the specified Spoolman spool loaded.
-    /// Used to enforce spool exclusivity (one spool per printer).
+    /// Finds every toolhead (across all printers) that currently has the specified Spoolman spool
+    /// loaded, with <see cref="Toolhead.Printer"/> populated. Used to enforce spool exclusivity
+    /// (a spool can be loaded on only one toolhead farm-wide).
     /// </summary>
     /// <param name="spoolId">The Spoolman spool ID to search for.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The printer with this spool loaded, or null if no printer has it.</returns>
-    Task<Printer?> FindByCurrentSpoolIdAsync(int spoolId, CancellationToken ct);
+    /// <returns>The toolheads holding this spool; empty when it is not loaded anywhere.</returns>
+    Task<IReadOnlyList<Toolhead>> FindToolheadsByCurrentSpoolIdAsync(int spoolId, CancellationToken ct);
 
     /// <summary>
     /// Checks if a printer exists by ID.

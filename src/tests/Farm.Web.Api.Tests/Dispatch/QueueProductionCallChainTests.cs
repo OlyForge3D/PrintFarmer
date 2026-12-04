@@ -233,13 +233,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             Printer printer = await seed.Printers.SingleAsync(
                 candidate => candidate.Id == fixture.PrinterId);
             printer.CurrentMaterial = "PLA";
-            printer.CurrentSpoolId = 42;
-            // Unbind the fixture's primary toolhead so the scalar spool is the effective one.
+            // Load spool 42 on the fixture's primary toolhead (the loaded-spool source of truth).
             foreach (Toolhead toolhead in await seed.Toolheads
                 .Where(candidate => candidate.PrinterId == fixture.PrinterId)
                 .ToListAsync())
             {
-                toolhead.CurrentSpoolId = null;
+                toolhead.CurrentSpoolId = 42;
             }
             await seed.SaveChangesAsync();
         }
@@ -339,15 +338,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             PrintJob job = await seed.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
             job.RequiredMaterialType = "PETG";
             job.EstimatedFilamentUsage = 100;
-            Printer printer = await seed.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
-            printer.CurrentSpoolId = 42;
-            // Unbind the fixture's primary toolhead so the scalar spool is the effective one.
+            // Load spool 42 on the fixture's primary toolhead (the loaded-spool source of truth).
             foreach (Toolhead toolhead in await seed.Toolheads
                 .Where(candidate => candidate.PrinterId == fixture.PrinterId)
                 .ToListAsync())
             {
-                toolhead.CurrentSpoolId = null;
+                toolhead.CurrentSpoolId = 42;
             }
             await seed.SaveChangesAsync();
         }
@@ -433,15 +429,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             PrintJob job = await seed.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
             job.RequiredMaterialType = "PLA";
             job.EstimatedFilamentUsage = 100;
-            Printer printer = await seed.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
-            printer.CurrentSpoolId = 42;
-            // Unbind the fixture's primary toolhead so the scalar spool is the effective one.
+            // Load spool 42 on the fixture's primary toolhead (the loaded-spool source of truth).
             foreach (Toolhead toolhead in await seed.Toolheads
                 .Where(candidate => candidate.PrinterId == fixture.PrinterId)
                 .ToListAsync())
             {
-                toolhead.CurrentSpoolId = null;
+                toolhead.CurrentSpoolId = 42;
             }
             await seed.SaveChangesAsync();
         }
@@ -490,9 +483,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         await using (AppDbContext concurrentContext = CreateContext())
         {
-            Printer printer = await concurrentContext.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
-            printer.CurrentSpoolId = 43;
+            await SetPrimaryToolheadSpoolAsync(concurrentContext, fixture.PrinterId, 43);
             await concurrentContext.SaveChangesAsync();
         }
 
@@ -2727,9 +2718,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await using (AppDbContext seed = CreateContext())
         {
             fixture = await SeedStandardJobAsync(seed);
-            Printer printer = await seed.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
-            printer.CurrentSpoolId = 123;
+            await SetPrimaryToolheadSpoolAsync(seed, fixture.PrinterId, 123);
             await seed.SaveChangesAsync();
             PrintJob job = await seed.PrintJobs.SingleAsync(
                 candidate => candidate.Id == fixture.JobId);
@@ -2988,8 +2977,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             seed, withAck: true, jobKind: JobKind.FilamentCalibration);
 
         await using AppDbContext swap = CreateContext();
-        Printer printer = await swap.Printers.SingleAsync(p => p.Id == fixture.PrinterId);
-        printer.CurrentSpoolId = SpoolId + 1; // operator swapped the spool
+        await SetPrimaryToolheadSpoolAsync(swap, fixture.PrinterId, SpoolId + 1); // operator swapped the spool
         Spool pinnedSpool = await swap.Spools.SingleAsync(
             spool => spool.AssignedPrinterId == fixture.PrinterId);
         pinnedSpool.InUse = false;
@@ -3032,12 +3020,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             // FilamentCalibration-only gate (BedClearAcknowledgementService.cs).
             fixture = await SeedCalibrationAsync(
                 seed, withAck: false, jobKind: JobKind.FilamentCalibration);
-            Printer printer = await seed.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
             Spool spool = await seed.Spools.SingleAsync(
                 candidate => candidate.AssignedPrinterId == fixture.PrinterId);
             spoolId = spool.Id;
-            printer.CurrentSpoolId = SpoolId + 1;
+            await SetPrimaryToolheadSpoolAsync(seed, fixture.PrinterId, SpoolId + 1);
             spool.InUse = false;
             spool.AssignedPrinterId = null;
             await seed.SaveChangesAsync();
@@ -3091,11 +3077,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         await using (AppDbContext correction = CreateContext())
         {
-            Printer printer = await correction.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
             Spool spool = await correction.Spools.SingleAsync(
                 candidate => candidate.Id == spoolId);
-            printer.CurrentSpoolId = SpoolId;
+            await SetPrimaryToolheadSpoolAsync(correction, fixture.PrinterId, SpoolId);
             spool.InUse = true;
             spool.AssignedPrinterId = fixture.PrinterId;
             await correction.SaveChangesAsync();
@@ -8679,6 +8663,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         return reader.Object;
     }
 
+    private static async Task SetPrimaryToolheadSpoolAsync(AppDbContext db, Guid printerId, int spoolId)
+    {
+        Toolhead primary = await db.Toolheads.SingleAsync(
+            candidate => candidate.PrinterId == printerId && candidate.IsPrimary);
+        primary.CurrentSpoolId = spoolId;
+
+        // Spool writes modify the printer row, advancing its RowVersion so previously reviewed
+        // filament evidence is fenced (toolhead rows are not revisioned themselves).
+        Printer printer = await db.Printers.SingleAsync(candidate => candidate.Id == printerId);
+        db.Entry(printer).Property(candidate => candidate.CurrentMaterial).IsModified = true;
+    }
+
     private async Task<Fixture> SeedStandardJobAsync(AppDbContext db)
     {
         Fixture artifact = await SeedCalibrationArtifactOnlyAsync(db);
@@ -8909,7 +8905,6 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         CalibrationSlicerDistribution = "upstream",
         CalibrationSlicerVersion = "2.3.0",
         ConfigurationRevision = 1,
-        CurrentSpoolId = SpoolId,
         CurrentMaterial = Material,
         MaxBuildVolumeX = 200,
         MaxBuildVolumeY = 200,

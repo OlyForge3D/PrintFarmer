@@ -242,18 +242,16 @@ public sealed class SpoolRestockShiftPlanTaskSource(
                 .ToList();
             foreach (Toolhead toolhead in filamentSources)
             {
-                int? effectiveSpoolId =
-                    PrinterLoadedSpoolResolver.ResolveToolheadSpoolId(toolhead, printer.CurrentSpoolId);
-                if (effectiveSpoolId is int toolheadSpoolId)
+                if (toolhead.CurrentSpoolId is int toolheadSpoolId)
                 {
                     AddQualifiedOccurrence(printer, toolheadSpoolId, centralSource, spoolIds, occurrences);
                 }
             }
 
             if (filamentSources.Count == 0
-                && printer.CurrentSpoolId is int legacySpoolId)
+                && PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer.Toolheads) is int activeSpoolId)
             {
-                AddQualifiedOccurrence(printer, legacySpoolId, centralSource, spoolIds, occurrences);
+                AddQualifiedOccurrence(printer, activeSpoolId, centralSource, spoolIds, occurrences);
             }
         }
 

@@ -330,8 +330,16 @@ public class FilamentCoverageProductionBroadcastTests
                 Name = "completion",
                 ServerUrl = "http://printer.local",
                 Backend = (int)PrinterBackend.OctoPrint,
-                CurrentSpoolId = 5,
             };
+            printer.Toolheads.Add(new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printerId,
+                Name = "Extruder 1",
+                Index = 0,
+                IsPrimary = true,
+                CurrentSpoolId = 5,
+            });
             seed.Printers.Add(printer);
             seed.PrintJobs.Add(new PrintJob
             {
@@ -431,8 +439,16 @@ public class FilamentCoverageProductionBroadcastTests
                 Name = "failure",
                 ServerUrl = "http://printer.local",
                 Backend = (int)PrinterBackend.OctoPrint,
-                CurrentSpoolId = 5,
             };
+            printer.Toolheads.Add(new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printerId,
+                Name = "Extruder 1",
+                Index = 0,
+                IsPrimary = true,
+                CurrentSpoolId = 5,
+            });
             seed.Printers.Add(printer);
             seed.PrintJobs.Add(new PrintJob
             {

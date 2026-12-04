@@ -53,7 +53,7 @@ public sealed class AutoDispatchReadyGateServiceTests : IDisposable
     public async Task MarkPreClearAsync_WhenQueuedJobsAlreadyExist_NotifiesDispatchTrigger()
     {
         Printer printer = await CreatePrinterAsync();
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         PrintJob queuedJob = await CreateQueuedJobAsync(printer, "queued-job", queuePosition: 1);
         queuedJob.RequiredMaterialType = "PLA";
         queuedJob.EstimatedFilamentUsage = 10;
@@ -177,7 +177,7 @@ public sealed class AutoDispatchReadyGateServiceTests : IDisposable
     public async Task MarkReadyAsync_WhenPrinterIsBedPreConfirmedWithQueuedJob_DispatchesExactJob()
     {
         Printer printer = await CreatePrinterAsync();
-        printer.CurrentSpoolId = 42;
+        LoadSpool(printer, 42);
         printer.DispatchState = new PrinterDispatchState
         {
             PrinterId = printer.Id,
@@ -403,6 +403,17 @@ public sealed class AutoDispatchReadyGateServiceTests : IDisposable
                 Outcome = DispatchAttemptOutcome.Accepted,
             },
         };
+
+    private void LoadSpool(Printer printer, int spoolId) =>
+        _db.Toolheads.Add(new Toolhead
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            Name = "Extruder 1",
+            Index = 0,
+            IsPrimary = true,
+            CurrentSpoolId = spoolId,
+        });
 
     private async Task<Printer> CreatePrinterAsync()
     {

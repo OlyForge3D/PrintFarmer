@@ -219,11 +219,6 @@ public static class DispatchSafetyGates
             .Select(t => t.CurrentSpoolId!.Value)
             .ToList();
 
-        if (printer.CurrentSpoolId.HasValue)
-        {
-            loadedSpools.Add(printer.CurrentSpoolId.Value);
-        }
-
         List<string> loadedMaterials = printer.Toolheads
             .Where(t => !string.IsNullOrWhiteSpace(t.CurrentMaterial))
             .Select(t => t.CurrentMaterial!)

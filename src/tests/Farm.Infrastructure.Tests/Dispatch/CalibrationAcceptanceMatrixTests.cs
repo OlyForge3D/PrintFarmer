@@ -191,8 +191,7 @@ public class CalibrationAcceptanceMatrixTests : IAsyncDisposable
             CalibrationSlicerVersion = "2.3.0",
             ConfigurationRevision = 1,
 
-            // Hard filament gate inputs: the exact spool/material the job pins.
-            CurrentSpoolId = CalibrationSpoolId,
+            // Hard filament gate inputs: the exact material the job pins (spool is on the toolhead).
             CurrentMaterial = CalibrationMaterial,
             MaxBuildVolumeX = 200,
             MaxBuildVolumeY = 200,

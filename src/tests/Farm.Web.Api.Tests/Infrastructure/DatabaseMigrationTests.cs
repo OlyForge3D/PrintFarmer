@@ -87,10 +87,100 @@ public sealed class DatabaseMigrationTests
             "20261110024730_AddScanCodeAliases",
             "20261110155826_AddPrinterExpectedOffline",
             "20261111013812_ConsolidatePrinterServiceStatus",
-            "20261203193626_AddPrinterBedClearConfirmation");
+            "20261203193626_AddPrinterBedClearConfirmation",
+            "20261204220959_MoveLoadedSpoolToToolheads");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task CoreMigration_MovesPrinterLoadedSpoolOntoActiveToolheadRespectingExclusivity()
+    {
+        const string PreviousMigration = "20261203193626_AddPrinterBedClearConfirmation";
+        await using SqliteConnection connection = await OpenConnectionAsync();
+        await using AppDbContext context = CreateCoreContext(connection);
+        IMigrator migrator = context.Database.GetService<IMigrator>();
+        await migrator.MigrateAsync(PreviousMigration);
+
+        Manufacturer manufacturer = new() { Name = "Spool migration maker" };
+        PrinterModel model = new() { Name = "Spool migration model", Manufacturer = manufacturer };
+        Printer NewPrinter(string name) => new()
+        {
+            Id = Guid.NewGuid(),
+            Name = name,
+            ServerUrl = $"http://{name}.invalid",
+            CurrentMaterial = "PLA",
+            Manufacturer = manufacturer,
+            Model = model,
+        };
+        Toolhead NewToolhead(Printer printer, int index, bool primary, ToolheadType type, int? spoolId) => new()
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            Name = $"T{index}",
+            Index = index,
+            IsPrimary = primary,
+            ToolheadType = type,
+            CurrentSpoolId = spoolId,
+        };
+
+        Printer noToolheads = NewPrinter("no-toolheads");
+        Printer emptyPrimary = NewPrinter("empty-primary");
+        Printer conflicting = NewPrinter("conflicting");
+        Printer heldElsewhere = NewPrinter("held-elsewhere");
+        Printer holder = NewPrinter("holder");
+        Printer mmu = NewPrinter("mmu");
+        context.Manufacturers.Add(manufacturer);
+        context.Printers.AddRange(noToolheads, emptyPrimary, conflicting, heldElsewhere, holder, mmu);
+        context.Toolheads.AddRange(
+            NewToolhead(emptyPrimary, 0, primary: true, ToolheadType.Physical, spoolId: null),
+            NewToolhead(conflicting, 0, primary: true, ToolheadType.Physical, spoolId: 31),
+            NewToolhead(heldElsewhere, 0, primary: true, ToolheadType.Physical, spoolId: null),
+            NewToolhead(holder, 0, primary: true, ToolheadType.Physical, spoolId: 40),
+            NewToolhead(mmu, 0, primary: true, ToolheadType.Physical, spoolId: null),
+            NewToolhead(mmu, 1, primary: false, ToolheadType.MmuGate, spoolId: null));
+        _ = await context.SaveChangesAsync();
+
+        foreach ((Guid printerId, int spoolId) in new[]
+        {
+            (noToolheads.Id, 10), (emptyPrimary.Id, 20), (conflicting.Id, 30), (heldElsewhere.Id, 40), (mmu.Id, 50),
+        })
+        {
+            _ = await context.Database.ExecuteSqlRawAsync(
+                "UPDATE \"Printers\" SET \"CurrentSpoolId\" = {0} WHERE \"Id\" = {1};",
+                spoolId,
+                printerId);
+        }
+
+        await migrator.MigrateAsync();
+        context.ChangeTracker.Clear();
+        List<Toolhead> toolheads = await context.Toolheads.AsNoTracking().ToListAsync();
+        Toolhead Single(Printer printer, int index) =>
+            toolheads.Single(toolhead => toolhead.PrinterId == printer.Id && toolhead.Index == index);
+
+        Toolhead created = toolheads.Should().ContainSingle(toolhead => toolhead.PrinterId == noToolheads.Id).Subject;
+        created.Index.Should().Be(0);
+        created.IsPrimary.Should().BeTrue();
+        created.ToolheadType.Should().Be(ToolheadType.Physical);
+        created.Name.Should().Be("Extruder 1");
+        created.CurrentSpoolId.Should().Be(10);
+        created.CurrentMaterial.Should().Be("PLA");
+        Single(emptyPrimary, 0).CurrentSpoolId.Should().Be(20);
+        Single(emptyPrimary, 0).CurrentMaterial.Should().Be("PLA");
+        Single(conflicting, 0).CurrentSpoolId.Should().Be(31, "an existing toolhead spool wins over the printer scalar");
+        Single(heldElsewhere, 0).CurrentSpoolId.Should().BeNull("spool 40 is already loaded on another printer's toolhead");
+        Single(holder, 0).CurrentSpoolId.Should().Be(40);
+        Single(mmu, 0).CurrentSpoolId.Should().BeNull();
+        Single(mmu, 1).CurrentSpoolId.Should().Be(50, "the sole MMU gate is the printer's filament source");
+        toolheads.Count(toolhead => toolhead.CurrentSpoolId == 40).Should().Be(1);
+
+        await migrator.MigrateAsync(PreviousMigration);
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT \"CurrentSpoolId\" FROM \"Printers\" WHERE \"Name\" = 'mmu';";
+        (await command.ExecuteScalarAsync()).Should().Be(50L);
+        command.CommandText = "SELECT \"CurrentSpoolId\" FROM \"Printers\" WHERE \"Name\" = 'conflicting';";
+        (await command.ExecuteScalarAsync()).Should().Be(31L);
     }
 
     [Fact]
@@ -907,7 +997,8 @@ public sealed class DatabaseMigrationTests
             "20261110024730_AddScanCodeAliases",
             "20261110155826_AddPrinterExpectedOffline",
             "20261111013812_ConsolidatePrinterServiceStatus",
-            "20261203193626_AddPrinterBedClearConfirmation");
+            "20261203193626_AddPrinterBedClearConfirmation",
+            "20261204220959_MoveLoadedSpoolToToolheads");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1477,6 +1568,7 @@ public sealed class DatabaseMigrationTests
                 "20261110155721_AddPrinterExpectedOffline",
                 "20261111013829_ConsolidatePrinterServiceStatus",
                 "20261203193609_AddPrinterBedClearConfirmation",
+                "20261204220953_MoveLoadedSpoolToToolheads",
             ]
             :
             [
@@ -1529,6 +1621,7 @@ public sealed class DatabaseMigrationTests
                 "20261110155749_AddPrinterExpectedOffline",
                 "20261111013847_ConsolidatePrinterServiceStatus",
                 "20261203193613_AddPrinterBedClearConfirmation",
+                "20261204220956_MoveLoadedSpoolToToolheads",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");

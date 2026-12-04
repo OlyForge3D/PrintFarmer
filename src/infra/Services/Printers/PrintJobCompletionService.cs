@@ -625,8 +625,10 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
                     else
                     {
-                        var primaryToolhead = await _db.Toolheads
-                            .FirstOrDefaultAsync(t => t.PrinterId == printerId && t.IsPrimary, ct);
+                        var primaryToolhead = PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(
+                            await _db.Toolheads
+                                .Where(t => t.PrinterId == printerId)
+                                .ToListAsync(ct));
 
                         if (primaryToolhead is not null)
                         {
@@ -635,7 +637,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                                 Id = Guid.NewGuid(),
                                 PrintJobId = job.Id,
                                 ToolheadIndex = 0,
-                                SpoolmanSpoolId = printer.CurrentSpoolId ?? primaryToolhead.CurrentSpoolId,
+                                SpoolmanSpoolId = primaryToolhead.CurrentSpoolId,
                                 FilamentUsageGrams = usageGrams,
                                 FilamentName = primaryToolhead.CurrentMaterial,
                                 FilamentColor = primaryToolhead.CurrentFilamentColor
@@ -656,17 +658,21 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
                 }
 
-                // Record consumption in Spoolman if printer has an active spool (existing)
-                if (printer.CurrentSpoolId.HasValue && usageGrams is > 0)
+                // Record consumption in Spoolman against the active toolhead spool
+                int? activeSpoolId = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
+                    await _db.Toolheads
+                        .Where(t => t.PrinterId == printerId)
+                        .ToListAsync(ct));
+                if (activeSpoolId is int consumedSpoolId && usageGrams is > 0)
                 {
                     bool consumed = await _spoolmanService.ConsumeFilamentAsync(
-                        printer.CurrentSpoolId.Value, usageGrams.Value, ct);
+                        consumedSpoolId, usageGrams.Value, ct);
 
                     if (consumed)
                     {
                         _logger.LogInformation(
                             "[PrintJobCompletionService] Recorded {UsedGrams:F1}g filament consumption on spool {SpoolId} for job {JobId}",
-                            usageGrams.Value, printer.CurrentSpoolId.Value, job.Id);
+                            usageGrams.Value, consumedSpoolId, job.Id);
 
                         return true;
                     }

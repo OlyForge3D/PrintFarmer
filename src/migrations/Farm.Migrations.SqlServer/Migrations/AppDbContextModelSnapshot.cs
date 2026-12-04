@@ -6093,9 +6093,6 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<string>("CurrentMaterial")
                         .HasColumnType("nvarchar(max)");
 
-                    b.Property<int?>("CurrentSpoolId")
-                        .HasColumnType("int");
-
                     b.Property<DateTime?>("DateAcquired")
                         .HasColumnType("datetime2");
 

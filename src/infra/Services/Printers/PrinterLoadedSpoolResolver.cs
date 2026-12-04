@@ -3,48 +3,43 @@
 namespace Farm.Infrastructure.Services.Printers;
 
 /// <summary>
-/// Resolves which spool is effectively loaded on a printer or toolhead. Spools may be
-/// assigned at the printer level (<see cref="Printer.CurrentSpoolId"/>, legacy) or on a
-/// toolhead (<see cref="Toolhead.CurrentSpoolId"/>). Every consumer that reports or checks
-/// the loaded spool must use these rules so the printer summary, start-print validation,
-/// preflight, and coverage agree.
+/// Resolves the printer's single "active" loaded spool for consumers that think in terms of one
+/// spool per printer (printer summary, start-print validation, single-spool deduction, Spoolman
+/// sync). <see cref="Toolhead.CurrentSpoolId"/> is the only source of truth for loaded spools;
+/// the active spool is the one on the <see cref="ResolveActiveSpoolToolhead"/> toolhead.
 /// </summary>
 public static class PrinterLoadedSpoolResolver
 {
     /// <summary>
-    /// The toolhead's own spool, falling back to the printer-level spool for the primary toolhead.
+    /// The toolhead that carries the printer's active spool: the sole filament-source toolhead when
+    /// exactly one exists, otherwise the primary toolhead, otherwise the lowest-index toolhead.
+    /// Returns <c>null</c> when the printer has no toolheads.
     /// </summary>
-    public static int? ResolveToolheadSpoolId(Toolhead toolhead, int? printerSpoolId)
-    {
-        ArgumentNullException.ThrowIfNull(toolhead);
-        return toolhead.CurrentSpoolId ?? (toolhead.IsPrimary ? printerSpoolId : null);
-    }
-
-    /// <summary>
-    /// The printer-level summary spool. Uses the printer-level spool when no filament-source
-    /// toolheads are loaded; for a single filament source, that toolhead's effective spool; for
-    /// multiple sources, the printer-level spool, then the primary source's own spool.
-    /// </summary>
-    public static int? ResolvePrinterSpoolId(int? printerSpoolId, IEnumerable<Toolhead>? toolheads)
+    public static Toolhead? ResolveActiveSpoolToolhead(IEnumerable<Toolhead>? toolheads)
     {
         if (toolheads is null)
         {
-            return printerSpoolId;
+            return null;
         }
 
         List<Toolhead> allToolheads = toolheads.ToList();
         List<Toolhead> sources = allToolheads
             .Where(t => ToolheadIndexMapper.IsFilamentSource(t, allToolheads))
-            .OrderBy(t => t.Index)
             .ToList();
 
-        return sources.Count switch
-        {
-            0 => printerSpoolId,
-            1 => ResolveToolheadSpoolId(sources[0], printerSpoolId),
-            _ => printerSpoolId ?? sources.FirstOrDefault(t => t.IsPrimary)?.CurrentSpoolId,
-        };
+        return sources.Count == 1
+            ? sources[0]
+            : allToolheads
+                .OrderByDescending(t => t.IsPrimary)
+                .ThenBy(t => t.Index)
+                .FirstOrDefault();
     }
+
+    /// <summary>
+    /// The spool loaded on the printer's active spool toolhead, or <c>null</c> when none is loaded.
+    /// </summary>
+    public static int? ResolvePrinterSpoolId(IEnumerable<Toolhead>? toolheads) =>
+        ResolveActiveSpoolToolhead(toolheads)?.CurrentSpoolId;
 
     /// <summary>
     /// Convenience overload using the printer's loaded <see cref="Printer.Toolheads"/>.
@@ -52,6 +47,6 @@ public static class PrinterLoadedSpoolResolver
     public static int? ResolvePrinterSpoolId(Printer printer)
     {
         ArgumentNullException.ThrowIfNull(printer);
-        return ResolvePrinterSpoolId(printer.CurrentSpoolId, printer.Toolheads);
+        return ResolvePrinterSpoolId(printer.Toolheads);
     }
 }

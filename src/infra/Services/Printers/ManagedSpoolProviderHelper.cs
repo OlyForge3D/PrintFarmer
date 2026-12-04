@@ -17,8 +17,9 @@ public class ManagedSpoolProviderHelper(
     private readonly ILogger<ManagedSpoolProviderHelper> _logger = logger;
 
     /// <summary>
-    /// Resolves spool info for the printer's effective loaded spool (printer-level or toolhead
-    /// assignment, see <see cref="PrinterLoadedSpoolResolver"/>) using the central Spoolman instance.
+    /// Resolves spool info for the printer's loaded spool (its active spool toolhead, see
+    /// <see cref="PrinterLoadedSpoolResolver"/>) using the central Spoolman instance. The printer's
+    /// <see cref="Printer.Toolheads"/> must be loaded.
     /// </summary>
     public async Task<PrinterSpoolInfoDto?> GetManagedSpoolInfoAsync(Printer printer, CancellationToken ct)
     {
