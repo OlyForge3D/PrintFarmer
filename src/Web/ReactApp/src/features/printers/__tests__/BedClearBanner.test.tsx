@@ -632,7 +632,7 @@ describe('BedClearBanner', () => {
       .mockResolvedValueOnce(readyResultMaterialMismatch)
       .mockResolvedValueOnce({
         ...readyResultOverrideReconciliationPending,
-        nextJob: { ...readyResultOverrideReconciliationPending.nextJob, name: '' },
+        nextJob: { ...readyResultOverrideReconciliationPending.nextJob!, name: '' },
       });
     render(
       <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
