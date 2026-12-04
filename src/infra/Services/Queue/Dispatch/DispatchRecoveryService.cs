@@ -102,8 +102,8 @@ public interface IDispatchRecoveryService
 }
 
 /// <summary>
-/// Implements the documented escape hatch: an explicit, authorized, physically-checked operator
-/// assertion is the only way to close an indeterminate claim. The journal row and the single
+/// Implements the documented escape hatch: an explicit, authorized operator assertion (recorded
+/// as an unverified attestation, not as proof of a physical check) is the only way to close an indeterminate claim. The journal row and the single
 /// recovery transition commit atomically; denied decisions are journaled and replayable.
 /// </summary>
 public sealed class DispatchRecoveryService(
@@ -454,7 +454,7 @@ public sealed class DispatchRecoveryService(
         attempt.BackendCallPhase = DispatchBackendCallPhase.Terminal;
         attempt.TerminalAtUtc = now;
         attempt.ErrorCode = "operator_recovery";
-        attempt.ErrorDetail = "Operator physically checked the printer and asserted the dispatch did not start.";
+        attempt.ErrorDetail = "Operator asserted the dispatch did not start; PrintFarmer did not independently verify printer state.";
         attempt.UpdatedAtUtc = now;
 
         PrintJob? job = attempt.PrintJobId is Guid jobId
@@ -480,7 +480,7 @@ public sealed class DispatchRecoveryService(
                 ToState = nameof(PrintJobStatus.Queued),
                 TransitionedAtUtc = now,
                 CreatedAt = now,
-                Notes = $"Operator recovery {journal.Id:D}: physical check asserted the dispatch did not start.",
+                Notes = $"Operator recovery {journal.Id:D}: operator asserted the dispatch did not start (not independently verified).",
             });
         }
 

@@ -379,6 +379,123 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
         _management.VerifyNoOtherCalls();
     }
 
+    [Fact]
+    public async Task MarkReady_RequestCancellationToken_IsNotPassedToPrinterUpload()
+    {
+        (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 900);
+        SetupAcceptedDispatch(job, printer, expectOverride: false);
+        using CancellationTokenSource request = new();
+
+        AutoDispatchReadyResult result = await CreateService().MarkReadyAsync(
+            printer.Id,
+            printer.DispatchState!.RowVersion!.ToArray(),
+            request.Token);
+
+        result.DispatchInitiated.Should().BeTrue();
+        _management.Verify(
+            service => service.DispatchReviewedJobAsync(
+                job.Id.ToString(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<byte[]>(),
+                It.IsAny<FilamentOverrideAuthorization?>(),
+                It.Is<CancellationToken>(token => !token.CanBeCanceled)),
+            Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MarkReady_DetachedDispatchStillUploading_HandsOffAsReconciliationPending(
+        bool claimCommittedBeforeHandoff)
+    {
+        (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 900);
+        // An unassigned candidate is redacted at review time; the hand-off result reveals it
+        // only once the background dispatch has committed its claim for this printer.
+        job.AssignedPrinterId = null;
+        await _db.SaveChangesAsync();
+        TaskCompletionSource<QueuedPrintJobDto> upload =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Mock<IDetachedReadyDispatchRunner> runner = new(MockBehavior.Strict);
+        runner
+            .Setup(value => value.StartAsync(
+                job.Id,
+                printer.Id,
+                It.IsAny<string>(),
+                Convert.ToBase64String(job.RowVersion!),
+                It.IsAny<byte[]>(),
+                It.IsAny<FilamentOverrideAuthorization?>()))
+            .Callback(() =>
+            {
+                if (claimCommittedBeforeHandoff)
+                {
+                    _db.PrintJobs
+                        .Where(candidate => candidate.Id == job.Id)
+                        .ExecuteUpdate(setters => setters.SetProperty(
+                            candidate => candidate.AssignedPrinterId,
+                            printer.Id));
+                }
+            })
+            .Returns(upload.Task);
+        runner.Setup(value => value.ObserveAfterHandoff(upload.Task, job.Id, printer.Id));
+        Mock<IDispatchScorer> candidateScorer = new();
+        candidateScorer
+            .Setup(scorer => scorer.ScorePrintersForJobAsync(job.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new DispatchScore(
+                    printer.Id,
+                    printer.Name,
+                    TotalScore: 100,
+                    ScoreBreakdown: new Dictionary<string, FactorScore>(),
+                    Eliminated: false,
+                    EliminationReasons: []),
+            ]);
+
+        AutoDispatchReadyResult result = await CreateService(
+                runner.Object,
+                TimeSpan.FromMilliseconds(50),
+                candidateScorer.Object)
+            .MarkReadyAsync(printer.Id, printer.DispatchState!.RowVersion!.ToArray());
+
+        result.DispatchInitiated.Should().BeTrue();
+        result.DispatchReconciliationPending.Should().BeTrue();
+        result.DispatchOutcome.Should().BeNull();
+        result.NextJob!.Id.Should().Be(job.Id);
+        result.NextJob.Name.Should().Be(claimCommittedBeforeHandoff ? job.Name : string.Empty);
+        upload.Task.IsCompleted.Should().BeFalse();
+        runner.VerifyAll();
+        _management.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task MarkReady_DetachedDispatchAcceptedWithinWindow_ReturnsAcceptedOutcome()
+    {
+        (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 900);
+        SetupAcceptedDispatch(job, printer, expectOverride: false);
+        JobDispatchService dispatch = CreateJobDispatchService(
+            new DispatchScorer(_db, NullLogger<DispatchScorer>.Instance));
+        Mock<IDetachedReadyDispatchRunner> runner = new(MockBehavior.Strict);
+        runner
+            .Setup(value => value.StartAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<Guid>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<byte[]>(),
+                It.IsAny<FilamentOverrideAuthorization?>()))
+            .Returns((Guid jobId, Guid printerId, string user, string etag, byte[] state, FilamentOverrideAuthorization? auth) =>
+                dispatch.DispatchBedClearConfirmedJobAsync(jobId, printerId, user, etag, state, auth));
+
+        AutoDispatchReadyResult result = await CreateService(runner.Object, TimeSpan.FromMinutes(5))
+            .MarkReadyAsync(printer.Id, printer.DispatchState!.RowVersion!.ToArray());
+
+        result.DispatchInitiated.Should().BeTrue();
+        result.DispatchReconciliationPending.Should().BeFalse();
+        result.DispatchOutcome.Should().Be(nameof(DispatchAttemptOutcome.Accepted));
+        VerifyDispatchedOnce(job);
+    }
+
     private Task<AutoDispatchReadyResult> ConfirmOverrideAsync(
         AutoDispatchService service,
         Printer printer,
@@ -425,7 +542,10 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
-    private AutoDispatchService CreateService()
+    private AutoDispatchService CreateService(
+        IDetachedReadyDispatchRunner? runner = null,
+        TimeSpan? handoffWindow = null,
+        IDispatchScorer? candidateScorer = null)
     {
         DispatchScorer scorer = new(_db, NullLogger<DispatchScorer>.Instance);
         Mock<IClientProxy> proxy = new();
@@ -442,8 +562,11 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
             _db,
             hub.Object,
             NullLogger<AutoDispatchService>.Instance,
+            dispatchScorer: candidateScorer,
             spoolmanService: _spoolman.Object,
-            jobDispatchService: CreateJobDispatchService(scorer));
+            jobDispatchService: CreateJobDispatchService(scorer),
+            readyDispatchRunner: runner,
+            readyDispatchHandoffWindow: handoffWindow);
     }
 
     private JobDispatchService CreateJobDispatchService(IDispatchScorer scorer)

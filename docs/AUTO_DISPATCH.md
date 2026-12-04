@@ -928,6 +928,16 @@ HTTP `202` with `dispatchInitiated: true`,
 job may have started, so clients must show reconciliation-pending status rather
 than retrying or reporting that dispatch was rejected.
 
+The endpoint also returns HTTP `202` when the upload to the printer is still in
+progress after a short hand-off window (about 10 seconds). That response has
+`dispatchInitiated: true`, `dispatchReconciliationPending: true`, and
+`dispatchOutcome: null`. The dispatch keeps running in the background and is
+not cancelled if the client disconnects; only application shutdown stops it.
+`nextJob` details are redacted until the background dispatch has claimed the
+job for this printer. The final state arrives through the
+`autodispatchstatechanged` SignalR event or the status endpoint. Clients must
+not retry while reconciliation is pending.
+
 #### POST `/api/auto-dispatch/{printerId}/skip`
 Skips the next queued job (cancels it). If more jobs remain, stays in `PendingReady`; otherwise transitions to `None`.
 

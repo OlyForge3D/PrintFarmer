@@ -103,6 +103,7 @@ public static class FeatureServicesStartup
         services.AddScoped<Farm.Infrastructure.Services.JobSchedulingService>();
 
         // Auto-dispatch ready gate (operator confirmation before dispatching the next queued job)
+        services.AddSingleton<Farm.Infrastructure.Services.Queue.Dispatch.IDetachedReadyDispatchRunner, Farm.Infrastructure.Services.Queue.Dispatch.DetachedReadyDispatchRunner>();
         services.AddScoped<Farm.Infrastructure.Services.AutoDispatch.IAutoDispatchService, Farm.Infrastructure.Services.AutoDispatch.AutoDispatchService>();
 
         // Prediction Service (Phase 4.2)

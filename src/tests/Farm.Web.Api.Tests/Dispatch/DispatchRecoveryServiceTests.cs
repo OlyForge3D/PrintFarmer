@@ -89,6 +89,12 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
         attempt.IsRetryable.Should().BeFalse();
         attempt.RequiresReconciliation.Should().BeFalse();
         attempt.TerminalAtUtc.Should().Be(Now.UtcDateTime);
+
+        // The record must reflect an unverified attestation, never a claimed physical inspection.
+        attempt.ErrorDetail.Should().Contain("asserted").And.Contain("did not independently verify")
+            .And.NotContainEquivalentOf("physically checked");
+        (await verify.JobStateHistories.SingleAsync(h => h.JobId == fixture.JobId && h.ToState == nameof(PrintJobStatus.Queued)))
+            .Notes.Should().Contain("not independently verified").And.NotContainEquivalentOf("physical check");
         job.Status.Should().Be(PrintJobStatus.Queued);
         job.BlockedReasonCode.Should().Be(JobBlockedReasonCode.OperatorRecoveryRequired);
         job.AssignedPrinterId.Should().Be(fixture.PrinterId);
