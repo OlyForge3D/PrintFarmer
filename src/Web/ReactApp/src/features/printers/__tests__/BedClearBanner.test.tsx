@@ -451,7 +451,7 @@ describe('BedClearBanner', () => {
 
     await waitFor(() => {
       expect(toast.warning).toHaveBeenCalledWith(
-        'Dispatch submitted for "benchy.gcode" to MK4; awaiting printer reconciliation.',
+        'Print sent to MK4; waiting for the printer to confirm it started.',
         { duration: 8000 },
       );
     });
@@ -619,7 +619,7 @@ describe('BedClearBanner', () => {
 
     await waitFor(() => {
       expect(toast.warning).toHaveBeenCalledWith(
-        'Dispatch submitted for "part.gcode" to MK4; awaiting printer reconciliation.',
+        'Print sent to MK4; waiting for the printer to confirm it started.',
         { duration: 8000 },
       );
     });
@@ -627,7 +627,7 @@ describe('BedClearBanner', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  it('omits the job name from reconciliation pending when the claim is not yet visible', async () => {
+  it('uses the name-less pending message when the printer name is unavailable', async () => {
     vi.mocked(confirmAutoDispatchReady)
       .mockResolvedValueOnce(readyResultMaterialMismatch)
       .mockResolvedValueOnce({
@@ -635,10 +635,10 @@ describe('BedClearBanner', () => {
         nextJob: { ...readyResultOverrideReconciliationPending.nextJob!, name: '' },
       });
     render(
-      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
+      <BedClearBanner printerId="printer-1" printerName="" autoDispatchStatus={baseStatus} />,
       { wrapper: createWrapper() },
     );
-    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    fireEvent.click(screen.getByLabelText(/^Confirm bed clear for/));
     await waitFor(() => {
       expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
     });
@@ -647,7 +647,7 @@ describe('BedClearBanner', () => {
 
     await waitFor(() => {
       expect(toast.warning).toHaveBeenCalledWith(
-        'Dispatch submitted to MK4; awaiting printer reconciliation.',
+        'Print sent; waiting for the printer to confirm it started.',
         { duration: 8000 },
       );
     });

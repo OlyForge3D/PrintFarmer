@@ -527,9 +527,10 @@ export function useAutoDispatchReadyFlow(
 
     setChallenge(null);
     if (result.dispatchReconciliationPending) {
-      const jobLabel = result.nextJob.name ? ` for "${result.nextJob.name}"` : '';
       toast.warning(
-        `Dispatch submitted${jobLabel} to ${printerName}; awaiting printer reconciliation.`,
+        printerName
+          ? `Print sent to ${printerName}; waiting for the printer to confirm it started.`
+          : 'Print sent; waiting for the printer to confirm it started.',
         { duration: 8000 }
       );
       onDispatchInitiated?.(result);
