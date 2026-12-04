@@ -377,6 +377,21 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
         return printers;
     }
 
+    public async Task<Printer?> FindByIdWithToolheadsReadOnlyAsync(Guid id, CancellationToken ct)
+    {
+        Printer? printer = await _db.Printers
+            .AsNoTracking()
+            .Include(p => p.Toolheads)
+            .FirstOrDefaultAsync(p => p.Id == id, ct)
+            .ConfigureAwait(false);
+        if (printer != null)
+        {
+            PopulateCredential(printer);
+        }
+
+        return printer;
+    }
+
     /// <summary>
     /// Finds a printer by its ServerUrl efficiently using a direct database query.
     /// This is much more efficient than loading all printers into memory.

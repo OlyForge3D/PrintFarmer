@@ -579,7 +579,7 @@ public sealed class PrusaLinkPollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<Farm.Infrastructure.Repositories.UnitOfWork.IUnitOfWork>();
-        return await unitOfWork.Printers.FindByIdAsync(printerId, ct);
+        return await unitOfWork.Printers.FindByIdWithToolheadsReadOnlyAsync(printerId, ct);
     }
 
     /// <summary>

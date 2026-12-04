@@ -127,6 +127,15 @@ public interface IPrintersRepository
     Task<List<Printer>> GetByBackendWithToolheadsAsync(PrinterBackend backend, CancellationToken ct);
 
     /// <summary>
+    /// Finds a printer with its toolheads and decrypted credential as an untracked,
+    /// read-only snapshot, matching the shape returned by <see cref="GetByBackendWithToolheadsAsync"/>.
+    /// </summary>
+    /// <param name="id">The printer ID.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The untracked printer, or null if not found.</returns>
+    Task<Printer?> FindByIdWithToolheadsReadOnlyAsync(Guid id, CancellationToken ct);
+
+    /// <summary>
     /// Finds a printer by its server URL/IP address.
     /// </summary>
     /// <param name="serverUrl">The server URL to search for.</param>

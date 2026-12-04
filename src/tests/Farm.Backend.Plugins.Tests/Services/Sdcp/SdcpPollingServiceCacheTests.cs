@@ -165,7 +165,7 @@ public class SdcpPollingServiceCacheTests : IDisposable
 
         await RunOneTickAsync(printerId, IdleStatus());
 
-        _printersRepository.Verify(r => r.FindByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never,
+        _printersRepository.Verify(r => r.FindByIdWithToolheadsReadOnlyAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never,
             "a seeded CachedPrinter must satisfy the poll tick without a fresh DB read");
     }
 
@@ -175,12 +175,12 @@ public class SdcpPollingServiceCacheTests : IDisposable
         Guid printerId = Guid.NewGuid();
         var printer = new Printer { Id = printerId, Name = "Fallback Printer", ServerUrl = "192.168.1.60", Backend = (int)PrinterBackend.SDCP };
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(printer);
 
         await RunOneTickAsync(printerId, IdleStatus());
 
-        _printersRepository.Verify(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
+        _printersRepository.Verify(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
         GetCachedPrinter(printerId).Should().BeSameAs(printer, "the cache-miss path must populate the cache for subsequent ticks");
     }
 
@@ -222,7 +222,7 @@ public class SdcpPollingServiceCacheTests : IDisposable
         var releaseFetch = new TaskCompletionSource();
 
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .Returns(async () =>
             {
                 fetchStarted.SetResult();

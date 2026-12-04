@@ -4600,6 +4600,29 @@ public class PrintersService(
         {
             // Always store spool assignment in PrintFarmer DB (works for all backends)
             p.CurrentSpoolId = spoolId;
+
+            PrinterSpoolInfoDto? spoolInfo = spoolId.HasValue
+                ? await BuildDbSpoolInfoAsync(p, ct).ConfigureAwait(false)
+                : null;
+
+            // A single filament-source toolhead's own spool takes precedence when resolving the
+            // loaded spool (PrinterLoadedSpoolResolver), so write the assignment through to it;
+            // otherwise setting or clearing the printer-level spool would have no visible effect.
+            await _db.Entry(p).Collection(x => x.Toolheads).LoadAsync(ct).ConfigureAwait(false);
+            List<Toolhead> sources = p.Toolheads
+                .Where(t => ToolheadIndexMapper.IsFilamentSource(t, p.Toolheads))
+                .ToList();
+            if (sources.Count == 1)
+            {
+                Toolhead toolhead = sources[0];
+                toolhead.CurrentSpoolId = spoolId;
+                toolhead.CurrentMaterial = spoolInfo?.Material;
+                toolhead.CurrentFilamentColor = spoolInfo?.ColorHex?.TrimStart('#');
+                toolhead.UpdatedAt = DateTime.UtcNow;
+                p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
+                p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
+            }
+
             await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);
 
             // If backend supports native Spoolman, also sync to the printer
@@ -4631,9 +4654,6 @@ public class PrintersService(
             }
 
             // Broadcast spool change to connected clients immediately
-            PrinterSpoolInfoDto? spoolInfo = spoolId.HasValue
-                ? await BuildDbSpoolInfoAsync(p, ct).ConfigureAwait(false)
-                : null;
             await _broadcaster.BroadcastSpoolChangeAsync(id, spoolInfo, ct).ConfigureAwait(false);
 
             // #709 item 5: coverage may have changed (bound spool differs, so

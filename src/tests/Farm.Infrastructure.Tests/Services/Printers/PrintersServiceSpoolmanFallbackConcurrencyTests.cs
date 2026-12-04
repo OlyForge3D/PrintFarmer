@@ -263,6 +263,58 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
             options => options.ExcludingMissingMembers());
     }
 
+    [Fact]
+    public async Task SetActiveSpoolAsync_Clear_ClearsSingleSourceToolheadSpool()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db, [printer], CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System));
+
+        CommandResult result = await service.SetActiveSpoolAsync(printer.Id, null, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        Toolhead toolhead = printer.Toolheads.Single();
+        toolhead.CurrentSpoolId.Should().BeNull();
+        toolhead.CurrentMaterial.Should().BeNull();
+        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task SetActiveSpoolAsync_Set_ReplacesSingleSourceToolheadSpool()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db, [printer], CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System));
+
+        CommandResult result = await service.SetActiveSpoolAsync(printer.Id, 200, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        printer.Toolheads.Single().CurrentSpoolId.Should().Be(200);
+        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer).Should().Be(200);
+    }
+
+    private static Printer CreatePrinterWithPrimaryToolheadSpool(int toolheadSpoolId)
+    {
+        Printer printer = CreatePrinter(spoolId: 0);
+        printer.CurrentSpoolId = null;
+        printer.Toolheads =
+        [
+            new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printer.Id,
+                Index = 0,
+                IsPrimary = true,
+                ToolheadType = ToolheadType.Physical,
+                CurrentSpoolId = toolheadSpoolId,
+                CurrentMaterial = "ASA",
+            },
+        ];
+        return printer;
+    }
+
     private static void InterlockedMax(ref int target, int candidate)
     {
         int initial;
@@ -325,6 +377,9 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
             .ReturnsAsync(printers);
         _ = printersRepository
             .Setup(r => r.FindByIdWithIncludesAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => printers.SingleOrDefault(p => p.Id == id));
+        _ = printersRepository
+            .Setup(r => r.FindByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid id, CancellationToken _) => printers.SingleOrDefault(p => p.Id == id));
 
         var camerasRepository = new Mock<ICameraRepository>();
