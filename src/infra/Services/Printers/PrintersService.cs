@@ -1205,7 +1205,10 @@ public class PrintersService(
             // Log and return an offline/fallback DTO so that write operations (assign/unassign)
             // don't surface transient backend errors as 500 to the client.
             _logger.LogWarning(ex, "Failed to retrieve status for printer {PId}", p.Id);
-            return CreateOfflinePrinterDto(p, camStream, camSnapshot);
+            PrinterDto offline = CreateOfflinePrinterDto(p, camStream, camSnapshot);
+            return PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(p) is { } offlineSpoolId
+                ? offline with { SpoolInfo = new PrinterSpoolInfoDto(HasActiveSpool: true, ActiveSpoolId: offlineSpoolId) }
+                : offline;
         }
     }
 

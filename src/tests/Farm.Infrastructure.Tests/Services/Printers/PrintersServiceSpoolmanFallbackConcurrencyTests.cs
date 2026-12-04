@@ -228,6 +228,41 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
             options => options.ExcludingMissingMembers());
     }
 
+    [Fact]
+    public async Task GetPrinterDtoAsync_BackendUnavailable_OfflineDtoReportsToolheadSpool()
+    {
+        Printer printer = CreatePrinter(spoolId: 0);
+        printer.CurrentSpoolId = null;
+        printer.Toolheads =
+        [
+            new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printer.Id,
+                Index = 0,
+                IsPrimary = true,
+                ToolheadType = ToolheadType.Physical,
+                CurrentSpoolId = 110,
+            },
+        ];
+        var statusClient = new Mock<IPrinterStatusClient>();
+        _ = statusClient
+            .Setup(c => c.GetPrinterDtoAsync(It.IsAny<Printer>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("backend down"));
+        var factory = new Mock<IPrinterStatusClientFactory>();
+        _ = factory.Setup(f => f.GetStatusClient(It.IsAny<int>())).Returns(statusClient.Object);
+
+        SpoolmanStatusCache statusCache = CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(db, [printer], statusCache, factory.Object);
+
+        PrinterDto dto = await service.GetPrinterDtoAsync(printer.Id, CancellationToken.None);
+
+        dto.SpoolInfo.Should().BeEquivalentTo(
+            new { HasActiveSpool = true, ActiveSpoolId = 110 },
+            options => options.ExcludingMissingMembers());
+    }
+
     private static void InterlockedMax(ref int target, int candidate)
     {
         int initial;
@@ -275,7 +310,11 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
             provider.GetRequiredService<IServiceScopeFactory>());
     }
 
-    private static async Task<PrintersService> CreateServiceAsync(AppDbContext db, List<Printer> printers, ISpoolmanStatusCache statusCache)
+    private static async Task<PrintersService> CreateServiceAsync(
+        AppDbContext db,
+        List<Printer> printers,
+        ISpoolmanStatusCache statusCache,
+        IPrinterStatusClientFactory? statusClientFactory = null)
     {
         db.Printers.AddRange(printers);
         await db.SaveChangesAsync();
@@ -284,10 +323,16 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
         _ = printersRepository
             .Setup(r => r.GetAllWithIncludesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(printers);
+        _ = printersRepository
+            .Setup(r => r.FindByIdWithIncludesAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => printers.SingleOrDefault(p => p.Id == id));
 
         var camerasRepository = new Mock<ICameraRepository>();
         _ = camerasRepository
             .Setup(r => r.GetEnabledAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _ = camerasRepository
+            .Setup(r => r.GetByPrinterIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
 
         var unitOfWork = new Mock<IUnitOfWork>();
@@ -309,7 +354,7 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
             NullLogger<PrintersService>.Instance,
             Mock.Of<IPrinterStatusBroadcaster>(),
             Mock.Of<IMultiPrinterStatusCoordinator>(),
-            Mock.Of<IPrinterStatusClientFactory>(),
+            statusClientFactory ?? Mock.Of<IPrinterStatusClientFactory>(),
             statusReader.Object,
             Mock.Of<Farm.Infrastructure.Services.Locations.ILocationService>(),
             Mock.Of<Farm.Infrastructure.Services.Security.ISensitiveDataProtector>(),
