@@ -104,6 +104,7 @@ public static class FeatureServicesStartup
 
         // Auto-dispatch ready gate (operator confirmation before dispatching the next queued job)
         // Hosted so shutdown waits (bounded) for cancelled dispatches to record their claim cleanup (#3942).
+        // Deliberately not monitored by QueueConsumersHealthCheck: it is a shutdown drainer with no consumer loop.
         services.AddSingleton<Farm.Infrastructure.Services.Queue.Dispatch.DetachedReadyDispatchRunner>();
         services.AddSingleton<Farm.Infrastructure.Services.Queue.Dispatch.IDetachedReadyDispatchRunner>(sp =>
             sp.GetRequiredService<Farm.Infrastructure.Services.Queue.Dispatch.DetachedReadyDispatchRunner>());

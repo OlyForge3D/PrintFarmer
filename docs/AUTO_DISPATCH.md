@@ -1363,7 +1363,7 @@ Fired when a printer's `AutoDispatchState` changes (e.g., `None` → `PendingRea
 A shutdown can therefore neither lose a dispatch nor send it twice: the retained printer lease blocks a second claim until backend evidence resolves the first attempt.
 
 **Rationale:**
-- **Fits the container stop window:** Docker's default stop grace period is 10 seconds and the compose templates do not raise it. A longer drain would be killed mid-upload with no cleanup at all.
+- **Fits the container stop window:** Docker's default stop grace period is 10 seconds and the compose templates do not raise it. A longer drain would be killed mid-upload with no cleanup at all. The 5-second bound covers only the runner's own wait, which starts after later-registered hosted services stop. Dispatches are cancelled at `ApplicationStopping`, so cleanup starts earlier. If slow shutdown elsewhere uses up the grace period, reconciliation remains the backstop.
 - **Faster recovery:** Waiting for the cleanup (bounded by its own 4-second deadline) moves an interrupted dispatch from the 10-minute stale scan to the next reconciliation pass.
 - **Known cost:** An upload interrupted by a restart usually reconciles as absent, so the operator confirms the bed again. A partial file may remain on printer storage.
 

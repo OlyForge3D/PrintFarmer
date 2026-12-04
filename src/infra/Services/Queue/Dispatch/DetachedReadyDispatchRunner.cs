@@ -41,7 +41,9 @@ public interface IDetachedReadyDispatchRunner
 /// in-flight dispatches, and <see cref="IHostedService.StopAsync"/> waits, up to
 /// <see cref="DefaultShutdownDrainTimeout"/>, for them to record their claim cleanup
 /// (released before the backend call, <c>Unknown</c> with the printer lease retained after it)
-/// before the process exits. The wait stays inside Docker's default 10 s stop grace period.
+/// before the process exits. The bound covers only this service's own wait, which starts after
+/// later-registered hosted services stop; reconciliation remains the backstop if the container
+/// is killed first.
 /// </remarks>
 public sealed class DetachedReadyDispatchRunner(
     IServiceScopeFactory scopeFactory,
