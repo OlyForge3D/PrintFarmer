@@ -426,6 +426,39 @@ describe('BedClearBanner', () => {
     expect(updatedSingle?.jobName).toBe('benchy.gcode');
   });
 
+  it('does not optimistically mark the printer Starting while reconciliation is pending', async () => {
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce({
+      ...readyResultWithJob,
+      dispatchOutcome: null,
+      dispatchReconciliationPending: true,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const existingPrinter = { id: 'printer-1', name: 'MK4', state: 'Idle', jobName: undefined, progress: undefined };
+    queryClient.setQueryData(['printers'], [existingPrinter]);
+    queryClient.setQueryData(['printers', 'printer-1'], existingPrinter);
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    render(
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
+      { wrapper },
+    );
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+
+    await waitFor(() => {
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Dispatch submitted for "benchy.gcode" to MK4; awaiting printer reconciliation.',
+        { duration: 8000 },
+      );
+    });
+    expect(queryClient.getQueryData<Array<{ state: string }>>(['printers'])?.[0]?.state).toBe('Idle');
+    expect(queryClient.getQueryData<{ state: string }>(['printers', 'printer-1'])?.state).toBe('Idle');
+  });
+
   it('does not optimistically update cache when no next job', async () => {
     vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultNoJob);
     const queryClient = new QueryClient({
