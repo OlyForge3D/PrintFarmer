@@ -265,6 +265,27 @@ public sealed class DispatchClaimService(
             snapshot,
             request.PrinterId,
             telemetryFreshnessLimit);
+        if (telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
+            PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State) &&
+            await PrinterBedClearConfirmation.FindValidAsync(
+                _db,
+                request.PrinterId,
+                snapshot,
+                _timeProvider.GetUtcNow().UtcDateTime,
+                ct) is BedClearEvaluation confirmation)
+        {
+            // A printer that reports "Complete" may still have the finished print on the bed. It
+            // is dispatchable only while an operator's printer-level bed-clear confirmation remains
+            // valid: recorded after the latest terminal print, within the current uninterrupted
+            // Complete telemetry epoch. Freshness and online gates above still apply.
+            _logger.LogInformation(
+                "Accepting telemetry state Complete for printer {PrinterId} job {JobId}: operator bed-clear confirmation {ConfirmationId} is valid",
+                request.PrinterId,
+                request.JobId,
+                confirmation.Id);
+            telemetryGate = null;
+        }
+
         if (telemetryGate is not null)
         {
             await WriteDeniedAuditAsync(request, telemetryGate, job, dispatchState, ct);

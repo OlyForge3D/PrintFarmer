@@ -45,7 +45,8 @@ public sealed record PrinterStatusSnapshot(
     PrinterStatusDto Status,
     DateTime? ObservedAtUtc,
     DateTime? LastSeenAtUtc,
-    string Source);
+    string Source,
+    DateTime? StateEpochStartedAtUtc = null);
 
 /// <summary>
 /// Optional cache-reader capability for atomic fleet snapshots with provenance.
@@ -69,7 +70,8 @@ public sealed record PrinterStatusCacheSnapshot(
     string Source = "backend",
     DateTime? SensorsUpdatedAtUtc = null,
     DateTime? LastOnlineObservationStartedAtUtc = null,
-    bool HasActivePrintAtDisconnect = false);
+    bool HasActivePrintAtDisconnect = false,
+    DateTime? StateEpochStartedAtUtc = null);
 
 /// <summary>
 /// Shared freshness policy for decisions that require live printer telemetry.
@@ -181,7 +183,8 @@ public class PrinterStatusCache :
                     snapshot.Status,
                     snapshot.UpdatedAtUtc,
                     snapshot.LastSeenAtUtc,
-                    snapshot.Source)
+                    snapshot.Source,
+                    snapshot.StateEpochStartedAtUtc)
                 : null;
         }
     }
@@ -215,7 +218,8 @@ public class PrinterStatusCache :
                 "backend",
                 SensorsObservedAt(status, existingSnapshot, observedAtUtc),
                 OnlineObservationStartedAt(status, existingSnapshot, observedAtUtc),
-                HasActivePrintAtDisconnect(status, existingSnapshot));
+                HasActivePrintAtDisconnect(status, existingSnapshot),
+                StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc));
             LogTransitionIfChanged(status.Id, existing, normalized);
             transition = DetectOfflineTransition(existing, normalized);
         }
@@ -251,7 +255,8 @@ public class PrinterStatusCache :
                     "backend",
                     SensorsObservedAt(status, existingSnapshot, observedAtUtc),
                     OnlineObservationStartedAt(status, existingSnapshot, observedAtUtc),
-                    HasActivePrintAtDisconnect(status, existingSnapshot));
+                    HasActivePrintAtDisconnect(status, existingSnapshot),
+                    StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc));
                 LogTransitionIfChanged(status.Id, existing, normalized);
                 if (DetectOfflineTransition(existing, normalized) is AttentionChangeKind kind)
                 {
@@ -355,6 +360,31 @@ public class PrinterStatusCache :
             || previous?.LastOnlineObservationStartedAtUtc is null
             ? evidence
             : previous.LastOnlineObservationStartedAtUtc;
+    }
+
+    /// <summary>
+    /// Start of the current uninterrupted observation of one printer state. It resets when no
+    /// prior observation exists, online status, state, or file changes, or when the gap since the
+    /// previous observation exceeds <see cref="PrinterStatusFreshness.MaximumAge"/>, so evidence
+    /// recorded before the reset (for example an operator bed-clear confirmation) cannot be
+    /// applied to a state that may have changed unobserved.
+    /// </summary>
+    private static DateTime StateEpochStartedAt(
+        PrinterStatusDto normalized,
+        PrinterStatusCacheSnapshot? previous,
+        DateTime observedAtUtc)
+    {
+        if (previous?.StateEpochStartedAtUtc is not DateTime previousEpoch
+            || previous.Status.IsOnline != normalized.IsOnline
+            || !string.Equals(previous.Status.State?.Trim(), normalized.State?.Trim(), StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(previous.Status.FileName, normalized.FileName, StringComparison.Ordinal)
+            || observedAtUtc < previous.UpdatedAtUtc
+            || observedAtUtc - previous.UpdatedAtUtc > PrinterStatusFreshness.MaximumAge)
+        {
+            return observedAtUtc;
+        }
+
+        return previousEpoch;
     }
 
     private static bool HasActivePrintAtDisconnect(PrinterStatusDto status, PrinterStatusCacheSnapshot? previous) =>

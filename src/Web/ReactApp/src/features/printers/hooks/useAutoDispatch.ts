@@ -11,6 +11,8 @@ import {
   skipAutoDispatchJob,
   cancelAutoDispatch,
   preClearAutoDispatchBed,
+  getPrinterBedClear,
+  markPrinterBedClear,
 } from '@/services/api/autoDispatchApi';
 import { printerSignalRService } from '@/services/printer-signalr';
 import {
@@ -28,6 +30,7 @@ import type {
 const KEYS = {
   all: ['auto-dispatch'] as const,
   status: (printerId: string) => [...KEYS.all, 'status', printerId] as const,
+  bedClear: (printerId: string) => [...KEYS.all, 'bed-clear', printerId] as const,
   // Single cache key for the full AutoDispatchGlobalStatus payload. Both the
   // per-printer/all-printers list views and the dashboard's global status view
   // derive from this one cached value via `select`, so there is only one
@@ -639,5 +642,38 @@ export function usePreClearBed() {
     },
     onError: (error) =>
       handleMutationError(qc, error, 'Failed to pre-clear bed'),
+  });
+}
+
+export function usePrinterBedClear(printerId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: KEYS.bedClear(printerId),
+    queryFn: () => getPrinterBedClear(printerId),
+    enabled: enabled && Boolean(printerId),
+    staleTime: 10_000,
+  });
+}
+
+export function useMarkPrinterBedClear() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (printerId: string) => markPrinterBedClear(printerId),
+    onSuccess: (result, printerId) => {
+      resetAutoDispatchGlobalStatusInFlight();
+      qc.setQueryData(KEYS.bedClear(printerId), result);
+      qc.invalidateQueries({ queryKey: KEYS.status(printerId) });
+      qc.invalidateQueries({ queryKey: KEYS.globalStatus });
+      qc.invalidateQueries({ queryKey: ['job-queue'] });
+      qc.invalidateQueries({ queryKey: queueSummariesFleetQueryKey });
+      toast.success(
+        result.dispatchInitiated
+          ? 'Bed marked clear — starting the next queued job'
+          : 'Bed marked clear'
+      );
+    },
+    onError: (error, printerId) => {
+      void qc.invalidateQueries({ queryKey: KEYS.bedClear(printerId) });
+      return handleMutationError(qc, error, 'Failed to mark bed clear', printerId);
+    },
   });
 }

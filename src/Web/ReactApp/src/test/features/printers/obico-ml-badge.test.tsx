@@ -52,6 +52,8 @@ vi.mock('@tanstack/react-query', () => ({
 
 vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchStatus: () => ({ data: autoDispatchStatusMock, isLoading: false }),
+  usePrinterBedClear: () => ({ data: undefined }),
+  useMarkPrinterBedClear: () => ({ mutate: vi.fn(), isPending: false }),
   useSetAutoDispatchEnabled: () => ({ mutateAsync: vi.fn() }),
 }));
 

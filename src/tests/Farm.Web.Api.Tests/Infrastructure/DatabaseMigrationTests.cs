@@ -86,7 +86,8 @@ public sealed class DatabaseMigrationTests
             "20261106201513_AddObicoPrintRouting",
             "20261110024730_AddScanCodeAliases",
             "20261110155826_AddPrinterExpectedOffline",
-            "20261111013812_ConsolidatePrinterServiceStatus");
+            "20261111013812_ConsolidatePrinterServiceStatus",
+            "20261203193626_AddPrinterBedClearConfirmation");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -905,7 +906,8 @@ public sealed class DatabaseMigrationTests
             "20261106201513_AddObicoPrintRouting",
             "20261110024730_AddScanCodeAliases",
             "20261110155826_AddPrinterExpectedOffline",
-            "20261111013812_ConsolidatePrinterServiceStatus");
+            "20261111013812_ConsolidatePrinterServiceStatus",
+            "20261203193626_AddPrinterBedClearConfirmation");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1474,6 +1476,7 @@ public sealed class DatabaseMigrationTests
                 "20261110024722_AddScanCodeAliases",
                 "20261110155721_AddPrinterExpectedOffline",
                 "20261111013829_ConsolidatePrinterServiceStatus",
+                "20261203193609_AddPrinterBedClearConfirmation",
             ]
             :
             [
@@ -1525,6 +1528,7 @@ public sealed class DatabaseMigrationTests
                 "20261110024727_AddScanCodeAliases",
                 "20261110155749_AddPrinterExpectedOffline",
                 "20261111013847_ConsolidatePrinterServiceStatus",
+                "20261203193613_AddPrinterBedClearConfirmation",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");

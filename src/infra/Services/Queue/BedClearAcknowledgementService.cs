@@ -739,6 +739,7 @@ public sealed class BedClearAcknowledgementService(
         _db.BedClearEvaluations.Add(detectorSample);
         try
         {
+            await PrinterBedClearConfirmation.StampAsync(_db, detectorSample, ct);
             await _db.SaveChangesAsync(ct);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)

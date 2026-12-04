@@ -29,6 +29,7 @@ import { useFailureDetectionPollingEnabled } from '@/features/printers/hooks/use
 import { usePrinterTagsFromFleet } from '@/features/printers/hooks/usePrinterTagsFleet';
 import { useQueueSummaryFromFleet } from '@/features/printers/hooks/useQueueSummariesFleet';
 import { BedClearBanner } from '@/features/printers/components/BedClearBanner';
+import { MarkBedClearButton } from '@/features/printers/components/MarkBedClearButton';
 import { toast } from 'sonner';
 import {
   canOpenFiles,
@@ -462,6 +463,12 @@ export const CompactPrinterCard = React.memo(function CompactPrinterCard({
             title="Manage Tags"
             aria-label="Manage Tags"
             iconCenter={<TagIcon className="h-4 w-4" />}
+          />
+          <MarkBedClearButton
+            printerId={printer.id}
+            printerName={printer.name}
+            isOnline={isOnline}
+            state={state}
           />
         </div>
       </div>
