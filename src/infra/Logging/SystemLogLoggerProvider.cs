@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Farm.Infrastructure.Domain;
@@ -7,7 +8,6 @@ using Farm.Infrastructure.Services.Startup;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Primitives;
 
 namespace Farm.Infrastructure.Logging;
 
@@ -25,6 +25,7 @@ public class SystemLogLoggerProvider : ILoggerProvider
     private readonly BlockingCollection<SystemLog> _logQueue;
     private readonly CancellationTokenSource _cts;
     private readonly Task _processingTask;
+    private readonly LoggerExternalScopeProvider _scopeProvider = new();
 
     // Dynamic settings — refreshed periodically from ISettingsService
     private volatile bool _enabled = true;
@@ -51,7 +52,7 @@ public class SystemLogLoggerProvider : ILoggerProvider
     public ILogger CreateLogger(string categoryName)
     {
         IHttpContextAccessor? httpContextAccessor = _serviceProvider.GetService<IHttpContextAccessor>();
-        return new SystemLogLogger(categoryName, _logQueue, this, httpContextAccessor);
+        return new SystemLogLogger(categoryName, _logQueue, this, httpContextAccessor, _scopeProvider);
     }
 
     /// <summary>
@@ -264,8 +265,14 @@ public class SystemLogLoggerProvider : ILoggerProvider
 /// Logger that queues log messages for batch processing.
 /// Extracts correlation ID from HTTP context for distributed tracing.
 /// </summary>
-internal class SystemLogLogger(string categoryName, BlockingCollection<SystemLog> logQueue, SystemLogLoggerProvider provider, IHttpContextAccessor? httpContextAccessor = null) : ILogger
+internal class SystemLogLogger(
+    string categoryName,
+    BlockingCollection<SystemLog> logQueue,
+    SystemLogLoggerProvider provider,
+    IHttpContextAccessor? httpContextAccessor,
+    IExternalScopeProvider scopeProvider) : ILogger
 {
+    private readonly IExternalScopeProvider _scopeProvider = scopeProvider;
     private readonly string _categoryName = categoryName;
     private readonly BlockingCollection<SystemLog> _logQueue = logQueue;
     private readonly SystemLogLoggerProvider _provider = provider;
@@ -274,7 +281,7 @@ internal class SystemLogLogger(string categoryName, BlockingCollection<SystemLog
     public IDisposable? BeginScope<TState>(TState state)
         where TState : notnull
     {
-        return null; // Scopes not used for this implementation
+        return _scopeProvider.Push(state);
     }
 
     public bool IsEnabled(LogLevel logLevel)
@@ -299,8 +306,8 @@ internal class SystemLogLogger(string categoryName, BlockingCollection<SystemLog
             string message = formatter(state, exception);
             string? exceptionText = exception?.ToString();
 
-            // Try to extract correlation ID from HTTP context
-            string? correlationId = GetCorrelationIdFromContext();
+            // The live HTTP context wins; scopes cover work that outlives the request.
+            string? correlationId = GetCorrelationIdFromContext() ?? GetCorrelationIdFromScopes();
 
             var log = new SystemLog
             {
@@ -324,43 +331,35 @@ internal class SystemLogLogger(string categoryName, BlockingCollection<SystemLog
 
     private string? GetCorrelationIdFromContext()
     {
-        try
-        {
-            HttpContext? httpContext = _httpContextAccessor?.HttpContext;
-            if (httpContext != null)
+        return CorrelationIdResolver.Resolve(_httpContextAccessor?.HttpContext);
+    }
+
+    /// <summary>
+    /// Returns the innermost non-blank correlation ID carried by an active log scope, so work
+    /// detached from the originating request keeps that request's correlation ID.
+    /// </summary>
+    private string? GetCorrelationIdFromScopes()
+    {
+        StrongBox<string?> correlationId = new(null);
+        _scopeProvider.ForEachScope(
+            static (scope, state) =>
             {
-                if (httpContext.Request.Headers.TryGetValue("X-Correlation-Id", out StringValues correlationIds))
+                if (scope is not IEnumerable<KeyValuePair<string, object?>> properties)
                 {
-                    string? correlationId = correlationIds.Count > 0 ? correlationIds[0] : null;
-                    if (!string.IsNullOrWhiteSpace(correlationId))
+                    return;
+                }
+
+                foreach (KeyValuePair<string, object?> property in properties)
+                {
+                    if (string.Equals(property.Key, CorrelationIdResolver.ScopeKey, StringComparison.Ordinal) &&
+                        property.Value?.ToString() is { } value &&
+                        !string.IsNullOrWhiteSpace(value))
                     {
-                        return correlationId;
+                        state.Value = value;
                     }
                 }
-
-                if (httpContext.Request.Headers.TryGetValue("X-Request-Id", out StringValues requestIds))
-                {
-                    string? requestId = requestIds.Count > 0 ? requestIds[0] : null;
-                    if (!string.IsNullOrWhiteSpace(requestId))
-                    {
-                        return requestId;
-                    }
-                }
-
-                if (httpContext.Items.TryGetValue("CorrelationId", out object? itemCorrelationId) &&
-                    !string.IsNullOrWhiteSpace(itemCorrelationId?.ToString()))
-                {
-                    return itemCorrelationId!.ToString();
-                }
-
-                return httpContext.TraceIdentifier;
-            }
-        }
-        catch
-        {
-            // Silently fail - correlation ID is nice to have but not critical
-        }
-
-        return null;
+            },
+            correlationId);
+        return correlationId.Value;
     }
 }
