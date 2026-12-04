@@ -628,7 +628,7 @@ public sealed class SdcpPollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<Farm.Infrastructure.Repositories.UnitOfWork.IUnitOfWork>();
-        return await unitOfWork.Printers.GetByBackendAsync(PrinterBackend.SDCP, ct);
+        return await unitOfWork.Printers.GetByBackendWithToolheadsAsync(PrinterBackend.SDCP, ct);
     }
 
     /// <summary>

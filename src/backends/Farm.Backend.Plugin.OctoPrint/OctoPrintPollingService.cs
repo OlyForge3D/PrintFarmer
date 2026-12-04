@@ -963,7 +963,7 @@ public sealed class OctoPrintPollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IPrintersRepository repo = scope.ServiceProvider.GetRequiredService<IPrintersRepository>();
-        return await repo.GetByBackendAsync(PrinterBackend.OctoPrint, ct);
+        return await repo.GetByBackendWithToolheadsAsync(PrinterBackend.OctoPrint, ct);
     }
 
     /// <summary>

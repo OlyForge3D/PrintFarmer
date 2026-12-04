@@ -17,11 +17,12 @@ public class ManagedSpoolProviderHelper(
     private readonly ILogger<ManagedSpoolProviderHelper> _logger = logger;
 
     /// <summary>
-    /// Resolves spool info from the printer's CurrentSpoolId using the central Spoolman instance.
+    /// Resolves spool info for the printer's effective loaded spool (printer-level or toolhead
+    /// assignment, see <see cref="PrinterLoadedSpoolResolver"/>) using the central Spoolman instance.
     /// </summary>
     public async Task<PrinterSpoolInfoDto?> GetManagedSpoolInfoAsync(Printer printer, CancellationToken ct)
     {
-        if (printer.CurrentSpoolId is not { } spoolId)
+        if (PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer) is not { } spoolId)
         {
             return null;
         }

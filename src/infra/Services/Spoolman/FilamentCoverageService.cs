@@ -424,7 +424,7 @@ public class FilamentCoverageService(
         foreach (Toolhead th in toolheads)
         {
             FilamentCoverageSpoolSnapshot? spoolSnapshot = null;
-            int? effectiveSpoolId = th.CurrentSpoolId ?? (th.IsPrimary ? printer.CurrentSpoolId : null);
+            int? effectiveSpoolId = PrinterLoadedSpoolResolver.ResolveToolheadSpoolId(th, printer.CurrentSpoolId);
             if (effectiveSpoolId is int sid)
             {
                 _ = spoolLookup.TryGetValue(sid, out spoolSnapshot);

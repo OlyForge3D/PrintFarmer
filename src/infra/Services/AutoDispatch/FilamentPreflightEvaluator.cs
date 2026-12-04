@@ -248,7 +248,7 @@ public static class FilamentPreflightEvaluator
         }
 
         int? targetTool = ToolheadIndexMapper.ToFilamentSourceGcodeToolIndex(target, allToolheads);
-        int? spoolId = target.CurrentSpoolId ?? (target.IsPrimary ? printer.CurrentSpoolId : null);
+        int? spoolId = PrinterLoadedSpoolResolver.ResolveToolheadSpoolId(target, printer.CurrentSpoolId);
         if (spoolId is null)
         {
             return new SpoolTarget(

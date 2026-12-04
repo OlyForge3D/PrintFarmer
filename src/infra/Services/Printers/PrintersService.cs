@@ -2754,9 +2754,9 @@ public class PrintersService(
         CancellationToken ct)
     {
         int[] spoolIds = printers
-            .Where(p => p.CurrentSpoolId.HasValue
-                && (!cachedStatuses.TryGetValue(p.Id, out PrinterStatusDto? status) || status.SpoolInfo is null))
-            .Select(p => p.CurrentSpoolId!.Value)
+            .Where(p => !cachedStatuses.TryGetValue(p.Id, out PrinterStatusDto? status) || status.SpoolInfo is null)
+            .Select(p => PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(p))
+            .OfType<int>()
             .Distinct()
             .ToArray();
 
@@ -2828,7 +2828,7 @@ public class PrintersService(
         IReadOnlyDictionary<int, SpoolmanSpoolDto?> prefetchedSpools,
         CancellationToken ct)
     {
-        if (printer.CurrentSpoolId is not { } spoolId)
+        if (PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer) is not { } spoolId)
         {
             return null;
         }

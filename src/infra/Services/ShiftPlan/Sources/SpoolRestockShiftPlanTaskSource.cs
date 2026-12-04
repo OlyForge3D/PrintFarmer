@@ -243,8 +243,7 @@ public sealed class SpoolRestockShiftPlanTaskSource(
             foreach (Toolhead toolhead in filamentSources)
             {
                 int? effectiveSpoolId =
-                    toolhead.CurrentSpoolId
-                    ?? (toolhead.IsPrimary ? printer.CurrentSpoolId : null);
+                    PrinterLoadedSpoolResolver.ResolveToolheadSpoolId(toolhead, printer.CurrentSpoolId);
                 if (effectiveSpoolId is int toolheadSpoolId)
                 {
                     AddQualifiedOccurrence(printer, toolheadSpoolId, centralSource, spoolIds, occurrences);

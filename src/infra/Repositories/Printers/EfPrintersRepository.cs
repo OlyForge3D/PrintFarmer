@@ -57,6 +57,7 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
             .Include(p => p.Location)
             .Include(p => p.ServiceState)
             .Include(p => p.BedType)
+            .Include(p => p.Toolheads)
             .AsSplitQuery()
             .ToListAsync(ct);
         printers.ForEach(PopulateCredential);

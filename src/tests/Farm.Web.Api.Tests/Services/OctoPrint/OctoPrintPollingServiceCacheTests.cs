@@ -332,7 +332,7 @@ public class OctoPrintPollingServiceCacheTests : IDisposable
         TaskCompletionSource fetchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<List<Printer>> fetchResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _printersRepository
-            .Setup(r => r.GetByBackendAsync(PrinterBackend.OctoPrint, It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetByBackendWithToolheadsAsync(PrinterBackend.OctoPrint, It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
                 fetchStarted.TrySetResult();
@@ -400,7 +400,7 @@ public class OctoPrintPollingServiceCacheTests : IDisposable
         TaskCompletionSource fetchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<List<Printer>> fetchResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _printersRepository
-            .Setup(r => r.GetByBackendAsync(PrinterBackend.OctoPrint, It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetByBackendWithToolheadsAsync(PrinterBackend.OctoPrint, It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
                 fetchStarted.TrySetResult();

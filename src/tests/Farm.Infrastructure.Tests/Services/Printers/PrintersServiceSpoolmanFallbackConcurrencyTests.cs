@@ -192,6 +192,42 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
         stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task GetAllCompleteDtosAsync_SpoolOnPrimaryToolheadOnly_ReportsToolheadSpool()
+    {
+        // The printer-level spool is null and the spool is assigned to the primary toolhead, as on
+        // the Materials panel. The list fallback must report it instead of "no spool".
+        Printer printer = CreatePrinter(spoolId: 0);
+        printer.CurrentSpoolId = null;
+        printer.Toolheads =
+        [
+            new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printer.Id,
+                Index = 0,
+                IsPrimary = true,
+                ToolheadType = ToolheadType.Physical,
+                CurrentSpoolId = 110,
+            },
+        ];
+
+        var spoolman = new Mock<ISpoolmanService>();
+        _ = spoolman
+            .Setup(s => s.GetSpoolByIdAsync(110, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(110, "Black ASA", "ASA", 640, null, true, FilamentName: "Black ASA"));
+
+        SpoolmanStatusCache statusCache = CreateStatusCache(spoolman.Object, TimeProvider.System);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(db, [printer], statusCache);
+
+        CompletePrinterDto[] dtos = await service.GetAllCompleteDtosAsync(CancellationToken.None);
+
+        GetDto(dtos, printer).SpoolInfo.Should().BeEquivalentTo(
+            new { HasActiveSpool = true, ActiveSpoolId = 110, Material = "ASA" },
+            options => options.ExcludingMissingMembers());
+    }
+
     private static void InterlockedMax(ref int target, int candidate)
     {
         int initial;
