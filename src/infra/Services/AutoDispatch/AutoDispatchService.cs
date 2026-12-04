@@ -1,5 +1,4 @@
-﻿using System.Security.Cryptography;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Security;
@@ -463,9 +462,10 @@ public class AutoDispatchService(
     /// <summary>
     /// Dispatches the exact current queue head after the bed has been confirmed clear, through
     /// the reviewed-dispatch path so every scorer, telemetry, and claim gate applies.
-    /// A known filament incompatibility or a non-accepted dispatch returns the printer to
-    /// PendingReady. Unknown filament state (no spool, Spoolman unavailable, untracked
-    /// material) never stalls dispatch; filament tracking is simply off (issue #3947).
+    /// A non-accepted dispatch returns the printer to PendingReady. Filament state never
+    /// stalls a standard job (issue #3947): unknown state means tracking is off, and a known
+    /// mismatch or insufficient weight is logged as advisory. Calibration jobs keep the
+    /// explicit-confirmation hold on a known filament incompatibility.
     /// </summary>
     /// <returns><see langword="true"/> when the dispatch was accepted or is pending reconciliation.</returns>
     private async Task<bool> DispatchConfirmedQueueHeadAsync(
@@ -476,16 +476,27 @@ public class AutoDispatchService(
         Guid printerId = printer.Id;
         FilamentCheckResult filamentCheck =
             await CheckFilamentAsync(printer, reviewedJob, ct);
+        bool isCalibration = reviewedJob.JobKind == JobKind.FilamentCalibration;
         if (filamentCheck.Outcome == FilamentCheckOutcome.Incompatible)
         {
+            if (isCalibration)
+            {
+                logger.LogWarning(
+                    ReadyGateLogPrefix + " Pre-cleared printer {PrinterId} requires explicit filament confirmation for job {JobId}: {Outcome}: {FilamentCheckMessage}",
+                    printerId,
+                    reviewedJob.Id,
+                    filamentCheck.Outcome,
+                    filamentCheck.Message);
+                await RequirePendingReadyConfirmationAsync(printer, ct);
+                return false;
+            }
+
             logger.LogWarning(
-                ReadyGateLogPrefix + " Pre-cleared printer {PrinterId} requires explicit filament confirmation for job {JobId}: {Outcome}: {FilamentCheckMessage}",
+                ReadyGateLogPrefix + " Pre-cleared printer {PrinterId} dispatching job {JobId} despite advisory filament check {Outcome}: {FilamentCheckMessage}",
                 printerId,
                 reviewedJob.Id,
                 filamentCheck.Outcome,
                 filamentCheck.Message);
-            await RequirePendingReadyConfirmationAsync(printer, ct);
-            return false;
         }
 
         if (jobDispatchService is null ||
@@ -608,7 +619,6 @@ public class AutoDispatchService(
             confirmFilamentOverride: false,
             QueueActorIdentity.AutoDispatch,
             expectedOverrideJobVersion: null,
-            expectedFilamentCheckVersion: null,
             ct);
 
     public Task<AutoDispatchReadyResult> MarkReadyAsync(
@@ -621,7 +631,6 @@ public class AutoDispatchService(
             confirmFilamentOverride: false,
             QueueActorIdentity.AutoDispatch,
             expectedOverrideJobVersion: null,
-            expectedFilamentCheckVersion: null,
             ct);
 
     public Task<AutoDispatchReadyResult> MarkReadyAsync(
@@ -647,15 +656,19 @@ public class AutoDispatchService(
         string actorSubject,
         byte[]? expectedOverrideJobVersion,
         byte[]? expectedFilamentCheckVersion,
-        CancellationToken ct = default) =>
-        MarkReadyCoreAsync(
+        CancellationToken ct = default)
+    {
+        // Filament evidence is advisory for standard jobs (issue #3947), so a reviewed
+        // filament-check version no longer fences ready dispatch.
+        _ = expectedFilamentCheckVersion;
+        return MarkReadyCoreAsync(
             printerId,
             expectedDispatchStateVersion,
             confirmFilamentOverride,
             actorSubject,
             expectedOverrideJobVersion,
-            expectedFilamentCheckVersion,
             ct);
+    }
 
     private async Task<AutoDispatchReadyResult> MarkReadyCoreAsync(
         Guid printerId,
@@ -663,7 +676,6 @@ public class AutoDispatchService(
         bool confirmFilamentOverride,
         string actorSubject,
         byte[]? expectedOverrideJobVersion,
-        byte[]? expectedFilamentCheckVersion,
         CancellationToken ct)
     {
         Printer? printer = await db.Printers.Include(p => p.DispatchState).FirstOrDefaultAsync(p => p.Id == printerId, ct);
@@ -752,59 +764,11 @@ public class AutoDispatchService(
         bool nextJobAssignedToPrinter = nextJob.AssignedPrinterId == printerId;
         NextJobDto nextJobDto = BuildNextJobDto(nextJob, nextJobAssignedToPrinter);
 
-        // Only a known incompatibility (material mismatch or insufficient filament) asks the
-        // operator to confirm; unknown filament state proceeds untracked (issue #3947).
-        bool filamentOverrideRequired =
-            filamentCheck.Outcome == FilamentCheckOutcome.Incompatible;
+        // Standard jobs never hold on spool/material state (issue #3947): a known mismatch or
+        // insufficient weight is advisory only and is returned as the FilamentCheck warning.
         byte[] filamentCheckVersion =
             FilamentPreflightEvaluator.ComputeVersion(filamentCheck);
         string filamentCheckETag = Convert.ToBase64String(filamentCheckVersion);
-
-        if (confirmFilamentOverride &&
-            (expectedFilamentCheckVersion is null ||
-             !CryptographicOperations.FixedTimeEquals(
-                 expectedFilamentCheckVersion,
-                 filamentCheckVersion)))
-        {
-            AutoDispatchStatusDto changedStatus = await BuildStatusDtoAsync(printer, ct);
-            logger.LogInformation(
-                ReadyGateLogPrefix + " Filament conditions changed before confirmation for printer {PrinterId}, job {JobId}; requiring review of {Outcome}: {FilamentCheckMessage}",
-                printerId,
-                nextJob.Id,
-                filamentCheck.Outcome,
-                filamentCheck.Message);
-            return new AutoDispatchReadyResult
-            {
-                Status = changedStatus,
-                NextJob = nextJobDto,
-                FilamentCheck = filamentCheck,
-                FilamentCheckETag = filamentCheckETag,
-                DispatchInitiated = false,
-                RequiresFilamentOverride = filamentOverrideRequired,
-                FilamentCheckChanged = true,
-            };
-        }
-
-        if (filamentOverrideRequired && !confirmFilamentOverride)
-        {
-            AutoDispatchStatusDto blockedStatus = await BuildStatusDtoAsync(printer, ct);
-            logger.LogInformation(
-                ReadyGateLogPrefix + " Dispatch blocked for printer {PrinterId}, job {JobId}: filament check {Outcome}: {FilamentCheckMessage}",
-                printerId,
-                nextJob.Id,
-                filamentCheck.Outcome,
-                filamentCheck.Message);
-
-            return new AutoDispatchReadyResult
-            {
-                Status = blockedStatus,
-                NextJob = nextJobDto,
-                FilamentCheck = filamentCheck,
-                FilamentCheckETag = filamentCheckETag,
-                DispatchInitiated = false,
-                RequiresFilamentOverride = true,
-            };
-        }
 
         if (jobDispatchService is null)
         {
@@ -812,46 +776,40 @@ public class AutoDispatchService(
                 "Exact-job ready dispatch is unavailable.");
         }
 
-        if (filamentOverrideRequired)
+        if (filamentCheck.Outcome == FilamentCheckOutcome.Incompatible)
         {
             logger.LogWarning(
-                ReadyGateLogPrefix + " Operator {ActorSubject} explicitly overrode {Outcome} filament check for printer {PrinterId}, job {JobId}: {FilamentCheckMessage}",
-                actorSubject,
-                filamentCheck.Outcome,
+                ReadyGateLogPrefix + " Dispatching printer {PrinterId}, job {JobId} despite advisory filament check {Outcome}: {FilamentCheckMessage}",
                 printerId,
                 nextJob.Id,
+                filamentCheck.Outcome,
                 filamentCheck.Message);
         }
 
-        string authorizationReason = filamentCheck.Message ??
-            "Filament compatibility could not be verified.";
+        await TryRecordBedClearEvaluationAsync(printer, nextJob.Id, actorSubject, ct);
+
         byte[] reviewedPrinterVersion =
             printer.RowVersion?.ToArray() ??
             throw new InvalidOperationException(
                 "The reviewed printer revision is required for ready dispatch.");
         FilamentOverrideAuthorization authorization = new(
             filamentCheck.Outcome.ToString(),
-            authorizationReason,
+            filamentCheck.Message ?? "Filament compatibility could not be verified.",
             filamentCheck.LoadedMaterial,
             filamentCheck.RequiredMaterial,
             filamentCheck.RemainingWeightG,
             filamentCheck.RequiredWeightG,
             filamentCheckVersion,
             reviewedPrinterVersion,
-            OverrideApproved: filamentOverrideRequired);
-
-        await TryRecordBedClearEvaluationAsync(printer, nextJob.Id, actorSubject, ct);
-
+            OverrideApproved: false);
         byte[] reviewedDispatchStateVersion = expectedDispatchStateVersion ??
             printer.DispatchState?.RowVersion ??
             throw new InvalidOperationException(
                 "The reviewed dispatch-state revision is required for ready dispatch.");
         string reviewedJobETag = Convert.ToBase64String(
-            filamentOverrideRequired
-                ? expectedOverrideJobVersion!
-                : nextJob.RowVersion ??
-                  throw new InvalidOperationException(
-                      "The reviewed job revision is required for ready dispatch."));
+            nextJob.RowVersion ??
+            throw new InvalidOperationException(
+                "The reviewed job revision is required for ready dispatch."));
         QueuedPrintJobDto dispatched;
         try
         {
@@ -883,9 +841,7 @@ public class AutoDispatchService(
                 FilamentCheckETag =
                     Convert.ToBase64String(ex.CurrentCheckVersion),
                 DispatchInitiated = false,
-                RequiresFilamentOverride =
-                    ex.CurrentCheck.Outcome ==
-                    FilamentCheckOutcome.Incompatible,
+                RequiresFilamentOverride = false,
                 FilamentCheckChanged = true,
             };
         }
@@ -917,7 +873,7 @@ public class AutoDispatchService(
             FilamentCheck = filamentCheck,
             FilamentCheckETag = filamentCheckETag,
             DispatchInitiated = true,
-            FilamentOverrideApplied = authorization.OverrideApproved,
+            FilamentOverrideApplied = false,
             DispatchOutcome = dispatchOutcome.ToString(),
             DispatchReconciliationPending =
                 dispatchOutcome == DispatchAttemptOutcome.Unknown,
@@ -1142,44 +1098,40 @@ public class AutoDispatchService(
         FilamentCheckResult? queuedFilamentCheck = queuedJobs.NextJob is null
             ? null
             : await CheckFilamentAsync(printer, queuedJobs.NextJob, ct);
-        bool requiresFilamentConfirmation =
-            queuedFilamentCheck is not null &&
-            queuedFilamentCheck.Outcome == FilamentCheckOutcome.Incompatible;
 
-        preClearState.BedPreConfirmed = !requiresFilamentConfirmation;
-        if (requiresFilamentConfirmation)
+        // Standard jobs never hold on spool/material state (issue #3947); a known mismatch or
+        // insufficient weight is advisory only.
+        if (queuedFilamentCheck?.Outcome == FilamentCheckOutcome.Incompatible)
         {
-            preClearState.AutoDispatchState = AutoDispatchState.PendingReady;
             logger.LogWarning(
-                ReadyGateLogPrefix + " Bed pre-clear for printer {PrinterId} stopped at the filament gate for job {JobId}: {Outcome}: {FilamentCheckMessage}",
+                ReadyGateLogPrefix + " Bed pre-clear for printer {PrinterId} proceeds with advisory filament check for job {JobId}: {Outcome}: {FilamentCheckMessage}",
                 printerId,
                 queuedJobs.NextJob!.Id,
-                queuedFilamentCheck!.Outcome,
+                queuedFilamentCheck.Outcome,
                 queuedFilamentCheck.Message);
         }
+
+        preClearState.BedPreConfirmed = true;
 
         // Pre-clearing the bed is a SAFETY OVERRIDE: it lets the next job dispatch without
         // the per-job bed-clear acknowledgement. It must be durably audited in the SAME
         // transaction as the flag it sets (issue #900, defect 13).
-        if (!requiresFilamentConfirmation)
-        {
-            _ = QueueAuditWriter.Add(
-                db,
-                actorSubject,
-                QueueAuditOperations.SafetyOverride,
-                QueueAuditOutcomes.Success,
-                nameof(Printer),
-                resourceId: printerId,
-                printerId: printerId,
-                reasonCode: "bed_pre_confirmed",
-                dispatchStateRowVersion: preClearState.RowVersion,
-                detail: new { queueDepth = queuedJobs.QueueDepth },
-                timeProvider: _timeProvider);
-        }
+        _ = QueueAuditWriter.Add(
+            db,
+            actorSubject,
+            QueueAuditOperations.SafetyOverride,
+            QueueAuditOutcomes.Success,
+            nameof(Printer),
+            resourceId: printerId,
+            printerId: printerId,
+            reasonCode: "bed_pre_confirmed",
+            dispatchStateRowVersion: preClearState.RowVersion,
+            detail: new { queueDepth = queuedJobs.QueueDepth },
+            timeProvider: _timeProvider);
 
         await db.SaveChangesAsync(ct);
 
-        if (queuedJobs.QueueDepth > 0 && !requiresFilamentConfirmation)
+        if (queuedJobs.QueueDepth > 0)
         {
             // A pre-cleared idle printer just became eligible for immediate dispatch.
             dispatchTrigger?.NotifyJobQueued(printerId);
@@ -1188,11 +1140,8 @@ public class AutoDispatchService(
         var status = await BuildStatusDtoAsync(printer, ct);
         await hub.Clients.Group(AuthorizedHubGroups.Printer(printerId)).SendAsync(AutoDispatchStateChangedEventName, status, ct);
 
-        if (!requiresFilamentConfirmation)
-        {
-            logger.LogInformation(ReadyGateLogPrefix + " Bed pre-clear confirmed for printer {PrinterId} ({Name})", printerId, printer.Name);
-            webhookService?.Enqueue("printer.bed_pre_confirmed", new { printerId, printerName = printer.Name });
-        }
+        logger.LogInformation(ReadyGateLogPrefix + " Bed pre-clear confirmed for printer {PrinterId} ({Name})", printerId, printer.Name);
+        webhookService?.Enqueue("printer.bed_pre_confirmed", new { printerId, printerName = printer.Name });
 
         return status;
     }

@@ -37,9 +37,30 @@ public static class PrinterLoadedSpoolResolver
 
     /// <summary>
     /// The spool loaded on the printer's active spool toolhead, or <c>null</c> when none is loaded.
+    /// When the active toolhead is not the primary toolhead and holds no spool, the primary
+    /// toolhead's spool is used instead: legacy printer-level spools were migrated onto the
+    /// primary toolhead, which on single-gate MMU printers is not the filament source.
     /// </summary>
-    public static int? ResolvePrinterSpoolId(IEnumerable<Toolhead>? toolheads) =>
-        ResolveActiveSpoolToolhead(toolheads)?.CurrentSpoolId;
+    public static int? ResolvePrinterSpoolId(IEnumerable<Toolhead>? toolheads)
+    {
+        if (toolheads is null)
+        {
+            return null;
+        }
+
+        List<Toolhead> allToolheads = toolheads.ToList();
+        Toolhead? active = ResolveActiveSpoolToolhead(allToolheads);
+        if (active?.CurrentSpoolId is int activeSpoolId)
+        {
+            return activeSpoolId;
+        }
+
+        return allToolheads
+            .Where(t => t.IsPrimary)
+            .OrderBy(t => t.Index)
+            .FirstOrDefault()?
+            .CurrentSpoolId;
+    }
 
     /// <summary>
     /// Convenience overload using the printer's loaded <see cref="Printer.Toolheads"/>.

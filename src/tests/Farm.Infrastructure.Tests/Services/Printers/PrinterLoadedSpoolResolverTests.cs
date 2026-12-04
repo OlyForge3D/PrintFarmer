@@ -93,6 +93,20 @@ public sealed class PrinterLoadedSpoolResolverTests
     }
 
     [Fact]
+    public void ResolvePrinterSpoolId_SoleSourceIsNotPrimaryAndEmpty_FallsBackToPrimarySpool()
+    {
+        // The MoveLoadedSpoolToToolheads migration puts the legacy printer spool on the primary
+        // toolhead, which on a single-gate MMU printer is not the filament source.
+        int? resolved = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
+            [
+                Physical(0, isPrimary: true, spoolId: 77),
+                new Toolhead { Index = 1, ToolheadType = ToolheadType.MmuGate, CurrentSpoolId = null },
+            ]);
+
+        resolved.Should().Be(77);
+    }
+
+    [Fact]
     public void ResolveActiveSpoolToolhead_ReturnsSoleFilamentSource()
     {
         Toolhead gate = new() { Index = 1, ToolheadType = ToolheadType.MmuGate };

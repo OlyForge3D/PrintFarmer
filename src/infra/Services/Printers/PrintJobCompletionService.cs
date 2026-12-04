@@ -602,6 +602,13 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 // Fallback to slicer estimate if no actual data
                 usageGrams ??= job.EstimatedFilamentUsage;
 
+                // Aggregate (non-per-extruder) usage can only be charged to a spool when the
+                // printer's loaded spool is unambiguous; otherwise usage is not attributed.
+                List<Toolhead> printerToolheads = await _db.Toolheads
+                    .Where(t => t.PrinterId == printerId)
+                    .ToListAsync(ct);
+                Toolhead? attributedToolhead = ResolveAggregateUsageToolhead(printerToolheads);
+
                 if (usageGrams is > 0)
                 {
                     job.ActualFilamentUsage = usageGrams;
@@ -625,10 +632,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
                     else
                     {
-                        var primaryToolhead = PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(
-                            await _db.Toolheads
-                                .Where(t => t.PrinterId == printerId)
-                                .ToListAsync(ct));
+                        var primaryToolhead = attributedToolhead
+                            ?? PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(printerToolheads);
 
                         if (primaryToolhead is not null)
                         {
@@ -637,7 +642,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                                 Id = Guid.NewGuid(),
                                 PrintJobId = job.Id,
                                 ToolheadIndex = 0,
-                                SpoolmanSpoolId = primaryToolhead.CurrentSpoolId,
+                                SpoolmanSpoolId = attributedToolhead?.CurrentSpoolId,
                                 FilamentUsageGrams = usageGrams,
                                 FilamentName = primaryToolhead.CurrentMaterial,
                                 FilamentColor = primaryToolhead.CurrentFilamentColor
@@ -658,11 +663,16 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
                 }
 
-                // Record consumption in Spoolman against the active toolhead spool
-                int? activeSpoolId = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(
-                    await _db.Toolheads
-                        .Where(t => t.PrinterId == printerId)
-                        .ToListAsync(ct));
+                // Record consumption in Spoolman against the unambiguously loaded spool only
+                int? activeSpoolId = attributedToolhead?.CurrentSpoolId;
+                if (activeSpoolId is null && usageGrams is > 0)
+                {
+                    _logger.LogDebug(
+                        "[PrintJobCompletionService] Skipping spool deduction for job {JobId}: no unambiguous loaded spool on printer {PrinterId}",
+                        job.Id,
+                        printerId);
+                }
+
                 if (activeSpoolId is int consumedSpoolId && usageGrams is > 0)
                 {
                     bool consumed = await _spoolmanService.ConsumeFilamentAsync(
@@ -689,6 +699,38 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.Id);
             return false;
         }
+    }
+
+    /// <summary>
+    /// The toolhead whose spool aggregate (non-per-extruder) usage may be charged to: the toolhead
+    /// when exactly one distinct spool is held by the printer's filament-source toolheads, or the
+    /// primary toolhead's spool on a single-source printer whose source is empty (the legacy
+    /// printer spool was migrated onto the primary). Returns <c>null</c> when attribution is
+    /// ambiguous or no spool is loaded.
+    /// </summary>
+    internal static Toolhead? ResolveAggregateUsageToolhead(IReadOnlyList<Toolhead> toolheads)
+    {
+        List<Toolhead> sources = toolheads
+            .Where(t => ToolheadIndexMapper.IsFilamentSource(t, toolheads))
+            .ToList();
+        List<Toolhead> loadedSources = sources
+            .Where(t => t.CurrentSpoolId.HasValue)
+            .OrderBy(t => t.Index)
+            .ToList();
+
+        if (loadedSources.Count > 0)
+        {
+            return loadedSources.Select(t => t.CurrentSpoolId).Distinct().Count() == 1
+                ? loadedSources[0]
+                : null;
+        }
+
+        return sources.Count <= 1
+            ? toolheads
+                .Where(t => t.IsPrimary && t.CurrentSpoolId.HasValue)
+                .OrderBy(t => t.Index)
+                .FirstOrDefault()
+            : null;
     }
 
     private CanonicalSpoolIdentity? CreateSpoolIdentity(

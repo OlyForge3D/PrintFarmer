@@ -407,6 +407,7 @@ public class FilamentCoverageProductionBroadcastTests
             CancellationToken.None);
 
         completed.Should().BeTrue();
+        spoolman.Verify(s => s.ConsumeFilamentAsync(5, 10, It.IsAny<CancellationToken>()), Times.Once);
         broadcaster.Verify(
             b => b.BroadcastPrinterChangedAsync(
                 printerId,
@@ -515,6 +516,108 @@ public class FilamentCoverageProductionBroadcastTests
         PrintJob job = await verify.PrintJobs.SingleAsync(j => j.Id == jobId);
         job.Status.Should().Be(PrintJobStatus.Completed);
         job.BlockedReasonCode.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Completion_AggregateUsageOnMultiToolPrinter_DoesNotDeductAnySpool()
+    {
+        // Issue #3947: aggregate usage cannot be attributed when T0 and T1 both hold spools.
+        string databaseName = Guid.NewGuid().ToString();
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(databaseName)
+            .Options;
+        Guid printerId = Guid.NewGuid();
+        Guid jobId = Guid.NewGuid();
+        Guid attemptId = Guid.NewGuid();
+        await using (AppDbContext seed = new(options))
+        {
+            Printer printer = new()
+            {
+                Id = printerId,
+                Name = "multi-tool",
+                ServerUrl = "http://printer.local",
+                Backend = (int)PrinterBackend.OctoPrint,
+            };
+            printer.Toolheads.Add(new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printerId,
+                Name = "Extruder 1",
+                Index = 0,
+                IsPrimary = true,
+                CurrentSpoolId = 5,
+            });
+            printer.Toolheads.Add(new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printerId,
+                Name = "Extruder 2",
+                Index = 1,
+                CurrentSpoolId = 6,
+            });
+            seed.Printers.Add(printer);
+            seed.PrintJobs.Add(new PrintJob
+            {
+                Id = jobId,
+                Name = "job",
+                AssignedPrinterId = printerId,
+                AssignedPrinter = printer,
+                Status = PrintJobStatus.Printing,
+                Copies = 1,
+                EstimatedFilamentUsage = 10,
+                ActualStartTime = DateTime.UtcNow.AddMinutes(-5),
+                QueuedAt = DateTime.UtcNow.AddMinutes(-10),
+            });
+            seed.PrinterDispatchStates.Add(new PrinterDispatchState
+            {
+                PrinterId = printerId,
+                ActiveJobId = jobId,
+                ActiveDispatchAttemptId = attemptId,
+            });
+            seed.QueueDispatchAttempts.Add(new QueueDispatchAttempt
+            {
+                Id = attemptId,
+                PrintJobId = jobId,
+                PrinterId = printerId,
+                BackendFileName = "job",
+                Outcome = DispatchAttemptOutcome.InProgress,
+                AttemptNumber = 1,
+                ClaimedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow,
+            });
+            _ = await seed.SaveChangesAsync();
+        }
+
+        Mock<IBackendClientFactory> backendFactory = new();
+        backendFactory.Setup(f => f.GetClient((int)PrinterBackend.OctoPrint))
+            .Returns(new Mock<IBackendClient>().Object);
+        Mock<ISpoolmanService> spoolman = new(MockBehavior.Strict);
+        Mock<IFilamentCoverageBroadcaster> broadcaster = new();
+        await using AppDbContext db = new(options);
+        PrintJobCompletionService service = new(
+            db,
+            Hub(),
+            NullLogger<PrintJobCompletionService>.Instance,
+            backendFactory: backendFactory.Object,
+            spoolmanService: spoolman.Object,
+            coverageBroadcaster: broadcaster.Object);
+
+        bool completed = await service.MarkCurrentJobAsCompletedAsync(
+            printerId,
+            "complete",
+            new PrinterTerminalObservation("job", attemptId),
+            CancellationToken.None);
+
+        completed.Should().BeTrue();
+        spoolman.VerifyNoOtherCalls();
+        await using AppDbContext verify = new(options);
+        PrintJob job = await verify.PrintJobs.SingleAsync(j => j.Id == jobId);
+        job.Status.Should().Be(PrintJobStatus.Completed);
+        job.BlockedReasonCode.Should().BeNull();
+        List<PrintJobToolheadUsage> usages = await verify.Set<PrintJobToolheadUsage>()
+            .Where(u => u.PrintJobId == jobId)
+            .ToListAsync();
+        usages.Should().OnlyContain(u => u.SpoolmanSpoolId == null);
     }
 
     [Fact]

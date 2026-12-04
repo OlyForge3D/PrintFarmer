@@ -95,7 +95,7 @@ public sealed class DatabaseMigrationTests
     }
 
     [Fact]
-    public async Task CoreMigration_MovesPrinterLoadedSpoolOntoActiveToolheadRespectingExclusivity()
+    public async Task CoreMigration_MovesPrinterLoadedSpoolOntoPrimaryToolheadRespectingExclusivity()
     {
         const string PreviousMigration = "20261203193626_AddPrinterBedClearConfirmation";
         await using SqliteConnection connection = await OpenConnectionAsync();
@@ -131,20 +131,30 @@ public sealed class DatabaseMigrationTests
         Printer heldElsewhere = NewPrinter("held-elsewhere");
         Printer holder = NewPrinter("holder");
         Printer mmu = NewPrinter("mmu");
+        Printer noPrimary = NewPrinter("no-primary");
+        Printer noPrimaryIndexZeroFree = NewPrinter("no-primary-index-zero-free");
+        Printer mirrored = NewPrinter("mirrored");
         context.Manufacturers.Add(manufacturer);
-        context.Printers.AddRange(noToolheads, emptyPrimary, conflicting, heldElsewhere, holder, mmu);
+        context.Printers.AddRange(
+            noToolheads, emptyPrimary, conflicting, heldElsewhere, holder, mmu, noPrimary, noPrimaryIndexZeroFree, mirrored);
         context.Toolheads.AddRange(
             NewToolhead(emptyPrimary, 0, primary: true, ToolheadType.Physical, spoolId: null),
             NewToolhead(conflicting, 0, primary: true, ToolheadType.Physical, spoolId: 31),
             NewToolhead(heldElsewhere, 0, primary: true, ToolheadType.Physical, spoolId: null),
             NewToolhead(holder, 0, primary: true, ToolheadType.Physical, spoolId: 40),
             NewToolhead(mmu, 0, primary: true, ToolheadType.Physical, spoolId: null),
-            NewToolhead(mmu, 1, primary: false, ToolheadType.MmuGate, spoolId: null));
+            NewToolhead(mmu, 1, primary: false, ToolheadType.MmuGate, spoolId: null),
+            NewToolhead(noPrimary, 0, primary: false, ToolheadType.Physical, spoolId: null),
+            NewToolhead(noPrimary, 1, primary: false, ToolheadType.Physical, spoolId: null),
+            NewToolhead(noPrimaryIndexZeroFree, 1, primary: false, ToolheadType.Physical, spoolId: null),
+            NewToolhead(mirrored, 0, primary: true, ToolheadType.Physical, spoolId: null),
+            NewToolhead(mirrored, 1, primary: false, ToolheadType.MmuGate, spoolId: 42));
         _ = await context.SaveChangesAsync();
 
         foreach ((Guid printerId, int spoolId) in new[]
         {
             (noToolheads.Id, 10), (emptyPrimary.Id, 20), (conflicting.Id, 30), (heldElsewhere.Id, 40), (mmu.Id, 50),
+            (noPrimary.Id, 60), (noPrimaryIndexZeroFree.Id, 70), (mirrored.Id, 42),
         })
         {
             _ = await context.Database.ExecuteSqlRawAsync(
@@ -171,9 +181,23 @@ public sealed class DatabaseMigrationTests
         Single(conflicting, 0).CurrentSpoolId.Should().Be(31, "an existing toolhead spool wins over the printer scalar");
         Single(heldElsewhere, 0).CurrentSpoolId.Should().BeNull("spool 40 is already loaded on another printer's toolhead");
         Single(holder, 0).CurrentSpoolId.Should().Be(40);
-        Single(mmu, 0).CurrentSpoolId.Should().BeNull();
-        Single(mmu, 1).CurrentSpoolId.Should().Be(50, "the sole MMU gate is the printer's filament source");
+        Single(mmu, 0).CurrentSpoolId.Should().Be(50, "the legacy scalar always lands on the primary toolhead");
+        Single(mmu, 1).CurrentSpoolId.Should().BeNull();
         toolheads.Count(toolhead => toolhead.CurrentSpoolId == 40).Should().Be(1);
+
+        Single(noPrimary, 0).IsPrimary.Should().BeFalse("existing toolheads keep their primary flag");
+        Single(noPrimary, 1).IsPrimary.Should().BeFalse();
+        Toolhead createdAfterExisting = Single(noPrimary, 2);
+        createdAfterExisting.IsPrimary.Should().BeTrue();
+        createdAfterExisting.ToolheadType.Should().Be(ToolheadType.Physical);
+        createdAfterExisting.CurrentSpoolId.Should().Be(60);
+        Toolhead createdAtFreeZero = Single(noPrimaryIndexZeroFree, 0);
+        createdAtFreeZero.IsPrimary.Should().BeTrue();
+        createdAtFreeZero.CurrentSpoolId.Should().Be(70);
+        Single(noPrimaryIndexZeroFree, 1).IsPrimary.Should().BeFalse();
+
+        Single(mirrored, 0).CurrentSpoolId.Should().Be(42, "mirroring a spool within the same printer is valid");
+        Single(mirrored, 1).CurrentSpoolId.Should().Be(42);
 
         await migrator.MigrateAsync(PreviousMigration);
         await using SqliteCommand command = connection.CreateCommand();
@@ -181,6 +205,8 @@ public sealed class DatabaseMigrationTests
         (await command.ExecuteScalarAsync()).Should().Be(50L);
         command.CommandText = "SELECT \"CurrentSpoolId\" FROM \"Printers\" WHERE \"Name\" = 'conflicting';";
         (await command.ExecuteScalarAsync()).Should().Be(31L);
+        command.CommandText = "SELECT \"CurrentSpoolId\" FROM \"Printers\" WHERE \"Name\" = 'no-primary';";
+        (await command.ExecuteScalarAsync()).Should().Be(60L);
     }
 
     [Fact]

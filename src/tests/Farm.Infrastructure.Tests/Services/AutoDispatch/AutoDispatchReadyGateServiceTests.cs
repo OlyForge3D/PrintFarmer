@@ -347,8 +347,9 @@ public sealed class AutoDispatchReadyGateServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task MarkPreClearAsync_WhenQueuedJobMaterialMismatches_PopulatesPendingAttentionMessage()
+    public async Task MarkPreClearAsync_WhenQueuedJobMaterialMismatches_DoesNotReportBlockedAttention()
     {
+        // Issue #3947: a known mismatch is advisory, so pre-clear is not withheld.
         Printer printer = await CreatePrinterAsync();
         LoadSpool(printer, 42);
         PrintJob queuedJob = await CreateQueuedJobAsync(printer, "queued-job-1", queuePosition: 1);
@@ -371,12 +372,11 @@ public sealed class AutoDispatchReadyGateServiceTests : IDisposable
 
         AutoDispatchStatusDto status = await service.MarkPreClearAsync(printer.Id);
 
-        status.BedPreConfirmed.Should().BeFalse();
-        status.State.Should().Be(nameof(AutoDispatchState.PendingReady));
-        status.AttentionMessage.Should().Contain("blocked until you clear the bed and confirm ready");
+        status.BedPreConfirmed.Should().BeTrue();
+        (status.AttentionMessage ?? string.Empty).Should().NotContain("blocked until you clear the bed and confirm ready");
         dispatchTrigger.Verify(
-            trigger => trigger.NotifyJobQueued(It.IsAny<Guid>()),
-            Times.Never);
+            trigger => trigger.NotifyJobQueued(printer.Id),
+            Times.Once);
     }
 
     [Fact]

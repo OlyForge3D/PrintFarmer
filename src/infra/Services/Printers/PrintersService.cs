@@ -4614,6 +4614,17 @@ public class PrintersService(
                 toolhead.CurrentMaterial = spoolInfo?.Material;
                 toolhead.CurrentFilamentColor = spoolInfo?.ColorHex;
                 toolhead.UpdatedAt = DateTime.UtcNow;
+
+                // A non-source primary toolhead may still hold a migrated legacy printer spool that
+                // the resolver falls back to; the assignment now supersedes it.
+                Toolhead? stalePrimary = p.Toolheads?
+                    .FirstOrDefault(t => t.IsPrimary && !ReferenceEquals(t, toolhead) && t.CurrentSpoolId is not null);
+                if (stalePrimary is not null && !ToolheadIndexMapper.IsFilamentSource(stalePrimary, p.Toolheads!))
+                {
+                    stalePrimary.CurrentSpoolId = null;
+                    stalePrimary.UpdatedAt = toolhead.UpdatedAt;
+                }
+
                 p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
                 p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
             }
