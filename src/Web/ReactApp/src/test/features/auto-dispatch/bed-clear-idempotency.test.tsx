@@ -144,4 +144,21 @@ describe('bed-clear idempotency on HTTP LAN', () => {
     expect(acknowledge).not.toHaveBeenCalled();
     expect(localStorage.getItem(storageKey)).toBeNull();
   });
+
+  it('explains a client timeout as a pending printer hand-off instead of a failure', async () => {
+    acknowledge.mockRejectedValueOnce({
+      message: 'timeout of 30000ms exceeded',
+      statusCode: 500,
+      isAxiosError: true,
+      isTimeout: true,
+    });
+    const { result } = renderConfirmation();
+
+    act(() => { result.current.mutate(reviewedStatus); });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(toast.error).toHaveBeenCalledWith(
+      'The printer is taking longer than expected to accept the job. PrintFarmer will keep checking — refresh in a minute before retrying.',
+    );
+  });
 });

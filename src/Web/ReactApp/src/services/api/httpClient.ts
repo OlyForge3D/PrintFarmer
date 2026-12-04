@@ -176,6 +176,10 @@ function createHttpClient(): AxiosInstance {
         details: detailMessage ?? validationMessage,
         data: responseData,
         isAxiosError: axios.isAxiosError(error),
+        isTimeout:
+          !error.response &&
+          (error.code === 'ETIMEDOUT' ||
+            (error.code === 'ECONNABORTED' && /timeout/i.test(error.message))),
       };
       return Promise.reject(apiError);
     }
