@@ -407,6 +407,9 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
     public async Task MarkReady_DetachedDispatchStillUploading_HandsOffAsReconciliationPending()
     {
         (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 900);
+        // An unassigned candidate is redacted at review time; the hand-off result must not be.
+        job.AssignedPrinterId = null;
+        await _db.SaveChangesAsync();
         TaskCompletionSource<QueuedPrintJobDto> upload =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         Mock<IDetachedReadyDispatchRunner> runner = new(MockBehavior.Strict);
@@ -419,15 +422,31 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
                 It.IsAny<byte[]>(),
                 It.IsAny<FilamentOverrideAuthorization?>()))
             .Returns(upload.Task);
+        runner.Setup(value => value.ObserveAfterHandoff(upload.Task, job.Id, printer.Id));
+        Mock<IDispatchScorer> candidateScorer = new();
+        candidateScorer
+            .Setup(scorer => scorer.ScorePrintersForJobAsync(job.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new DispatchScore(
+                    printer.Id,
+                    printer.Name,
+                    TotalScore: 100,
+                    ScoreBreakdown: new Dictionary<string, FactorScore>(),
+                    Eliminated: false,
+                    EliminationReasons: []),
+            ]);
 
         AutoDispatchReadyResult result = await CreateService(
                 runner.Object,
-                TimeSpan.FromMilliseconds(50))
+                TimeSpan.FromMilliseconds(50),
+                candidateScorer.Object)
             .MarkReadyAsync(printer.Id, printer.DispatchState!.RowVersion!.ToArray());
 
         result.DispatchInitiated.Should().BeTrue();
         result.DispatchReconciliationPending.Should().BeTrue();
         result.DispatchOutcome.Should().BeNull();
+        result.NextJob!.Name.Should().Be(job.Name);
         upload.Task.IsCompleted.Should().BeFalse();
         runner.VerifyAll();
         _management.VerifyNoOtherCalls();
@@ -509,7 +528,8 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
 
     private AutoDispatchService CreateService(
         IDetachedReadyDispatchRunner? runner = null,
-        TimeSpan? handoffWindow = null)
+        TimeSpan? handoffWindow = null,
+        IDispatchScorer? candidateScorer = null)
     {
         DispatchScorer scorer = new(_db, NullLogger<DispatchScorer>.Instance);
         Mock<IClientProxy> proxy = new();
@@ -526,6 +546,7 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
             _db,
             hub.Object,
             NullLogger<AutoDispatchService>.Instance,
+            dispatchScorer: candidateScorer,
             spoolmanService: _spoolman.Object,
             jobDispatchService: CreateJobDispatchService(scorer),
             readyDispatchRunner: runner,

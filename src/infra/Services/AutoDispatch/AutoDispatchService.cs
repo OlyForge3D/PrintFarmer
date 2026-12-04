@@ -893,14 +893,18 @@ public class AutoDispatchService(
                     nextJob.Id,
                     _readyDispatchHandoffWindow);
                 db.ChangeTracker.Clear();
+                readyDispatchRunner!.ObserveAfterHandoff(dispatchTask, nextJob.Id, printerId);
                 Printer pendingPrinter = await db.Printers
                     .Include(candidate => candidate.DispatchState)
                     .AsNoTracking()
                     .SingleAsync(candidate => candidate.Id == printerId, ct);
+
+                // The operator confirmed this job for printerId and its upload to that
+                // printer is in flight, so the authorized caller may see its details.
                 return new AutoDispatchReadyResult
                 {
                     Status = await BuildStatusDtoAsync(pendingPrinter, ct),
-                    NextJob = nextJobDto,
+                    NextJob = BuildNextJobDto(nextJob, jobAssignedToPrinter: true),
                     FilamentCheck = filamentCheck,
                     FilamentCheckETag = filamentCheckETag,
                     DispatchInitiated = true,

@@ -224,7 +224,8 @@ async function handleMutationError(
   timeoutMessage?: string
 ) {
   if (timeoutMessage && isClientTimeout(error)) {
-    toast.error(timeoutMessage);
+    // The hand-off is still in progress with an unknown outcome, not a failure.
+    toast.warning(timeoutMessage, { duration: 8000 });
     return;
   }
   const status = mutationErrorStatus(error);
