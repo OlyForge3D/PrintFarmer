@@ -118,7 +118,7 @@ public sealed class DetachedReadyDispatchRunner(
                 AutoDispatchStatusDto status =
                     await autoDispatch.GetStatusAsync(printerId, CancellationToken.None);
                 await hub.Clients.Group(AuthorizedHubGroups.Printer(printerId))
-                    .SendAsync(AutoDispatchStateChangedEventName, status, CancellationToken.None);
+                    .SendAsync(AutoDispatchService.AutoDispatchStateChangedEventName, status, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -129,6 +129,4 @@ public sealed class DetachedReadyDispatchRunner(
             }
         }
     }
-
-    public const string AutoDispatchStateChangedEventName = "autodispatchstatechanged";
 }

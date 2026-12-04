@@ -594,6 +594,32 @@ describe('BedClearBanner', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it('omits the job name from reconciliation pending when the claim is not yet visible', async () => {
+    vi.mocked(confirmAutoDispatchReady)
+      .mockResolvedValueOnce(readyResultMaterialMismatch)
+      .mockResolvedValueOnce({
+        ...readyResultOverrideReconciliationPending,
+        nextJob: { ...readyResultOverrideReconciliationPending.nextJob, name: '' },
+      });
+    render(
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
+      { wrapper: createWrapper() },
+    );
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    await waitFor(() => {
+      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('print-anyway-btn'));
+
+    await waitFor(() => {
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Dispatch submitted to MK4; awaiting printer reconciliation.',
+        { duration: 8000 },
+      );
+    });
+  });
+
   it('shows a changed filament reason before accepting a retry', async () => {
     const changedChallenge: AutoDispatchReadyResult = {
       ...readyResultMaterialMismatch,

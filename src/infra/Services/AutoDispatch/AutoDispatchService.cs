@@ -371,7 +371,7 @@ public class AutoDispatchService(
         readyDispatchHandoffWindow ?? DefaultReadyDispatchHandoffWindow;
 
     private const string ReadyGateLogPrefix = "[AutoDispatchReadyGate]";
-    private const string AutoDispatchStateChangedEventName = "autodispatchstatechanged";
+    public const string AutoDispatchStateChangedEventName = "autodispatchstatechanged";
     private const string AutoDispatchReadyWebhookEventName = "printer.autodispatch_ready";
     private const string AutoDispatchPendingWebhookEventName = "printer.autodispatch_pending";
 
@@ -899,12 +899,17 @@ public class AutoDispatchService(
                     .AsNoTracking()
                     .SingleAsync(candidate => candidate.Id == printerId, ct);
 
-                // The operator confirmed this job for printerId and its upload to that
-                // printer is in flight, so the authorized caller may see its details.
+                // Reveal job details only once the background dispatch has committed
+                // its claim of this job for printerId; until then keep them redacted.
+                bool claimCommitted = await db.PrintJobs
+                    .AsNoTracking()
+                    .AnyAsync(
+                        job => job.Id == nextJob.Id && job.AssignedPrinterId == printerId,
+                        ct);
                 return new AutoDispatchReadyResult
                 {
                     Status = await BuildStatusDtoAsync(pendingPrinter, ct),
-                    NextJob = BuildNextJobDto(nextJob, jobAssignedToPrinter: true),
+                    NextJob = BuildNextJobDto(nextJob, jobAssignedToPrinter: claimCommitted),
                     FilamentCheck = filamentCheck,
                     FilamentCheckETag = filamentCheckETag,
                     DispatchInitiated = true,

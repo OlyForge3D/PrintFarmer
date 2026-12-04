@@ -403,11 +403,15 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
             Times.Once);
     }
 
-    [Fact]
-    public async Task MarkReady_DetachedDispatchStillUploading_HandsOffAsReconciliationPending()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MarkReady_DetachedDispatchStillUploading_HandsOffAsReconciliationPending(
+        bool claimCommittedBeforeHandoff)
     {
         (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 900);
-        // An unassigned candidate is redacted at review time; the hand-off result must not be.
+        // An unassigned candidate is redacted at review time; the hand-off result reveals it
+        // only once the background dispatch has committed its claim for this printer.
         job.AssignedPrinterId = null;
         await _db.SaveChangesAsync();
         TaskCompletionSource<QueuedPrintJobDto> upload =
@@ -421,6 +425,17 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
                 Convert.ToBase64String(job.RowVersion!),
                 It.IsAny<byte[]>(),
                 It.IsAny<FilamentOverrideAuthorization?>()))
+            .Callback(() =>
+            {
+                if (claimCommittedBeforeHandoff)
+                {
+                    _db.PrintJobs
+                        .Where(candidate => candidate.Id == job.Id)
+                        .ExecuteUpdate(setters => setters.SetProperty(
+                            candidate => candidate.AssignedPrinterId,
+                            printer.Id));
+                }
+            })
             .Returns(upload.Task);
         runner.Setup(value => value.ObserveAfterHandoff(upload.Task, job.Id, printer.Id));
         Mock<IDispatchScorer> candidateScorer = new();
@@ -446,7 +461,8 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
         result.DispatchInitiated.Should().BeTrue();
         result.DispatchReconciliationPending.Should().BeTrue();
         result.DispatchOutcome.Should().BeNull();
-        result.NextJob!.Name.Should().Be(job.Name);
+        result.NextJob!.Id.Should().Be(job.Id);
+        result.NextJob.Name.Should().Be(claimCommittedBeforeHandoff ? job.Name : string.Empty);
         upload.Task.IsCompleted.Should().BeFalse();
         runner.VerifyAll();
         _management.VerifyNoOtherCalls();

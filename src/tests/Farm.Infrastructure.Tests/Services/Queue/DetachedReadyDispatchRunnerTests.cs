@@ -81,7 +81,7 @@ public sealed class DetachedReadyDispatchRunnerTests
         Mock<IClientProxy> proxy = new();
         proxy
             .Setup(value => value.SendCoreAsync(
-                DetachedReadyDispatchRunner.AutoDispatchStateChangedEventName,
+                AutoDispatchService.AutoDispatchStateChangedEventName,
                 It.IsAny<object?[]>(),
                 It.IsAny<CancellationToken>()))
             .Callback((string _, object?[] args, CancellationToken _) => sent.TrySetResult(args))
