@@ -462,8 +462,10 @@ public class AutoDispatchService(
 
     /// <summary>
     /// Dispatches the exact current queue head after the bed has been confirmed clear, through
-    /// the reviewed-dispatch path so every scorer, filament, telemetry, and claim gate applies.
-    /// Anything other than a compatible, accepted dispatch returns the printer to PendingReady.
+    /// the reviewed-dispatch path so every scorer, telemetry, and claim gate applies.
+    /// A known filament incompatibility or a non-accepted dispatch returns the printer to
+    /// PendingReady. Unknown filament state (no spool, Spoolman unavailable, untracked
+    /// material) never stalls dispatch; filament tracking is simply off (issue #3947).
     /// </summary>
     /// <returns><see langword="true"/> when the dispatch was accepted or is pending reconciliation.</returns>
     private async Task<bool> DispatchConfirmedQueueHeadAsync(
@@ -474,7 +476,7 @@ public class AutoDispatchService(
         Guid printerId = printer.Id;
         FilamentCheckResult filamentCheck =
             await CheckFilamentAsync(printer, reviewedJob, ct);
-        if (filamentCheck.Outcome != FilamentCheckOutcome.Compatible)
+        if (filamentCheck.Outcome == FilamentCheckOutcome.Incompatible)
         {
             logger.LogWarning(
                 ReadyGateLogPrefix + " Pre-cleared printer {PrinterId} requires explicit filament confirmation for job {JobId}: {Outcome}: {FilamentCheckMessage}",
@@ -749,8 +751,11 @@ public class AutoDispatchService(
         // Redact identifying fields until the job is actually assigned/dispatched to printerId.
         bool nextJobAssignedToPrinter = nextJob.AssignedPrinterId == printerId;
         NextJobDto nextJobDto = BuildNextJobDto(nextJob, nextJobAssignedToPrinter);
+
+        // Only a known incompatibility (material mismatch or insufficient filament) asks the
+        // operator to confirm; unknown filament state proceeds untracked (issue #3947).
         bool filamentOverrideRequired =
-            filamentCheck.Outcome != FilamentCheckOutcome.Compatible;
+            filamentCheck.Outcome == FilamentCheckOutcome.Incompatible;
         byte[] filamentCheckVersion =
             FilamentPreflightEvaluator.ComputeVersion(filamentCheck);
         string filamentCheckETag = Convert.ToBase64String(filamentCheckVersion);
@@ -879,8 +884,8 @@ public class AutoDispatchService(
                     Convert.ToBase64String(ex.CurrentCheckVersion),
                 DispatchInitiated = false,
                 RequiresFilamentOverride =
-                    ex.CurrentCheck.Outcome !=
-                    FilamentCheckOutcome.Compatible,
+                    ex.CurrentCheck.Outcome ==
+                    FilamentCheckOutcome.Incompatible,
                 FilamentCheckChanged = true,
             };
         }
@@ -1139,7 +1144,7 @@ public class AutoDispatchService(
             : await CheckFilamentAsync(printer, queuedJobs.NextJob, ct);
         bool requiresFilamentConfirmation =
             queuedFilamentCheck is not null &&
-            queuedFilamentCheck.Outcome != FilamentCheckOutcome.Compatible;
+            queuedFilamentCheck.Outcome == FilamentCheckOutcome.Incompatible;
 
         preClearState.BedPreConfirmed = !requiresFilamentConfirmation;
         if (requiresFilamentConfirmation)

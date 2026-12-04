@@ -118,7 +118,7 @@ public sealed class AutoDispatchReadyGateServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task MarkReadyAsync_WhenFilamentIsUnknownAndOverrideIsConfirmed_DispatchesExactJob()
+    public async Task MarkReadyAsync_WhenFilamentIsUnknown_DispatchesExactJobWithoutOverride()
     {
         Printer printer = await CreatePrinterAsync();
         printer.DispatchState = new PrinterDispatchState { PrinterId = printer.Id, AutoDispatchState = AutoDispatchState.PendingReady };
@@ -136,7 +136,7 @@ public sealed class AutoDispatchReadyGateServiceTests : IDisposable
                 "32e94992-fc1b-46dc-83d8-25ae8782985a",
                 It.IsAny<string>(),
                 It.IsAny<byte[]>(),
-                It.IsAny<FilamentOverrideAuthorization>(),
+                It.Is<FilamentOverrideAuthorization>(authorization => !authorization.OverrideApproved),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(AcceptedDispatch(queuedJob.Id, printer.Id));
         AutoDispatchService service = new(
@@ -146,21 +146,20 @@ public sealed class AutoDispatchReadyGateServiceTests : IDisposable
             dispatchTrigger: dispatchTrigger.Object,
             jobDispatchService: jobDispatchService.Object);
 
-        AutoDispatchReadyResult challenge = await service.MarkReadyAsync(printer.Id);
         AutoDispatchReadyResult result = await service.MarkReadyAsync(
             printer.Id,
             printer.DispatchState.RowVersion ?? [],
-            confirmFilamentOverride: true,
+            confirmFilamentOverride: false,
             actorSubject: "32e94992-fc1b-46dc-83d8-25ae8782985a",
-            expectedOverrideJobVersion: queuedJob.RowVersion,
-            expectedFilamentCheckVersion: Convert.FromBase64String(challenge.FilamentCheckETag!));
+            expectedOverrideJobVersion: null);
 
         result.NextJob.Should().NotBeNull();
         result.NextJob!.Id.Should().Be(queuedJob.Id);
         result.FilamentCheck.Should().NotBeNull();
         result.FilamentCheck!.Sufficient.Should().BeFalse();
         result.FilamentCheck.Outcome.Should().Be(FilamentCheckOutcome.Unknown);
-        result.FilamentOverrideApplied.Should().BeTrue();
+        result.RequiresFilamentOverride.Should().BeFalse();
+        result.FilamentOverrideApplied.Should().BeFalse();
         result.DispatchInitiated.Should().BeTrue();
 
         clientProxy.Verify(
@@ -348,17 +347,26 @@ public sealed class AutoDispatchReadyGateServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task MarkPreClearAsync_WhenQueuedJobFilamentIsUnknown_PopulatesPendingAttentionMessage()
+    public async Task MarkPreClearAsync_WhenQueuedJobMaterialMismatches_PopulatesPendingAttentionMessage()
     {
         Printer printer = await CreatePrinterAsync();
-        await CreateQueuedJobAsync(printer, "queued-job-1", queuePosition: 1);
+        LoadSpool(printer, 42);
+        PrintJob queuedJob = await CreateQueuedJobAsync(printer, "queued-job-1", queuePosition: 1);
+        queuedJob.RequiredMaterialType = "PETG";
+        queuedJob.EstimatedFilamentUsage = 10;
+        await _db.SaveChangesAsync();
 
         var (hubContext, _) = CreateHubContextMockWithProxy();
         Mock<IAutoDispatchTrigger> dispatchTrigger = new();
+        Mock<ISpoolmanService> spoolmanService = new();
+        spoolmanService
+            .Setup(service => service.GetSpoolByIdAsync(42, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(42, "PLA spool", "PLA", 1000, null, false));
         AutoDispatchService service = new(
             _db,
             hubContext.Object,
             NullLogger<AutoDispatchService>.Instance,
+            spoolmanService: spoolmanService.Object,
             dispatchTrigger: dispatchTrigger.Object);
 
         AutoDispatchStatusDto status = await service.MarkPreClearAsync(printer.Id);

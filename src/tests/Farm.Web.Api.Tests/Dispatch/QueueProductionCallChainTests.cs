@@ -243,23 +243,6 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             await seed.SaveChangesAsync();
         }
 
-        await using (AppDbContext deniedContext = CreateContext())
-        {
-            DispatchClaimResult denied = await CreateClaim(
-                    deniedContext,
-                    DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
-                .AcquireClaimAsync(new DispatchClaimRequest(
-                    fixture.JobId,
-                    fixture.PrinterId,
-                    "operator-1",
-                    "Manual",
-                    null,
-                    null,
-                    null));
-            denied.Success.Should().BeFalse();
-            denied.ErrorCode.Should().Be("filament_material_mismatch");
-        }
-
         Mock<ISpoolmanService> spoolmanService = new();
         spoolmanService
             .Setup(service => service.GetSpoolByIdAsync(
@@ -325,6 +308,54 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         audit.ActorSubject.Should().Be("operator-1");
         audit.ReasonCode.Should().Be("filament_override");
         audit.DetailJson.Should().Contain("Material mismatch: loaded PLA, job requires PETG");
+    }
+
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartPath_StandardJob_SpoolOrMaterialStateNeverBlocksManualClaim(bool mismatchedSpoolLoaded)
+    {
+        // Issue #3947: with no spool on the toolhead (and a stale job spool id), or with a
+        // known material mismatch, a manual start proceeds; filament tracking is simply off.
+        Fixture fixture;
+        await using (AppDbContext seed = CreateContext())
+        {
+            fixture = await SeedStandardJobAsync(seed);
+            PrintJob job = await seed.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+            job.RequiredMaterialType = "PETG";
+            job.EstimatedFilamentUsage = 100;
+            job.SpoolmanSpoolId = 99;
+            foreach (Toolhead toolhead in await seed.Toolheads
+                .Where(candidate => candidate.PrinterId == fixture.PrinterId)
+                .ToListAsync())
+            {
+                toolhead.CurrentSpoolId = mismatchedSpoolLoaded ? 42 : null;
+                toolhead.CurrentMaterial = mismatchedSpoolLoaded ? "PLA" : null;
+            }
+            await seed.SaveChangesAsync();
+        }
+
+        await using (AppDbContext claimContext = CreateContext())
+        {
+            DispatchClaimResult result = await CreateClaim(
+                    claimContext,
+                    DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
+                .AcquireClaimAsync(new DispatchClaimRequest(
+                    fixture.JobId,
+                    fixture.PrinterId,
+                    "operator-1",
+                    "Manual",
+                    null,
+                    null,
+                    null));
+            result.Success.Should().BeTrue(result.ErrorDetail);
+        }
+
+        await using AppDbContext verify = CreateContext();
+        PrintJob claimed = await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        claimed.Status.Should().Be(PrintJobStatus.Starting);
+        claimed.BlockedReasonCode.Should().BeNull();
     }
 
     [Fact]

@@ -437,6 +437,26 @@ public class DispatchScorerTests : IDisposable
         score.Eliminated.Should().BeFalse();
     }
 
+    [Theory]
+    [Trait("Category", "Dispatch")]
+    [InlineData("PETG")]
+    [InlineData(null)]
+    public async Task ScorePrinter_LoadedMaterialMismatchOrUnknown_RanksBelowMatchButIsNotEliminated(string? loadedMaterial)
+    {
+        // Issue #3947: loaded spool/material state only influences preference; it must never
+        // remove a capable printer from automatic dispatch. An exact match scores 100
+        // (ScorePrinter_ExactMaterialMatch_Returns100) with all other factors identical.
+        PrintJob job = CreateTestJob(requiredMaterial: "PLA");
+        Printer printer = CreateTestPrinter(currentMaterial: loadedMaterial);
+        printer.Toolheads.Add(CreateToolhead(printer.Id, supportedMaterials: ["PLA", "PETG"]));
+
+        DispatchScore score = await ScorePrinterAsync(printer, job);
+
+        score.Eliminated.Should().BeFalse();
+        score.ScoreBreakdown["MaterialMatch"].Score.Should().BeLessThan(100);
+        score.ScoreBreakdown["MaterialMatch"].EliminationReason.Should().BeNull();
+    }
+
     [Fact]
     [Trait("Category", "Dispatch")]
     public async Task ScorePrinter_JobWithNoMaterialRequirement_ReturnsNeutral70()

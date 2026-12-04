@@ -81,19 +81,50 @@ public sealed class AutoDispatchServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task MarkPreClearAsync_WhenQueuedJobFilamentIsUnknown_RequiresReadyConfirmation()
+    public async Task MarkPreClearAsync_WhenQueuedJobFilamentIsUnknown_PreConfirmsBedAndNotifiesDispatch()
     {
+        // Issue #3947: no spool assigned means filament tracking is off, not that the
+        // automatic dispatch path must wait for an operator confirmation.
         Printer printer = await CreatePrinterAsync();
         await CreateQueuedJobAsync(printer, "queued-job", queuePosition: 1);
 
         var (hubContext, _) = CreateHubContextMockWithProxy();
         Mock<IAutoDispatchTrigger> dispatchTrigger = new();
-        Mock<IWebhookService> webhookService = new();
         AutoDispatchService service = new(
             _db,
             hubContext.Object,
             NullLogger<AutoDispatchService>.Instance,
-            webhookService: webhookService.Object,
+            dispatchTrigger: dispatchTrigger.Object);
+
+        AutoDispatchStatusDto status = await service.MarkPreClearAsync(printer.Id);
+
+        status.BedPreConfirmed.Should().BeTrue();
+        dispatchTrigger.Verify(
+            trigger => trigger.NotifyJobQueued(printer.Id),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task MarkPreClearAsync_WhenQueuedJobMaterialMismatches_RequiresReadyConfirmation()
+    {
+        Printer printer = await CreatePrinterAsync();
+        LoadSpool(printer, 42);
+        PrintJob queuedJob = await CreateQueuedJobAsync(printer, "queued-job", queuePosition: 1);
+        queuedJob.RequiredMaterialType = "PETG";
+        queuedJob.EstimatedFilamentUsage = 10;
+        await _db.SaveChangesAsync();
+
+        var (hubContext, _) = CreateHubContextMockWithProxy();
+        Mock<IAutoDispatchTrigger> dispatchTrigger = new();
+        Mock<ISpoolmanService> spoolmanService = new();
+        spoolmanService
+            .Setup(service => service.GetSpoolByIdAsync(42, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(42, "PLA spool", "PLA", 1000, null, false));
+        AutoDispatchService service = new(
+            _db,
+            hubContext.Object,
+            NullLogger<AutoDispatchService>.Instance,
+            spoolmanService: spoolmanService.Object,
             dispatchTrigger: dispatchTrigger.Object);
 
         AutoDispatchStatusDto status = await service.MarkPreClearAsync(printer.Id);
@@ -102,11 +133,6 @@ public sealed class AutoDispatchServiceTests : IDisposable
         status.State.Should().Be(nameof(AutoDispatchState.PendingReady));
         dispatchTrigger.Verify(
             trigger => trigger.NotifyJobQueued(It.IsAny<Guid>()),
-            Times.Never);
-        webhookService.Verify(
-            service => service.Enqueue(
-                "printer.bed_pre_confirmed",
-                It.IsAny<object>()),
             Times.Never);
     }
 
@@ -542,8 +568,9 @@ public sealed class AutoDispatchServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task MarkReadyAsync_WhenNoSpoolIsAssigned_ReturnsUnknownAndRequiresConfirmation()
+    public async Task MarkReadyAsync_WhenNoSpoolIsAssigned_DispatchesWithoutFilamentOverride()
     {
+        // Issue #3947: an unknown spool never blocks a print; it proceeds untracked.
         Printer printer = await CreatePrinterAsync();
         printer.DispatchState = new PrinterDispatchState
         {
@@ -551,23 +578,36 @@ public sealed class AutoDispatchServiceTests : IDisposable
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
         await _db.SaveChangesAsync();
-        await CreateQueuedJobAsync(printer, "unknown-filament-job", queuePosition: 1);
+        PrintJob queuedJob = await CreateQueuedJobAsync(printer, "unknown-filament-job", queuePosition: 1);
+        Mock<IJobDispatchService> jobDispatchService = new(MockBehavior.Strict);
+        jobDispatchService
+            .Setup(service => service.DispatchBedClearConfirmedJobAsync(
+                queuedJob.Id,
+                printer.Id,
+                QueueActorIdentity.AutoDispatch,
+                It.IsAny<string>(),
+                It.IsAny<byte[]>(),
+                It.Is<FilamentOverrideAuthorization>(authorization =>
+                    !authorization.OverrideApproved &&
+                    authorization.Outcome == nameof(FilamentCheckOutcome.Unknown)),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AcceptedDispatch(queuedJob.Id, printer.Id));
         var (hubContext, _) = CreateHubContextMockWithProxy();
-        Mock<IAutoDispatchTrigger> dispatchTrigger = new();
         AutoDispatchService service = new(
             _db,
             hubContext.Object,
             NullLogger<AutoDispatchService>.Instance,
-            dispatchTrigger: dispatchTrigger.Object);
+            dispatchTrigger: new Mock<IAutoDispatchTrigger>().Object,
+            jobDispatchService: jobDispatchService.Object);
 
         AutoDispatchReadyResult result = await service.MarkReadyAsync(printer.Id);
 
-        result.DispatchInitiated.Should().BeFalse();
-        result.RequiresFilamentOverride.Should().BeTrue();
+        result.DispatchInitiated.Should().BeTrue();
+        result.RequiresFilamentOverride.Should().BeFalse();
+        result.FilamentOverrideApplied.Should().BeFalse();
         result.FilamentCheck!.Outcome.Should().Be(FilamentCheckOutcome.Unknown);
-        result.FilamentCheck.Sufficient.Should().BeFalse();
         result.FilamentCheck.Message.Should().Be("No spool is assigned to the printer.");
-        dispatchTrigger.Verify(trigger => trigger.NotifyJobQueued(It.IsAny<Guid>()), Times.Never);
+        jobDispatchService.VerifyAll();
     }
 
     [Fact]
@@ -776,79 +816,33 @@ public sealed class AutoDispatchServiceTests : IDisposable
         queuedJob.EstimatedFilamentUsage = 50;
         await _db.SaveChangesAsync();
         Mock<ISpoolmanService> spoolmanService = new(MockBehavior.Strict);
+        Mock<IJobDispatchService> jobDispatchService = new();
+        jobDispatchService
+            .Setup(dispatch => dispatch.DispatchBedClearConfirmedJobAsync(
+                queuedJob.Id,
+                printer.Id,
+                QueueActorIdentity.AutoDispatch,
+                It.IsAny<string>(),
+                It.IsAny<byte[]>(),
+                It.IsAny<FilamentOverrideAuthorization>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AcceptedDispatch(queuedJob.Id, printer.Id));
         var (hubContext, _) = CreateHubContextMockWithProxy();
         AutoDispatchService service = new(
             _db,
             hubContext.Object,
             NullLogger<AutoDispatchService>.Instance,
             spoolmanService: spoolmanService.Object,
-            dispatchTrigger: new Mock<IAutoDispatchTrigger>().Object);
+            dispatchTrigger: new Mock<IAutoDispatchTrigger>().Object,
+            jobDispatchService: jobDispatchService.Object);
 
         AutoDispatchReadyResult result = await service.MarkReadyAsync(printer.Id);
 
         result.FilamentCheck!.Outcome.Should().Be(FilamentCheckOutcome.Unknown);
         result.FilamentCheck.Message.Should().Be(
             "The toolhead this job will use could not be determined, so its spool could not be verified.");
-        result.RequiresFilamentOverride.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task MarkReadyAsync_WhenUnknownFilamentOverrideIsConfirmed_DispatchesExactJob()
-    {
-        Printer printer = await CreatePrinterAsync();
-        printer.DispatchState = new PrinterDispatchState
-        {
-            PrinterId = printer.Id,
-            AutoDispatchState = AutoDispatchState.PendingReady,
-        };
-        await _db.SaveChangesAsync();
-        PrintJob queuedJob = await CreateQueuedJobAsync(
-            printer,
-            "unknown-filament-job",
-            queuePosition: 1);
-        const string actorSubject = "operator-unknown";
-        Mock<IJobDispatchService> jobDispatchService = new();
-        jobDispatchService
-            .Setup(service => service.DispatchBedClearConfirmedJobAsync(
-                queuedJob.Id,
-                printer.Id,
-                actorSubject,
-                It.IsAny<string>(),
-                It.IsAny<byte[]>(),
-                It.Is<FilamentOverrideAuthorization>(authorization =>
-                    authorization.Outcome == nameof(FilamentCheckOutcome.Unknown) &&
-                    authorization.Reason == "No spool is assigned to the printer."),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Farm.Infrastructure.Dtos.PrintQueue.QueuedPrintJobDto
-            {
-                Id = queuedJob.Id.ToString(),
-                AssignedPrinterId = printer.Id.ToString(),
-                Status = nameof(PrintJobStatus.Printing),
-                DispatchResult = new Farm.Infrastructure.Dtos.PrintQueue.DispatchAttemptResultDto
-                {
-                    Outcome = DispatchAttemptOutcome.Accepted,
-                },
-            });
-        var (hubContext, _) = CreateHubContextMockWithProxy();
-        AutoDispatchService service = new(
-            _db,
-            hubContext.Object,
-            NullLogger<AutoDispatchService>.Instance,
-            jobDispatchService: jobDispatchService.Object);
-
-        AutoDispatchReadyResult challenge = await service.MarkReadyAsync(printer.Id);
-        AutoDispatchReadyResult result = await service.MarkReadyAsync(
-            printer.Id,
-            printer.DispatchState.RowVersion ?? [],
-            confirmFilamentOverride: true,
-            actorSubject,
-            queuedJob.RowVersion,
-            Convert.FromBase64String(challenge.FilamentCheckETag!));
-
+        result.RequiresFilamentOverride.Should().BeFalse();
         result.DispatchInitiated.Should().BeTrue();
-        result.FilamentOverrideApplied.Should().BeTrue();
-        result.FilamentCheck!.Outcome.Should().Be(FilamentCheckOutcome.Unknown);
-        jobDispatchService.VerifyAll();
     }
 
     [Fact]
@@ -874,12 +868,18 @@ public sealed class AutoDispatchServiceTests : IDisposable
             .SetupSequence(service => service.GetSpoolByIdAsync(
                 42,
                 It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new HttpRequestException("Spoolman unavailable"))
             .ReturnsAsync(new SpoolmanSpoolDto(
                 42,
                 "PLA spool",
                 "PLA",
                 500,
+                null,
+                false))
+            .ReturnsAsync(new SpoolmanSpoolDto(
+                42,
+                "PETG spool",
+                "PETG",
+                20,
                 null,
                 false));
         Mock<IJobDispatchService> jobDispatchService = new(MockBehavior.Strict);
@@ -906,8 +906,8 @@ public sealed class AutoDispatchServiceTests : IDisposable
         changedChallenge.RequiresFilamentOverride.Should().BeTrue();
         changedChallenge.FilamentCheck!.Outcome.Should().Be(
             FilamentCheckOutcome.Incompatible);
-        changedChallenge.FilamentCheck.Message.Should().Be(
-            "Material mismatch: loaded PLA, job requires PETG");
+        changedChallenge.FilamentCheck.Message.Should().StartWith(
+            "Insufficient filament:");
         changedChallenge.FilamentCheckETag.Should().NotBe(
             initialChallenge.FilamentCheckETag);
         jobDispatchService.VerifyNoOtherCalls();
@@ -1022,23 +1022,35 @@ public sealed class AutoDispatchServiceTests : IDisposable
             .Setup(service => service.GetSpoolByIdAsync(42, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException("Spoolman unavailable"));
         var (hubContext, _) = CreateHubContextMockWithProxy();
-        Mock<IAutoDispatchTrigger> dispatchTrigger = new();
+        Mock<IJobDispatchService> jobDispatchService = new(MockBehavior.Strict);
+        jobDispatchService
+            .Setup(dispatch => dispatch.DispatchBedClearConfirmedJobAsync(
+                queuedJob.Id,
+                printer.Id,
+                QueueActorIdentity.AutoDispatch,
+                It.IsAny<string>(),
+                It.IsAny<byte[]>(),
+                It.Is<FilamentOverrideAuthorization>(authorization =>
+                    !authorization.OverrideApproved),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AcceptedDispatch(queuedJob.Id, printer.Id));
         AutoDispatchService service = new(
             _db,
             hubContext.Object,
             NullLogger<AutoDispatchService>.Instance,
             spoolmanService: spoolmanService.Object,
-            dispatchTrigger: dispatchTrigger.Object);
+            dispatchTrigger: new Mock<IAutoDispatchTrigger>().Object,
+            jobDispatchService: jobDispatchService.Object);
 
         AutoDispatchReadyResult result = await service.MarkReadyAsync(printer.Id);
 
-        result.DispatchInitiated.Should().BeFalse();
-        result.RequiresFilamentOverride.Should().BeTrue();
+        result.DispatchInitiated.Should().BeTrue();
+        result.RequiresFilamentOverride.Should().BeFalse();
         result.FilamentCheck!.Outcome.Should().Be(FilamentCheckOutcome.Unknown);
         result.FilamentCheck.Sufficient.Should().BeFalse();
         result.FilamentCheck.Message.Should().Be(
             "Filament verification failed because Spoolman could not be reached.");
-        dispatchTrigger.Verify(trigger => trigger.NotifyJobQueued(It.IsAny<Guid>()), Times.Never);
+        jobDispatchService.VerifyAll();
     }
 
     private static Farm.Infrastructure.Dtos.PrintQueue.QueuedPrintJobDto AcceptedDispatch(
@@ -1471,23 +1483,31 @@ public sealed class AutoDispatchServiceTests : IDisposable
             PrinterId = printer.Id,
             AutoDispatchState = AutoDispatchState.PendingReady,
         };
+        LoadSpool(printer, 42);
         await _db.SaveChangesAsync();
         PrintJob unassignedJob = await CreateUnassignedQueuedJobAsync(
             "another-tenants-secret-job-name",
             queuePosition: 1);
         unassignedJob.PinnedPrinterConfigRevision = 7;
+        unassignedJob.RequiredMaterialType = "PETG";
+        unassignedJob.EstimatedFilamentUsage = 10;
         await _db.SaveChangesAsync();
 
         var (hubContext, _) = CreateHubContextMockWithProxy();
         Mock<IDispatchScorer> dispatchScorer = CreateScorerReturningEligible(unassignedJob.Id, printer.Id);
+        Mock<ISpoolmanService> spoolmanService = new();
+        spoolmanService
+            .Setup(service => service.GetSpoolByIdAsync(42, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(42, "PLA spool", "PLA", 1000, null, false));
         AutoDispatchService service = new(
             _db,
             hubContext.Object,
             NullLogger<AutoDispatchService>.Instance,
+            spoolmanService: spoolmanService.Object,
             dispatchScorer: dispatchScorer.Object);
 
-        // No spool assigned to the printer, so the filament check comes back Unknown and
-        // dispatch is blocked pending explicit confirmation — nextJob has not been assigned.
+        // The loaded spool's material mismatches the job, so dispatch waits for explicit
+        // confirmation — nextJob has not been assigned.
         AutoDispatchReadyResult result = await service.MarkReadyAsync(printer.Id);
 
         result.DispatchInitiated.Should().BeFalse();

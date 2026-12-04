@@ -201,8 +201,10 @@ public static class DispatchSafetyGates
     /// Hard filament / SKU / spool gate.
     ///
     /// Calibration jobs FAIL CLOSED: the exact spool the job was created against must still
-    /// be loaded. Standard jobs are rejected when the loaded material contradicts the job's
-    /// required material — an unknown loaded material is only tolerated for standard jobs.
+    /// be loaded. Standard jobs are NEVER rejected on spool or material state (issue #3947):
+    /// PrintFarmer often cannot know what is physically loaded and filament tracking is
+    /// optional, so a missing, unknown or mismatched spool/material only disables tracking
+    /// for that print. Material mismatch is surfaced as advisory ranking by the scorer.
     /// </summary>
     /// <param name="job">Job being dispatched.</param>
     /// <param name="printer">Target printer including its toolheads.</param>
@@ -212,7 +214,10 @@ public static class DispatchSafetyGates
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(printer);
 
-        bool isCalibration = job.JobKind == JobKind.FilamentCalibration;
+        if (job.JobKind != JobKind.FilamentCalibration)
+        {
+            return null;
+        }
 
         List<int> loadedSpools = printer.Toolheads
             .Where(t => t.CurrentSpoolId.HasValue)
@@ -234,11 +239,9 @@ public static class DispatchSafetyGates
         {
             if (loadedSpools.Count == 0)
             {
-                return isCalibration
-                    ? DispatchClaimResult.Fail(
-                        "filament_spool_unknown",
-                        "Calibration dispatch requires the pinned spool to be loaded, but the printer reports no loaded spool.")
-                    : null;
+                return DispatchClaimResult.Fail(
+                    "filament_spool_unknown",
+                    "Calibration dispatch requires the pinned spool to be loaded, but the printer reports no loaded spool.");
             }
 
             if (!loadedSpools.Contains(requiredSpool))
@@ -248,7 +251,7 @@ public static class DispatchSafetyGates
                     $"The job pins spool {requiredSpool} but the printer has a different spool loaded.");
             }
         }
-        else if (isCalibration && !job.PinnedSpoolId.HasValue)
+        else if (!job.PinnedSpoolId.HasValue)
         {
             return DispatchClaimResult.Fail(
                 "filament_spool_missing",
@@ -260,11 +263,9 @@ public static class DispatchSafetyGates
         {
             if (loadedMaterials.Count == 0)
             {
-                return isCalibration
-                    ? DispatchClaimResult.Fail(
-                        "filament_material_unknown",
-                        "Calibration dispatch requires a known loaded material, but the printer reports none.")
-                    : null;
+                return DispatchClaimResult.Fail(
+                    "filament_material_unknown",
+                    "Calibration dispatch requires a known loaded material, but the printer reports none.");
             }
 
             bool materialMatches = loadedMaterials.Any(m =>
@@ -278,7 +279,7 @@ public static class DispatchSafetyGates
                 return DispatchClaimResult.Fail("filament_material_mismatch", materialDetail);
             }
         }
-        else if (isCalibration)
+        else
         {
             return DispatchClaimResult.Fail(
                 "filament_material_missing",
