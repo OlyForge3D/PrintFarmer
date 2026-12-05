@@ -56,7 +56,7 @@ public class DispatchScorerCompatibilitySummaryTests : IDisposable
 
     [Fact]
     [Trait("Category", "Dispatch")]
-    public async Task Summarize_NoPrinterSupportsMaterial_ReportsZeroCompatible()
+    public async Task Summarize_NoPrinterSupportsMaterial_StillReportsWholeFleetCompatible()
     {
         _context.Printers.AddRange(
             CreatePrinter("A", "PLA", supportedMaterials: ["PLA"]),
@@ -68,11 +68,11 @@ public class DispatchScorerCompatibilitySummaryTests : IDisposable
         PrinterCompatibilitySummaryDto summary = await SummarizeSingleAsync(job.Id);
 
         summary.EvaluatedPrinterCount.Should().Be(2);
-        summary.CompatiblePrinterCount.Should().Be(0);
-        summary.ReadyPrinterCount.Should().Be(0);
+        // Material support is advisory (issue #3947): it never excludes a printer.
+        summary.CompatiblePrinterCount.Should().Be(2);
+        summary.ReadyPrinterCount.Should().Be(2);
         summary.Basis.RequiredMaterial.Should().Be("NYLON");
-        summary.ExcludedBy.Should().ContainSingle()
-            .Which.Should().BeEquivalentTo(new PrinterCompatibilityExclusionDto { Constraint = "MaterialMatch", PrinterCount = 2 });
+        summary.ExcludedBy.Should().BeEmpty();
         await AssertAgreesWithFleetScoringAsync(job.Id, summary);
     }
 
@@ -92,8 +92,9 @@ public class DispatchScorerCompatibilitySummaryTests : IDisposable
         PrinterCompatibilitySummaryDto summary = await SummarizeSingleAsync(job.Id);
 
         summary.EvaluatedPrinterCount.Should().Be(3, "disabled printers are never dispatch candidates");
-        summary.CompatiblePrinterCount.Should().Be(2, "a busy printer can still run the job once free");
-        summary.ReadyPrinterCount.Should().Be(1);
+        summary.CompatiblePrinterCount.Should().Be(
+            3, "a busy printer can still run the job once free and material support is advisory");
+        summary.ReadyPrinterCount.Should().Be(2);
         summary.ExcludedBy.Select(e => e.Constraint).Should().NotContain("Availability");
         await AssertAgreesWithFleetScoringAsync(job.Id, summary);
     }
@@ -162,8 +163,8 @@ public class DispatchScorerCompatibilitySummaryTests : IDisposable
 
         var scorer = new DispatchScorer(_context, NullLogger<DispatchScorer>.Instance);
         List<DispatchScore> fleet = await scorer.ScorePrintersForJobAsync(job.Id);
-        double idleScore = fleet.Single(s => s.PrinterId == idle.Id).TotalScore;
-        double backloggedScore = fleet.Single(s => s.PrinterId == backlogged.Id).TotalScore;
+        double idleScore = fleet.Single(s => s.PrinterId == idle.Id).ThresholdScore;
+        double backloggedScore = fleet.Single(s => s.PrinterId == backlogged.Id).ThresholdScore;
         backloggedScore.Should().BeLessThan(idleScore, "queue depth is a scored dispatch input");
 
         DispatchSettings settings = await _context.DispatchSettings.SingleAsync();
@@ -174,6 +175,61 @@ public class DispatchScorerCompatibilitySummaryTests : IDisposable
 
         summary.CompatiblePrinterCount.Should().Be(2, "the threshold is not a compatibility constraint");
         summary.ReadyPrinterCount.Should().Be(1, "auto-dispatch rejects candidates below MinimumScoreThreshold");
+        await AssertAgreesWithFleetScoringAsync(job.Id, summary);
+    }
+
+    [Fact]
+    [Trait("Category", "Dispatch")]
+    public async Task Summarize_ElevatedThreshold_MaterialMismatchDoesNotPushPrinterBelowThreshold()
+    {
+        // Issue #3947: material penalties rank printers but never fail MinimumScoreThreshold.
+        Printer matching = CreatePrinter("ABS loaded", "ABS");
+        Printer mismatched = CreatePrinter("PLA only", "PLA", supportedMaterials: ["PLA"]);
+        _context.Printers.AddRange(matching, mismatched);
+        PrintJob job = CreateJob("ABS job", "ABS");
+        _context.PrintJobs.Add(job);
+        await _context.SaveChangesAsync();
+
+        var scorer = new DispatchScorer(_context, NullLogger<DispatchScorer>.Instance);
+        List<DispatchScore> fleet = await scorer.ScorePrintersForJobAsync(job.Id);
+        DispatchScore matchingScore = fleet.Single(s => s.PrinterId == matching.Id);
+        DispatchScore mismatchedScore = fleet.Single(s => s.PrinterId == mismatched.Id);
+        matchingScore.TotalScore.Should().BeGreaterThan(mismatchedScore.TotalScore, "a matching printer still ranks first");
+        fleet[0].PrinterId.Should().Be(matching.Id);
+
+        DispatchSettings settings = await _context.DispatchSettings.SingleAsync();
+        settings.MinimumScoreThreshold = Math.Min(matchingScore.ThresholdScore, mismatchedScore.ThresholdScore);
+        settings.MinimumScoreThreshold.Should().BeGreaterThan(
+            mismatchedScore.TotalScore, "the raw penalised score alone would have failed this threshold");
+        await _context.SaveChangesAsync();
+
+        PrinterCompatibilitySummaryDto summary = await SummarizeSingleAsync(job.Id);
+
+        summary.ReadyPrinterCount.Should().Be(2);
+        await AssertAgreesWithFleetScoringAsync(job.Id, summary);
+    }
+
+    [Fact]
+    [Trait("Category", "Dispatch")]
+    public async Task Summarize_ElevatedThreshold_NoPrinterSupportsMaterial_FleetStaysReady()
+    {
+        _context.Printers.AddRange(
+            CreatePrinter("A", "PLA", supportedMaterials: ["PLA"]),
+            CreatePrinter("B", "PETG", supportedMaterials: ["PETG"]));
+        PrintJob job = CreateJob("Nylon job", "NYLON");
+        _context.PrintJobs.Add(job);
+        await _context.SaveChangesAsync();
+
+        var scorer = new DispatchScorer(_context, NullLogger<DispatchScorer>.Instance);
+        List<DispatchScore> fleet = await scorer.ScorePrintersForJobAsync(job.Id);
+        DispatchSettings settings = await _context.DispatchSettings.SingleAsync();
+        settings.MinimumScoreThreshold = fleet.Min(s => s.ThresholdScore);
+        settings.MinimumScoreThreshold.Should().BeGreaterThan(fleet.Max(s => s.TotalScore));
+        await _context.SaveChangesAsync();
+
+        PrinterCompatibilitySummaryDto summary = await SummarizeSingleAsync(job.Id);
+
+        summary.ReadyPrinterCount.Should().Be(2, "a job no printer supports by material still dispatches");
         await AssertAgreesWithFleetScoringAsync(job.Id, summary);
     }
 
@@ -192,7 +248,7 @@ public class DispatchScorerCompatibilitySummaryTests : IDisposable
         double threshold = (await _context.DispatchSettings.AsNoTracking().SingleAsync()).MinimumScoreThreshold;
 
         fleet.Count.Should().Be(summary.EvaluatedPrinterCount);
-        fleet.Count(s => !s.Eliminated && s.TotalScore >= threshold).Should().Be(summary.ReadyPrinterCount);
+        fleet.Count(s => !s.Eliminated && s.ThresholdScore >= threshold).Should().Be(summary.ReadyPrinterCount);
         fleet.Count(s => s.ScoreBreakdown.All(f =>
                 f.Key == "Availability" || f.Value is not { IsHardRequirement: true, Score: 0 }))
             .Should().Be(summary.CompatiblePrinterCount);

@@ -130,7 +130,10 @@ public class MoonrakerStatusClient : IPrinterStatusClient, IManagedSpoolProvider
 
             // Get Spoolman integration info — try native Moonraker first, fall back to DB
             PrinterSpoolInfoDto? spoolInfo = await GetSpoolInfoAsync(printer.BackendUrl, ct);
-            spoolInfo ??= await GetManagedSpoolInfoAsync(printer, ct);
+            if (spoolInfo is null || !spoolInfo.HasActiveSpool)
+            {
+                spoolInfo = await GetManagedSpoolInfoAsync(printer, ct) ?? spoolInfo;
+            }
 
             _logger.LogInformation("[Moonraker] DTO created for {PrinterName}: IsOnline={StatusIsOnline}, State={StatusState}", printer.Name, status.IsOnline, status.State);
 

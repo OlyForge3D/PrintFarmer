@@ -128,7 +128,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
     /// </summary>
     /// <param name="requiredModel">Optional printer model name or alias to filter by</param>
     /// <param name="requiredNozzle">Optional required nozzle diameter in mm (exact match ±0.01mm)</param>
-    /// <param name="requiredMaterial">Optional required material type (case-insensitive)</param>
+    /// <param name="requiredMaterial">Optional material type used only to order supporting printers first</param>
     /// <param name="ct">Cancellation token for async operation</param>
     /// <returns>Read-only list of QueueOverviewDto objects, one per compatible printer</returns>
     /// <remarks>
@@ -139,7 +139,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
     /// All filtering is done server-side for consistency with auto-assign logic:
     /// - Model: Case-insensitive matching against model name and aliases
     /// - Nozzle: Exact match with ±0.01mm tolerance for floating point comparison
-    /// - Material: Case-insensitive matching against any toolhead's supported materials
+    /// - Material: Never filters (issue #3947); printers whose toolheads list the material are ordered first
     /// </remarks>
     public async Task<IReadOnlyList<QueueOverviewDto>> GetQueueOverviewAsync(string? requiredModel, decimal? requiredNozzle, string? requiredMaterial, CancellationToken ct)
     {
@@ -158,11 +158,11 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
                 .ToList();
         }
 
-        // Apply material filter if specified (case-insensitive)
+        // Material never excludes a printer (issue #3947); supporting printers are listed first.
         if (!string.IsNullOrWhiteSpace(requiredMaterial))
         {
             printers = printers
-                .Where(p => p.Toolheads?.Any(t => t.SupportedMaterials?.Any(m => string.Equals(m, requiredMaterial, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false)
+                .OrderByDescending(p => p.Toolheads?.Any(t => t.SupportedMaterials?.Any(m => string.Equals(m, requiredMaterial, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false)
                 .ToList();
         }
 
@@ -1441,7 +1441,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
         bool hasAuthorizedPrinter = false;
         bool hasNozzleCompatiblePrinter = false;
-        bool hasMaterialCompatiblePrinter = false;
+        Guid? materialMismatchFallback = null;
         foreach (Printer printer in printers)
         {
             if (userId.HasValue &&
@@ -1470,33 +1470,34 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
             hasNozzleCompatiblePrinter = true;
 
-            // Check supported materials - case-insensitive comparison for material matching
-            if (!string.IsNullOrEmpty(request.RequiredMaterialType))
+            int queueCount = await _dataService.CountQueuedJobsForPrinterAsync(printer.Id, ct);
+            if (queueCount >= 5)
             {
-                bool hasCompatibleToolhead = printer.Toolheads?.Any(t =>
-                    t.SupportedMaterials?.Any(m => string.Equals(m, request.RequiredMaterialType, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false;
-                if (!hasCompatibleToolhead)
-                {
-                    continue;
-                }
+                continue;
             }
 
-            hasMaterialCompatiblePrinter = true;
-
-            int queueCount = await _dataService.CountQueuedJobsForPrinterAsync(printer.Id, ct);
-            if (queueCount < 5)
+            // Supported materials only prefer a printer; they never exclude one (issue #3947).
+            bool supportsMaterial = string.IsNullOrEmpty(request.RequiredMaterialType) ||
+                (printer.Toolheads?.Any(t =>
+                    t.SupportedMaterials?.Any(m => string.Equals(m, request.RequiredMaterialType, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false);
+            if (supportsMaterial)
             {
                 return new(printer.Id, null);
             }
+
+            materialMismatchFallback ??= printer.Id;
+        }
+
+        if (materialMismatchFallback.HasValue)
+        {
+            return new(materialMismatchFallback, null);
         }
 
         QueueJobAddFailureReason reason = !hasAuthorizedPrinter
             ? QueueJobAddFailureReason.PrinterAccessDenied
             : !hasNozzleCompatiblePrinter
                 ? QueueJobAddFailureReason.NozzleMismatch
-                : !hasMaterialCompatiblePrinter
-                    ? QueueJobAddFailureReason.MaterialMismatch
-                    : QueueJobAddFailureReason.QueueCapacity;
+                : QueueJobAddFailureReason.QueueCapacity;
         return new(null, reason);
     }
 

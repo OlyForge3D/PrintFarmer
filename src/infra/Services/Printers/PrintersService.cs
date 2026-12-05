@@ -1097,6 +1097,9 @@ public class PrintersService(
     {
         Printer? p = await _unitOfWork.Printers.FindByIdAsync(id, ct) ?? throw new KeyNotFoundException();
 
+        // The loaded spool lives on the toolheads; managed-spool status clients resolve it from them.
+        await _db.Entry(p).Collection(x => x.Toolheads).LoadAsync(ct).ConfigureAwait(false);
+
         try
         {
             // Delegate to the appropriate backend status client
@@ -1205,7 +1208,10 @@ public class PrintersService(
             // Log and return an offline/fallback DTO so that write operations (assign/unassign)
             // don't surface transient backend errors as 500 to the client.
             _logger.LogWarning(ex, "Failed to retrieve status for printer {PId}", p.Id);
-            return CreateOfflinePrinterDto(p, camStream, camSnapshot);
+            PrinterDto offline = CreateOfflinePrinterDto(p, camStream, camSnapshot);
+            return PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(p) is { } offlineSpoolId
+                ? offline with { SpoolInfo = new PrinterSpoolInfoDto(HasActiveSpool: true, ActiveSpoolId: offlineSpoolId) }
+                : offline;
         }
     }
 
@@ -2138,6 +2144,12 @@ public class PrintersService(
                     ? cam.StreamUrl
                     : status.CameraStreamUrl;
 
+                // A backend status reporting "no active spool" (e.g. Moonraker without a Spoolman
+                // spool) must not mask the managed toolhead spool (HICKS-3948-03).
+                PrinterSpoolInfoDto? spoolInfo = status.SpoolInfo is { HasActiveSpool: true } backendSpool
+                    ? backendSpool
+                    : await BuildSpoolInfoFromCacheAsync(p, prefetchedSpools, ct).ConfigureAwait(false) ?? status.SpoolInfo;
+
                 // Static configuration from database
                 dtos.Add(new CompletePrinterDto(
                     Id: p.Id,
@@ -2175,7 +2187,7 @@ public class PrintersService(
                     HotendTarget: status.HotendTarget,
                     BedTarget: status.BedTarget,
                     HomedAxes: null, // Will be filled by PrinterStatusUpdate via SignalR
-                    SpoolInfo: status.SpoolInfo ?? await BuildSpoolInfoFromCacheAsync(p, prefetchedSpools, ct).ConfigureAwait(false),
+                    SpoolInfo: spoolInfo,
                     BackendUrl: p.BackendUrl,
                     FrontendUrl: PrinterClientUrl.Create(p.FrontendUrl),
                     Location: p.Location == null ? null : new LocationSummaryDto(p.Location.Id, p.Location.Name, p.Location.Description),
@@ -2509,7 +2521,7 @@ public class PrintersService(
                     MaxHotendTemp = p.Toolheads?.FirstOrDefault(t => t.IsPrimary)?.HotendModel?.MaxTemp,
                     MaxBedTemp = p.MaxBedTemp,
                     CurrentMaterial = p.CurrentMaterial,
-                    CurrentSpoolId = p.CurrentSpoolId,
+                    CurrentSpoolId = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(p),
                     IsAvailable = p.IsAvailable,
                     LastUpdated = p.ServiceState?.LastCapabilityUpdate ?? DateTime.UtcNow
                 }
@@ -2600,7 +2612,7 @@ public class PrintersService(
 
             // Material and job tracking
             ["currentMaterial"] = p.CurrentMaterial,
-            ["currentSpoolId"] = p.CurrentSpoolId,
+            ["currentSpoolId"] = PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(p),
             ["isAvailable"] = p.IsAvailable,
             ["lastUpdated"] = p.ServiceState?.LastCapabilityUpdate ?? DateTime.UtcNow,
             ["maxBedTemp"] = p.MaxBedTemp,
@@ -2697,20 +2709,16 @@ public class PrintersService(
     }
 
     /// <summary>
-    /// Enriches a printer DTO with spool info from the DB when the backend didn't provide it.
-    /// The database is the source of truth for spool assignments — backends may fail to sync.
-    /// </summary>
-    /// <summary>
-    /// Builds a PrinterSpoolInfoDto from the DB's CurrentSpoolId by fetching spool details from Spoolman.
-    /// Returns null if no spool is assigned or the fetch fails.
+    /// Builds a PrinterSpoolInfoDto for the given toolhead-assigned spool by fetching spool details
+    /// from Spoolman. Returns null if no spool is assigned or the fetch fails.
     /// Always reads directly through <see cref="Farm.Infrastructure.Services.Interfaces.ISpoolmanService"/>
     /// (no caching) — used by mutation paths such as <see cref="SetActiveSpoolAsync"/> that need a
     /// fresh read after just changing the assignment. <see cref="GetAllCompleteDtosAsync"/>'s list-view
     /// fallback uses <see cref="BuildSpoolInfoFromCacheAsync"/> instead (issue #2338).
     /// </summary>
-    private async Task<PrinterSpoolInfoDto?> BuildDbSpoolInfoAsync(Printer printer, CancellationToken ct)
+    private async Task<PrinterSpoolInfoDto?> BuildDbSpoolInfoAsync(Printer printer, int? activeSpoolId, CancellationToken ct)
     {
-        if (printer.CurrentSpoolId is not { } spoolId)
+        if (activeSpoolId is not { } spoolId)
         {
             return null;
         }
@@ -2754,9 +2762,10 @@ public class PrintersService(
         CancellationToken ct)
     {
         int[] spoolIds = printers
-            .Where(p => p.CurrentSpoolId.HasValue
-                && (!cachedStatuses.TryGetValue(p.Id, out PrinterStatusDto? status) || status.SpoolInfo is null))
-            .Select(p => p.CurrentSpoolId!.Value)
+            .Where(p => !cachedStatuses.TryGetValue(p.Id, out PrinterStatusDto? status)
+                || status.SpoolInfo is not { HasActiveSpool: true })
+            .Select(p => PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(p))
+            .OfType<int>()
             .Distinct()
             .ToArray();
 
@@ -2828,7 +2837,7 @@ public class PrintersService(
         IReadOnlyDictionary<int, SpoolmanSpoolDto?> prefetchedSpools,
         CancellationToken ct)
     {
-        if (printer.CurrentSpoolId is not { } spoolId)
+        if (PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer) is not { } spoolId)
         {
             return null;
         }
@@ -4317,7 +4326,7 @@ public class PrintersService(
         if (request.Protocol == MmuControlProtocol.Qidibox && request.GateIndex == 16)
         {
             Toolhead? rack = printer.Toolheads.FirstOrDefault(toolhead => toolhead.ToolheadType == ToolheadType.Physical);
-            spoolId = rack?.CurrentSpoolId ?? printer.CurrentSpoolId;
+            spoolId = rack?.CurrentSpoolId;
             material = rack?.CurrentMaterial ?? printer.CurrentMaterial;
         }
 
@@ -4404,9 +4413,8 @@ public class PrintersService(
         //   1. Explicit toolheadIndex → that lane's CurrentSpoolId (guided swap on
         //      multi-slot / MMU printers targets a specific gate; do NOT infer from
         //      the physical primary).
-        //   2. Otherwise: Printer.CurrentSpoolId (legacy single-tool source of truth),
-        //      falling back to primaryToolhead.CurrentSpoolId when the Printer scalar
-        //      is unset.
+        //   2. Otherwise: the printer's active spool toolhead (PrinterLoadedSpoolResolver),
+        //      falling back to the primary-first toolhead when it holds no spool.
         int? outgoingSpoolId;
         string? outgoingMaterial;
 
@@ -4415,11 +4423,11 @@ public class PrintersService(
             Toolhead? targetLane = p.Toolheads?.FirstOrDefault(t => t.Index == toolheadIndex.Value);
             if (targetLane is null)
             {
-                // B3: legacy single-tool T0 with no materialized Toolhead row → resolve the
-                // outgoing spool from the Printer scalar, never from a fabricated gate.
+                // B3: legacy single-tool T0 with no materialized Toolhead row carries no spool;
+                // never resolve from a fabricated gate.
                 if (toolheadIndex.Value == 0)
                 {
-                    outgoingSpoolId = p.CurrentSpoolId;
+                    outgoingSpoolId = null;
                     outgoingMaterial = p.CurrentMaterial;
                 }
                 else
@@ -4435,21 +4443,6 @@ public class PrintersService(
                         FailureKind: FilamentUnloadFailureKind.InvalidToolhead);
                 }
             }
-            else if (toolheadIndex.Value == 0)
-            {
-                // B3: when a physical row exists at T0, preserve the read precedence
-                // Printer.CurrentSpoolId ?? primaryToolhead.CurrentSpoolId.
-                if (p.CurrentSpoolId is not null)
-                {
-                    outgoingSpoolId = p.CurrentSpoolId;
-                    outgoingMaterial = p.CurrentMaterial;
-                }
-                else
-                {
-                    outgoingSpoolId = targetLane.CurrentSpoolId;
-                    outgoingMaterial = targetLane.CurrentMaterial;
-                }
-            }
             else
             {
                 outgoingSpoolId = targetLane.CurrentSpoolId;
@@ -4458,17 +4451,17 @@ public class PrintersService(
         }
         else
         {
-            outgoingSpoolId = p.CurrentSpoolId;
-            outgoingMaterial = null;
-            if (outgoingSpoolId is null)
+            Toolhead? active = PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(p.Toolheads);
+            if (active?.CurrentSpoolId is null)
             {
-                Toolhead? primary = p.Toolheads?
+                active = p.Toolheads?
                     .OrderByDescending(t => t.IsPrimary)
                     .ThenBy(t => t.Index)
                     .FirstOrDefault();
-                outgoingSpoolId = primary?.CurrentSpoolId;
-                outgoingMaterial = primary?.CurrentMaterial;
             }
+
+            outgoingSpoolId = active?.CurrentSpoolId;
+            outgoingMaterial = active?.CurrentMaterial;
         }
 
         double? residualWeightG = null;
@@ -4575,28 +4568,58 @@ public class PrintersService(
             return new CommandResult(false, $"Printer {id} not found");
         }
 
-        // Spool exclusivity: check if another printer already has this spool loaded
+        // Toolheads are the single source of truth for the loaded spool; load them before any
+        // mutation so the target toolhead is resolved from the persisted topology.
+        await _db.Entry(p).Collection(x => x.Toolheads).LoadAsync(ct).ConfigureAwait(false);
+
+        // Spool exclusivity: a spool may only be loaded on one printer farm-wide. Toolheads on
+        // this printer are not considered conflicts (MMU topologies can mirror a gate's spool).
         if (spoolId.HasValue)
         {
-            Printer? conflicting = await _unitOfWork.Printers
-                .FindByCurrentSpoolIdAsync(spoolId.Value, ct)
+            IReadOnlyList<Toolhead> holders = await _unitOfWork.Printers
+                .FindToolheadsByCurrentSpoolIdAsync(spoolId.Value, ct)
                 .ConfigureAwait(false);
 
-            if (conflicting is not null && conflicting.Id != id)
+            Toolhead? conflicting = holders.FirstOrDefault(t => t.PrinterId != id);
+            if (conflicting is not null)
             {
+                string conflictName = conflicting.Printer?.Name ?? conflicting.PrinterId.ToString();
                 _logger.LogWarning(
                     "SetActiveSpoolAsync: Spool {SpoolId} is already assigned to printer {ConflictName} ({ConflictId})",
-                    spoolId, conflicting.Name, conflicting.Id);
+                    spoolId, conflictName, conflicting.PrinterId);
                 return new CommandResult(
                     false,
-                    $"Spool {spoolId} is already loaded on printer \"{conflicting.Name}\". Unload it there first.");
+                    $"Spool {spoolId} is already loaded on printer \"{conflictName}\". Unload it there first.");
             }
         }
 
         try
         {
-            // Always store spool assignment in PrintFarmer DB (works for all backends)
-            p.CurrentSpoolId = spoolId;
+            PrinterSpoolInfoDto? spoolInfo = spoolId.HasValue
+                ? await BuildDbSpoolInfoAsync(p, spoolId, ct).ConfigureAwait(false)
+                : null;
+
+            // Write the assignment to the printer's active spool toolhead (the sole filament
+            // source, else the primary). A printer without toolheads gets its default primary
+            // toolhead materialized so the spool has somewhere to live.
+            Toolhead? toolhead = PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(p.Toolheads);
+            if (toolhead is null && spoolId.HasValue)
+            {
+                toolhead = StagePrimaryToolhead(p);
+            }
+
+            if (toolhead is not null)
+            {
+                toolhead.CurrentSpoolId = spoolId;
+                toolhead.CurrentMaterial = spoolInfo?.Material;
+                toolhead.CurrentFilamentColor = spoolInfo?.ColorHex;
+                toolhead.UpdatedAt = DateTime.UtcNow;
+
+                // Spool bind/clear is operational state, not hardware configuration: it must not
+                // bump ConfigurationRevision, which fences bed-clear acknowledgements.
+                _ = ClearSupersededPrimarySpool(p, toolhead);
+            }
+
             await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);
 
             // If backend supports native Spoolman, also sync to the printer
@@ -4628,9 +4651,6 @@ public class PrintersService(
             }
 
             // Broadcast spool change to connected clients immediately
-            PrinterSpoolInfoDto? spoolInfo = spoolId.HasValue
-                ? await BuildDbSpoolInfoAsync(p, ct).ConfigureAwait(false)
-                : null;
             await _broadcaster.BroadcastSpoolChangeAsync(id, spoolInfo, ct).ConfigureAwait(false);
 
             // #709 item 5: coverage may have changed (bound spool differs, so
@@ -4738,9 +4758,7 @@ public class PrintersService(
         // off or transitioning, or a staleness-reclaimed retry — cannot produce a duplicate
         // FilamentSwapOverride audit row or a spurious state change. Returns 200
         // (CommandResult success) with the existing binding unchanged.
-        bool alreadyBoundToRequestedSpool = toolhead is null && toolheadIndex == 0
-            ? p.CurrentSpoolId == spoolId
-            : toolhead is not null && toolhead.CurrentSpoolId == spoolId;
+        bool alreadyBoundToRequestedSpool = toolhead is not null && toolhead.CurrentSpoolId == spoolId;
 
         if (alreadyBoundToRequestedSpool)
         {
@@ -4748,62 +4766,6 @@ public class PrintersService(
                 "SetToolheadSpoolAsync: spool {SpoolId} already bound to toolhead T{Index} on printer {PName} ({Id}); returning existing binding unchanged (idempotent no-op re-bind)",
                 spoolId, toolheadIndex, p.Name, id);
             return new CommandResult(true, $"Spool {spoolId} already assigned to toolhead T{toolheadIndex}");
-        }
-
-        // B3: legacy single-tool T0 with no materialized Toolhead row → bind via the Printer
-        // scalar (Printer.CurrentSpoolId). Never fabricate a fake MMU gate at index 0.
-        if (toolhead is null && toolheadIndex == 0)
-        {
-            int? previousSpoolId = p.CurrentSpoolId;
-            string? previousMaterial = p.CurrentMaterial;
-            FilamentSwapOverride? stagedAudit = null;
-
-            try
-            {
-                SpoolBindingResolution resolution = await ResolveToolheadSpoolAsync(
-                    p,
-                    spoolId,
-                    policy,
-                    ct).ConfigureAwait(false);
-                SpoolmanSpoolDto? spool = resolution.Spool;
-
-                if (policy == SpoolBindPolicy.Guided && spool is null)
-                {
-                    _logger.LogWarning(
-                        "SetToolheadSpoolAsync: guided bind aborted — spool {SpoolId} unresolved at commit time for legacy T0 on printer {PName} ({Id})",
-                        spoolId, p.Name, id);
-                    return new CommandResult(
-                        false,
-                        BuildGuidedResolutionFailureMessage(spoolId, resolution.FailureReason));
-                }
-
-                p.CurrentSpoolId = spoolId;
-                p.CurrentMaterial = spool?.Material ?? null;
-
-                stagedAudit = StageOverrideAudit(
-                    overrideAudit,
-                    id,
-                    toolheadIndex,
-                    spoolId,
-                    spool?.Material);
-                await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                RestoreLegacySpoolBinding(p, previousSpoolId, previousMaterial, stagedAudit);
-                _logger.LogError(
-                    ex,
-                    "SetToolheadSpoolAsync: Exception assigning spool {SpoolId} to legacy T0 on printer {PName} ({Id})",
-                    spoolId, p.Name, id);
-                return new CommandResult(false, $"Failed to assign spool: {ex.Message}");
-            }
-
-            _logger.LogInformation(
-                "SetToolheadSpoolAsync: Assigned spool {SpoolId} to legacy T0 (Printer scalar) on printer {PName} ({Id})",
-                spoolId, p.Name, id);
-
-            await BroadcastSpoolBindingCoverageAsync(id, ct).ConfigureAwait(false);
-            return new CommandResult(true, $"Spool {spoolId} assigned to toolhead T0");
         }
 
         bool previousMultiMaterial = p.MultiMaterial;
@@ -4814,6 +4776,7 @@ public class PrintersService(
         string? previousToolheadColor = existingToolhead?.CurrentFilamentColor;
         DateTime? previousToolheadUpdatedAt = existingToolhead?.UpdatedAt;
         FilamentSwapOverride? stagedOverride = null;
+        SupersededPrimarySpool? clearedPrimary = null;
         try
         {
             // C1/C3: resolve before mutating tracked topology. A guided null or lookup
@@ -4835,7 +4798,15 @@ public class PrintersService(
                     BuildGuidedResolutionFailureMessage(spoolId, resolution.FailureReason));
             }
 
-            if (toolhead is null)
+            if (toolhead is null && toolheadIndex == 0)
+            {
+                // B3: legacy single-tool T0 with no materialized Toolhead row → materialize the
+                // physical primary toolhead (never a fake MMU gate) and bind the spool to it.
+                Toolhead primary = StagePrimaryToolhead(p);
+                stagedGates = [primary];
+                toolhead = primary;
+            }
+            else if (toolhead is null)
             {
                 if (!p.MultiMaterial && toolheadIndex > 0 && HasConfirmedMmuSignal(p))
                 {
@@ -4879,9 +4850,10 @@ public class PrintersService(
             toolhead.CurrentMaterial = spool?.Material ?? null;
             toolhead.CurrentFilamentColor = spool?.ColorHex ?? null;
             toolhead.UpdatedAt = DateTime.UtcNow;
-            p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
-            p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
+            clearedPrimary = ClearSupersededPrimarySpool(p, toolhead);
 
+            // Spool binding is operational state; topology changes (staged gates) still bump
+            // ConfigurationRevision via AppDbContext, but a bind must not fence bed-clear acks.
             stagedOverride = StageOverrideAudit(
                 overrideAudit,
                 id,
@@ -4905,6 +4877,7 @@ public class PrintersService(
                 previousToolheadColor,
                 previousToolheadUpdatedAt,
                 stagedOverride);
+            RestoreSupersededPrimarySpool(clearedPrimary);
             _logger.LogWarning(
                 ex,
                 "SetToolheadSpoolAsync: concurrent gate materialization conflict (concurrency) for printer {Id} toolhead T{Index}",
@@ -4929,6 +4902,7 @@ public class PrintersService(
                 previousToolheadColor,
                 previousToolheadUpdatedAt,
                 stagedOverride);
+            RestoreSupersededPrimarySpool(clearedPrimary);
             _logger.LogWarning(
                 ex,
                 "SetToolheadSpoolAsync: concurrent gate materialization conflict for printer {Id} toolhead T{Index}",
@@ -4951,6 +4925,7 @@ public class PrintersService(
                 previousToolheadColor,
                 previousToolheadUpdatedAt,
                 stagedOverride);
+            RestoreSupersededPrimarySpool(clearedPrimary);
             _logger.LogError(
                 ex,
                 "SetToolheadSpoolAsync: Exception assigning spool {SpoolId} to toolhead T{Index} on printer {PName} ({Id})",
@@ -5001,17 +4976,26 @@ public class PrintersService(
         return audit;
     }
 
-    private void RestoreLegacySpoolBinding(
-        Printer printer,
-        int? previousSpoolId,
-        string? previousMaterial,
-        FilamentSwapOverride? stagedAudit)
+    /// <summary>
+    /// Stages the default physical primary toolhead (T0, "Extruder 1") for a printer that has no
+    /// materialized T0 row, so a loaded spool always has a toolhead to live on. Mirrors the
+    /// default toolhead created for new printers.
+    /// </summary>
+    private Toolhead StagePrimaryToolhead(Printer printer)
     {
-        printer.CurrentSpoolId = previousSpoolId;
-        printer.CurrentMaterial = previousMaterial;
-        _db.Entry(printer).Property(p => p.CurrentSpoolId).IsModified = false;
-        _db.Entry(printer).Property(p => p.CurrentMaterial).IsModified = false;
-        DetachStagedAudit(stagedAudit);
+        Toolhead primary = new()
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            Name = "Extruder 1",
+            Index = 0,
+            IsPrimary = !printer.Toolheads.Any(t => t.IsPrimary),
+            ToolheadType = ToolheadType.Physical,
+            UpdatedAt = DateTime.UtcNow,
+        };
+        printer.Toolheads.Add(primary);
+        _unitOfWork.Printers.AddToolheads([primary]);
+        return primary;
     }
 
     private void RestoreStagedToolheadBinding(
@@ -5049,6 +5033,51 @@ public class PrintersService(
         }
 
         DetachStagedAudit(stagedAudit);
+    }
+
+    private sealed record SupersededPrimarySpool(Toolhead Primary, int SpoolId, DateTime UpdatedAt);
+
+    /// <summary>
+    /// On a printer whose sole filament source is not the primary toolhead (e.g. a single-gate MMU),
+    /// the non-source primary may still hold a migrated legacy printer spool that
+    /// <see cref="PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(IEnumerable{Toolhead})"/> falls back
+    /// to. Any bind, clear, unload, or swap on that sole source supersedes it, so it is cleared to keep
+    /// it from resurfacing (#3947). When several sources exist the primary is itself the active spool
+    /// toolhead and its binding is kept. Material/color are kept because their provenance cannot be
+    /// distinguished from the spool's.
+    /// </summary>
+    private static SupersededPrimarySpool? ClearSupersededPrimarySpool(Printer printer, Toolhead mutated)
+    {
+        if (printer.Toolheads is not { Count: > 0 } toolheads
+            || !ReferenceEquals(PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(toolheads), mutated))
+        {
+            return null;
+        }
+
+        Toolhead? stalePrimary = toolheads
+            .FirstOrDefault(t => t.IsPrimary && !ReferenceEquals(t, mutated) && t.CurrentSpoolId is not null);
+        if (stalePrimary is null || ToolheadIndexMapper.IsFilamentSource(stalePrimary, toolheads))
+        {
+            return null;
+        }
+
+        SupersededPrimarySpool previous = new(stalePrimary, stalePrimary.CurrentSpoolId!.Value, stalePrimary.UpdatedAt);
+        stalePrimary.CurrentSpoolId = null;
+        stalePrimary.UpdatedAt = mutated.UpdatedAt;
+        return previous;
+    }
+
+    private void RestoreSupersededPrimarySpool(SupersededPrimarySpool? previous)
+    {
+        if (previous is null)
+        {
+            return;
+        }
+
+        previous.Primary.CurrentSpoolId = previous.SpoolId;
+        previous.Primary.UpdatedAt = previous.UpdatedAt;
+        _db.Entry(previous.Primary).Property(t => t.CurrentSpoolId).IsModified = false;
+        _db.Entry(previous.Primary).Property(t => t.UpdatedAt).IsModified = false;
     }
 
     private void DetachStagedAudit(FilamentSwapOverride? stagedAudit)
@@ -5239,9 +5268,9 @@ public class PrintersService(
             toolhead.CurrentMaterial = null;
             toolhead.CurrentFilamentColor = null;
             toolhead.UpdatedAt = DateTime.UtcNow;
-            p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
-            p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
+            _ = ClearSupersededPrimarySpool(p, toolhead);
 
+            // Clearing a spool is operational state and must not fence bed-clear acks.
             await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);
 
             _logger.LogInformation(

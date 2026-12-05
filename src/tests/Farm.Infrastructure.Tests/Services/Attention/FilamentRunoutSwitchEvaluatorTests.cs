@@ -84,7 +84,7 @@ public sealed class FilamentRunoutSwitchEvaluatorTests
         t1.CurrentMaterial = "PLA";
         t1.CurrentSpoolId = BackupSpoolId;
         // Printer is still feeding from the runout spool — no switch has happened yet.
-        p.CurrentSpoolId = RunoutSpoolId;
+        t0.CurrentSpoolId = RunoutSpoolId;
         p.CurrentMaterial = "PLA";
         await _db.SaveChangesAsync();
         await CreateGroupAsync(p, t0, t1);
@@ -100,8 +100,9 @@ public sealed class FilamentRunoutSwitchEvaluatorTests
         (Printer p, Toolhead t0, Toolhead t1) = await SeedAsync();
         t1.CurrentMaterial = "PLA";
         t1.CurrentSpoolId = BackupSpoolId;
-        // These are operator-managed persisted bindings, not live switch telemetry.
-        p.CurrentSpoolId = BackupSpoolId;
+        // These are operator-managed persisted bindings, not live switch telemetry: the
+        // runout lane has been cleared and only the backup lane holds a spool.
+        t0.CurrentSpoolId = null;
         p.CurrentMaterial = "PLA";
         await _db.SaveChangesAsync();
         await CreateGroupAsync(p, t0, t1);

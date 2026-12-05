@@ -19,20 +19,19 @@ namespace Farm.Infrastructure.Tests.Services.Printers;
 /// (GitHub issue OlyForge3D/PrintFarmer#710). The unload endpoint must resolve the residual
 /// weight from the correct spool source:
 ///   * explicit toolhead/lane index -> that lane's CurrentSpoolId (MMU/multi-slot);
-///   * otherwise Printer.CurrentSpoolId (legacy single-tool source of truth) takes precedence
-///     over the primary physical toolhead's CurrentSpoolId, falling back to it when unset.
+///   * otherwise the printer's active spool toolhead (the sole filament source, else the
+///     primary toolhead). Toolheads are the single source of truth for loaded spools.
 /// </summary>
 public class PrintersServiceUnloadFilamentTests
 {
     [Fact]
-    public async Task UnloadFilamentAsync_LegacyPrinterScalar_TakesPrecedenceOverPrimaryToolhead()
+    public async Task UnloadFilamentAsync_SingleTool_UsesActiveToolheadSpool()
     {
         await using AppDbContext db = CreateDbContext();
         Printer printer = CreatePrinter();
-        printer.CurrentSpoolId = 100; // legacy single-tool source of truth
         printer.Toolheads = new List<Toolhead>
         {
-            new() { Id = Guid.NewGuid(), PrinterId = printer.Id, Index = 0, IsPrimary = true, CurrentSpoolId = 999, CurrentMaterial = "ABS" },
+            new() { Id = Guid.NewGuid(), PrinterId = printer.Id, Index = 0, IsPrimary = true, CurrentSpoolId = 100 },
         };
 
         var spoolman = new Mock<ISpoolmanService>();
@@ -44,18 +43,16 @@ public class PrintersServiceUnloadFilamentTests
         FilamentUnloadResult result = await service.UnloadFilamentAsync(printer.Id, toolheadIndex: null, CancellationToken.None);
 
         result.Success.Should().BeTrue();
-        result.SpoolId.Should().Be(100); // printer scalar, NOT the primary toolhead's 999
+        result.SpoolId.Should().Be(100);
         result.Material.Should().Be("PLA");
         result.ResidualWeightG.Should().Be(250.0);
-        spoolman.Verify(s => s.GetSpoolByIdAsync(999, It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
-    public async Task UnloadFilamentAsync_FallsBackToPrimaryToolhead_WhenPrinterScalarUnset()
+    public async Task UnloadFilamentAsync_MultiTool_UsesPrimaryToolheadSpool()
     {
         await using AppDbContext db = CreateDbContext();
         Printer printer = CreatePrinter();
-        printer.CurrentSpoolId = null; // no legacy scalar -> fall back to primary toolhead
         printer.Toolheads = new List<Toolhead>
         {
             new() { Id = Guid.NewGuid(), PrinterId = printer.Id, Index = 0, IsPrimary = false, CurrentSpoolId = 7, CurrentMaterial = "PETG" },
@@ -75,11 +72,10 @@ public class PrintersServiceUnloadFilamentTests
     }
 
     [Fact]
-    public async Task UnloadFilamentAsync_ExplicitToolheadIndex_UsesThatLaneSpool_NotPrinterScalar()
+    public async Task UnloadFilamentAsync_ExplicitToolheadIndex_UsesThatLaneSpool_NotPrimarySpool()
     {
         await using AppDbContext db = CreateDbContext();
         Printer printer = CreatePrinter();
-        printer.CurrentSpoolId = 100; // must be ignored when a specific lane is targeted
         printer.Toolheads = new List<Toolhead>
         {
             new() { Id = Guid.NewGuid(), PrinterId = printer.Id, Index = 0, IsPrimary = true, CurrentSpoolId = 100, CurrentMaterial = "PLA" },
@@ -94,7 +90,7 @@ public class PrintersServiceUnloadFilamentTests
 
         FilamentUnloadResult result = await service.UnloadFilamentAsync(printer.Id, toolheadIndex: 2, CancellationToken.None);
 
-        result.SpoolId.Should().Be(55); // gate lane spool, not printer scalar 100
+        result.SpoolId.Should().Be(55); // gate lane spool, not the primary toolhead's 100
         result.Material.Should().Be("PETG");
         result.ResidualWeightG.Should().Be(500.0);
         spoolman.Verify(s => s.GetSpoolByIdAsync(100, It.IsAny<CancellationToken>()), Times.Never);
@@ -127,29 +123,26 @@ public class PrintersServiceUnloadFilamentTests
     }
 
     [Fact]
-    public async Task UnloadFilamentAsync_LegacyT0NoRow_UsesPrinterScalar()
+    public async Task UnloadFilamentAsync_LegacyT0NoRow_HasNoOutgoingSpool()
     {
         // B3: a legacy single-tool printer with NO materialized Toolhead row and an explicit
-        // toolheadIndex=0 resolves the outgoing spool from the Printer scalar, never a
-        // fabricated gate.
+        // toolheadIndex=0 has no loaded spool (spools live only on toolheads); it reports the
+        // printer material and never resolves from a fabricated gate.
         await using AppDbContext db = CreateDbContext();
         Printer printer = CreatePrinter();
-        printer.CurrentSpoolId = 100;
         printer.CurrentMaterial = "PLA";
         printer.Toolheads = new List<Toolhead>(); // no rows at all
 
-        var spoolman = new Mock<ISpoolmanService>();
-        spoolman.Setup(s => s.GetSpoolByIdAsync(100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Spool(100, "PLA", remainingG: 321.0));
+        var spoolman = new Mock<ISpoolmanService>(MockBehavior.Strict);
 
         PrintersService service = CreateService(db, printer, spoolman, unloadResult: true);
 
         FilamentUnloadResult result = await service.UnloadFilamentAsync(printer.Id, toolheadIndex: 0, CancellationToken.None);
 
         result.Success.Should().BeTrue();
-        result.SpoolId.Should().Be(100);
+        result.SpoolId.Should().BeNull();
         result.Material.Should().Be("PLA");
-        result.ResidualWeightG.Should().Be(321.0);
+        result.ResidualWeightG.Should().BeNull();
     }
 
     [Fact]

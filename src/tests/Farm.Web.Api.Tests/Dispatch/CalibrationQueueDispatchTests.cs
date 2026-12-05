@@ -673,7 +673,6 @@ public class CalibrationQueueDispatchTests
             ConfigurationRevision = 1,
             ManufacturerId = Guid.NewGuid(),
             ModelId = Guid.NewGuid(),
-            CurrentSpoolId = 4242,
             CurrentMaterial = "PLA",
         };
         var claimToolhead = new Toolhead
@@ -684,6 +683,7 @@ public class CalibrationQueueDispatchTests
             Index = 0,
             IsPrimary = true,
             NozzleDiameter = 0.4,
+            CurrentSpoolId = 4242,
         };
         claimPrinter.Toolheads.Add(claimToolhead);
         var claimSpool = new Spool
@@ -807,7 +807,6 @@ public class CalibrationQueueDispatchTests
             ConfigurationRevision = 1,
             ManufacturerId = Guid.NewGuid(),
             ModelId = Guid.NewGuid(),
-            CurrentSpoolId = 4242,
             CurrentMaterial = "PLA",
             MaxBuildVolumeX = 200,
             MaxBuildVolumeY = 200,

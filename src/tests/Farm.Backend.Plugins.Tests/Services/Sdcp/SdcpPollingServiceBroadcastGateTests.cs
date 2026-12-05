@@ -85,7 +85,7 @@ public class SdcpPollingServiceBroadcastGateTests : IDisposable
     {
         Guid printerId = Guid.NewGuid();
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = printerId, Name = "Test Printer", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         using CancellationTokenSource cts = new();
@@ -114,7 +114,7 @@ public class SdcpPollingServiceBroadcastGateTests : IDisposable
     {
         Guid printerId = Guid.NewGuid();
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = printerId, Name = "Test Printer", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         using CancellationTokenSource cts = new();
@@ -149,7 +149,7 @@ public class SdcpPollingServiceBroadcastGateTests : IDisposable
     {
         Guid printerId = Guid.NewGuid();
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = printerId, Name = "Test Printer", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         PrinterCompositeStatus printing1 = IdleStatus() with { State = "PRINTING", Progress = 10, JobName = "benchy.gcode" };
@@ -188,7 +188,7 @@ public class SdcpPollingServiceBroadcastGateTests : IDisposable
     {
         Guid printerId = Guid.NewGuid();
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = printerId, Name = "Test Printer", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         using CancellationTokenSource cts = new();

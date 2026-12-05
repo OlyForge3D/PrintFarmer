@@ -17,10 +17,7 @@ import DispatchLogTab from "../components/DispatchLogTab";
 import QueueTimelineTab from "../components/QueueTimelineTab";
 import QueueDateRangeBar, { defaultDateRange } from "../components/QueueDateRangeBar";
 import type { DateRange } from "../components/QueueDateRangeBar";
-import { SpoolValidationModal } from "../components/SpoolValidationModal";
 import { AutoDispatchGlobalToggle } from "../components/AutoDispatchGlobalToggle";
-import { validateSpoolForDispatch } from "../utils/spoolValidation";
-import type { SpoolValidationContext } from "../utils/spoolValidation";
 import {
   advanceDispatchUploadFence,
   fenceDispatchAttempt,
@@ -111,9 +108,6 @@ export function PrintQueueDashboardPage() {
   const [printProgressByPrinterId, setPrintProgressByPrinterId] = useState<Record<string, number>>({});
   const [printThumbnailByPrinterId, setPrintThumbnailByPrinterId] = useState<Record<string, string>>({});
   const [scheduleModalJobId, setScheduleModalJobId] = useState<string | null>(null);
-  const [mismatchReviewedRowVersion, setMismatchReviewedRowVersion] =
-    useState<string | null>(null);
-  const [spoolValidationCtx, setSpoolValidationCtx] = useState<SpoolValidationContext | null>(null);
 
   const queueJobsQueryKey = useMemo(
     () => ['queue-jobs', statusFilter, modelFilter, materialFilter, sortBy] as const,
@@ -197,8 +191,6 @@ export function PrintQueueDashboardPage() {
     });
     setJobToCancel(null);
     setShowCancelConfirmation(false);
-    setMismatchReviewedRowVersion(null);
-    setSpoolValidationCtx(null);
     setDispatchUploadProgressByJobId((previous) => {
       const next = { ...previous };
       jobIds.forEach((jobId) => delete next[jobId]);
@@ -508,7 +500,7 @@ export function PrintQueueDashboardPage() {
     }
   }, [handleReviewedMutationFailure, invalidateQueue, requireFreshReview]);
 
-  /** Validate spool state before dispatching; shows modal if issues found. */
+  /** Dispatch a reviewed job. Spool and material state never block a start (issue #3947). */
   const handleDispatchJob = useCallback(async (jobId: string) => {
     if (!confirmRefreshedIntent([jobId], "dispatch")) return;
     const jobWrapper = jobs.find(j => j.job.id === jobId);
@@ -517,37 +509,7 @@ export function PrintQueueDashboardPage() {
       setError("This job has no reviewed revision. Refresh and review it again.");
       return;
     }
-    if (!jobWrapper?.assignedPrinter) {
-      await executeDispatch(jobId, reviewedRowVersion);
-      return;
-    }
-
-    setDispatchingJobId(jobId);
-    try {
-      const ctx = await validateSpoolForDispatch(
-        {
-          id: jobWrapper.job.id,
-          name: jobWrapper.job.name || jobWrapper.gcodeFile?.name,
-          requiredMaterialType: jobWrapper.job.requiredMaterialType || jobWrapper.gcodeFile?.materialType,
-        },
-        { id: jobWrapper.assignedPrinter.id, name: jobWrapper.assignedPrinter.name },
-      );
-
-      if (ctx) {
-        // Spool issue found — show validation modal
-        setSpoolValidationCtx(ctx);
-        setMismatchReviewedRowVersion(reviewedRowVersion);
-        setDispatchingJobId(null);
-      } else {
-        // No issues — dispatch directly
-        setDispatchingJobId(null);
-        await executeDispatch(jobId, reviewedRowVersion);
-      }
-    } catch {
-      // Validation fetch failed — don't block dispatch
-      setDispatchingJobId(null);
-      await executeDispatch(jobId, reviewedRowVersion);
-    }
+    await executeDispatch(jobId, reviewedRowVersion);
   }, [confirmRefreshedIntent, jobs, executeDispatch]);
 
   // Dispatch upload progress subscription (SignalR)
@@ -911,25 +873,6 @@ export function PrintQueueDashboardPage() {
         isOpen={scheduleModalJobId !== null}
         onClose={() => setScheduleModalJobId(null)}
         jobId={scheduleModalJobId || undefined}
-      />
-
-      {/* Spool Validation Modal — shown before dispatch when spool issues detected */}
-      <SpoolValidationModal
-        isOpen={spoolValidationCtx !== null}
-        onClose={() => {
-          setSpoolValidationCtx(null);
-          setMismatchReviewedRowVersion(null);
-        }}
-        onProceed={(jobId) => {
-          setSpoolValidationCtx(null);
-          if (!mismatchReviewedRowVersion) {
-            setError("The reviewed job revision is unavailable. Review the refreshed row again.");
-            return;
-          }
-          void executeDispatch(jobId, mismatchReviewedRowVersion);
-          setMismatchReviewedRowVersion(null);
-        }}
-        context={spoolValidationCtx}
       />
     </PageTemplate>
   );

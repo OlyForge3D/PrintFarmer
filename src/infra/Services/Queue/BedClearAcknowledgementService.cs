@@ -359,8 +359,8 @@ public sealed class BedClearAcknowledgementService(
         }
 
         // =========================================================================
-        // Hard filament / spool gate — evaluated with the SAME shared rules the claim
-        // uses so an acknowledgement can never be issued for a job the claim will reject.
+        // Shared filament gate — same rules as the claim. It never rejects a job (issue #3947),
+        // including calibration jobs, which no longer require an exact pinned spool.
         // =========================================================================
         DispatchClaimResult? filamentFailure = DispatchSafetyGates.EvaluateFilament(job, printer);
         if (filamentFailure is not null)
@@ -373,44 +373,6 @@ public sealed class BedClearAcknowledgementService(
                 filamentFailure.ErrorCode ?? "filament_material_mismatch",
                 filamentFailure.ErrorDetail,
                 ct);
-        }
-
-        if (job.JobKind == JobKind.FilamentCalibration)
-        {
-            Spool? pinnedSpool = job.PinnedSpoolId.HasValue
-                ? await _db.Spools
-                    .AsNoTracking()
-                    .SingleOrDefaultAsync(candidate => candidate.Id == job.PinnedSpoolId.Value, ct)
-                : null;
-            if (pinnedSpool is null ||
-                !pinnedSpool.InUse ||
-                pinnedSpool.AssignedPrinterId != printer.Id ||
-                !string.Equals(
-                    pinnedSpool.Material,
-                    job.RequiredMaterialType,
-                    StringComparison.OrdinalIgnoreCase) ||
-                string.IsNullOrWhiteSpace(job.PinnedFilamentSku) ||
-                string.IsNullOrWhiteSpace(job.PinnedFilamentLotNumber) ||
-                !string.Equals(
-                    pinnedSpool.Sku,
-                    job.PinnedFilamentSku,
-                    StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(
-                    pinnedSpool.LotNumber,
-                    job.PinnedFilamentLotNumber,
-                    StringComparison.Ordinal) ||
-                (job.EstimatedFilamentUsage is > 0 &&
-                 pinnedSpool.WeightGrams < job.EstimatedFilamentUsage.Value))
-            {
-                return await PersistBlockedAsync(
-                    request,
-                    job,
-                    dispatchState,
-                    BedClearAckOutcome.FilamentCheckFailed,
-                    "filament_spool_mismatch",
-                    "The exact pinned physical spool is absent, mismatched, or insufficient.",
-                    ct);
-            }
         }
 
         byte[] persistedJobRevision = effectiveJobRevision;

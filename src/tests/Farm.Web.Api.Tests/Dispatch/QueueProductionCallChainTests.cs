@@ -233,32 +233,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             Printer printer = await seed.Printers.SingleAsync(
                 candidate => candidate.Id == fixture.PrinterId);
             printer.CurrentMaterial = "PLA";
-            printer.CurrentSpoolId = 42;
-            // Unbind the fixture's primary toolhead so the scalar spool is the effective one.
+            // Load spool 42 on the fixture's primary toolhead (the loaded-spool source of truth).
             foreach (Toolhead toolhead in await seed.Toolheads
                 .Where(candidate => candidate.PrinterId == fixture.PrinterId)
                 .ToListAsync())
             {
-                toolhead.CurrentSpoolId = null;
+                toolhead.CurrentSpoolId = 42;
             }
             await seed.SaveChangesAsync();
-        }
-
-        await using (AppDbContext deniedContext = CreateContext())
-        {
-            DispatchClaimResult denied = await CreateClaim(
-                    deniedContext,
-                    DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
-                .AcquireClaimAsync(new DispatchClaimRequest(
-                    fixture.JobId,
-                    fixture.PrinterId,
-                    "operator-1",
-                    "Manual",
-                    null,
-                    null,
-                    null));
-            denied.Success.Should().BeFalse();
-            denied.ErrorCode.Should().Be("filament_material_mismatch");
         }
 
         Mock<ISpoolmanService> spoolmanService = new();
@@ -302,8 +284,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 OverrideApproved: true);
             DispatchClaimResult accepted = await CreateClaim(
                     claimContext,
-                    DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId),
-                    spoolmanService: spoolmanService.Object)
+                    DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
                 .AcquireClaimAsync(new DispatchClaimRequest(
                     fixture.JobId,
                     fixture.PrinterId,
@@ -328,10 +309,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         audit.DetailJson.Should().Contain("Material mismatch: loaded PLA, job requires PETG");
     }
 
-    [Fact]
+    [Theory]
     [Trait("Category", "DbHeavy")]
-    public async Task StartPath_WhenFilamentEvidenceChangesAtClaimTime_ReturnsFreshChallenge()
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartPath_StandardJob_SpoolOrMaterialStateNeverBlocksManualClaim(bool mismatchedSpoolLoaded)
     {
+        // Issue #3947: with no spool on the toolhead (and a stale job spool id), or with a
+        // known material mismatch, a manual start proceeds; filament tracking is simply off.
         Fixture fixture;
         await using (AppDbContext seed = CreateContext())
         {
@@ -339,15 +324,58 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             PrintJob job = await seed.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
             job.RequiredMaterialType = "PETG";
             job.EstimatedFilamentUsage = 100;
-            Printer printer = await seed.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
-            printer.CurrentSpoolId = 42;
-            // Unbind the fixture's primary toolhead so the scalar spool is the effective one.
+            job.SpoolmanSpoolId = 99;
             foreach (Toolhead toolhead in await seed.Toolheads
                 .Where(candidate => candidate.PrinterId == fixture.PrinterId)
                 .ToListAsync())
             {
-                toolhead.CurrentSpoolId = null;
+                toolhead.CurrentSpoolId = mismatchedSpoolLoaded ? 42 : null;
+                toolhead.CurrentMaterial = mismatchedSpoolLoaded ? "PLA" : null;
+            }
+            await seed.SaveChangesAsync();
+        }
+
+        await using (AppDbContext claimContext = CreateContext())
+        {
+            DispatchClaimResult result = await CreateClaim(
+                    claimContext,
+                    DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
+                .AcquireClaimAsync(new DispatchClaimRequest(
+                    fixture.JobId,
+                    fixture.PrinterId,
+                    "operator-1",
+                    "Manual",
+                    null,
+                    null,
+                    null));
+            result.Success.Should().BeTrue(result.ErrorDetail);
+        }
+
+        await using AppDbContext verify = CreateContext();
+        PrintJob claimed = await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        claimed.Status.Should().Be(PrintJobStatus.Starting);
+        claimed.BlockedReasonCode.Should().BeNull();
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task StartPath_StandardJob_WhenFilamentEvidenceChangesAtClaimTime_StillClaims()
+    {
+        // Issue #3947: filament evidence is advisory for standard jobs, so changed evidence
+        // between review and claim is not a claim fence.
+        Fixture fixture;
+        await using (AppDbContext seed = CreateContext())
+        {
+            fixture = await SeedStandardJobAsync(seed);
+            PrintJob job = await seed.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+            job.RequiredMaterialType = "PETG";
+            job.EstimatedFilamentUsage = 100;
+            // Load spool 42 on the fixture's primary toolhead (the loaded-spool source of truth).
+            foreach (Toolhead toolhead in await seed.Toolheads
+                .Where(candidate => candidate.PrinterId == fixture.PrinterId)
+                .ToListAsync())
+            {
+                toolhead.CurrentSpoolId = 42;
             }
             await seed.SaveChangesAsync();
         }
@@ -401,8 +429,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         DispatchClaimResult result = await CreateClaim(
                 claimContext,
-                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId),
-                spoolmanService: spoolmanService.Object)
+                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
             .AcquireClaimAsync(new DispatchClaimRequest(
                 fixture.JobId,
                 fixture.PrinterId,
@@ -413,19 +440,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 null,
                 authorization));
 
-        result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("filament_check_changed");
-        result.CurrentFilamentCheck.Should().NotBeNull();
-        result.CurrentFilamentCheck!.LoadedMaterial.Should().Be("ABS");
+        result.Success.Should().BeTrue(result.ErrorDetail);
         await using AppDbContext verify = CreateContext();
         (await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
-            .Status.Should().Be(PrintJobStatus.Assigned);
+            .Status.Should().Be(PrintJobStatus.Starting);
     }
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task StartPath_WhenSpoolAssignmentChangesAfterReview_RejectsClaim()
+    public async Task StartPath_StandardJob_WhenSpoolAssignmentChangesAfterReview_StillClaims()
     {
+        // Issue #3947: a stale reviewed printer revision / filament check version from a spool
+        // swap does not stop a standard (auto-dispatch) claim.
         Fixture fixture;
         await using (AppDbContext seed = CreateContext())
         {
@@ -433,15 +459,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             PrintJob job = await seed.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
             job.RequiredMaterialType = "PLA";
             job.EstimatedFilamentUsage = 100;
-            Printer printer = await seed.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
-            printer.CurrentSpoolId = 42;
-            // Unbind the fixture's primary toolhead so the scalar spool is the effective one.
+            // Load spool 42 on the fixture's primary toolhead (the loaded-spool source of truth).
             foreach (Toolhead toolhead in await seed.Toolheads
                 .Where(candidate => candidate.PrinterId == fixture.PrinterId)
                 .ToListAsync())
             {
-                toolhead.CurrentSpoolId = null;
+                toolhead.CurrentSpoolId = 42;
             }
             await seed.SaveChangesAsync();
         }
@@ -490,17 +513,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         await using (AppDbContext concurrentContext = CreateContext())
         {
-            Printer printer = await concurrentContext.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
-            printer.CurrentSpoolId = 43;
+            await SetPrimaryToolheadSpoolAsync(concurrentContext, fixture.PrinterId, 43);
             await concurrentContext.SaveChangesAsync();
         }
 
         await using AppDbContext claimContext = CreateContext();
         DispatchClaimResult result = await CreateClaim(
                 claimContext,
-                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId),
-                spoolmanService: spoolmanService.Object)
+                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
             .AcquireClaimAsync(new DispatchClaimRequest(
                 fixture.JobId,
                 fixture.PrinterId,
@@ -511,12 +531,60 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 null,
                 authorization));
 
-        result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("filament_check_changed");
-        result.CurrentFilamentCheck.Should().NotBeNull();
+        result.Success.Should().BeTrue(result.ErrorDetail);
         await using AppDbContext verify = CreateContext();
         (await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
-            .Status.Should().Be(PrintJobStatus.Assigned);
+            .Status.Should().Be(PrintJobStatus.Starting);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task StartPath_CalibrationJob_WhenReviewedFilamentEvidenceIsStale_IsNotRejectedForFilament()
+    {
+        Fixture fixture;
+        await using (AppDbContext seed = CreateContext())
+        {
+            fixture = await SeedCalibrationAsync(
+                seed,
+                withAck: true,
+                jobKind: JobKind.FilamentCalibration);
+        }
+
+        await using AppDbContext claimContext = CreateContext();
+        Printer printer = await claimContext.Printers.SingleAsync(
+            candidate => candidate.Id == fixture.PrinterId);
+        var staleAuthorization = new FilamentOverrideAuthorization(
+            FilamentCheckOutcome.Compatible.ToString(),
+            "Filament is compatible.",
+            "PLA",
+            "PLA",
+            null,
+            null,
+            new byte[32],
+            printer.RowVersion!,
+            OverrideApproved: false);
+
+        DispatchClaimResult result = await CreateClaim(
+                claimContext,
+                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "FilamentOverride",
+                null,
+                null,
+                null,
+                staleAuthorization));
+
+        // Filament evidence is no longer fenced for calibration (#3947); the claim is
+        // still refused, but only by non-filament calibration gates.
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().NotBe("filament_check_changed");
+        result.CurrentFilamentCheck.Should().BeNull();
+        await using AppDbContext verify = CreateContext();
+        (await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
+            .Status.Should().NotBe(PrintJobStatus.Starting);
     }
 
     [Fact]
@@ -2727,9 +2795,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await using (AppDbContext seed = CreateContext())
         {
             fixture = await SeedStandardJobAsync(seed);
-            Printer printer = await seed.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
-            printer.CurrentSpoolId = 123;
+            await SetPrimaryToolheadSpoolAsync(seed, fixture.PrinterId, 123);
             await seed.SaveChangesAsync();
             PrintJob job = await seed.PrintJobs.SingleAsync(
                 candidate => candidate.Id == fixture.JobId);
@@ -2988,8 +3054,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             seed, withAck: true, jobKind: JobKind.FilamentCalibration);
 
         await using AppDbContext swap = CreateContext();
-        Printer printer = await swap.Printers.SingleAsync(p => p.Id == fixture.PrinterId);
-        printer.CurrentSpoolId = SpoolId + 1; // operator swapped the spool
+        await SetPrimaryToolheadSpoolAsync(swap, fixture.PrinterId, SpoolId + 1); // operator swapped the spool
         Spool pinnedSpool = await swap.Spools.SingleAsync(
             spool => spool.AssignedPrinterId == fixture.PrinterId);
         pinnedSpool.InUse = false;
@@ -3022,22 +3087,20 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task BedClearAcknowledgement_AfterSpoolCorrection_CalibrationDispatchStillUnavailable()
+    public async Task BedClearAcknowledgement_WithoutMappedSpool_CalibrationIsNotFilamentBlocked()
     {
         Fixture fixture;
         Guid spoolId;
         await using (AppDbContext seed = CreateContext())
         {
-            // The mutable filament block/clear flow this test exercises is a
-            // FilamentCalibration-only gate (BedClearAcknowledgementService.cs).
+            // Calibration no longer requires a mapped spool (#3947): unmapping the spool
+            // must not produce a FilamentCheckFailed block.
             fixture = await SeedCalibrationAsync(
                 seed, withAck: false, jobKind: JobKind.FilamentCalibration);
-            Printer printer = await seed.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
             Spool spool = await seed.Spools.SingleAsync(
                 candidate => candidate.AssignedPrinterId == fixture.PrinterId);
             spoolId = spool.Id;
-            printer.CurrentSpoolId = SpoolId + 1;
+            await SetPrimaryToolheadSpoolAsync(seed, fixture.PrinterId, SpoolId + 1);
             spool.InUse = false;
             spool.AssignedPrinterId = null;
             await seed.SaveChangesAsync();
@@ -3084,18 +3147,19 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             PrinterDispatchState blockedState =
                 await blockedVerify.PrinterDispatchStates.SingleAsync(
                     candidate => candidate.PrinterId == fixture.PrinterId);
-            blockedJob.BlockedReasonCode.Should().Be(JobBlockedReasonCode.FilamentCheckFailed);
+            blockedJob.BlockedReasonCode.Should().Be(
+                JobBlockedReasonCode.HardCompatibilityFailure,
+                "an unmapped spool no longer blocks calibration (#3947); only the "
+                + "unconditional calibration-dispatch-unavailable gate rejects it");
             blockedState.AcknowledgedJobId.Should().BeNull();
             (await blockedVerify.BedClearCommandRecords.CountAsync()).Should().Be(0);
         }
 
         await using (AppDbContext correction = CreateContext())
         {
-            Printer printer = await correction.Printers.SingleAsync(
-                candidate => candidate.Id == fixture.PrinterId);
             Spool spool = await correction.Spools.SingleAsync(
                 candidate => candidate.Id == spoolId);
-            printer.CurrentSpoolId = SpoolId;
+            await SetPrimaryToolheadSpoolAsync(correction, fixture.PrinterId, SpoolId);
             spool.InUse = true;
             spool.AssignedPrinterId = fixture.PrinterId;
             await correction.SaveChangesAsync();
@@ -8326,8 +8390,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     private static DispatchClaimService CreateClaim(
         AppDbContext db,
         IPrinterStatusSnapshotReader reader,
-        IPrinterTelemetryFreshnessPolicy? telemetryFreshnessPolicy = null,
-        ISpoolmanService? spoolmanService = null) =>
+        IPrinterTelemetryFreshnessPolicy? telemetryFreshnessPolicy = null) =>
         new(
             db,
             reader,
@@ -8335,8 +8398,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             NullLogger<DispatchClaimService>.Instance,
             telemetryFreshnessPolicy ??
                 DispatchTestDoubles.TelemetryFreshnessPolicy(),
-            DispatchTestDoubles.ValidByteIntegrityVerifier(),
-            spoolmanService: spoolmanService);
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
 
     private static JobQueueService CreateQueueService(AppDbContext db) =>
         new(
@@ -8679,6 +8741,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         return reader.Object;
     }
 
+    private static async Task SetPrimaryToolheadSpoolAsync(AppDbContext db, Guid printerId, int spoolId)
+    {
+        Toolhead primary = await db.Toolheads.SingleAsync(
+            candidate => candidate.PrinterId == printerId && candidate.IsPrimary);
+        primary.CurrentSpoolId = spoolId;
+
+        // Spool writes modify the printer row, advancing its RowVersion so previously reviewed
+        // filament evidence is fenced (toolhead rows are not revisioned themselves).
+        Printer printer = await db.Printers.SingleAsync(candidate => candidate.Id == printerId);
+        db.Entry(printer).Property(candidate => candidate.CurrentMaterial).IsModified = true;
+    }
+
     private async Task<Fixture> SeedStandardJobAsync(AppDbContext db)
     {
         Fixture artifact = await SeedCalibrationArtifactOnlyAsync(db);
@@ -8909,7 +8983,6 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         CalibrationSlicerDistribution = "upstream",
         CalibrationSlicerVersion = "2.3.0",
         ConfigurationRevision = 1,
-        CurrentSpoolId = SpoolId,
         CurrentMaterial = Material,
         MaxBuildVolumeX = 200,
         MaxBuildVolumeY = 200,
