@@ -995,7 +995,7 @@ public sealed class QueueReconciliationService(
             // active job started after this attempt was claimed.
             if (IsActiveState(status.State))
             {
-                if (MatchesPersistedIdentity(attempt, currentFile))
+                if (currentFile is not null && MatchesPersistedIdentity(attempt, currentFile))
                 {
                     if (ActiveJobProvablyStartedAfterClaim(attempt, status, out DateTime? estimatedStartUtc))
                     {
@@ -1007,7 +1007,7 @@ public sealed class QueueReconciliationService(
                         "but its start ({EstimatedStartUtc}) cannot be proven later than the claim ({ClaimedAtUtc}) plus a {MarginSeconds}s margin — " +
                         "treating as INDETERMINATE; the lease is retained for manual reconciliation",
                         attempt.PrinterId,
-                        currentFile ?? "(unknown)",
+                        currentFile,
                         attempt.Id,
                         estimatedStartUtc,
                         NormalizeUtc(attempt.ClaimedAtUtc),
