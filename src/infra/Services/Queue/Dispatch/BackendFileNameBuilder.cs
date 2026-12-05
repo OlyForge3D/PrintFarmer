@@ -1,0 +1,116 @@
+﻿using System.Text;
+using Farm.Infrastructure.Domain;
+
+namespace Farm.Infrastructure.Services.Queue.Dispatch;
+
+/// <summary>
+/// Builds the deterministic, attempt-scoped file name that a dispatch attempt persists and
+/// uploads. The <c>pf-{attemptId:N}-</c> prefix is always kept intact so every attempt has a
+/// unique backend identity; only the caller-supplied suffix is sanitized or shortened.
+/// </summary>
+internal static class BackendFileNameBuilder
+{
+    internal const int DefaultMaxLength = 240;
+
+    /// <summary>
+    /// Prusa-Firmware-Buddy copies the URL-decoded <c>/usb/&lt;name&gt;</c> PUT path into a
+    /// <c>max_sfn_path_length + 1</c> (104 byte) buffer and answers HTTP 414 when it does not
+    /// fit (lib/WUI/link_content/prusa_link_api_v1.cpp, include/buddy/filename_defs.hpp).
+    /// That allows 98 UTF-8 bytes for the name; keep a small margin below it.
+    /// </summary>
+    internal const int PrusaLinkMaxNameUtf8Bytes = 96;
+
+    /// <summary>
+    /// The firmware's raw request-target buffer is <c>MAX_URL_LEN</c> = 168 bytes
+    /// (src/common/http/types.h, lib/WUI/nhttp/req_parser.cpp). Keep the percent-encoded
+    /// upload target below it with margin.
+    /// </summary>
+    internal const int PrusaLinkMaxEncodedRequestTargetLength = 160;
+
+    internal const string PrusaLinkUploadPathPrefix = "/api/v1/files/usb/";
+
+    // FAT long-file-name reserved characters plus URL delimiters that System.Uri would not
+    // escape ('?', '#') or would treat as an existing escape ('%').
+    private static readonly char[] PrusaLinkUnsafeChars = ['"', '*', ':', '<', '>', '?', '\\', '|', '#', '%'];
+
+    public static string Build(Guid attemptId, string? requestedName, PrinterBackend backend)
+    {
+        string safeName = Path.GetFileName(string.IsNullOrWhiteSpace(requestedName)
+            ? "print.gcode"
+            : requestedName);
+        foreach (char invalid in Path.GetInvalidFileNameChars())
+        {
+            safeName = safeName.Replace(invalid, '_');
+        }
+
+        string prefix = $"pf-{attemptId:N}-";
+        if (backend == PrinterBackend.PrusaLink)
+        {
+            return BuildForPrusaLink(prefix, safeName);
+        }
+
+        int available = Math.Max(1, DefaultMaxLength - prefix.Length);
+        if (safeName.Length > available)
+        {
+            string extension = Path.GetExtension(safeName);
+            int stemLength = Math.Max(1, available - extension.Length);
+            string stem = Path.GetFileNameWithoutExtension(safeName);
+            if (string.IsNullOrEmpty(stem))
+            {
+                stem = "print";
+            }
+
+            safeName = $"{stem[..Math.Min(stem.Length, stemLength)]}{extension}";
+        }
+
+        return $"{prefix}{safeName}";
+    }
+
+    internal static bool FitsPrusaLink(string fileName) =>
+        Encoding.UTF8.GetByteCount(fileName) <= PrusaLinkMaxNameUtf8Bytes &&
+        PrusaLinkUploadPathPrefix.Length + Uri.EscapeDataString(fileName).Length <=
+            PrusaLinkMaxEncodedRequestTargetLength;
+
+    private static string BuildForPrusaLink(string prefix, string safeName)
+    {
+        var sanitizedBuilder = new StringBuilder(safeName.Length);
+        foreach (char c in safeName)
+        {
+            _ = sanitizedBuilder.Append(
+                char.IsControl(c) || Array.IndexOf(PrusaLinkUnsafeChars, c) >= 0 ? '_' : c);
+        }
+
+        string sanitized = sanitizedBuilder.ToString();
+        string extension = Path.GetExtension(sanitized);
+        string stem = Path.GetFileNameWithoutExtension(sanitized);
+        if (string.IsNullOrEmpty(stem))
+        {
+            stem = "print";
+        }
+
+        if (FitsPrusaLink(prefix + stem + extension))
+        {
+            return prefix + stem + extension;
+        }
+
+        // An "extension" that alone exceeds the budget is not a real G-code extension.
+        if (!FitsPrusaLink(prefix + "p" + extension))
+        {
+            extension = string.Empty;
+        }
+
+        var runes = stem.EnumerateRunes().ToList();
+        while (runes.Count > 0)
+        {
+            string truncated = string.Concat(runes.Select(rune => rune.ToString())).TrimEnd(' ', '.');
+            if (truncated.Length > 0 && FitsPrusaLink(prefix + truncated + extension))
+            {
+                return prefix + truncated + extension;
+            }
+
+            runes.RemoveAt(runes.Count - 1);
+        }
+
+        return prefix + "p" + extension;
+    }
+}

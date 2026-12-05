@@ -205,6 +205,49 @@ public sealed class DispatchPhaseIntegrityTests
         result.ErrorCode.Should().Be("telemetry_stale");
     }
 
+    [Fact]
+    public async Task AcquireClaimAsync_PrusaLinkLongGcodeName_PersistsFirmwareSafeIdentity()
+    {
+        const string longName =
+            "Benchy_Calibration_Cube_Tolerance_Test-0-PLA_0.4n_0.2mm_MK4S_2h14m.gcode";
+        DateTime anchor = DateTime.UtcNow;
+        FakeTimeProvider clock = new(anchor);
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        DbContextOptions<AppDbContext> options =
+            new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using var db = new AppDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        ProviderFixture fixture = await SeedFixtureAsync(
+            db,
+            "prusalink-long",
+            gcodeName: longName,
+            backend: PrinterBackend.PrusaLink);
+        var snapshots = new Mock<IPrinterStatusSnapshotReader>();
+        snapshots.Setup(reader => reader.GetStatusSnapshot(fixture.PrinterId))
+            .Returns(new PrinterStatusSnapshot(
+                new PrinterStatusDto(fixture.PrinterId, IsOnline: true, State: "idle"),
+                anchor,
+                anchor,
+                "test"));
+        var service = new DispatchClaimService(
+            db,
+            snapshots.Object,
+            new DbOutboxSequenceAllocator(),
+            NullLogger<DispatchClaimService>.Instance,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(),
+            timeProvider: clock);
+
+        DispatchClaimResult result = await service.AcquireClaimAsync(Request(fixture));
+
+        result.Success.Should().BeTrue(result.ErrorDetail);
+        string? persisted = result.Attempt!.BackendFileName;
+        persisted.Should().NotBeNull();
+        result.Attempt.BackendFileIdentity.Should().Be(persisted);
+        persisted.Should().StartWith($"pf-{result.Attempt.Id:N}-").And.EndWith(".gcode");
+        BackendFileNameBuilder.FitsPrusaLink(persisted!).Should().BeTrue();
+    }
+
     private static DispatchClaimRequest Request(ProviderFixture fixture) =>
         new(
             fixture.JobId,
@@ -217,7 +260,9 @@ public sealed class DispatchPhaseIntegrityTests
 
     private static async Task<ProviderFixture> SeedFixtureAsync(
         AppDbContext db,
-        string suffix)
+        string suffix,
+        string? gcodeName = null,
+        PrinterBackend backend = PrinterBackend.Unknown)
     {
         DateTime now = new(2031, 4, 5, 6, 7, 8, DateTimeKind.Utc);
         var manufacturer = new Manufacturer
@@ -241,6 +286,7 @@ public sealed class DispatchPhaseIntegrityTests
             IsEnabled = true,
             IsAvailable = true,
             ConfigurationRevision = 1,
+            Backend = (int)backend,
         };
         var folder = new FolderNode
         {
@@ -253,7 +299,7 @@ public sealed class DispatchPhaseIntegrityTests
         {
             Id = Guid.NewGuid(),
             FolderId = folder.Id,
-            Name = $"phase-{suffix}.gcode",
+            Name = gcodeName ?? $"phase-{suffix}.gcode",
             FileName = $"phase-{suffix}-{Guid.NewGuid():N}.gcode",
             FilePath = folder.Path,
             FileHash = $"{Guid.NewGuid():N}{Guid.NewGuid():N}",
