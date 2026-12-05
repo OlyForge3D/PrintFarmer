@@ -295,7 +295,8 @@ public sealed class DispatchClaimService(
                     request.PrinterId,
                     request.JobId,
                     acknowledgementFailure.ErrorCode);
-                acknowledgementFailure = postPrintBusyGate;
+                await WriteDeniedAuditAsync(request, postPrintBusyGate, job, dispatchState, ct);
+                return postPrintBusyGate;
             }
         }
 

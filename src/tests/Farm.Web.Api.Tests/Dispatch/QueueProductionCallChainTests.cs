@@ -7378,6 +7378,51 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         persisted.AcknowledgedJobId.Should().BeNull();
     }
 
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task BedClearAcknowledgement_IdleBecomesCompleteDuringValidation_RejectsAsBusy()
+    {
+        // The operator confirmed an idle bed, but a print ran and finished during validation:
+        // the confirmation must not transfer into the newly occupied bed's Complete epoch.
+        await using AppDbContext context = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(context, withAck: false);
+        PrintJob job = await context.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        Printer printer = await context.Printers.SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        PrinterDispatchState dispatchState = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        PrinterStatusSnapshot? observedIdle = DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId)
+            .GetStatusSnapshot(fixture.PrinterId);
+        PrinterStatusSnapshot? newerFinish = CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddSeconds(-1))
+            .GetStatusSnapshot(fixture.PrinterId);
+        var reader = new Mock<IPrinterStatusSnapshotReader>();
+        reader.SetupSequence(candidate => candidate.GetStatusSnapshot(fixture.PrinterId))
+            .Returns(observedIdle)
+            .Returns(newerFinish);
+        var acknowledgement = new BedClearAcknowledgementService(
+            context,
+            new DbOutboxSequenceAllocator(),
+            reader.Object,
+            NullLogger<BedClearAcknowledgementService>.Instance,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(),
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
+
+        AcknowledgeBedClearResult result = await acknowledgement.AcknowledgeAsync(
+            new AcknowledgeBedClearRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "idle-ack",
+                dispatchState.RowVersion,
+                printer.ConfigurationRevision,
+                job.RowVersion));
+
+        result.Outcome.Should().Be(BedClearAckOutcome.PrinterBusy, result.ErrorDetail);
+        reader.Verify(candidate => candidate.GetStatusSnapshot(fixture.PrinterId), Times.Exactly(2));
+        PrinterDispatchState persisted = await context.PrinterDispatchStates.AsNoTracking().SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        persisted.AcknowledgedJobId.Should().BeNull();
+    }
+
 
     // =========================================================================
     // Ad-hoc telemetry gate: fail-closed
