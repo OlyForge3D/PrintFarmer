@@ -243,23 +243,21 @@ public sealed class DispatchClaimService(
             telemetryGate = null;
         }
         else if (telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
-                 PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State))
+                 PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State) &&
+                 IsJobAcknowledgementCandidateForPostPrint(
+                     snapshot,
+                     dispatchState,
+                     request,
+                     _timeProvider.GetUtcNow().UtcDateTime))
         {
             // Without a printer-level confirmation, a finished print is dispatchable only by
             // consuming this job's operator bed-clear acknowledgement, recorded within the current
             // uninterrupted Complete telemetry epoch. The remaining acknowledgement fences (key,
             // expiry, queue/config/job revisions, queue head, durable command) are enforced by
-            // EvaluateAcknowledgementGatesAsync below, which rejects the claim on any failure.
-            // Otherwise the existing printer_busy_telemetry response is kept unchanged.
-            if (IsJobAcknowledgementCandidateForPostPrint(
-                    snapshot,
-                    dispatchState,
-                    request,
-                    _timeProvider.GetUtcNow().UtcDateTime))
-            {
-                postPrintBusyGate = telemetryGate;
-                telemetryGate = null;
-            }
+            // EvaluateAcknowledgementGatesAsync below; any failure keeps the existing
+            // printer_busy_telemetry response unchanged.
+            postPrintBusyGate = telemetryGate;
+            telemetryGate = null;
         }
 
         if (telemetryGate is not null)
