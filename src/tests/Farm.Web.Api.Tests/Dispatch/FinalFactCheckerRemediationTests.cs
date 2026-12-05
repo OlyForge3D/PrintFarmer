@@ -396,6 +396,43 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
         result.BackendJobId.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(10, false)]
+    [InlineData(-60, true)]
+    public async Task Reconciliation_FileHistory_MalformedSameNameEvidence_BlocksFilenameOnlyCredit(
+        int? excludedStartOffsetMinutes,
+        bool expectCredited)
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            history: claimedAt =>
+            [
+                HistoryEntry("post-claim-uid", "completed", claimedAt.AddMinutes(5)),
+            ],
+            excluded: claimedAt =>
+            [
+                new HistoryExcludedEntryEvidence(
+                    BackendJobId: null,
+                    Filename: "a.gcode",
+                    StartTime: excludedStartOffsetMinutes is int offset
+                        ? new DateTimeOffset(DateTime.SpecifyKind(claimedAt.AddMinutes(offset), DateTimeKind.Utc))
+                            .ToUnixTimeSeconds()
+                        : null,
+                    Reason: "malformed_history_entry"),
+            ]);
+
+        if (expectCredited)
+        {
+            result.JobStatus.Should().Be(PrintJobStatus.Completed);
+            result.BackendJobId.Should().Be("post-claim-uid");
+        }
+        else
+        {
+            result.AssertLeaseRetainedForManualReconciliation();
+            result.BackendJobId.Should().BeNull();
+        }
+    }
+
     private static HistoryJob HistoryEntry(string jobId, string status, DateTime startedAtUtc) =>
         new()
         {
@@ -408,7 +445,8 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
 
     private async Task<ReconciliationScenarioResult> RunUnknownAttemptReconciliationAsync(
         Func<DateTime, (DateTime? ObservedAtUtc, double? ElapsedSeconds)>? activeTelemetry = null,
-        Func<DateTime, List<HistoryJob>>? history = null)
+        Func<DateTime, List<HistoryJob>>? history = null,
+        Func<DateTime, List<HistoryExcludedEntryEvidence>>? excluded = null)
     {
         Guid attemptId;
         await using (AppDbContext seed = CreateContext())
@@ -450,6 +488,7 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
             .ReturnsAsync(HistoryListProbeResult.Authoritative(new HistoryListResponse
             {
                 Jobs = history?.Invoke(claimedAt).ToArray() ?? [],
+                ExcludedEntries = excluded?.Invoke(claimedAt).ToArray() ?? [],
             }));
         using ServiceProvider provider = CreateQueueProvider(printers.Object);
         var reconciler = new QueueReconciliationService(

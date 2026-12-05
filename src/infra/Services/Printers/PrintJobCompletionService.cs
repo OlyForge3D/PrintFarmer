@@ -1324,8 +1324,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         QueueDispatchAttempt attempt,
         PrinterTerminalObservation observation)
     {
-        if (attempt.Outcome == DispatchAttemptOutcome.Accepted ||
-            observation.DispatchAttemptId == attempt.Id)
+        if (attempt.Outcome == DispatchAttemptOutcome.Accepted)
         {
             return MatchesIdentity(
                 observation.BackendIdentity,
@@ -1336,8 +1335,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         }
 
         // The start of this attempt is not confirmed. Dispatch file names are not unique per
-        // attempt, so a terminal callback for a same-name file may belong to an earlier print;
-        // only exact backend job/command ids are attributable. Anything else is left to
+        // attempt, so a terminal callback for a same-name file may belong to an earlier print,
+        // even when the callback names this attempt; only exact backend job/command ids are
+        // attributable. Anything else is left to
         // QueueReconciliationService, which retains the lease until attribution is provable.
         return MatchesIdentity(
             observation.BackendIdentity,

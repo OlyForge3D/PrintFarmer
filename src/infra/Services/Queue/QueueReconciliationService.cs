@@ -1128,6 +1128,22 @@ public sealed class QueueReconciliationService(
                 return BackendReconciliationOutcome.BackendIndeterminate;
             }
 
+            if (exactFileMatch is not null &&
+                string.IsNullOrWhiteSpace(attempt.BackendJobId) &&
+                historyProbe.History.ExcludedEntries.FirstOrDefault(
+                    candidate => MatchesExcludedHistoryIdentity(attempt, candidate)) is { } ambiguousExcluded)
+            {
+                // A filename-only match is attributable only when it is the sole post-claim
+                // same-name evidence; a malformed same-name entry could be this attempt instead.
+                logger.LogWarning(
+                    "[Reconciliation] Attempt {AttemptId} has a same-name history match and malformed same-name evidence " +
+                    "(file='{FileName}', reason='{Reason}'); attribution is ambiguous and every fence is retained",
+                    attempt.Id,
+                    ambiguousExcluded.Filename ?? "(none)",
+                    ambiguousExcluded.Reason);
+                return BackendReconciliationOutcome.BackendIndeterminate;
+            }
+
             if (exactFileMatch is not null)
             {
                 BackendReconciliationOutcome historyOutcome =

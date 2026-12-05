@@ -168,4 +168,14 @@ public sealed class BackendFileNameBuilderTests
 
         BackendFileNameBuilder.Build(requested, PrinterBackend.OctoPrint).Should().Be(requested);
     }
+
+    [Fact]
+    public void Build_NonPrusaLinkOversizedExtension_IsCappedAtDefaultLength()
+    {
+        string requested = "a." + new string('x', 300);
+
+        string name = BackendFileNameBuilder.Build(requested, PrinterBackend.Moonraker);
+
+        name.Should().Be(requested[..BackendFileNameBuilder.DefaultMaxLength]);
+    }
 }

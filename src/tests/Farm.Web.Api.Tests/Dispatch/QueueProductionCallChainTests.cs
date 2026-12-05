@@ -6897,11 +6897,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Theory]
     [Trait("Category", "DbHeavy")]
-    [InlineData(DispatchAttemptOutcome.Unknown, false)]
-    [InlineData(DispatchAttemptOutcome.InProgress, false)]
-    [InlineData(DispatchAttemptOutcome.Accepted, true)]
+    [InlineData(DispatchAttemptOutcome.Unknown, false, false)]
+    [InlineData(DispatchAttemptOutcome.Unknown, true, false)]
+    [InlineData(DispatchAttemptOutcome.InProgress, false, false)]
+    [InlineData(DispatchAttemptOutcome.InProgress, true, false)]
+    [InlineData(DispatchAttemptOutcome.Accepted, false, true)]
     public async Task TerminalCallback_SameFileNameOnly_CreditsOnlyConfirmedAttempt(
         DispatchAttemptOutcome outcome,
+        bool withAttemptId,
         bool expectedCompleted)
     {
         await using AppDbContext context = CreateContext();
@@ -6930,7 +6933,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             .MarkCurrentJobAsCompletedAsync(
                 fixture.PrinterId,
                 "complete",
-                new PrinterTerminalObservation(attempt.BackendFileName));
+                new PrinterTerminalObservation(attempt.BackendFileName, withAttemptId ? attempt.Id : null));
 
         completed.Should().Be(expectedCompleted);
         context.ChangeTracker.Clear();

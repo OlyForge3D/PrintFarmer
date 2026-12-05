@@ -60,13 +60,21 @@ internal static class BackendFileNameBuilder
         if (safeName.Length > DefaultMaxLength)
         {
             string extension = Path.GetExtension(safeName);
-            int stemLength = Math.Max(1, DefaultMaxLength - extension.Length);
             string stem = Path.GetFileNameWithoutExtension(safeName);
+
+            // An "extension" that leaves no room for a stem is not a real G-code extension.
+            if (extension.Length >= DefaultMaxLength)
+            {
+                stem = safeName;
+                extension = string.Empty;
+            }
+
             if (string.IsNullOrEmpty(stem))
             {
                 stem = "print";
             }
 
+            int stemLength = DefaultMaxLength - extension.Length;
             safeName = $"{stem[..Math.Min(stem.Length, stemLength)]}{extension}";
         }
 
