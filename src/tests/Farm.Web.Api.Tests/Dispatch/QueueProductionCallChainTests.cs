@@ -6991,7 +6991,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task CompleteTelemetry_WithoutConfirmation_RequiresBedClear()
+    public async Task CompleteTelemetry_WithoutConfirmation_RejectsAsBusy()
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
@@ -7003,12 +7003,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", null, null, null));
 
         result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("bed_clear_required");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task CompleteTelemetry_NewerPrintFinishedAfterConfirmation_RequiresBedClear()
+    public async Task CompleteTelemetry_NewerPrintFinishedAfterConfirmation_RejectsAsBusy()
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
@@ -7022,12 +7022,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", null, null, null));
 
         result.Success.Should().BeFalse("a confirmation recorded before a newer print finished cannot clear its bed");
-        result.ErrorCode.Should().Be("bed_clear_required");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task CompleteTelemetry_ConfirmationBeforeCurrentTelemetryEpoch_RequiresBedClear()
+    public async Task CompleteTelemetry_ConfirmationBeforeCurrentTelemetryEpoch_RejectsAsBusy()
     {
         // The Complete epoch restarts after any offline period, stale gap, or state/file change,
         // so a confirmation recorded before the restart no longer describes the bed.
@@ -7042,12 +7042,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", null, null, null));
 
         result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("bed_clear_required");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task CompleteTelemetry_WithoutTelemetryEpoch_RequiresBedClear()
+    public async Task CompleteTelemetry_WithoutTelemetryEpoch_RejectsAsBusy()
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
@@ -7060,7 +7060,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", null, null, null));
 
         result.Success.Should().BeFalse("an unknown telemetry epoch cannot prove the confirmation is still current");
-        result.ErrorCode.Should().Be("bed_clear_required");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Theory]
@@ -7068,7 +7068,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData(QueueActorIdentity.AutoDispatch, true)]
     [InlineData("system:recovery", true)]
     [InlineData("operator-1", false)]
-    public async Task CompleteTelemetry_SystemOrUnflaggedConfirmation_RequiresBedClear(
+    public async Task CompleteTelemetry_SystemOrUnflaggedConfirmation_RejectsAsBusy(
         string confirmingActor,
         bool confirmsPrinterBedClear)
     {
@@ -7089,7 +7089,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", null, null, null));
 
         result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("bed_clear_required");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Theory]
@@ -7214,7 +7214,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task CompleteTelemetry_JobAcknowledgementBeforeCurrentEpoch_RequiresBedClear()
+    public async Task CompleteTelemetry_JobAcknowledgementBeforeCurrentEpoch_RejectsAsBusy()
     {
         // A Complete epoch that restarted after the acknowledgement (a newer finish, an offline
         // gap, or a state change) means the acknowledgement no longer describes the bed.
@@ -7231,12 +7231,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
 
         result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("bed_clear_required");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task CompleteTelemetry_SystemActorJobAcknowledgement_RequiresBedClear()
+    public async Task CompleteTelemetry_SystemActorJobAcknowledgement_RejectsAsBusy()
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
@@ -7251,12 +7251,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
 
         result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("bed_clear_required");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task RawStoppedTelemetry_WithJobAcknowledgement_RequiresBedClear()
+    public async Task RawStoppedTelemetry_WithJobAcknowledgement_RejectsAsBusy()
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
@@ -7269,7 +7269,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
 
         result.Success.Should().BeFalse("a stopped print is not a confirmed finished print");
-        result.ErrorCode.Should().Be("bed_clear_required");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Fact]

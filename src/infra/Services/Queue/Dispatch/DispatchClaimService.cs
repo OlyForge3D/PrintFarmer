@@ -249,12 +249,15 @@ public sealed class DispatchClaimService(
             // uninterrupted Complete telemetry epoch. The remaining acknowledgement fences (key,
             // expiry, queue/config/job revisions, queue head, durable command) are enforced by
             // EvaluateAcknowledgementGatesAsync below, which rejects the claim on any failure.
-            var bedClearRequiredMessage =
-                $"Printer {request.PrinterId} reports a finished print (observed '{snapshot.Status.State}'). " +
-                "Confirm the bed is clear before starting the next print.";
-            telemetryGate = IsJobAcknowledgementCandidateForPostPrint(snapshot, dispatchState, request)
-                ? null
-                : DispatchClaimResult.Fail("bed_clear_required", bedClearRequiredMessage);
+            // Otherwise the existing printer_busy_telemetry response is kept unchanged.
+            if (IsJobAcknowledgementCandidateForPostPrint(
+                    snapshot,
+                    dispatchState,
+                    request,
+                    _timeProvider.GetUtcNow().UtcDateTime))
+            {
+                telemetryGate = null;
+            }
         }
 
         if (telemetryGate is not null)
@@ -1648,13 +1651,16 @@ public sealed class DispatchClaimService(
     private static bool IsJobAcknowledgementCandidateForPostPrint(
         PrinterStatusSnapshot snapshot,
         PrinterDispatchState dispatchState,
-        DispatchClaimRequest request) =>
+        DispatchClaimRequest request,
+        DateTime utcNow) =>
         !string.IsNullOrWhiteSpace(request.AcknowledgementIdempotencyKey) &&
         DispatchTelemetryStates.IsBedClearAcknowledgeablePostPrint(snapshot.Status) &&
         dispatchState.AcknowledgedJobId == request.JobId &&
         PrinterBedClearConfirmation.IsOperatorSubject(dispatchState.AcknowledgedBySubject) &&
         snapshot.StateEpochStartedAtUtc is DateTime epochStartedAtUtc &&
         dispatchState.AcknowledgedAtUtc is DateTime acknowledgedAtUtc &&
+        epochStartedAtUtc <= utcNow &&
+        acknowledgedAtUtc <= utcNow &&
         acknowledgedAtUtc >= epochStartedAtUtc;
 
     private static string BuildBackendFileName(Guid attemptId, string? requestedName)

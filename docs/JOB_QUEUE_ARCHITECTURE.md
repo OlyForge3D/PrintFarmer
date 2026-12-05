@@ -208,9 +208,9 @@ this job and an operator, and `AcknowledgedAtUtc` at or after the current
 printer-config, and job revisions, queue head, and durable command) still apply.
 A raw `Stopped` state, which is displayed as `Complete`, is never accepted as a
 finished print. A `Complete` printer with no valid confirmation or
-acknowledgement fails with `bed_clear_required`; other busy states keep
-`printer_busy_telemetry`. Ad-hoc starts still reject `Complete`; freshness,
-online, and database-busy gates are unchanged.
+acknowledgement keeps the existing `printer_busy_telemetry` response. Ad-hoc
+starts still reject `Complete`; freshness, online, and database-busy gates are
+unchanged.
 
 ### Printer materials and spool assignment
 

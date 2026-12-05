@@ -361,7 +361,7 @@ public sealed class BedClearAcknowledgementService(
             return new AcknowledgeBedClearResult(
                 BedClearAckOutcome.PrinterBusy,
                 job.RowVersion, dispatchState.RowVersion,
-                $"Printer is neither explicitly idle nor showing a finished print (observed '{snapshot.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
+                $"Printer is not explicitly idle (observed '{snapshot.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
         }
 
         // =========================================================================
