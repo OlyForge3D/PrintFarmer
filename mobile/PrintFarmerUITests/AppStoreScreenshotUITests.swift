@@ -719,9 +719,14 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     }
 
     private func requireFarmCard(restorePosition: Bool = false) throws {
-        let list = app.scrollViews["farm.printerList"]
-        try require(list)
         let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
+        let identifiedList = app.scrollViews["farm.printerList"]
+        let list = identifiedList.exists
+            ? identifiedList
+            : app.scrollViews.matching(identifier: "farm.root")
+                .containing(.button, identifier: "farm-card-10000000-0001-0000-0000-000000000001")
+                .firstMatch
+        try require(list)
         var swipes = 0
         while !card.exists && swipes < 20 {
             list.swipeUp()
@@ -1256,7 +1261,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
 
     private func require(_ element: XCUIElement) throws {
         guard element.waitForExistence(timeout: 10) else {
-            XCTFail("Required catalog navigation element missing: \(element)")
+            XCTFail("Required catalog navigation element missing: \(element)\n\(app.debugDescription)")
             throw CatalogNavigationError.missingElement
         }
     }
