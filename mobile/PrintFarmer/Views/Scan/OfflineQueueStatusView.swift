@@ -14,6 +14,7 @@ import SwiftUI
 // every network effect goes through the coordinator's single owner.
 struct OfflineQueueStatusView: View {
     @Environment(ServiceContainer.self) private var services
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: OfflineQueueStatusViewModel?
 
     var body: some View {
@@ -25,6 +26,9 @@ struct OfflineQueueStatusView: View {
             }
         }
         .navigationTitle("Offline Queue")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+        #endif
         .task {
             if viewModel == nil {
                 viewModel = services.makeOfflineQueueStatusViewModel()
@@ -53,7 +57,9 @@ struct OfflineQueueStatusView: View {
         if viewModel.entries.isEmpty {
             Section {
                 Text("No queued writes.")
-                    .foregroundStyle(Color.pfTextSecondary)
+                    .font(.body)
+                    .foregroundStyle(Color.pfTextPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("offlineQueue.empty")
             }
         } else {

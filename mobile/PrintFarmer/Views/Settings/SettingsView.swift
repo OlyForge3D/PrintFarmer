@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(ServerRegistry.self) private var serverRegistry
     @Environment(ThemeManager.self) private var themeManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let ownsNavigationStack: Bool
     @AppStorage("nfcTagFormat") private var nfcTagFormat: NFCTagFormat = .openPrintTag
     @State private var showLogoutConfirmation = false
@@ -50,8 +51,8 @@ struct SettingsView: View {
                     }
 
                     Text(nfcTagFormat.description)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.body)
+                        .foregroundStyle(Color.pfTextPrimary)
                 } header: {
                     Text("NFC Tags")
                 }
@@ -99,7 +100,11 @@ struct SettingsView: View {
                     }
                 }
         }
+        .font(.body)
         .navigationTitle("Settings")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+        #endif
         .task {
             await services.capabilitiesService.refresh()
         }

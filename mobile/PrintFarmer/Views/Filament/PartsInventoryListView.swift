@@ -7,6 +7,7 @@ import SwiftUI
 struct PartsInventoryListView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(AppRouter.self) private var router
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel = PartsInventoryViewModel()
     @State private var selectedPart: PartInventoryResponse?
     @State private var showScanFlow = false
@@ -170,8 +171,8 @@ struct PartsInventoryListView: View {
                                     Text(part.name)
                                         .font(.subheadline.weight(.medium))
                                     Text("SKU \(part.sku) • On hand \(part.onHand)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .font(.body)
+                                        .foregroundStyle(Color.pfTextPrimary)
                                 }
                             }
                             .frame(minHeight: 44)
@@ -203,7 +204,10 @@ struct PartsInventoryListView: View {
     }
 
     private func partRow(_ part: PartInventoryResponse) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        return layout {
             VStack(alignment: .leading, spacing: 4) {
                 Text(part.name)
                     .font(.subheadline.weight(.semibold))
@@ -213,22 +217,30 @@ struct PartsInventoryListView: View {
                     .foregroundStyle(.secondary)
                 if let binName = part.defaultBinName {
                     Label(binName, systemImage: "shippingbox")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .font(.body)
+                        .foregroundStyle(Color.pfTextPrimary)
                 }
             }
 
-            Spacer()
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 8)
+            }
 
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(
+                alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing,
+                spacing: 4
+            ) {
                 Text("\(part.onHand)")
                     .font(.title3.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(part.needsReorder ? Color.pfWarning : Color.pfTextPrimary)
+                    .foregroundStyle(Color.pfTextPrimary)
                 if part.needsReorder {
-                    Label("Reorder", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(Color.pfWarning)
-                        .labelStyle(.titleAndIcon)
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.pfWarning)
+                        Text("Reorder")
+                            .foregroundStyle(Color.pfTextPrimary)
+                    }
+                    .font(.body.weight(.semibold))
                 }
             }
         }

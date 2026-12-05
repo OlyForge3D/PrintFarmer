@@ -391,10 +391,16 @@ final class HarvestUITests: QueueUITestBase {
         let binField = app.textFields["harvest.binCode"]
         XCTAssertTrue(binField.waitForExistence(timeout: 3))
         binField.tap()
-        binField.typeText("BIN-1")
+        binField.typeText("BIN-1\n")
 
         let submitButton = app.buttons["harvest.submit"]
         XCTAssertTrue(submitButton.waitForExistence(timeout: 3))
+        let form = app.collectionViews["harvest.form"]
+        XCTAssertTrue(form.exists)
+        for _ in 0..<4 where !submitButton.isHittable || !form.frame.contains(submitButton.frame) {
+            form.swipeUp()
+        }
+        XCTAssertTrue(submitButton.isHittable, "Harvest to Inventory must be reachable after entering a bin")
         submitButton.tap()
 
         let doneButton = app.buttons["harvest.done"]

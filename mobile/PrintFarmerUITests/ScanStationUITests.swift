@@ -20,6 +20,33 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         }
     }
 
+    func testScannerTextDoesNotClip() throws {
+        let scan = app.buttons["navigation.scan"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 8))
+        scan.tap()
+        XCTAssertTrue(app.staticTexts["scan.nfc.hint"].waitForExistence(timeout: 8))
+        try app.performAccessibilityAudit(for: .textClipped)
+    }
+
+    func testScannerHintScalesAtLargestTextSize() {
+        relaunchAppForTest(additionalArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"])
+        app.buttons["navigation.scan"].tap()
+        let standardHint = app.staticTexts["scan.nfc.hint"]
+        XCTAssertTrue(standardHint.waitForExistence(timeout: 8))
+        let standardHeight = standardHint.frame.height
+
+        app.launchArguments.removeAll { $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL" }
+        relaunchAppForTest(additionalArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        app.buttons["navigation.scan"].tap()
+        let enlargedHint = app.staticTexts["scan.nfc.hint"]
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<4 where !enlargedHint.exists { list.swipeUp() }
+        XCTAssertTrue(enlargedHint.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(enlargedHint.frame.height, standardHeight, "The NFC hint must scale with Dynamic Type")
+    }
+
     func testFilamentKeepsContinuousBarcodeIntake() {
         let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
         XCTAssertTrue(filament.exists)
@@ -65,11 +92,11 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         }
         XCTAssertTrue(app.navigationBars["Barcode Intake"].waitForExistence(timeout: 8))
         let addAnother = app.buttons["barcodeIntake.aliasAddSpool"]
-        XCTAssertTrue(app.buttons["barcodeIntake.aliasCancel"].waitForExistence(timeout: 8),
-                      "wait for the asynchronous alias lookup before scrolling its confirmation")
-        let intakeList = app.collectionViews.containing(.button, identifier: "barcodeIntake.aliasCancel").firstMatch
+        let intakeList = app.collectionViews["barcodeIntake.list"]
+        XCTAssertTrue(intakeList.waitForExistence(timeout: 8))
         for _ in 0..<3 where !addAnother.isHittable { intakeList.swipeUp() }
         XCTAssertTrue(addAnother.waitForExistence(timeout: 8), "a rescan offers the remembered filament")
+        XCTAssertTrue(addAnother.isHittable, "the remembered filament confirmation must be reachable")
         XCTAssertFalse(app.navigationBars["Remember Code"].exists, "a remembered code skips filament selection")
         XCTAssertFalse(app.staticTexts["Imported This Session (1)"].exists, "nothing is created before confirmation")
         attachScreenshot(named: "fnsku-rescan-remembered")
@@ -242,7 +269,7 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         XCTAssertTrue(addSpool.waitForExistence(timeout: 5))
         attachScreenshot(named: "unrecognized-app-link")
         addSpool.tap()
-        XCTAssertTrue(app.navigationBars["Add Spool"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["addSpool.title"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.navigationBars["Barcode Intake"].exists, "an app link is never remembered")
     }
 
@@ -260,7 +287,7 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         let addSpool = app.buttons["scan.unrecognized.addSpool"]
         XCTAssertTrue(addSpool.waitForExistence(timeout: 5))
         addSpool.tap()
-        XCTAssertTrue(app.navigationBars["Add Spool"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["addSpool.title"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.navigationBars["Barcode Intake"].exists, "a spool link never enters GTIN intake")
     }
 

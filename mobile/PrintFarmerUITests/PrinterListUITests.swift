@@ -60,6 +60,16 @@ final class PrinterListUITests: PrintFarmerUITestCase {
                        "The entire farm card is one VoiceOver element")
     }
 
+    func testInventoryMoreFiltersHasMinimumTouchTarget() {
+        let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
+        XCTAssertTrue(filament.exists)
+        filament.tap()
+        let moreFilters = app.buttons["inventory.filter.more"]
+        XCTAssertTrue(moreFilters.waitForExistence(timeout: 8))
+        XCTAssertGreaterThanOrEqual(moreFilters.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(moreFilters.frame.height, 44)
+    }
+
     func testTapPrinterNavigatesToDetail() {
         openFarm()
         let printerCard = app.buttons["farm-card-\(printerID)"]
@@ -290,6 +300,13 @@ final class RootTitleAlignmentLargeTypeUITests: RootTitleAlignmentUITests {
                 firstMinX - 16,
                 "Swiping the Filament filter row should scroll its chips"
             )
+            let more = app.buttons["inventory.filter.more"]
+            XCTAssertTrue(more.isHittable)
+            more.tap()
+            let petg = app.buttons["inventory.filter.material.PETG"]
+            XCTAssertTrue(petg.waitForExistence(timeout: 5), "Overflow materials must remain available")
+            petg.tap()
+            XCTAssertEqual(more.value as? String, "A material filter is active")
         }
     }
 }
