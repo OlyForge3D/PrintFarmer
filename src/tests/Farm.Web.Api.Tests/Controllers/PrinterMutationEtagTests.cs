@@ -99,7 +99,9 @@ public sealed class PrinterMutationEtagTests : IAsyncLifetime, IDisposable
         cleared.StatusCode.Should().Be(HttpStatusCode.OK, clearBody);
         string clearEtag = cleared.Headers.ETag?.Tag
             ?? throw new InvalidOperationException($"Successful active-spool clear omitted ETag. Body: {clearBody}");
-        clearEtag.Should().NotBe(reviewedEtag);
+        // Spool bind/clear is operational state and must not bump ConfigurationRevision
+        // (which fences bed-clear acknowledgements), so the revision token is unchanged.
+        clearEtag.Should().Be(reviewedEtag);
 
         using (IServiceScope scope = _factory.Services.CreateScope())
         {
