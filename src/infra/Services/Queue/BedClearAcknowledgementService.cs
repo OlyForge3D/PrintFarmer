@@ -350,12 +350,18 @@ public sealed class BedClearAcknowledgementService(
                 "Printer is offline per telemetry; bed-clear cannot be acknowledged.");
         }
 
-        if (!IsExplicitlyIdle(snapshot.Status.State))
+        // A finished print (Complete) is exactly when an operator clears the bed, so a human
+        // operator may acknowledge it; a system identity never confirms a physical bed.
+        bool acknowledgeablePostPrint =
+            DispatchTelemetryStates.IsBedClearAcknowledgeablePostPrint(snapshot.Status) &&
+            PrinterBedClearConfirmation.IsOperatorSubject(request.ActorSubject);
+        if (!DispatchTelemetryStates.IsExplicitlyIdle(snapshot.Status.State) &&
+            !acknowledgeablePostPrint)
         {
             return new AcknowledgeBedClearResult(
                 BedClearAckOutcome.PrinterBusy,
                 job.RowVersion, dispatchState.RowVersion,
-                $"Printer is not explicitly idle (observed '{snapshot.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
+                $"Printer is neither explicitly idle nor showing a finished print (observed '{snapshot.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
         }
 
         // =========================================================================
@@ -886,13 +892,6 @@ public sealed class BedClearAcknowledgementService(
             state.AcknowledgementIdempotencyKey,
             command.IdempotencyKey,
             StringComparison.Ordinal);
-
-    private static bool IsExplicitlyIdle(string? state) =>
-        !string.IsNullOrWhiteSpace(state) &&
-        (state.Trim().Equals("idle", StringComparison.OrdinalIgnoreCase) ||
-         state.Trim().Equals("ready", StringComparison.OrdinalIgnoreCase) ||
-         state.Trim().Equals("standby", StringComparison.OrdinalIgnoreCase) ||
-         state.Trim().Equals("operational", StringComparison.OrdinalIgnoreCase));
 
     private async Task<AcknowledgeBedClearResult> PersistBlockedAsync(
         AcknowledgeBedClearRequest request,

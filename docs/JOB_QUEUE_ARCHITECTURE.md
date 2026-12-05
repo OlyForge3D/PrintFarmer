@@ -196,9 +196,21 @@ recorded it; telemetry is online, reports `Complete`, and its uninterrupted
 state epoch (`StateEpochStartedAtUtc`) began at or before the confirmation; and
 it names the printer's current latest terminal print (or none, when the printer
 has no terminal print) and post-dates that print's end. Going offline, a
-state/file change, or a newer terminal print invalidates it, and otherwise the
-claim keeps `printer_busy_telemetry`. Ad-hoc starts still reject `Complete`;
-freshness, online, and database-busy gates are unchanged.
+state/file change, or a newer terminal print invalidates it.
+
+Without a valid printer-level confirmation, a queue claim may still consume the
+job's own bed-clear acknowledgement while telemetry reports `Complete`. The
+acknowledgement flow accepts `Complete` (in addition to explicit idle) only for
+an operator subject; system actors cannot acknowledge a finished print. The
+claim requires the matching acknowledgement key, the acknowledgement to name
+this job and an operator, and `AcknowledgedAtUtc` at or after the current
+`StateEpochStartedAtUtc`. The normal acknowledgement fences (expiry, queue,
+printer-config, and job revisions, queue head, and durable command) still apply.
+A raw `Stopped` state, which is displayed as `Complete`, is never accepted as a
+finished print. A `Complete` printer with no valid confirmation or
+acknowledgement fails with `bed_clear_required`; other busy states keep
+`printer_busy_telemetry`. Ad-hoc starts still reject `Complete`; freshness,
+online, and database-busy gates are unchanged.
 
 ### Printer materials and spool assignment
 

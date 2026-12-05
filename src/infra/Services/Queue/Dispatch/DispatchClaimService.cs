@@ -27,14 +27,6 @@ public sealed class DispatchClaimService(
     IQueueResourceAuthorizationService? resourceAuthorization = null,
     TimeProvider? timeProvider = null) : IDispatchClaimService
 {
-    private static readonly HashSet<string> ExplicitIdleStates = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "idle",
-        "ready",
-        "standby",
-        "operational",
-    };
-
     private readonly AppDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
     private readonly IPrinterStatusSnapshotReader _statusReader = statusReader ?? throw new ArgumentNullException(nameof(statusReader));
     private readonly IDbOutboxSequenceAllocator _sequenceAllocator = sequenceAllocator ?? throw new ArgumentNullException(nameof(sequenceAllocator));
@@ -248,6 +240,21 @@ public sealed class DispatchClaimService(
                 request.JobId,
                 confirmation.Id);
             telemetryGate = null;
+        }
+        else if (telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
+                 PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State))
+        {
+            // Without a printer-level confirmation, a finished print is dispatchable only by
+            // consuming this job's operator bed-clear acknowledgement, recorded within the current
+            // uninterrupted Complete telemetry epoch. The remaining acknowledgement fences (key,
+            // expiry, queue/config/job revisions, queue head, durable command) are enforced by
+            // EvaluateAcknowledgementGatesAsync below, which rejects the claim on any failure.
+            var bedClearRequiredMessage =
+                $"Printer {request.PrinterId} reports a finished print (observed '{snapshot.Status.State}'). " +
+                "Confirm the bed is clear before starting the next print.";
+            telemetryGate = IsJobAcknowledgementCandidateForPostPrint(snapshot, dispatchState, request)
+                ? null
+                : DispatchClaimResult.Fail("bed_clear_required", bedClearRequiredMessage);
         }
 
         if (telemetryGate is not null)
@@ -1636,7 +1643,19 @@ public sealed class DispatchClaimService(
     }
 
     private static bool IsExplicitlyIdle(string? state) =>
-        !string.IsNullOrWhiteSpace(state) && ExplicitIdleStates.Contains(state.Trim());
+        DispatchTelemetryStates.IsExplicitlyIdle(state);
+
+    private static bool IsJobAcknowledgementCandidateForPostPrint(
+        PrinterStatusSnapshot snapshot,
+        PrinterDispatchState dispatchState,
+        DispatchClaimRequest request) =>
+        !string.IsNullOrWhiteSpace(request.AcknowledgementIdempotencyKey) &&
+        DispatchTelemetryStates.IsBedClearAcknowledgeablePostPrint(snapshot.Status) &&
+        dispatchState.AcknowledgedJobId == request.JobId &&
+        PrinterBedClearConfirmation.IsOperatorSubject(dispatchState.AcknowledgedBySubject) &&
+        snapshot.StateEpochStartedAtUtc is DateTime epochStartedAtUtc &&
+        dispatchState.AcknowledgedAtUtc is DateTime acknowledgedAtUtc &&
+        acknowledgedAtUtc >= epochStartedAtUtc;
 
     private static string BuildBackendFileName(Guid attemptId, string? requestedName)
     {
