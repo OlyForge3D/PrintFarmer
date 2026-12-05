@@ -29,7 +29,7 @@ html [data-sonner-toaster][data-sonner-theme='dark'] {
   --toast-close-button-transform: translate(35%, -35%);
 }
 
-html [data-sonner-toaster][dir='rtl'] {
+html [data-sonner-toaster][data-sonner-theme][dir='rtl'] {
   --toast-close-button-start: 0;
   --toast-close-button-end: unset;
   --toast-close-button-transform: translate(-35%, -35%);
@@ -51,6 +51,7 @@ html [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-close-b
 
 html [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-close-button]:hover {
   background: var(--pf-bg-2);
+  border-color: var(--pf-border);
 }
 
 /* currentColor keeps the ring at text contrast (>= 7:1) in every theme. */
