@@ -382,6 +382,10 @@ public sealed class DispatchClaimService(
         PrintJobStatus previousStatus = job.Status;
 
         Guid attemptId = Guid.NewGuid();
+        string backendFileName = BackendFileNameBuilder.Build(
+            attemptId,
+            job.GcodeFile?.Name,
+            (PrinterBackend)printer.Backend);
         var attempt = new QueueDispatchAttempt
         {
             Id = attemptId,
@@ -399,8 +403,8 @@ public sealed class DispatchClaimService(
             // Backend identity is persisted BEFORE any network I/O so reconciliation can
             // correlate an unmatched printing backend with this attempt.
             BackendCommandId = $"pf-{attemptId:N}",
-            BackendFileName = BuildBackendFileName(attemptId, job.GcodeFile?.Name),
-            BackendFileIdentity = BuildBackendFileName(attemptId, job.GcodeFile?.Name),
+            BackendFileName = backendFileName,
+            BackendFileIdentity = backendFileName,
             BackendCorrelationId = $"pf-{attemptId:N}",
             BackendCallPhase = DispatchBackendCallPhase.PreCall,
         };
@@ -726,6 +730,12 @@ public sealed class DispatchClaimService(
             .CountAsync(ct) + 1;
 
         Guid attemptId = Guid.NewGuid();
+        string? backendFileName = request.UseDeterministicFileName
+            ? BackendFileNameBuilder.Build(
+                attemptId,
+                request.BackendFileName,
+                (PrinterBackend)printer.Backend)
+            : request.BackendFileName;
         var attempt = new QueueDispatchAttempt
         {
             Id = attemptId,
@@ -739,12 +749,8 @@ public sealed class DispatchClaimService(
             Outcome = DispatchAttemptOutcome.InProgress,
             UpdatedAtUtc = nowUtc,
             BackendCommandId = $"pf-{attemptId:N}",
-            BackendFileName = request.UseDeterministicFileName
-                ? BuildBackendFileName(attemptId, request.BackendFileName)
-                : request.BackendFileName,
-            BackendFileIdentity = request.UseDeterministicFileName
-                ? BuildBackendFileName(attemptId, request.BackendFileName)
-                : request.BackendFileName,
+            BackendFileName = backendFileName,
+            BackendFileIdentity = backendFileName,
             BackendCorrelationId = $"pf-{attemptId:N}",
             BackendCallPhase = DispatchBackendCallPhase.PreCall,
             DispatchStateRowVersionAtClaim = dispatchState.RowVersion,
@@ -1674,34 +1680,6 @@ public sealed class DispatchClaimService(
         epochStartedAtUtc <= utcNow &&
         acknowledgedAtUtc <= utcNow &&
         acknowledgedAtUtc >= epochStartedAtUtc;
-
-    private static string BuildBackendFileName(Guid attemptId, string? requestedName)
-    {
-        string safeName = Path.GetFileName(string.IsNullOrWhiteSpace(requestedName)
-            ? "print.gcode"
-            : requestedName);
-        foreach (char invalid in Path.GetInvalidFileNameChars())
-        {
-            safeName = safeName.Replace(invalid, '_');
-        }
-
-        string prefix = $"pf-{attemptId:N}-";
-        int available = Math.Max(1, 240 - prefix.Length);
-        if (safeName.Length > available)
-        {
-            string extension = Path.GetExtension(safeName);
-            int stemLength = Math.Max(1, available - extension.Length);
-            string stem = Path.GetFileNameWithoutExtension(safeName);
-            if (string.IsNullOrEmpty(stem))
-            {
-                stem = "print";
-            }
-
-            safeName = $"{stem[..Math.Min(stem.Length, stemLength)]}{extension}";
-        }
-
-        return $"{prefix}{safeName}";
-    }
 
     private async Task<(DispatchClaimResult? Failure, BedClearCommandRecord? Command)>
         EvaluateAcknowledgementGatesAsync(

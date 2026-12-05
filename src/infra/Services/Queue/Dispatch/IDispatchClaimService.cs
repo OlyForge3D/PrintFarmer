@@ -158,7 +158,8 @@ public sealed class FilamentCheckChangedException(
 /// <param name="StartPathKind">Classification of the start path (e.g., SliceBridge, PrinterFile).</param>
 /// <param name="BackendFileName">File name that will be presented to the backend.</param>
 /// <param name="UseDeterministicFileName">
-/// Whether the caller uploads bytes and can therefore present the attempt-scoped file name.
+/// Whether the caller uploads bytes and can therefore present the deterministic backend-safe
+/// file name (attempt-scoped except on PrusaLink, which keeps the sanitized original name).
 /// Existing printer-local files retain their exact persisted name.
 /// </param>
 public sealed record AdHocDispatchClaimRequest(
