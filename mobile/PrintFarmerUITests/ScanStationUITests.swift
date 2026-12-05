@@ -92,11 +92,11 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         }
         XCTAssertTrue(app.navigationBars["Barcode Intake"].waitForExistence(timeout: 8))
         let addAnother = app.buttons["barcodeIntake.aliasAddSpool"]
-        XCTAssertTrue(app.buttons["barcodeIntake.aliasCancel"].waitForExistence(timeout: 8),
-                      "wait for the asynchronous alias lookup before scrolling its confirmation")
-        let intakeList = app.collectionViews.containing(.button, identifier: "barcodeIntake.aliasCancel").firstMatch
+        let intakeList = app.collectionViews["barcodeIntake.list"]
+        XCTAssertTrue(intakeList.waitForExistence(timeout: 8))
         for _ in 0..<3 where !addAnother.isHittable { intakeList.swipeUp() }
         XCTAssertTrue(addAnother.waitForExistence(timeout: 8), "a rescan offers the remembered filament")
+        XCTAssertTrue(addAnother.isHittable, "the remembered filament confirmation must be reachable")
         XCTAssertFalse(app.navigationBars["Remember Code"].exists, "a remembered code skips filament selection")
         XCTAssertFalse(app.staticTexts["Imported This Session (1)"].exists, "nothing is created before confirmation")
         attachScreenshot(named: "fnsku-rescan-remembered")

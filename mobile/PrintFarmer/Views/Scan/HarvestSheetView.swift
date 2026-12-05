@@ -327,6 +327,7 @@ struct HarvestSheetView: View {
                 .accessibilityIdentifier("harvest.submit")
             }
         }
+        .accessibilityIdentifier("harvest.form")
         .onDisappear {
             activeTasks.forEach { $0.cancel() }
         }
