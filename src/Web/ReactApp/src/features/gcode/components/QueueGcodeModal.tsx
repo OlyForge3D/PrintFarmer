@@ -267,23 +267,34 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   const handleQueueAndStart = async () => {
     setStartNowLoading(true);
     setError(null);
+    let queuedState: SuccessState | null = null;
     try {
       const req = buildRequest();
       const result = await printJobQueueService.enqueue(req);
       const printerName = result.assignedPrinterName || 'Unknown Printer';
-      setSuccessState({
+      queuedState = {
         jobId: result.id,
         reviewedRowVersion: result.rowVersion,
         printerName,
         isStarting: true,
         isStarted: false,
-      });
+      };
+      setSuccessState(queuedState);
 
       await dispatchReviewedJob(result.id, printerName, result.rowVersion);
       setStartNowLoading(false);
     } catch (err) {
       setStartNowLoading(false);
-      setError(err instanceof Error ? err.message : 'Failed to queue and start job');
+      if (queuedState) {
+        // The job is queued, so the success view is showing; surface the start failure there.
+        setSuccessState({
+          ...queuedState,
+          isStarting: false,
+          startError: err instanceof Error ? err.message : 'Failed to start print',
+        });
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to queue and start job');
+      }
     }
   };
 

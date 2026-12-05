@@ -72,5 +72,28 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ assignedPrinterId: 'printer-1' }));
     expect(api.getPrinter).not.toHaveBeenCalled();
     expect(screen.queryByText(/No Spool Loaded|Material Mismatch/i)).not.toBeInTheDocument();
+    expect(await screen.findByText('Print job dispatched to printer')).toBeInTheDocument();
+  });
+
+  it('shows the start failure and re-enables Start Print Now when dispatch is rejected after queueing', async () => {
+    api.dispatchPrintQueueJob.mockResolvedValue({
+      kind: 'conflict',
+      errorCode: 'printer_busy',
+      detail: 'Printer is busy.',
+    });
+
+    await act(async () => {
+      render(<QueueGcodeModal file={file} isOpen onClose={vi.fn()} />);
+    });
+
+    fireEvent.click(screen.getByLabelText('Auto-assign best available printer (recommended)'));
+    fireEvent.change(screen.getByLabelText('Select printer for benchy.gcode'), {
+      target: { value: 'printer-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
+
+    expect(await screen.findByText('printer_busy: Printer is busy.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Start Print Now/ })).toBeEnabled();
+    expect(screen.queryByText('Print job dispatched to printer')).not.toBeInTheDocument();
   });
 });
