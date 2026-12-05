@@ -28,6 +28,25 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         try app.performAccessibilityAudit(for: .textClipped)
     }
 
+    func testScannerHintScalesAtLargestTextSize() {
+        relaunchAppForTest(additionalArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"])
+        app.buttons["navigation.scan"].tap()
+        let standardHint = app.staticTexts["scan.nfc.hint"]
+        XCTAssertTrue(standardHint.waitForExistence(timeout: 8))
+        let standardHeight = standardHint.frame.height
+
+        app.launchArguments.removeAll { $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL" }
+        relaunchAppForTest(additionalArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        app.buttons["navigation.scan"].tap()
+        let enlargedHint = app.staticTexts["scan.nfc.hint"]
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<4 where !enlargedHint.exists { list.swipeUp() }
+        XCTAssertTrue(enlargedHint.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(enlargedHint.frame.height, standardHeight, "The NFC hint must scale with Dynamic Type")
+    }
+
     func testFilamentKeepsContinuousBarcodeIntake() {
         let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
         XCTAssertTrue(filament.exists)
