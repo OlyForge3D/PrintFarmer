@@ -21,10 +21,11 @@ updates:
     open-pull-requests-limit: 5
     labels: ["dependencies", "backend"]
     ignore:
-      # Tied to staying on .NET 10 LTS: these families ship major versions in
-      # lockstep with the .NET runtime, and 11.x requires the net11.0 framework
-      # migration. Patch/minor 10.x updates still flow. Remove this block as
-      # part of the .NET 11 migration. Group PRs cannot be ignored by comment.
+      # Tied to staying on .NET 10 LTS: 11.x of these families pulls in the
+      # .NET/EF Core 11 dependency graph, which is incompatible with net10.0
+      # (e.g. the Npgsql EF provider 11 targets net11.0). Patch/minor 10.x
+      # updates still flow. Remove this block as part of the .NET 11
+      # migration. Grouped PRs cannot be ignored by comment.
       - dependency-name: "Microsoft.EntityFrameworkCore*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "Microsoft.Data.Sqlite*"
