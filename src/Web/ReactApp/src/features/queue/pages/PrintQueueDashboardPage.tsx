@@ -36,6 +36,8 @@ import {
   mutationErrorStatus,
 } from "@/common/utils/mutationError";
 import { queueSummariesFleetQueryKey } from "@/features/printers/hooks/useQueueSummariesFleet";
+import { stableBedClearIdempotencyKey } from "@/features/printers/utils/bedClearIdempotencyKey";
+import { acknowledgeBedClearAndStart } from "@/services/api/autoDispatchApi";
 import { useQueueReordering } from "@/features/queue/hooks/useQueueReordering";
 import { canReorderQueueView } from "@/features/queue/utils/queueReordering";
 import { PrintJobPriority, type DispatchUploadProgressDto } from "@/types/api";
@@ -49,6 +51,26 @@ const STORAGE_KEY_ACTIVE_TAB = 'printfarmer-queue-active-tab';
 const STORAGE_KEY_QUEUE_VIEW_MODE = 'printfarmer-queue-view-mode';
 const VALID_TABS = ['print-queue', 'timeline', 'history', 'dispatch-log'] as const;
 const VALID_QUEUE_VIEW_MODES: QueueViewMode[] = ["table", "list", "cards"];
+
+interface DispatchTarget {
+  jobName?: string;
+  printerId?: string;
+  printerName?: string;
+}
+
+interface BedClearPrompt {
+  jobId: string;
+  jobName: string;
+  printerId: string;
+  printerName: string;
+  jobETag: string;
+  dispatchStateETag: string;
+}
+
+function withPrinterName(detail: string, printerId: string, printerName?: string): string {
+  if (!printerName || !/^[0-9a-f-]+$/i.test(printerId)) return detail;
+  return detail.replace(new RegExp(printerId, "gi"), printerName);
+}
 
 export function PrintQueueDashboardPage() {
   const queryClient = useQueryClient();
@@ -69,6 +91,8 @@ export function PrintQueueDashboardPage() {
     rowVersion: string;
   } | null>(null);
   const [cancelingJobId, setCancelingJobId] = useState<string | null>(null);
+  const [bedClearPrompt, setBedClearPrompt] = useState<BedClearPrompt | null>(null);
+  const [isConfirmingBedClear, setIsConfirmingBedClear] = useState(false);
   const [queueViewMode, setQueueViewModeState] = useState<QueueViewMode>(() => {
     const saved = localStorage.getItem(STORAGE_KEY_QUEUE_VIEW_MODE);
     return saved && VALID_QUEUE_VIEW_MODES.includes(saved as QueueViewMode) ? (saved as QueueViewMode) : "table";
@@ -440,7 +464,8 @@ export function PrintQueueDashboardPage() {
   /** Actually send the dispatch request for a job (no spool check). */
   const executeDispatch = useCallback(async (
     jobId: string,
-    reviewedRowVersion: string
+    reviewedRowVersion: string,
+    target: DispatchTarget = {}
   ) => {
     setDispatchingJobId(jobId);
     setDispatchUploadProgressByJobId((prev) => {
@@ -460,11 +485,57 @@ export function PrintQueueDashboardPage() {
         );
         return;
       }
+      // Refresh first: invalidateQueue clears the error banner synchronously,
+      // so it must run before any dispatch failure message is shown.
+      void invalidateQueue();
       if (result.kind === "reconciliation") {
         setError(
           result.dispatch.errorDetail ??
             "The backend outcome is unknown. The attempt remains fenced while reconciliation runs."
         );
+      } else if (
+        result.kind === "conflict" &&
+        result.errorCode === "printer_busy_telemetry" &&
+        target.printerId
+      ) {
+        const printerId = target.printerId;
+        const printerState = await apiClient
+          .getPrinterStatus(printerId)
+          .then((status) => status.state?.trim().toLowerCase())
+          .catch(() => undefined);
+        if (printerState === "complete") {
+          try {
+            const freshJob = await apiClient.getQueueJob(jobId);
+            if (
+              freshJob.printerId?.toLowerCase() !== printerId.toLowerCase() ||
+              !freshJob.rowVersion ||
+              !freshJob.dispatchStateRowVersion
+            ) {
+              throw new Error("The job's current revisions are unavailable.");
+            }
+            setBedClearPrompt({
+              jobId,
+              jobName: target.jobName ?? "this job",
+              printerId,
+              printerName: target.printerName ?? "The printer",
+              jobETag: freshJob.rowVersion,
+              dispatchStateETag: freshJob.dispatchStateRowVersion,
+            });
+            return;
+          } catch {
+            setError(
+              "Could not load the job's current state to confirm the bed is clear. Refresh and try again."
+            );
+          }
+        } else {
+          setError(
+            `${result.errorCode}: ${withPrinterName(
+              result.detail ?? "Dispatch was not accepted.",
+              printerId,
+              target.printerName
+            )}${result.job?.dispatchResult?.isRetryable ? " Retry after reviewing refreshed state." : ""}`
+          );
+        }
       } else if (result.kind === "conflict" || result.kind === "unavailable") {
         setError(
           `${result.errorCode}: ${result.detail ?? "Dispatch was not accepted."}${
@@ -483,7 +554,6 @@ export function PrintQueueDashboardPage() {
           result.dispatch.attemptNumber
         );
       }
-      invalidateQueue();
     } catch (err) {
       await handleReviewedMutationFailure(
         err,
@@ -509,8 +579,58 @@ export function PrintQueueDashboardPage() {
       setError("This job has no reviewed revision. Refresh and review it again.");
       return;
     }
-    await executeDispatch(jobId, reviewedRowVersion);
+    await executeDispatch(jobId, reviewedRowVersion, {
+      jobName: jobWrapper.job.name,
+      printerId: jobWrapper.job.assignedPrinterId ?? jobWrapper.assignedPrinter?.id,
+      printerName: jobWrapper.assignedPrinter?.name,
+    });
   }, [confirmRefreshedIntent, jobs, executeDispatch]);
+
+  /** Acknowledge the cleared bed for exactly the reviewed job and start it. */
+  const handleConfirmBedClear = useCallback(async () => {
+    if (!bedClearPrompt) return;
+    const prompt = bedClearPrompt;
+    setIsConfirmingBedClear(true);
+    try {
+      const result = await acknowledgeBedClearAndStart({
+        jobId: prompt.jobId,
+        printerId: prompt.printerId,
+        jobETag: prompt.jobETag,
+        dispatchStateETag: prompt.dispatchStateETag,
+        idempotencyKey: stableBedClearIdempotencyKey(
+          prompt.jobId,
+          prompt.jobETag,
+          prompt.dispatchStateETag
+        ),
+      });
+      setBedClearPrompt(null);
+      if (result.kind === "stale") {
+        await requireFreshReview(
+          [prompt.jobId],
+          "This job or printer changed after you reviewed it. Review the refreshed row before starting again."
+        );
+        return;
+      }
+      await invalidateQueue();
+      if (result.kind !== "accepted" && result.kind !== "replayed") {
+        setError(
+          `${result.errorCode}: ${withPrinterName(
+            result.detail ?? "The print was not started.",
+            prompt.printerId,
+            prompt.printerName
+          )}`
+        );
+      }
+    } catch {
+      setBedClearPrompt(null);
+      await invalidateQueue();
+      setError(
+        "Could not confirm whether the print started. Check the printer and queue before trying again."
+      );
+    } finally {
+      setIsConfirmingBedClear(false);
+    }
+  }, [bedClearPrompt, invalidateQueue, requireFreshReview]);
 
   // Dispatch upload progress subscription (SignalR)
   useEffect(() => {
@@ -855,6 +975,24 @@ export function PrintQueueDashboardPage() {
         onCancel={() => {
           setShowCancelConfirmation(false);
           setJobToCancel(null);
+        }}
+      />
+
+      {/* Bed-clear confirmation before starting on a printer that finished its last print */}
+      <ConfirmationModal
+        isOpen={bedClearPrompt !== null}
+        title="Confirm bed is clear"
+        message={
+          bedClearPrompt
+            ? `${bedClearPrompt.printerName} finished its last print. Confirm the finished print has been removed and the bed is clear before starting "${bedClearPrompt.jobName}".`
+            : ""
+        }
+        confirmButtonText="Bed is clear – Start"
+        cancelButtonText="Cancel"
+        isConfirming={isConfirmingBedClear}
+        onConfirm={handleConfirmBedClear}
+        onCancel={() => {
+          if (!isConfirmingBedClear) setBedClearPrompt(null);
         }}
       />
 

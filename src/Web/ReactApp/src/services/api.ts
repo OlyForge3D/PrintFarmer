@@ -2889,6 +2889,14 @@ export class ApiClient {
     return response.data;
   }
 
+  /** Fetch one queue job with its current job and dispatch-state revisions. */
+  async getQueueJob(jobId: string): Promise<JobQueuePrintJob> {
+    const response = await this.client.get<JobQueuePrintJob>(`/job-queue/${jobId}`, {
+      headers: { "Cache-Control": "no-cache" },
+    });
+    return response.data;
+  }
+
   /**
    * Delete a print queue job from the queue.
    * Cannot delete jobs that are currently printing.

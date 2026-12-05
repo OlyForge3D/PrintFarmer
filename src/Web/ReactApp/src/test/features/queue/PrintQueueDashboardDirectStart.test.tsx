@@ -3,9 +3,19 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
 
-const { dispatchPrintQueueJob, getPrinter, queuedJobs } = vi.hoisted(() => ({
+const {
+  acknowledgeBedClearAndStart,
+  dispatchPrintQueueJob,
+  getPrinter,
+  getPrinterStatus,
+  getQueueJob,
+  queuedJobs,
+} = vi.hoisted(() => ({
+  acknowledgeBedClearAndStart: vi.fn(),
   dispatchPrintQueueJob: vi.fn(),
   getPrinter: vi.fn(),
+  getPrinterStatus: vi.fn(),
+  getQueueJob: vi.fn(),
   queuedJobs: [] as unknown[],
 }));
 
@@ -22,8 +32,35 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/common/components/PageTemplate', () => ({
   PageTemplate: ({ children }: { children?: import('react').ReactNode }) => children ?? null,
 }));
-vi.mock('@/common/components/ui/Alert', () => ({ Alert: () => null }));
-vi.mock('@/common/components/modals/ConfirmationModal', () => ({ ConfirmationModal: () => null }));
+vi.mock('@/common/components/ui/Alert', () => ({
+  Alert: ({ children }: { children?: import('react').ReactNode }) => <div role="alert">{children}</div>,
+}));
+vi.mock('@/common/components/modals/ConfirmationModal', () => ({
+  ConfirmationModal: ({
+    isOpen,
+    title,
+    message,
+    confirmButtonText,
+    cancelButtonText,
+    onConfirm,
+    onCancel,
+  }: {
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmButtonText?: string;
+    cancelButtonText?: string;
+    onConfirm: () => void;
+    onCancel: () => void;
+  }) =>
+    isOpen ? (
+      <div role="dialog" aria-label={title}>
+        <p>{message}</p>
+        <button type="button" onClick={onCancel}>{cancelButtonText}</button>
+        <button type="button" onClick={onConfirm}>{confirmButtonText}</button>
+      </div>
+    ) : null,
+}));
 vi.mock('@/common/components/HelpButton', () => ({ HelpButton: () => null }));
 vi.mock('@/common/hooks/useKeyboardNavigation', () => ({
   useKeyboardNavigation: () => ({ selectedIndex: -1 }),
@@ -67,8 +104,9 @@ vi.mock('@/features/queue/components/AutoDispatchGlobalToggle', () => ({
 }));
 vi.mock('@/features/scheduling/components/ScheduleModal', () => ({ ScheduleModal: () => null }));
 vi.mock('@/services/api', () => ({
-  apiClient: { dispatchPrintQueueJob, getPrinter },
+  apiClient: { dispatchPrintQueueJob, getPrinter, getPrinterStatus, getQueueJob },
 }));
+vi.mock('@/services/api/autoDispatchApi', () => ({ acknowledgeBedClearAndStart }));
 vi.mock('@/services/printer-signalr', () => ({
   printerSignalRService: {
     connect: () => undefined,
@@ -130,5 +168,134 @@ describe('PrintQueueDashboardPage start print (issue #3947)', () => {
     expect(getPrinter).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByText(/No Spool Loaded|Material Mismatch/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
+  const printerId = '3f2a1c9e-1111-4222-8333-444455556666';
+  const busyConflict = (state: string) => ({
+    kind: 'conflict',
+    httpStatus: 409,
+    errorCode: 'printer_busy_telemetry',
+    detail: `Printer ${printerId} is not in an explicitly idle state per telemetry (observed '${state}').`,
+  });
+
+  beforeEach(() => {
+    dispatchPrintQueueJob.mockReset();
+    getPrinter.mockReset();
+    getPrinterStatus.mockReset();
+    getQueueJob.mockReset().mockResolvedValue({
+      id: 'job-1',
+      printerId,
+      rowVersion: 'fresh-job-rv',
+      dispatchStateRowVersion: 'fresh-dispatch-rv',
+    });
+    acknowledgeBedClearAndStart.mockReset().mockResolvedValue({ kind: 'accepted', httpStatus: 202 });
+    queuedJobs.length = 0;
+    queuedJobs.push({
+      job: { id: 'job-1', name: 'Benchy', rowVersion: 'rv-1', assignedPrinterId: printerId },
+      assignedPrinter: { id: printerId, name: 'Voron 2.4' },
+    });
+  });
+
+  it('asks to confirm a clear bed when the printer reports Complete', async () => {
+    dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Complete' });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm bed is clear' });
+    expect(dialog).toHaveTextContent(
+      'Voron 2.4 finished its last print. Confirm the finished print has been removed and the bed is clear before starting "Benchy".'
+    );
+    expect(getQueueJob).toHaveBeenCalledWith('job-1');
+    expect(acknowledgeBedClearAndStart).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('acknowledges and starts exactly the reviewed job with fresh revisions on confirm', async () => {
+    dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'complete' });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Bed is clear – Start' }));
+
+    await waitFor(() => expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1));
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledWith({
+      jobId: 'job-1',
+      printerId,
+      jobETag: 'fresh-job-rv',
+      dispatchStateETag: 'fresh-dispatch-rv',
+      idempotencyKey: expect.any(String),
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('does nothing when the operator cancels', async () => {
+    dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Complete' });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(acknowledgeBedClearAndStart).not.toHaveBeenCalled();
+    expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the busy error with the printer name, not its id, for other states', async () => {
+    dispatchPrintQueueJob.mockResolvedValue(busyConflict('Printing'));
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Printing' });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      "printer_busy_telemetry: Printer Voron 2.4 is not in an explicitly idle state per telemetry (observed 'Printing')."
+    );
+    expect(alert).not.toHaveTextContent(printerId);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(getQueueJob).not.toHaveBeenCalled();
+  });
+
+  it('requires a fresh review when the acknowledgement is stale', async () => {
+    dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Complete' });
+    acknowledgeBedClearAndStart.mockResolvedValue({
+      kind: 'stale',
+      httpStatus: 412,
+      errorCode: 'precondition_failed',
+    });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Bed is clear – Start' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This job or printer changed after you reviewed it.'
+    );
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry when the acknowledgement outcome is unknown', async () => {
+    dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Complete' });
+    acknowledgeBedClearAndStart.mockRejectedValue(new Error('Network Error'));
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Bed is clear – Start' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not confirm whether the print started.'
+    );
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
+    expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
