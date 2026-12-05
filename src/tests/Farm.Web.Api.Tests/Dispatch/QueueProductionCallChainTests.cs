@@ -7160,6 +7160,269 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_WithJobAcknowledgementInCurrentEpoch_Claims()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
+        await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-10));
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(ctx, CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+
+        result.Success.Should().BeTrue(result.ErrorDetail);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_WithJobAcknowledgement_WrongKey_RejectsAsBusy()
+    {
+        // A failed acknowledgement fence on a finished print keeps the existing busy response.
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(ctx, CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", "other-ack-key", null, null));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_WithExpiredJobAcknowledgement_RejectsAsBusy()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
+        PrinterDispatchState state = await seed.PrinterDispatchStates
+            .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId);
+        state.AcknowledgementExpiresAtUtc = DateTime.UtcNow.AddMinutes(-1);
+        await seed.SaveChangesAsync();
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(ctx, CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_JobAcknowledgementBeforeCurrentEpoch_RejectsAsBusy()
+    {
+        // A Complete epoch that restarted after the acknowledgement (a newer finish, an offline
+        // gap, or a state change) means the acknowledgement no longer describes the bed.
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
+        PrinterDispatchState state = await seed.PrinterDispatchStates
+            .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId);
+        state.AcknowledgedAtUtc = DateTime.UtcNow.AddMinutes(-10);
+        await seed.SaveChangesAsync();
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(ctx, CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_SystemActorJobAcknowledgement_RejectsAsBusy()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
+        PrinterDispatchState state = await seed.PrinterDispatchStates
+            .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId);
+        state.AcknowledgedBySubject = QueueActorIdentity.AutoDispatch;
+        await seed.SaveChangesAsync();
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(ctx, CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task RawStoppedTelemetry_WithJobAcknowledgement_RejectsAsBusy()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(
+                ctx,
+                CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5), rawActivityState: "STOPPED"))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+
+        result.Success.Should().BeFalse("a stopped print is not a confirmed finished print");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task PrintingTelemetry_WithJobAcknowledgement_StillRejectsAsBusy()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(
+                ctx,
+                CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5), state: "Printing"))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
+    }
+
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData("Complete", null, "operator-1", BedClearAckOutcome.Accepted)]
+    [InlineData("Complete", "FINISHED", "operator-1", BedClearAckOutcome.Accepted)]
+    [InlineData("Complete", "STOPPED", "operator-1", BedClearAckOutcome.PrinterBusy)]
+    [InlineData("Complete", null, QueueActorIdentity.AutoDispatch, BedClearAckOutcome.PrinterBusy)]
+    [InlineData("Complete", null, "system:recovery", BedClearAckOutcome.PrinterBusy)]
+    [InlineData("Printing", null, "operator-1", BedClearAckOutcome.PrinterBusy)]
+    [InlineData("Paused", null, "operator-1", BedClearAckOutcome.PrinterBusy)]
+    public async Task BedClearAcknowledgement_PostPrintTelemetry_AcceptsOnlyOperatorFinishedPrint(
+        string state,
+        string? rawActivityState,
+        string actorSubject,
+        BedClearAckOutcome expected)
+    {
+        await using AppDbContext context = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(context, withAck: false);
+        PrintJob job = await context.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        Printer printer = await context.Printers.SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        PrinterDispatchState dispatchState = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        var acknowledgement = new BedClearAcknowledgementService(
+            context,
+            new DbOutboxSequenceAllocator(),
+            CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5), state: state, rawActivityState: rawActivityState),
+            NullLogger<BedClearAcknowledgementService>.Instance,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(),
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
+
+        AcknowledgeBedClearResult result = await acknowledgement.AcknowledgeAsync(
+            new AcknowledgeBedClearRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                actorSubject,
+                "post-print-ack",
+                dispatchState.RowVersion,
+                printer.ConfigurationRevision,
+                job.RowVersion));
+
+        result.Outcome.Should().Be(expected, result.ErrorDetail);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task BedClearAcknowledgement_PostPrintEpochChangesDuringValidation_RejectsAsBusy()
+    {
+        // Another print ran and finished while the acknowledgement was being validated: the
+        // operator's confirmation describes the previous finished print, so it must not persist.
+        await using AppDbContext context = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(context, withAck: false);
+        PrintJob job = await context.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        Printer printer = await context.Printers.SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        PrinterDispatchState dispatchState = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        PrinterStatusSnapshot? observed = CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5))
+            .GetStatusSnapshot(fixture.PrinterId);
+        PrinterStatusSnapshot? newerFinish = CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddSeconds(-1))
+            .GetStatusSnapshot(fixture.PrinterId);
+        var reader = new Mock<IPrinterStatusSnapshotReader>();
+        reader.SetupSequence(candidate => candidate.GetStatusSnapshot(fixture.PrinterId))
+            .Returns(observed)
+            .Returns(newerFinish);
+        var acknowledgement = new BedClearAcknowledgementService(
+            context,
+            new DbOutboxSequenceAllocator(),
+            reader.Object,
+            NullLogger<BedClearAcknowledgementService>.Instance,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(),
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
+
+        AcknowledgeBedClearResult result = await acknowledgement.AcknowledgeAsync(
+            new AcknowledgeBedClearRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "post-print-ack",
+                dispatchState.RowVersion,
+                printer.ConfigurationRevision,
+                job.RowVersion));
+
+        result.Outcome.Should().Be(BedClearAckOutcome.PrinterBusy, result.ErrorDetail);
+        reader.Verify(candidate => candidate.GetStatusSnapshot(fixture.PrinterId), Times.Exactly(2));
+        PrinterDispatchState persisted = await context.PrinterDispatchStates.AsNoTracking().SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        persisted.AcknowledgedJobId.Should().BeNull();
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task BedClearAcknowledgement_IdleBecomesCompleteDuringValidation_RejectsAsBusy()
+    {
+        // The operator confirmed an idle bed, but a print ran and finished during validation:
+        // the confirmation must not transfer into the newly occupied bed's Complete epoch.
+        await using AppDbContext context = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(context, withAck: false);
+        PrintJob job = await context.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        Printer printer = await context.Printers.SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        PrinterDispatchState dispatchState = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        PrinterStatusSnapshot? observedIdle = DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId)
+            .GetStatusSnapshot(fixture.PrinterId);
+        PrinterStatusSnapshot? newerFinish = CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddSeconds(-1))
+            .GetStatusSnapshot(fixture.PrinterId);
+        var reader = new Mock<IPrinterStatusSnapshotReader>();
+        reader.SetupSequence(candidate => candidate.GetStatusSnapshot(fixture.PrinterId))
+            .Returns(observedIdle)
+            .Returns(newerFinish);
+        var acknowledgement = new BedClearAcknowledgementService(
+            context,
+            new DbOutboxSequenceAllocator(),
+            reader.Object,
+            NullLogger<BedClearAcknowledgementService>.Instance,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(),
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
+
+        AcknowledgeBedClearResult result = await acknowledgement.AcknowledgeAsync(
+            new AcknowledgeBedClearRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "idle-ack",
+                dispatchState.RowVersion,
+                printer.ConfigurationRevision,
+                job.RowVersion));
+
+        result.Outcome.Should().Be(BedClearAckOutcome.PrinterBusy, result.ErrorDetail);
+        reader.Verify(candidate => candidate.GetStatusSnapshot(fixture.PrinterId), Times.Exactly(2));
+        PrinterDispatchState persisted = await context.PrinterDispatchStates.AsNoTracking().SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        persisted.AcknowledgedJobId.Should().BeNull();
+    }
+
 
     // =========================================================================
     // Ad-hoc telemetry gate: fail-closed
@@ -8728,10 +8991,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         DateTime stateEpochStartedAtUtc,
         string state = "Complete",
         int ageSeconds = 5,
-        bool online = true)
+        bool online = true,
+        string? rawActivityState = null)
     {
         var snapshot = new PrinterStatusSnapshot(
-            new PrinterStatusDto(Id: printerId, IsOnline: online, State: state),
+            new PrinterStatusDto(Id: printerId, IsOnline: online, State: state)
+            {
+                RawActivityState = rawActivityState,
+            },
             DateTime.UtcNow.AddSeconds(-ageSeconds),
             DateTime.UtcNow.AddSeconds(-ageSeconds),
             "test",
