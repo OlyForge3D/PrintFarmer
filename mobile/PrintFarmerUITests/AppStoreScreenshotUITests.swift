@@ -664,7 +664,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try tapRequired(shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8))
         try require(app.descendants(matching: .any)["jobList.section.printing"])
         try tapRequired(shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8))
-        try require(app.buttons["farm-card-10000000-0001-0000-0000-000000000001"])
+        try requireFarmCard()
         try relaunchProfile(theme: "dark")
         XCUIDevice.shared.orientation = .landscapeLeft
         let deadline = ProcessInfo.processInfo.systemUptime + 10
@@ -715,7 +715,22 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         app.launchArguments = ["--uitesting"] + additionalLaunchArguments
         relaunchAppForTest(additionalArguments: [])
         XCUIDevice.shared.orientation = .portrait
-        try require(app.buttons["farm-card-10000000-0001-0000-0000-000000000001"])
+        try requireFarmCard(restorePosition: true)
+    }
+
+    private func requireFarmCard(restorePosition: Bool = false) throws {
+        let list = app.scrollViews["farm.printerList"]
+        try require(list)
+        let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
+        var swipes = 0
+        while !card.exists && swipes < 20 {
+            list.swipeUp()
+            swipes += 1
+        }
+        try require(card)
+        if restorePosition {
+            for _ in 0..<swipes { list.swipeDown() }
+        }
     }
 
     func testCaptureIdleInlineControls() throws {
@@ -905,17 +920,20 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let normalText = app.staticTexts[description]
         let normalTitle = app.staticTexts["No Imports Yet"]
         let normalHeader = app.staticTexts["Imported This Session (0)"]
-        let normalList = app.scrollViews.firstMatch
+        let normalList = app.descendants(matching: .any)["barcodeIntake.list"]
         try require(normalList)
-        for _ in 0..<4 where !normalText.exists || !normalTitle.exists || !normalHeader.exists {
+        for _ in 0..<4 where !normalHeader.exists {
+            normalList.swipeUp()
+        }
+        try require(normalHeader)
+        let normalHeaderHeight = normalHeader.frame.height
+        for _ in 0..<4 where !normalText.exists || !normalTitle.exists {
             normalList.swipeUp()
         }
         try require(normalText)
         try require(normalTitle)
-        try require(normalHeader)
         let normalHeight = normalText.frame.height
         let normalTitleHeight = normalTitle.frame.height
-        let normalHeaderHeight = normalHeader.frame.height
 
         var launchArguments = app.launchArguments
         guard let sizeArgumentIndex = launchArguments.firstIndex(of: "-UIPreferredContentSizeCategoryName"),
@@ -933,15 +951,18 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let accessibilityText = app.staticTexts[description]
         let accessibilityTitle = app.staticTexts["No Imports Yet"]
         let accessibilityHeader = app.staticTexts["Imported This Session (0)"]
-        let accessibilityList = app.scrollViews.firstMatch
+        let accessibilityList = app.descendants(matching: .any)["barcodeIntake.list"]
         try require(accessibilityList)
-        for _ in 0..<12 where
-            !accessibilityText.exists || !accessibilityTitle.exists || !accessibilityHeader.exists {
+        for _ in 0..<12 where !accessibilityHeader.exists {
+            accessibilityList.swipeUp()
+        }
+        try require(accessibilityHeader)
+        let accessibilityHeaderHeight = accessibilityHeader.frame.height
+        for _ in 0..<12 where !accessibilityText.exists || !accessibilityTitle.exists {
             accessibilityList.swipeUp()
         }
         try require(accessibilityText)
         try require(accessibilityTitle)
-        try require(accessibilityHeader)
         XCTAssertGreaterThan(
             accessibilityText.frame.height,
             normalHeight + 20,
@@ -953,7 +974,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             "The empty-state title should grow at the largest Dynamic Type size."
         )
         XCTAssertGreaterThan(
-            accessibilityHeader.frame.height,
+            accessibilityHeaderHeight,
             normalHeaderHeight + 10,
             "The imported-session section header should grow at the largest Dynamic Type size."
         )
