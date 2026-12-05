@@ -368,14 +368,19 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
 
     func restoreAfterAccessibilityAudit(for name: String) throws {
         if name == "08-account" {
-            let accountList = app.collectionViews.firstMatch
-            guard accountList.waitForExistence(timeout: 10) else {
-                XCTFail("Account must expose its destination list after the accessibility audit.")
+            let backButton = app.navigationBars["Account"].buttons["BackButton"]
+            guard backButton.waitForExistence(timeout: 10), backButton.isHittable else {
+                XCTFail("Account must expose its back button after the accessibility audit.")
                 return
             }
-            for _ in 0..<3 {
-                accountList.swipeDown()
+            backButton.tap()
+            let accountButton = app.buttons["navigation.account"].firstMatch
+            guard accountButton.waitForExistence(timeout: 10), accountButton.isHittable else {
+                XCTFail("The root must expose Account after dismissing the audited screen.")
+                return
             }
+            accountButton.tap()
+            XCTAssertTrue(app.navigationBars["Account"].waitForExistence(timeout: 10))
         } else if name == "19-harvest" {
             restoreHarvestSheetAfterAudit()
         } else if name == "10-notifications" {
