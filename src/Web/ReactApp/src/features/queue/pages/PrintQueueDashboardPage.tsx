@@ -65,11 +65,12 @@ interface BedClearPrompt {
   printerName: string;
   jobETag: string;
   dispatchStateETag: string;
+  printerConfigRevision: number;
 }
 
 function withPrinterName(detail: string, printerId: string, printerName?: string): string {
   if (!printerName || !/^[0-9a-f-]+$/i.test(printerId)) return detail;
-  return detail.replace(new RegExp(printerId, "gi"), printerName);
+  return detail.replace(new RegExp(printerId, "gi"), () => printerName);
 }
 
 export function PrintQueueDashboardPage() {
@@ -505,11 +506,15 @@ export function PrintQueueDashboardPage() {
           .catch(() => undefined);
         if (printerState === "complete") {
           try {
-            const freshJob = await apiClient.getQueueJob(jobId);
+            const [freshJob, printer] = await Promise.all([
+              apiClient.getQueueJob(jobId),
+              apiClient.getPrinter(printerId),
+            ]);
             if (
-              freshJob.printerId?.toLowerCase() !== printerId.toLowerCase() ||
+              freshJob.assignedPrinterId?.toLowerCase() !== printerId.toLowerCase() ||
               !freshJob.rowVersion ||
-              !freshJob.dispatchStateRowVersion
+              !freshJob.dispatchStateRowVersion ||
+              typeof printer.configurationRevision !== "number"
             ) {
               throw new Error("The job's current revisions are unavailable.");
             }
@@ -520,6 +525,7 @@ export function PrintQueueDashboardPage() {
               printerName: target.printerName ?? "The printer",
               jobETag: freshJob.rowVersion,
               dispatchStateETag: freshJob.dispatchStateRowVersion,
+              printerConfigRevision: printer.configurationRevision,
             });
             return;
           } catch {
@@ -597,6 +603,7 @@ export function PrintQueueDashboardPage() {
         printerId: prompt.printerId,
         jobETag: prompt.jobETag,
         dispatchStateETag: prompt.dispatchStateETag,
+        expectedPrinterConfigRevision: prompt.printerConfigRevision,
         idempotencyKey: stableBedClearIdempotencyKey(
           prompt.jobId,
           prompt.jobETag,
@@ -612,7 +619,7 @@ export function PrintQueueDashboardPage() {
         return;
       }
       await invalidateQueue();
-      if (result.kind !== "accepted" && result.kind !== "replayed") {
+      if ("errorCode" in result) {
         setError(
           `${result.errorCode}: ${withPrinterName(
             result.detail ?? "The print was not started.",
@@ -621,8 +628,18 @@ export function PrintQueueDashboardPage() {
           )}`
         );
       }
-    } catch {
+    } catch (err) {
       setBedClearPrompt(null);
+      const status = mutationErrorStatus(err);
+      if (status !== undefined && status >= 400 && status < 500) {
+        // A 4xx answer means the server rejected the request; nothing started.
+        await handleReviewedMutationFailure(
+          err,
+          [prompt.jobId],
+          "The print was not started."
+        );
+        return;
+      }
       await invalidateQueue();
       setError(
         "Could not confirm whether the print started. Check the printer and queue before trying again."
@@ -630,7 +647,7 @@ export function PrintQueueDashboardPage() {
     } finally {
       setIsConfirmingBedClear(false);
     }
-  }, [bedClearPrompt, invalidateQueue, requireFreshReview]);
+  }, [bedClearPrompt, handleReviewedMutationFailure, invalidateQueue, requireFreshReview]);
 
   // Dispatch upload progress subscription (SignalR)
   useEffect(() => {

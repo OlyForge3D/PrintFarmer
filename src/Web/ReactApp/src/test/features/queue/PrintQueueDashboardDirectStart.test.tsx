@@ -182,11 +182,12 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
 
   beforeEach(() => {
     dispatchPrintQueueJob.mockReset();
-    getPrinter.mockReset();
+    getPrinter.mockReset().mockResolvedValue({ id: printerId, configurationRevision: 7 });
     getPrinterStatus.mockReset();
+    // Shape of the backend JobQueuePrintJobDto (assignedPrinterId, not printerId).
     getQueueJob.mockReset().mockResolvedValue({
       id: 'job-1',
-      printerId,
+      assignedPrinterId: printerId,
       rowVersion: 'fresh-job-rv',
       dispatchStateRowVersion: 'fresh-dispatch-rv',
     });
@@ -228,6 +229,7 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
       printerId,
       jobETag: 'fresh-job-rv',
       dispatchStateETag: 'fresh-dispatch-rv',
+      expectedPrinterConfigRevision: 7,
       idempotencyKey: expect.any(String),
     });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -285,7 +287,11 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
   it('does not retry when the acknowledgement outcome is unknown', async () => {
     dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
     getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Complete' });
-    acknowledgeBedClearAndStart.mockRejectedValue(new Error('Network Error'));
+    acknowledgeBedClearAndStart.mockRejectedValue({
+      message: 'Network Error',
+      statusCode: 500,
+      isAxiosError: true,
+    });
     renderDashboard();
 
     fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
@@ -296,6 +302,40 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     );
     expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
     expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('shows the server rejection instead of an uncertain outcome', async () => {
+    dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Complete' });
+    // Shape produced by the shared http client interceptor (ApiError).
+    acknowledgeBedClearAndStart.mockRejectedValue({
+      message: 'Operator role required.',
+      statusCode: 403,
+      data: { detail: 'Operator role required.' },
+    });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Bed is clear – Start' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Operator role required.');
+    expect(alert).not.toHaveTextContent('Could not confirm whether the print started.');
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not prompt when the printer configuration revision is unavailable', async () => {
+    dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Complete' });
+    getPrinter.mockResolvedValue({ id: printerId });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Could not load the job's current state to confirm the bed is clear."
+    );
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
