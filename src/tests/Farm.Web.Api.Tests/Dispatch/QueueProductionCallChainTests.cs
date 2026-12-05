@@ -1539,7 +1539,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 command => command.Id == laterCommandId);
         terminalCommand.Status.Should().Be(QueueOutboxEventStatus.DeadLettered);
         terminalCommand.FailureCode.Should().Be(
-            "manual_control_reconciliation_required");
+            BackendControlCommandConsumerService.BarrierTimeoutFailureCode);
         laterCommand.Status.Should().Be(QueueOutboxEventStatus.DeadLettered);
         laterCommand.FailureCode.Should().Be("invalid_control_command");
         QueueDispatchOutbox rejectionEvent =

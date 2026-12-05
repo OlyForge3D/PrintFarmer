@@ -85,7 +85,7 @@ public sealed class QueuePreconditionRequiredException : InvalidOperationExcepti
 /// job that is already printing). Maps to HTTP <c>409 Conflict</c> — re-fetching and
 /// retrying with a fresh ETag will NOT help; the caller must change the request.
 /// </summary>
-public sealed class QueueSemanticConflictException : InvalidOperationException
+public class QueueSemanticConflictException : InvalidOperationException
 {
     /// <summary>Initializes a new instance of the <see cref="QueueSemanticConflictException"/> class.</summary>
     public QueueSemanticConflictException()
@@ -106,4 +106,43 @@ public sealed class QueueSemanticConflictException : InvalidOperationException
         : base(message, innerException)
     {
     }
+}
+
+/// <summary>
+/// Raised when a lifecycle command targets a job whose active dispatch claim is indeterminate
+/// (the start outcome is unknown and awaiting reconciliation). Queueing the command would only
+/// wait behind the start barrier; the operator must check the printer and use the recovery
+/// escape hatch instead. Maps to HTTP <c>409 Conflict</c> with
+/// <c>error = "dispatch_reconciliation_required"</c>.
+/// </summary>
+public sealed class QueueDispatchReconciliationRequiredException : QueueSemanticConflictException
+{
+    /// <summary>Stable error code returned to clients.</summary>
+    public const string ErrorCode = "dispatch_reconciliation_required";
+
+    /// <summary>Initializes a new instance of the <see cref="QueueDispatchReconciliationRequiredException"/> class.</summary>
+    public QueueDispatchReconciliationRequiredException(
+        Guid jobId,
+        Guid printerId,
+        string? printerName,
+        Guid dispatchAttemptId)
+        : base("PrintFarmer cannot confirm whether the printer started this job. Check the printer, then release it before cancelling.")
+    {
+        JobId = jobId;
+        PrinterId = printerId;
+        PrinterName = printerName;
+        DispatchAttemptId = dispatchAttemptId;
+    }
+
+    /// <summary>The job whose dispatch is indeterminate.</summary>
+    public Guid JobId { get; }
+
+    /// <summary>The printer holding the indeterminate claim.</summary>
+    public Guid PrinterId { get; }
+
+    /// <summary>The printer's display name, when known.</summary>
+    public string? PrinterName { get; }
+
+    /// <summary>The indeterminate dispatch attempt.</summary>
+    public Guid DispatchAttemptId { get; }
 }
