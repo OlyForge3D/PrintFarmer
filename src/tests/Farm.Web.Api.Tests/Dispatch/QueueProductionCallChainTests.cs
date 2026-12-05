@@ -7178,8 +7178,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task CompleteTelemetry_WithJobAcknowledgement_WrongKey_RejectsAsMismatch()
+    public async Task CompleteTelemetry_WithJobAcknowledgement_WrongKey_RejectsAsBusy()
     {
+        // A failed acknowledgement fence on a finished print keeps the existing busy response.
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
 
@@ -7189,12 +7190,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", "other-ack-key", null, null));
 
         result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("acknowledgement_key_mismatch");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task CompleteTelemetry_WithExpiredJobAcknowledgement_RejectsAsExpired()
+    public async Task CompleteTelemetry_WithExpiredJobAcknowledgement_RejectsAsBusy()
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
@@ -7209,7 +7210,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
 
         result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("acknowledgement_expired");
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
     }
 
     [Fact]
@@ -7330,6 +7331,51 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 job.RowVersion));
 
         result.Outcome.Should().Be(expected, result.ErrorDetail);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task BedClearAcknowledgement_PostPrintEpochChangesDuringValidation_RejectsAsBusy()
+    {
+        // Another print ran and finished while the acknowledgement was being validated: the
+        // operator's confirmation describes the previous finished print, so it must not persist.
+        await using AppDbContext context = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(context, withAck: false);
+        PrintJob job = await context.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        Printer printer = await context.Printers.SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        PrinterDispatchState dispatchState = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        PrinterStatusSnapshot? observed = CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5))
+            .GetStatusSnapshot(fixture.PrinterId);
+        PrinterStatusSnapshot? newerFinish = CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddSeconds(-1))
+            .GetStatusSnapshot(fixture.PrinterId);
+        var reader = new Mock<IPrinterStatusSnapshotReader>();
+        reader.SetupSequence(candidate => candidate.GetStatusSnapshot(fixture.PrinterId))
+            .Returns(observed)
+            .Returns(newerFinish);
+        var acknowledgement = new BedClearAcknowledgementService(
+            context,
+            new DbOutboxSequenceAllocator(),
+            reader.Object,
+            NullLogger<BedClearAcknowledgementService>.Instance,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(),
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
+
+        AcknowledgeBedClearResult result = await acknowledgement.AcknowledgeAsync(
+            new AcknowledgeBedClearRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "post-print-ack",
+                dispatchState.RowVersion,
+                printer.ConfigurationRevision,
+                job.RowVersion));
+
+        result.Outcome.Should().Be(BedClearAckOutcome.PrinterBusy, result.ErrorDetail);
+        reader.Verify(candidate => candidate.GetStatusSnapshot(fixture.PrinterId), Times.Exactly(2));
+        PrinterDispatchState persisted = await context.PrinterDispatchStates.AsNoTracking().SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        persisted.AcknowledgedJobId.Should().BeNull();
     }
 
 

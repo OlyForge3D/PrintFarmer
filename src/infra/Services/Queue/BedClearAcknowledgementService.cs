@@ -354,15 +354,19 @@ public sealed class BedClearAcknowledgementService(
         // operator may acknowledge it; a system identity never confirms a physical bed.
         bool acknowledgeablePostPrint =
             DispatchTelemetryStates.IsBedClearAcknowledgeablePostPrint(snapshot.Status) &&
+            snapshot.StateEpochStartedAtUtc is not null &&
             PrinterBedClearConfirmation.IsOperatorSubject(request.ActorSubject);
-        if (!DispatchTelemetryStates.IsExplicitlyIdle(snapshot.Status.State) &&
-            !acknowledgeablePostPrint)
+        bool isExplicitlyIdle = DispatchTelemetryStates.IsExplicitlyIdle(snapshot.Status.State);
+        if (!isExplicitlyIdle && !acknowledgeablePostPrint)
         {
             return new AcknowledgeBedClearResult(
                 BedClearAckOutcome.PrinterBusy,
                 job.RowVersion, dispatchState.RowVersion,
                 $"Printer is not explicitly idle (observed '{snapshot.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
         }
+
+        DateTime? postPrintEpochStartedAtUtc =
+            isExplicitlyIdle ? null : snapshot.StateEpochStartedAtUtc;
 
         // =========================================================================
         // Shared filament gate — same rules as the claim. It never rejects a job (issue #3947),
@@ -531,6 +535,25 @@ public sealed class BedClearAcknowledgementService(
         // MaxSequenceRetries times so every legitimate producer persists its own event.
         // =========================================================================
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        // A post-print acknowledgement is bound to the finished print the operator saw. If the
+        // telemetry epoch changed during validation (for example another print ran and finished),
+        // the timestamp below could fall inside the new epoch, so reject instead. Re-reading after
+        // capturing `now` guarantees any later epoch starts after this acknowledgement.
+        if (postPrintEpochStartedAtUtc is DateTime observedEpochStartedAtUtc)
+        {
+            PrinterStatusSnapshot? currentSnapshot = _statusReader.GetStatusSnapshot(request.PrinterId);
+            if (currentSnapshot is null ||
+                !currentSnapshot.Status.IsOnline ||
+                !DispatchTelemetryStates.IsBedClearAcknowledgeablePostPrint(currentSnapshot.Status) ||
+                currentSnapshot.StateEpochStartedAtUtc != observedEpochStartedAtUtc)
+            {
+                return new AcknowledgeBedClearResult(
+                    BedClearAckOutcome.PrinterBusy,
+                    job.RowVersion, dispatchState.RowVersion,
+                    $"Printer is not explicitly idle (observed '{currentSnapshot?.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
+            }
+        }
 
         // Persist the acknowledgement on dispatch state.
         dispatchState.AcknowledgedJobId = request.JobId;

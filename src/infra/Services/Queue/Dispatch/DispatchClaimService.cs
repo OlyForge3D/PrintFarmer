@@ -221,6 +221,7 @@ public sealed class DispatchClaimService(
             snapshot,
             request.PrinterId,
             telemetryFreshnessLimit);
+        DispatchClaimResult? postPrintBusyGate = null;
         if (telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
             PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State) &&
             await PrinterBedClearConfirmation.FindValidAsync(
@@ -256,6 +257,7 @@ public sealed class DispatchClaimService(
                     request,
                     _timeProvider.GetUtcNow().UtcDateTime))
             {
+                postPrintBusyGate = telemetryGate;
                 telemetryGate = null;
             }
         }
@@ -284,6 +286,17 @@ public sealed class DispatchClaimService(
                     request,
                     ct);
             bedClearCommand = command;
+            if (acknowledgementFailure is not null && postPrintBusyGate is not null)
+            {
+                // A finished print without a fully valid acknowledgement keeps the existing
+                // printer_busy_telemetry response.
+                _logger.LogInformation(
+                    "Rejecting post-print claim for printer {PrinterId} job {JobId} as busy: acknowledgement check failed with {AcknowledgementErrorCode}",
+                    request.PrinterId,
+                    request.JobId,
+                    acknowledgementFailure.ErrorCode);
+                acknowledgementFailure = postPrintBusyGate;
+            }
         }
 
         if (job.JobKind == JobKind.FilamentCalibration)
@@ -325,7 +338,7 @@ public sealed class DispatchClaimService(
                     ct);
             if (backendStartCommand is null)
             {
-                DispatchClaimResult missingCommand = DispatchClaimResult.Fail(
+                DispatchClaimResult missingCommand = postPrintBusyGate ?? DispatchClaimResult.Fail(
                     "bed_clear_command_invalid",
                     "The durable bed-clear start command is missing.");
                 await WriteDeniedAuditAsync(
