@@ -27,6 +27,11 @@ internal static class BackendFileNameBuilder
     /// </summary>
     internal const int PrusaLinkMaxEncodedRequestTargetLength = 160;
 
+    /// <summary>
+    /// Buddy firmware exposes USB storage as <c>/usb</c>. A longer storage root such as
+    /// <c>/local</c> still fits (103-byte decoded path, 162-byte encoded target), but with
+    /// less headroom.
+    /// </summary>
     internal const string PrusaLinkUploadPathPrefix = "/api/v1/files/usb/";
 
     // FAT long-file-name reserved characters plus URL delimiters that System.Uri would not
@@ -74,15 +79,33 @@ internal static class BackendFileNameBuilder
     private static string BuildForPrusaLink(string prefix, string safeName)
     {
         var sanitizedBuilder = new StringBuilder(safeName.Length);
-        foreach (char c in safeName)
+        int index = 0;
+        while (index < safeName.Length)
         {
-            _ = sanitizedBuilder.Append(
-                char.IsControl(c) || Array.IndexOf(PrusaLinkUnsafeChars, c) >= 0 ? '_' : c);
+            // Unpaired surrogates cannot be UTF-8 encoded and make Uri.EscapeDataString throw.
+            if (Rune.DecodeFromUtf16(safeName.AsSpan(index), out Rune rune, out int consumed) !=
+                System.Buffers.OperationStatus.Done)
+            {
+                _ = sanitizedBuilder.Append('_');
+                index += Math.Max(1, consumed);
+                continue;
+            }
+
+            bool unsafeRune = Rune.IsControl(rune) ||
+                (rune.IsBmp && Array.IndexOf(PrusaLinkUnsafeChars, (char)rune.Value) >= 0);
+            _ = unsafeRune ? sanitizedBuilder.Append('_') : sanitizedBuilder.Append(rune.ToString());
+            index += consumed;
         }
 
         string sanitized = sanitizedBuilder.ToString();
         string extension = Path.GetExtension(sanitized);
         string stem = Path.GetFileNameWithoutExtension(sanitized);
+        if (extension.Length == 0)
+        {
+            // FAT drops trailing dots/spaces, which would desynchronize the persisted identity.
+            stem = stem.TrimEnd(' ', '.');
+        }
+
         if (string.IsNullOrEmpty(stem))
         {
             stem = "print";
