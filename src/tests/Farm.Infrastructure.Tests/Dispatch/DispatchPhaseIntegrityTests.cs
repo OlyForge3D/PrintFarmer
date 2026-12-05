@@ -206,7 +206,7 @@ public sealed class DispatchPhaseIntegrityTests
     }
 
     [Fact]
-    public async Task AcquireClaimAsync_PrusaLinkLongGcodeName_PersistsFirmwareSafeIdentity()
+    public async Task AcquireClaimAsync_PrusaLinkGcodeName_PersistsExactFirmwareSafeIdentity()
     {
         const string longName =
             "Benchy_Calibration_Cube_Tolerance_Test-0-PLA_0.4n_0.2mm_MK4S_2h14m.gcode";
@@ -244,7 +244,7 @@ public sealed class DispatchPhaseIntegrityTests
         string? persisted = result.Attempt!.BackendFileName;
         persisted.Should().NotBeNull();
         result.Attempt.BackendFileIdentity.Should().Be(persisted);
-        persisted.Should().StartWith($"pf-{result.Attempt.Id:N}-").And.EndWith(".gcode");
+        persisted.Should().Be(longName);
         BackendFileNameBuilder.FitsPrusaLink(persisted!).Should().BeTrue();
     }
 

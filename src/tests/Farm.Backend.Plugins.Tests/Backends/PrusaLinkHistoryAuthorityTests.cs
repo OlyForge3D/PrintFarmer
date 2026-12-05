@@ -1289,6 +1289,41 @@ public sealed class PrusaLinkHistoryAuthorityTests
     }
 
     [Fact]
+    public async Task UploadAndStartPrintAsync_ExactFileName_UploadsUnprefixedNameWithOverwrite()
+    {
+        const string fileName = "Benchy_Calibration_Cube_Tolerance_Test-0-PLA_0.4n_0.2mm_MK4S_2h14m.gcode";
+        HttpRequestMessage? put = null;
+        using var handler = new InlineHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                throw new HttpRequestException("storage probe unavailable");
+            }
+
+            put = request;
+            return new HttpResponseMessage(HttpStatusCode.Created);
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkClient(
+            http,
+            NullLogger<PrusaLinkClient>.Instance);
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("G28\n"));
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(
+            "http://prusalink/",
+            fileName,
+            content);
+
+        result.Success.Should().BeTrue();
+        put.Should().NotBeNull();
+        put!.Method.Should().Be(HttpMethod.Put);
+        Uri.UnescapeDataString(put.RequestUri!.AbsolutePath).Should().EndWith("/" + fileName);
+        Uri.UnescapeDataString(put.RequestUri.AbsolutePath).Should().NotContain("/pf-");
+        put.Headers.GetValues("Overwrite").Should().ContainSingle().Which.Should().Be("?1");
+        put.Headers.GetValues("Print-After-Upload").Should().ContainSingle().Which.Should().Be("?1");
+    }
+
+    [Fact]
     public async Task GetHistoryThumbnailAsync_TransportFailure_IsClassifiedAsUpstreamFailure()
     {
         using var handler = new InlineHandler(request =>

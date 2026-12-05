@@ -4,9 +4,12 @@ using Farm.Infrastructure.Domain;
 namespace Farm.Infrastructure.Services.Queue.Dispatch;
 
 /// <summary>
-/// Builds the deterministic, attempt-scoped file name that a dispatch attempt persists and
-/// uploads. The <c>pf-{attemptId:N}-</c> prefix is always kept intact so every attempt has a
-/// unique backend identity; only the caller-supplied suffix is sanitized or shortened.
+/// Builds the deterministic file name that a dispatch attempt persists and uploads. Most
+/// backends get an attempt-scoped <c>pf-{attemptId:N}-</c> prefix that is always kept intact
+/// so every attempt has a unique backend identity; only the caller-supplied suffix is
+/// sanitized or shortened. PrusaLink uploads keep the original (sanitized, length-bounded)
+/// file name with no prefix so the printer shows the name the user expects; a same-name file
+/// already on the printer is replaced (<c>Overwrite: ?1</c>).
 /// </summary>
 internal static class BackendFileNameBuilder
 {
@@ -48,12 +51,12 @@ internal static class BackendFileNameBuilder
             safeName = safeName.Replace(invalid, '_');
         }
 
-        string prefix = $"pf-{attemptId:N}-";
         if (backend == PrinterBackend.PrusaLink)
         {
-            return BuildForPrusaLink(prefix, safeName);
+            return BuildForPrusaLink(safeName);
         }
 
+        string prefix = $"pf-{attemptId:N}-";
         int available = Math.Max(1, DefaultMaxLength - prefix.Length);
         if (safeName.Length > available)
         {
@@ -76,7 +79,7 @@ internal static class BackendFileNameBuilder
         PrusaLinkUploadPathPrefix.Length + Uri.EscapeDataString(fileName).Length <=
             PrusaLinkMaxEncodedRequestTargetLength;
 
-    private static string BuildForPrusaLink(string prefix, string safeName)
+    private static string BuildForPrusaLink(string safeName)
     {
         var sanitizedBuilder = new StringBuilder(safeName.Length);
         int index = 0;
@@ -111,13 +114,13 @@ internal static class BackendFileNameBuilder
             stem = "print";
         }
 
-        if (FitsPrusaLink(prefix + stem + extension))
+        if (FitsPrusaLink(stem + extension))
         {
-            return prefix + stem + extension;
+            return stem + extension;
         }
 
         // An "extension" that alone exceeds the budget is not a real G-code extension.
-        if (!FitsPrusaLink(prefix + "p" + extension))
+        if (!FitsPrusaLink("p" + extension))
         {
             extension = string.Empty;
         }
@@ -126,14 +129,14 @@ internal static class BackendFileNameBuilder
         while (runes.Count > 0)
         {
             string truncated = string.Concat(runes.Select(rune => rune.ToString())).TrimEnd(' ', '.');
-            if (truncated.Length > 0 && FitsPrusaLink(prefix + truncated + extension))
+            if (truncated.Length > 0 && FitsPrusaLink(truncated + extension))
             {
-                return prefix + truncated + extension;
+                return truncated + extension;
             }
 
             runes.RemoveAt(runes.Count - 1);
         }
 
-        return prefix + "p" + extension;
+        return "p" + extension;
     }
 }
