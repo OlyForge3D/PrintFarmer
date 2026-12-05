@@ -33,11 +33,11 @@ public interface ISystemLogRepository
     /// <param name="ct">Cancellation token.</param>
     Task AddAsync(SystemLog log, CancellationToken ct);
 
-    /// <summary>Deletes log entries older than the specified cutoff date.</summary>
+    /// <summary>Deletes at most 1,000 log entries older than the cutoff in one independently committed batch.</summary>
     /// <param name="cutoff">The cutoff date for deletion.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>Number of logs deleted.</returns>
-    Task<int> DeleteLogsOlderThanAsync(DateTime cutoff, CancellationToken ct);
+    /// <returns>Number of logs deleted in this batch; zero when no eligible rows were deleted.</returns>
+    Task<int> DeleteLogsOlderThanBatchAsync(DateTime cutoff, CancellationToken ct);
 
     /// <summary>Returns the total number of log entries.</summary>
     /// <param name="ct">Cancellation token.</param>

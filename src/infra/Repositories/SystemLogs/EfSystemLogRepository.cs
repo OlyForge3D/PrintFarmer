@@ -12,6 +12,7 @@ namespace Farm.Infrastructure.Repositories.SystemLogs;
 
 public class EfSystemLogRepository(AppDbContext db) : ISystemLogRepository
 {
+    private const int DeleteBatchSize = 1_000;
     private readonly AppDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
 
     public async IAsyncEnumerable<SystemLog> QueryAsync(string? correlationId, string? level, DateTime? from, DateTime? to, string? metadata)
@@ -90,10 +91,24 @@ public class EfSystemLogRepository(AppDbContext db) : ISystemLogRepository
         return _db.SaveChangesAsync(ct);
     }
 
-    public async Task<int> DeleteLogsOlderThanAsync(DateTime cutoff, CancellationToken ct)
+    public async Task<int> DeleteLogsOlderThanBatchAsync(DateTime cutoff, CancellationToken ct)
     {
-        return await _db.SystemLogs
+        ct.ThrowIfCancellationRequested();
+        List<int> ids = await _db.SystemLogs
             .Where(l => l.Timestamp < cutoff)
+            .OrderBy(l => l.Timestamp)
+            .Select(l => l.Id)
+            .Take(DeleteBatchSize)
+            .ToListAsync(ct);
+
+        if (ids.Count == 0)
+        {
+            return 0;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return await _db.SystemLogs
+            .Where(l => ids.Contains(l.Id) && l.Timestamp < cutoff)
             .ExecuteDeleteAsync(ct);
     }
 
