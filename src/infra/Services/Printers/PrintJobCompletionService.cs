@@ -552,12 +552,16 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                             ToolheadIndexMapper.ToFilamentSourceGcodeToolIndex(
                                 t,
                                 toolheads) == toolIndex);
+                        int? liveSpoolId = toolhead?.CurrentSpoolId is int candidateSpoolId &&
+                            await IsKnownSpoolAsync(candidateSpoolId, job.Id, ct)
+                                ? candidateSpoolId
+                                : null;
                         var usage = new PrintJobToolheadUsage
                         {
                             Id = Guid.NewGuid(),
                             PrintJobId = job.Id,
                             ToolheadIndex = toolIndex,
-                            SpoolmanSpoolId = toolhead?.CurrentSpoolId,
+                            SpoolmanSpoolId = liveSpoolId,
                             FilamentUsageGrams = grams,
                             FilamentName = toolhead?.CurrentMaterial,
                             FilamentColor = toolhead?.CurrentFilamentColor
@@ -570,9 +574,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
 
                     // Add to batch consumption list using the record's spool (snapshotted or live)
-                    if (existing.SpoolmanSpoolId.HasValue && grams > 0)
+                    // New rows were resolved above; dispatch-time snapshot rows are resolved here.
+                    if (existing.SpoolmanSpoolId is int consumedSpoolId && grams > 0 &&
+                        (!existingByIndex.ContainsKey(toolIndex) ||
+                         await IsKnownSpoolAsync(consumedSpoolId, job.Id, ct)))
                     {
-                        consumptions.Add((existing.SpoolmanSpoolId.Value, grams));
+                        consumptions.Add((consumedSpoolId, grams));
                     }
                 }
 
@@ -608,6 +615,11 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     .Where(t => t.PrinterId == printerId)
                     .ToListAsync(ct);
                 Toolhead? attributedToolhead = ResolveAggregateUsageToolhead(printerToolheads);
+                if (attributedToolhead?.CurrentSpoolId is int candidateSpoolId &&
+                    !await IsKnownSpoolAsync(candidateSpoolId, job.Id, ct))
+                {
+                    attributedToolhead = null;
+                }
 
                 if (usageGrams is > 0)
                 {
@@ -699,6 +711,29 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.Id);
             return false;
         }
+    }
+
+    /// <summary>
+    /// Resolves a spool id before any usage is deducted so an unknown or deleted spool simply
+    /// leaves the print untracked (issue #3947) instead of reaching a consumption failure.
+    /// </summary>
+    private async Task<bool> IsKnownSpoolAsync(int spoolId, Guid jobId, CancellationToken ct)
+    {
+        if (_spoolmanService is null)
+        {
+            return false;
+        }
+
+        if (await _spoolmanService.GetSpoolByIdAsync(spoolId, ct) is not null)
+        {
+            return true;
+        }
+
+        _logger.LogDebug(
+            "[PrintJobCompletionService] Spool {SpoolId} is not known; job {JobId} usage is not tracked",
+            spoolId,
+            jobId);
+        return false;
     }
 
     /// <summary>
