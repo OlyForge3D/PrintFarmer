@@ -383,7 +383,6 @@ public sealed class DispatchClaimService(
 
         Guid attemptId = Guid.NewGuid();
         string backendFileName = BackendFileNameBuilder.Build(
-            attemptId,
             job.GcodeFile?.Name,
             (PrinterBackend)printer.Backend);
         var attempt = new QueueDispatchAttempt
@@ -732,7 +731,6 @@ public sealed class DispatchClaimService(
         Guid attemptId = Guid.NewGuid();
         string? backendFileName = request.UseDeterministicFileName
             ? BackendFileNameBuilder.Build(
-                attemptId,
                 request.BackendFileName,
                 (PrinterBackend)printer.Backend)
             : request.BackendFileName;

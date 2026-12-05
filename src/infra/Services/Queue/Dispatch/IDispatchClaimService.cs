@@ -159,7 +159,7 @@ public sealed class FilamentCheckChangedException(
 /// <param name="BackendFileName">File name that will be presented to the backend.</param>
 /// <param name="UseDeterministicFileName">
 /// Whether the caller uploads bytes and can therefore present the deterministic backend-safe
-/// file name (attempt-scoped except on PrusaLink, which keeps the sanitized original name).
+/// file name (the sanitized, length-bounded original name; no attempt-scoped prefix).
 /// Existing printer-local files retain their exact persisted name.
 /// </param>
 public sealed record AdHocDispatchClaimRequest(

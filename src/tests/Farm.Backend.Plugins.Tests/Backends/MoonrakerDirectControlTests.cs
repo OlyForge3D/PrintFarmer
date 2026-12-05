@@ -277,6 +277,30 @@ public sealed class MoonrakerDirectControlTests
         Assert.Equal(expectedTotalLayers, job.TotalLayers);
     }
 
+    [Theory]
+    [InlineData("\"total_duration\":754.5,\"print_duration\":600.25,", 754.5)]
+    [InlineData("\"total_duration\":-1,", null)]
+    [InlineData("\"total_duration\":\"754\",", null)]
+    [InlineData("", null)]
+    public async Task GetJobAsync_ActiveJobElapsed_UsesTotalDurationNotPrintDuration(
+        string extraPrintStats,
+        double? expectedElapsedSeconds)
+    {
+        using var handler = new JobInfoHandler("""{"current_layer":2,"total_layer":10}""", extraPrintStats);
+        using var http = new HttpClient(handler);
+        var client = new MoonrakerClient(
+            http,
+            NullLogger<MoonrakerClient>.Instance,
+            new BackendTimeoutSettings());
+
+        PrinterJob? job = await client.GetJobAsync(
+            "http://moonraker-fixture.invalid/",
+            PrinterCredential.FromApiKey("fixture-key"));
+
+        Assert.NotNull(job);
+        Assert.Equal(expectedElapsedSeconds, job.ActiveJobElapsedSeconds);
+    }
+
     [Fact]
     public async Task BoundedControlAsync_RejectsOutOfRangeValuesBeforeSending()
     {
@@ -415,7 +439,7 @@ public sealed class MoonrakerDirectControlTests
         }
     }
 
-    private sealed class JobInfoHandler(string info) : HttpMessageHandler
+    private sealed class JobInfoHandler(string info, string extraPrintStats = "") : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -427,7 +451,7 @@ public sealed class MoonrakerDirectControlTests
                 request.RequestUri!.PathAndQuery);
             Assert.Equal("fixture-key", Assert.Single(request.Headers.GetValues("X-Api-Key")));
             string response =
-                "{\"result\":{\"status\":{\"print_stats\":{\"state\":\"printing\",\"info\":" +
+                "{\"result\":{\"status\":{\"print_stats\":{" + extraPrintStats + "\"state\":\"printing\",\"info\":" +
                 info +
                 "},\"display_status\":{\"progress\":0.25}}}}";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
