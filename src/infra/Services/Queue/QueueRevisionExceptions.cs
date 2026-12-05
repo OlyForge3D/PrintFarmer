@@ -120,13 +120,34 @@ public sealed class QueueDispatchReconciliationRequiredException : QueueSemantic
     /// <summary>Stable error code returned to clients.</summary>
     public const string ErrorCode = "dispatch_reconciliation_required";
 
+    private const string DefaultMessage =
+        "PrintFarmer cannot confirm whether the printer started this job. Check the printer, then release it before cancelling.";
+
+    /// <summary>Initializes a new instance of the <see cref="QueueDispatchReconciliationRequiredException"/> class.</summary>
+    public QueueDispatchReconciliationRequiredException()
+        : base(DefaultMessage)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="QueueDispatchReconciliationRequiredException"/> class.</summary>
+    public QueueDispatchReconciliationRequiredException(string message)
+        : base(message)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="QueueDispatchReconciliationRequiredException"/> class.</summary>
+    public QueueDispatchReconciliationRequiredException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+
     /// <summary>Initializes a new instance of the <see cref="QueueDispatchReconciliationRequiredException"/> class.</summary>
     public QueueDispatchReconciliationRequiredException(
         Guid jobId,
         Guid printerId,
         string? printerName,
         Guid dispatchAttemptId)
-        : base("PrintFarmer cannot confirm whether the printer started this job. Check the printer, then release it before cancelling.")
+        : base(DefaultMessage)
     {
         JobId = jobId;
         PrinterId = printerId;
