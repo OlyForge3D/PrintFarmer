@@ -4,6 +4,7 @@ import type {
   AutoDispatchReadyResult,
   AutoDispatchStatus,
   BedClearAcknowledgementResult,
+  PrinterBedClearStatus,
 } from '@/types/api';
 
 /**
@@ -180,6 +181,24 @@ export async function preClearAutoDispatchBed(
     `${AUTO_DISPATCH_API_BASE}/${printerId}/pre-clear`,
     undefined,
     { headers: { 'If-Match': etag } }
+  );
+  return response.data;
+}
+
+export async function getPrinterBedClear(
+  printerId: string
+): Promise<PrinterBedClearStatus> {
+  const response = await client.get(
+    `${AUTO_DISPATCH_API_BASE}/${printerId}/bed-clear`
+  );
+  return response.data;
+}
+
+export async function markPrinterBedClear(
+  printerId: string
+): Promise<PrinterBedClearStatus> {
+  const response = await client.post(
+    `${AUTO_DISPATCH_API_BASE}/${printerId}/bed-clear`
   );
   return response.data;
 }

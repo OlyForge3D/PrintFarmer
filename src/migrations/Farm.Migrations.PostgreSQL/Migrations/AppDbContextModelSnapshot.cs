@@ -17,7 +17,7 @@ namespace Farm.Migrations.PostgreSQL.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -406,6 +406,12 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<DateTime?>("CapturedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("ConfirmedAfterPrintJobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("ConfirmsPrinterBedClear")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -482,6 +488,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
 
                     b.HasIndex("State")
                         .HasDatabaseName("IX_BedClearEvaluations_State");
+
+                    b.HasIndex("PrinterId", "ConfirmsPrinterBedClear", "AcknowledgedAtUtc")
+                        .HasDatabaseName("IX_BedClearEvaluations_PrinterConfirmation");
 
                     b.HasIndex("PrinterId", "CameraId", "BedTypeId", "IsActiveReference", "GroundTruth")
                         .HasDatabaseName("IX_BedClearEvaluations_ReferenceScope");
@@ -6060,9 +6069,6 @@ namespace Farm.Migrations.PostgreSQL.Migrations
 
                     b.Property<string>("CurrentMaterial")
                         .HasColumnType("text");
-
-                    b.Property<int?>("CurrentSpoolId")
-                        .HasColumnType("integer");
 
                     b.Property<DateTime?>("DateAcquired")
                         .HasColumnType("timestamp with time zone");

@@ -572,7 +572,7 @@ public sealed class FlashForgePollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-        return await unitOfWork.Printers.GetByBackendAsync(PrinterBackend.FlashForge, ct);
+        return await unitOfWork.Printers.GetByBackendWithToolheadsAsync(PrinterBackend.FlashForge, ct);
     }
 
     /// <summary>
@@ -582,7 +582,7 @@ public sealed class FlashForgePollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-        return await unitOfWork.Printers.FindByIdAsync(printerId, ct);
+        return await unitOfWork.Printers.FindByIdWithToolheadsReadOnlyAsync(printerId, ct);
     }
 
     /// <summary>

@@ -350,7 +350,14 @@ public sealed class BedClearAcknowledgementService(
                 "Printer is offline per telemetry; bed-clear cannot be acknowledged.");
         }
 
-        if (!IsExplicitlyIdle(snapshot.Status.State))
+        // A finished print (Complete) is exactly when an operator clears the bed, so a human
+        // operator may acknowledge it; a system identity never confirms a physical bed.
+        bool acknowledgeablePostPrint =
+            DispatchTelemetryStates.IsBedClearAcknowledgeablePostPrint(snapshot.Status) &&
+            snapshot.StateEpochStartedAtUtc is not null &&
+            PrinterBedClearConfirmation.IsOperatorSubject(request.ActorSubject);
+        bool isExplicitlyIdle = DispatchTelemetryStates.IsExplicitlyIdle(snapshot.Status.State);
+        if (!isExplicitlyIdle && !acknowledgeablePostPrint)
         {
             return new AcknowledgeBedClearResult(
                 BedClearAckOutcome.PrinterBusy,
@@ -358,9 +365,11 @@ public sealed class BedClearAcknowledgementService(
                 $"Printer is not explicitly idle (observed '{snapshot.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
         }
 
+        DateTime? observedEpochStartedAtUtc = snapshot.StateEpochStartedAtUtc;
+
         // =========================================================================
-        // Hard filament / spool gate — evaluated with the SAME shared rules the claim
-        // uses so an acknowledgement can never be issued for a job the claim will reject.
+        // Shared filament gate — same rules as the claim. It never rejects a job (issue #3947),
+        // including calibration jobs, which no longer require an exact pinned spool.
         // =========================================================================
         DispatchClaimResult? filamentFailure = DispatchSafetyGates.EvaluateFilament(job, printer);
         if (filamentFailure is not null)
@@ -373,44 +382,6 @@ public sealed class BedClearAcknowledgementService(
                 filamentFailure.ErrorCode ?? "filament_material_mismatch",
                 filamentFailure.ErrorDetail,
                 ct);
-        }
-
-        if (job.JobKind == JobKind.FilamentCalibration)
-        {
-            Spool? pinnedSpool = job.PinnedSpoolId.HasValue
-                ? await _db.Spools
-                    .AsNoTracking()
-                    .SingleOrDefaultAsync(candidate => candidate.Id == job.PinnedSpoolId.Value, ct)
-                : null;
-            if (pinnedSpool is null ||
-                !pinnedSpool.InUse ||
-                pinnedSpool.AssignedPrinterId != printer.Id ||
-                !string.Equals(
-                    pinnedSpool.Material,
-                    job.RequiredMaterialType,
-                    StringComparison.OrdinalIgnoreCase) ||
-                string.IsNullOrWhiteSpace(job.PinnedFilamentSku) ||
-                string.IsNullOrWhiteSpace(job.PinnedFilamentLotNumber) ||
-                !string.Equals(
-                    pinnedSpool.Sku,
-                    job.PinnedFilamentSku,
-                    StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(
-                    pinnedSpool.LotNumber,
-                    job.PinnedFilamentLotNumber,
-                    StringComparison.Ordinal) ||
-                (job.EstimatedFilamentUsage is > 0 &&
-                 pinnedSpool.WeightGrams < job.EstimatedFilamentUsage.Value))
-            {
-                return await PersistBlockedAsync(
-                    request,
-                    job,
-                    dispatchState,
-                    BedClearAckOutcome.FilamentCheckFailed,
-                    "filament_spool_mismatch",
-                    "The exact pinned physical spool is absent, mismatched, or insufficient.",
-                    ct);
-            }
         }
 
         byte[] persistedJobRevision = effectiveJobRevision;
@@ -563,6 +534,25 @@ public sealed class BedClearAcknowledgementService(
         // MaxSequenceRetries times so every legitimate producer persists its own event.
         // =========================================================================
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        // The acknowledgement is bound to the bed state the operator saw. If telemetry moved to a
+        // different epoch during validation (for example another print ran and finished), the
+        // timestamp below could fall inside the new epoch, so reject instead. Re-reading after
+        // capturing `now` guarantees any later epoch starts after this acknowledgement.
+        PrinterStatusSnapshot? currentSnapshot = _statusReader.GetStatusSnapshot(request.PrinterId);
+        bool sameObservedBedState = currentSnapshot is not null &&
+            currentSnapshot.Status.IsOnline &&
+            currentSnapshot.StateEpochStartedAtUtc == observedEpochStartedAtUtc &&
+            (isExplicitlyIdle
+                ? DispatchTelemetryStates.IsExplicitlyIdle(currentSnapshot.Status.State)
+                : DispatchTelemetryStates.IsBedClearAcknowledgeablePostPrint(currentSnapshot.Status));
+        if (!sameObservedBedState)
+        {
+            return new AcknowledgeBedClearResult(
+                BedClearAckOutcome.PrinterBusy,
+                job.RowVersion, dispatchState.RowVersion,
+                $"Printer is not explicitly idle (observed '{currentSnapshot?.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
+        }
 
         // Persist the acknowledgement on dispatch state.
         dispatchState.AcknowledgedJobId = request.JobId;
@@ -739,6 +729,7 @@ public sealed class BedClearAcknowledgementService(
         _db.BedClearEvaluations.Add(detectorSample);
         try
         {
+            await PrinterBedClearConfirmation.StampAsync(_db, detectorSample, ct);
             await _db.SaveChangesAsync(ct);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -923,13 +914,6 @@ public sealed class BedClearAcknowledgementService(
             state.AcknowledgementIdempotencyKey,
             command.IdempotencyKey,
             StringComparison.Ordinal);
-
-    private static bool IsExplicitlyIdle(string? state) =>
-        !string.IsNullOrWhiteSpace(state) &&
-        (state.Trim().Equals("idle", StringComparison.OrdinalIgnoreCase) ||
-         state.Trim().Equals("ready", StringComparison.OrdinalIgnoreCase) ||
-         state.Trim().Equals("standby", StringComparison.OrdinalIgnoreCase) ||
-         state.Trim().Equals("operational", StringComparison.OrdinalIgnoreCase));
 
     private async Task<AcknowledgeBedClearResult> PersistBlockedAsync(
         AcknowledgeBedClearRequest request,

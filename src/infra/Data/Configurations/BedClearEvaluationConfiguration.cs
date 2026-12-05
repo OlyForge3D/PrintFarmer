@@ -57,6 +57,13 @@ public sealed class BedClearEvaluationConfiguration : IEntityTypeConfiguration<B
             evaluation.GroundTruth,
         }).HasDatabaseName("IX_BedClearEvaluations_ReferenceScope");
 
+        builder.HasIndex(evaluation => new
+        {
+            evaluation.PrinterId,
+            evaluation.ConfirmsPrinterBedClear,
+            evaluation.AcknowledgedAtUtc,
+        }).HasDatabaseName("IX_BedClearEvaluations_PrinterConfirmation");
+
         builder.HasIndex(evaluation => evaluation.State)
             .HasDatabaseName("IX_BedClearEvaluations_State");
 

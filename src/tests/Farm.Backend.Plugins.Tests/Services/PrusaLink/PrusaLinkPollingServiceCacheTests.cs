@@ -170,7 +170,7 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
 
         await RunOneTickAsync(printerId, IdleStatus());
 
-        _printersRepository.Verify(r => r.FindByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never,
+        _printersRepository.Verify(r => r.FindByIdWithToolheadsReadOnlyAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never,
             "a seeded CachedPrinter must satisfy the poll tick without a fresh DB read");
     }
 
@@ -180,12 +180,12 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         Guid printerId = Guid.NewGuid();
         var printer = new Printer { Id = printerId, Name = "Fallback Printer", ServerUrl = "http://prusa.local", Backend = (int)PrinterBackend.PrusaLink };
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(printer);
 
         await RunOneTickAsync(printerId, IdleStatus());
 
-        _printersRepository.Verify(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
+        _printersRepository.Verify(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
         GetCachedPrinter(printerId).Should().BeSameAs(printer, "the cache-miss path must populate the cache for subsequent ticks");
     }
 
@@ -227,7 +227,7 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         var releaseFetch = new TaskCompletionSource();
 
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .Returns(async () =>
             {
                 fetchStarted.SetResult();
@@ -277,19 +277,19 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         // Simulate PrintersController.UpdateAsync calling Invalidate after a successful save.
         _onPrinterInvalidated.Invoke(_service, [printerId]);
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(updated);
 
         await RunOneTickAsync(printerId, IdleStatus());
 
-        _printersRepository.Verify(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()), Times.Once,
+        _printersRepository.Verify(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()), Times.Once,
             "exactly one fresh read is expected immediately after invalidation");
         GetCachedPrinter(printerId).Should().BeSameAs(updated);
 
         // A subsequent tick must hit the now-repopulated cache again with no further DB reads.
         await RunOneTickAsync(printerId, IdleStatus());
 
-        _printersRepository.Verify(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()), Times.Once,
+        _printersRepository.Verify(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()), Times.Once,
             "the cache must be repopulated after the single post-invalidation refetch");
     }
 

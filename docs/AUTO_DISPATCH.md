@@ -928,6 +928,17 @@ HTTP `202` with `dispatchInitiated: true`,
 job may have started, so clients must show reconciliation-pending status rather
 than retrying or reporting that dispatch was rejected.
 
+The endpoint also returns HTTP `202` when the upload to the printer is still in
+progress after a short hand-off window (about 10 seconds). That response has
+`dispatchInitiated: true`, `dispatchReconciliationPending: true`, and
+`dispatchOutcome: null`. The dispatch keeps running in the background and is
+not cancelled if the client disconnects; only application shutdown stops it
+(see [design decision 9](#9-shutdown-cancels-in-flight-ready-dispatches-and-reconciles)).
+`nextJob` details are redacted until the background dispatch has claimed the
+job for this printer. The final state arrives through the
+`autodispatchstatechanged` SignalR event or the status endpoint. Clients must
+not retry while reconciliation is pending.
+
 #### POST `/api/auto-dispatch/{printerId}/skip`
 Skips the next queued job (cancels it). If more jobs remain, stays in `PendingReady`; otherwise transitions to `None`.
 
@@ -1335,6 +1346,28 @@ Fired when a printer's `AutoDispatchState` changes (e.g., `None` → `PendingRea
   "createdAtUtc": "2025-01-15T10:30:00Z"
 }
 ```
+
+### 9. Shutdown Cancels In-Flight Ready Dispatches and Reconciles
+
+**Decision:** When the API stops, `ApplicationStopping` cancels any operator-confirmed ready dispatch that is still uploading. `DetachedReadyDispatchRunner` is a hosted service: its `StopAsync` waits up to 5 seconds for cancelled dispatches to record their claim cleanup before the process exits. Uploads are not drained to completion.
+
+**What a shutdown leaves behind:**
+
+| Cancelled during | Persisted state | Recovery |
+|---|---|---|
+| Before the claim | Job still assigned, no attempt | Operator confirms the bed again |
+| Pre-call phase | Claim released | Immediately dispatchable again |
+| Backend call (upload/start) | Attempt `Unknown`, reconciliation required, printer lease retained | Queue reconciliation (about every 2 minutes) uses printer evidence: active print → `Printing`; absent → job back to `Assigned` and lease released; indeterminate → lease kept |
+| Cleanup cut off (process killed) | Attempt left `InProgress`, job `Starting`, lease held | Stale-attempt scan after 10 minutes, then the same reconciliation |
+
+A shutdown can therefore neither lose a dispatch nor send it twice: the retained printer lease blocks a second claim until backend evidence resolves the first attempt.
+
+**Rationale:**
+- **Fits the container stop window:** Docker's default stop grace period is 10 seconds and the compose templates do not raise it. A longer drain would be killed mid-upload with no cleanup at all. The 5-second bound covers only the runner's own wait, which starts after later-registered hosted services stop. Dispatches are cancelled at `ApplicationStopping`, so cleanup starts earlier. If slow shutdown elsewhere uses up the grace period, reconciliation remains the backstop.
+- **Faster recovery:** Waiting for the cleanup (bounded by its own 4-second deadline) moves an interrupted dispatch from the 10-minute stale scan to the next reconciliation pass.
+- **Known cost:** An upload interrupted by a restart usually reconciles as absent, so the operator confirms the bed again. A partial file may remain on printer storage.
+
+**Alternative Rejected:** Drain uploads for a longer bounded period. It slows every restart and requires raising the deployment stop grace period. Large G-code uploads would still not finish (#3942).
 
 ---
 

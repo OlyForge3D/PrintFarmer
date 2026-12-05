@@ -46,6 +46,18 @@ public sealed class BedClearEvaluation
 
     public DateTime AcknowledgedAtUtc { get; set; }
 
+    /// <summary>
+    /// True when an operator confirmed the printer's bed is physically clear. Only these rows can
+    /// authorize dispatching a printer whose telemetry still reports <c>Complete</c>.
+    /// </summary>
+    public bool ConfirmsPrinterBedClear { get; set; }
+
+    /// <summary>
+    /// The printer's latest terminal print when the confirmation was recorded, or
+    /// <see langword="null"/> when none was known. A newer terminal print invalidates it.
+    /// </summary>
+    public Guid? ConfirmedAfterPrintJobId { get; set; }
+
     [MaxLength(500)]
     public string? ImageFilePath { get; set; }
 

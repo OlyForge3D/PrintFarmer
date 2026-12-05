@@ -192,6 +192,296 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
         stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task GetAllCompleteDtosAsync_SpoolOnPrimaryToolheadOnly_ReportsToolheadSpool()
+    {
+        // The spool is assigned to the primary toolhead, as on the Materials panel. The list
+        // fallback must report it instead of "no spool".
+        Printer printer = CreatePrinter(spoolId: 0);
+        printer.Toolheads =
+        [
+            new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printer.Id,
+                Index = 0,
+                IsPrimary = true,
+                ToolheadType = ToolheadType.Physical,
+                CurrentSpoolId = 110,
+            },
+        ];
+
+        var spoolman = new Mock<ISpoolmanService>();
+        _ = spoolman
+            .Setup(s => s.GetSpoolByIdAsync(110, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(110, "Black ASA", "ASA", 640, null, true, FilamentName: "Black ASA"));
+
+        SpoolmanStatusCache statusCache = CreateStatusCache(spoolman.Object, TimeProvider.System);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(db, [printer], statusCache);
+
+        CompletePrinterDto[] dtos = await service.GetAllCompleteDtosAsync(CancellationToken.None);
+
+        GetDto(dtos, printer).SpoolInfo.Should().BeEquivalentTo(
+            new { HasActiveSpool = true, ActiveSpoolId = 110, Material = "ASA" },
+            options => options.ExcludingMissingMembers());
+    }
+
+    [Fact]
+    public async Task GetPrinterDtoAsync_BackendUnavailable_OfflineDtoReportsToolheadSpool()
+    {
+        Printer printer = CreatePrinter(spoolId: 0);
+        printer.Toolheads =
+        [
+            new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printer.Id,
+                Index = 0,
+                IsPrimary = true,
+                ToolheadType = ToolheadType.Physical,
+                CurrentSpoolId = 110,
+            },
+        ];
+        var statusClient = new Mock<IPrinterStatusClient>();
+        _ = statusClient
+            .Setup(c => c.GetPrinterDtoAsync(It.IsAny<Printer>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("backend down"));
+        var factory = new Mock<IPrinterStatusClientFactory>();
+        _ = factory.Setup(f => f.GetStatusClient(It.IsAny<int>())).Returns(statusClient.Object);
+
+        SpoolmanStatusCache statusCache = CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(db, [printer], statusCache, factory.Object);
+
+        PrinterDto dto = await service.GetPrinterDtoAsync(printer.Id, CancellationToken.None);
+
+        dto.SpoolInfo.Should().BeEquivalentTo(
+            new { HasActiveSpool = true, ActiveSpoolId = 110 },
+            options => options.ExcludingMissingMembers());
+    }
+
+    [Fact]
+    public async Task SetActiveSpoolAsync_Clear_ClearsSingleSourceToolheadSpool()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db, [printer], CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System));
+        long revisionBefore = printer.ConfigurationRevision;
+
+        CommandResult result = await service.SetActiveSpoolAsync(printer.Id, null, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        Toolhead toolhead = printer.Toolheads.Single();
+        toolhead.CurrentSpoolId.Should().BeNull();
+        toolhead.CurrentMaterial.Should().BeNull();
+        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer).Should().BeNull();
+        // The unit of work is mocked; flush the real context so its revision rules run.
+        _ = await db.SaveChangesAsync();
+        printer.ConfigurationRevision.Should().Be(
+            revisionBefore, "spool unload must not invalidate bed-clear acknowledgements");
+    }
+
+    [Fact]
+    public async Task SetActiveSpoolAsync_Set_ReplacesSingleSourceToolheadSpool()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db, [printer], CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System));
+        long revisionBefore = printer.ConfigurationRevision;
+
+        CommandResult result = await service.SetActiveSpoolAsync(printer.Id, 200, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        printer.Toolheads.Single().CurrentSpoolId.Should().Be(200);
+        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer).Should().Be(200);
+        // The unit of work is mocked; flush the real context so its revision rules run.
+        _ = await db.SaveChangesAsync();
+        printer.ConfigurationRevision.Should().Be(
+            revisionBefore, "spool bind must not invalidate bed-clear acknowledgements");
+    }
+
+    [Fact]
+    public async Task SetToolheadSpoolAsync_ExistingToolhead_DoesNotBumpConfigurationRevision()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        var spoolman = new Mock<ISpoolmanService>();
+        _ = spoolman
+            .Setup(s => s.GetSpoolByIdAsync(200, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(200, "Red PETG", "PETG", 800, "#FF0000", false, FilamentName: "Red PETG"));
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db,
+            [printer],
+            CreateStatusCache(spoolman.Object, TimeProvider.System),
+            spoolmanService: spoolman.Object);
+        long revisionBefore = printer.ConfigurationRevision;
+
+        CommandResult result = await service.SetToolheadSpoolAsync(
+            printer.Id, 0, 200, null, SpoolBindPolicy.Direct, CancellationToken.None);
+
+        result.Success.Should().BeTrue(result.Message);
+        printer.Toolheads.Single().CurrentSpoolId.Should().Be(200);
+        _ = await db.SaveChangesAsync();
+        printer.ConfigurationRevision.Should().Be(
+            revisionBefore, "toolhead spool bind must not invalidate bed-clear acknowledgements");
+    }
+
+    [Fact]
+    public async Task ClearToolheadSpoolAsync_ExistingToolhead_DoesNotBumpConfigurationRevision()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db, [printer], CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System));
+        long revisionBefore = printer.ConfigurationRevision;
+
+        CommandResult result = await service.ClearToolheadSpoolAsync(printer.Id, 0, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        printer.Toolheads.Single().CurrentSpoolId.Should().BeNull();
+        _ = await db.SaveChangesAsync();
+        printer.ConfigurationRevision.Should().Be(
+            revisionBefore, "toolhead spool unload must not invalidate bed-clear acknowledgements");
+    }
+
+    [Fact]
+    public async Task SetActiveSpoolAsync_PrinterWithoutToolheads_CreatesPrimaryToolheadAndPreservesColorHash()
+    {
+        Printer printer = CreatePrinter(spoolId: 0);
+        long revisionBefore = printer.ConfigurationRevision;
+        var spoolman = new Mock<ISpoolmanService>();
+        _ = spoolman
+            .Setup(s => s.GetSpoolByIdAsync(200, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(200, "Red PETG", "PETG", 800, "#FF0000", false, FilamentName: "Red PETG"));
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db,
+            [printer],
+            CreateStatusCache(spoolman.Object, TimeProvider.System),
+            spoolmanService: spoolman.Object);
+
+        CommandResult result = await service.SetActiveSpoolAsync(printer.Id, 200, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        Toolhead toolhead = printer.Toolheads.Should().ContainSingle().Subject;
+        toolhead.Index.Should().Be(0);
+        toolhead.IsPrimary.Should().BeTrue();
+        toolhead.ToolheadType.Should().Be(ToolheadType.Physical);
+        toolhead.CurrentSpoolId.Should().Be(200);
+        toolhead.CurrentMaterial.Should().Be("PETG");
+        toolhead.CurrentFilamentColor.Should().Be("#FF0000");
+        // Materializing a toolhead is a topology change; the context bumps the revision on save.
+        // The mocked repository skips AddToolheads, so stage the insert as it would.
+        db.Entry(toolhead).State = EntityState.Added;
+        _ = await db.SaveChangesAsync();
+        printer.ConfigurationRevision.Should().BeGreaterThan(revisionBefore);
+    }
+
+    [Fact]
+    public async Task SetActiveSpoolAsync_SpoolLoadedOnAnotherPrintersToolhead_IsRejectedWithoutMutation()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        Toolhead otherPrintersToolhead = new()
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = Guid.NewGuid(),
+            Index = 1,
+            ToolheadType = ToolheadType.MmuGate,
+            CurrentSpoolId = 200,
+            Printer = new Printer { Name = "Other printer" },
+        };
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db,
+            [printer],
+            CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System),
+            spoolHolders: [otherPrintersToolhead]);
+
+        CommandResult result = await service.SetActiveSpoolAsync(printer.Id, 200, CancellationToken.None);
+
+        result.Success.Should().BeFalse();
+        result.Message.Should().Contain("Other printer");
+        printer.Toolheads.Single().CurrentSpoolId.Should().Be(110);
+    }
+
+    [Fact]
+    public async Task SetActiveSpoolAsync_SpoolMirroredOnSamePrintersToolhead_IsAccepted()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        Toolhead sameMachineGate = new()
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            Index = 1,
+            ToolheadType = ToolheadType.MmuGate,
+            CurrentSpoolId = 200,
+        };
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db,
+            [printer],
+            CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System),
+            spoolHolders: [sameMachineGate]);
+
+        CommandResult result = await service.SetActiveSpoolAsync(printer.Id, 200, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task GetAllCompleteDtosAsync_CachedStatusWithoutSpoolmanSpool_ReportsManagedToolheadSpool()
+    {
+        // HICKS-3948-03: Moonraker without a Spoolman active spool caches HasActiveSpool:false.
+        // That must not mask the spool assigned on the printer's toolhead.
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        var spoolman = new Mock<ISpoolmanService>();
+        _ = spoolman
+            .Setup(s => s.GetSpoolByIdAsync(110, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(110, "Black ASA", "ASA", 640, "#000000", true, FilamentName: "Black ASA"));
+        Dictionary<Guid, PrinterStatusDto> cached = new()
+        {
+            [printer.Id] = new PrinterStatusDto(
+                printer.Id,
+                IsOnline: true,
+                State: "standby",
+                SpoolInfo: new PrinterSpoolInfoDto(HasActiveSpool: false)),
+        };
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db,
+            [printer],
+            CreateStatusCache(spoolman.Object, TimeProvider.System),
+            cachedStatuses: cached);
+
+        CompletePrinterDto[] dtos = await service.GetAllCompleteDtosAsync(CancellationToken.None);
+
+        GetDto(dtos, printer).SpoolInfo.Should().BeEquivalentTo(
+            new { HasActiveSpool = true, ActiveSpoolId = 110, Material = "ASA", ColorHex = "#000000" },
+            options => options.ExcludingMissingMembers());
+    }
+
+    private static Printer CreatePrinterWithPrimaryToolheadSpool(int toolheadSpoolId)
+    {
+        Printer printer = CreatePrinter(spoolId: 0);
+        printer.Toolheads =
+        [
+            new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printer.Id,
+                Index = 0,
+                IsPrimary = true,
+                ToolheadType = ToolheadType.Physical,
+                CurrentSpoolId = toolheadSpoolId,
+                CurrentMaterial = "ASA",
+            },
+        ];
+        return printer;
+    }
+
     private static void InterlockedMax(ref int target, int candidate)
     {
         int initial;
@@ -209,15 +499,34 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
     private static CompletePrinterDto GetDto(IReadOnlyCollection<CompletePrinterDto> dtos, Printer printer) =>
         dtos.Single(d => d.Id == printer.Id);
 
-    private static Printer CreatePrinter(int spoolId) => new()
+    private static Printer CreatePrinter(int spoolId)
     {
-        Id = Guid.NewGuid(),
-        Name = $"Printer-{spoolId}",
-        ServerUrl = $"http://printer-{spoolId}.local",
-        BackendPort = 7125,
-        Backend = (int)PrinterBackend.Moonraker,
-        CurrentSpoolId = spoolId,
-    };
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Name = $"Printer-{spoolId}",
+            ServerUrl = $"http://printer-{spoolId}.local",
+            BackendPort = 7125,
+            Backend = (int)PrinterBackend.Moonraker,
+        };
+        if (spoolId > 0)
+        {
+            printer.Toolheads =
+            [
+                new Toolhead
+                {
+                    Id = Guid.NewGuid(),
+                    PrinterId = printer.Id,
+                    Index = 0,
+                    IsPrimary = true,
+                    ToolheadType = ToolheadType.Physical,
+                    CurrentSpoolId = spoolId,
+                },
+            ];
+        }
+
+        return printer;
+    }
 
     private static AppDbContext CreateDbContext()
     {
@@ -239,7 +548,14 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
             provider.GetRequiredService<IServiceScopeFactory>());
     }
 
-    private static async Task<PrintersService> CreateServiceAsync(AppDbContext db, List<Printer> printers, ISpoolmanStatusCache statusCache)
+    private static async Task<PrintersService> CreateServiceAsync(
+        AppDbContext db,
+        List<Printer> printers,
+        ISpoolmanStatusCache statusCache,
+        IPrinterStatusClientFactory? statusClientFactory = null,
+        ISpoolmanService? spoolmanService = null,
+        IReadOnlyList<Toolhead>? spoolHolders = null,
+        Dictionary<Guid, PrinterStatusDto>? cachedStatuses = null)
     {
         db.Printers.AddRange(printers);
         await db.SaveChangesAsync();
@@ -248,10 +564,25 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
         _ = printersRepository
             .Setup(r => r.GetAllWithIncludesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(printers);
+        _ = printersRepository
+            .Setup(r => r.FindByIdWithIncludesAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => printers.SingleOrDefault(p => p.Id == id));
+        _ = printersRepository
+            .Setup(r => r.FindByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => printers.SingleOrDefault(p => p.Id == id));
+        _ = printersRepository
+            .Setup(r => r.FindByIdWithToolheadsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => printers.SingleOrDefault(p => p.Id == id));
+        _ = printersRepository
+            .Setup(r => r.FindToolheadsByCurrentSpoolIdAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(spoolHolders ?? []);
 
         var camerasRepository = new Mock<ICameraRepository>();
         _ = camerasRepository
             .Setup(r => r.GetEnabledAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        _ = camerasRepository
+            .Setup(r => r.GetByPrinterIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
 
         var unitOfWork = new Mock<IUnitOfWork>();
@@ -261,7 +592,7 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
         var statusReader = new Mock<IPrinterStatusCacheReader>();
         _ = statusReader
             .Setup(r => r.GetAllStatuses())
-            .Returns(new Dictionary<Guid, PrinterStatusDto>());
+            .Returns(cachedStatuses ?? new Dictionary<Guid, PrinterStatusDto>());
 
         return new PrintersService(
             unitOfWork.Object,
@@ -273,11 +604,11 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
             NullLogger<PrintersService>.Instance,
             Mock.Of<IPrinterStatusBroadcaster>(),
             Mock.Of<IMultiPrinterStatusCoordinator>(),
-            Mock.Of<IPrinterStatusClientFactory>(),
+            statusClientFactory ?? Mock.Of<IPrinterStatusClientFactory>(),
             statusReader.Object,
             Mock.Of<Farm.Infrastructure.Services.Locations.ILocationService>(),
             Mock.Of<Farm.Infrastructure.Services.Security.ISensitiveDataProtector>(),
-            Mock.Of<ISpoolmanService>(MockBehavior.Strict),
+            spoolmanService ?? Mock.Of<ISpoolmanService>(MockBehavior.Strict),
             Mock.Of<Farm.Infrastructure.Services.Cameras.IGo2RtcService>(),
             Mock.Of<Farm.Infrastructure.Services.StorageManagement.IStoragePathService>(),
             Mock.Of<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageSpoolResolver>(),

@@ -410,7 +410,7 @@ public class DispatchScorerTests : IDisposable
 
     [Fact]
     [Trait("Category", "Dispatch")]
-    public async Task ScorePrinter_WrongMaterial_Eliminates()
+    public async Task ScorePrinter_WrongMaterial_IsPenalisedButNotEliminated()
     {
         Printer printer = CreateTestPrinter(currentMaterial: "ABS");
         printer.Toolheads.Add(CreateToolhead(printer.Id, supportedMaterials: ["ABS"]));
@@ -420,7 +420,10 @@ public class DispatchScorerTests : IDisposable
 
         score.ScoreBreakdown["MaterialMatch"].Score.Should().Be(0);
         score.ScoreBreakdown["MaterialMatch"].EliminationReason.Should().Contain("PLA");
-        score.Eliminated.Should().BeTrue();
+        score.ScoreBreakdown["MaterialMatch"].IsHardRequirement.Should().BeFalse();
+        score.Eliminated.Should().BeFalse("material support only ranks printers (#3947)");
+        score.ThresholdScore.Should().BeGreaterThan(
+            score.TotalScore, "the material penalty must not count against the minimum score threshold");
     }
 
     [Fact]
@@ -435,6 +438,26 @@ public class DispatchScorerTests : IDisposable
 
         score.ScoreBreakdown["MaterialMatch"].Score.Should().Be(50);
         score.Eliminated.Should().BeFalse();
+    }
+
+    [Theory]
+    [Trait("Category", "Dispatch")]
+    [InlineData("PETG")]
+    [InlineData(null)]
+    public async Task ScorePrinter_LoadedMaterialMismatchOrUnknown_RanksBelowMatchButIsNotEliminated(string? loadedMaterial)
+    {
+        // Issue #3947: loaded spool/material state only influences preference; it must never
+        // remove a capable printer from automatic dispatch. An exact match scores 100
+        // (ScorePrinter_ExactMaterialMatch_Returns100) with all other factors identical.
+        PrintJob job = CreateTestJob(requiredMaterial: "PLA");
+        Printer printer = CreateTestPrinter(currentMaterial: loadedMaterial);
+        printer.Toolheads.Add(CreateToolhead(printer.Id, supportedMaterials: ["PLA", "PETG"]));
+
+        DispatchScore score = await ScorePrinterAsync(printer, job);
+
+        score.Eliminated.Should().BeFalse();
+        score.ScoreBreakdown["MaterialMatch"].Score.Should().BeLessThan(100);
+        score.ScoreBreakdown["MaterialMatch"].EliminationReason.Should().BeNull();
     }
 
     [Fact]
@@ -513,6 +536,10 @@ public class DispatchScorerTests : IDisposable
         };
         job.GcodeFile!.PrinterModelId = targetModel.Id;
         job.GcodeFile.PrinterModel = targetModel;
+        // Same slice-target model (a different model is a hard elimination, issue #3947), but this
+        // printer's configured build volume is smaller than the catalog model's.
+        printer.Model = targetModel;
+        printer.ModelId = targetModel.Id;
         _context.Manufacturers.Add(manufacturer);
         _context.PrinterModels.Add(targetModel);
 
@@ -520,6 +547,49 @@ public class DispatchScorerTests : IDisposable
 
         score.ScoreBreakdown["BuildVolume"].Score.Should().Be(20);
         score.Eliminated.Should().BeFalse();
+    }
+
+    [Fact]
+    [Trait("Category", "Dispatch")]
+    public async Task ScorePrinter_GcodeSlicedForDifferentModel_IsEliminated()
+    {
+        Printer printer = CreateTestPrinter();
+        printer.Toolheads.Add(CreateToolhead(printer.Id));
+        PrintJob job = CreateTestJob();
+        var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = "Other model manufacturer" };
+        var otherModel = new PrinterModel { Id = Guid.NewGuid(), ManufacturerId = manufacturer.Id, Name = "Other model" };
+        job.GcodeFile!.PrinterModelId = otherModel.Id;
+        job.GcodeFile.PrinterModel = otherModel;
+        _context.Manufacturers.Add(manufacturer);
+        _context.PrinterModels.Add(otherModel);
+
+        DispatchScore score = await ScorePrinterAsync(printer, job);
+
+        score.Eliminated.Should().BeTrue();
+        score.EliminationReasons.Should().Contain("G-code was sliced for a different printer model");
+        score.ScoreBreakdown["ModelMatch"].Should().Match<FactorScore>(
+            f => f.IsHardRequirement && f.Score == 0, "compatibility summaries read hard zero factors");
+    }
+
+    [Theory]
+    [Trait("Category", "Dispatch")]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, false, false, false)]
+    public void IsSlicedForDifferentModel_HonorsGroupExemptionAndUnknownModel(
+        bool printerModelKnown, bool groupAssigned, bool sameModel, bool expected)
+    {
+        Guid printerModelId = Guid.NewGuid();
+        var printer = new Printer { ModelId = printerModelKnown ? printerModelId : Guid.Empty };
+        var gcode = new GcodeFile
+        {
+            PrinterModelId = sameModel ? printerModelId : Guid.NewGuid(),
+            PrinterGroupId = groupAssigned ? Guid.NewGuid() : null
+        };
+
+        DispatchScorer.IsSlicedForDifferentModel(printer, gcode).Should().Be(expected);
+        DispatchScorer.IsSlicedForDifferentModel(printer, null).Should().BeFalse();
     }
 
     [Fact]
@@ -568,7 +638,7 @@ public class DispatchScorerTests : IDisposable
 
     [Fact]
     [Trait("Category", "Dispatch")]
-    public async Task ScorePrinter_AbrasiveMaterial_BrassNozzle_Eliminates()
+    public async Task ScorePrinter_AbrasiveMaterial_BrassNozzle_IsPenalisedButNotEliminated()
     {
         Printer printer = CreateTestPrinter(currentMaterial: "CF-PLA");
         printer.Toolheads.Add(CreateToolhead(printer.Id, nozzleType: NozzleType.Brass));
@@ -584,7 +654,7 @@ public class DispatchScorerTests : IDisposable
         DispatchScore score = await ScorePrinterAsync(printer, job);
 
         score.ScoreBreakdown["NozzleHardness"].Score.Should().Be(0);
-        score.Eliminated.Should().BeTrue();
+        score.Eliminated.Should().BeFalse("nozzle hardness only ranks printers (#3947)");
     }
 
     [Fact]
@@ -614,7 +684,7 @@ public class DispatchScorerTests : IDisposable
 
     [Fact]
     [Trait("Category", "Dispatch")]
-    public async Task ScorePrinter_EnclosureRequired_NoEnclosure_Eliminates()
+    public async Task ScorePrinter_EnclosureRequired_NoEnclosure_IsPenalisedButNotEliminated()
     {
         Printer printer = CreateTestPrinter(hasEnclosure: false);
         printer.Toolheads.Add(CreateToolhead(printer.Id));
@@ -630,7 +700,7 @@ public class DispatchScorerTests : IDisposable
         DispatchScore score = await ScorePrinterAsync(printer, job);
 
         score.ScoreBreakdown["Enclosure"].Score.Should().Be(0);
-        score.Eliminated.Should().BeTrue();
+        score.Eliminated.Should().BeFalse("enclosure only ranks printers (#3947)");
     }
 
     [Fact]

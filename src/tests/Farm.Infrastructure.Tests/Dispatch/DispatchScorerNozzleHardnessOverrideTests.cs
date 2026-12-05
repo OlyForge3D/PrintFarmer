@@ -15,7 +15,7 @@ namespace Farm.Infrastructure.Tests.Dispatch;
 /// <summary>
 /// Exercises the real <see cref="DispatchScorer"/> — not a reimplementation of its scoring
 /// rules — to prove that a per-model <see cref="NozzleHardnessOverride"/> actually reaches
-/// the abrasive-filament elimination gate.
+/// the advisory abrasive-filament hardness factor.
 /// <para>
 /// This matters because <c>IsHardened</c> is a computed property: the override is only
 /// meaningful if the value the scorer reads reflects it. A test at the domain level alone
@@ -167,18 +167,18 @@ public sealed class DispatchScorerNozzleHardnessOverrideTests : IDisposable
 
     [Fact]
     [Trait("Category", "Dispatch")]
-    public async Task AbrasiveJob_DiamondNozzle_PinnedNotHardened_IsEliminated()
+    public async Task AbrasiveJob_DiamondNozzle_PinnedNotHardened_IsPenalisedButNotEliminated()
     {
-        // The safety-critical direction: an operator who pins NotHardened on an
-        // abrasion-resistant material must actually remove that printer from consideration.
+        // The override still reaches the scorer (hardness score 0), but nozzle hardness is\r
+        // advisory (issue #3947): it lowers ranking and never removes the printer.
         Guid jobId = await SeedAbrasiveJobForNozzleAsync(
             NozzleType.Diamond, NozzleHardnessOverride.NotHardened);
 
         DispatchScore score = await ScoreAsync(jobId);
 
         score.ScoreBreakdown["NozzleHardness"].Score.Should().Be(0);
-        score.Eliminated.Should().BeTrue("an explicit NotHardened pin must override the material");
-        score.EliminationReasons.Should().Contain(r => r.Contains("abrasive", StringComparison.OrdinalIgnoreCase));
+        score.ScoreBreakdown["NozzleHardness"].IsHardRequirement.Should().BeFalse();
+        score.Eliminated.Should().BeFalse("nozzle hardness is advisory ranking, never an exclusion");
     }
 
     [Fact]
@@ -198,14 +198,14 @@ public sealed class DispatchScorerNozzleHardnessOverrideTests : IDisposable
 
     [Fact]
     [Trait("Category", "Dispatch")]
-    public async Task AbrasiveJob_BrassNozzle_AutoOverride_IsEliminated()
+    public async Task AbrasiveJob_BrassNozzle_AutoOverride_IsPenalisedButNotEliminated()
     {
-        // Regression guard: adding the override must not weaken the pre-existing gate.
+        // Regression guard: the soft nozzle still scores 0 for hardness, but is not excluded.
         Guid jobId = await SeedAbrasiveJobForNozzleAsync(NozzleType.Brass, NozzleHardnessOverride.Auto);
 
         DispatchScore score = await ScoreAsync(jobId);
 
         score.ScoreBreakdown["NozzleHardness"].Score.Should().Be(0);
-        score.Eliminated.Should().BeTrue();
+        score.Eliminated.Should().BeFalse();
     }
 }

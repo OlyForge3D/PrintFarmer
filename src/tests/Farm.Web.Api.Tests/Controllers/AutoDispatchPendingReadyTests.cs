@@ -140,7 +140,7 @@ public class AutoDispatchPendingReadyTests : IClassFixture<CustomWebApplicationF
     }
 
     [Fact]
-    public async Task GetStatus_WhenQueuedJobsExistButPersistedStateIsNone_CanonicalizesPendingReadyAndReturnsFilamentChallenge()
+    public async Task GetStatus_WhenQueuedJobsExistButPersistedStateIsNone_CanonicalizesPendingReadyWithoutFilamentChallenge()
     {
         Printer printer = await CreateTestPrinterAsync(name: "none-state-printer");
         await CreateQueuedJobAsync(printer.Id, "queued-job-1", queuePosition: 1);
@@ -167,18 +167,16 @@ public class AutoDispatchPendingReadyTests : IClassFixture<CustomWebApplicationF
             $"\"{status.DispatchStateETag}\"");
         HttpResponseMessage readyResponse = await _client.SendAsync(readyRequest);
 
-        readyResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        AutoDispatchReadyResult? readyResult = await readyResponse.Content.ReadFromJsonAsync<AutoDispatchReadyResult>(JsonOptions);
-        readyResult.Should().NotBeNull();
-        readyResult!.Status.State.Should().Be("PendingReady");
-        readyResult.RequiresFilamentOverride.Should().BeTrue();
-        readyResult.FilamentCheck!.Outcome.Should().Be(FilamentCheckOutcome.Unknown);
-        readyResult.DispatchInitiated.Should().BeFalse();
+        string readyBody = await readyResponse.Content.ReadAsStringAsync();
+        readyResponse.StatusCode.Should().NotBe(HttpStatusCode.Conflict, readyBody);
+        readyBody.Should().NotContain("\"requiresFilamentOverride\":true");
     }
 
     [Fact]
-    public async Task MarkReady_WhenFilamentDataIsUnknown_ReturnsConflictWithoutDispatch()
+    public async Task MarkReady_WhenFilamentDataIsUnknown_DoesNotRequireFilamentOverride()
     {
+        // Issue #3947: an unknown spool never raises a filament challenge; the ready
+        // request proceeds to dispatch with filament tracking off.
         Printer printer = await CreateTestPrinterAsync(name: "unknown-filament-printer");
         await CreateQueuedJobAsync(printer.Id, "queued-job-1", queuePosition: 1);
 
@@ -196,16 +194,10 @@ public class AutoDispatchPendingReadyTests : IClassFixture<CustomWebApplicationF
 
         HttpResponseMessage readyResponse = await _client.SendAsync(readyRequest);
 
-        readyResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        AutoDispatchReadyResult? readyResult =
-            await readyResponse.Content.ReadFromJsonAsync<AutoDispatchReadyResult>(JsonOptions);
-        readyResult.Should().NotBeNull();
-        readyResult!.Status.State.Should().Be("PendingReady");
-        readyResult.DispatchInitiated.Should().BeFalse();
-        readyResult.RequiresFilamentOverride.Should().BeTrue();
-        readyResult.FilamentCheck!.Outcome.Should().Be(FilamentCheckOutcome.Unknown);
-        readyResult.FilamentCheck.Message.Should().Be("No spool is assigned to the printer.");
-        readyResult.FilamentCheckETag.Should().NotBeNullOrWhiteSpace();
+        string readyBody = await readyResponse.Content.ReadAsStringAsync();
+        readyResponse.StatusCode.Should().NotBe(HttpStatusCode.Conflict, readyBody);
+        readyBody.Should().NotContain("\"requiresFilamentOverride\":true");
+        readyBody.Should().NotContain("No spool is assigned");
     }
 
     [Fact]

@@ -191,8 +191,7 @@ public class CalibrationAcceptanceMatrixTests : IAsyncDisposable
             CalibrationSlicerVersion = "2.3.0",
             ConfigurationRevision = 1,
 
-            // Hard filament gate inputs: the exact spool/material the job pins.
-            CurrentSpoolId = CalibrationSpoolId,
+            // Hard filament gate inputs: the exact material the job pins (spool is on the toolhead).
             CurrentMaterial = CalibrationMaterial,
             MaxBuildVolumeX = 200,
             MaxBuildVolumeY = 200,
@@ -1897,7 +1896,7 @@ public class CalibrationAcceptanceMatrixTests : IAsyncDisposable
     [Theory]
     [InlineData("sku")]
     [InlineData("lot")]
-    public async Task PhysicalSpool_SameMaterialSubstitution_AcknowledgementFailsClosed(
+    public async Task PhysicalSpool_SameMaterialSubstitution_IsNotFilamentBlocked(
         string changedIdentity)
     {
         await using AppDbContext seed = CreateContext();
@@ -1929,7 +1928,9 @@ public class CalibrationAcceptanceMatrixTests : IAsyncDisposable
                 1,
                 job.RowVersion));
 
-        result.Outcome.Should().Be(BedClearAckOutcome.FilamentCheckFailed);
+        // Spool identity no longer gates calibration (#3947); the acknowledgement is
+        // refused only by the unconditional calibration-inputs gate.
+        result.Outcome.Should().Be(BedClearAckOutcome.CalibrationJobIncompatible);
         (await ackContext.QueueDispatchOutbox.CountAsync(candidate =>
             candidate.EventType ==
             BedClearAcknowledgementService.BackendStartCommandEventType)).Should().Be(0);

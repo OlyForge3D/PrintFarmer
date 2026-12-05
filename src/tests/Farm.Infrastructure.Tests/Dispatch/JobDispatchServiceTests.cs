@@ -559,10 +559,18 @@ public sealed class JobDispatchServiceTests : IDisposable
             BackendPort = 80,
             ManufacturerId = manufacturer.Id,
             ModelId = model.Id,
-            CurrentSpoolId = 41,
             IsEnabled = true,
             IsAvailable = true,
         };
+        printer.Toolheads.Add(new Toolhead
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = _printerId,
+            Name = "Extruder 1",
+            Index = 0,
+            IsPrimary = true,
+            CurrentSpoolId = 41,
+        });
         var folder = new FolderNode
         {
             Id = Guid.NewGuid(),

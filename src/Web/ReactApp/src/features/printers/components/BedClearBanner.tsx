@@ -26,7 +26,8 @@ export function BedClearBanner({
   const cancelAutoDispatch = useCancelAutoDispatch();
 
   const applyOptimisticUpdate = (result: AutoDispatchReadyResult) => {
-    if (!result.nextJob) return;
+    // A pending reconciliation has no confirmed start, so leave the printer state alone.
+    if (!result.nextJob || result.dispatchReconciliationPending) return;
     const optimisticUpdate = (printer: Printer): Printer =>
       printer.id === printerId
         ? { ...printer, state: 'Starting...', jobName: result.nextJob!.name, progress: 0 }

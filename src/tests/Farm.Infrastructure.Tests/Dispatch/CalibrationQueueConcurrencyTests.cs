@@ -253,8 +253,7 @@ public class CalibrationQueueConcurrencyTests : IAsyncDisposable
             CalibrationSlicerVersion = "2.3.0",
             ConfigurationRevision = 1,
 
-            // Hard filament gate inputs.
-            CurrentSpoolId = CalibrationSpoolId,
+            // Hard filament gate inputs (the spool itself is loaded on the toolhead).
             CurrentMaterial = CalibrationMaterial,
             MaxBuildVolumeX = 200,
             MaxBuildVolumeY = 200,

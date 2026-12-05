@@ -1269,7 +1269,7 @@ public partial class PrintersController(
             p.MaxBedTemp,
             p.MaxPrintSpeed,
             p.CurrentMaterial,
-            p.CurrentSpoolId,
+            Farm.Infrastructure.Services.Printers.PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(p),
             p.IsAvailable);
 
         // Map toolheads to DTOs with hardware tracking fields
@@ -3797,8 +3797,8 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="toolheadIndex">
     /// Optional zero-based toolhead / MMU-gate / U1-lane index whose spool is being unloaded.
-    /// When omitted, the outgoing spool defaults to <c>Printer.CurrentSpoolId</c> falling
-    /// back to the primary toolhead's <c>CurrentSpoolId</c> — the legacy single-tool path.
+    /// When omitted, the outgoing spool defaults to the printer's active spool toolhead falling
+    /// back to the primary toolhead's <c>CurrentSpoolId</c>.
     /// Guided swap flow supplies the target lane on multi-slot printers.
     /// </param>
     /// <param name="ct">Cancellation token for the operation.</param>
