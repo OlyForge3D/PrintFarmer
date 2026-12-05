@@ -1896,7 +1896,7 @@ public class CalibrationAcceptanceMatrixTests : IAsyncDisposable
     [Theory]
     [InlineData("sku")]
     [InlineData("lot")]
-    public async Task PhysicalSpool_SameMaterialSubstitution_AcknowledgementFailsClosed(
+    public async Task PhysicalSpool_SameMaterialSubstitution_IsNotFilamentBlocked(
         string changedIdentity)
     {
         await using AppDbContext seed = CreateContext();
@@ -1928,7 +1928,9 @@ public class CalibrationAcceptanceMatrixTests : IAsyncDisposable
                 1,
                 job.RowVersion));
 
-        result.Outcome.Should().Be(BedClearAckOutcome.FilamentCheckFailed);
+        // Spool identity no longer gates calibration (#3947); the acknowledgement is
+        // refused only by the unconditional calibration-inputs gate.
+        result.Outcome.Should().Be(BedClearAckOutcome.CalibrationJobIncompatible);
         (await ackContext.QueueDispatchOutbox.CountAsync(candidate =>
             candidate.EventType ==
             BedClearAcknowledgementService.BackendStartCommandEventType)).Should().Be(0);

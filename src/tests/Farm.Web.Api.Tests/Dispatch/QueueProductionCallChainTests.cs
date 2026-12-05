@@ -284,8 +284,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 OverrideApproved: true);
             DispatchClaimResult accepted = await CreateClaim(
                     claimContext,
-                    DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId),
-                    spoolmanService: spoolmanService.Object)
+                    DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
                 .AcquireClaimAsync(new DispatchClaimRequest(
                     fixture.JobId,
                     fixture.PrinterId,
@@ -430,8 +429,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         DispatchClaimResult result = await CreateClaim(
                 claimContext,
-                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId),
-                spoolmanService: spoolmanService.Object)
+                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
             .AcquireClaimAsync(new DispatchClaimRequest(
                 fixture.JobId,
                 fixture.PrinterId,
@@ -522,8 +520,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await using AppDbContext claimContext = CreateContext();
         DispatchClaimResult result = await CreateClaim(
                 claimContext,
-                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId),
-                spoolmanService: spoolmanService.Object)
+                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
             .AcquireClaimAsync(new DispatchClaimRequest(
                 fixture.JobId,
                 fixture.PrinterId,
@@ -542,7 +539,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task StartPath_CalibrationJob_WhenReviewedFilamentEvidenceIsStale_RejectsClaim()
+    public async Task StartPath_CalibrationJob_WhenReviewedFilamentEvidenceIsStale_IsNotRejectedForFilament()
     {
         Fixture fixture;
         await using (AppDbContext seed = CreateContext())
@@ -580,8 +577,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 null,
                 staleAuthorization));
 
+        // Filament evidence is no longer fenced for calibration (#3947); the claim is
+        // still refused, but only by non-filament calibration gates.
         result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("filament_check_changed");
+        result.ErrorCode.Should().NotBe("filament_check_changed");
+        result.CurrentFilamentCheck.Should().BeNull();
         await using AppDbContext verify = CreateContext();
         (await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
             .Status.Should().NotBe(PrintJobStatus.Starting);
@@ -3087,14 +3087,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task BedClearAcknowledgement_AfterSpoolCorrection_CalibrationDispatchStillUnavailable()
+    public async Task BedClearAcknowledgement_WithoutMappedSpool_CalibrationIsNotFilamentBlocked()
     {
         Fixture fixture;
         Guid spoolId;
         await using (AppDbContext seed = CreateContext())
         {
-            // The mutable filament block/clear flow this test exercises is a
-            // FilamentCalibration-only gate (BedClearAcknowledgementService.cs).
+            // Calibration no longer requires a mapped spool (#3947): unmapping the spool
+            // must not produce a FilamentCheckFailed block.
             fixture = await SeedCalibrationAsync(
                 seed, withAck: false, jobKind: JobKind.FilamentCalibration);
             Spool spool = await seed.Spools.SingleAsync(
@@ -3147,7 +3147,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             PrinterDispatchState blockedState =
                 await blockedVerify.PrinterDispatchStates.SingleAsync(
                     candidate => candidate.PrinterId == fixture.PrinterId);
-            blockedJob.BlockedReasonCode.Should().Be(JobBlockedReasonCode.FilamentCheckFailed);
+            blockedJob.BlockedReasonCode.Should().Be(
+                JobBlockedReasonCode.HardCompatibilityFailure,
+                "an unmapped spool no longer blocks calibration (#3947); only the "
+                + "unconditional calibration-dispatch-unavailable gate rejects it");
             blockedState.AcknowledgedJobId.Should().BeNull();
             (await blockedVerify.BedClearCommandRecords.CountAsync()).Should().Be(0);
         }
@@ -8387,8 +8390,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     private static DispatchClaimService CreateClaim(
         AppDbContext db,
         IPrinterStatusSnapshotReader reader,
-        IPrinterTelemetryFreshnessPolicy? telemetryFreshnessPolicy = null,
-        ISpoolmanService? spoolmanService = null) =>
+        IPrinterTelemetryFreshnessPolicy? telemetryFreshnessPolicy = null) =>
         new(
             db,
             reader,
@@ -8396,8 +8398,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             NullLogger<DispatchClaimService>.Instance,
             telemetryFreshnessPolicy ??
                 DispatchTestDoubles.TelemetryFreshnessPolicy(),
-            DispatchTestDoubles.ValidByteIntegrityVerifier(),
-            spoolmanService: spoolmanService);
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
 
     private static JobQueueService CreateQueueService(AppDbContext db) =>
         new(

@@ -996,7 +996,7 @@ public sealed class AutoDispatchServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task MarkReadyAsync_WhenSpoolmanThrows_ReturnsUnknownAndDoesNotDispatch()
+    public async Task MarkReadyAsync_WhenSpoolmanThrows_ReturnsUnknownAndStillDispatches()
     {
         Printer printer = await CreatePrinterAsync();
         printer.DispatchState = new PrinterDispatchState

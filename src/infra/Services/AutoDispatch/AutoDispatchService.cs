@@ -463,9 +463,8 @@ public class AutoDispatchService(
     /// Dispatches the exact current queue head after the bed has been confirmed clear, through
     /// the reviewed-dispatch path so every scorer, telemetry, and claim gate applies.
     /// A non-accepted dispatch returns the printer to PendingReady. Filament state never
-    /// stalls a standard job (issue #3947): unknown state means tracking is off, and a known
-    /// mismatch or insufficient weight is logged as advisory. Calibration jobs keep the
-    /// explicit-confirmation hold on a known filament incompatibility.
+    /// stalls any job (issue #3947): unknown state means tracking is off, and a known
+    /// mismatch or insufficient weight is logged as advisory, for calibration jobs too.
     /// </summary>
     /// <returns><see langword="true"/> when the dispatch was accepted or is pending reconciliation.</returns>
     private async Task<bool> DispatchConfirmedQueueHeadAsync(
@@ -476,21 +475,8 @@ public class AutoDispatchService(
         Guid printerId = printer.Id;
         FilamentCheckResult filamentCheck =
             await CheckFilamentAsync(printer, reviewedJob, ct);
-        bool isCalibration = reviewedJob.JobKind == JobKind.FilamentCalibration;
         if (filamentCheck.Outcome == FilamentCheckOutcome.Incompatible)
         {
-            if (isCalibration)
-            {
-                logger.LogWarning(
-                    ReadyGateLogPrefix + " Pre-cleared printer {PrinterId} requires explicit filament confirmation for job {JobId}: {Outcome}: {FilamentCheckMessage}",
-                    printerId,
-                    reviewedJob.Id,
-                    filamentCheck.Outcome,
-                    filamentCheck.Message);
-                await RequirePendingReadyConfirmationAsync(printer, ct);
-                return false;
-            }
-
             logger.LogWarning(
                 ReadyGateLogPrefix + " Pre-cleared printer {PrinterId} dispatching job {JobId} despite advisory filament check {Outcome}: {FilamentCheckMessage}",
                 printerId,
@@ -1833,7 +1819,7 @@ public class AutoDispatchService(
 
             printerScores.TryGetValue(printerId, out DispatchScore? printerScore);
 
-            if (printerScore is null || printerScore.Eliminated || printerScore.TotalScore < scoringContext.MinimumScoreThreshold)
+            if (printerScore is null || printerScore.Eliminated || printerScore.ThresholdScore < scoringContext.MinimumScoreThreshold)
             {
                 continue;
             }
@@ -1852,7 +1838,7 @@ public class AutoDispatchService(
             printerScores.TryGetValue(printerId, out DispatchScore? printerScore) &&
             printerScore is not null &&
             !printerScore.Eliminated &&
-            printerScore.TotalScore >= scoringContext.MinimumScoreThreshold);
+            printerScore.ThresholdScore >= scoringContext.MinimumScoreThreshold);
         if (unassignedEligibleHead is not null)
         {
             eligibleHeads.Add(unassignedEligibleHead);

@@ -64,13 +64,17 @@ public static class DispatchSafetyGates
         ArgumentNullException.ThrowIfNull(printer);
 
         // --- Advertised capabilities ---
+        // Material names, enclosure and hardened-nozzle requirements are advisory and never
+        // exclude a printer (issue #3947); only physical/operational capabilities stay hard.
         if (job.RequiredCapabilities is { Length: > 0 })
         {
             HashSet<string> advertised = BuildAdvertisedCapabilities(printer);
 
             List<string> missing = job.RequiredCapabilities
                 .Where(c => !string.IsNullOrWhiteSpace(c))
-                .Where(c => !advertised.Contains(c.Trim(), StringComparer.OrdinalIgnoreCase))
+                .Select(c => c.Trim())
+                .Where(c => EnforcedCapabilities.Contains(c))
+                .Where(c => !advertised.Contains(c))
                 .ToList();
 
             if (missing.Count > 0)
@@ -198,94 +202,19 @@ public static class DispatchSafetyGates
     }
 
     /// <summary>
-    /// Hard filament / SKU / spool gate.
-    ///
-    /// Calibration jobs FAIL CLOSED: the exact spool the job was created against must still
-    /// be loaded. Standard jobs are NEVER rejected on spool or material state (issue #3947):
-    /// PrintFarmer often cannot know what is physically loaded and filament tracking is
-    /// optional, so a missing, unknown or mismatched spool/material only disables tracking
-    /// for that print. Material mismatch is surfaced as advisory ranking by the scorer.
+    /// Filament / SKU / spool gate. Never rejects a job (issue #3947): neither standard nor
+    /// calibration jobs require a mapped or matching spool. PrintFarmer often cannot know what
+    /// is physically loaded and filament tracking is optional, so a missing, unknown or
+    /// mismatched spool/material only disables tracking for that print. Material mismatch is
+    /// surfaced as advisory ranking by the scorer.
     /// </summary>
     /// <param name="job">Job being dispatched.</param>
     /// <param name="printer">Target printer including its toolheads.</param>
-    /// <returns>A failure result, or <see langword="null"/> when the filament gate passes.</returns>
+    /// <returns>Always <see langword="null"/>; retained so callers keep a single gate seam.</returns>
     public static DispatchClaimResult? EvaluateFilament(PrintJob job, Printer printer)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(printer);
-
-        if (job.JobKind != JobKind.FilamentCalibration)
-        {
-            return null;
-        }
-
-        List<int> loadedSpools = printer.Toolheads
-            .Where(t => t.CurrentSpoolId.HasValue)
-            .Select(t => t.CurrentSpoolId!.Value)
-            .ToList();
-
-        List<string> loadedMaterials = printer.Toolheads
-            .Where(t => !string.IsNullOrWhiteSpace(t.CurrentMaterial))
-            .Select(t => t.CurrentMaterial!)
-            .ToList();
-
-        if (!string.IsNullOrWhiteSpace(printer.CurrentMaterial))
-        {
-            loadedMaterials.Add(printer.CurrentMaterial);
-        }
-
-        // --- Spool identity ---
-        if (job.SpoolmanSpoolId is { } requiredSpool)
-        {
-            if (loadedSpools.Count == 0)
-            {
-                return DispatchClaimResult.Fail(
-                    "filament_spool_unknown",
-                    "Calibration dispatch requires the pinned spool to be loaded, but the printer reports no loaded spool.");
-            }
-
-            if (!loadedSpools.Contains(requiredSpool))
-            {
-                return DispatchClaimResult.Fail(
-                    "filament_spool_mismatch",
-                    $"The job pins spool {requiredSpool} but the printer has a different spool loaded.");
-            }
-        }
-        else if (!job.PinnedSpoolId.HasValue)
-        {
-            return DispatchClaimResult.Fail(
-                "filament_spool_missing",
-                "Calibration jobs must pin an exact physical spool.");
-        }
-
-        // --- Material / SKU ---
-        if (!string.IsNullOrWhiteSpace(job.RequiredMaterialType))
-        {
-            if (loadedMaterials.Count == 0)
-            {
-                return DispatchClaimResult.Fail(
-                    "filament_material_unknown",
-                    "Calibration dispatch requires a known loaded material, but the printer reports none.");
-            }
-
-            bool materialMatches = loadedMaterials.Any(m =>
-                string.Equals(m.Trim(), job.RequiredMaterialType.Trim(), StringComparison.OrdinalIgnoreCase));
-
-            if (!materialMatches)
-            {
-                string materialDetail =
-                    $"The job requires material '{job.RequiredMaterialType}' but the printer has " +
-                    $"'{string.Join(", ", loadedMaterials)}' loaded.";
-                return DispatchClaimResult.Fail("filament_material_mismatch", materialDetail);
-            }
-        }
-        else
-        {
-            return DispatchClaimResult.Fail(
-                "filament_material_missing",
-                "Calibration jobs must pin the required material type.");
-        }
-
         return null;
     }
 
@@ -411,10 +340,10 @@ public static class DispatchSafetyGates
             return DispatchClaimResult.Fail("calibration_hashes_incomplete", HashesDetail);
         }
 
+        // A pinned spool is optional (issue #3947): calibration may print untracked.
         if (!job.PinnedPrinterModelId.HasValue ||
             !job.PinnedToolheadId.HasValue ||
             !job.PinnedToolheadIndex.HasValue ||
-            !job.PinnedSpoolId.HasValue ||
             string.IsNullOrWhiteSpace(job.FilamentSnapshotSha256) ||
             string.IsNullOrWhiteSpace(job.SourceModelSha256) ||
             string.IsNullOrWhiteSpace(job.CalibrationManifestSha256) ||
@@ -422,7 +351,7 @@ public static class DispatchSafetyGates
         {
             return DispatchClaimResult.Fail(
                 "physical_inputs_incomplete",
-                "Calibration job is missing pinned model, toolhead, spool, byte-count, or immutable digest inputs.");
+                "Calibration job is missing pinned model, toolhead, byte-count, or immutable digest inputs.");
         }
 
         if (job.GcodeFile is null ||
@@ -506,6 +435,18 @@ public static class DispatchSafetyGates
 
         return null;
     }
+
+    private static readonly HashSet<string> EnforcedCapabilities = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "heated_bed",
+        "heated_chamber",
+        "multi_material",
+        "mmu",
+        "auto_leveling",
+        "pressure_advance",
+        "firmware_retraction",
+        "direct_drive",
+    };
 
     private static HashSet<string> BuildAdvertisedCapabilities(Printer printer)
     {

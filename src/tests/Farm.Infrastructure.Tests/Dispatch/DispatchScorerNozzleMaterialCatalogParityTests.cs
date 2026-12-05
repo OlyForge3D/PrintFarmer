@@ -192,15 +192,13 @@ public sealed class DispatchScorerNozzleMaterialCatalogParityTests : IAsyncLifet
 
         DispatchScore score = await ScoreAsync(jobId);
 
-        _ = score.Eliminated.Should().Be(
-            !expectedHardened,
+        // Hardness classification parity is asserted via the factor score; the factor itself is
+        // advisory (issue #3947) and never eliminates the printer.
+        _ = score.Eliminated.Should().BeFalse(
+            "nozzle hardness is advisory ranking, never an exclusion");
+        _ = score.ScoreBreakdown["NozzleHardness"].Score.Should().Be(
+            expectedHardened ? 100 : 0,
             $"{nozzleType} was {(expectedHardened ? "hardened" : "not hardened")} " +
             "under the pre-catalog IsHardenedByMaterial baseline");
-        _ = score.ScoreBreakdown["NozzleHardness"].Score.Should().Be(expectedHardened ? 100 : 0);
-        if (!expectedHardened)
-        {
-            _ = score.EliminationReasons.Should()
-                .Contain(r => r.Contains("abrasive", StringComparison.OrdinalIgnoreCase));
-        }
     }
 }

@@ -410,7 +410,7 @@ public class DispatchScorerTests : IDisposable
 
     [Fact]
     [Trait("Category", "Dispatch")]
-    public async Task ScorePrinter_WrongMaterial_Eliminates()
+    public async Task ScorePrinter_WrongMaterial_IsPenalisedButNotEliminated()
     {
         Printer printer = CreateTestPrinter(currentMaterial: "ABS");
         printer.Toolheads.Add(CreateToolhead(printer.Id, supportedMaterials: ["ABS"]));
@@ -420,7 +420,10 @@ public class DispatchScorerTests : IDisposable
 
         score.ScoreBreakdown["MaterialMatch"].Score.Should().Be(0);
         score.ScoreBreakdown["MaterialMatch"].EliminationReason.Should().Contain("PLA");
-        score.Eliminated.Should().BeTrue();
+        score.ScoreBreakdown["MaterialMatch"].IsHardRequirement.Should().BeFalse();
+        score.Eliminated.Should().BeFalse("material support only ranks printers (#3947)");
+        score.ThresholdScore.Should().BeGreaterThan(
+            score.TotalScore, "the material penalty must not count against the minimum score threshold");
     }
 
     [Fact]
@@ -588,7 +591,7 @@ public class DispatchScorerTests : IDisposable
 
     [Fact]
     [Trait("Category", "Dispatch")]
-    public async Task ScorePrinter_AbrasiveMaterial_BrassNozzle_Eliminates()
+    public async Task ScorePrinter_AbrasiveMaterial_BrassNozzle_IsPenalisedButNotEliminated()
     {
         Printer printer = CreateTestPrinter(currentMaterial: "CF-PLA");
         printer.Toolheads.Add(CreateToolhead(printer.Id, nozzleType: NozzleType.Brass));
@@ -604,7 +607,7 @@ public class DispatchScorerTests : IDisposable
         DispatchScore score = await ScorePrinterAsync(printer, job);
 
         score.ScoreBreakdown["NozzleHardness"].Score.Should().Be(0);
-        score.Eliminated.Should().BeTrue();
+        score.Eliminated.Should().BeFalse("nozzle hardness only ranks printers (#3947)");
     }
 
     [Fact]
@@ -634,7 +637,7 @@ public class DispatchScorerTests : IDisposable
 
     [Fact]
     [Trait("Category", "Dispatch")]
-    public async Task ScorePrinter_EnclosureRequired_NoEnclosure_Eliminates()
+    public async Task ScorePrinter_EnclosureRequired_NoEnclosure_IsPenalisedButNotEliminated()
     {
         Printer printer = CreateTestPrinter(hasEnclosure: false);
         printer.Toolheads.Add(CreateToolhead(printer.Id));
@@ -650,7 +653,7 @@ public class DispatchScorerTests : IDisposable
         DispatchScore score = await ScorePrinterAsync(printer, job);
 
         score.ScoreBreakdown["Enclosure"].Score.Should().Be(0);
-        score.Eliminated.Should().BeTrue();
+        score.Eliminated.Should().BeFalse("enclosure only ranks printers (#3947)");
     }
 
     [Fact]

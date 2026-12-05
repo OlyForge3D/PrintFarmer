@@ -124,7 +124,7 @@ public class BatchDispatchService(
                 return TryClaimCandidate(scores
                     .Where(candidate =>
                         !candidate.Eliminated
-                        && candidate.TotalScore >= settings.MinimumScoreThreshold)
+                        && candidate.ThresholdScore >= settings.MinimumScoreThreshold)
                     .OrderByDescending(candidate => candidate.TotalScore));
             },
             ct);
@@ -158,7 +158,7 @@ public class BatchDispatchService(
                 List<DispatchScore> eligible = scores
                     .Where(candidate =>
                         !candidate.Eliminated
-                        && candidate.TotalScore >= settings.MinimumScoreThreshold)
+                        && candidate.ThresholdScore >= settings.MinimumScoreThreshold)
                     .ToList();
                 if (eligible.Count == 0)
                 {
@@ -199,7 +199,7 @@ public class BatchDispatchService(
                 IEnumerable<DispatchScore> ordered = scores
                     .Where(candidate =>
                         !candidate.Eliminated
-                        && candidate.TotalScore >= settings.MinimumScoreThreshold)
+                        && candidate.ThresholdScore >= settings.MinimumScoreThreshold)
                     .OrderBy(candidate =>
                         queueDepths.GetValueOrDefault(candidate.PrinterId, 0))
                     .ThenByDescending(candidate => candidate.TotalScore);
