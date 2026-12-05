@@ -1,0 +1,163 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+import { DispatchRecoveryDialog } from '../DispatchRecoveryDialog';
+import { dispatchReconciliationRequired } from '../../hooks/useDispatchReconciliation';
+import type { DispatchReconciliation } from '@/types/api';
+
+const { apiMock, toastMock } = vi.hoisted(() => ({
+  apiMock: {
+    getDispatchReconciliation: vi.fn(),
+    recoverDispatchClaim: vi.fn(),
+    getQueueJob: vi.fn(),
+    cancelPrintQueueJob: vi.fn(),
+  },
+  toastMock: { success: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock('@/services/api', () => ({ apiClient: apiMock }));
+vi.mock('sonner', () => ({ toast: toastMock }));
+
+const PRINTER_ID = '11111111-1111-1111-1111-111111111111';
+const JOB_ID = '22222222-2222-2222-2222-222222222222';
+const ATTEMPT_ID = '33333333-3333-3333-3333-333333333333';
+const CHECKBOX_LABEL = 'I checked Voron 2.4 and it is not printing this job';
+
+function reconciliation(overrides: Partial<DispatchReconciliation> = {}): DispatchReconciliation {
+  return {
+    printerId: PRINTER_ID,
+    printerName: 'Voron 2.4',
+    hasIndeterminateClaim: true,
+    jobId: JOB_ID,
+    dispatchAttemptId: ATTEMPT_ID,
+    claimRevision: 7,
+    senderSettled: true,
+    recoveryPermission: true,
+    ...overrides,
+  };
+}
+
+function renderDialog() {
+  const onClose = vi.fn();
+  const onReleased = vi.fn();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  render(
+    <DispatchRecoveryDialog
+      isOpen
+      printerId={PRINTER_ID}
+      printerName="Fallback"
+      jobId={JOB_ID}
+      onClose={onClose}
+      onReleased={onReleased}
+    />,
+    { wrapper }
+  );
+  return { onClose, onReleased };
+}
+
+describe('DispatchRecoveryDialog', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMock.getDispatchReconciliation.mockResolvedValue({ reconciliation: reconciliation(), etag: '"rev-7"' });
+    apiMock.recoverDispatchClaim.mockResolvedValue(undefined);
+    apiMock.getQueueJob.mockResolvedValue({ id: JOB_ID, rowVersion: 'row-1' });
+    apiMock.cancelPrintQueueJob.mockResolvedValue(undefined);
+  });
+
+  it('shows the approved copy without exposing identifiers', async () => {
+    renderDialog();
+
+    expect(
+      await screen.findByText("PrintFarmer can't confirm whether Voron 2.4 started this print.")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Check Voron 2.4. If it isn't printing, you can release it and cancel the job.")
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(CHECKBOX_LABEL)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Keep waiting' })).toBeInTheDocument();
+    for (const id of [PRINTER_ID, JOB_ID, ATTEMPT_ID]) {
+      expect(document.body.textContent).not.toContain(id);
+    }
+  });
+
+  it('releases the printer then cancels the job only after the physical check is confirmed', async () => {
+    const user = userEvent.setup();
+    const { onClose, onReleased } = renderDialog();
+
+    const release = await screen.findByRole('button', { name: 'Release printer and cancel job' });
+    expect(release).toBeDisabled();
+
+    await user.click(screen.getByLabelText(CHECKBOX_LABEL));
+    expect(release).toBeEnabled();
+    await user.click(release);
+
+    await waitFor(() => expect(apiMock.cancelPrintQueueJob).toHaveBeenCalledWith(JOB_ID, 'row-1'));
+    expect(apiMock.recoverDispatchClaim).toHaveBeenCalledWith(
+      PRINTER_ID,
+      '"rev-7"',
+      expect.any(String),
+      expect.objectContaining({ dispatchAttemptId: ATTEMPT_ID, claimRevision: 7, physicalCheckConfirmed: true })
+    );
+    expect(apiMock.recoverDispatchClaim.mock.invocationCallOrder[0]).toBeLessThan(
+      apiMock.getQueueJob.mock.invocationCallOrder[0]
+    );
+    expect(apiMock.getQueueJob.mock.invocationCallOrder[0]).toBeLessThan(
+      apiMock.cancelPrintQueueJob.mock.invocationCallOrder[0]
+    );
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(onReleased).toHaveBeenCalled();
+    expect(toastMock.success).toHaveBeenCalled();
+  });
+
+  it('tells operators without recovery permission to ask an admin', async () => {
+    apiMock.getDispatchReconciliation.mockResolvedValue({
+      reconciliation: reconciliation({ recoveryPermission: false }),
+      etag: '"rev-7"',
+    });
+    renderDialog();
+
+    expect(await screen.findByText('Ask an admin to release Voron 2.4.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Release printer and cancel job' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it('keeps the dialog open and does not cancel when the claim changed', async () => {
+    const user = userEvent.setup();
+    apiMock.recoverDispatchClaim.mockRejectedValue({ statusCode: 412, data: { error: 'rejected_stale' } });
+    const { onClose } = renderDialog();
+
+    await user.click(await screen.findByLabelText(CHECKBOX_LABEL));
+    await user.click(screen.getByRole('button', { name: 'Release printer and cancel job' }));
+
+    expect(
+      await screen.findByText("Voron 2.4's status changed. Check Voron 2.4 again before releasing it.")
+    ).toBeInTheDocument();
+    expect(apiMock.cancelPrintQueueJob).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('dispatchReconciliationRequired', () => {
+  it('recognises the typed cancel/abort conflict', () => {
+    const body = { error: 'dispatch_reconciliation_required', printerId: PRINTER_ID, printerName: 'Voron 2.4' };
+    expect(dispatchReconciliationRequired({ statusCode: 409, data: body })).toEqual(body);
+  });
+
+  it('ignores other conflicts and errors', () => {
+    expect(
+      dispatchReconciliationRequired({ statusCode: 409, data: { error: 'concurrency_conflict' } })
+    ).toBeUndefined();
+    expect(
+      dispatchReconciliationRequired({
+        statusCode: 500,
+        data: { error: 'dispatch_reconciliation_required', printerId: PRINTER_ID },
+      })
+    ).toBeUndefined();
+    expect(dispatchReconciliationRequired(new Error('boom'))).toBeUndefined();
+  });
+});

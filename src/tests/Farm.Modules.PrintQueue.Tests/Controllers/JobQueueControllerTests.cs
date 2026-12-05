@@ -661,6 +661,36 @@ public class JobQueueControllerTests
     }
 
     [Fact]
+    public async Task CancelJob_WhenDispatchIsIndeterminate_ReturnsTypedConflictAsync()
+    {
+        Guid jobId = Guid.NewGuid();
+        Guid printerId = Guid.NewGuid();
+        Guid attemptId = Guid.NewGuid();
+        _printJobManagementServiceMock
+            .Setup(service => service.CancelJobAsync(
+                jobId.ToString(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new QueueDispatchReconciliationRequiredException(
+                jobId,
+                printerId,
+                "Voron 2.4",
+                attemptId));
+
+        IActionResult result = await _controller.CancelJobAsync(jobId);
+
+        ConflictObjectResult conflict = Assert.IsType<ConflictObjectResult>(result);
+        object body = conflict.Value!;
+        Assert.Equal(
+            "dispatch_reconciliation_required",
+            body.GetType().GetProperty("error")!.GetValue(body));
+        Assert.Equal(printerId, body.GetType().GetProperty("printerId")!.GetValue(body));
+        Assert.Equal("Voron 2.4", body.GetType().GetProperty("printerName")!.GetValue(body));
+        Assert.Equal(attemptId, body.GetType().GetProperty("dispatchAttemptId")!.GetValue(body));
+    }
+
+    [Fact]
     public async Task MoveQueuedJob_WhenETagIsStale_ReturnsPreconditionFailedWithCurrentETagsAsync()
     {
         Guid jobId = Guid.NewGuid();

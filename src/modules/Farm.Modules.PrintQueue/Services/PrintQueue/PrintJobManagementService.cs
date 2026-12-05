@@ -4456,6 +4456,25 @@ public class PrintJobManagementService(
                 throw new QueueSemanticConflictException(
                     "The persisted active dispatch ownership is inconsistent.");
             }
+
+            // An indeterminate start can only be closed by reconciliation or the operator
+            // recovery escape hatch. A cancel queued behind its start barrier would just time
+            // out, so tell the caller to recover instead of persisting a doomed command.
+            if (operation is "cancel" or "abort" &&
+                attempt.Outcome == DispatchAttemptOutcome.Unknown &&
+                attempt.RequiresReconciliation)
+            {
+                string? printerName = await _appDbContext.Printers
+                    .AsNoTracking()
+                    .Where(printer => printer.Id == attempt.PrinterId)
+                    .Select(printer => printer.Name)
+                    .SingleOrDefaultAsync(cancellationToken);
+                throw new QueueDispatchReconciliationRequiredException(
+                    job.Id,
+                    attempt.PrinterId,
+                    printerName,
+                    attempt.Id);
+            }
         }
         else
         {

@@ -31,6 +31,7 @@ import { PrinterActionBar } from '@/features/printers/components/PrinterActionBa
 import { CancelPrintConfirmation } from '@/features/printers/components/CancelPrintConfirmation';
 import { usePrinterControls } from '@/features/printers/hooks/use-printer-controls';
 import { BedClearBanner } from '@/features/printers/components/BedClearBanner';
+import { DispatchRecoveryBanner } from '@/features/printers/components/DispatchRecoveryBanner';
 import { MarkBedClearButton } from '@/features/printers/components/MarkBedClearButton';
 import { PrintProgressBar } from '@/features/printers/components/PrintProgressBar';
 import { PrinterImage } from '@/common/components/PrinterImage';
@@ -465,6 +466,14 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
           />
         </div>
       )}
+
+      <div className="mb-3 empty:hidden">
+        <DispatchRecoveryBanner
+          printerId={printer.id}
+          printerName={printer.name ?? 'Printer'}
+          autoDispatchState={autoDispatchStatus?.state}
+        />
+      </div>
 
       {/* Progress bar + ETA row — always occupy the same space (and say "No active
           print" when idle, like the compact card) so cards in a grid line up. */}

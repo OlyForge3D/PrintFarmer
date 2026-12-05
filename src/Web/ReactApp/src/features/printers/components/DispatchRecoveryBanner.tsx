@@ -1,0 +1,57 @@
+import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Button } from '@/common/components/ui';
+import { queryKeys } from '@/common/hooks/useApi';
+import { DispatchRecoveryDialog } from '@/features/queue/components/DispatchRecoveryDialog';
+import { useStuckDispatchClaim } from '@/features/queue/hooks/useDispatchReconciliation';
+import type { AutoDispatchEffectiveState } from '@/types/api';
+
+interface DispatchRecoveryBannerProps {
+  printerId: string;
+  printerName: string;
+  autoDispatchState: AutoDispatchEffectiveState | string | undefined;
+}
+
+/** Printer-card entry to the recovery dialog when a start was never confirmed. */
+export function DispatchRecoveryBanner({
+  printerId,
+  printerName,
+  autoDispatchState,
+}: DispatchRecoveryBannerProps) {
+  const queryClient = useQueryClient();
+  const claim = useStuckDispatchClaim(printerId, autoDispatchState);
+  const [open, setOpen] = useState(false);
+
+  if (!claim && !open) return null;
+
+  const name = claim?.printerName || printerName;
+
+  return (
+    <>
+      {claim && (
+        <div
+          className="rounded-lg border border-pf-warning/30 bg-pf-warning/10 p-2.5"
+          role="alert"
+        >
+          <p className="mb-2 text-xs font-medium text-pf-warning">
+            PrintFarmer can&apos;t confirm whether {name} started this print.
+          </p>
+          <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
+            Resolve
+          </Button>
+        </div>
+      )}
+      <DispatchRecoveryDialog
+        isOpen={open}
+        printerId={printerId}
+        printerName={name}
+        jobId={claim?.jobId}
+        onClose={() => setOpen(false)}
+        onReleased={() => {
+          void queryClient.invalidateQueries({ queryKey: ['auto-dispatch'] });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.printers });
+        }}
+      />
+    </>
+  );
+}
