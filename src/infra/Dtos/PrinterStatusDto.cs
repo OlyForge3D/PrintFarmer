@@ -54,6 +54,16 @@ public record PrinterStatusDto(
     public DateTime? ObservationStartedAtUtc { get; init; }
 
     /// <summary>
+    /// Wall-clock seconds the active job had been running when the backend reported it, including
+    /// pauses and pre-print heating, measured as of <see cref="ObservationStartedAtUtc"/> or later.
+    /// Adapters populate this only from a backend metric verified to have those semantics; a metric
+    /// that excludes pause time would make an older job look newer and must leave this null.
+    /// Queue reconciliation uses it to prove an active same-name job started after a dispatch claim.
+    /// </summary>
+    [JsonIgnore]
+    public double? ActiveJobElapsedSeconds { get; init; }
+
+    /// <summary>
     /// Backend-neutral sensors and fans (issue #3406), bounded and deduplicated by
     /// <see cref="PrinterSensorNormalizer"/> on assignment. Empty for backends without sensor telemetry.
     /// </summary>

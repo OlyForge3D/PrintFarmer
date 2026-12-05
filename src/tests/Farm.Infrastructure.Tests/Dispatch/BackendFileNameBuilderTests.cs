@@ -15,7 +15,7 @@ public sealed class BackendFileNameBuilderTests
     public void Build_PrusaLinkProductionName_UsesExactOriginalNameWithoutPrefix()
     {
         // Production 414: "/usb/pf-<32hex>-" + this name was 123 bytes; without a prefix it fits.
-        string name = BackendFileNameBuilder.Build(Guid.NewGuid(), LongSlicedName, PrinterBackend.PrusaLink);
+        string name = BackendFileNameBuilder.Build(LongSlicedName, PrinterBackend.PrusaLink);
 
         name.Should().Be(LongSlicedName);
         Encoding.UTF8.GetByteCount("/usb/" + name).Should().BeLessThanOrEqualTo(103);
@@ -24,8 +24,8 @@ public sealed class BackendFileNameBuilderTests
     [Fact]
     public void Build_PrusaLinkSameNameForDifferentAttempts_IsIdentical()
     {
-        string first = BackendFileNameBuilder.Build(Guid.NewGuid(), "cube.gcode", PrinterBackend.PrusaLink);
-        string second = BackendFileNameBuilder.Build(Guid.NewGuid(), "cube.gcode", PrinterBackend.PrusaLink);
+        string first = BackendFileNameBuilder.Build("cube.gcode", PrinterBackend.PrusaLink);
+        string second = BackendFileNameBuilder.Build("cube.gcode", PrinterBackend.PrusaLink);
 
         first.Should().Be("cube.gcode");
         second.Should().Be(first);
@@ -37,7 +37,7 @@ public sealed class BackendFileNameBuilderTests
         string requested = "Extra_" + LongSlicedName.Replace(".gcode", "_Variant_With_Much_More_Detail_Added.gcode");
         Encoding.UTF8.GetByteCount("/usb/" + requested).Should().BeGreaterThan(103);
 
-        string name = BackendFileNameBuilder.Build(Guid.NewGuid(), requested, PrinterBackend.PrusaLink);
+        string name = BackendFileNameBuilder.Build(requested, PrinterBackend.PrusaLink);
 
         name.Should().StartWith("Extra_Benchy_Calibration").And.EndWith(".gcode");
         name.Should().NotStartWith("pf-");
@@ -50,7 +50,7 @@ public sealed class BackendFileNameBuilderTests
     {
         string requested = string.Concat(Enumerable.Repeat("零件🙂", 30)) + ".bgcode";
 
-        string name = BackendFileNameBuilder.Build(Guid.NewGuid(), requested, PrinterBackend.PrusaLink);
+        string name = BackendFileNameBuilder.Build(requested, PrinterBackend.PrusaLink);
 
         name.Should().StartWith("零件🙂").And.EndWith(".bgcode");
         BackendFileNameBuilder.FitsPrusaLink(name).Should().BeTrue();
@@ -62,8 +62,7 @@ public sealed class BackendFileNameBuilderTests
     public void Build_PrusaLinkUnsafeCharacters_AreReplaced()
     {
         string name = BackendFileNameBuilder.Build(
-            Guid.NewGuid(),
-            "a?b#c%d:e*f\"g<h>i|j\tl.gcode",
+                        "a?b#c%d:e*f\"g<h>i|j\tl.gcode",
             PrinterBackend.PrusaLink);
 
         name.Should().Be("a_b_c_d_e_f_g_h_i_j_l.gcode");
@@ -75,7 +74,7 @@ public sealed class BackendFileNameBuilderTests
     {
         string requested = string.Concat(Enumerable.Repeat("é ", 60)) + ".gcode";
 
-        string name = BackendFileNameBuilder.Build(Guid.NewGuid(), requested, PrinterBackend.PrusaLink);
+        string name = BackendFileNameBuilder.Build(requested, PrinterBackend.PrusaLink);
 
         name.Should().StartWith("é").And.EndWith(".gcode");
         ("/api/v1/files/usb/" + Uri.EscapeDataString(name)).Length.Should().BeLessThan(168);
@@ -88,7 +87,7 @@ public sealed class BackendFileNameBuilderTests
     [Fact]
     public void Build_PrusaLinkUnpairedSurrogate_IsReplacedWithoutThrowing()
     {
-        string name = BackendFileNameBuilder.Build(Guid.NewGuid(), "\uD800abc.gcode", PrinterBackend.PrusaLink);
+        string name = BackendFileNameBuilder.Build("\uD800abc.gcode", PrinterBackend.PrusaLink);
 
         name.Should().Be("_abc.gcode");
     }
@@ -96,7 +95,7 @@ public sealed class BackendFileNameBuilderTests
     [Fact]
     public void Build_PrusaLinkTrailingDots_AreTrimmedFromExtensionlessStem()
     {
-        string name = BackendFileNameBuilder.Build(Guid.NewGuid(), "model..", PrinterBackend.PrusaLink);
+        string name = BackendFileNameBuilder.Build("model..", PrinterBackend.PrusaLink);
 
         name.Should().Be("model");
     }
@@ -105,8 +104,7 @@ public sealed class BackendFileNameBuilderTests
     public void Build_PrusaLinkOversizedExtension_DropsExtensionRatherThanStem()
     {
         string name = BackendFileNameBuilder.Build(
-            Guid.NewGuid(),
-            "model." + new string('x', 120),
+                        "model." + new string('x', 120),
             PrinterBackend.PrusaLink);
 
         name.Should().Be("model");
@@ -116,7 +114,7 @@ public sealed class BackendFileNameBuilderTests
     [Fact]
     public void Build_PrusaLinkLeadingSpaces_AreTrimmed()
     {
-        string name = BackendFileNameBuilder.Build(Guid.NewGuid(), "  cube.gcode", PrinterBackend.PrusaLink);
+        string name = BackendFileNameBuilder.Build("  cube.gcode", PrinterBackend.PrusaLink);
 
         name.Should().Be("cube.gcode");
     }
@@ -126,34 +124,58 @@ public sealed class BackendFileNameBuilderTests
     [InlineData("   ")]
     public void Build_PrusaLinkMissingName_FallsBackToDefaultName(string? requested)
     {
-        string name = BackendFileNameBuilder.Build(Guid.NewGuid(), requested, PrinterBackend.PrusaLink);
+        string name = BackendFileNameBuilder.Build(requested, PrinterBackend.PrusaLink);
 
         name.Should().Be("print.gcode");
     }
     [Theory]
     [InlineData(PrinterBackend.Moonraker)]
     [InlineData(PrinterBackend.OctoPrint)]
+    [InlineData(PrinterBackend.SDCP)]
+    [InlineData(PrinterBackend.FlashForge)]
     [InlineData(PrinterBackend.Unknown)]
-    public void Build_NonPrusaLinkBackends_KeepExistingLongNameBehavior(PrinterBackend backend)
+    public void Build_NonPrusaLinkBackends_UseSanitizedOriginalNameWithoutAttemptPrefix(PrinterBackend backend)
     {
-        Guid attemptId = Guid.NewGuid();
+        string name = BackendFileNameBuilder.Build(LongSlicedName, backend);
 
-        string name = BackendFileNameBuilder.Build(attemptId, LongSlicedName, backend);
+        name.Should().Be(LongSlicedName);
+    }
 
-        name.Should().Be($"pf-{attemptId:N}-{LongSlicedName}");
+    [Theory]
+    [InlineData(PrinterBackend.Moonraker)]
+    [InlineData(PrinterBackend.OctoPrint)]
+    public void Build_NonPrusaLinkRepeatedDispatchOfSameFile_ReusesSameBackendName(PrinterBackend backend)
+    {
+        string first = BackendFileNameBuilder.Build("folder/cube.gcode", backend);
+        string second = BackendFileNameBuilder.Build("folder/cube.gcode", backend);
+
+        first.Should().Be("cube.gcode");
+        second.Should().Be(first);
     }
 
     [Fact]
-    public void Build_NonPrusaLinkVeryLongName_IsCappedAtDefaultLength()
+    public void Build_NonPrusaLinkVeryLongName_IsCappedAtDefaultLengthKeepingExtension()
     {
-        Guid attemptId = Guid.NewGuid();
+        string name = BackendFileNameBuilder.Build(new string('a', 400) + ".gcode", PrinterBackend.Moonraker);
 
-        string name = BackendFileNameBuilder.Build(
-            attemptId,
-            new string('a', 400) + ".gcode",
-            PrinterBackend.Moonraker);
+        name.Should().Be(new string('a', BackendFileNameBuilder.DefaultMaxLength - ".gcode".Length) + ".gcode");
+    }
 
-        name.Length.Should().Be(BackendFileNameBuilder.DefaultMaxLength);
-        name.Should().StartWith($"pf-{attemptId:N}-").And.EndWith(".gcode");
+    [Fact]
+    public void Build_NonPrusaLinkNameAtDefaultLength_IsNotTruncated()
+    {
+        string requested = new string('b', BackendFileNameBuilder.DefaultMaxLength - ".gcode".Length) + ".gcode";
+
+        BackendFileNameBuilder.Build(requested, PrinterBackend.OctoPrint).Should().Be(requested);
+    }
+
+    [Fact]
+    public void Build_NonPrusaLinkOversizedExtension_IsCappedAtDefaultLength()
+    {
+        string requested = "a." + new string('x', 300);
+
+        string name = BackendFileNameBuilder.Build(requested, PrinterBackend.Moonraker);
+
+        name.Should().Be(requested[..BackendFileNameBuilder.DefaultMaxLength]);
     }
 }
