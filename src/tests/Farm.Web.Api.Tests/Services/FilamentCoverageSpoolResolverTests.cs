@@ -1486,28 +1486,6 @@ public class FilamentCoverageSpoolResolverTests
     }
 
     [Fact]
-    public async Task ResolveAsync_PrinterLevelSpoolBinding_IsIncludedForManagedPrimaryFallback()
-    {
-        Mock<ISpoolmanService> central = new();
-        central.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://central.local"));
-        central
-            .Setup(s => s.ListSpoolsAsync(It.IsAny<SpoolmanSpoolQueryParams>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(SpoolmanReadResult.Ok<SpoolmanSpoolDto>([Spool(44, 300)], 1));
-        FilamentCoverageSpoolResolver resolver = new(
-            central.Object,
-            new Mock<IBackendClientFactory>(MockBehavior.Strict).Object,
-            NullLogger<FilamentCoverageSpoolResolver>.Instance);
-        Printer printer = PrinterWithSpool("http://octo.local", PrinterBackend.OctoPrint, 1);
-        printer.Toolheads.Single().CurrentSpoolId = null;
-        printer.CurrentSpoolId = 44;
-
-        IReadOnlyDictionary<Guid, IReadOnlyDictionary<int, FilamentCoverageSpoolSnapshot>> result =
-            await resolver.ResolveAsync([printer], CancellationToken.None);
-
-        result[printer.Id][44].Spool!.RemainingWeightG.Should().Be(300);
-    }
-
-    [Fact]
     public async Task ResolveAsync_PrinterKnownOfflineInStatusCache_SkipsNetworkReadAndStaysBounded()
     {
         // Regression evidence for issue #2118: FilamentCoverageSpoolResolver.ResolveAsync

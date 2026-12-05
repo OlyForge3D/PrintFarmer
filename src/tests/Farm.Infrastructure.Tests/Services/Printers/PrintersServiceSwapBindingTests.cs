@@ -207,10 +207,10 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         db.SaveChanges();
     }
 
-    // ── B3: legacy single-tool T0 binds via the Printer scalar ──
+    // ── B3: legacy single-tool T0 materializes its physical primary toolhead ──
 
     [Fact]
-    public async Task SetToolheadSpoolAsync_LegacyT0NoRow_BindsViaPrinterScalar_NoGateCreated()
+    public async Task SetToolheadSpoolAsync_LegacyT0NoRow_MaterializesPhysicalPrimary_NoGateCreated()
     {
         Guid printerId = SeedLegacyPrinterNoToolheads();
         Mock<ISpoolmanService> spoolman = Spoolman(77, "PLA");
@@ -224,10 +224,13 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
 
         await using AppDbContext verify = NewDb();
         Printer saved = await verify.Printers.Include(p => p.Toolheads).FirstAsync(p => p.Id == printerId);
-        saved.CurrentSpoolId.Should().Be(77);
-        saved.CurrentMaterial.Should().Be("PLA");
-        // B3: no fabricated MMU gate at index 0 (or anywhere).
-        saved.Toolheads.Should().BeEmpty();
+        // B3: the spool lives on the physical primary toolhead — never a fabricated MMU gate.
+        Toolhead primary = saved.Toolheads.Should().ContainSingle().Subject;
+        primary.Index.Should().Be(0);
+        primary.IsPrimary.Should().BeTrue();
+        primary.ToolheadType.Should().Be(ToolheadType.Physical);
+        primary.CurrentSpoolId.Should().Be(77);
+        primary.CurrentMaterial.Should().Be("PLA");
         (await verify.FilamentSwapOverrides.CountAsync()).Should().Be(0);
     }
 
@@ -247,8 +250,8 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         }
 
         await using AppDbContext verify = NewDb();
-        Printer saved = await verify.Printers.FirstAsync(p => p.Id == printerId);
-        saved.CurrentSpoolId.Should().BeNull("a rejected non-positive spoolId must never persist as a bogus binding");
+        Printer saved = await verify.Printers.Include(p => p.Toolheads).FirstAsync(p => p.Id == printerId);
+        saved.Toolheads.Should().BeEmpty("a rejected non-positive spoolId must never persist as a bogus binding");
         (await verify.FilamentSwapOverrides.CountAsync()).Should().Be(0);
     }
 
@@ -276,8 +279,8 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         }
 
         await using AppDbContext verify = NewDb();
-        Printer saved = await verify.Printers.FirstAsync(p => p.Id == printerId);
-        saved.CurrentSpoolId.Should().Be(88);
+        Printer saved = await verify.Printers.Include(p => p.Toolheads).FirstAsync(p => p.Id == printerId);
+        saved.Toolheads.Should().ContainSingle(t => t.Index == 0).Which.CurrentSpoolId.Should().Be(88);
 
         FilamentSwapOverride audit = await verify.FilamentSwapOverrides.SingleAsync();
         audit.PrinterId.Should().Be(printerId);
@@ -330,8 +333,8 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
 
         await using AppDbContext verify = NewDb();
         (await verify.FilamentSwapOverrides.CountAsync()).Should().Be(0);
-        Printer saved = await verify.Printers.FirstAsync(p => p.Id == printerId);
-        saved.CurrentSpoolId.Should().BeNull();
+        Printer saved = await verify.Printers.Include(p => p.Toolheads).FirstAsync(p => p.Id == printerId);
+        saved.Toolheads.Should().BeEmpty();
     }
 
     [Fact]
@@ -371,7 +374,6 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
 
         await using AppDbContext verify = NewDb();
         Printer saved = await verify.Printers.Include(p => p.Toolheads).FirstAsync(p => p.Id == printerId);
-        saved.CurrentSpoolId.Should().BeNull();
         saved.CurrentMaterial.Should().BeNull();
         saved.Toolheads.Should().BeEmpty();
         (await verify.FilamentSwapOverrides.CountAsync()).Should().Be(0);
@@ -393,9 +395,10 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         }
 
         await using AppDbContext verify = NewDb();
-        Printer saved = await verify.Printers.FirstAsync(p => p.Id == printerId);
-        saved.CurrentSpoolId.Should().Be(77);
-        saved.CurrentMaterial.Should().BeNull();
+        Printer saved = await verify.Printers.Include(p => p.Toolheads).FirstAsync(p => p.Id == printerId);
+        Toolhead primary = saved.Toolheads.Should().ContainSingle(t => t.Index == 0).Subject;
+        primary.CurrentSpoolId.Should().Be(77);
+        primary.CurrentMaterial.Should().BeNull();
     }
 
     [Fact]
@@ -525,7 +528,6 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
             Times.Exactly(2));
         await using AppDbContext verify = NewDb();
         Printer saved = await verify.Printers.Include(p => p.Toolheads).SingleAsync(p => p.Id == printerId);
-        saved.CurrentSpoolId.Should().BeNull();
         saved.CurrentMaterial.Should().BeNull();
         saved.Toolheads.Should().BeEmpty();
         (await verify.FilamentSwapOverrides.CountAsync()).Should().Be(0);
@@ -1182,9 +1184,9 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
     [Fact]
     public async Task SetToolheadSpoolAsync_RebindSameSpoolToLegacyT0_IsIdempotentNoOp()
     {
-        // Hicks H-3: the legacy single-tool T0 path (Printer.CurrentSpoolId scalar) gets the
+        // Hicks H-3: the legacy single-tool T0 path (materialized primary toolhead) gets the
         // same natural idempotency backstop — a re-bind of the already-bound spool is a no-op
-        // that neither fabricates a toolhead row nor broadcasts a coverage change.
+        // that neither fabricates another toolhead row nor broadcasts a coverage change.
         Guid printerId = SeedLegacyPrinterNoToolheads();
         Mock<ISpoolmanService> spoolman = Spoolman(77, "PLA");
 
@@ -1199,13 +1201,13 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         {
             PrintersService service = CreateService(db, spoolman, broadcaster.Object);
             CommandResult result = await service.SetToolheadSpoolAsync(printerId, 0, 77, CancellationToken.None);
-            result.Success.Should().BeTrue("re-binding the same spool via the legacy T0 scalar is a successful no-op");
+            result.Success.Should().BeTrue("re-binding the same spool via the legacy T0 toolhead is a successful no-op");
         }
 
         await using AppDbContext verify = NewDb();
         Printer saved = await verify.Printers.Include(p => p.Toolheads).FirstAsync(p => p.Id == printerId);
-        saved.CurrentSpoolId.Should().Be(77);
-        saved.Toolheads.Should().BeEmpty("a no-op re-bind must not fabricate a toolhead row");
+        saved.Toolheads.Should().ContainSingle("a no-op re-bind must not fabricate another toolhead row")
+            .Which.CurrentSpoolId.Should().Be(77);
         broadcaster.Verify(
             b => b.BroadcastPrinterChangedAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Never,

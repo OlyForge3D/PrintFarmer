@@ -192,7 +192,8 @@ public class DispatchScorerTargetedEquivalenceTests : IDisposable
         var scorer = new DispatchScorer(_context, NullLogger<DispatchScorer>.Instance);
 
         Assert.True(await scorer.CanQueueAsync(pla, busy.Id, default));
-        Assert.False(await scorer.CanQueueAsync(abs, incompatible.Id, default));
+        // Material support is advisory (issue #3947): it never makes a printer un-queueable.
+        Assert.True(await scorer.CanQueueAsync(abs, incompatible.Id, default));
         Assert.False(await scorer.CanQueueAsync(pla, disabled.Id, default));
         Assert.False(await scorer.CanQueueAsync(pla, Guid.NewGuid(), default));
         pla.PrinterModelId = incompatible.ModelId;
@@ -263,22 +264,21 @@ public class DispatchScorerTargetedEquivalenceTests : IDisposable
             "the eliminated targeted entry (including its elimination reason) must match the fleet entry exactly");
 
         // The PLA-only printer's toolhead declares an explicit supported-materials list
-        // that excludes ABS, so the ABS job hard-eliminates it on a true material
-        // mismatch (not an availability gate) — assert this elimination (and its
-        // reason) is preserved identically by the targeted path.
+        // that excludes ABS. Material support is advisory (issue #3947): the printer is
+        // penalised but NOT eliminated — assert the targeted path preserves that identically.
         DispatchScore? plaOnlyPrinterOnAbsJobFleet = (await scorer.ScorePrintersForJobAsync(absJob.Id))
             .FirstOrDefault(s => s.PrinterId == plaOnlyPrinter.Id);
         plaOnlyPrinterOnAbsJobFleet.Should().NotBeNull();
-        plaOnlyPrinterOnAbsJobFleet!.Eliminated.Should().BeTrue(
-            "the printer's toolhead does not support the ABS material the job requires");
-        plaOnlyPrinterOnAbsJobFleet.EliminationReasons.Should().Contain(
-            reason => reason.Contains("ABS", StringComparison.OrdinalIgnoreCase));
+        plaOnlyPrinterOnAbsJobFleet!.Eliminated.Should().BeFalse(
+            "an unsupported material only lowers ranking; it never excludes a printer");
+        plaOnlyPrinterOnAbsJobFleet.ScoreBreakdown["MaterialMatch"].Score.Should().Be(0);
+        plaOnlyPrinterOnAbsJobFleet.ScoreBreakdown["MaterialMatch"].IsHardRequirement.Should().BeFalse();
 
         DispatchScore? plaOnlyPrinterOnAbsJobTargeted =
             await scorer.ScorePrinterForJobAsync(absJob.Id, plaOnlyPrinter.Id);
         plaOnlyPrinterOnAbsJobTargeted.Should().BeEquivalentTo(
             plaOnlyPrinterOnAbsJobFleet,
-            "the eliminated targeted entry (including its material-mismatch elimination reason) " +
+            "the targeted entry (including its advisory material penalty) " +
             "must match the fleet entry exactly");
 
         // A disabled printer never appears in the fleet list at all — the targeted

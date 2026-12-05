@@ -374,34 +374,6 @@ public sealed class SpoolRestockShiftPlanTaskSourceTests : IAsyncLifetime, IDisp
     }
 
     [Fact]
-    public async Task ProduceAsync_ToolheadAssignmentOverridesStaleLegacyScalar()
-    {
-        Guid printerId = await SeedPrinterAsync(
-            PrinterBackend.PrusaLink,
-            "http://printer.local",
-            41);
-        await SeedToolheadAsync(printerId, spoolId: 42, isPrimary: true);
-        CanonicalSpoolIdentity effectiveIdentity = Identity(
-            SpoolSourceKind.Central,
-            "http://central.local",
-            42);
-        SetupProjection(Ready(effectiveIdentity, Now.AddHours(2).UtcDateTime));
-        SetupResolvedSpool(effectiveIdentity, "Effective spool");
-        await using AppDbContext db = CreateContext();
-
-        ShiftPlanSourceResult result = await CreateSource(db)
-            .ProduceAsync(CancellationToken.None);
-
-        ShiftPlanTaskSpec spec = Assert.Single(result.Specs);
-        Assert.StartsWith("spoolrestock:v1:42:", spec.SourceId, StringComparison.Ordinal);
-        _projections.Verify(
-            service => service.ProjectAsync(
-                It.Is<CanonicalSpoolIdentity>(identity => identity.SpoolId == 41),
-                It.IsAny<CancellationToken>()),
-            Times.Never);
-    }
-
-    [Fact]
     public async Task ProduceAsync_CanonicalOccurrenceRemoved_ReturnsAuthoritativeAbsence()
     {
         Guid printerId = await SeedPrinterAsync(
@@ -761,10 +733,18 @@ public sealed class SpoolRestockShiftPlanTaskSourceTests : IAsyncLifetime, IDisp
             ServerUrl = serverUrl,
             BackendPort = 7125,
             Backend = (int)backend,
-            CurrentSpoolId = spoolId,
             ManufacturerId = _manufacturerId,
             ModelId = _modelId,
         };
+        printer.Toolheads.Add(new Toolhead
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            Name = "Extruder",
+            Index = 0,
+            IsPrimary = true,
+            CurrentSpoolId = spoolId,
+        });
         _ = db.Printers.Add(printer);
         _ = await db.SaveChangesAsync();
         return printer.Id;
@@ -773,23 +753,8 @@ public sealed class SpoolRestockShiftPlanTaskSourceTests : IAsyncLifetime, IDisp
     private async Task SetPrinterSpoolAsync(Guid printerId, int? spoolId)
     {
         await using AppDbContext db = CreateContext();
-        Printer printer = await db.Printers.SingleAsync(item => item.Id == printerId);
-        printer.CurrentSpoolId = spoolId;
-        _ = await db.SaveChangesAsync();
-    }
-
-    private async Task SeedToolheadAsync(Guid printerId, int? spoolId, bool isPrimary)
-    {
-        await using AppDbContext db = CreateContext();
-        _ = db.Toolheads.Add(new Toolhead
-        {
-            Id = Guid.NewGuid(),
-            PrinterId = printerId,
-            Name = "Extruder",
-            Index = 0,
-            IsPrimary = isPrimary,
-            CurrentSpoolId = spoolId,
-        });
+        Toolhead toolhead = await db.Toolheads.SingleAsync(item => item.PrinterId == printerId && item.IsPrimary);
+        toolhead.CurrentSpoolId = spoolId;
         _ = await db.SaveChangesAsync();
     }
 

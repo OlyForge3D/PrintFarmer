@@ -552,12 +552,16 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                             ToolheadIndexMapper.ToFilamentSourceGcodeToolIndex(
                                 t,
                                 toolheads) == toolIndex);
+                        int? liveSpoolId = toolhead?.CurrentSpoolId is int candidateSpoolId &&
+                            await IsKnownSpoolAsync(candidateSpoolId, job.Id, ct)
+                                ? candidateSpoolId
+                                : null;
                         var usage = new PrintJobToolheadUsage
                         {
                             Id = Guid.NewGuid(),
                             PrintJobId = job.Id,
                             ToolheadIndex = toolIndex,
-                            SpoolmanSpoolId = toolhead?.CurrentSpoolId,
+                            SpoolmanSpoolId = liveSpoolId,
                             FilamentUsageGrams = grams,
                             FilamentName = toolhead?.CurrentMaterial,
                             FilamentColor = toolhead?.CurrentFilamentColor
@@ -570,9 +574,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
 
                     // Add to batch consumption list using the record's spool (snapshotted or live)
-                    if (existing.SpoolmanSpoolId.HasValue && grams > 0)
+                    // New rows were resolved above; dispatch-time snapshot rows are resolved here.
+                    if (existing.SpoolmanSpoolId is int consumedSpoolId && grams > 0 &&
+                        (!existingByIndex.ContainsKey(toolIndex) ||
+                         await IsKnownSpoolAsync(consumedSpoolId, job.Id, ct)))
                     {
-                        consumptions.Add((existing.SpoolmanSpoolId.Value, grams));
+                        consumptions.Add((consumedSpoolId, grams));
                     }
                 }
 
@@ -602,6 +609,18 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 // Fallback to slicer estimate if no actual data
                 usageGrams ??= job.EstimatedFilamentUsage;
 
+                // Aggregate (non-per-extruder) usage can only be charged to a spool when the
+                // printer's loaded spool is unambiguous; otherwise usage is not attributed.
+                List<Toolhead> printerToolheads = await _db.Toolheads
+                    .Where(t => t.PrinterId == printerId)
+                    .ToListAsync(ct);
+                Toolhead? attributedToolhead = ResolveAggregateUsageToolhead(printerToolheads);
+                if (attributedToolhead?.CurrentSpoolId is int candidateSpoolId &&
+                    !await IsKnownSpoolAsync(candidateSpoolId, job.Id, ct))
+                {
+                    attributedToolhead = null;
+                }
+
                 if (usageGrams is > 0)
                 {
                     job.ActualFilamentUsage = usageGrams;
@@ -625,8 +644,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
                     else
                     {
-                        var primaryToolhead = await _db.Toolheads
-                            .FirstOrDefaultAsync(t => t.PrinterId == printerId && t.IsPrimary, ct);
+                        var primaryToolhead = attributedToolhead
+                            ?? PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(printerToolheads);
 
                         if (primaryToolhead is not null)
                         {
@@ -635,7 +654,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                                 Id = Guid.NewGuid(),
                                 PrintJobId = job.Id,
                                 ToolheadIndex = 0,
-                                SpoolmanSpoolId = printer.CurrentSpoolId ?? primaryToolhead.CurrentSpoolId,
+                                SpoolmanSpoolId = attributedToolhead?.CurrentSpoolId,
                                 FilamentUsageGrams = usageGrams,
                                 FilamentName = primaryToolhead.CurrentMaterial,
                                 FilamentColor = primaryToolhead.CurrentFilamentColor
@@ -656,17 +675,26 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
                 }
 
-                // Record consumption in Spoolman if printer has an active spool (existing)
-                if (printer.CurrentSpoolId.HasValue && usageGrams is > 0)
+                // Record consumption in Spoolman against the unambiguously loaded spool only
+                int? activeSpoolId = attributedToolhead?.CurrentSpoolId;
+                if (activeSpoolId is null && usageGrams is > 0)
+                {
+                    _logger.LogDebug(
+                        "[PrintJobCompletionService] Skipping spool deduction for job {JobId}: no unambiguous loaded spool on printer {PrinterId}",
+                        job.Id,
+                        printerId);
+                }
+
+                if (activeSpoolId is int consumedSpoolId && usageGrams is > 0)
                 {
                     bool consumed = await _spoolmanService.ConsumeFilamentAsync(
-                        printer.CurrentSpoolId.Value, usageGrams.Value, ct);
+                        consumedSpoolId, usageGrams.Value, ct);
 
                     if (consumed)
                     {
                         _logger.LogInformation(
                             "[PrintJobCompletionService] Recorded {UsedGrams:F1}g filament consumption on spool {SpoolId} for job {JobId}",
-                            usageGrams.Value, printer.CurrentSpoolId.Value, job.Id);
+                            usageGrams.Value, consumedSpoolId, job.Id);
 
                         return true;
                     }
@@ -683,6 +711,54 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.Id);
             return false;
         }
+    }
+
+    /// <summary>
+    /// Resolves a spool id before any usage is deducted so an unknown or deleted spool simply
+    /// leaves the print untracked (issue #3947) instead of reaching a consumption failure.
+    /// </summary>
+    private async Task<bool> IsKnownSpoolAsync(int spoolId, Guid jobId, CancellationToken ct)
+    {
+        if (_spoolmanService is null)
+        {
+            return false;
+        }
+
+        if (await _spoolmanService.GetSpoolByIdAsync(spoolId, ct) is not null)
+        {
+            return true;
+        }
+
+        _logger.LogDebug(
+            "[PrintJobCompletionService] Spool {SpoolId} is not known; job {JobId} usage is not tracked",
+            spoolId,
+            jobId);
+        return false;
+    }
+
+    /// <summary>
+    /// The toolhead whose spool aggregate (non-per-extruder) usage may be charged to. Aggregate
+    /// usage cannot say which filament source fed the print, so it is attributed only when the
+    /// printer has exactly one filament-source toolhead (counting sources with and without a known
+    /// spool) and <see cref="PrinterLoadedSpoolResolver"/> resolves a known active spool. Returns
+    /// <c>null</c> otherwise, in which case no usage is deducted.
+    /// </summary>
+    internal static Toolhead? ResolveAggregateUsageToolhead(IReadOnlyList<Toolhead> toolheads)
+    {
+        int sourceCount = toolheads.Count(t => ToolheadIndexMapper.IsFilamentSource(t, toolheads));
+        if (sourceCount != 1 ||
+            PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(toolheads) is not int spoolId)
+        {
+            return null;
+        }
+
+        Toolhead? active = PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(toolheads);
+        return active?.CurrentSpoolId == spoolId
+            ? active
+            : toolheads
+                .Where(t => t.IsPrimary && t.CurrentSpoolId == spoolId)
+                .OrderBy(t => t.Index)
+                .FirstOrDefault();
     }
 
     private CanonicalSpoolIdentity? CreateSpoolIdentity(

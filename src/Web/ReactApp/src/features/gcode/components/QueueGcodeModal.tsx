@@ -3,9 +3,6 @@ import { Button, Checkbox, Select, Spinner } from '@/common/components/ui';
 import { Modal } from '@/common/components/modals/Modal';
 import { apiClient } from '@/services/api';
 import { printJobQueueService, EnqueuePrintJobRequest } from '@/services/printJobQueueService';
-import { SpoolValidationModal } from '@/features/queue/components/SpoolValidationModal';
-import { validateSpoolForDispatch } from '@/features/queue/utils/spoolValidation';
-import type { SpoolValidationContext } from '@/features/queue/utils/spoolValidation';
 import { ToolheadSpoolPicker } from '@/features/printers/components/ToolheadSpoolPicker';
 import { usePrinterDetails } from '@/common/hooks/useApi';
 import { GcodeFile, SpoolmanFilament } from '@/types/api';
@@ -30,7 +27,7 @@ interface PrinterOption {
 
 /**
  * React 19 async function to fetch compatible printers.
- * All filtering (model, nozzle, material) is done server-side for consistency with auto-assign.
+ * Model and nozzle filtering is done server-side; material is advisory and never excludes printers.
  */
 async function fetchPrinters(requiredModel?: string, requiredNozzle?: number, requiredMaterial?: string): Promise<PrinterOption[]> {
   const list = await apiClient.getQueueOverview(requiredModel, requiredNozzle, requiredMaterial);
@@ -99,9 +96,6 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   const [startNowLoading, setStartNowLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successState, setSuccessState] = useState<SuccessState | null>(null);
-  const [spoolValidationCtx, setSpoolValidationCtx] = useState<SpoolValidationContext | null>(null);
-  const [pendingDispatchRowVersion, setPendingDispatchRowVersion] =
-    useState<string | null>(null);
 
   // Override state: allows user to bypass model matching and see all printers
   const [overrideModelFilter, setOverrideModelFilter] = useState(false);
@@ -248,8 +242,8 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
     );
   };
 
-  /** Dispatch a job, validating spool state first. */
-  const dispatchWithSpoolCheck = async (
+  /** Dispatch a reviewed job. Spool and material state never block a start (issue #3947). */
+  const dispatchReviewedJob = async (
     jobId: string,
     printerName: string,
     reviewedRowVersion?: string | null
@@ -258,20 +252,6 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       throw new Error(
         'This job has no reviewed revision. Refresh and review it before starting.'
       );
-    }
-    const req = buildRequest();
-    const printerId = autoAssign ? undefined : selectedPrinter;
-
-    if (printerId) {
-      const ctx = await validateSpoolForDispatch(
-        { id: jobId, name: file.name, requiredMaterialType: req.requiredMaterialType },
-        { id: printerId, name: printerName },
-      );
-      if (ctx) {
-        setSpoolValidationCtx(ctx);
-        setPendingDispatchRowVersion(reviewedRowVersion);
-        return;
-      }
     }
 
     await executeReviewedDispatch(jobId, reviewedRowVersion);
@@ -287,23 +267,34 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   const handleQueueAndStart = async () => {
     setStartNowLoading(true);
     setError(null);
+    let queuedState: SuccessState | null = null;
     try {
       const req = buildRequest();
       const result = await printJobQueueService.enqueue(req);
       const printerName = result.assignedPrinterName || 'Unknown Printer';
-      setSuccessState({
+      queuedState = {
         jobId: result.id,
         reviewedRowVersion: result.rowVersion,
         printerName,
         isStarting: true,
         isStarted: false,
-      });
+      };
+      setSuccessState(queuedState);
 
-      await dispatchWithSpoolCheck(result.id, printerName, result.rowVersion);
+      await dispatchReviewedJob(result.id, printerName, result.rowVersion);
       setStartNowLoading(false);
     } catch (err) {
       setStartNowLoading(false);
-      setError(err instanceof Error ? err.message : 'Failed to queue and start job');
+      if (queuedState) {
+        // The job is queued, so the success view is showing; surface the start failure there.
+        setSuccessState({
+          ...queuedState,
+          isStarting: false,
+          startError: err instanceof Error ? err.message : 'Failed to start print',
+        });
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to queue and start job');
+      }
     }
   };
 
@@ -312,7 +303,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
 
     setSuccessState({ ...successState, isStarting: true, startError: undefined });
     try {
-      await dispatchWithSpoolCheck(
+      await dispatchReviewedJob(
         successState.jobId,
         successState.printerName,
         successState.reviewedRowVersion
@@ -326,51 +317,9 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
     }
   };
 
-  /** Called when spool validation modal confirms (spool selected or user proceeds anyway). */
-  const handleSpoolValidated = async (jobId: string) => {
-    setSpoolValidationCtx(null);
-    try {
-      if (!pendingDispatchRowVersion) {
-        throw new Error(
-          'This job has no reviewed revision. Refresh and review it before starting.'
-        );
-      }
-      await executeReviewedDispatch(jobId, pendingDispatchRowVersion);
-      const printerName = successState?.printerName || 'Printer';
-      setSuccessState({
-        jobId,
-        reviewedRowVersion: pendingDispatchRowVersion,
-        printerName,
-        isStarting: false,
-        isStarted: true,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to start print');
-    } finally {
-      setPendingDispatchRowVersion(null);
-      setStartNowLoading(false);
-    }
-  };
-
-  // All printer compatibility filtering is now done server-side.
-  // Printers returned from the API are already filtered by model, nozzle, and material.
+  // All printer compatibility filtering is done server-side (model and nozzle).
+  // Material never filters printers (issue #3947).
   // When override is active, effectivePrinters contains all printers (no model filter).
-
-  // Spool validation modal may need to show even when the queue modal would be hidden
-  if (spoolValidationCtx) {
-    return (
-      <SpoolValidationModal
-        isOpen
-        onClose={() => {
-          setSpoolValidationCtx(null);
-          setPendingDispatchRowVersion(null);
-          setStartNowLoading(false);
-        }}
-        onProceed={handleSpoolValidated}
-        context={spoolValidationCtx}
-      />
-    );
-  }
 
   if (!isOpen) return null;
 
@@ -442,7 +391,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
           </div>
 
           {successState.startError && (
-            <div className="mt-4 text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
+            <div role="alert" className="mt-4 text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
               {successState.startError}
             </div>
           )}
@@ -685,7 +634,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
 
 /**
  * React 19 wrapper with Suspense boundary for printer list loading.
- * All filtering (model, nozzle, material) is done server-side for consistency with auto-assign.
+ * Model and nozzle filtering is done server-side; material is advisory and never excludes printers.
  */
 export const QueueGcodeModal: React.FC<Props> = ({ file, isOpen, onClose }) => {
   // Extract all filter criteria from the file

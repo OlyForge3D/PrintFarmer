@@ -89,6 +89,77 @@ public sealed class SystemLogLoggerProviderStartupTests
     }
 
     [Fact]
+    public async Task LogWarning_WithoutHttpContext_UsesInnermostScopedCorrelationId()
+    {
+        var startupStatus = new Mock<IStartupStatus>();
+        _ = startupStatus.SetupGet(status => status.IsDatabaseSchemaReady).Returns(true);
+        _ = startupStatus.SetupGet(status => status.IsFailed).Returns(false);
+        DbContextOptions<AppDbContext> dbOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"system-log-scope-correlation-{Guid.NewGuid()}")
+            .Options;
+
+        var services = new ServiceCollection();
+        _ = services.AddHttpContextAccessor();
+        _ = services.AddScoped(_ => new AppDbContext(dbOptions));
+
+        using ServiceProvider serviceProvider = services.BuildServiceProvider();
+        using var provider = new SystemLogLoggerProvider(serviceProvider, startupStatus.Object, LogLevel.Warning);
+        ILogger logger = provider.CreateLogger("ScopedCorrelation");
+        ILogger otherLogger = provider.CreateLogger("ScopedCorrelation");
+        IHttpContextAccessor accessor = serviceProvider.GetRequiredService<IHttpContextAccessor>();
+
+        using (logger.BeginScope(new Dictionary<string, object?> { ["CorrelationId"] = "outer-id" }))
+        {
+            otherLogger.LogWarning("Scope from another logger of the same provider");
+            using (logger.BeginScope(new Dictionary<string, object?> { ["CorrelationId"] = "   " }))
+            {
+                logger.LogWarning("Blank inner scope keeps outer correlation");
+            }
+
+            using (logger.BeginScope(new Dictionary<string, object?> { ["CorrelationId"] = "inner-id" }))
+            {
+                logger.LogWarning("Innermost scope wins");
+
+                DefaultHttpContext context = new();
+                context.Request.Headers["X-Correlation-Id"] = "header-id";
+                accessor.HttpContext = context;
+                logger.LogWarning("Live HTTP context takes precedence over scope");
+                accessor.HttpContext = null;
+            }
+
+            logger.LogWarning("Disposed inner scope restores outer correlation");
+            await Task.Run(() => logger.LogWarning("Scope flows into detached work"));
+        }
+
+        logger.LogWarning("No scope and no HTTP context");
+
+        await using var assertionContext = new AppDbContext(dbOptions);
+        Dictionary<string, string?> persisted = [];
+        DateTime persistenceDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (persisted.Count < 7 && DateTime.UtcNow < persistenceDeadline)
+        {
+            persisted = await assertionContext.SystemLogs
+                .Where(log => log.Source == "ScopedCorrelation")
+                .ToDictionaryAsync(log => log.Message, log => log.CorrelationId);
+            if (persisted.Count < 7)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(25));
+            }
+        }
+
+        persisted.Should().BeEquivalentTo(new Dictionary<string, string?>
+        {
+            ["Scope from another logger of the same provider"] = "outer-id",
+            ["Blank inner scope keeps outer correlation"] = "outer-id",
+            ["Innermost scope wins"] = "inner-id",
+            ["Live HTTP context takes precedence over scope"] = "header-id",
+            ["Disposed inner scope restores outer correlation"] = "outer-id",
+            ["Scope flows into detached work"] = "outer-id",
+            ["No scope and no HTTP context"] = null,
+        });
+    }
+
+    [Fact]
     public async Task LogWarning_BeforeDatabaseSchemaReady_DoesNotResolveDatabaseServices()
     {
         bool databaseSchemaReady = false;

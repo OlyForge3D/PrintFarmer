@@ -270,6 +270,14 @@ import type { TagOption, UpdateTagRequest } from "@/types/admin";
 // `@/services/api` keep working unchanged. See issue #2343.
 export type { PfRequestConfig } from "@/services/api/httpClient";
 
+/** Revision fields of GET /job-queue/{id} (backend JobQueuePrintJobDto). */
+export interface QueueJobRevisions {
+  id: string;
+  rowVersion?: string | null;
+  dispatchStateRowVersion?: string | null;
+  assignedPrinterId?: string | null;
+}
+
 const AUTO_DISPATCH_API_BASE = "/auto-dispatch";
 
 interface PrintablesModelSummaryApiDto {
@@ -2885,6 +2893,14 @@ export class ApiClient {
       printerId,
       gcodeFileId,
       priority,
+    });
+    return response.data;
+  }
+
+  /** Fetch one queue job with its current job and dispatch-state revisions. */
+  async getQueueJob(jobId: string): Promise<QueueJobRevisions> {
+    const response = await this.client.get<QueueJobRevisions>(`/job-queue/${jobId}`, {
+      headers: { "Cache-Control": "no-cache" },
     });
     return response.data;
   }

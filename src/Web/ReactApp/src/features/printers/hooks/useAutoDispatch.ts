@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { QueryClient, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { generateUUID } from '@/utils/uuid';
+import { stableBedClearIdempotencyKey } from '@/features/printers/utils/bedClearIdempotencyKey';
 import {
   getAutoDispatchStatus,
   setAutoDispatchEnabled,
@@ -11,6 +11,8 @@ import {
   skipAutoDispatchJob,
   cancelAutoDispatch,
   preClearAutoDispatchBed,
+  getPrinterBedClear,
+  markPrinterBedClear,
 } from '@/services/api/autoDispatchApi';
 import { printerSignalRService } from '@/services/printer-signalr';
 import {
@@ -28,6 +30,7 @@ import type {
 const KEYS = {
   all: ['auto-dispatch'] as const,
   status: (printerId: string) => [...KEYS.all, 'status', printerId] as const,
+  bedClear: (printerId: string) => [...KEYS.all, 'bed-clear', printerId] as const,
   // Single cache key for the full AutoDispatchGlobalStatus payload. Both the
   // per-printer/all-printers list views and the dashboard's global status view
   // derive from this one cached value via `select`, so there is only one
@@ -157,18 +160,6 @@ function requireStatusEtag(
   return value;
 }
 
-function stableBedClearIdempotencyKey(status: AutoDispatchStatus): string {
-  const jobId = status.nextJobId ?? 'missing';
-  const jobEtag = status.nextJobETag ?? 'missing';
-  const dispatchEtag = status.dispatchStateETag ?? 'missing';
-  const storageKey = `printfarmer:bed-clear:${jobId}:${jobEtag}:${dispatchEtag}`;
-  const existing = localStorage.getItem(storageKey);
-  if (existing) return existing;
-  const created = generateUUID();
-  localStorage.setItem(storageKey, created);
-  return created;
-}
-
 export type ConfirmBedClearResult =
   | { kind: 'standard'; result: AutoDispatchReadyResult }
   | {
@@ -202,12 +193,29 @@ function reviewedMutationError(
   );
 }
 
+export const READY_DISPATCH_TIMEOUT_MESSAGE =
+  'The printer is taking longer than expected to accept the job. PrintFarmer will keep checking — refresh in a minute before retrying.';
+
+function isClientTimeout(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { isTimeout?: unknown }).isTimeout === true
+  );
+}
+
 async function handleMutationError(
   queryClient: QueryClient,
   error: unknown,
   fallback: string,
-  printerId?: string
+  printerId?: string,
+  timeoutMessage?: string
 ) {
+  if (timeoutMessage && isClientTimeout(error)) {
+    // The hand-off is still in progress with an unknown outcome, not a failure.
+    toast.warning(timeoutMessage, { duration: 8000 });
+    return;
+  }
   const status = mutationErrorStatus(error);
   if (status === 412 || status === 428) {
     // Force a genuinely fresh fetch rather than reusing whatever background
@@ -417,7 +425,11 @@ export function useConfirmBedClear() {
           dispatchStateETag,
           expectedPrinterConfigRevision:
             status.nextJobPrinterConfigRevision,
-          idempotencyKey: stableBedClearIdempotencyKey(status),
+          idempotencyKey: stableBedClearIdempotencyKey(
+            status.nextJobId,
+            status.nextJobETag,
+            status.dispatchStateETag
+          ),
         });
       if (result.kind !== 'accepted' && result.kind !== 'replayed') {
         throw reviewedMutationError(
@@ -452,7 +464,8 @@ export function useConfirmBedClear() {
         qc,
         error,
         'Failed to acknowledge the clear bed. Review the printer and confirm again.',
-        printerId
+        printerId,
+        READY_DISPATCH_TIMEOUT_MESSAGE
       );
     },
   });
@@ -507,7 +520,9 @@ export function useAutoDispatchReadyFlow(
     setChallenge(null);
     if (result.dispatchReconciliationPending) {
       toast.warning(
-        `Dispatch submitted for "${result.nextJob.name}" to ${printerName}; awaiting printer reconciliation.`,
+        printerName
+          ? `Print sent to ${printerName}; waiting for the printer to confirm it started.`
+          : 'Print sent; waiting for the printer to confirm it started.',
         { duration: 8000 }
       );
       onDispatchInitiated?.(result);
@@ -639,5 +654,38 @@ export function usePreClearBed() {
     },
     onError: (error) =>
       handleMutationError(qc, error, 'Failed to pre-clear bed'),
+  });
+}
+
+export function usePrinterBedClear(printerId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: KEYS.bedClear(printerId),
+    queryFn: () => getPrinterBedClear(printerId),
+    enabled: enabled && Boolean(printerId),
+    staleTime: 10_000,
+  });
+}
+
+export function useMarkPrinterBedClear() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (printerId: string) => markPrinterBedClear(printerId),
+    onSuccess: (result, printerId) => {
+      resetAutoDispatchGlobalStatusInFlight();
+      qc.setQueryData(KEYS.bedClear(printerId), result);
+      qc.invalidateQueries({ queryKey: KEYS.status(printerId) });
+      qc.invalidateQueries({ queryKey: KEYS.globalStatus });
+      qc.invalidateQueries({ queryKey: ['job-queue'] });
+      qc.invalidateQueries({ queryKey: queueSummariesFleetQueryKey });
+      toast.success(
+        result.dispatchInitiated
+          ? 'Bed marked clear — starting the next queued job'
+          : 'Bed marked clear'
+      );
+    },
+    onError: (error, printerId) => {
+      void qc.invalidateQueries({ queryKey: KEYS.bedClear(printerId) });
+      return handleMutationError(qc, error, 'Failed to mark bed clear', printerId);
+    },
   });
 }

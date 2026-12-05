@@ -31,6 +31,7 @@ import { PrinterActionBar } from '@/features/printers/components/PrinterActionBa
 import { CancelPrintConfirmation } from '@/features/printers/components/CancelPrintConfirmation';
 import { usePrinterControls } from '@/features/printers/hooks/use-printer-controls';
 import { BedClearBanner } from '@/features/printers/components/BedClearBanner';
+import { MarkBedClearButton } from '@/features/printers/components/MarkBedClearButton';
 import { PrintProgressBar } from '@/features/printers/components/PrintProgressBar';
 import { PrinterImage } from '@/common/components/PrinterImage';
 import { EstimatedCompletionBadge } from '@/features/printers/components/EstimatedCompletionBadge';
@@ -429,6 +430,12 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
               iconCenter={<EditIcon className="h-4 w-4" />}
             >
             </Button>
+            <MarkBedClearButton
+              printerId={printer.id}
+              printerName={printer.name}
+              isOnline={isOnline}
+              state={state}
+            />
         </div>
         </div>
 

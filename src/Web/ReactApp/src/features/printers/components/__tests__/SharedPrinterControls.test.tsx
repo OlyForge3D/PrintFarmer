@@ -33,6 +33,8 @@ vi.mock('@/common/hooks/useApi', () => ({
 }));
 vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchStatus: () => ({ data: undefined }),
+  usePrinterBedClear: () => ({ data: undefined }),
+  useMarkPrinterBedClear: () => ({ mutate: vi.fn(), isPending: false }),
   useSetAutoDispatchEnabled: () => ({ mutateAsync: vi.fn() }),
 }));
 vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({

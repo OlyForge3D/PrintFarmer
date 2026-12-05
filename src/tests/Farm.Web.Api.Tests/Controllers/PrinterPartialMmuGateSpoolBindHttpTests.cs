@@ -144,7 +144,6 @@ public sealed class PrinterPartialMmuGateSpoolBindHttpTests : IAsyncLifetime, ID
 
             Printer printer = await db.Printers.AsNoTracking().SingleAsync(p => p.Id == printerId);
             printer.ConfigurationRevision.Should().BeGreaterThan(revisionBefore);
-            printer.CurrentSpoolId.Should().BeNull("the legacy T0 scalar must not be touched");
         }
 
         HttpResponseMessage reread = await client.GetAsync($"/api/printers/{printerId}");

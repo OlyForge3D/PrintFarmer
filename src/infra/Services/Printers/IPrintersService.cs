@@ -636,8 +636,8 @@ public interface IPrintersService
     /// <param name="toolheadIndex">
     /// Optional zero-based toolhead / lane index whose spool should be treated as the
     /// outgoing spool for residual-weight capture. When <c>null</c>, the source of truth
-    /// is <see cref="Printer.CurrentSpoolId"/> falling back to the primary toolhead's
-    /// <see cref="Toolhead.CurrentSpoolId"/> (legacy single-tool behaviour). Provided so
+    /// is the printer's active spool toolhead (<see cref="PrinterLoadedSpoolResolver"/>)
+    /// falling back to the primary toolhead's <see cref="Toolhead.CurrentSpoolId"/>. Provided so
     /// the guided swap flow can target a specific MMU gate / U1 lane without breaking
     /// existing callers.
     /// </param>

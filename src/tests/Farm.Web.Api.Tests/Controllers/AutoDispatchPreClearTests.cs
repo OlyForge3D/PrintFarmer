@@ -318,7 +318,7 @@ public class AutoDispatchPreClearTests : IClassFixture<CustomWebApplicationFacto
     }
 
     [Fact]
-    public async Task PreClear_WithUnknownFilament_StopsAtPendingReady()
+    public async Task PreClear_WithUnknownFilament_PreConfirmsBedWithoutPendingReady()
     {
         Printer printer = await CreateTestPrinterAsync(autoDispatchEnabled: true);
         await CreateQueuedJobAsync(printer.Id, "queued-job-1", queuePosition: 1);
@@ -327,6 +327,10 @@ public class AutoDispatchPreClearTests : IClassFixture<CustomWebApplicationFacto
             printer.Id,
             "pre-clear");
         preClearResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        AutoDispatchStatusDto? preClearStatus = await preClearResponse.Content.ReadFromJsonAsync<AutoDispatchStatusDto>(JsonOptions);
+        preClearStatus.Should().NotBeNull();
+        preClearStatus!.BedPreConfirmed.Should().BeTrue(
+            "unknown filament never stalls automatic dispatch; tracking is simply off (issue #3947)");
 
         HttpResponseMessage statusResponse = await _client!.GetAsync(
             $"{CurrentRouteBase}/{printer.Id}/status");
@@ -334,8 +338,49 @@ public class AutoDispatchPreClearTests : IClassFixture<CustomWebApplicationFacto
 
         AutoDispatchStatusDto? statusBeforeReady = await statusResponse.Content.ReadFromJsonAsync<AutoDispatchStatusDto>(JsonOptions);
         statusBeforeReady.Should().NotBeNull();
-        statusBeforeReady!.State.Should().Be("PendingReady");
-        statusBeforeReady.BedPreConfirmed.Should().BeFalse();
+        statusBeforeReady!.State.Should().NotBe("PendingReady");
+    }
+
+    [Fact]
+    public async Task GetPrinterBedClear_ExistingPrinter_ReturnsCamelCaseUnconfirmedStatus()
+    {
+        Printer printer = await CreateTestPrinterAsync();
+
+        HttpResponseMessage response = await _client!.GetAsync($"{CurrentRouteBase}/{printer.Id}/bed-clear");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        using JsonDocument body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("printerId").GetGuid().Should().Be(printer.Id);
+        body.RootElement.GetProperty("confirmed").GetBoolean().Should().BeFalse();
+        body.RootElement.GetProperty("dispatchInitiated").GetBoolean().Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("POST")]
+    public async Task PrinterBedClear_UnknownPrinter_Returns404(string method)
+    {
+        using HttpRequestMessage request = new(
+            new HttpMethod(method),
+            $"{CurrentRouteBase}/{Guid.NewGuid()}/bed-clear");
+
+        HttpResponseMessage response = await _client!.SendAsync(request);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task MarkPrinterBedClear_PrinterWithoutCompleteTelemetry_Returns409WithReason()
+    {
+        Printer printer = await CreateTestPrinterAsync();
+
+        HttpResponseMessage response = await _client!.PostAsync(
+            $"{CurrentRouteBase}/{printer.Id}/bed-clear", null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        using JsonDocument body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("error").GetString()
+            .Should().Contain("must be online with fresh telemetry reporting Complete");
     }
 
     private async Task CreateQueuedJobAsync(Guid printerId, string name, int queuePosition)

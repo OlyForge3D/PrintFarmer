@@ -295,7 +295,7 @@ public class JobQueueServiceTests
     }
 
     [Fact]
-    public async Task GetQueueOverviewAsync_WithMaterialFilter_ReturnsOnlyMatchingPrinters()
+    public async Task GetQueueOverviewAsync_WithMaterialFilter_OrdersSupportingPrintersFirstWithoutExcluding()
     {
         // Arrange - Printer that supports PCTG
         var toolheadPCTG = new Toolhead
@@ -326,16 +326,16 @@ public class JobQueueServiceTests
         printerWithoutPCTG.Toolheads = new List<Toolhead> { toolheadNoPCTG };
 
         _mockDataService.Setup(x => x.GetAvailablePrintersAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<Printer> { printerWithPCTG, printerWithoutPCTG });
+            .ReturnsAsync(new List<Printer> { printerWithoutPCTG, printerWithPCTG });
         _mockDataService.Setup(x => x.GetPrintJobsForPrintersAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<PrintJob>());
 
         // Act - Filter by PCTG material
         IReadOnlyList<QueueOverviewDto> result = await _sut.GetQueueOverviewAsync(null, null, "PCTG", CancellationToken.None);
 
-        // Assert - Only PCTG-capable printer returned
-        result.Should().HaveCount(1);
-        result[0].PrinterName.Should().Be("PCTG Printer");
+        // Assert - material is advisory (issue #3947): both printers remain eligible targets,
+        // with the PCTG-capable printer ranked first.
+        result.Select(r => r.PrinterName).Should().Equal("PCTG Printer", "Basic Printer");
         result[0].SupportedMaterials.Should().Contain("PCTG");
     }
 
@@ -396,7 +396,7 @@ public class JobQueueServiceTests
     }
 
     [Fact]
-    public async Task GetQueueOverviewAsync_WithAllFilters_AppliesAllFiltersTogether()
+    public async Task GetQueueOverviewAsync_WithAllFilters_FiltersModelAndNozzleAndOrdersByMaterial()
     {
         // Arrange - Printer that matches all criteria: Qidi model, 0.4mm nozzle, PCTG material
         var model = new PrinterModel { Id = Guid.NewGuid(), Name = "QIDI X-Plus 4" };
@@ -461,9 +461,8 @@ public class JobQueueServiceTests
         // Act - Filter by all three: model, nozzle, material
         IReadOnlyList<QueueOverviewDto> result = await _sut.GetQueueOverviewAsync("Qidi X-Plus 4", 0.4m, "PCTG", CancellationToken.None);
 
-        // Assert - Only the printer matching ALL criteria is returned
-        result.Should().HaveCount(1);
-        result[0].PrinterName.Should().Be("qp4-1");
+        // Assert - the nozzle filter still excludes; material only orders (issue #3947).
+        result.Select(r => r.PrinterName).Should().Equal("qp4-1", "qp4-3");
         result[0].NozzleDiameter.Should().BeApproximately(0.4, 0.01);
         result[0].SupportedMaterials.Should().Contain("PCTG");
     }
@@ -616,6 +615,64 @@ public class JobQueueServiceTests
         // Assert - no compatible printer → null returned, job NOT created
         result.Should().BeNull();
         _mockRepo.Verify(x => x.AddAsync(It.IsAny<PrintJob>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AddJobToQueueAsync_WhenNoPrinterSupportsMaterial_StillAssignsAPrinter()
+    {
+        // Issue #3947: SupportedMaterials never excludes a printer from queue admission.
+        var gcodeFile = new GcodeFile { Id = Guid.NewGuid(), FileName = "abs.gcode" };
+        Printer printer = new PrinterBuilder().AsOnlineAndReady().Build();
+        printer.Toolheads = new List<Toolhead>
+        {
+            new() { Id = Guid.NewGuid(), Name = "Primary", IsPrimary = true, SupportedMaterials = new[] { "PLA" } },
+        };
+        var request = new QueuePrintJobDto
+        {
+            GcodeFileId = gcodeFile.Id,
+            RequiredMaterialType = "ABS",
+            Priority = 0,
+        };
+        _mockDataService.Setup(x => x.GetGcodeFileAsync(request.GcodeFileId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(gcodeFile);
+        _mockDataService.Setup(x => x.GetAvailablePrintersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer> { printer });
+
+        JobQueuePrintJobDto? result = await _sut.AddJobToQueueAsync(request, null, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.AssignedPrinterId.Should().Be(printer.Id);
+    }
+
+    [Fact]
+    public async Task AddJobToQueueAsync_WhenOnePrinterSupportsMaterial_PrefersThatPrinter()
+    {
+        var gcodeFile = new GcodeFile { Id = Guid.NewGuid(), FileName = "abs.gcode" };
+        Printer mismatched = new PrinterBuilder().AsOnlineAndReady().Build();
+        mismatched.Toolheads = new List<Toolhead>
+        {
+            new() { Id = Guid.NewGuid(), Name = "Primary", IsPrimary = true, SupportedMaterials = new[] { "PLA" } },
+        };
+        Printer supporting = new PrinterBuilder().AsOnlineAndReady().Build();
+        supporting.Toolheads = new List<Toolhead>
+        {
+            new() { Id = Guid.NewGuid(), Name = "Primary", IsPrimary = true, SupportedMaterials = new[] { "ABS" } },
+        };
+        var request = new QueuePrintJobDto
+        {
+            GcodeFileId = gcodeFile.Id,
+            RequiredMaterialType = "ABS",
+            Priority = 0,
+        };
+        _mockDataService.Setup(x => x.GetGcodeFileAsync(request.GcodeFileId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(gcodeFile);
+        _mockDataService.Setup(x => x.GetAvailablePrintersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer> { mismatched, supporting });
+
+        JobQueuePrintJobDto? result = await _sut.AddJobToQueueAsync(request, null, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.AssignedPrinterId.Should().Be(supporting.Id);
     }
 
     [Fact]

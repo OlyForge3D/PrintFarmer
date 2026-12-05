@@ -124,7 +124,6 @@ public class PrintersControllerShowExternalSpoolTests : IClassFixture<CustomWebA
     }
 
     private sealed record Snapshot(
-        int? PrinterSpoolId,
         string? PrinterMaterial,
         long ConfigurationRevision,
         (int Index, int? SpoolId, string? Material, string? Color)[] Toolheads,
@@ -147,7 +146,6 @@ public class PrintersControllerShowExternalSpoolTests : IClassFixture<CustomWebA
         toolheads.Should().NotBeEmpty();
         spools.Should().NotBeEmpty();
         return new Snapshot(
-            printer.CurrentSpoolId,
             printer.CurrentMaterial,
             printer.ConfigurationRevision,
             toolheads,
@@ -184,7 +182,6 @@ public class PrintersControllerShowExternalSpoolTests : IClassFixture<CustomWebA
         };
         if (withSpoolAssignments)
         {
-            printer.CurrentSpoolId = 41;
             printer.CurrentMaterial = "PLA";
         }
 

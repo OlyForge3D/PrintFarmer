@@ -79,7 +79,6 @@ public class FilamentCoverageServiceTests
                     foreach (int spoolId in printer.Toolheads
                         .Where(t => t.CurrentSpoolId.HasValue)
                         .Select(t => t.CurrentSpoolId!.Value)
-                        .Concat(printer.CurrentSpoolId.HasValue ? [printer.CurrentSpoolId.Value] : [])
                         .Distinct())
                     {
                         SpoolmanSpoolDto? spool = await spoolMock.Object.GetSpoolByIdAsync(spoolId, ct);
@@ -1203,28 +1202,6 @@ public class FilamentCoverageServiceTests
             "T1 has queued demand but no spool bound — must be Unknown even though the active job does not use it");
         t1.StatusReason.Should().Be("no-spool-assigned");
         cov.Status.Should().Be(FilamentCoverageStatus.Unknown);
-    }
-
-    [Fact]
-    public async Task PrimaryToolhead_UsesLegacyPrinterSpoolBinding_WhenToolheadBindingIsEmpty()
-    {
-        (FilamentCoverageService svc, AppDbContext db, Mock<ISpoolmanService> spool, _) =
-            BuildService(liveProgress: 0);
-        Printer p = SeedPrinter(db, "legacy", T(0, spoolId: null, primary: true));
-        p.CurrentSpoolId = 42;
-        p.CurrentMaterial = "PLA";
-        GcodeFile g = Gcode(estimatedTotalGrams: 50, requiredMaterial: "PLA");
-        db.GcodeFiles.Add(g);
-        db.PrintJobs.Add(Job(p.Id, PrintJobStatus.Printing, g));
-        _ = await db.SaveChangesAsync();
-        spool.Setup(s => s.GetSpoolByIdAsync(42, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Spool(42, remainingG: 100));
-
-        ToolheadCoverageDto slot = (await svc.GetForPrinterAsync(p.Id, CancellationToken.None))!.Toolheads.Single();
-
-        slot.SpoolId.Should().Be(42);
-        slot.Material.Should().Be("PLA");
-        slot.Status.Should().Be(FilamentCoverageStatus.Covers);
     }
 
     [Fact]
