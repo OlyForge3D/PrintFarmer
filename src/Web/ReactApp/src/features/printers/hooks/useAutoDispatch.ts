@@ -205,12 +205,29 @@ function reviewedMutationError(
   );
 }
 
+export const READY_DISPATCH_TIMEOUT_MESSAGE =
+  'The printer is taking longer than expected to accept the job. PrintFarmer will keep checking — refresh in a minute before retrying.';
+
+function isClientTimeout(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { isTimeout?: unknown }).isTimeout === true
+  );
+}
+
 async function handleMutationError(
   queryClient: QueryClient,
   error: unknown,
   fallback: string,
-  printerId?: string
+  printerId?: string,
+  timeoutMessage?: string
 ) {
+  if (timeoutMessage && isClientTimeout(error)) {
+    // The hand-off is still in progress with an unknown outcome, not a failure.
+    toast.warning(timeoutMessage, { duration: 8000 });
+    return;
+  }
   const status = mutationErrorStatus(error);
   if (status === 412 || status === 428) {
     // Force a genuinely fresh fetch rather than reusing whatever background
@@ -455,7 +472,8 @@ export function useConfirmBedClear() {
         qc,
         error,
         'Failed to acknowledge the clear bed. Review the printer and confirm again.',
-        printerId
+        printerId,
+        READY_DISPATCH_TIMEOUT_MESSAGE
       );
     },
   });
@@ -510,7 +528,9 @@ export function useAutoDispatchReadyFlow(
     setChallenge(null);
     if (result.dispatchReconciliationPending) {
       toast.warning(
-        `Dispatch submitted for "${result.nextJob.name}" to ${printerName}; awaiting printer reconciliation.`,
+        printerName
+          ? `Print sent to ${printerName}; waiting for the printer to confirm it started.`
+          : 'Print sent; waiting for the printer to confirm it started.',
         { duration: 8000 }
       );
       onDispatchInitiated?.(result);

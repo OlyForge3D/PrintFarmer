@@ -354,12 +354,23 @@ public class AutoDispatchService(
     IJobDispatchService? jobDispatchService = null,
     TimeProvider? timeProvider = null,
     IFilamentCoverageSpoolResolver? spoolResolver = null,
-    IPrinterStatusSnapshotReader? statusReader = null) : IAutoDispatchService
+    IPrinterStatusSnapshotReader? statusReader = null,
+    IDetachedReadyDispatchRunner? readyDispatchRunner = null,
+    TimeSpan? readyDispatchHandoffWindow = null) : IAutoDispatchService
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
+    /// <summary>
+    /// How long the ready request waits for the printer to accept the upload before
+    /// returning a pending (202) hand-off. Kept well below the clients' request timeouts.
+    /// </summary>
+    public static readonly TimeSpan DefaultReadyDispatchHandoffWindow = TimeSpan.FromSeconds(10);
+
+    private readonly TimeSpan _readyDispatchHandoffWindow =
+        readyDispatchHandoffWindow ?? DefaultReadyDispatchHandoffWindow;
+
     private const string ReadyGateLogPrefix = "[AutoDispatchReadyGate]";
-    private const string AutoDispatchStateChangedEventName = "autodispatchstatechanged";
+    public const string AutoDispatchStateChangedEventName = "autodispatchstatechanged";
     private const string AutoDispatchReadyWebhookEventName = "printer.autodispatch_ready";
     private const string AutoDispatchPendingWebhookEventName = "printer.autodispatch_pending";
 
@@ -796,17 +807,72 @@ public class AutoDispatchService(
             nextJob.RowVersion ??
             throw new InvalidOperationException(
                 "The reviewed job revision is required for ready dispatch."));
-        QueuedPrintJobDto dispatched;
-        try
-        {
-            dispatched = await jobDispatchService.DispatchBedClearConfirmedJobAsync(
+        bool detached = readyDispatchRunner is not null;
+        Task<QueuedPrintJobDto> dispatchTask = detached
+            ? readyDispatchRunner!.StartAsync(
+                nextJob.Id,
+                printerId,
+                actorSubject,
+                reviewedJobETag,
+                reviewedDispatchStateVersion,
+                authorization)
+            : jobDispatchService.DispatchBedClearConfirmedJobAsync(
                 nextJob.Id,
                 printerId,
                 actorSubject,
                 reviewedJobETag,
                 reviewedDispatchStateVersion,
                 authorization,
-                ct);
+                CancellationToken.None);
+
+        if (detached)
+        {
+            using CancellationTokenSource handoffTimer = new();
+            Task handoff = Task.Delay(
+                _readyDispatchHandoffWindow,
+                _timeProvider,
+                handoffTimer.Token);
+            Task first = await Task.WhenAny(dispatchTask, handoff);
+            await handoffTimer.CancelAsync();
+            if (first != dispatchTask)
+            {
+                logger.LogInformation(
+                    ReadyGateLogPrefix + " Ready dispatch for printer {PrinterId}, job {JobId} is still uploading after {HandoffWindow}; handing off for reconciliation",
+                    printerId,
+                    nextJob.Id,
+                    _readyDispatchHandoffWindow);
+                db.ChangeTracker.Clear();
+                readyDispatchRunner!.ObserveAfterHandoff(dispatchTask, nextJob.Id, printerId);
+                Printer pendingPrinter = await db.Printers
+                    .Include(candidate => candidate.DispatchState)
+                    .AsNoTracking()
+                    .SingleAsync(candidate => candidate.Id == printerId, ct);
+
+                // Reveal job details only once the background dispatch has committed
+                // its claim of this job for printerId; until then keep them redacted.
+                bool claimCommitted = await db.PrintJobs
+                    .AsNoTracking()
+                    .AnyAsync(
+                        job => job.Id == nextJob.Id && job.AssignedPrinterId == printerId,
+                        ct);
+                return new AutoDispatchReadyResult
+                {
+                    Status = await BuildStatusDtoAsync(pendingPrinter, ct),
+                    NextJob = BuildNextJobDto(nextJob, jobAssignedToPrinter: claimCommitted),
+                    FilamentCheck = filamentCheck,
+                    FilamentCheckETag = filamentCheckETag,
+                    DispatchInitiated = true,
+                    FilamentOverrideApplied = authorization.OverrideApproved,
+                    DispatchOutcome = null,
+                    DispatchReconciliationPending = true,
+                };
+            }
+        }
+
+        QueuedPrintJobDto dispatched;
+        try
+        {
+            dispatched = await dispatchTask;
         }
         catch (FilamentCheckChangedException ex)
         {
@@ -844,7 +910,19 @@ public class AutoDispatchService(
                 $"The ready dispatch was not accepted by the printer (outcome: {outcome}).");
         }
 
-        AutoDispatchStatusDto status = await BuildStatusDtoAsync(printer, ct);
+        if (detached)
+        {
+            // The dispatch committed through a separate scope; drop stale tracked state.
+            db.ChangeTracker.Clear();
+        }
+
+        Printer statusPrinter = detached
+            ? await db.Printers
+                .Include(candidate => candidate.DispatchState)
+                .AsNoTracking()
+                .SingleAsync(candidate => candidate.Id == printerId, ct)
+            : printer;
+        AutoDispatchStatusDto status = await BuildStatusDtoAsync(statusPrinter, ct);
         await hub.Clients.Group(AuthorizedHubGroups.Printer(printerId))
             .SendAsync(AutoDispatchStateChangedEventName, status, ct);
 

@@ -388,6 +388,7 @@ vi.mock('sonner', () => ({
     loading: vi.fn(() => 'toast-id'),
     success: vi.fn(),
     error: vi.fn(),
+    dismiss: vi.fn(),
   },
 }));
 
@@ -2290,6 +2291,27 @@ describe('NewSliceJobPage', () => {
       expect(toast.success).toHaveBeenCalled();
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+    });
+
+    it('dismisses the loading toast when the page unmounts mid-fetch (#3944)', async () => {
+      let resolveFetch: (value: unknown) => void = () => {};
+      const fetchSpy = vi.fn(() => new Promise((resolve) => { resolveFetch = resolve; }));
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const { unmount } = await renderAndOpenUrlTab();
+
+      fireEvent.change(screen.getByLabelText('File URL'), {
+        target: { value: 'https://example.com/model.stl' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Use URL' }));
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+      expect(toast.loading).toHaveBeenCalled();
+
+      unmount();
+      resolveFetch({ ok: false, status: 404 });
+
+      await waitFor(() => expect(toast.dismiss).toHaveBeenCalledWith('toast-id'));
+      expect(toast.error).not.toHaveBeenCalled();
     });
 
     it('shows an error toast and adds nothing to the plate for an unreachable URL', async () => {

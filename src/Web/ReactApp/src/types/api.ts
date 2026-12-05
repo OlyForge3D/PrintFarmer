@@ -2573,6 +2573,8 @@ export interface ApiError {
   data?: unknown;
   /** True when the underlying error was an axios error. */
   isAxiosError?: boolean;
+  /** True when the request was abandoned by the client-side timeout. */
+  isTimeout?: boolean;
 }
 
 export interface SetupBootstrapResponse {
