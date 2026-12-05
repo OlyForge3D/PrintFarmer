@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { QueryClient, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { generateUUID } from '@/utils/uuid';
+import { stableBedClearIdempotencyKey } from '@/features/printers/utils/bedClearIdempotencyKey';
 import {
   getAutoDispatchStatus,
   setAutoDispatchEnabled,
@@ -158,18 +158,6 @@ function requireStatusEtag(
 ): string {
   if (!value) throw new Error(`${label} is unavailable; refresh and review again.`);
   return value;
-}
-
-function stableBedClearIdempotencyKey(status: AutoDispatchStatus): string {
-  const jobId = status.nextJobId ?? 'missing';
-  const jobEtag = status.nextJobETag ?? 'missing';
-  const dispatchEtag = status.dispatchStateETag ?? 'missing';
-  const storageKey = `printfarmer:bed-clear:${jobId}:${jobEtag}:${dispatchEtag}`;
-  const existing = localStorage.getItem(storageKey);
-  if (existing) return existing;
-  const created = generateUUID();
-  localStorage.setItem(storageKey, created);
-  return created;
 }
 
 export type ConfirmBedClearResult =
@@ -437,7 +425,11 @@ export function useConfirmBedClear() {
           dispatchStateETag,
           expectedPrinterConfigRevision:
             status.nextJobPrinterConfigRevision,
-          idempotencyKey: stableBedClearIdempotencyKey(status),
+          idempotencyKey: stableBedClearIdempotencyKey(
+            status.nextJobId,
+            status.nextJobETag,
+            status.dispatchStateETag
+          ),
         });
       if (result.kind !== 'accepted' && result.kind !== 'replayed') {
         throw reviewedMutationError(
