@@ -37,8 +37,9 @@ are not moved in this phase.</Description>
     <!-- TasksController uses IValidator<CreateManualTaskDto> directly. Farm.Web.Api
          references FluentValidation.AspNetCore (which pulls in this core package
          transitively), but that ProjectReference points the other way (Api -> this
-         module), so it must be referenced directly here too. Version pinned to the
-         one FluentValidation.AspNetCore 11.3.1 currently resolves to solution-wide. -->
+         module), so it must be referenced directly here too. Keep this version on the
+         same FluentValidation 12.x line that FluentValidation.DependencyInjectionExtensions
+         (Farm.Modules.Printers) resolves to solution-wide. -->
     <PackageReference Include="FluentValidation" Version="12.2.0" />
     <PackageReference Include="Refit.HttpClientFactory" Version="15.2.0" />
   </ItemGroup>
