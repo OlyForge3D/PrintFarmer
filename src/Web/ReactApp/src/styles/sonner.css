@@ -1,9 +1,63 @@
+/*
+ * Sonner toast theming (#3944). Every variant maps to --pf-* tokens so toasts
+ * follow the active PrintFarmer theme; AppToaster sets data-sonner-theme.
+ */
 html [data-sonner-toaster][data-sonner-theme='light'],
 html [data-sonner-toaster][data-sonner-theme='dark'] {
+  font-family: inherit;
+  --border-radius: var(--pf-radius-lg);
+  --normal-bg: var(--pf-bg-1);
+  --normal-bg-hover: var(--pf-bg-2);
+  --normal-border: var(--pf-border);
+  --normal-border-hover: var(--pf-border);
+  --normal-text: var(--pf-text-primary);
   --success-bg: var(--pf-success-bg);
   --success-border: var(--pf-success-border);
   --success-text: var(--pf-success-fg);
+  --info-bg: var(--pf-info-bg);
+  --info-border: var(--pf-info-border);
+  --info-text: var(--pf-info-fg);
   --warning-bg: var(--pf-warning-bg);
   --warning-border: var(--pf-warning-border);
   --warning-text: var(--pf-warning-text);
+  --error-bg: var(--pf-error-bg);
+  --error-border: var(--pf-error-border);
+  --error-text: var(--pf-error-text);
+  /* Close button sits on the top-right corner (LTR); RTL mirrors it below. */
+  --toast-close-button-start: unset;
+  --toast-close-button-end: 0;
+  --toast-close-button-transform: translate(35%, -35%);
+}
+
+html [data-sonner-toaster][dir='rtl'] {
+  --toast-close-button-start: 0;
+  --toast-close-button-end: unset;
+  --toast-close-button-transform: translate(-35%, -35%);
+}
+
+html [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-description] {
+  color: var(--pf-text-secondary);
+}
+
+html [data-sonner-toaster] [data-sonner-toast][data-rich-colors='true'][data-styled='true'] [data-description] {
+  color: inherit;
+}
+
+/* 24px minimum target (WCAG 2.5.8); glyph stays Sonner's currentColor X. */
+html [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-close-button] {
+  width: 24px;
+  height: 24px;
+}
+
+html [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-close-button]:hover {
+  background: var(--pf-bg-2);
+}
+
+/* currentColor keeps the ring at text contrast (>= 7:1) in every theme. */
+html [data-sonner-toaster] [data-sonner-toast]:focus-visible,
+html [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-close-button]:focus-visible,
+html [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-button]:focus-visible {
+  box-shadow: none;
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
