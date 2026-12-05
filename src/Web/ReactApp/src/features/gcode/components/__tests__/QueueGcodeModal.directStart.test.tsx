@@ -92,7 +92,7 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
 
-    expect(await screen.findByText('printer_busy: Printer is busy.')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('printer_busy: Printer is busy.');
     expect(screen.getByRole('button', { name: /Start Print Now/ })).toBeEnabled();
     expect(screen.queryByText('Print job dispatched to printer')).not.toBeInTheDocument();
   });

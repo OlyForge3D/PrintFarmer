@@ -391,7 +391,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
           </div>
 
           {successState.startError && (
-            <div className="mt-4 text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
+            <div role="alert" className="mt-4 text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
               {successState.startError}
             </div>
           )}

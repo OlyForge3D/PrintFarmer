@@ -553,10 +553,13 @@ public partial class DispatchScorer(
         // Slice target is a hard requirement (issue #3947): G-code sliced for another model must
         // never be dispatched to this printer. A G-code PrinterGroup assignment supersedes the
         // model check (the group is the operator's explicit compatibility declaration).
-        if (IsSlicedForDifferentModel(printer, job.GcodeFile))
+        if (modelScore is { IsHardRequirement: true, Score: 0 })
         {
             eliminated = true;
-            eliminationReasons.Add("G-code was sliced for a different printer model");
+            if (modelScore.EliminationReason is not null)
+            {
+                eliminationReasons.Add(modelScore.EliminationReason);
+            }
         }
 
         // Factor 10: Printer Group (hard elimination)
@@ -1228,6 +1231,13 @@ public partial class DispatchScorer(
         {
             // No data — neutral score
             return new FactorScore("ModelMatch", 70, WeightModelMatch, 70 * WeightModelMatch, false);
+        }
+
+        // Hard failing factor so compatibility summaries agree with dispatch elimination.
+        if (IsSlicedForDifferentModel(printer, gcode))
+        {
+            return new FactorScore("ModelMatch", 0, WeightModelMatch, 0, true,
+                "G-code was sliced for a different printer model");
         }
 
         // Exact model match

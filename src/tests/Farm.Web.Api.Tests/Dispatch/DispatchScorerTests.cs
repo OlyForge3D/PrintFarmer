@@ -567,6 +567,8 @@ public class DispatchScorerTests : IDisposable
 
         score.Eliminated.Should().BeTrue();
         score.EliminationReasons.Should().Contain("G-code was sliced for a different printer model");
+        score.ScoreBreakdown["ModelMatch"].Should().Match<FactorScore>(
+            f => f.IsHardRequirement && f.Score == 0, "compatibility summaries read hard zero factors");
     }
 
     [Theory]

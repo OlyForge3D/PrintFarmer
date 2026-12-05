@@ -4851,9 +4851,9 @@ public class PrintersService(
             toolhead.CurrentFilamentColor = spool?.ColorHex ?? null;
             toolhead.UpdatedAt = DateTime.UtcNow;
             clearedPrimary = ClearSupersededPrimarySpool(p, toolhead);
-            p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
-            p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
 
+            // Spool binding is operational state; topology changes (staged gates) still bump
+            // ConfigurationRevision via AppDbContext, but a bind must not fence bed-clear acks.
             stagedOverride = StageOverrideAudit(
                 overrideAudit,
                 id,
@@ -5269,9 +5269,8 @@ public class PrintersService(
             toolhead.CurrentFilamentColor = null;
             toolhead.UpdatedAt = DateTime.UtcNow;
             _ = ClearSupersededPrimarySpool(p, toolhead);
-            p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
-            p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
 
+            // Clearing a spool is operational state and must not fence bed-clear acks.
             await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);
 
             _logger.LogInformation(

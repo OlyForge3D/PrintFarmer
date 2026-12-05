@@ -304,6 +304,50 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
     }
 
     [Fact]
+    public async Task SetToolheadSpoolAsync_ExistingToolhead_DoesNotBumpConfigurationRevision()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        var spoolman = new Mock<ISpoolmanService>();
+        _ = spoolman
+            .Setup(s => s.GetSpoolByIdAsync(200, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(200, "Red PETG", "PETG", 800, "#FF0000", false, FilamentName: "Red PETG"));
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db,
+            [printer],
+            CreateStatusCache(spoolman.Object, TimeProvider.System),
+            spoolmanService: spoolman.Object);
+        long revisionBefore = printer.ConfigurationRevision;
+
+        CommandResult result = await service.SetToolheadSpoolAsync(
+            printer.Id, 0, 200, null, SpoolBindPolicy.Direct, CancellationToken.None);
+
+        result.Success.Should().BeTrue(result.Message);
+        printer.Toolheads.Single().CurrentSpoolId.Should().Be(200);
+        _ = await db.SaveChangesAsync();
+        printer.ConfigurationRevision.Should().Be(
+            revisionBefore, "toolhead spool bind must not invalidate bed-clear acknowledgements");
+    }
+
+    [Fact]
+    public async Task ClearToolheadSpoolAsync_ExistingToolhead_DoesNotBumpConfigurationRevision()
+    {
+        Printer printer = CreatePrinterWithPrimaryToolheadSpool(110);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db, [printer], CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System));
+        long revisionBefore = printer.ConfigurationRevision;
+
+        CommandResult result = await service.ClearToolheadSpoolAsync(printer.Id, 0, CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        printer.Toolheads.Single().CurrentSpoolId.Should().BeNull();
+        _ = await db.SaveChangesAsync();
+        printer.ConfigurationRevision.Should().Be(
+            revisionBefore, "toolhead spool unload must not invalidate bed-clear acknowledgements");
+    }
+
+    [Fact]
     public async Task SetActiveSpoolAsync_PrinterWithoutToolheads_CreatesPrimaryToolheadAndPreservesColorHash()
     {
         Printer printer = CreatePrinter(spoolId: 0);
@@ -525,6 +569,9 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
             .ReturnsAsync((Guid id, CancellationToken _) => printers.SingleOrDefault(p => p.Id == id));
         _ = printersRepository
             .Setup(r => r.FindByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => printers.SingleOrDefault(p => p.Id == id));
+        _ = printersRepository
+            .Setup(r => r.FindByIdWithToolheadsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid id, CancellationToken _) => printers.SingleOrDefault(p => p.Id == id));
         _ = printersRepository
             .Setup(r => r.FindToolheadsByCurrentSpoolIdAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
