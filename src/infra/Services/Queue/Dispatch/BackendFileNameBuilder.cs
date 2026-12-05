@@ -100,7 +100,7 @@ internal static class BackendFileNameBuilder
             index += consumed;
         }
 
-        string sanitized = sanitizedBuilder.ToString();
+        string sanitized = sanitizedBuilder.ToString().TrimStart(' ');
         string extension = Path.GetExtension(sanitized);
         string stem = Path.GetFileNameWithoutExtension(sanitized);
         if (extension.Length == 0)

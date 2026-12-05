@@ -113,6 +113,14 @@ public sealed class BackendFileNameBuilderTests
         BackendFileNameBuilder.FitsPrusaLink(name).Should().BeTrue();
     }
 
+    [Fact]
+    public void Build_PrusaLinkLeadingSpaces_AreTrimmed()
+    {
+        string name = BackendFileNameBuilder.Build(Guid.NewGuid(), "  cube.gcode", PrinterBackend.PrusaLink);
+
+        name.Should().Be("cube.gcode");
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("   ")]
