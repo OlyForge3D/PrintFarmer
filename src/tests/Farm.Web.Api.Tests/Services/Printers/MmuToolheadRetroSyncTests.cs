@@ -728,4 +728,61 @@ public class MmuToolheadRetroSyncTests : IAsyncLifetime
             preserved.CurrentMaterial.Should().Be(material);
         }
     }
+
+    /// <summary>
+    /// #3947: a single-gate MMU printer whose non-source primary still holds a migrated legacy
+    /// spool A must not resurface A through the resolver's primary fallback once a gate binding
+    /// supersedes it — neither after binding B nor after clearing the gate again.
+    /// </summary>
+    [Fact]
+    public async Task GateSpoolMutations_ClearMigratedSpoolOnNonSourcePrimary_SoItCannotResurface()
+    {
+        Printer printer = await SeedMmuPrinterWithGatesAsync(gateCount: 1, name: "Single Gate MMU");
+        Toolhead primary = await _dbContext.Toolheads
+            .SingleAsync(t => t.PrinterId == printer.Id && t.IsPrimary);
+        primary.CurrentSpoolId = 501;
+        primary.CurrentMaterial = "PLA";
+        await _dbContext.SaveChangesAsync();
+
+        (await _printersService.SetToolheadSpoolAsync(printer.Id, 1, spoolId: 502, CancellationToken.None))
+            .Success.Should().BeTrue();
+
+        List<Toolhead> afterBind = await LoadToolheadsAsync(printer.Id);
+        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(afterBind).Should().Be(502);
+        afterBind.Single(t => t.IsPrimary).CurrentSpoolId.Should().BeNull();
+
+        (await _printersService.ClearToolheadSpoolAsync(printer.Id, 1, CancellationToken.None))
+            .Success.Should().BeTrue();
+
+        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(await LoadToolheadsAsync(printer.Id))
+            .Should().BeNull("the migrated spool on the primary was superseded by the gate binding");
+    }
+
+    /// <summary>
+    /// #3947: clearing a gate directly (without a prior bind) also supersedes the migrated primary spool.
+    /// </summary>
+    [Fact]
+    public async Task ClearToolheadSpoolAsync_ClearsMigratedSpoolOnNonSourcePrimary()
+    {
+        Printer printer = await SeedMmuPrinterWithGatesAsync(gateCount: 1, name: "Single Gate MMU Clear");
+        Toolhead primary = await _dbContext.Toolheads
+            .SingleAsync(t => t.PrinterId == printer.Id && t.IsPrimary);
+        primary.CurrentSpoolId = 601;
+        await _dbContext.SaveChangesAsync();
+
+        (await _printersService.ClearToolheadSpoolAsync(printer.Id, 1, CancellationToken.None))
+            .Success.Should().BeTrue();
+
+        PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(await LoadToolheadsAsync(printer.Id)).Should().BeNull();
+    }
+
+    private async Task<List<Toolhead>> LoadToolheadsAsync(Guid printerId)
+    {
+        await using AsyncServiceScope readScope = _factory.Services.CreateAsyncScope();
+        AppDbContext readDb = readScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await readDb.Toolheads.AsNoTracking()
+            .Where(t => t.PrinterId == printerId)
+            .OrderBy(t => t.Index)
+            .ToListAsync();
+    }
 }

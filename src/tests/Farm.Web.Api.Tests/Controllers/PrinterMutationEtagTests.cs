@@ -63,13 +63,21 @@ public sealed class PrinterMutationEtagTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
-    public async Task LegacyActiveSpoolClear_ClearsPrinterScalarAndReturnsRevisionUsableByNextWrite()
+    public async Task LegacyActiveSpoolClear_ClearsToolheadSpoolAndReturnsRevisionUsableByNextWrite()
     {
         using (IServiceScope scope = _factory.Services.CreateScope())
         {
             AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            Printer printer = (await db.Printers.FindAsync(_printerId))!;
-            printer.CurrentSpoolId = 42;
+            db.Toolheads.Add(new Toolhead
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = _printerId,
+                Name = "Extruder 1",
+                Index = 0,
+                IsPrimary = true,
+                ToolheadType = ToolheadType.Physical,
+                CurrentSpoolId = 42,
+            });
             await db.SaveChangesAsync();
         }
 
@@ -91,12 +99,15 @@ public sealed class PrinterMutationEtagTests : IAsyncLifetime, IDisposable
         cleared.StatusCode.Should().Be(HttpStatusCode.OK, clearBody);
         string clearEtag = cleared.Headers.ETag?.Tag
             ?? throw new InvalidOperationException($"Successful active-spool clear omitted ETag. Body: {clearBody}");
-        clearEtag.Should().NotBe(reviewedEtag);
+        // Spool bind/clear is operational state and must not bump ConfigurationRevision
+        // (which fences bed-clear acknowledgements), so the revision token is unchanged.
+        clearEtag.Should().Be(reviewedEtag);
 
         using (IServiceScope scope = _factory.Services.CreateScope())
         {
             AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            (await db.Printers.FindAsync(_printerId))!.CurrentSpoolId.Should().BeNull();
+            (await db.Toolheads.SingleAsync(toolhead => toolhead.PrinterId == _printerId))
+                .CurrentSpoolId.Should().BeNull();
         }
 
         // A subsequent revision-checked mutation proves the clear response token
@@ -185,7 +196,6 @@ public sealed class PrinterMutationEtagTests : IAsyncLifetime, IDisposable
         using IServiceScope scope = _factory.Services.CreateScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         Printer printer = (await db.Printers.FindAsync(_printerId))!;
-        printer.CurrentSpoolId.Should().BeNull();
         printer.ZOffsetMm.Should().BeNull();
         (await db.Toolheads.CountAsync(toolhead =>
             toolhead.PrinterId == _printerId &&

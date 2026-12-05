@@ -43,7 +43,8 @@ import { queryClient } from '@/services/queryClient';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Route, Routes, Navigate, useLocation, Outlet } from 'react-router';
 import { AppRouterProvider } from '@/common/router/AppRouterProvider';
-import { Toaster, toast } from 'sonner';
+import { toast } from 'sonner';
+import { AppToaster } from '@/common/components/AppToaster';
 import './App.css';
 
 const LazyPrinterDashboard = lazy(() =>
@@ -395,7 +396,7 @@ function App() {
             <QueryClientProvider client={queryClient}>
               <SlicerUIProvider>
                 <SetupWizard onComplete={handleSetupComplete} />
-                <Toaster position="top-right" richColors />
+                <AppToaster />
               </SlicerUIProvider>
             </QueryClientProvider>
           </AuthProvider>
@@ -417,7 +418,7 @@ function App() {
                   </AdminNavPinsProvider>
                 </AppRouterProvider>
                 <ReactQueryDevtools initialIsOpen={false} />
-                <Toaster position="top-right" richColors />
+                <AppToaster />
               </SlicerProvider>
             </SlicerUIProvider>
           </QueryClientProvider>

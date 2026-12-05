@@ -35,7 +35,6 @@ vi.mock('@/features/queue/components/JobDetailsModal', () => ({ default: () => n
 vi.mock('@/features/queue/components/QueueHistoryTab', () => ({ default: () => null }));
 vi.mock('@/features/queue/components/DispatchLogTab', () => ({ default: () => null }));
 vi.mock('@/features/queue/components/QueueTimelineTab', () => ({ default: () => null }));
-vi.mock('@/features/queue/components/SpoolValidationModal', () => ({ SpoolValidationModal: () => null }));
 vi.mock('@/features/queue/components/AutoDispatchGlobalToggle', () => ({
   AutoDispatchGlobalToggle: () => null,
 }));

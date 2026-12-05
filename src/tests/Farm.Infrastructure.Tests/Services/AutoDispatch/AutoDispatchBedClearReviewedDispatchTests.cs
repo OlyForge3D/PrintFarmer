@@ -181,56 +181,39 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
         """);
 
     [Fact]
-    public async Task MarkReady_InsufficientFilamentOverrideConfirmed_DispatchesReviewedJobOnce()
+    public async Task MarkReady_InsufficientFilament_DispatchesReviewedJobOnceWithoutOverride()
     {
+        // Issue #3947: insufficient remaining weight is advisory and never holds a standard job.
         (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 0);
-        SetupAcceptedDispatch(job, printer, expectOverride: true);
+        SetupAcceptedDispatch(job, printer, expectOverride: false);
         AutoDispatchService service = CreateService();
         byte[] reviewedDispatchVersion = printer.DispatchState!.RowVersion!.ToArray();
 
-        AutoDispatchReadyResult challenge = await service.MarkReadyAsync(
+        AutoDispatchReadyResult result = await service.MarkReadyAsync(
             printer.Id,
             reviewedDispatchVersion);
 
-        challenge.DispatchInitiated.Should().BeFalse();
-        challenge.RequiresFilamentOverride.Should().BeTrue();
-        challenge.FilamentCheck!.Sufficient.Should().BeFalse();
-        challenge.FilamentCheck.Outcome.Should().NotBe(FilamentCheckOutcome.Compatible);
-        _management.VerifyNoOtherCalls();
-
-        AutoDispatchReadyResult result = await ConfirmOverrideAsync(
-            service,
-            printer,
-            job,
-            reviewedDispatchVersion,
-            challenge);
-
         result.DispatchInitiated.Should().BeTrue();
-        result.FilamentOverrideApplied.Should().BeTrue();
+        result.RequiresFilamentOverride.Should().BeFalse();
+        result.FilamentOverrideApplied.Should().BeFalse();
+        result.FilamentCheck!.Sufficient.Should().BeFalse();
+        result.FilamentCheck.Outcome.Should().Be(FilamentCheckOutcome.Incompatible);
         VerifyDispatchedOnce(job);
 
-        // Replaying the same consent after dispatch must not dispatch twice.
-        Func<Task> replay = () => ConfirmOverrideAsync(
-            service,
-            printer,
-            job,
-            reviewedDispatchVersion,
-            challenge);
-        await replay.Should().ThrowAsync<QueueRevisionConflictException>();
+        // Replaying the same ready confirmation after dispatch must not dispatch twice.
+        Func<Task> replay = () => service.MarkReadyAsync(printer.Id, reviewedDispatchVersion);
+        await replay.Should().ThrowAsync<Exception>();
         VerifyDispatchedOnce(job);
     }
 
     [Theory]
     [InlineData("maintenance")]
     [InlineData("not available")]
-    public async Task MarkReady_OverrideConfirmed_OtherAvailabilityGateStillRejects(string condition)
+    public async Task MarkReady_InsufficientFilament_OtherAvailabilityGateStillRejects(string condition)
     {
-        (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 0);
+        (Printer printer, PrintJob _) = await SeedPendingReadyAsync(remainingGrams: 0);
         AutoDispatchService service = CreateService();
         byte[] reviewedDispatchVersion = printer.DispatchState!.RowVersion!.ToArray();
-        AutoDispatchReadyResult challenge = await service.MarkReadyAsync(
-            printer.Id,
-            reviewedDispatchVersion);
         if (condition == "maintenance")
         {
             printer.InMaintenance = true;
@@ -242,12 +225,7 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
 
         await _db.SaveChangesAsync();
 
-        Func<Task> act = () => ConfirmOverrideAsync(
-            service,
-            printer,
-            job,
-            reviewedDispatchVersion,
-            challenge);
+        Func<Task> act = () => service.MarkReadyAsync(printer.Id, reviewedDispatchVersion);
 
         (await act.Should().ThrowAsync<InvalidOperationException>())
             .Which.Message.Should().Contain(condition)
@@ -257,33 +235,18 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
     }
 
     [Fact]
-    public async Task MarkReady_OverrideConfirmed_NonFilamentCompatibilityGateStillRejects()
+    public async Task MarkReady_InsufficientFilament_NonFilamentCompatibilityGateStillRejects()
     {
         (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 0);
         AutoDispatchService service = CreateService();
         byte[] reviewedDispatchVersion = printer.DispatchState!.RowVersion!.ToArray();
-        AutoDispatchReadyResult challenge = await service.MarkReadyAsync(
-            printer.Id,
-            reviewedDispatchVersion);
         job.RequiredNozzleDiameter = 0.8m;
-        _db.Toolheads.Add(new Toolhead
-        {
-            Id = Guid.NewGuid(),
-            PrinterId = printer.Id,
-            Name = "T0",
-            Index = 0,
-            IsPrimary = true,
-            NozzleDiameter = 0.4,
-            CurrentMaterial = "ASA",
-        });
+        Toolhead primary = printer.Toolheads.Single(toolhead => toolhead.Index == 0);
+        primary.NozzleDiameter = 0.4;
+        primary.CurrentMaterial = "ASA";
         await _db.SaveChangesAsync();
 
-        Func<Task> act = () => ConfirmOverrideAsync(
-            service,
-            printer,
-            job,
-            reviewedDispatchVersion,
-            challenge);
+        Func<Task> act = () => service.MarkReadyAsync(printer.Id, reviewedDispatchVersion);
 
         (await act.Should().ThrowAsync<Exception>())
             .Which.Message.Should().NotContain("waiting for bed clear confirmation");
@@ -292,23 +255,15 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
     }
 
     [Fact]
-    public async Task MarkReady_OverrideWithStaleDispatchState_IsRejectedWithoutDispatch()
+    public async Task MarkReady_WithStaleDispatchState_IsRejectedWithoutDispatch()
     {
-        (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 0);
+        (Printer printer, PrintJob _) = await SeedPendingReadyAsync(remainingGrams: 0);
         AutoDispatchService service = CreateService();
         byte[] reviewedDispatchVersion = printer.DispatchState!.RowVersion!.ToArray();
-        AutoDispatchReadyResult challenge = await service.MarkReadyAsync(
-            printer.Id,
-            reviewedDispatchVersion);
         printer.DispatchState.QueueRevision++;
         await _db.SaveChangesAsync();
 
-        Func<Task> act = () => ConfirmOverrideAsync(
-            service,
-            printer,
-            job,
-            reviewedDispatchVersion,
-            challenge);
+        Func<Task> act = () => service.MarkReadyAsync(printer.Id, reviewedDispatchVersion);
 
         await act.Should().ThrowAsync<Exception>();
         _management.VerifyNoOtherCalls();
@@ -316,27 +271,27 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
     }
 
     [Fact]
-    public async Task MarkReady_OverrideAfterFilamentConditionsChange_RequiresNewReview()
+    public async Task MarkReady_LegacyOverrideWithStaleFilamentReview_StillDispatchesWithoutOverride()
     {
+        // The filament review version is no longer a dispatch precondition for standard jobs.
         (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 0);
+        SetupAcceptedDispatch(job, printer, expectOverride: false);
         AutoDispatchService service = CreateService();
         byte[] reviewedDispatchVersion = printer.DispatchState!.RowVersion!.ToArray();
-        AutoDispatchReadyResult challenge = await service.MarkReadyAsync(
-            printer.Id,
-            reviewedDispatchVersion);
         SetupSpool(remainingGrams: 40);
 
-        AutoDispatchReadyResult result = await ConfirmOverrideAsync(
-            service,
-            printer,
-            job,
+        AutoDispatchReadyResult result = await service.MarkReadyAsync(
+            printer.Id,
             reviewedDispatchVersion,
-            challenge);
+            confirmFilamentOverride: true,
+            actorSubject: ActorSubject,
+            expectedOverrideJobVersion: job.RowVersion,
+            expectedFilamentCheckVersion: new byte[32]);
 
-        result.DispatchInitiated.Should().BeFalse();
-        result.FilamentCheckChanged.Should().BeTrue();
-        result.FilamentCheckETag.Should().NotBe(challenge.FilamentCheckETag);
-        _management.VerifyNoOtherCalls();
+        result.DispatchInitiated.Should().BeTrue();
+        result.FilamentCheckChanged.Should().BeFalse();
+        result.FilamentOverrideApplied.Should().BeFalse();
+        VerifyDispatchedOnce(job);
     }
 
     [Fact]
@@ -496,20 +451,6 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
         VerifyDispatchedOnce(job);
     }
 
-    private Task<AutoDispatchReadyResult> ConfirmOverrideAsync(
-        AutoDispatchService service,
-        Printer printer,
-        PrintJob job,
-        byte[] reviewedDispatchVersion,
-        AutoDispatchReadyResult challenge) =>
-        service.MarkReadyAsync(
-            printer.Id,
-            reviewedDispatchVersion,
-            confirmFilamentOverride: true,
-            actorSubject: ActorSubject,
-            expectedOverrideJobVersion: job.RowVersion,
-            expectedFilamentCheckVersion: Convert.FromBase64String(challenge.FilamentCheckETag!));
-
     private void SetupAcceptedDispatch(PrintJob job, Printer printer, bool expectOverride) =>
         _management
             .Setup(service => service.DispatchReviewedJobAsync(
@@ -615,8 +556,16 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
             IsEnabled = true,
             IsAvailable = true,
             CurrentMaterial = "ASA",
-            CurrentSpoolId = SpoolId,
         };
+        printer.Toolheads.Add(new Toolhead
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            Name = "Extruder 1",
+            Index = 0,
+            IsPrimary = true,
+            CurrentSpoolId = SpoolId,
+        });
         _db.AddRange(manufacturer, model, printer);
         await _db.SaveChangesAsync();
         printer.DispatchState = new PrinterDispatchState

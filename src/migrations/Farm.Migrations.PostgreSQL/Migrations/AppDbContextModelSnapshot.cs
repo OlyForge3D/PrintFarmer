@@ -6070,9 +6070,6 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<string>("CurrentMaterial")
                         .HasColumnType("text");
 
-                    b.Property<int?>("CurrentSpoolId")
-                        .HasColumnType("integer");
-
                     b.Property<DateTime?>("DateAcquired")
                         .HasColumnType("timestamp with time zone");
 

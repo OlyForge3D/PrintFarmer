@@ -45,7 +45,7 @@ public sealed class SdcpPollingServiceSensorTests : IDisposable
     {
         _unitOfWork.Setup(u => u.Printers).Returns(_printersRepository.Object);
         _printersRepository
-            .Setup(r => r.FindByIdAsync(_printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(_printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = _printerId, Name = "Centauri", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         Mock<IServiceProvider> serviceProvider = new(MockBehavior.Loose);

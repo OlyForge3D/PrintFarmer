@@ -618,7 +618,7 @@ public interface ISupportsSpoolman
 
 /// <summary>
 /// Capability interface for status clients whose backends do not have native Spoolman integration.
-/// These backends rely on PrintFarmer's database (Printer.CurrentSpoolId) as the source of truth
+/// These backends rely on PrintFarmer's database (the toolhead's CurrentSpoolId) as the source of truth
 /// for spool assignments, with spool details fetched from the central Spoolman instance.
 /// </summary>
 /// <remarks>
@@ -632,7 +632,7 @@ public interface IManagedSpoolProvider
     /// Resolves spool info from PrintFarmer's database and central Spoolman instance.
     /// Returns null if no spool is assigned or Spoolman is unavailable.
     /// </summary>
-    /// <param name="printer">The printer entity with CurrentSpoolId from the database</param>
+    /// <param name="printer">The printer entity with its toolheads (loaded spool) from the database</param>
     /// <param name="ct">Cancellation token</param>
     Task<PrinterSpoolInfoDto?> GetManagedSpoolInfoAsync(Printer printer, CancellationToken ct);
 }

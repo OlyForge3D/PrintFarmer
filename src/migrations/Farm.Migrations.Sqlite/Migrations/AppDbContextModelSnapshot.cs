@@ -6049,9 +6049,6 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<string>("CurrentMaterial")
                         .HasColumnType("TEXT");
 
-                    b.Property<int?>("CurrentSpoolId")
-                        .HasColumnType("INTEGER");
-
                     b.Property<DateTime?>("DateAcquired")
                         .HasColumnType("TEXT");
 

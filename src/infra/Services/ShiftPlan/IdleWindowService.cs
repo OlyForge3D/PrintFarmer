@@ -301,7 +301,7 @@ public sealed class IdleWindowService : IIdleWindowService
                 continue;
             }
 
-            if (printerScore.TotalScore >= minScore)
+            if (printerScore.ThresholdScore >= minScore)
             {
                 // A conclusive positive match short-circuits regardless of any
                 // earlier scorer failure — we do not need certainty about every

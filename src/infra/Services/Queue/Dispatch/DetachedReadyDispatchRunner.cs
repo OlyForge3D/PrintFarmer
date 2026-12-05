@@ -1,9 +1,11 @@
 ﻿using System.Collections.Concurrent;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PrintQueue;
+using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.SignalR;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -49,6 +51,7 @@ public sealed class DetachedReadyDispatchRunner(
     IServiceScopeFactory scopeFactory,
     ILogger<DetachedReadyDispatchRunner> logger,
     IHostApplicationLifetime? lifetime = null,
+    IHttpContextAccessor? httpContextAccessor = null,
     TimeSpan? shutdownDrainTimeout = null) : IDetachedReadyDispatchRunner, IHostedService
 {
     public static readonly TimeSpan DefaultShutdownDrainTimeout = TimeSpan.FromSeconds(5);
@@ -103,6 +106,7 @@ public sealed class DetachedReadyDispatchRunner(
         FilamentOverrideAuthorization? filamentOverride)
     {
         CancellationToken stopping = lifetime?.ApplicationStopping ?? CancellationToken.None;
+        string? correlationId = CaptureCorrelationId();
         Task<QueuedPrintJobDto> dispatch = Task.Run(RunAsync, CancellationToken.None);
         long dispatchId = Interlocked.Increment(ref _nextDispatchId);
         _inFlight[dispatchId] = dispatch;
@@ -115,11 +119,15 @@ public sealed class DetachedReadyDispatchRunner(
         // Expected in-window failures are reported by the caller; this only keeps the
         // exception observed. Post-handoff failures are logged by ObserveAfterHandoff.
         _ = dispatch.ContinueWith(
-            failed => logger.LogDebug(
-                failed.Exception,
-                "Detached ready dispatch faulted for job {JobId} on printer {PrinterId}",
-                jobId,
-                printerId),
+            failed =>
+            {
+                using IDisposable? logScope = BeginLogScope(jobId, printerId, correlationId);
+                logger.LogDebug(
+                    failed.Exception,
+                    "Detached ready dispatch faulted for job {JobId} on printer {PrinterId}",
+                    jobId,
+                    printerId);
+            },
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
@@ -128,6 +136,7 @@ public sealed class DetachedReadyDispatchRunner(
 
         async Task<QueuedPrintJobDto> RunAsync()
         {
+            using IDisposable? logScope = BeginLogScope(jobId, printerId, correlationId);
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             IJobDispatchService dispatcher =
                 scope.ServiceProvider.GetRequiredService<IJobDispatchService>();
@@ -144,10 +153,12 @@ public sealed class DetachedReadyDispatchRunner(
 
     public void ObserveAfterHandoff(Task<QueuedPrintJobDto> dispatch, Guid jobId, Guid printerId)
     {
+        string? correlationId = CaptureCorrelationId();
         _ = ObserveAsync();
 
         async Task ObserveAsync()
         {
+            using IDisposable? logScope = BeginLogScope(jobId, printerId, correlationId);
             try
             {
 #pragma warning disable VSTHRD003 // dispatch was started by this runner's StartAsync, not a foreign context
@@ -192,5 +203,24 @@ public sealed class DetachedReadyDispatchRunner(
                     printerId);
             }
         }
+    }
+
+    // Captured while the originating request is still active; the detached work outlives it.
+    private string? CaptureCorrelationId() =>
+        CorrelationIdResolver.Resolve(httpContextAccessor?.HttpContext);
+
+    private IDisposable? BeginLogScope(Guid jobId, Guid printerId, string? correlationId)
+    {
+        Dictionary<string, object?> scope = new()
+        {
+            ["JobId"] = jobId,
+            ["PrinterId"] = printerId,
+        };
+        if (!string.IsNullOrWhiteSpace(correlationId))
+        {
+            scope[CorrelationIdResolver.ScopeKey] = correlationId;
+        }
+
+        return logger.BeginScope(scope);
     }
 }

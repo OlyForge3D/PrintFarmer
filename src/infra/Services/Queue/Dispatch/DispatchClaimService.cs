@@ -25,9 +25,7 @@ public sealed class DispatchClaimService(
     IPrinterTelemetryFreshnessPolicy telemetryFreshnessPolicy,
     IStoredGcodeIntegrityVerifier? integrityVerifier = null,
     IQueueResourceAuthorizationService? resourceAuthorization = null,
-    ISpoolmanService? spoolmanService = null,
-    TimeProvider? timeProvider = null,
-    IFilamentCoverageSpoolResolver? spoolResolver = null) : IDispatchClaimService
+    TimeProvider? timeProvider = null) : IDispatchClaimService
 {
     private static readonly HashSet<string> ExplicitIdleStates = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -50,8 +48,6 @@ public sealed class DispatchClaimService(
     private readonly IQueueResourceAuthorizationService? _resourceAuthorization =
         resourceAuthorization;
 
-    private readonly ISpoolmanService? _spoolmanService = spoolmanService;
-    private readonly IFilamentCoverageSpoolResolver? _spoolResolver = spoolResolver;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />
@@ -128,41 +124,9 @@ public sealed class DispatchClaimService(
                 dispatchState.RowVersion);
         }
 
-        bool fenceReviewedFilamentEvidence = false;
-        if (request.FilamentOverride is { } filamentReview)
-        {
-            FilamentCheckResult currentCheck =
-                await FilamentPreflightEvaluator.CheckAsync(
-                    printer,
-                    printer.Toolheads.ToList(),
-                    job,
-                    _spoolResolver,
-                    _spoolmanService,
-                    _logger,
-                    ct);
-            byte[] currentVersion =
-                FilamentPreflightEvaluator.ComputeVersion(currentCheck);
-            bool printerRevisionChanged =
-                printer.RowVersion is null ||
-                !filamentReview.PrinterRowVersion.SequenceEqual(
-                    printer.RowVersion);
-            bool filamentEvidenceChanged =
-                !CryptographicOperations.FixedTimeEquals(
-                    filamentReview.FilamentCheckVersion,
-                    currentVersion);
-            if (printerRevisionChanged || filamentEvidenceChanged)
-            {
-                return DispatchClaimResult.FilamentCheckChanged(
-                    "The printer spool assignment or filament evidence changed. Review the current filament warning before dispatching.",
-                    currentCheck,
-                    currentVersion,
-                    job.RowVersion,
-                    dispatchState.RowVersion);
-            }
-
-            fenceReviewedFilamentEvidence = true;
-        }
-
+        // Spool/material state is advisory for every job kind (issue #3947): reviewed filament
+        // evidence never fences a claim, so a spool change between review and claim never stops
+        // a dispatch. Job, dispatch-state and hardware fences still apply.
         DispatchClaimResult? printerGate = EvaluatePrinterGates(printer, dispatchState, request.PrinterId);
         if (printerGate is not null)
         {
@@ -380,31 +344,12 @@ public sealed class DispatchClaimService(
             return filamentGate;
         }
 
-        if (job.JobKind == JobKind.FilamentCalibration)
-        {
-            DispatchClaimResult? pinnedSpoolGate = await EvaluatePinnedSpoolAsync(job, printer, ct);
-            if (pinnedSpoolGate is not null)
-            {
-                await WriteDeniedAuditAsync(request, pinnedSpoolGate, job, dispatchState, ct);
-                return pinnedSpoolGate;
-            }
-        }
-
+        // Calibration no longer requires an exact pinned spool (issue #3947); untracked
+        // calibration prints run without spool attribution.
         if (job.BlockedReasonCode == JobBlockedReasonCode.FilamentCheckFailed)
         {
             job.BlockedReasonCode = null;
             job.BlockedReasonJson = null;
-        }
-
-        if (fenceReviewedFilamentEvidence)
-        {
-            FilamentOverrideAuthorization review = request.FilamentOverride!;
-            _db.Entry(printer)
-                .Property(candidate => candidate.Revision)
-                .OriginalValue = RevisionETag.Decode(review.PrinterRowVersion);
-            _db.Entry(printer)
-                .Property(candidate => candidate.CurrentSpoolId)
-                .IsModified = true;
         }
 
         int attemptNumber = await _db.QueueDispatchAttempts
@@ -622,49 +567,6 @@ public sealed class DispatchClaimService(
             byte[]? currentDispatchRevision = currentDispatchRevisionValue.HasValue
                 ? RevisionETag.EncodeBytes(currentDispatchRevisionValue.Value)
                 : null;
-            bool jobRevisionStillMatches =
-                request.ExpectedJobRowVersion is not { Length: > 0 } ||
-                request.ExpectedJobRowVersion.SequenceEqual(
-                    currentJobRevision ?? []);
-            bool dispatchRevisionStillMatches =
-                request.ExpectedDispatchStateRowVersion is not { Length: > 0 } ||
-                request.ExpectedDispatchStateRowVersion.SequenceEqual(
-                    currentDispatchRevision ?? []);
-            if (fenceReviewedFilamentEvidence &&
-                jobRevisionStillMatches &&
-                dispatchRevisionStillMatches)
-            {
-                Printer? currentPrinter = await _db.Printers
-                    .AsNoTracking()
-                    .Include(candidate => candidate.Toolheads)
-                    .FirstOrDefaultAsync(
-                        candidate => candidate.Id == request.PrinterId,
-                        ct);
-                PrintJob? currentJob = await _db.PrintJobs
-                    .AsNoTracking()
-                    .Include(candidate => candidate.GcodeFile)
-                    .FirstOrDefaultAsync(
-                        candidate => candidate.Id == request.JobId,
-                        ct);
-                if (currentPrinter is not null && currentJob is not null)
-                {
-                    FilamentCheckResult currentCheck =
-                        await FilamentPreflightEvaluator.CheckAsync(
-                            currentPrinter,
-                            currentPrinter.Toolheads.ToList(),
-                            currentJob,
-                            _spoolResolver,
-                            _spoolmanService,
-                            _logger,
-                            ct);
-                    return DispatchClaimResult.FilamentCheckChanged(
-                        "The printer spool assignment changed while dispatch was being claimed. Review the current filament warning before retrying.",
-                        currentCheck,
-                        FilamentPreflightEvaluator.ComputeVersion(currentCheck),
-                        currentJobRevision,
-                        currentDispatchRevision);
-                }
-            }
 
             return DispatchClaimResult.PreconditionFailed(
                 "concurrency_conflict",
@@ -1887,67 +1789,6 @@ public sealed class DispatchClaimService(
         }
 
         return (null, command);
-    }
-
-    private async Task<DispatchClaimResult?> EvaluatePinnedSpoolAsync(
-        PrintJob job,
-        Printer printer,
-        CancellationToken ct)
-    {
-        if (!job.PinnedSpoolId.HasValue)
-        {
-            return DispatchClaimResult.Fail(
-                "filament_spool_missing",
-                "Calibration dispatch requires an exact pinned physical spool.");
-        }
-
-        Spool? spool = await _db.Spools
-            .AsNoTracking()
-            .SingleOrDefaultAsync(candidate => candidate.Id == job.PinnedSpoolId.Value, ct);
-        if (spool is null ||
-            !spool.InUse ||
-            spool.AssignedPrinterId != printer.Id)
-        {
-            return DispatchClaimResult.Fail(
-                "filament_spool_mismatch",
-                "The exact pinned physical spool is not loaded on the assigned printer.");
-        }
-
-        if (!string.Equals(
-                spool.Material,
-                job.RequiredMaterialType,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            return DispatchClaimResult.Fail(
-                "filament_material_mismatch",
-                "The exact pinned spool material no longer matches the queued job.");
-        }
-
-        if (string.IsNullOrWhiteSpace(job.PinnedFilamentSku) ||
-            string.IsNullOrWhiteSpace(job.PinnedFilamentLotNumber) ||
-            !string.Equals(
-                spool.Sku,
-                job.PinnedFilamentSku,
-                StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(
-                spool.LotNumber,
-                job.PinnedFilamentLotNumber,
-                StringComparison.Ordinal))
-        {
-            return DispatchClaimResult.Fail(
-                "filament_spool_identity_mismatch",
-                "The physical spool SKU or lot no longer matches the pinned calibration identity.");
-        }
-
-        if (job.EstimatedFilamentUsage is > 0 &&
-            spool.WeightGrams < job.EstimatedFilamentUsage.Value)
-        {
-            return DispatchClaimResult.Fail(
-                "filament_insufficient",
-                "The exact pinned spool no longer contains enough filament for the job.");
-        }
-
-        return null;
     }
 
     private static void ClearAcknowledgement(PrinterDispatchState dispatchState)

@@ -3720,8 +3720,43 @@ public sealed class MoonrakerSubscriptionService(
         }
 
         PrinterSpoolInfoDto? info = await GetSpoolInfoAsync(serverUrl, ct);
+        if (info is not { HasActiveSpool: true })
+        {
+            // Moonraker's Spoolman reports no active spool (or is unavailable): the toolhead-assigned
+            // managed spool must still populate spoolInfo rather than being masked (HICKS-3948-03).
+            info = await GetManagedSpoolInfoAsync(printerId, ct) ?? info;
+        }
+
         _spoolInfoCache[printerId] = (info, DateTime.UtcNow);
         return info;
+    }
+
+    /// <summary>
+    /// Resolves the PrintFarmer-managed spool loaded on the printer's toolheads.
+    /// </summary>
+    /// <param name="printerId">The ID of the printer.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The managed spool information, or null when none is assigned or lookup fails.</returns>
+    private async Task<PrinterSpoolInfoDto?> GetManagedSpoolInfoAsync(Guid printerId, CancellationToken ct)
+    {
+        try
+        {
+            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+            ManagedSpoolProviderHelper? spoolProvider = scope.ServiceProvider.GetService<ManagedSpoolProviderHelper>();
+            if (spoolProvider is null)
+            {
+                return null;
+            }
+
+            IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+            Printer? printer = await unitOfWork.Printers.FindByIdWithToolheadsReadOnlyAsync(printerId, ct);
+            return printer is null ? null : await spoolProvider.GetManagedSpoolInfoAsync(printer, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Failed to resolve managed spool info for printer {PrinterId}", printerId);
+            return null;
+        }
     }
 
     /// <summary>

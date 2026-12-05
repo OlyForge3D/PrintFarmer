@@ -307,7 +307,7 @@ public partial class DispatchScorer(
                 if (!failsConstraint)
                 {
                     compatible++;
-                    if (!score.Eliminated && score.TotalScore >= minimumScoreThreshold)
+                    if (!score.Eliminated && score.ThresholdScore >= minimumScoreThreshold)
                     {
                         ready++;
                     }
@@ -486,18 +486,10 @@ public partial class DispatchScorer(
             }
         }
 
-        // Factor 1: Material Match
+        // Factor 1: Material Match (advisory, issue #3947 — ranks but never eliminates)
         string? requiredMaterial = job.RequiredMaterialType ?? job.GcodeFile?.RequiredMaterial;
         FactorScore materialScore = ScoreMaterialMatch(printer, requiredMaterial, clusterMateNames);
         breakdown["MaterialMatch"] = materialScore;
-        if (materialScore is { IsHardRequirement: true, Score: 0 })
-        {
-            eliminated = true;
-            if (materialScore.EliminationReason is not null)
-            {
-                eliminationReasons.Add(materialScore.EliminationReason);
-            }
-        }
 
         // Factor 1b: Per-Tool Loadout (issue #711, F6). One explainable factor per required
         // tool from #710 toolRequirements, cross-referenced with per-toolhead loaded-spool
@@ -544,35 +536,31 @@ public partial class DispatchScorer(
         FactorScore volumeScore = ScoreBuildVolume(printer, job.GcodeFile);
         breakdown["BuildVolume"] = volumeScore;
 
-        // Factor 4: Enclosure Requirement
+        // Factor 4: Enclosure (advisory, issue #3947)
         FactorScore enclosureScore = ScoreEnclosure(printer, requiredFilament);
         breakdown["Enclosure"] = enclosureScore;
-        if (enclosureScore is { IsHardRequirement: true, Score: 0 })
-        {
-            eliminated = true;
-            if (enclosureScore.EliminationReason is not null)
-            {
-                eliminationReasons.Add(enclosureScore.EliminationReason);
-            }
-        }
 
-        // Factor 5: Nozzle Hardness
+        // Factor 5: Nozzle Hardness (advisory, issue #3947)
         FactorScore hardnessScore = ScoreNozzleHardness(printer, requiredFilament);
         breakdown["NozzleHardness"] = hardnessScore;
-        if (hardnessScore is { IsHardRequirement: true, Score: 0 })
-        {
-            eliminated = true;
-            if (hardnessScore.EliminationReason is not null)
-            {
-                eliminationReasons.Add(hardnessScore.EliminationReason);
-            }
-        }
 
         // Factor 6: Printer Model Match
         // Updated: Uses PrinterGroup hard-elimination when GcodeFile has a group assigned.
         // If gcode has a PrinterGroupId, the candidate MUST be in that group or be eliminated.
         FactorScore modelScore = ScoreModelMatch(printer, job.GcodeFile);
         breakdown["ModelMatch"] = modelScore;
+
+        // Slice target is a hard requirement (issue #3947): G-code sliced for another model must
+        // never be dispatched to this printer. A G-code PrinterGroup assignment supersedes the
+        // model check (the group is the operator's explicit compatibility declaration).
+        if (modelScore is { IsHardRequirement: true, Score: 0 })
+        {
+            eliminated = true;
+            if (modelScore.EliminationReason is not null)
+            {
+                eliminationReasons.Add(modelScore.EliminationReason);
+            }
+        }
 
         // Factor 10: Printer Group (hard elimination)
         FactorScore groupScore = ScorePrinterGroup(printer, job.GcodeFile);
@@ -609,11 +597,22 @@ public partial class DispatchScorer(
 
         // Calculate weighted average: Σ(score × weight) / Σ(weights)
         double totalScore = 0;
+        double eligibilityScore = 0;
         if (!eliminated)
         {
             double weightedSum = breakdown.Values.Sum(f => f.WeightedScore);
             double totalWeight = breakdown.Values.Sum(f => f.Weight);
             totalScore = totalWeight > 0 ? weightedSum / totalWeight : 0;
+
+            // Material, loaded-spool and hardware-for-material factors only rank printers;
+            // they must never push an otherwise eligible printer below the configured
+            // minimum score threshold (issue #3947). The eligibility score treats those
+            // factors as fully satisfied, so it equals TotalScore for a matching printer and
+            // only neutralises their penalties for a mismatched one.
+            double eligibilitySum = breakdown.Sum(pair => IsAdvisoryFilamentFactor(pair.Key)
+                ? pair.Value.Weight * 100
+                : pair.Value.WeightedScore);
+            eligibilityScore = totalWeight > 0 ? eligibilitySum / totalWeight : 0;
         }
 
         return new DispatchScore(
@@ -622,8 +621,15 @@ public partial class DispatchScorer(
             Math.Round(totalScore, 2),
             breakdown,
             eliminated,
-            eliminationReasons);
+            eliminationReasons)
+        {
+            EligibilityScore = Math.Round(eligibilityScore, 2),
+        };
     }
+
+    private static bool IsAdvisoryFilamentFactor(string factorName) =>
+        factorName is "MaterialMatch" or "Enclosure" or "NozzleHardness" or "ColorMatch"
+        || factorName.StartsWith("PerToolLoadout.", StringComparison.Ordinal);
 
     private static FactorScore ScoreAvailability(Printer printer, bool bedClearConfirmed)
     {
@@ -1012,7 +1018,7 @@ public partial class DispatchScorer(
         if (!string.IsNullOrWhiteSpace(printer.CurrentMaterial)
             && string.Equals(printer.CurrentMaterial, requiredMaterial, StringComparison.OrdinalIgnoreCase))
         {
-            return new FactorScore("MaterialMatch", 100, WeightMaterialMatch, 100 * WeightMaterialMatch, true);
+            return new FactorScore("MaterialMatch", 100, WeightMaterialMatch, 100 * WeightMaterialMatch, false);
         }
 
         // Check if printer's loaded material is a cluster mate (equivalent material)
@@ -1020,7 +1026,7 @@ public partial class DispatchScorer(
             && clusterMateNames.Count > 0
             && clusterMateNames.Contains(printer.CurrentMaterial))
         {
-            return new FactorScore("MaterialMatch", 85, WeightMaterialMatch, 85 * WeightMaterialMatch, true);
+            return new FactorScore("MaterialMatch", 85, WeightMaterialMatch, 85 * WeightMaterialMatch, false);
         }
 
         if (printer.Toolheads.Any(t =>
@@ -1028,7 +1034,7 @@ public partial class DispatchScorer(
             !string.IsNullOrWhiteSpace(t.CurrentMaterial) &&
             string.Equals(t.CurrentMaterial, requiredMaterial, StringComparison.OrdinalIgnoreCase)))
         {
-            return new FactorScore("MaterialMatch", 100, WeightMaterialMatch, 100 * WeightMaterialMatch, true);
+            return new FactorScore("MaterialMatch", 100, WeightMaterialMatch, 100 * WeightMaterialMatch, false);
         }
 
         if (clusterMateNames.Count > 0 &&
@@ -1037,7 +1043,7 @@ public partial class DispatchScorer(
                 !string.IsNullOrWhiteSpace(t.CurrentMaterial) &&
                 clusterMateNames.Contains(t.CurrentMaterial)))
         {
-            return new FactorScore("MaterialMatch", 85, WeightMaterialMatch, 85 * WeightMaterialMatch, true);
+            return new FactorScore("MaterialMatch", 85, WeightMaterialMatch, 85 * WeightMaterialMatch, false);
         }
 
         // Check toolhead supported materials
@@ -1048,7 +1054,7 @@ public partial class DispatchScorer(
         if (anyToolheadSupports)
         {
             // Printer can handle the material but doesn't have it loaded
-            return new FactorScore("MaterialMatch", 50, WeightMaterialMatch, 50 * WeightMaterialMatch, true);
+            return new FactorScore("MaterialMatch", 50, WeightMaterialMatch, 50 * WeightMaterialMatch, false);
         }
 
         // Check toolhead supported materials via cluster equivalence
@@ -1059,7 +1065,7 @@ public partial class DispatchScorer(
 
             if (anyToolheadSupportsCluster)
             {
-                return new FactorScore("MaterialMatch", 45, WeightMaterialMatch, 45 * WeightMaterialMatch, true);
+                return new FactorScore("MaterialMatch", 45, WeightMaterialMatch, 45 * WeightMaterialMatch, false);
             }
         }
 
@@ -1069,7 +1075,7 @@ public partial class DispatchScorer(
 
         if (modelSupports)
         {
-            return new FactorScore("MaterialMatch", 40, WeightMaterialMatch, 40 * WeightMaterialMatch, true);
+            return new FactorScore("MaterialMatch", 40, WeightMaterialMatch, 40 * WeightMaterialMatch, false);
         }
 
         // Check printer model's supported filament types via cluster equivalence
@@ -1080,7 +1086,7 @@ public partial class DispatchScorer(
 
             if (modelSupportsCluster)
             {
-                return new FactorScore("MaterialMatch", 35, WeightMaterialMatch, 35 * WeightMaterialMatch, true);
+                return new FactorScore("MaterialMatch", 35, WeightMaterialMatch, 35 * WeightMaterialMatch, false);
             }
         }
 
@@ -1088,11 +1094,11 @@ public partial class DispatchScorer(
         if (printer.Toolheads.All(t => t.SupportedMaterials is null or { Length: 0 })
             && (printer.Model?.SupportedFilamentTypes.Count ?? 0) == 0)
         {
-            return new FactorScore("MaterialMatch", 30, WeightMaterialMatch, 30 * WeightMaterialMatch, true);
+            return new FactorScore("MaterialMatch", 30, WeightMaterialMatch, 30 * WeightMaterialMatch, false);
         }
 
         // Has material data but required material isn't in it
-        return new FactorScore("MaterialMatch", 0, WeightMaterialMatch, 0, true,
+        return new FactorScore("MaterialMatch", 0, WeightMaterialMatch, 0, false,
             $"Printer does not support material '{requiredMaterial}'");
     }
 
@@ -1177,10 +1183,10 @@ public partial class DispatchScorer(
         bool hasEnclosure = printer.HasEnclosure || (printer.Model?.HasEnclosure ?? false);
         if (hasEnclosure)
         {
-            return new FactorScore("Enclosure", 100, WeightEnclosure, 100 * WeightEnclosure, true);
+            return new FactorScore("Enclosure", 100, WeightEnclosure, 100 * WeightEnclosure, false);
         }
 
-        return new FactorScore("Enclosure", 0, WeightEnclosure, 0, true,
+        return new FactorScore("Enclosure", 0, WeightEnclosure, 0, false,
             $"Material '{filament.Name}' requires an enclosure but printer has none");
     }
 
@@ -1197,18 +1203,27 @@ public partial class DispatchScorer(
 
         if (hasHardenedNozzle)
         {
-            return new FactorScore("NozzleHardness", 100, WeightNozzleHardness, 100 * WeightNozzleHardness, true);
+            return new FactorScore("NozzleHardness", 100, WeightNozzleHardness, 100 * WeightNozzleHardness, false);
         }
 
         // No nozzle data — can't confirm hardened, treat as unknown (don't eliminate)
         if (printer.Toolheads.All(t => t.NozzleModel is null))
         {
-            return new FactorScore("NozzleHardness", 30, WeightNozzleHardness, 30 * WeightNozzleHardness, true);
+            return new FactorScore("NozzleHardness", 30, WeightNozzleHardness, 30 * WeightNozzleHardness, false);
         }
 
-        return new FactorScore("NozzleHardness", 0, WeightNozzleHardness, 0, true,
+        return new FactorScore("NozzleHardness", 0, WeightNozzleHardness, 0, false,
             $"Material '{filament.Name}' is abrasive but no hardened nozzle found");
     }
+
+    /// <summary>
+    /// True when the G-code names a slice-target model that differs from a printer with a known
+    /// model and no PrinterGroup assignment overrides the model check.
+    /// </summary>
+    internal static bool IsSlicedForDifferentModel(Printer printer, GcodeFile? gcode) =>
+        gcode is { PrinterModelId: { } modelId, PrinterGroupId: null } &&
+        printer.ModelId != Guid.Empty &&
+        modelId != printer.ModelId;
 
     private static FactorScore ScoreModelMatch(Printer printer, GcodeFile? gcode)
     {
@@ -1216,6 +1231,13 @@ public partial class DispatchScorer(
         {
             // No data — neutral score
             return new FactorScore("ModelMatch", 70, WeightModelMatch, 70 * WeightModelMatch, false);
+        }
+
+        // Hard failing factor so compatibility summaries agree with dispatch elimination.
+        if (IsSlicedForDifferentModel(printer, gcode))
+        {
+            return new FactorScore("ModelMatch", 0, WeightModelMatch, 0, true,
+                "G-code was sliced for a different printer model");
         }
 
         // Exact model match

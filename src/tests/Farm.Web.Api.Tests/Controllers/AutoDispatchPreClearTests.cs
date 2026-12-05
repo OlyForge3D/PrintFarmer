@@ -318,7 +318,7 @@ public class AutoDispatchPreClearTests : IClassFixture<CustomWebApplicationFacto
     }
 
     [Fact]
-    public async Task PreClear_WithUnknownFilament_StopsAtPendingReady()
+    public async Task PreClear_WithUnknownFilament_PreConfirmsBedWithoutPendingReady()
     {
         Printer printer = await CreateTestPrinterAsync(autoDispatchEnabled: true);
         await CreateQueuedJobAsync(printer.Id, "queued-job-1", queuePosition: 1);
@@ -327,6 +327,10 @@ public class AutoDispatchPreClearTests : IClassFixture<CustomWebApplicationFacto
             printer.Id,
             "pre-clear");
         preClearResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        AutoDispatchStatusDto? preClearStatus = await preClearResponse.Content.ReadFromJsonAsync<AutoDispatchStatusDto>(JsonOptions);
+        preClearStatus.Should().NotBeNull();
+        preClearStatus!.BedPreConfirmed.Should().BeTrue(
+            "unknown filament never stalls automatic dispatch; tracking is simply off (issue #3947)");
 
         HttpResponseMessage statusResponse = await _client!.GetAsync(
             $"{CurrentRouteBase}/{printer.Id}/status");
@@ -334,8 +338,7 @@ public class AutoDispatchPreClearTests : IClassFixture<CustomWebApplicationFacto
 
         AutoDispatchStatusDto? statusBeforeReady = await statusResponse.Content.ReadFromJsonAsync<AutoDispatchStatusDto>(JsonOptions);
         statusBeforeReady.Should().NotBeNull();
-        statusBeforeReady!.State.Should().Be("PendingReady");
-        statusBeforeReady.BedPreConfirmed.Should().BeFalse();
+        statusBeforeReady!.State.Should().NotBe("PendingReady");
     }
 
     [Fact]

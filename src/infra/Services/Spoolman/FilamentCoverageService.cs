@@ -424,8 +424,7 @@ public class FilamentCoverageService(
         foreach (Toolhead th in toolheads)
         {
             FilamentCoverageSpoolSnapshot? spoolSnapshot = null;
-            int? effectiveSpoolId = th.CurrentSpoolId ?? (th.IsPrimary ? printer.CurrentSpoolId : null);
-            if (effectiveSpoolId is int sid)
+            if (th.CurrentSpoolId is int sid)
             {
                 _ = spoolLookup.TryGetValue(sid, out spoolSnapshot);
             }
@@ -527,7 +526,7 @@ public class FilamentCoverageService(
             (status, reason) = ClassifySlot(
                 spool,
                 spoolSnapshot?.ErrorReason,
-                effectiveSpoolId,
+                th.CurrentSpoolId,
                 activeJob,
                 activeHasKnownMetadata,
                 activeIsMultiToolMissing,
@@ -594,7 +593,7 @@ public class FilamentCoverageService(
             slots.Add(new ToolheadCoverageDto(
                 gcodeIndex ?? th.Index,
                 string.IsNullOrWhiteSpace(th.Name) ? $"Extruder {th.Index + 1}" : th.Name,
-                effectiveSpoolId,
+                th.CurrentSpoolId,
                 loadedMaterial,
                 spool?.ColorHex ?? th.CurrentFilamentColor,
                 remainingGrams,

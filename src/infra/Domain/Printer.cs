@@ -420,8 +420,7 @@ public class Printer : IRevisionedEntity
     [ImportExport(ImportExportTargets.Import)]
     public string? CurrentMaterial { get; set; } // From Spoolman integration
 
-    [ImportExport(ImportExportTargets.Import)]
-    public int? CurrentSpoolId { get; set; } // Spoolman spool ID
+    // The loaded spool lives on Toolhead.CurrentSpoolId only (see PrinterLoadedSpoolResolver).
 
     // Availability
     [ImportExport(ImportExportTargets.Import)]

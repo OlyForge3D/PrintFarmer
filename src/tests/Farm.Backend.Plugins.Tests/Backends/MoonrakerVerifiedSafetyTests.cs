@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Farm.Backend.Plugin.Moonraker;
 using Farm.Infrastructure;
+using Farm.Infrastructure.Contracts.Printers.Moonraker;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Gcode.PrinterFiles;
 using Farm.Infrastructure.Services.Printers;
@@ -55,6 +56,46 @@ public sealed class MoonrakerVerifiedSafetyTests
         Assert.False(PrinterFileIndexPolicy.IsConfirmedIdle(new(status, observedAt), DateTime.UtcNow));
         Assert.Equal(activity == "failure" ? null : activity, status.RawActivityState);
         Assert.Equal(activity != "failure", status.IsOnline);
+    }
+
+    [Fact]
+    public async Task GetPrinterDtoAsync_NativeSpoolmanHasNoActiveSpool_FallsBackToToolheadAssignedSpool()
+    {
+        var client = new Mock<IMoonrakerClient>();
+        client.Setup(c => c.GetCompositeStatusAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrinterCompositeStatus(true, "ready", null, null, null, null, null));
+        client.Setup(c => c.GetSpoolmanStatusAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanStatus { SpoolmanConnected = true });
+        client.Setup(c => c.GetSpoolmanActiveSpoolAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int?)null);
+        PrinterSpoolInfoDto? captured = null;
+        client.Setup(c => c.CreatePrinterDtoAsync(It.IsAny<Printer>(), It.IsAny<PrinterCompositeStatus>(), It.IsAny<PrinterSpoolInfoDto?>(), It.IsAny<CancellationToken>()))
+            .Callback<Printer, PrinterCompositeStatus, PrinterSpoolInfoDto?, CancellationToken>((_, _, spool, _) => captured = spool)
+            .ReturnsAsync((PrinterDto)null!);
+        var breakers = new Mock<ICircuitBreakerService>();
+        breakers.Setup(service => service.GetCircuitBreaker(It.IsAny<string>(), null, null, null))
+            .Returns(new CircuitBreaker());
+        var statusClient = new MoonrakerStatusClient(
+            client.Object,
+            breakers.Object,
+            new ManagedSpoolProviderHelper(Mock.Of<ISpoolmanStatusCache>(), NullLogger<ManagedSpoolProviderHelper>.Instance),
+            NullLogger<MoonrakerStatusClient>.Instance);
+        var printer = new Printer { Id = Guid.NewGuid(), Name = "Toolhead spool fixture", ServerUrl = "http://fixture.invalid", BackendPort = 7125 };
+        printer.Toolheads.Add(new Toolhead
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            Index = 0,
+            IsPrimary = true,
+            ToolheadType = ToolheadType.Physical,
+            CurrentSpoolId = 110,
+        });
+
+        _ = await statusClient.GetPrinterDtoAsync(printer, CancellationToken.None);
+
+        Assert.NotNull(captured);
+        Assert.True(captured!.HasActiveSpool);
+        Assert.Equal(110, captured.ActiveSpoolId);
     }
 
     [Fact]
