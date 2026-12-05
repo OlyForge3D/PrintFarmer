@@ -20,6 +20,14 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         }
     }
 
+    func testScannerTextDoesNotClip() throws {
+        let scan = app.buttons["navigation.scan"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 8))
+        scan.tap()
+        XCTAssertTrue(app.staticTexts["scan.nfc.hint"].waitForExistence(timeout: 8))
+        try app.performAccessibilityAudit(for: .textClipped)
+    }
+
     func testFilamentKeepsContinuousBarcodeIntake() {
         let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
         XCTAssertTrue(filament.exists)

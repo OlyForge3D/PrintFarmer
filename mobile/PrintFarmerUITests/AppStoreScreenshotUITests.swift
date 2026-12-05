@@ -1015,10 +1015,19 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let filters = app.descendants(matching: .any)["inventory.filters"]
         let petg = app.buttons["inventory.filter.material.PETG"]
         try require(filters)
-        try require(petg)
-        for _ in 0..<4 where !filters.frame.contains(petg.frame) {
-            filters.swipeLeft()
+        let more = app.buttons["inventory.filter.more"]
+        if !petg.exists {
+            try require(more)
+            for _ in 0..<4 where !filters.frame.contains(more.frame) {
+                filters.swipeLeft()
+            }
+            try tapRequired(more)
+        } else {
+            for _ in 0..<4 where !filters.frame.contains(petg.frame) {
+                filters.swipeLeft()
+            }
         }
+        try require(petg)
         try tapRequired(petg)
         let spool = app.descendants(matching: .any)["inventory.spool.3"]
         let inventory = app.collectionViews["inventory.spoolList"]

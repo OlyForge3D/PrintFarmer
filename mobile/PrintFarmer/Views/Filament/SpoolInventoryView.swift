@@ -10,6 +10,8 @@ private struct NFCWriteTarget: Identifiable {
 struct SpoolInventoryView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(AppRouter.self) private var router
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var viewModel = SpoolInventoryViewModel()
     @State private var showAddSpool = false
     @State private var showBarcodeIntake = false
@@ -281,9 +283,10 @@ struct SpoolInventoryView: View {
                 $0.localizedCaseInsensitiveCompare(material) == .orderedSame
             }
         }
+        let visibleCount = horizontalSizeClass == .compact && dynamicTypeSize >= .xxxLarge ? 1 : 2
         return Array((preferred + viewModel.availableMaterials.filter { material in
             !preferred.contains { $0.localizedCaseInsensitiveCompare(material) == .orderedSame }
-        }).prefix(2))
+        }).prefix(visibleCount))
     }
 
     private var additionalInventoryMaterials: [String] {

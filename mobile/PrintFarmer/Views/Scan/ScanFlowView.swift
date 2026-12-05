@@ -228,14 +228,15 @@ struct ScanFlowView: View {
             .accessibilityLabel("Scan NFC tag")
             .accessibilityHint("Reads a filament spool tag.")
             .accessibilityIdentifier("scan.nfc")
-            Label(
-                "Read a spool tag to open the spool or add a new one.",
-                systemImage: "wave.3.right"
-            )
+            HStack(alignment: .top) {
+                Image(systemName: "wave.3.right")
+                    .accessibilityHidden(true)
+                Text("Read a spool tag to open the spool or add a new one.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("scan.nfc.hint")
+            }
             .font(.body)
             .foregroundStyle(Color.pfTextPrimary)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("scan.nfc.hint")
         } header: {
             Text("NFC Tags")
         }
