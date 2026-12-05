@@ -96,7 +96,7 @@ internal static class BackendFileNameBuilder
 
             bool unsafeRune = Rune.IsControl(rune) ||
                 (rune.IsBmp && Array.IndexOf(PrusaLinkUnsafeChars, (char)rune.Value) >= 0);
-            _ = unsafeRune ? sanitizedBuilder.Append('_') : sanitizedBuilder.Append(rune.ToString());
+            _ = unsafeRune ? sanitizedBuilder.Append('_') : sanitizedBuilder.Append(safeName, index, consumed);
             index += consumed;
         }
 
