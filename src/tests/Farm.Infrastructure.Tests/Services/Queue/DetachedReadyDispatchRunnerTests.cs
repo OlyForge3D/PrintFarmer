@@ -75,6 +75,116 @@ public sealed class DetachedReadyDispatchRunnerTests
         observed[0].Scope.Should().NotBeSameAs(observed[1].Scope);
     }
 
+    [Fact]
+    public async Task StopAsync_WaitsForCancelledDispatchToFinishClaimCleanup()
+    {
+        using CancellationTokenSource stopping = new();
+        TaskCompletionSource cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource cleanupGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool cleanupRecorded = false;
+        DetachedReadyDispatchRunner runner = CreateRunner(
+            stopping,
+            async token =>
+            {
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelled.TrySetResult();
+#pragma warning disable VSTHRD003 // test-owned completion source
+                    await cleanupGate.Task;
+#pragma warning restore VSTHRD003
+                    Volatile.Write(ref cleanupRecorded, true);
+                    throw;
+                }
+
+                return new QueuedPrintJobDto();
+            },
+            TimeSpan.FromSeconds(30));
+        Task<QueuedPrintJobDto> dispatch =
+            runner.StartAsync(Guid.NewGuid(), Guid.NewGuid(), "user", "etag", [1], null);
+
+        await stopping.CancelAsync();
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Task stop = ((IHostedService)runner).StopAsync(CancellationToken.None);
+        await Task.Delay(100);
+        stop.IsCompleted.Should().BeFalse("shutdown must wait for the cancelled dispatch's claim cleanup");
+
+        cleanupGate.SetResult();
+        await stop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Volatile.Read(ref cleanupRecorded).Should().BeTrue();
+        dispatch.IsCanceled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task StopAsync_ReturnsAtDrainTimeoutWhenDispatchDoesNotFinish()
+    {
+        using CancellationTokenSource stopping = new();
+        TaskCompletionSource<QueuedPrintJobDto> never = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        DetachedReadyDispatchRunner runner = CreateRunner(
+            stopping,
+#pragma warning disable VSTHRD003 // test-owned completion source
+            _ => never.Task,
+#pragma warning restore VSTHRD003
+            TimeSpan.FromMilliseconds(100));
+        Task<QueuedPrintJobDto> dispatch =
+            runner.StartAsync(Guid.NewGuid(), Guid.NewGuid(), "user", "etag", [1], null);
+
+        await stopping.CancelAsync();
+        await ((IHostedService)runner).StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        dispatch.IsCompleted.Should().BeFalse();
+        never.SetResult(new QueuedPrintJobDto());
+    }
+
+    [Fact]
+    public async Task StopAsync_DoesNotWaitForDispatchesThatAlreadyFinished()
+    {
+        using CancellationTokenSource stopping = new();
+        DetachedReadyDispatchRunner runner = CreateRunner(
+            stopping,
+            _ => Task.FromResult(new QueuedPrintJobDto()),
+            TimeSpan.FromSeconds(30));
+        await runner.StartAsync(Guid.NewGuid(), Guid.NewGuid(), "user", "etag", [1], null);
+
+        Task stop = ((IHostedService)runner).StopAsync(CancellationToken.None);
+
+        stop.IsCompletedSuccessfully.Should().BeTrue();
+        await stop;
+    }
+
+    private static DetachedReadyDispatchRunner CreateRunner(
+        CancellationTokenSource stopping,
+        Func<CancellationToken, Task<QueuedPrintJobDto>> dispatch,
+        TimeSpan drainTimeout)
+    {
+        Mock<IHostApplicationLifetime> lifetime = new();
+        lifetime.SetupGet(value => value.ApplicationStopping).Returns(stopping.Token);
+        Mock<IJobDispatchService> dispatcher = new();
+        dispatcher
+            .Setup(value => value.DispatchBedClearConfirmedJobAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<Guid>(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<byte[]>(),
+                It.IsAny<FilamentOverrideAuthorization?>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((Guid _, Guid _, string _, string _, byte[] _, FilamentOverrideAuthorization? _, CancellationToken token) =>
+                dispatch(token));
+        ServiceCollection services = new();
+        services.AddScoped(_ => dispatcher.Object);
+        ServiceProvider root = services.BuildServiceProvider();
+        return new DetachedReadyDispatchRunner(
+            root.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<DetachedReadyDispatchRunner>.Instance,
+            lifetime.Object,
+            shutdownDrainTimeout: drainTimeout);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

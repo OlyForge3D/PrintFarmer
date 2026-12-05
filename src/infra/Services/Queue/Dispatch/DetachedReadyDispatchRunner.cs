@@ -1,4 +1,5 @@
-﻿using Farm.Infrastructure.Domain;
+﻿using System.Collections.Concurrent;
+using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Security;
@@ -34,12 +35,68 @@ public interface IDetachedReadyDispatchRunner
     void ObserveAfterHandoff(Task<QueuedPrintJobDto> dispatch, Guid jobId, Guid printerId);
 }
 
+/// <summary>
+/// Default <see cref="IDetachedReadyDispatchRunner"/>; also a hosted service so shutdown can drain it.
+/// </summary>
+/// <remarks>
+/// Shutdown keeps cancel-and-reconcile semantics (#3942): <c>ApplicationStopping</c> cancels
+/// in-flight dispatches, and <see cref="IHostedService.StopAsync"/> waits, up to
+/// <see cref="DefaultShutdownDrainTimeout"/>, for them to record their claim cleanup
+/// (released before the backend call, <c>Unknown</c> with the printer lease retained after it)
+/// before the process exits. The bound covers only this service's own wait, which starts after
+/// later-registered hosted services stop; reconciliation remains the backstop if the container
+/// is killed first.
+/// </remarks>
 public sealed class DetachedReadyDispatchRunner(
     IServiceScopeFactory scopeFactory,
     ILogger<DetachedReadyDispatchRunner> logger,
     IHostApplicationLifetime? lifetime = null,
-    IHttpContextAccessor? httpContextAccessor = null) : IDetachedReadyDispatchRunner
+    IHttpContextAccessor? httpContextAccessor = null,
+    TimeSpan? shutdownDrainTimeout = null) : IDetachedReadyDispatchRunner, IHostedService
 {
+    public static readonly TimeSpan DefaultShutdownDrainTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly ConcurrentDictionary<long, Task> _inFlight = new();
+    private readonly TimeSpan _shutdownDrainTimeout = shutdownDrainTimeout ?? DefaultShutdownDrainTimeout;
+    private long _nextDispatchId;
+
+    Task IHostedService.StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    async Task IHostedService.StopAsync(CancellationToken cancellationToken)
+    {
+        Task[] pending = _inFlight.Values.ToArray();
+        if (pending.Length == 0)
+        {
+            return;
+        }
+
+        Task all = Task.WhenAll(pending);
+        try
+        {
+#pragma warning disable VSTHRD003 // tasks were started by this runner's StartAsync
+            await all.WaitAsync(_shutdownDrainTimeout, cancellationToken).ConfigureAwait(false);
+#pragma warning restore VSTHRD003
+        }
+        catch (TimeoutException)
+        {
+            logger.LogWarning(
+                "{Count} detached ready dispatch(es) did not finish cleanup within {Timeout}; reconciliation will recover them",
+                pending.Count(task => !task.IsCompleted),
+                _shutdownDrainTimeout);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(
+                "Host shutdown timeout elapsed while waiting for {Count} detached ready dispatch(es); reconciliation will recover them",
+                pending.Count(task => !task.IsCompleted));
+        }
+        catch (Exception) when (all.IsCompleted)
+        {
+            // Cancelled or failed dispatches are expected during shutdown; their outcomes
+            // are already persisted and observed by StartAsync/ObserveAfterHandoff.
+        }
+    }
+
     public Task<QueuedPrintJobDto> StartAsync(
         Guid jobId,
         Guid printerId,
@@ -51,6 +108,13 @@ public sealed class DetachedReadyDispatchRunner(
         CancellationToken stopping = lifetime?.ApplicationStopping ?? CancellationToken.None;
         string? correlationId = CaptureCorrelationId();
         Task<QueuedPrintJobDto> dispatch = Task.Run(RunAsync, CancellationToken.None);
+        long dispatchId = Interlocked.Increment(ref _nextDispatchId);
+        _inFlight[dispatchId] = dispatch;
+        _ = dispatch.ContinueWith(
+            _ => _inFlight.TryRemove(dispatchId, out Task? _),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         // Expected in-window failures are reported by the caller; this only keeps the
         // exception observed. Post-handoff failures are logged by ObserveAfterHandoff.
