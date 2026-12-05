@@ -7065,6 +7065,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         result.Success.Should().BeFalse();
         result.ErrorCode.Should().Be("printer_busy_telemetry");
+        result.ObservedPrinterState.Should().Be("Complete", "the queue page prompts for bed-clear from this field");
     }
 
     [Fact]

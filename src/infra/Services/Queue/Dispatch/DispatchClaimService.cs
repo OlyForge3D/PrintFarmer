@@ -720,7 +720,7 @@ public sealed class DispatchClaimService(
                 $"(observed '{snapshot.Status.State ?? "unknown"}').";
             return DispatchClaimResult.Fail(
                 "printer_busy_telemetry",
-                busyDetail);
+                busyDetail) with { ObservedPrinterState = snapshot.Status.State };
         }
 
         DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
@@ -1655,7 +1655,7 @@ public sealed class DispatchClaimService(
                 $"(observed '{snapshot.Status.State ?? "unknown"}').";
             return DispatchClaimResult.Fail(
                 "printer_busy_telemetry",
-                busyDetail);
+                busyDetail) with { ObservedPrinterState = snapshot.Status.State };
         }
 
         return null;

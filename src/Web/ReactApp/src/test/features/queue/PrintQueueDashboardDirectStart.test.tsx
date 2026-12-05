@@ -215,6 +215,39 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('asks to confirm a clear bed from the production HTTP 400 denial without re-reading status', async () => {
+    dispatchPrintQueueJob.mockResolvedValue({
+      ...busyConflict('Complete'),
+      httpStatus: 400,
+      observedPrinterState: 'Complete',
+    });
+    // A racy status read must not override what the dispatch gate observed.
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Printing' });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+
+    expect(await screen.findByRole('dialog', { name: 'Confirm bed is clear' })).toBeInTheDocument();
+    expect(getPrinterStatus).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('does not prompt when the dispatch gate observed a non-Complete state', async () => {
+    dispatchPrintQueueJob.mockResolvedValue({
+      ...busyConflict('Printing'),
+      httpStatus: 400,
+      observedPrinterState: 'Printing',
+    });
+    getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Complete' });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('printer_busy_telemetry');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(getPrinterStatus).not.toHaveBeenCalled();
+  });
+
   it('acknowledges and starts exactly the reviewed job with fresh revisions on confirm', async () => {
     dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
     getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'complete' });

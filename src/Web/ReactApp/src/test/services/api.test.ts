@@ -6,6 +6,8 @@ import { loadWireContractFixture } from "@/test/wireContracts";
 // Mock axios
 vi.mock("axios", () => ({
   default: {
+    isAxiosError: (error: unknown) =>
+      (error as { isAxiosError?: boolean } | null)?.isAxiosError === true,
     create: vi.fn(() => ({
       get: vi.fn(),
       post: vi.fn(),
@@ -329,6 +331,57 @@ describe("ApiClient", () => {
         );
       }
     );
+
+    const claimDenial400 = () =>
+      Object.assign(new Error("Request failed with status code 400"), {
+        isAxiosError: true,
+        response: {
+          status: 400,
+          data: {
+            error:
+              "printer_busy_telemetry Printer 5811f15c is not idle (observed 'Complete')",
+            errorCode: "printer_busy_telemetry",
+            detail: "Printer 5811f15c is not idle (observed 'Complete')",
+            observedPrinterState: "Complete",
+          },
+        },
+      });
+
+    it.each([
+      ["dispatchPrintQueueJob", (c: ApiClient) => c.dispatchPrintQueueJob("job-1", "reviewed-etag")],
+      ["dispatchJobToPrinter", (c: ApiClient) => c.dispatchJobToPrinter("job-1", "printer-1", "reviewed-etag")],
+    ] as const)(
+      "%s maps the production HTTP 400 claim denial to a typed conflict",
+      async (_name, dispatch) => {
+        const mockPost = vi.fn().mockRejectedValue(claimDenial400());
+        (
+          apiClient as unknown as { client: { post: typeof mockPost } }
+        ).client.post = mockPost;
+
+        await expect(dispatch(apiClient)).resolves.toEqual({
+          kind: "conflict",
+          httpStatus: 400,
+          errorCode: "printer_busy_telemetry",
+          detail: "Printer 5811f15c is not idle (observed 'Complete')",
+          observedPrinterState: "Complete",
+        });
+      }
+    );
+
+    it("still rejects an untyped HTTP 400 dispatch refusal", async () => {
+      const error = Object.assign(new Error("Request failed with status code 400"), {
+        isAxiosError: true,
+        response: { status: 400, data: { error: "Job has no assigned printer" } },
+      });
+      const mockPost = vi.fn().mockRejectedValue(error);
+      (
+        apiClient as unknown as { client: { post: typeof mockPost } }
+      ).client.post = mockPost;
+
+      await expect(
+        apiClient.dispatchPrintQueueJob("job-1", "reviewed-etag")
+      ).rejects.toBe(error);
+    });
   });
 
   describe("reviewed printer mutation ETags", () => {

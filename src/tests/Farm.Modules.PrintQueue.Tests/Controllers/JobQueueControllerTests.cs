@@ -477,6 +477,54 @@ public class JobQueueControllerTests
     }
 
     [Fact]
+    public async Task DispatchJobAsync_ClaimDenied_Returns400WithTypedDenialBody()
+    {
+        Guid jobId = Guid.NewGuid();
+        _controller.ControllerContext.HttpContext.Request.Headers.IfMatch = "\"cmV2\"";
+        _printJobManagementServiceMock
+            .Setup(service => service.DispatchJobAsync(
+                jobId.ToString(),
+                It.IsAny<string>(),
+                "cmV2",
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DispatchClaimDeniedException(
+                "printer_busy_telemetry",
+                "Printer p1 is not in an explicitly idle state per telemetry (observed 'Complete').",
+                "Complete"));
+
+        IActionResult result = await _controller.DispatchJobAsync(jobId);
+
+        BadRequestObjectResult badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        using System.Text.Json.JsonDocument body = System.Text.Json.JsonDocument.Parse(
+            System.Text.Json.JsonSerializer.Serialize(badRequest.Value));
+        Assert.Equal("printer_busy_telemetry", body.RootElement.GetProperty("errorCode").GetString());
+        Assert.Equal("Complete", body.RootElement.GetProperty("observedPrinterState").GetString());
+        Assert.StartsWith("printer_busy_telemetry ", body.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task DispatchJobAsync_UntypedInvalidOperation_Returns400WithErrorOnly()
+    {
+        Guid jobId = Guid.NewGuid();
+        _controller.ControllerContext.HttpContext.Request.Headers.IfMatch = "\"cmV2\"";
+        _printJobManagementServiceMock
+            .Setup(service => service.DispatchJobAsync(
+                jobId.ToString(),
+                It.IsAny<string>(),
+                "cmV2",
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Job has no assigned printer"));
+
+        IActionResult result = await _controller.DispatchJobAsync(jobId);
+
+        BadRequestObjectResult badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        using System.Text.Json.JsonDocument body = System.Text.Json.JsonDocument.Parse(
+            System.Text.Json.JsonSerializer.Serialize(badRequest.Value));
+        Assert.Equal("Job has no assigned printer", body.RootElement.GetProperty("error").GetString());
+        Assert.False(body.RootElement.TryGetProperty("errorCode", out _));
+    }
+
+    [Fact]
     public async Task SyncOrphanedJobsAsync_AuthenticatedCaller_PassesActorSubject()
     {
         string actorSubject = QueueActorIdentity.Resolve(_controller.User);

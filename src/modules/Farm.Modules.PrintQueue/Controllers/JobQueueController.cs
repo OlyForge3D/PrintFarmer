@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
@@ -779,7 +779,7 @@ public class JobQueueController(
         {
             telemetryService.RecordPrinterOperation("dispatch", id.ToString(), false);
             logger.LogWarning("Cannot dispatch job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(DispatchRejectionBody(ex));
         }
         catch (Exception ex)
         {
@@ -1137,7 +1137,7 @@ public class JobQueueController(
         catch (InvalidOperationException ex)
         {
             logger.LogWarning("Cannot dispatch job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(DispatchRejectionBody(ex));
         }
         catch (Exception ex)
         {
@@ -1376,6 +1376,21 @@ public class JobQueueController(
             bedClearCommandId = result.BedClearCommandId,
             bedClearIdempotencyKeySha256 = result.BedClearIdempotencyKeySha256,
         };
+
+    /// <summary>
+    /// Builds the 400 body for a refused dispatch. The legacy <c>error</c> text is unchanged;
+    /// typed claim denials additionally expose their code, detail, and observed printer state.
+    /// </summary>
+    private static object DispatchRejectionBody(InvalidOperationException ex) =>
+        ex is DispatchClaimDeniedException denied
+            ? (object)new
+            {
+                error = ex.Message,
+                errorCode = denied.ErrorCode,
+                detail = denied.ErrorDetail,
+                observedPrinterState = denied.ObservedPrinterState,
+            }
+            : new { error = ex.Message };
 
     private ObjectResult MapDispatchResponse(QueuedPrintJobDto result) =>
         result.DispatchResult?.Outcome switch
