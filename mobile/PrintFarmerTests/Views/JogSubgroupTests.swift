@@ -114,7 +114,10 @@ final class JogSubgroupTests: XCTestCase {
         let normalStep = try await selectedJogStep()
         let normalFont = try XCTUnwrap(normalStep.titleLabel?.font)
         let expectedNormalFont = UIFontMetrics(forTextStyle: .body).scaledFont(
-            for: UIFont.systemFont(ofSize: 13, weight: .semibold),
+            for: UIFont.systemFont(
+                ofSize: PrinterInstrumentPanelControls.jogStepTextSize,
+                weight: .semibold
+            ),
             compatibleWith: normalStep.traitCollection
         )
 
@@ -136,16 +139,20 @@ final class JogSubgroupTests: XCTestCase {
             "The same selected jog step should scale when Dynamic Type changes"
         )
         let expectedAccessibilityFont = UIFontMetrics(forTextStyle: .body).scaledFont(
-            for: UIFont.systemFont(ofSize: 13, weight: .semibold),
+            for: UIFont.systemFont(
+                ofSize: PrinterInstrumentPanelControls.jogStepTextSize,
+                weight: .semibold
+            ),
             compatibleWith: normalStep.traitCollection
         )
         for (font, expectedFont) in [
             (normalFont, expectedNormalFont),
             (scaledFont, expectedAccessibilityFont),
         ] {
-            XCTAssertLessThanOrEqual(
-                abs(font.pointSize - expectedFont.pointSize),
-                expectedFont.pointSize * 0.1
+            XCTAssertEqual(
+                font.pointSize,
+                expectedFont.pointSize,
+                accuracy: 0.5
             )
             XCTAssertEqual(font.fontName, expectedFont.fontName)
         }

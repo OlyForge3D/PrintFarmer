@@ -25,6 +25,7 @@ struct PrinterInstrumentPanelControls: View {
     }
 
     static let jogSteps: [Double] = [1, 10, 50]
+    static let jogStepTextSize: CGFloat = 14
     static let babystepOptions: [Double] = MaterialControlInput.babystepIncrements
     static let cornerRadius: CGFloat = 8
 
@@ -343,7 +344,8 @@ struct PrinterInstrumentPanelControls: View {
                     selection: $jogStep,
                     identifier: { "printer.controls.jog.step.\($0.formatted())" },
                     label: { $0.formatted() },
-                    accessibilityLabel: { "Jog distance \($0.formatted()) millimeters" }
+                    accessibilityLabel: { "Jog distance \($0.formatted()) millimeters" },
+                    textSize: Self.jogStepTextSize
                 )
                 .disabled(!viewModel.canControl || viewModel.isExecuting)
             }
@@ -631,7 +633,8 @@ struct PrinterInstrumentPanelControls: View {
         identifier: @escaping (Double) -> String,
         label: @escaping (Double) -> String,
         accessibilityLabel: @escaping (Double) -> String,
-        capsWidth: Bool = true
+        capsWidth: Bool = true,
+        textSize: CGFloat = 14
     ) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 2))
@@ -648,7 +651,7 @@ struct PrinterInstrumentPanelControls: View {
                         identifier: identifier(value),
                         accessibilityTitle: accessibilityLabel(value),
                         selected: selection.wrappedValue == value,
-                        compact: true, textSize: 14, segmented: true, minimumHeight: 44
+                        compact: true, textSize: textSize, segmented: true, minimumHeight: 44
                     ) { selection.wrappedValue = value }
                     .frame(maxWidth: .infinity)
                     .accessibilityAddTraits(selection.wrappedValue == value ? .isSelected : [])

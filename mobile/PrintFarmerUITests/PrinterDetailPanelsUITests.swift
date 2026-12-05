@@ -1713,7 +1713,7 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         attachScreen("control-largest-motion")
         for value in ["1", "10", "50"] {
             let step = app.buttons["printer.controls.jog.step.\(value)"]
-            for _ in 0..<20 where !step.isHittable { scrollDownGently() }
+            for _ in 0..<40 where !step.isHittable { scrollDownGently() }
             if !step.isHittable {
                 let geometry = XCTAttachment(string: """
                     Jog distance \(value)

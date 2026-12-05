@@ -109,9 +109,10 @@ final class PreheatSubgroupTests: XCTestCase {
             }
             if type.isAccessibilitySize {
                 let visible = try recognizedTexts(controller)
-                XCTAssertTrue(visible.contains { $0.contains("/") && $0.contains("215") },
+                let compactReadings = visible.joined().filter { !$0.isWhitespace && $0 != "°" }
+                XCTAssertTrue(compactReadings.contains("192.5/215"),
                               "Accessibility-size hotend readout stays compact: \(visible)")
-                XCTAssertTrue(visible.contains { $0.contains("/") && $0.contains("60") },
+                XCTAssertTrue(compactReadings.contains("37/60"),
                               "Accessibility-size measured/target readouts stay compact: \(visible)")
                 XCTAssertFalse(visible.contains { $0.localizedCaseInsensitiveContains("target:") },
                                "Accessibility-size readouts do not add a separate target caption: \(visible)")
