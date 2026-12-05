@@ -297,6 +297,195 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
         printers.VerifyNoOtherCalls();
     }
 
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    [InlineData(-31 * 60, false)]
+    public async Task Reconciliation_ActiveSameName_CreditsOnlyWhenTelemetryProvesStartAfterClaimMargin(
+        int startOffsetFromMarginSeconds,
+        bool expectCredited)
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            claimedAt =>
+            {
+                DateTime observedAt = claimedAt.AddMinutes(31);
+                DateTime actualStart = claimedAt
+                    .Add(QueueReconciliationService.UncertainStartCreditMargin)
+                    .AddSeconds(startOffsetFromMarginSeconds);
+                return (observedAt, (observedAt - actualStart).TotalSeconds);
+            });
+
+        if (expectCredited)
+        {
+            result.JobStatus.Should().Be(PrintJobStatus.Printing);
+        }
+        else
+        {
+            result.AssertLeaseRetainedForManualReconciliation();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Reconciliation_ActiveSameName_MissingOrInvalidTelemetry_RetainsLease(
+        bool hasObservationTime,
+        bool hasElapsed)
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            claimedAt => (
+                hasObservationTime ? claimedAt.AddMinutes(31) : null,
+                hasElapsed ? (hasObservationTime ? -60d : 60d) : null));
+
+        result.AssertLeaseRetainedForManualReconciliation();
+    }
+
+    [Fact]
+    public async Task Reconciliation_FileHistory_IgnoresPreClaimSameNameEntryAndCreditsSinglePostClaimEntry()
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            history: claimedAt =>
+            [
+                HistoryEntry("pre-claim-uid", "cancelled", claimedAt.AddMinutes(-10)),
+                HistoryEntry("post-claim-uid", "completed", claimedAt.AddMinutes(5)),
+            ]);
+
+        result.JobStatus.Should().Be(PrintJobStatus.Completed);
+        result.BackendJobId.Should().Be("post-claim-uid");
+    }
+
+    [Fact]
+    public async Task Reconciliation_FileHistory_OnlyPreClaimSameNameEntry_IsNotCredited()
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            history: claimedAt =>
+            [
+                HistoryEntry("pre-claim-uid", "completed", claimedAt.AddMinutes(-10)),
+            ]);
+
+        result.AssertLeaseRetainedForManualReconciliation();
+        result.BackendJobId.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(5 * 60, 10 * 60)]
+    [InlineData(10, null)]
+    [InlineData(-10, null)]
+    public async Task Reconciliation_FileHistory_AmbiguousOrWithinMarginEntries_RetainLease(
+        int firstStartOffsetSeconds,
+        int? secondStartOffsetSeconds)
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            history: claimedAt =>
+            {
+                List<HistoryJob> jobs =
+                [
+                    HistoryEntry("first-uid", "completed", claimedAt.AddSeconds(firstStartOffsetSeconds)),
+                ];
+                if (secondStartOffsetSeconds is int second)
+                {
+                    jobs.Add(HistoryEntry("second-uid", "completed", claimedAt.AddSeconds(second)));
+                }
+
+                return jobs;
+            });
+
+        result.AssertLeaseRetainedForManualReconciliation();
+        result.BackendJobId.Should().BeNull();
+    }
+
+    private static HistoryJob HistoryEntry(string jobId, string status, DateTime startedAtUtc) =>
+        new()
+        {
+            JobId = jobId,
+            Filename = "a.gcode",
+            Status = status,
+            StartTime = new DateTimeOffset(DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc))
+                .ToUnixTimeMilliseconds() / 1000d,
+        };
+
+    private async Task<ReconciliationScenarioResult> RunUnknownAttemptReconciliationAsync(
+        Func<DateTime, (DateTime? ObservedAtUtc, double? ElapsedSeconds)>? activeTelemetry = null,
+        Func<DateTime, List<HistoryJob>>? history = null)
+    {
+        Guid attemptId;
+        await using (AppDbContext seed = CreateContext())
+        {
+            ControlFixture fixture = await SeedControlFixtureAsync(seed, includeControlCommand: false);
+            PrinterDispatchState state = await seed.PrinterDispatchStates
+                .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId);
+            state.ActiveDispatchAttemptId = fixture.AttemptAId;
+            await seed.SaveChangesAsync();
+            attemptId = fixture.AttemptAId;
+        }
+
+        QueueDispatchAttempt seededAttempt;
+        await using (AppDbContext ids = CreateContext())
+        {
+            seededAttempt = await ids.QueueDispatchAttempts.SingleAsync(candidate => candidate.Id == attemptId);
+        }
+
+        DateTime claimedAt = DateTime.SpecifyKind(seededAttempt.ClaimedAtUtc, DateTimeKind.Utc);
+        Guid printerId = seededAttempt.PrinterId;
+        var printers = new Mock<IPrintersService>();
+        PrinterStatusDto status = activeTelemetry is null
+            ? new PrinterStatusDto(printerId, IsOnline: true, State: "idle")
+            : new PrinterStatusDto(printerId, IsOnline: true, State: "printing", FileName: "a.gcode")
+            {
+                ObservationStartedAtUtc = activeTelemetry(claimedAt).ObservedAtUtc,
+                ActiveJobElapsedSeconds = activeTelemetry(claimedAt).ElapsedSeconds,
+            };
+        printers.Setup(service => service.GetStatusDtoAsync(printerId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(status);
+        printers.Setup(service => service.ProbeHistoryListAsync(
+                printerId,
+                It.IsAny<int?>(),
+                It.IsAny<int?>(),
+                It.IsAny<DateTime?>(),
+                It.IsAny<DateTime?>(),
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(HistoryListProbeResult.Authoritative(new HistoryListResponse
+            {
+                Jobs = history?.Invoke(claimedAt).ToArray() ?? [],
+            }));
+        using ServiceProvider provider = CreateQueueProvider(printers.Object);
+        var reconciler = new QueueReconciliationService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<QueueReconciliationService>.Instance);
+
+        await reconciler.ReconcileStaleAttemptsAsync(CancellationToken.None);
+
+        await using AppDbContext verify = CreateContext();
+        QueueDispatchAttempt attempt = await verify.QueueDispatchAttempts.SingleAsync(candidate => candidate.Id == attemptId);
+        PrintJob job = (await verify.PrintJobs.FindAsync(seededAttempt.PrintJobId!.Value))!;
+        PrinterDispatchState dispatchState = await verify.PrinterDispatchStates
+            .SingleAsync(candidate => candidate.PrinterId == printerId);
+        return new ReconciliationScenarioResult(
+            job.Status,
+            attempt.Outcome,
+            attempt.BackendJobId,
+            dispatchState.ActiveDispatchAttemptId,
+            attemptId);
+    }
+
+    private sealed record ReconciliationScenarioResult(
+        PrintJobStatus JobStatus,
+        DispatchAttemptOutcome AttemptOutcome,
+        string? BackendJobId,
+        Guid? ActiveDispatchAttemptId,
+        Guid AttemptId)
+    {
+        public void AssertLeaseRetainedForManualReconciliation()
+        {
+            JobStatus.Should().Be(PrintJobStatus.Starting);
+            AttemptOutcome.Should().Be(DispatchAttemptOutcome.Unknown);
+            ActiveDispatchAttemptId.Should().Be(AttemptId);
+        }
+    }
+
     [Fact]
     public async Task Reconciliation_FileHistoryMatch_PersistsRealProviderJobId()
     {
@@ -345,7 +534,9 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
                             Status = "completed",
                             StartTime = new DateTimeOffset(
                                 DateTime.SpecifyKind(
-                                    seededAttempt.ClaimedAtUtc.AddSeconds(1),
+                                    seededAttempt.ClaimedAtUtc
+                                        .Add(QueueReconciliationService.UncertainStartCreditMargin)
+                                        .AddSeconds(1),
                                     DateTimeKind.Utc)).ToUnixTimeSeconds(),
                         },
                     ],

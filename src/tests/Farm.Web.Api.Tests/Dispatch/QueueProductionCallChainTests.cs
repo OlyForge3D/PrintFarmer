@@ -5300,7 +5300,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.PrinterId,
                 IsOnline: outcome != "unknown",
                 State: outcome == "active" ? "printing" : "idle",
-                FileName: "clock.gcode"));
+                FileName: "clock.gcode")
+            {
+                ObservationStartedAtUtc = now,
+                ActiveJobElapsedSeconds = outcome == "active" ? TimeSpan.FromMinutes(5).TotalSeconds : null,
+            });
         if (outcome is "completed" or "failed" or "cancelled")
         {
             printers.Setup(value => value.ProbeHistoryJobAsync(
@@ -6889,6 +6893,60 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             candidate => candidate.PrinterId == fixture.PrinterId);
         newerJob.Status.Should().Be(PrintJobStatus.Printing);
         state.ActiveDispatchAttemptId.Should().Be(newerAttemptId);
+    }
+
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData(DispatchAttemptOutcome.Unknown, false)]
+    [InlineData(DispatchAttemptOutcome.InProgress, false)]
+    [InlineData(DispatchAttemptOutcome.Accepted, true)]
+    public async Task TerminalCallback_SameFileNameOnly_CreditsOnlyConfirmedAttempt(
+        DispatchAttemptOutcome outcome,
+        bool expectedCompleted)
+    {
+        await using AppDbContext context = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(context, withAck: true);
+        DispatchClaimResult claim = await CreateClaim(
+                context,
+                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "Manual",
+                fixture.AckKey,
+                null,
+                null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        context.ChangeTracker.Clear();
+        QueueDispatchAttempt attempt = await context.QueueDispatchAttempts.SingleAsync(
+            candidate => candidate.Id == claim.Attempt!.Id);
+        attempt.Outcome = outcome;
+        await context.SaveChangesAsync();
+
+        // Dispatch file names are reused across attempts, so a name-only callback may belong to
+        // an earlier same-name print; it must not settle an attempt whose start is unconfirmed.
+        bool completed = await CreateCompletionService(context)
+            .MarkCurrentJobAsCompletedAsync(
+                fixture.PrinterId,
+                "complete",
+                new PrinterTerminalObservation(attempt.BackendFileName));
+
+        completed.Should().Be(expectedCompleted);
+        context.ChangeTracker.Clear();
+        PrinterDispatchState state = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        if (expectedCompleted)
+        {
+            state.ActiveDispatchAttemptId.Should().BeNull();
+        }
+        else
+        {
+            state.ActiveDispatchAttemptId.Should().Be(attempt.Id);
+            PrintJob job = await context.PrintJobs.SingleAsync(
+                candidate => candidate.Id == fixture.JobId);
+            job.Status.Should().NotBe(PrintJobStatus.Completed);
+        }
     }
 
     // =========================================================================

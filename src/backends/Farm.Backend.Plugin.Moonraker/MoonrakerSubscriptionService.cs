@@ -251,7 +251,7 @@ public sealed class MoonrakerSubscriptionService(
             _statusCacheWriter.UpdateStatus(
                 statusUpdate.ToStatusDto(compositeStatus.CameraSnapshotUrl, compositeStatus.PrintTimeLeftSeconds)
                     with
-                { RawActivityState = compositeStatus.RawActivityState, ObservationStartedAtUtc = observationStartedAtUtc },
+                { RawActivityState = compositeStatus.RawActivityState, ObservationStartedAtUtc = observationStartedAtUtc, ActiveJobElapsedSeconds = compositeStatus.ActiveJobElapsedSeconds },
                 originWatermark);
 
             await hub!.Clients.Group(
@@ -2997,6 +2997,7 @@ public sealed class MoonrakerSubscriptionService(
             }
 
             ResetLayerReadbacksForNewJob(state, printStatsState, jobName, startTime);
+            TrackActiveJobTotalDuration(state, printStatsState, jobName, startTime, MoonrakerJobTelemetry.ReadTotalDurationSeconds(ps));
 
             if (ps.TryGetProperty("info", out JsonElement info))
             {
@@ -3336,6 +3337,7 @@ public sealed class MoonrakerSubscriptionService(
                 {
                     RawActivityState = _klippyReadyState.TryGetValue(printerId, out bool ready) && ready ? state.RawActivityState : null,
                     ObservationStartedAtUtc = state.ObservationStartedAtUtc,
+                    ActiveJobElapsedSeconds = GetActiveJobElapsedSeconds(state),
                 }, state.OriginWatermark);
 
             _logger.LogDebug("[MoonrakerSubscriptionService] Broadcasting printerupdated for {PrinterId} via SignalR", printerId);
@@ -3388,6 +3390,63 @@ public sealed class MoonrakerSubscriptionService(
             state.CurrentLayer = null;
             state.TotalLayers = null;
         }
+    }
+
+    /// <summary>
+    /// Keeps the last verified <c>print_stats.total_duration</c> paired with the observation that
+    /// carried it, clearing it when the job ends or changes so it can never date a different job.
+    /// </summary>
+    internal static void TrackActiveJobTotalDuration(
+        PrinterState state,
+        string? incomingState,
+        string? incomingJobName,
+        double? incomingStartTime,
+        double? incomingTotalDurationSeconds)
+    {
+        bool stateEndsJob =
+            incomingState is not null &&
+            !string.Equals(incomingState, "printing", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(incomingState, "paused", StringComparison.OrdinalIgnoreCase);
+        bool jobNameChanged =
+            !string.IsNullOrWhiteSpace(incomingJobName) &&
+            !string.Equals(incomingJobName, state.JobName, StringComparison.Ordinal);
+        bool jobStartChanged =
+            incomingStartTime.HasValue &&
+            state.ThumbnailJobStartTime.HasValue &&
+            Math.Abs(incomingStartTime.Value - state.ThumbnailJobStartTime.Value) > 0.5;
+
+        if (stateEndsJob || jobNameChanged || jobStartChanged)
+        {
+            state.ActiveJobTotalDurationSeconds = null;
+            state.ActiveJobTotalDurationObservedAtUtc = null;
+        }
+
+        if (!stateEndsJob && incomingTotalDurationSeconds.HasValue && state.ObservationStartedAtUtc.HasValue)
+        {
+            state.ActiveJobTotalDurationSeconds = incomingTotalDurationSeconds;
+            state.ActiveJobTotalDurationObservedAtUtc = state.ObservationStartedAtUtc;
+        }
+    }
+
+    /// <summary>
+    /// Projects the stored total duration onto the current observation. total_duration advances at
+    /// wall-clock rate, so the implied job start (observed-at minus duration) is unchanged.
+    /// </summary>
+    internal static double? GetActiveJobElapsedSeconds(PrinterState state)
+    {
+        bool isActiveJob =
+            string.Equals(state.State, "printing", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(state.State, "paused", StringComparison.OrdinalIgnoreCase);
+        if (!isActiveJob ||
+            state.ActiveJobTotalDurationSeconds is not { } duration ||
+            state.ActiveJobTotalDurationObservedAtUtc is not { } observedAt ||
+            state.ObservationStartedAtUtc is not { } now ||
+            now < observedAt)
+        {
+            return null;
+        }
+
+        return duration + (now - observedAt).TotalSeconds;
     }
 
     /// <summary>
@@ -3939,7 +3998,12 @@ public sealed class MoonrakerSubscriptionService(
                         compositeStatus.CameraSnapshotUrl,
                         compositeStatus.PrintTimeLeftSeconds);
                     _statusCacheWriter.UpdateStatus(
-                        cacheUpdate with { RawActivityState = compositeStatus.RawActivityState, ObservationStartedAtUtc = observationStartedAtUtc }, originWatermark);
+                        cacheUpdate with
+                        {
+                            RawActivityState = compositeStatus.RawActivityState,
+                            ObservationStartedAtUtc = observationStartedAtUtc,
+                            ActiveJobElapsedSeconds = compositeStatus.ActiveJobElapsedSeconds,
+                        }, originWatermark);
 
                     // HTTP reachability proves Moonraker is online, not that known-shutdown Klippy is ready.
                     _ = _klippyReadyState.TryAdd(printer.Id, compositeStatus.IsOnline);

@@ -52,6 +52,12 @@ internal sealed class PrinterState
 
     public double? PrintDuration { get; set; }
 
+    /// <summary>Last Klipper <c>print_stats.total_duration</c> for the active job.</summary>
+    public double? ActiveJobTotalDurationSeconds { get; set; }
+
+    /// <summary>Observation start of the message that carried <see cref="ActiveJobTotalDurationSeconds"/>.</summary>
+    public DateTime? ActiveJobTotalDurationObservedAtUtc { get; set; }
+
     public string? JobName { get; set; }
 
     public string? HomedAxes { get; set; }

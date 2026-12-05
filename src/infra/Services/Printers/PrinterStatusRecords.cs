@@ -16,7 +16,15 @@ public record PrinterJob(
     double? PrintDurationSeconds = null,
     string? ThumbnailCacheIdentity = null,
     int? CurrentLayer = null,
-    int? TotalLayers = null);
+    int? TotalLayers = null)
+{
+    /// <summary>
+    /// Wall-clock seconds since the active job started, including pauses; see
+    /// <see cref="Farm.Infrastructure.PrinterStatusDto.ActiveJobElapsedSeconds"/>.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double? ActiveJobElapsedSeconds { get; init; }
+}
 
 /// <summary>
 /// Temperature reading for a single extruder (Tn index).
@@ -59,6 +67,13 @@ public record PrinterCompositeStatus(
     /// <summary>Explicit backend print activity, never a system-readiness fallback.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? RawActivityState { get; init; }
+
+    /// <summary>
+    /// Wall-clock seconds since the active job started, including pauses; see
+    /// <see cref="Farm.Infrastructure.PrinterStatusDto.ActiveJobElapsedSeconds"/>.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double? ActiveJobElapsedSeconds { get; init; }
 
     /// <summary>
     /// Backend-reported sensor entries, or null when not reported. Adapters must merge

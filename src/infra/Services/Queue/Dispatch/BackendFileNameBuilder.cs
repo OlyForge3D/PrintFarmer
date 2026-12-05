@@ -4,12 +4,13 @@ using Farm.Infrastructure.Domain;
 namespace Farm.Infrastructure.Services.Queue.Dispatch;
 
 /// <summary>
-/// Builds the deterministic file name that a dispatch attempt persists and uploads. Most
-/// backends get an attempt-scoped <c>pf-{attemptId:N}-</c> prefix that is always kept intact
-/// so every attempt has a unique backend identity; only the caller-supplied suffix is
-/// sanitized or shortened. PrusaLink uploads keep the original (sanitized, length-bounded)
-/// file name with no prefix so the printer shows the name the user expects; a same-name file
-/// already on the printer is replaced (<c>Overwrite: ?1</c>).
+/// Builds the deterministic file name that a dispatch attempt persists and uploads: the
+/// caller-supplied name, sanitized and length-bounded. No attempt-scoped prefix is added, so a
+/// retry or re-dispatch of the same file reuses the same backend name and relies on the
+/// backend's native same-name replacement (Moonraker and OctoPrint overwrite silently;
+/// PrusaLink uploads send <c>Overwrite: ?1</c>). Because the name is therefore not unique per
+/// attempt, queue reconciliation never credits an uncertain attempt on a file-name match alone.
+/// PrusaLink names are additionally constrained to the firmware's path and URL buffers.
 /// </summary>
 internal static class BackendFileNameBuilder
 {
@@ -41,7 +42,7 @@ internal static class BackendFileNameBuilder
     // escape ('?', '#') or would treat as an existing escape ('%').
     private static readonly char[] PrusaLinkUnsafeChars = ['"', '*', ':', '<', '>', '?', '\\', '|', '#', '%'];
 
-    public static string Build(Guid attemptId, string? requestedName, PrinterBackend backend)
+    public static string Build(string? requestedName, PrinterBackend backend)
     {
         string safeName = Path.GetFileName(string.IsNullOrWhiteSpace(requestedName)
             ? "print.gcode"
@@ -56,12 +57,10 @@ internal static class BackendFileNameBuilder
             return BuildForPrusaLink(safeName);
         }
 
-        string prefix = $"pf-{attemptId:N}-";
-        int available = Math.Max(1, DefaultMaxLength - prefix.Length);
-        if (safeName.Length > available)
+        if (safeName.Length > DefaultMaxLength)
         {
             string extension = Path.GetExtension(safeName);
-            int stemLength = Math.Max(1, available - extension.Length);
+            int stemLength = Math.Max(1, DefaultMaxLength - extension.Length);
             string stem = Path.GetFileNameWithoutExtension(safeName);
             if (string.IsNullOrEmpty(stem))
             {
@@ -71,7 +70,7 @@ internal static class BackendFileNameBuilder
             safeName = $"{stem[..Math.Min(stem.Length, stemLength)]}{extension}";
         }
 
-        return $"{prefix}{safeName}";
+        return safeName;
     }
 
     internal static bool FitsPrusaLink(string fileName) =>
