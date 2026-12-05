@@ -7065,6 +7065,38 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         result.Success.Should().BeFalse();
         result.ErrorCode.Should().Be("printer_busy_telemetry");
+        result.ObservedPrinterState.Should().Be("Complete", "the queue page prompts for bed-clear from this field");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_ControllerDispatch_ReturnsTypedBusyDenial()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
+        await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-10));
+        byte[] rowVersion = (await seed.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).RowVersion!;
+
+        await using AppDbContext ctx = CreateContext();
+        var printers = new Mock<IPrintersService>();
+        PrintJobManagementService management = CreateManagementService(ctx, printers.Object,
+            statusReader: CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-9)));
+        JobQueueController controller = CreateJobQueueController(management,
+            Mock.Of<IBedClearAcknowledgementService>(), ctx);
+        controller.Request.Headers.IfMatch = $"\"{Convert.ToBase64String(rowVersion)}\"";
+
+        IActionResult response = await controller.DispatchJobAsync(fixture.JobId);
+
+        BadRequestObjectResult badRequest = Assert.IsType<BadRequestObjectResult>(response);
+        JsonElement body = JsonSerializer.SerializeToElement(badRequest.Value,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        body.GetProperty("errorCode").GetString().Should().Be("printer_busy_telemetry");
+        body.GetProperty("observedPrinterState").GetString().Should().Be("Complete",
+            "the queue page opens the bed-clear dialog from this response field");
+        body.GetProperty("detail").GetString().Should().NotBeNullOrWhiteSpace();
+        body.GetProperty("error").GetString().Should().StartWith("printer_busy_telemetry");
+        printers.Verify(x => x.UploadAndStartPrintAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<Stream>(),
+            It.IsAny<IProgress<UploadAndPrintStage>?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

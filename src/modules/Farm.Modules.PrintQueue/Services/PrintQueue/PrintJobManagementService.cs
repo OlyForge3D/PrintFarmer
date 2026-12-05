@@ -1624,7 +1624,10 @@ public class PrintJobManagementService(
                         claimResult.CurrentDispatchStateRowVersion);
                 }
 
-                throw new InvalidOperationException($"{claimResult.ErrorCode} {claimResult.ErrorDetail}".Trim());
+                throw new DispatchClaimDeniedException(
+                    claimResult.ErrorCode ?? "claim_denied",
+                    claimResult.ErrorDetail,
+                    claimResult.ObservedPrinterState);
             }
 
             dispatchAttempt = claimResult.Attempt;

@@ -18,6 +18,7 @@ namespace Farm.Infrastructure.Services.Queue.Dispatch;
 /// <param name="CurrentDispatchStateRowVersion">Current dispatch-state revision on a precondition failure.</param>
 /// <param name="CurrentFilamentCheck">Fresh claim-time filament result when evidence changed.</param>
 /// <param name="CurrentFilamentCheckVersion">Fingerprint of the fresh filament result.</param>
+/// <param name="ObservedPrinterState">Telemetry state observed when a telemetry gate denied the claim.</param>
 public sealed record DispatchClaimResult(
     bool Success,
     QueueDispatchAttempt? Attempt,
@@ -27,7 +28,8 @@ public sealed record DispatchClaimResult(
     byte[]? CurrentJobRowVersion = null,
     byte[]? CurrentDispatchStateRowVersion = null,
     FilamentCheckResult? CurrentFilamentCheck = null,
-    byte[]? CurrentFilamentCheckVersion = null)
+    byte[]? CurrentFilamentCheckVersion = null,
+    string? ObservedPrinterState = null)
 {
     /// <summary>Creates a successful claim result.</summary>
     /// <param name="attempt">The persisted attempt row.</param>
@@ -146,6 +148,27 @@ public sealed class FilamentCheckChangedException(
     public FilamentCheckResult CurrentCheck { get; } = currentCheck;
 
     public byte[] CurrentCheckVersion { get; } = currentCheckVersion.ToArray();
+}
+
+/// <summary>
+/// Raised when a manual dispatch claim is denied by a deterministic or transient gate.
+/// The message keeps the legacy "<c>code detail</c>" text while exposing the typed fields.
+/// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Design",
+    "CA1032:Implement standard exception constructors",
+    Justification = "This typed contract requires the claim denial fields.")]
+public sealed class DispatchClaimDeniedException(
+    string errorCode,
+    string? errorDetail,
+    string? observedPrinterState) : InvalidOperationException(
+        $"{errorCode} {errorDetail}".Trim())
+{
+    public string ErrorCode { get; } = errorCode;
+
+    public string? ErrorDetail { get; } = errorDetail;
+
+    public string? ObservedPrinterState { get; } = observedPrinterState;
 }
 
 /// <summary>

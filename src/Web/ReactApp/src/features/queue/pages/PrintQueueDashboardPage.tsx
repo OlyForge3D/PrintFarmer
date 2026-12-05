@@ -500,10 +500,15 @@ export function PrintQueueDashboardPage() {
         target.printerId
       ) {
         const printerId = target.printerId;
-        const printerState = await apiClient
-          .getPrinterStatus(printerId)
-          .then((status) => status.state?.trim().toLowerCase())
-          .catch(() => undefined);
+        // Prefer the state the dispatch gate actually observed; fall back to a status read only
+        // for responses that predate the typed claim-denial body.
+        const printerState = (
+          result.observedPrinterState ??
+          (await apiClient
+            .getPrinterStatus(printerId)
+            .then((status) => status.state)
+            .catch(() => undefined))
+        )?.trim().toLowerCase();
         if (printerState === "complete") {
           try {
             const [freshJob, printer] = await Promise.all([

@@ -3133,9 +3133,12 @@ export type DispatchClientResult =
     }
   | {
       kind: 'conflict' | 'stale' | 'unavailable';
-      httpStatus: 409 | 412 | 503;
+      /** 400 is a typed dispatch-claim denial (e.g. printer_busy_telemetry). */
+      httpStatus: 400 | 409 | 412 | 503;
       errorCode: string;
       detail?: string;
+      /** Telemetry state observed by the backend when a telemetry gate denied dispatch. */
+      observedPrinterState?: string;
       job?: QueuedPrintJobDto;
     };
 
