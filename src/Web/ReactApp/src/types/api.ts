@@ -4236,6 +4236,47 @@ export interface WebhookDelivery {
   createdAt: string;
 }
 
+// ── Dispatch recovery (indeterminate pre-start claims) ─────────
+
+/** GET /api/dispatch/{printerId}/reconciliation resource. */
+export interface DispatchReconciliation {
+  printerId: string;
+  printerName?: string | null;
+  hasIndeterminateClaim: boolean;
+  jobId?: string | null;
+  dispatchAttemptId?: string | null;
+  claimRevision?: number | null;
+  claimAgeSeconds?: number | null;
+  escalationLevel?: string | null;
+  senderSettled?: boolean | null;
+  recoveryPermission: boolean;
+}
+
+/** GET reconciliation resource plus the state ETag required by recover. */
+export interface DispatchReconciliationSnapshot {
+  reconciliation: DispatchReconciliation;
+  etag: string;
+}
+
+export interface DispatchRecoveryRequest {
+  dispatchAttemptId: string;
+  claimRevision: number;
+  physicalCheckConfirmed: boolean;
+  senderIsolationConfirmed?: boolean;
+  note?: string;
+  clientReportedAtUtc?: string;
+}
+
+/** 409 body returned by job cancel/abort while a dispatch claim awaits reconciliation. */
+export interface DispatchReconciliationRequiredError {
+  error: 'dispatch_reconciliation_required';
+  detail?: string;
+  jobId?: string;
+  printerId?: string;
+  printerName?: string | null;
+  dispatchAttemptId?: string;
+}
+
 // ── Auto-Dispatch ──────────────────────────────────────────────
 
 export type AutoDispatchState = 'None' | 'PendingReady' | 'Ready';
