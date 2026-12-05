@@ -62,6 +62,38 @@ public class SystemLogCleanupServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task RunOnce_ReusesCutoffAcrossAllBatches()
+    {
+        List<DateTime> cutoffs = [];
+        Mock<ISystemLogRepository> repository = new();
+        _ = repository.Setup(r => r.DeleteLogsOlderThanBatchAsync(It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .Callback<DateTime, CancellationToken>((cutoff, _) => cutoffs.Add(cutoff))
+            .ReturnsAsync(() => cutoffs.Count < 3 ? 1_000 : 0);
+
+        using ServiceProvider sp = BuildProvider(_ => repository.Object);
+        await CreateService(sp).RunOnceAsync(CancellationToken.None);
+
+        _ = cutoffs.Should().HaveCount(3);
+        _ = cutoffs.Should().OnlyContain(cutoff => cutoff == cutoffs[0]);
+    }
+
+    [Fact]
+    public async Task DeleteBatch_SelectsOldestExpiredRowsFirst()
+    {
+        DateTime cutoff = DateTime.UtcNow.AddDays(-RetentionDays);
+        await SeedAsync(cutoff.AddDays(-1), 1_000);
+        await SeedAsync(cutoff.AddDays(-2), 1);
+
+        using AppDbContext db = new(_options);
+        EfSystemLogRepository repository = new(db);
+        _ = (await repository.DeleteLogsOlderThanBatchAsync(cutoff, CancellationToken.None)).Should().Be(1_000);
+
+        List<SystemLog> remaining = await db.SystemLogs.AsNoTracking().ToListAsync(CancellationToken.None);
+        _ = remaining.Should().ContainSingle();
+        _ = remaining[0].Timestamp.Should().Be(cutoff.AddDays(-1));
+    }
+
+    [Fact]
     public async Task DeleteBatch_UsesStrictCutoff()
     {
         DateTime cutoff = DateTime.UtcNow.AddDays(-RetentionDays);
