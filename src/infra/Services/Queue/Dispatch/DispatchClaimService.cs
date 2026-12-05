@@ -718,9 +718,8 @@ public sealed class DispatchClaimService(
             string busyDetail =
                 $"Printer {request.PrinterId} is not in an explicitly idle state per telemetry " +
                 $"(observed '{snapshot.Status.State ?? "unknown"}').";
-            return DispatchClaimResult.Fail(
-                "printer_busy_telemetry",
-                busyDetail) with { ObservedPrinterState = snapshot.Status.State };
+            DispatchClaimResult busy = DispatchClaimResult.Fail("printer_busy_telemetry", busyDetail);
+            return busy with { ObservedPrinterState = snapshot.Status.State };
         }
 
         DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
@@ -1653,9 +1652,8 @@ public sealed class DispatchClaimService(
             string busyDetail =
                 $"Printer {printerId} is not in an explicitly idle state per telemetry " +
                 $"(observed '{snapshot.Status.State ?? "unknown"}').";
-            return DispatchClaimResult.Fail(
-                "printer_busy_telemetry",
-                busyDetail) with { ObservedPrinterState = snapshot.Status.State };
+            DispatchClaimResult busy = DispatchClaimResult.Fail("printer_busy_telemetry", busyDetail);
+            return busy with { ObservedPrinterState = snapshot.Status.State };
         }
 
         return null;
