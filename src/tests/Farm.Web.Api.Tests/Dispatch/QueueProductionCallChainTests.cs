@@ -7237,6 +7237,104 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_FutureTelemetryEpoch_WithJobAcknowledgement_RejectsAsBusy()
+    {
+        // Mirrors CompleteTelemetry_WithJobAcknowledgementInCurrentEpoch_Claims; only the telemetry
+        // epoch moves into the future. A clock-skewed epoch must not admit the acknowledgement.
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
+        await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-10));
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(ctx, CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(5)))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
+        await AssertPostPrintDenialPreservesAcknowledgementAsync(fixture);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_FutureJobAcknowledgement_RejectsAsBusy()
+    {
+        // Mirrors CompleteTelemetry_WithJobAcknowledgementInCurrentEpoch_Claims; only the
+        // acknowledgement timestamp moves into the future, so it still follows the past epoch.
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true);
+        await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-10));
+        PrinterDispatchState state = await seed.PrinterDispatchStates
+            .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId);
+        state.AcknowledgedAtUtc = DateTime.UtcNow.AddMinutes(5);
+        await seed.SaveChangesAsync();
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(ctx, CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
+        await AssertPostPrintDenialPreservesAcknowledgementAsync(fixture);
+    }
+
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData("wrong-key")]
+    [InlineData("expired")]
+    public async Task CompleteTelemetry_CalibrationJob_InvalidAcknowledgementAndCompatibilityFailure_RejectsAsBusy(
+        string acknowledgementDefect)
+    {
+        // Both the acknowledgement fence and calibration compatibility fail. The post-print busy
+        // response must take precedence over the compatibility error, so a finished print is never
+        // reported as a job-definition defect.
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(
+            seed, withAck: true, jobKind: JobKind.FilamentCalibration);
+        Printer target = await seed.Printers.SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        target.FirmwareFamily = PrinterFirmwareFamily.Other;
+        if (acknowledgementDefect == "expired")
+        {
+            PrinterDispatchState state = await seed.PrinterDispatchStates
+                .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId);
+            state.AcknowledgementExpiresAtUtc = DateTime.UtcNow.AddMinutes(-1);
+        }
+
+        await seed.SaveChangesAsync();
+        Printer printer = await seed.Printers.AsNoTracking()
+            .SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        PrintJob reloaded = await seed.PrintJobs.AsNoTracking()
+            .SingleAsync(candidate => candidate.Id == fixture.JobId);
+        DispatchSafetyGates.EvaluateCalibrationCompatibility(reloaded, printer)?.ErrorCode
+            .Should().Be("firmware_family_mismatch", "the compatibility failure must be real");
+
+        string requestKey = acknowledgementDefect == "wrong-key" ? "other-ack-key" : fixture.AckKey;
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(ctx, CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", requestKey, null, null));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("printer_busy_telemetry");
+        await AssertPostPrintDenialPreservesAcknowledgementAsync(fixture);
+    }
+
+    private async Task AssertPostPrintDenialPreservesAcknowledgementAsync(Fixture fixture)
+    {
+        await using AppDbContext verify = CreateContext();
+        QueueOperationAudit denial = await verify.QueueOperationAudits
+            .SingleAsync(audit => audit.PrintJobId == fixture.JobId && audit.Outcome == QueueAuditOutcomes.Denied);
+        denial.ReasonCode.Should().Be("printer_busy_telemetry");
+        PrinterDispatchState dispatchState = await verify.PrinterDispatchStates
+            .SingleAsync(state => state.PrinterId == fixture.PrinterId);
+        dispatchState.AcknowledgedJobId.Should().Be(
+            fixture.JobId,
+            "a busy rejection must not consume the acknowledgement");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
     public async Task CompleteTelemetry_SystemActorJobAcknowledgement_RejectsAsBusy()
     {
         await using AppDbContext seed = CreateContext();
