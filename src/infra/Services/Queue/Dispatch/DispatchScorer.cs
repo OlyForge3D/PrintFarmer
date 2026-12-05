@@ -550,6 +550,15 @@ public partial class DispatchScorer(
         FactorScore modelScore = ScoreModelMatch(printer, job.GcodeFile);
         breakdown["ModelMatch"] = modelScore;
 
+        // Slice target is a hard requirement (issue #3947): G-code sliced for another model must
+        // never be dispatched to this printer. A G-code PrinterGroup assignment supersedes the
+        // model check (the group is the operator's explicit compatibility declaration).
+        if (IsSlicedForDifferentModel(printer, job.GcodeFile))
+        {
+            eliminated = true;
+            eliminationReasons.Add("G-code was sliced for a different printer model");
+        }
+
         // Factor 10: Printer Group (hard elimination)
         FactorScore groupScore = ScorePrinterGroup(printer, job.GcodeFile);
         breakdown["PrinterGroup"] = groupScore;
@@ -1203,6 +1212,15 @@ public partial class DispatchScorer(
         return new FactorScore("NozzleHardness", 0, WeightNozzleHardness, 0, false,
             $"Material '{filament.Name}' is abrasive but no hardened nozzle found");
     }
+
+    /// <summary>
+    /// True when the G-code names a slice-target model that differs from a printer with a known
+    /// model and no PrinterGroup assignment overrides the model check.
+    /// </summary>
+    internal static bool IsSlicedForDifferentModel(Printer printer, GcodeFile? gcode) =>
+        gcode is { PrinterModelId: { } modelId, PrinterGroupId: null } &&
+        printer.ModelId != Guid.Empty &&
+        modelId != printer.ModelId;
 
     private static FactorScore ScoreModelMatch(Printer printer, GcodeFile? gcode)
     {

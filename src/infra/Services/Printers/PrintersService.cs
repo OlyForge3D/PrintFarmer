@@ -4615,10 +4615,9 @@ public class PrintersService(
                 toolhead.CurrentFilamentColor = spoolInfo?.ColorHex;
                 toolhead.UpdatedAt = DateTime.UtcNow;
 
+                // Spool bind/clear is operational state, not hardware configuration: it must not
+                // bump ConfigurationRevision, which fences bed-clear acknowledgements.
                 _ = ClearSupersededPrimarySpool(p, toolhead);
-
-                p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
-                p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
             }
 
             await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);

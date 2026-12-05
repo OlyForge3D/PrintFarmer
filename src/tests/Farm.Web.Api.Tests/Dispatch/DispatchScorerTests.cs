@@ -536,6 +536,10 @@ public class DispatchScorerTests : IDisposable
         };
         job.GcodeFile!.PrinterModelId = targetModel.Id;
         job.GcodeFile.PrinterModel = targetModel;
+        // Same slice-target model (a different model is a hard elimination, issue #3947), but this
+        // printer's configured build volume is smaller than the catalog model's.
+        printer.Model = targetModel;
+        printer.ModelId = targetModel.Id;
         _context.Manufacturers.Add(manufacturer);
         _context.PrinterModels.Add(targetModel);
 
@@ -543,6 +547,47 @@ public class DispatchScorerTests : IDisposable
 
         score.ScoreBreakdown["BuildVolume"].Score.Should().Be(20);
         score.Eliminated.Should().BeFalse();
+    }
+
+    [Fact]
+    [Trait("Category", "Dispatch")]
+    public async Task ScorePrinter_GcodeSlicedForDifferentModel_IsEliminated()
+    {
+        Printer printer = CreateTestPrinter();
+        printer.Toolheads.Add(CreateToolhead(printer.Id));
+        PrintJob job = CreateTestJob();
+        var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = "Other model manufacturer" };
+        var otherModel = new PrinterModel { Id = Guid.NewGuid(), ManufacturerId = manufacturer.Id, Name = "Other model" };
+        job.GcodeFile!.PrinterModelId = otherModel.Id;
+        job.GcodeFile.PrinterModel = otherModel;
+        _context.Manufacturers.Add(manufacturer);
+        _context.PrinterModels.Add(otherModel);
+
+        DispatchScore score = await ScorePrinterAsync(printer, job);
+
+        score.Eliminated.Should().BeTrue();
+        score.EliminationReasons.Should().Contain("G-code was sliced for a different printer model");
+    }
+
+    [Theory]
+    [Trait("Category", "Dispatch")]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, false, false, false)]
+    public void IsSlicedForDifferentModel_HonorsGroupExemptionAndUnknownModel(
+        bool printerModelKnown, bool groupAssigned, bool sameModel, bool expected)
+    {
+        Guid printerModelId = Guid.NewGuid();
+        var printer = new Printer { ModelId = printerModelKnown ? printerModelId : Guid.Empty };
+        var gcode = new GcodeFile
+        {
+            PrinterModelId = sameModel ? printerModelId : Guid.NewGuid(),
+            PrinterGroupId = groupAssigned ? Guid.NewGuid() : null
+        };
+
+        DispatchScorer.IsSlicedForDifferentModel(printer, gcode).Should().Be(expected);
+        DispatchScorer.IsSlicedForDifferentModel(printer, null).Should().BeFalse();
     }
 
     [Fact]

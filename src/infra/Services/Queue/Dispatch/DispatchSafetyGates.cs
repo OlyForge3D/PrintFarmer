@@ -186,15 +186,12 @@ public static class DispatchSafetyGates
                     $"Object Z dimension {dz:0.0}mm exceeds the printer build volume {bz:0.0}mm.");
             }
 
-            // --- Printer model ---
-            if (gcode.PrinterModelId.HasValue &&
-                printer.ModelId != Guid.Empty &&
-                gcode.PrinterModelId.Value != printer.ModelId &&
-                job.JobKind == JobKind.FilamentCalibration)
+            // --- Printer model (slice target, issue #3947) ---
+            if (DispatchScorer.IsSlicedForDifferentModel(printer, gcode))
             {
                 return DispatchClaimResult.Fail(
                     "printer_model_mismatch",
-                    "The calibration artifact was sliced for a different printer model.");
+                    "The G-code was sliced for a different printer model.");
             }
         }
 

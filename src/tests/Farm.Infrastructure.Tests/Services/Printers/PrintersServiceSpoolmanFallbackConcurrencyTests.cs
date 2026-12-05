@@ -268,6 +268,7 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
         await using AppDbContext db = CreateDbContext();
         PrintersService service = await CreateServiceAsync(
             db, [printer], CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System));
+        long revisionBefore = printer.ConfigurationRevision;
 
         CommandResult result = await service.SetActiveSpoolAsync(printer.Id, null, CancellationToken.None);
 
@@ -276,6 +277,10 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
         toolhead.CurrentSpoolId.Should().BeNull();
         toolhead.CurrentMaterial.Should().BeNull();
         PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer).Should().BeNull();
+        // The unit of work is mocked; flush the real context so its revision rules run.
+        _ = await db.SaveChangesAsync();
+        printer.ConfigurationRevision.Should().Be(
+            revisionBefore, "spool unload must not invalidate bed-clear acknowledgements");
     }
 
     [Fact]
@@ -285,12 +290,17 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
         await using AppDbContext db = CreateDbContext();
         PrintersService service = await CreateServiceAsync(
             db, [printer], CreateStatusCache(Mock.Of<ISpoolmanService>(), TimeProvider.System));
+        long revisionBefore = printer.ConfigurationRevision;
 
         CommandResult result = await service.SetActiveSpoolAsync(printer.Id, 200, CancellationToken.None);
 
         result.Success.Should().BeTrue();
         printer.Toolheads.Single().CurrentSpoolId.Should().Be(200);
         PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer).Should().Be(200);
+        // The unit of work is mocked; flush the real context so its revision rules run.
+        _ = await db.SaveChangesAsync();
+        printer.ConfigurationRevision.Should().Be(
+            revisionBefore, "spool bind must not invalidate bed-clear acknowledgements");
     }
 
     [Fact]
@@ -319,6 +329,10 @@ public sealed class PrintersServiceSpoolmanFallbackConcurrencyTests
         toolhead.CurrentSpoolId.Should().Be(200);
         toolhead.CurrentMaterial.Should().Be("PETG");
         toolhead.CurrentFilamentColor.Should().Be("#FF0000");
+        // Materializing a toolhead is a topology change; the context bumps the revision on save.
+        // The mocked repository skips AddToolheads, so stage the insert as it would.
+        db.Entry(toolhead).State = EntityState.Added;
+        _ = await db.SaveChangesAsync();
         printer.ConfigurationRevision.Should().BeGreaterThan(revisionBefore);
     }
 
