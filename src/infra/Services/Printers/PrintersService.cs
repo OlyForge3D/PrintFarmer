@@ -4615,15 +4615,7 @@ public class PrintersService(
                 toolhead.CurrentFilamentColor = spoolInfo?.ColorHex;
                 toolhead.UpdatedAt = DateTime.UtcNow;
 
-                // A non-source primary toolhead may still hold a migrated legacy printer spool that
-                // the resolver falls back to; the assignment now supersedes it.
-                Toolhead? stalePrimary = p.Toolheads?
-                    .FirstOrDefault(t => t.IsPrimary && !ReferenceEquals(t, toolhead) && t.CurrentSpoolId is not null);
-                if (stalePrimary is not null && !ToolheadIndexMapper.IsFilamentSource(stalePrimary, p.Toolheads!))
-                {
-                    stalePrimary.CurrentSpoolId = null;
-                    stalePrimary.UpdatedAt = toolhead.UpdatedAt;
-                }
+                _ = ClearSupersededPrimarySpool(p, toolhead);
 
                 p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
                 p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
@@ -4785,6 +4777,7 @@ public class PrintersService(
         string? previousToolheadColor = existingToolhead?.CurrentFilamentColor;
         DateTime? previousToolheadUpdatedAt = existingToolhead?.UpdatedAt;
         FilamentSwapOverride? stagedOverride = null;
+        SupersededPrimarySpool? clearedPrimary = null;
         try
         {
             // C1/C3: resolve before mutating tracked topology. A guided null or lookup
@@ -4858,6 +4851,7 @@ public class PrintersService(
             toolhead.CurrentMaterial = spool?.Material ?? null;
             toolhead.CurrentFilamentColor = spool?.ColorHex ?? null;
             toolhead.UpdatedAt = DateTime.UtcNow;
+            clearedPrimary = ClearSupersededPrimarySpool(p, toolhead);
             p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
             p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
 
@@ -4884,6 +4878,7 @@ public class PrintersService(
                 previousToolheadColor,
                 previousToolheadUpdatedAt,
                 stagedOverride);
+            RestoreSupersededPrimarySpool(clearedPrimary);
             _logger.LogWarning(
                 ex,
                 "SetToolheadSpoolAsync: concurrent gate materialization conflict (concurrency) for printer {Id} toolhead T{Index}",
@@ -4908,6 +4903,7 @@ public class PrintersService(
                 previousToolheadColor,
                 previousToolheadUpdatedAt,
                 stagedOverride);
+            RestoreSupersededPrimarySpool(clearedPrimary);
             _logger.LogWarning(
                 ex,
                 "SetToolheadSpoolAsync: concurrent gate materialization conflict for printer {Id} toolhead T{Index}",
@@ -4930,6 +4926,7 @@ public class PrintersService(
                 previousToolheadColor,
                 previousToolheadUpdatedAt,
                 stagedOverride);
+            RestoreSupersededPrimarySpool(clearedPrimary);
             _logger.LogError(
                 ex,
                 "SetToolheadSpoolAsync: Exception assigning spool {SpoolId} to toolhead T{Index} on printer {PName} ({Id})",
@@ -5037,6 +5034,51 @@ public class PrintersService(
         }
 
         DetachStagedAudit(stagedAudit);
+    }
+
+    private sealed record SupersededPrimarySpool(Toolhead Primary, int SpoolId, DateTime UpdatedAt);
+
+    /// <summary>
+    /// On a printer whose sole filament source is not the primary toolhead (e.g. a single-gate MMU),
+    /// the non-source primary may still hold a migrated legacy printer spool that
+    /// <see cref="PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(IEnumerable{Toolhead})"/> falls back
+    /// to. Any bind, clear, unload, or swap on that sole source supersedes it, so it is cleared to keep
+    /// it from resurfacing (#3947). When several sources exist the primary is itself the active spool
+    /// toolhead and its binding is kept. Material/color are kept because their provenance cannot be
+    /// distinguished from the spool's.
+    /// </summary>
+    private static SupersededPrimarySpool? ClearSupersededPrimarySpool(Printer printer, Toolhead mutated)
+    {
+        if (printer.Toolheads is not { Count: > 0 } toolheads
+            || !ReferenceEquals(PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(toolheads), mutated))
+        {
+            return null;
+        }
+
+        Toolhead? stalePrimary = toolheads
+            .FirstOrDefault(t => t.IsPrimary && !ReferenceEquals(t, mutated) && t.CurrentSpoolId is not null);
+        if (stalePrimary is null || ToolheadIndexMapper.IsFilamentSource(stalePrimary, toolheads))
+        {
+            return null;
+        }
+
+        SupersededPrimarySpool previous = new(stalePrimary, stalePrimary.CurrentSpoolId!.Value, stalePrimary.UpdatedAt);
+        stalePrimary.CurrentSpoolId = null;
+        stalePrimary.UpdatedAt = mutated.UpdatedAt;
+        return previous;
+    }
+
+    private void RestoreSupersededPrimarySpool(SupersededPrimarySpool? previous)
+    {
+        if (previous is null)
+        {
+            return;
+        }
+
+        previous.Primary.CurrentSpoolId = previous.SpoolId;
+        previous.Primary.UpdatedAt = previous.UpdatedAt;
+        _db.Entry(previous.Primary).Property(t => t.CurrentSpoolId).IsModified = false;
+        _db.Entry(previous.Primary).Property(t => t.UpdatedAt).IsModified = false;
     }
 
     private void DetachStagedAudit(FilamentSwapOverride? stagedAudit)
@@ -5227,6 +5269,7 @@ public class PrintersService(
             toolhead.CurrentMaterial = null;
             toolhead.CurrentFilamentColor = null;
             toolhead.UpdatedAt = DateTime.UtcNow;
+            _ = ClearSupersededPrimarySpool(p, toolhead);
             p.ConfigurationRevision = Math.Max(1, p.ConfigurationRevision) + 1;
             p.CalibrationConfigurationUpdatedAtUtc = toolhead.UpdatedAt;
 

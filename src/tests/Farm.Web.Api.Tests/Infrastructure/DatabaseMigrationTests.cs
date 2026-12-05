@@ -133,10 +133,12 @@ public sealed class DatabaseMigrationTests
         Printer mmu = NewPrinter("mmu");
         Printer noPrimary = NewPrinter("no-primary");
         Printer noPrimaryIndexZeroFree = NewPrinter("no-primary-index-zero-free");
+        Printer noPrimaryGateFirst = NewPrinter("no-primary-gate-first");
         Printer mirrored = NewPrinter("mirrored");
         context.Manufacturers.Add(manufacturer);
         context.Printers.AddRange(
-            noToolheads, emptyPrimary, conflicting, heldElsewhere, holder, mmu, noPrimary, noPrimaryIndexZeroFree, mirrored);
+            noToolheads, emptyPrimary, conflicting, heldElsewhere, holder, mmu, noPrimary, noPrimaryIndexZeroFree,
+            noPrimaryGateFirst, mirrored);
         context.Toolheads.AddRange(
             NewToolhead(emptyPrimary, 0, primary: true, ToolheadType.Physical, spoolId: null),
             NewToolhead(conflicting, 0, primary: true, ToolheadType.Physical, spoolId: 31),
@@ -147,6 +149,8 @@ public sealed class DatabaseMigrationTests
             NewToolhead(noPrimary, 0, primary: false, ToolheadType.Physical, spoolId: null),
             NewToolhead(noPrimary, 1, primary: false, ToolheadType.Physical, spoolId: null),
             NewToolhead(noPrimaryIndexZeroFree, 1, primary: false, ToolheadType.Physical, spoolId: null),
+            NewToolhead(noPrimaryGateFirst, 0, primary: false, ToolheadType.MmuGate, spoolId: null),
+            NewToolhead(noPrimaryGateFirst, 1, primary: false, ToolheadType.Physical, spoolId: null),
             NewToolhead(mirrored, 0, primary: true, ToolheadType.Physical, spoolId: null),
             NewToolhead(mirrored, 1, primary: false, ToolheadType.MmuGate, spoolId: 42));
         _ = await context.SaveChangesAsync();
@@ -154,7 +158,7 @@ public sealed class DatabaseMigrationTests
         foreach ((Guid printerId, int spoolId) in new[]
         {
             (noToolheads.Id, 10), (emptyPrimary.Id, 20), (conflicting.Id, 30), (heldElsewhere.Id, 40), (mmu.Id, 50),
-            (noPrimary.Id, 60), (noPrimaryIndexZeroFree.Id, 70), (mirrored.Id, 42),
+            (noPrimary.Id, 60), (noPrimaryIndexZeroFree.Id, 70), (noPrimaryGateFirst.Id, 80), (mirrored.Id, 42),
         })
         {
             _ = await context.Database.ExecuteSqlRawAsync(
@@ -185,16 +189,24 @@ public sealed class DatabaseMigrationTests
         Single(mmu, 1).CurrentSpoolId.Should().BeNull();
         toolheads.Count(toolhead => toolhead.CurrentSpoolId == 40).Should().Be(1);
 
-        Single(noPrimary, 0).IsPrimary.Should().BeFalse("existing toolheads keep their primary flag");
+        toolheads.Count(toolhead => toolhead.PrinterId == noPrimary.Id).Should().Be(
+            2, "an existing non-primary toolhead is promoted rather than adding a phantom toolhead");
+        Toolhead promoted = Single(noPrimary, 0);
+        promoted.IsPrimary.Should().BeTrue("the lowest-index physical toolhead is promoted to primary");
+        promoted.CurrentSpoolId.Should().Be(60);
+        promoted.CurrentMaterial.Should().Be("PLA");
         Single(noPrimary, 1).IsPrimary.Should().BeFalse();
-        Toolhead createdAfterExisting = Single(noPrimary, 2);
-        createdAfterExisting.IsPrimary.Should().BeTrue();
-        createdAfterExisting.ToolheadType.Should().Be(ToolheadType.Physical);
-        createdAfterExisting.CurrentSpoolId.Should().Be(60);
-        Toolhead createdAtFreeZero = Single(noPrimaryIndexZeroFree, 0);
-        createdAtFreeZero.IsPrimary.Should().BeTrue();
-        createdAtFreeZero.CurrentSpoolId.Should().Be(70);
-        Single(noPrimaryIndexZeroFree, 1).IsPrimary.Should().BeFalse();
+        Single(noPrimary, 1).CurrentSpoolId.Should().BeNull();
+        Toolhead promotedOnlyToolhead = toolheads.Should()
+            .ContainSingle(toolhead => toolhead.PrinterId == noPrimaryIndexZeroFree.Id).Subject;
+        promotedOnlyToolhead.Index.Should().Be(1);
+        promotedOnlyToolhead.IsPrimary.Should().BeTrue();
+        promotedOnlyToolhead.CurrentSpoolId.Should().Be(70);
+        toolheads.Count(toolhead => toolhead.PrinterId == noPrimaryGateFirst.Id).Should().Be(2);
+        Single(noPrimaryGateFirst, 0).IsPrimary.Should().BeFalse("a physical toolhead is preferred over a lower-index gate");
+        Single(noPrimaryGateFirst, 0).CurrentSpoolId.Should().BeNull();
+        Single(noPrimaryGateFirst, 1).IsPrimary.Should().BeTrue();
+        Single(noPrimaryGateFirst, 1).CurrentSpoolId.Should().Be(80);
 
         Single(mirrored, 0).CurrentSpoolId.Should().Be(42, "mirroring a spool within the same printer is valid");
         Single(mirrored, 1).CurrentSpoolId.Should().Be(42);

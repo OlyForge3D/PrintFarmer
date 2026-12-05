@@ -518,10 +518,13 @@ public class FilamentCoverageProductionBroadcastTests
         job.BlockedReasonCode.Should().BeNull();
     }
 
-    [Fact]
-    public async Task Completion_AggregateUsageOnMultiToolPrinter_DoesNotDeductAnySpool()
+    [Theory]
+    [InlineData(6)]
+    [InlineData(null)]
+    public async Task Completion_AggregateUsageOnMultiToolPrinter_DoesNotDeductAnySpool(int? secondToolSpoolId)
     {
-        // Issue #3947: aggregate usage cannot be attributed when T0 and T1 both hold spools.
+        // Issue #3947: aggregate usage cannot be attributed on a multi-source printer, whether T1
+        // holds another spool or an unknown one (a T1-only print must not be charged to T0's spool).
         string databaseName = Guid.NewGuid().ToString();
         DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(databaseName)
@@ -553,7 +556,7 @@ public class FilamentCoverageProductionBroadcastTests
                 PrinterId = printerId,
                 Name = "Extruder 2",
                 Index = 1,
-                CurrentSpoolId = 6,
+                CurrentSpoolId = secondToolSpoolId,
             });
             seed.Printers.Add(printer);
             seed.PrintJobs.Add(new PrintJob

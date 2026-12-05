@@ -360,8 +360,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task StartPath_WhenFilamentEvidenceChangesAtClaimTime_ReturnsFreshChallenge()
+    public async Task StartPath_StandardJob_WhenFilamentEvidenceChangesAtClaimTime_StillClaims()
     {
+        // Issue #3947: filament evidence is advisory for standard jobs, so changed evidence
+        // between review and claim is not a claim fence.
         Fixture fixture;
         await using (AppDbContext seed = CreateContext())
         {
@@ -440,19 +442,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 null,
                 authorization));
 
-        result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("filament_check_changed");
-        result.CurrentFilamentCheck.Should().NotBeNull();
-        result.CurrentFilamentCheck!.LoadedMaterial.Should().Be("ABS");
+        result.Success.Should().BeTrue(result.ErrorDetail);
         await using AppDbContext verify = CreateContext();
         (await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
-            .Status.Should().Be(PrintJobStatus.Assigned);
+            .Status.Should().Be(PrintJobStatus.Starting);
     }
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task StartPath_WhenSpoolAssignmentChangesAfterReview_RejectsClaim()
+    public async Task StartPath_StandardJob_WhenSpoolAssignmentChangesAfterReview_StillClaims()
     {
+        // Issue #3947: a stale reviewed printer revision / filament check version from a spool
+        // swap does not stop a standard (auto-dispatch) claim.
         Fixture fixture;
         await using (AppDbContext seed = CreateContext())
         {
@@ -533,12 +534,57 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 null,
                 authorization));
 
-        result.Success.Should().BeFalse();
-        result.ErrorCode.Should().Be("filament_check_changed");
-        result.CurrentFilamentCheck.Should().NotBeNull();
+        result.Success.Should().BeTrue(result.ErrorDetail);
         await using AppDbContext verify = CreateContext();
         (await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
-            .Status.Should().Be(PrintJobStatus.Assigned);
+            .Status.Should().Be(PrintJobStatus.Starting);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task StartPath_CalibrationJob_WhenReviewedFilamentEvidenceIsStale_RejectsClaim()
+    {
+        Fixture fixture;
+        await using (AppDbContext seed = CreateContext())
+        {
+            fixture = await SeedCalibrationAsync(
+                seed,
+                withAck: true,
+                jobKind: JobKind.FilamentCalibration);
+        }
+
+        await using AppDbContext claimContext = CreateContext();
+        Printer printer = await claimContext.Printers.SingleAsync(
+            candidate => candidate.Id == fixture.PrinterId);
+        var staleAuthorization = new FilamentOverrideAuthorization(
+            FilamentCheckOutcome.Compatible.ToString(),
+            "Filament is compatible.",
+            "PLA",
+            "PLA",
+            null,
+            null,
+            new byte[32],
+            printer.RowVersion!,
+            OverrideApproved: false);
+
+        DispatchClaimResult result = await CreateClaim(
+                claimContext,
+                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "FilamentOverride",
+                null,
+                null,
+                null,
+                staleAuthorization));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("filament_check_changed");
+        await using AppDbContext verify = CreateContext();
+        (await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
+            .Status.Should().NotBe(PrintJobStatus.Starting);
     }
 
     [Fact]

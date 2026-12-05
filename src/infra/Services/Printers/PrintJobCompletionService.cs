@@ -702,35 +702,28 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     }
 
     /// <summary>
-    /// The toolhead whose spool aggregate (non-per-extruder) usage may be charged to: the toolhead
-    /// when exactly one distinct spool is held by the printer's filament-source toolheads, or the
-    /// primary toolhead's spool on a single-source printer whose source is empty (the legacy
-    /// printer spool was migrated onto the primary). Returns <c>null</c> when attribution is
-    /// ambiguous or no spool is loaded.
+    /// The toolhead whose spool aggregate (non-per-extruder) usage may be charged to. Aggregate
+    /// usage cannot say which filament source fed the print, so it is attributed only when the
+    /// printer has exactly one filament-source toolhead (counting sources with and without a known
+    /// spool) and <see cref="PrinterLoadedSpoolResolver"/> resolves a known active spool. Returns
+    /// <c>null</c> otherwise, in which case no usage is deducted.
     /// </summary>
     internal static Toolhead? ResolveAggregateUsageToolhead(IReadOnlyList<Toolhead> toolheads)
     {
-        List<Toolhead> sources = toolheads
-            .Where(t => ToolheadIndexMapper.IsFilamentSource(t, toolheads))
-            .ToList();
-        List<Toolhead> loadedSources = sources
-            .Where(t => t.CurrentSpoolId.HasValue)
-            .OrderBy(t => t.Index)
-            .ToList();
-
-        if (loadedSources.Count > 0)
+        int sourceCount = toolheads.Count(t => ToolheadIndexMapper.IsFilamentSource(t, toolheads));
+        if (sourceCount != 1 ||
+            PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(toolheads) is not int spoolId)
         {
-            return loadedSources.Select(t => t.CurrentSpoolId).Distinct().Count() == 1
-                ? loadedSources[0]
-                : null;
+            return null;
         }
 
-        return sources.Count <= 1
-            ? toolheads
-                .Where(t => t.IsPrimary && t.CurrentSpoolId.HasValue)
+        Toolhead? active = PrinterLoadedSpoolResolver.ResolveActiveSpoolToolhead(toolheads);
+        return active?.CurrentSpoolId == spoolId
+            ? active
+            : toolheads
+                .Where(t => t.IsPrimary && t.CurrentSpoolId == spoolId)
                 .OrderBy(t => t.Index)
-                .FirstOrDefault()
-            : null;
+                .FirstOrDefault();
     }
 
     private CanonicalSpoolIdentity? CreateSpoolIdentity(

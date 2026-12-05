@@ -128,8 +128,12 @@ public sealed class DispatchClaimService(
                 dispatchState.RowVersion);
         }
 
+        // Spool/material state is advisory for standard jobs (issue #3947): reviewed filament
+        // evidence fences only calibration claims, so a spool change between review and claim
+        // never stops a standard dispatch. Job, dispatch-state and hardware fences still apply.
         bool fenceReviewedFilamentEvidence = false;
-        if (request.FilamentOverride is { } filamentReview)
+        if (request.FilamentOverride is { } filamentReview &&
+            job.JobKind == JobKind.FilamentCalibration)
         {
             FilamentCheckResult currentCheck =
                 await FilamentPreflightEvaluator.CheckAsync(

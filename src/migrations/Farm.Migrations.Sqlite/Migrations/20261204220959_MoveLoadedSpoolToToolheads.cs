@@ -11,10 +11,10 @@ namespace Farm.Migrations.Sqlite.Migrations
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A printer with a loaded spool but no primary toolhead (no toolheads at all, or only
-    /// non-primary ones) first gets a primary physical toolhead at index 0, or at MAX(Index)+1
-    /// when index 0 is taken. Existing toolheads keep their <c>IsPrimary</c> flag. A primary
-    /// toolhead that already holds a spool wins over the printer scalar. A spool already held by a
+    /// A printer with a loaded spool and no toolheads at all first gets a primary physical toolhead
+    /// at index 0. A printer with toolheads but none marked primary has its lowest-index physical
+    /// toolhead (else its lowest-index toolhead) promoted to primary instead, so no extra toolhead
+    /// is created. A primary toolhead that already holds a spool wins over the printer scalar. A spool already held by a
     /// toolhead on another printer is not copied (spool exclusivity); mirroring a spool held by
     /// another toolhead on the same printer (e.g. an MMU gate) is valid. When two printers' scalars
     /// hold the same spool, the first printer by id wins.
@@ -31,9 +31,9 @@ namespace Farm.Migrations.Sqlite.Migrations
             "(SELECT s.\"Id\" FROM \"Toolheads\" s WHERE s.\"PrinterId\" = p.\"Id\" AND s.\"IsPrimary\" = 1 "
             + "ORDER BY s.\"Index\" LIMIT 1)";
 
-        private const string NewPrimaryIndexExpression =
-            "(CASE WHEN EXISTS (SELECT 1 FROM \"Toolheads\" x WHERE x.\"PrinterId\" = p.\"Id\" AND x.\"Index\" = 0) "
-            + "THEN (SELECT MAX(x.\"Index\") + 1 FROM \"Toolheads\" x WHERE x.\"PrinterId\" = p.\"Id\") ELSE 0 END)";
+        private const string PromotionCandidateIdExpression =
+            "(SELECT c.\"Id\" FROM \"Toolheads\" c WHERE c.\"PrinterId\" = p.\"Id\" "
+            + "ORDER BY CASE WHEN c.\"ToolheadType\" = 0 THEN 0 ELSE 1 END, c.\"Index\" LIMIT 1)";
 
         // EF Core stores SQLite GUIDs as upper-case TEXT; this builds a random version-4 GUID.
         private const string NewGuidExpression =
@@ -46,15 +46,22 @@ namespace Farm.Migrations.Sqlite.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // a. Printers with a loaded spool but no primary toolhead get a primary physical toolhead
-            //    matching PrintersService.StagePrimaryToolhead, at a non-conflicting index.
+            // a. Printers with a loaded spool and toolheads but no primary toolhead promote their
+            //    lowest-index physical toolhead (else lowest-index toolhead) to primary.
+            migrationBuilder.Sql(
+                "UPDATE \"Toolheads\" SET \"IsPrimary\" = 1, \"UpdatedAt\" = " + UtcNowExpression + " "
+                + "WHERE \"Id\" IN (SELECT " + PromotionCandidateIdExpression + " "
+                + "FROM \"Printers\" p WHERE p.\"CurrentSpoolId\" IS NOT NULL "
+                + "AND NOT EXISTS (SELECT 1 FROM \"Toolheads\" t WHERE t.\"PrinterId\" = p.\"Id\" AND t.\"IsPrimary\" = 1));");
+
+            // Printers with a loaded spool and no toolheads at all get a primary physical toolhead
+            // at index 0, matching PrintersService.StagePrimaryToolhead.
             migrationBuilder.Sql(
                 "INSERT INTO \"Toolheads\" (\"Id\", \"PrinterId\", \"Name\", \"Index\", \"IsPrimary\", "
                 + "\"ToolheadType\", \"CumulativePrintHours\", \"UpdatedAt\") "
-                + "SELECT " + NewGuidExpression + ", n.printer_id, 'Extruder ' || (n.idx + 1), n.idx, 1, 0, 0, "
-                + UtcNowExpression + " FROM (SELECT p.\"Id\" AS printer_id, " + NewPrimaryIndexExpression + " AS idx "
+                + "SELECT " + NewGuidExpression + ", p.\"Id\", 'Extruder 1', 0, 1, 0, 0, " + UtcNowExpression + " "
                 + "FROM \"Printers\" p WHERE p.\"CurrentSpoolId\" IS NOT NULL "
-                + "AND NOT EXISTS (SELECT 1 FROM \"Toolheads\" t WHERE t.\"PrinterId\" = p.\"Id\" AND t.\"IsPrimary\" = 1)) n;");
+                + "AND NOT EXISTS (SELECT 1 FROM \"Toolheads\" t WHERE t.\"PrinterId\" = p.\"Id\");");
 
             // b/c. Copy the scalar onto the primary toolhead only when it is empty and no toolhead on
             //      another printer holds the spool (first printer by id wins a shared spool).
@@ -95,8 +102,8 @@ namespace Farm.Migrations.Sqlite.Migrations
                 type: "INTEGER",
                 nullable: true);
 
-            // Best effort: restore the scalar from the primary toolhead. Toolheads created by Up()
-            // are kept because they may have been edited since.
+            // Best effort: restore the scalar from the primary toolhead. Toolheads created or
+            // promoted to primary by Up() are kept as-is because they may have been edited since.
             migrationBuilder.Sql(
                 "UPDATE \"Printers\" AS p SET \"CurrentSpoolId\" = (SELECT t.\"CurrentSpoolId\" "
                 + "FROM \"Toolheads\" t WHERE t.\"Id\" = " + PrimaryToolheadIdExpression + ");");
