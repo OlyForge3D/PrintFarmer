@@ -3,7 +3,6 @@ using System.Text.Json;
 using Farm.Infrastructure.Services.FailureDetection;
 using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Options;
 
 namespace Farm.Web.Api.Health;
 
@@ -12,7 +11,7 @@ namespace Farm.Web.Api.Health;
 /// or invoking printer controls. Concurrent requests share a bounded cached probe.
 /// </summary>
 public sealed class PrintGuardHealthCheck(
-    IOptionsMonitor<PrintGuardShadowSettings> settingsMonitor,
+    IServiceScopeFactory scopeFactory,
     IHttpClientFactory httpClientFactory,
     ILogger<PrintGuardHealthCheck> logger,
     TimeProvider? timeProvider = null) : IHealthCheck
@@ -36,7 +35,8 @@ public sealed class PrintGuardHealthCheck(
         PrintGuardShadowSettings settings;
         try
         {
-            settings = settingsMonitor.CurrentValue;
+            using IServiceScope scope = scopeFactory.CreateScope();
+            settings = scope.ServiceProvider.GetRequiredService<PrintGuardShadowSettings>();
         }
         catch (Exception ex)
         {
@@ -51,7 +51,7 @@ public sealed class PrintGuardHealthCheck(
 
         if (!settings.TryGetClassificationEndpoint(out Uri? endpoint) || endpoint is null)
         {
-            return Degraded("PrintGuard configuration invalid: configure a service URL and request/capture timeouts of 1-60 seconds");
+            return Degraded(settings.ConfigurationError ?? "PrintGuard configuration invalid: configure a service URL and request/capture timeouts of 1-60 seconds");
         }
 
         if (settings.ApiToken is not null && settings.ApiToken.Any(char.IsWhiteSpace))

@@ -13,7 +13,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace Farm.Infrastructure.Services.FailureDetection;
 
@@ -244,9 +243,7 @@ public sealed class PrintFailureMonitorService : BackgroundService
             var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var incidentHistoryService = scope.ServiceProvider.GetRequiredService<IFailureDetectionIncidentHistoryService>();
             var settingsService = scope.ServiceProvider.GetRequiredService<ISettingsService>();
-            PrintGuardShadowSettings printGuardSettings = scope.ServiceProvider
-                .GetRequiredService<IOptionsMonitor<PrintGuardShadowSettings>>()
-                .CurrentValue;
+            PrintGuardShadowSettings printGuardSettings = scope.ServiceProvider.GetRequiredService<PrintGuardShadowSettings>();
             Uri? printGuardEndpoint = null;
             bool printGuardEnabled = printGuardSettings.Enabled
                 && printGuardSettings.TryGetClassificationEndpoint(out printGuardEndpoint);
@@ -373,10 +370,10 @@ public sealed class PrintFailureMonitorService : BackgroundService
                     if (printGuardSelected)
                     {
                         string printGuardReason = !printGuardSettings.Enabled
-                            ? "PrintGuard is disabled in deployment configuration. Set PFARM__PrintGuardShadow__Enabled=true and configure PFARM__PrintGuardShadow__ApiUrl."
+                            ? "PrintGuard is disabled. Configure it in Admin > Failure Detection."
                             : printGuardEnabled
                                 ? string.Empty
-                                : "PrintGuard endpoint or timeout configuration is invalid.";
+                                : printGuardSettings.ConfigurationError ?? "PrintGuard endpoint or timeout configuration is invalid.";
                         providerStatuses.Add(CreateInitialProviderStatus(
                             "PrintGuard",
                             printGuardEnabled,
@@ -1022,6 +1019,6 @@ public sealed class PrintFailureMonitorService : BackgroundService
     private PrintGuardShadowSettings GetCurrentPrintGuardSettings()
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<IOptionsMonitor<PrintGuardShadowSettings>>().CurrentValue;
+        return scope.ServiceProvider.GetRequiredService<PrintGuardShadowSettings>();
     }
 }
