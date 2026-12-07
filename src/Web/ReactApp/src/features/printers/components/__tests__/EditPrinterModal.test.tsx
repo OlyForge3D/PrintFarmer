@@ -537,12 +537,16 @@ describe('EditPrinterModal', () => {
 
     const checkbox = await screen.findByLabelText(/enable obico monitoring for this printer/i);
     expect(checkbox).not.toBeDisabled();
-    expect(screen.getByLabelText(/enable printguard monitoring for this printer/i)).toBeEnabled();
+    expect(checkbox).toHaveAccessibleDescription(/^Enable Obico failure detection/);
+    const printGuard = screen.getByLabelText(/enable printguard monitoring for this printer/i);
+    expect(printGuard).toBeEnabled();
+    expect(printGuard).toHaveAccessibleDescription(/^Enable PrintGuard failure detection/);
   });
 
   it.each([
     { isEnabled: false, streamConfigured: true, snapshotConfigured: true },
     { isEnabled: true, streamConfigured: false, snapshotConfigured: false },
+    { isEnabled: true, streamConfigured: true, snapshotConfigured: false },
   ])('locks both opt-ins for an ineligible linked camera: %o', async (camera) => {
     mockUsePrinterCameras.mockReturnValue({
       data: [{ id: 'camera-1', ...camera }],
@@ -559,7 +563,10 @@ describe('EditPrinterModal', () => {
 
     const checkbox = await screen.findByLabelText(/enable obico monitoring for this printer/i);
     expect(checkbox).toBeDisabled();
-    expect(screen.getByLabelText(/enable printguard monitoring for this printer/i)).toBeDisabled();
+    expect(checkbox).toHaveAccessibleDescription(/configure and enable a linked camera.*obico/i);
+    const printGuard = screen.getByLabelText(/enable printguard monitoring for this printer/i);
+    expect(printGuard).toBeDisabled();
+    expect(printGuard).toHaveAccessibleDescription(/configure and enable a linked camera.*printguard/i);
   });
 
   it('enables Obico checkbox when linked camera exists even without populated legacy camera fields', async () => {
@@ -590,8 +597,9 @@ describe('EditPrinterModal', () => {
         {
           id: 'camera-1',
           streamConfigured: true,
-          snapshotConfigured: false,
+          snapshotConfigured: true,
           isEnabled: true,
+          healthStatus: 'Unhealthy',
         },
       ],
     });

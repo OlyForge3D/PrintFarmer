@@ -1893,7 +1893,9 @@ public partial class PrintersController(
         }
 
         // Validate provider opt-in before mutating tracked printer preferences.
-        if (dto.PrintGuardEnabled == true && !p.PrintGuardEnabled)
+        bool enablingPrintGuard = dto.PrintGuardEnabled == true && !p.PrintGuardEnabled;
+        bool enablingObico = dto.ObicoEnabled == true && !p.ObicoEnabled;
+        if (enablingPrintGuard)
         {
             PrintGuardShadowSettings? settings = _printGuardSettings?.CurrentValue;
             if (settings is null
@@ -1905,11 +1907,12 @@ public partial class PrintersController(
                     error = "PrintGuard is not enabled with valid deployment configuration. Configure PFARM__PrintGuardShadow__Enabled and PFARM__PrintGuardShadow__ApiUrl before opting in a printer."
                 });
             }
+        }
 
-            if (p.Cameras == null || p.Cameras.Count == 0)
-            {
-                return BadRequest(new { error = "PrintGuard monitoring requires at least one camera configured on the printer." });
-            }
+        if ((enablingPrintGuard || enablingObico) && !p.Cameras.Any(camera => camera.IsEnabled && camera.HasConfiguredSnapshot()))
+        {
+            string provider = enablingPrintGuard ? "PrintGuard" : "Obico";
+            return BadRequest(new { error = $"Cannot enable {provider} monitoring for '{p.Name}'. Enable a linked camera with a configured snapshot URL." });
         }
 
         // Capture decrypted credentials BEFORE any modifications to avoid phantom changes
@@ -2063,21 +2066,7 @@ public partial class PrintersController(
         // Opt-in is independent of current monitoring capacity. Routes belong to prints.
         if (dto.ObicoEnabled.HasValue && dto.ObicoEnabled.Value != p.ObicoEnabled)
         {
-            if (dto.ObicoEnabled.Value)
-            {
-                // Enabling: validate camera exists
-                bool hasCamera = p.Cameras != null && p.Cameras.Count != 0;
-                if (!hasCamera)
-                {
-                    return BadRequest(new { error = "Obico monitoring requires at least one camera configured on the printer." });
-                }
-
-                p.ObicoEnabled = true;
-            }
-            else
-            {
-                p.ObicoEnabled = false;
-            }
+            p.ObicoEnabled = dto.ObicoEnabled.Value;
         }
 
         if (dto.PrintGuardEnabled.HasValue && dto.PrintGuardEnabled.Value != p.PrintGuardEnabled)

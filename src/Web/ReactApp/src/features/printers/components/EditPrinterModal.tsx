@@ -500,11 +500,11 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
 
   if (!isOpen || !formData) return null;
 
-  const hasEnabledLinkedCamera = linkedCameras.some(
-    (camera) => camera.isEnabled && (camera.streamConfigured || camera.snapshotConfigured),
+  const hasMonitoringCamera = linkedCameras.some(
+    (camera) => camera.isEnabled && camera.snapshotConfigured,
   );
-  const canToggleObico = hasEnabledLinkedCamera || !!formData.obicoEnabled;
-  const canTogglePrintGuard = hasEnabledLinkedCamera || !!formData.printGuardEnabled;
+  const canToggleObico = hasMonitoringCamera || !!formData.obicoEnabled;
+  const canTogglePrintGuard = hasMonitoringCamera || !!formData.printGuardEnabled;
 
   const filteredModels = models || [];
 
@@ -1151,20 +1151,23 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
             <FormField 
               label="Obico Monitoring"
               htmlFor="obico-enabled"
+              helperId="obico-monitoring-help"
+              className="max-sm:[&_label:has(input)]:min-h-11"
               helper={
-                !hasEnabledLinkedCamera
-                  ? "Configure and enable a linked camera on the Cameras page to enable Obico failure detection."
+                !hasMonitoringCamera
+                  ? "Configure and enable a linked camera with a snapshot URL on the Cameras page to enable Obico failure detection."
                   : "Enable Obico failure detection for this printer. The app uses the best available Obico ML server when one is configured, or falls back to the global Obico Failure Detection settings."
               }
             >
               <Checkbox
                 id="obico-enabled"
+                aria-describedby="obico-monitoring-help"
                 checked={formData.obicoEnabled || false}
                 disabled={!canToggleObico}
                 onChange={e => {
                   const enabling = e.target.checked;
-                  if (enabling && !hasEnabledLinkedCamera) {
-                    toast.error('Obico monitoring requires an enabled linked camera. Configure one on the Cameras page first.');
+                  if (enabling && !hasMonitoringCamera) {
+                    toast.error('Obico monitoring requires an enabled linked camera with a configured snapshot URL.');
                     return;
                   }
                   handleInputChange('obicoEnabled', enabling);
@@ -1175,20 +1178,23 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
             <FormField
               label="PrintGuard Monitoring"
               htmlFor="print-guard-enabled"
+              helperId="print-guard-monitoring-help"
+              className="max-sm:[&_label:has(input)]:min-h-11"
               helper={
-                !hasEnabledLinkedCamera
-                  ? "Configure and enable a linked camera on the Cameras page to enable PrintGuard failure detection."
+                !hasMonitoringCamera
+                  ? "Configure and enable a linked camera with a snapshot URL on the Cameras page to enable PrintGuard failure detection."
                   : "Enable PrintGuard failure detection for this printer. This runs independently of Obico monitoring."
               }
             >
               <Checkbox
                 id="print-guard-enabled"
+                aria-describedby="print-guard-monitoring-help"
                 checked={formData.printGuardEnabled ?? false}
                 disabled={!canTogglePrintGuard}
                 onChange={e => {
                   const enabling = e.target.checked;
-                  if (enabling && !hasEnabledLinkedCamera) {
-                    toast.error('PrintGuard monitoring requires an enabled linked camera. Configure one on the Cameras page first.');
+                  if (enabling && !hasMonitoringCamera) {
+                    toast.error('PrintGuard monitoring requires an enabled linked camera with a configured snapshot URL.');
                     return;
                   }
                   handleInputChange('printGuardEnabled', enabling);
