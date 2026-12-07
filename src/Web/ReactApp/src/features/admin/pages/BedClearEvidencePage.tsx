@@ -33,7 +33,7 @@ export function BedClearEvidencePage() {
       <AdminEmpty
         icon={<PrinterIcon className="w-8 h-8" />}
         title="No enabled printers with cameras"
-        description="Bed-clear evidence is only collected for printers with a linked camera. Evidence for disabled printers remains available through the API."
+        description="Bed-clear evidence is only collected for printers with a linked camera."
         secondaryAction={
           <Link
             to="/cameras"

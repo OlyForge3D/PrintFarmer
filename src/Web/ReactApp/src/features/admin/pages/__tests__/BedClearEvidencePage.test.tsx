@@ -60,6 +60,7 @@ describe('BedClearEvidencePage', () => {
     renderPage();
 
     expect(screen.getByText('No enabled printers with cameras')).toBeInTheDocument();
+    expect(screen.getByText('Bed-clear evidence is only collected for printers with a linked camera.')).toBeVisible();
     expect(screen.getByRole('link', { name: 'Manage cameras' })).toHaveAttribute('href', '/cameras');
     expect(screen.queryByTestId('evidence-panel')).not.toBeInTheDocument();
   });
