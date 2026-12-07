@@ -66,6 +66,34 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
         status.ConfirmationId.Should().Be(stored.Id);
     }
 
+    [Theory]
+    [InlineData(false, BedClearEvaluationState.Complete, BedClearEvaluationReasons.NoCameraAttached)]
+    [InlineData(true, BedClearEvaluationState.Pending, null)]
+    public async Task Mark_RecordsEvidenceOnlyWhenPrinterHasCamera(
+        bool hasCamera,
+        BedClearEvaluationState expectedState,
+        string? expectedReason)
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: false);
+        if (hasCamera)
+        {
+            var camera = new Camera { Id = Guid.NewGuid(), Name = "Bed camera", CameraType = CameraType.Bed };
+            _db.Add(camera);
+            _db.Add(new CameraPrinter { PrinterId = printer.Id, CameraId = camera.Id, IsPrimary = true });
+            await _db.SaveChangesAsync();
+        }
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        AutoDispatchService service = CreateService();
+
+        await service.MarkPrinterBedClearAsync(printer.Id, Operator);
+
+        BedClearEvaluation stored = await _db.BedClearEvaluations.SingleAsync();
+        stored.State.Should().Be(expectedState);
+        stored.ReasonCode.Should().Be(expectedReason);
+        stored.ConfirmsPrinterBedClear.Should().BeTrue();
+        (await service.GetPrinterBedClearStatusAsync(printer.Id)).Confirmed.Should().BeTrue();
+    }
+
     [Fact]
     public async Task Status_AfterStateEpochChanges_IsNoLongerConfirmed()
     {

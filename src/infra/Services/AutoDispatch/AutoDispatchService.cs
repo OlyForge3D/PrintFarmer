@@ -1063,6 +1063,7 @@ public class AutoDispatchService(
         CancellationToken ct)
     {
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+        bool hasCamera = await HasCameraLinkAsync(printer.Id, ct);
         var sample = new BedClearEvaluation
         {
             Id = Guid.NewGuid(),
@@ -1073,6 +1074,8 @@ public class AutoDispatchService(
             AcknowledgedBySubject = actorSubject,
             AcknowledgedAtUtc = now,
             CreatedAtUtc = now,
+            State = hasCamera ? BedClearEvaluationState.Pending : BedClearEvaluationState.Complete,
+            ReasonCode = hasCamera ? null : BedClearEvaluationReasons.NoCameraAttached,
         };
         db.BedClearEvaluations.Add(sample);
         try
@@ -1087,6 +1090,28 @@ public class AutoDispatchService(
                 "Could not persist shadow bed-clear evaluation for printer {PrinterId}; readiness and dispatch will continue.",
                 printer.Id);
             db.Entry(sample).State = EntityState.Detached;
+        }
+    }
+
+    // Without a linked camera there is nothing to capture, so the row records the confirmation only.
+    // A failed lookup leaves the row Pending for the processor, which re-checks camera links.
+    private async Task<bool> HasCameraLinkAsync(Guid printerId, CancellationToken ct)
+    {
+        try
+        {
+            return await db.Printers
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == printerId)
+                .SelectMany(candidate => candidate.CameraLinks)
+                .AnyAsync(ct);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogError(
+                exception,
+                "Could not determine camera links for printer {PrinterId}; leaving evidence for the processor.",
+                printerId);
+            return true;
         }
     }
 
@@ -1243,6 +1268,7 @@ public class AutoDispatchService(
                 $"Printer {printer.Name} must be online with fresh telemetry reporting Complete to mark the bed clear.");
         }
 
+        bool hasCamera = await HasCameraLinkAsync(printerId, ct);
         var confirmation = new BedClearEvaluation
         {
             Id = Guid.NewGuid(),
@@ -1253,6 +1279,8 @@ public class AutoDispatchService(
             AcknowledgedBySubject = actorSubject,
             AcknowledgedAtUtc = now,
             CreatedAtUtc = now,
+            State = hasCamera ? BedClearEvaluationState.Pending : BedClearEvaluationState.Complete,
+            ReasonCode = hasCamera ? null : BedClearEvaluationReasons.NoCameraAttached,
         };
         await PrinterBedClearConfirmation.StampAsync(db, confirmation, ct);
         db.BedClearEvaluations.Add(confirmation);

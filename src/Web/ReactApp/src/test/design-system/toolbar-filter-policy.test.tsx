@@ -15,6 +15,10 @@ const exceptions = {
     fields: ['CorrelationId', 'Level', 'From', 'To', 'Metadata'],
     reason: 'Primary simple-query fields; controls the active query mode and export.',
   },
+  'features/admin/pages/BedClearEvidencePage.tsx': {
+    fields: ['Printer'],
+    reason: 'Selects the printer whose evidence panel is displayed; not a filter within that panel.',
+  },
   'features/admin/pages/LoginAuditPage.tsx': {
     fields: ['Username', 'Rows per page'],
     reason: 'Primary username search and result page-size controls; date and status refinements use FiltersDisclosure.',

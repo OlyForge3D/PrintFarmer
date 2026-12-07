@@ -152,6 +152,18 @@ public sealed class BedClearEvaluationProcessor(
             return;
         }
 
+        bool hasCamera = await db.Printers
+            .AsNoTracking()
+            .Where(candidate => candidate.Id == sample.PrinterId)
+            .SelectMany(candidate => candidate.CameraLinks)
+            .AnyAsync(ct);
+        if (!hasCamera)
+        {
+            SetUnknown(sample, BedClearEvaluationReasons.NoCameraAttached);
+            await db.SaveChangesAsync(ct);
+            return;
+        }
+
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         if (sample.AcknowledgedAtUtc > now ||
             now - sample.AcknowledgedAtUtc > CaptureWindow)

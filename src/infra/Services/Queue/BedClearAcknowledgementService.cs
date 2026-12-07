@@ -715,6 +715,24 @@ public sealed class BedClearAcknowledgementService(
         }
 
         // Shadow evidence must never participate in the dispatch-critical transaction.
+        bool hasCamera;
+        try
+        {
+            hasCamera = await _db.Printers
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == request.PrinterId)
+                .SelectMany(candidate => candidate.CameraLinks)
+                .AnyAsync(ct);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogError(
+                exception,
+                "Could not determine camera links for printer {PrinterId}; leaving evidence for the processor.",
+                request.PrinterId);
+            hasCamera = true;
+        }
+
         var detectorSample = new BedClearEvaluation
         {
             Id = Guid.NewGuid(),
@@ -725,6 +743,8 @@ public sealed class BedClearAcknowledgementService(
             AcknowledgedBySubject = request.ActorSubject,
             AcknowledgedAtUtc = now,
             CreatedAtUtc = now,
+            State = hasCamera ? BedClearEvaluationState.Pending : BedClearEvaluationState.Complete,
+            ReasonCode = hasCamera ? null : BedClearEvaluationReasons.NoCameraAttached,
         };
         _db.BedClearEvaluations.Add(detectorSample);
         try

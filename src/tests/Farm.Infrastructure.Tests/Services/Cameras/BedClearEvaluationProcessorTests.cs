@@ -267,6 +267,24 @@ public sealed class BedClearEvaluationProcessorTests : IDisposable
         sample.ImageFilePath.Should().BeNull();
     }
 
+    [Fact]
+    public async Task ProcessPending_WhenCameraLinkRemovedBeforeProcessing_CompletesWithoutCapture()
+    {
+        BedClearEvaluation sample = await AddSampleAsync();
+        _db.RemoveRange(await _db.Set<CameraPrinter>().ToListAsync());
+        await _db.SaveChangesAsync();
+
+        await CreateProcessor().ProcessPendingAsync(CancellationToken.None);
+        await _db.Entry(sample).ReloadAsync();
+
+        sample.State.Should().Be(BedClearEvaluationState.Complete);
+        sample.Verdict.Should().Be(BedClearDetectorVerdict.Unknown);
+        sample.ReasonCode.Should().Be(BedClearEvaluationReasons.NoCameraAttached);
+        sample.IsReferenceEligible.Should().BeFalse();
+        sample.ImageFilePath.Should().BeNull();
+        _handler.RequestCount.Should().Be(0);
+    }
+
     public void Dispose()
     {
         _db.Dispose();

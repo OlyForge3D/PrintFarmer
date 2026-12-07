@@ -3229,7 +3229,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             (await verify.BedClearCommandRecords.SingleAsync()).Id);
         evaluation.PrinterId.Should().Be(fixture.PrinterId);
         evaluation.PrintJobId.Should().Be(fixture.JobId);
-        evaluation.State.Should().Be(BedClearEvaluationState.Pending);
+        // The fixture printer has no linked camera, so the confirmation is recorded without capture.
+        evaluation.State.Should().Be(BedClearEvaluationState.Complete);
+        evaluation.ReasonCode.Should().Be(BedClearEvaluationReasons.NoCameraAttached);
         evaluation.Verdict.Should().Be(BedClearDetectorVerdict.Unknown);
         evaluation.Score.Should().BeNull();
         evaluation.IsActiveReference.Should().BeFalse();
