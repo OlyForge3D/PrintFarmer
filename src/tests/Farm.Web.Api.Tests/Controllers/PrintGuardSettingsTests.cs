@@ -162,6 +162,32 @@ public sealed class PrintGuardSettingsTests : IClassFixture<CustomWebApplication
         (await client.GetFromJsonAsync<PrintGuardSettingsDto>(Route))!.RowVersion.Should().Be(before.RowVersion);
     }
 
+    [Fact]
+    public async Task CorruptStoredRow_FailsClosedWithoutDisablingOtherSettings()
+    {
+        await using var host = new CustomWebApplicationFactory();
+        using var client = await host.CreateAdminClientAsync();
+        await using (AsyncServiceScope scope = host.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.AppSettingsEntities.Add(new AppSettingsEntity
+            {
+                Key = PrintGuardShadowSettings.StorageKey,
+                SettingsJson = "{broken",
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var read = await client.GetAsync(Route);
+        read.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        var health = host.Services.GetRequiredService<PrintGuardHealthCheck>();
+        var result = await health.CheckHealthAsync(new());
+        result.Status.Should().Be(HealthStatus.Degraded);
+        result.Description.Should().Contain("unreadable");
+        using var obico = await client.GetAsync("/api/settings/Obico");
+        obico.EnsureSuccessStatusCode();
+    }
+
     private sealed class RecordingHandler(List<(string Route, string? Token)> seen) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

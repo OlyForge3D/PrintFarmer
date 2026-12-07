@@ -369,11 +369,11 @@ public sealed class PrintFailureMonitorService : BackgroundService
 
                     if (printGuardSelected)
                     {
-                        string printGuardReason = !printGuardSettings.Enabled
+                        string printGuardReason = printGuardSettings.ConfigurationError ?? (!printGuardSettings.Enabled
                             ? "PrintGuard is disabled. Configure it in Admin > Failure Detection."
                             : printGuardEnabled
                                 ? string.Empty
-                                : printGuardSettings.ConfigurationError ?? "PrintGuard endpoint or timeout configuration is invalid.";
+                                : "PrintGuard endpoint or timeout configuration is invalid.");
                         providerStatuses.Add(CreateInitialProviderStatus(
                             "PrintGuard",
                             printGuardEnabled,

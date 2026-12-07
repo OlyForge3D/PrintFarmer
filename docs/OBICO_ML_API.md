@@ -219,6 +219,10 @@ configuration. Saving stores the entire section in the farm database, including
 an encrypted copy of any retained token. The saved section then takes precedence
 over environment changes, including when disabled. The next monitoring cycle,
 health check, and printer opt-in read the saved values without a restart.
+If the saved section is unreadable, PrintGuard stops sending frames and its
+health check reports degraded. Restore the section from a known-good backup;
+PrintFarmer does not fall back to a different deployment URL or token. Obico
+continues to use its own settings.
 
 The Docker deployment generator preserves these provider settings across
 configuration regeneration. It supplies the bundled service URL only when the

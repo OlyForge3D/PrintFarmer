@@ -45,6 +45,11 @@ public sealed class PrintGuardConfiguration(
     {
         next.Validate();
         var (current, currentRevision) = Read();
+        if (current.ConfigurationError is not null)
+        {
+            throw new ValidationException(current.ConfigurationError);
+        }
+
         if (currentRevision != revision)
         {
             throw new Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException();

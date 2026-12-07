@@ -44,6 +44,11 @@ public sealed class PrintGuardHealthCheck(
             return Degraded("PrintGuard configuration could not be read: check the enabled flag, service URL and numeric timeouts");
         }
 
+        if (settings.ConfigurationError is not null)
+        {
+            return Degraded(settings.ConfigurationError);
+        }
+
         if (!settings.Enabled)
         {
             return HealthCheckResult.Healthy("PrintGuard failure detection disabled", Data(enabled: false));
@@ -51,7 +56,7 @@ public sealed class PrintGuardHealthCheck(
 
         if (!settings.TryGetClassificationEndpoint(out Uri? endpoint) || endpoint is null)
         {
-            return Degraded(settings.ConfigurationError ?? "PrintGuard configuration invalid: configure a service URL and request/capture timeouts of 1-60 seconds");
+            return Degraded("PrintGuard configuration invalid: configure a service URL and request/capture timeouts of 1-60 seconds");
         }
 
         if (settings.ApiToken is not null && settings.ApiToken.Any(char.IsWhiteSpace))

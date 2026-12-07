@@ -17,6 +17,11 @@ public sealed class AdminPrintGuardController(PrintGuardConfiguration configurat
     public ActionResult<PrintGuardSettingsDto> Get()
     {
         var (value, revision) = configuration.Read();
+        if (value.ConfigurationError is not null)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = value.ConfigurationError });
+        }
+
         return Masked(value, revision);
     }
 
