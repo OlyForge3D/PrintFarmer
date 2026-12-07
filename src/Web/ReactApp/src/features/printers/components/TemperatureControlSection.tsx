@@ -73,7 +73,8 @@ export function TemperatureControlSection({
           name={<span className="flex min-w-0 items-center gap-1 @[441px]/sensors:gap-2" data-sensor-name>
             <PrinterSensorGlyph kind={row.heater === 'hotend' ? 'Nozzle' : 'Bed'}
               temperature={isOnline && !unavailable ? reportedCurrent : undefined} />
-            <span>{row.name}{unavailable && <span className="block text-xs font-normal text-pf-text-secondary">Unavailable</span>}</span>
+            <span>{row.name}{unavailable && <span className="block text-xs font-normal text-pf-text-secondary">Unavailable</span>}
+              {limitUnknown && <span aria-hidden="true" data-max-unknown className="block text-xs font-normal text-pf-warning">Max unknown</span>}</span>
             {limitUnknown && <InfoTooltip label={`${row.name} temperature limit`} content={`${row.name} ${MAX_TEMP_UNKNOWN_TEXT}`} />}
           </span>}
           state={<span>{power}</span>}

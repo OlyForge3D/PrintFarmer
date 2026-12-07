@@ -8,7 +8,7 @@ export const MOTION_HELP_TEXT = 'Jog moves by the selected step in mm. Home find
 export function PrinterMotionHelpTip() {
   const { mode } = usePrinterControlsMode();
   if (mode !== 'guided') return null;
-  return <InfoTooltip label="Motion controls help" content={MOTION_HELP_TEXT} />;
+  return <InfoTooltip label="Motion controls help" content={MOTION_HELP_TEXT} className="w-56 max-w-[calc(100vw-2rem)]" />;
 }
 
 /** Remote-motion support state. Shown in every mode because the operator must use physical controls. */
@@ -28,8 +28,8 @@ export function PrinterMotionHelp({
   if (supportStatus === 'Unknown') return (
     <div className="mt-2 flex items-start gap-1 text-xs text-pf-text-secondary">
       <InfoTooltip label="Why remote motion is unavailable"
-        content="PrintFarmer could not confirm remote Home and jog support. Check the printer connection and credentials." />
-      <p role="status">Remote motion unavailable. Use the printer&apos;s physical controls.</p>
+        content="PrintFarmer could not confirm remote Home and jog support." />
+      <p role="status">Remote motion unavailable. Check the printer connection and credentials, or use the printer&apos;s physical controls.</p>
     </div>
   );
   if (supportStatus === 'Unsupported') return (

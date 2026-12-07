@@ -106,7 +106,6 @@ describe('shared coordinate entry', () => {
     expect(onMoveTo).not.toHaveBeenCalled();
     await user.click(input('X', false)); await user.type(input('X', false), '5');
     await user.tab({ shift: true });
-    await user.tab({ shift: true });
     await user.keyboard(' ');
     expect(onMove).not.toHaveBeenCalled();
     expect(input()).toHaveValue(null);
@@ -183,6 +182,7 @@ describe('shared coordinate entry', () => {
     accountMode = 'Expert';
     render(<Entry homedAxes="xy" onMoveTo={vi.fn()} />);
     expect(screen.queryByText(/Movement requires the printer/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not homed/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Coordinate movement help' })).not.toBeInTheDocument();
     expect(input('Z')).toBeDisabled();
   });
@@ -194,5 +194,14 @@ describe('shared coordinate entry', () => {
     expect(screen.getByRole('tooltip', { hidden: true })).toHaveClass('hidden');
     expect(input('X')).not.toHaveAttribute('aria-describedby');
     expect(input('Z')).toBeDisabled();
+    expect(screen.getByText('Not homed: Z')).toBeVisible();
+  });
+
+  it('describes only the invalid coordinate input with the validation error', () => {
+    render(<Entry onMoveTo={vi.fn()} />);
+    enter('4'); enter(''); fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(input('X')).toHaveAccessibleDescription(/Enter a finite number for X/);
+    expect(input('Y')).not.toHaveAttribute('aria-describedby');
+    expect(input('Z')).not.toHaveAttribute('aria-describedby');
   });
 });
