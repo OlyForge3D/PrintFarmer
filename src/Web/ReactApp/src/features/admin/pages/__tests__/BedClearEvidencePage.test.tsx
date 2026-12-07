@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BedClearEvidencePage } from '@/features/admin/pages/BedClearEvidencePage';
 
@@ -18,6 +19,13 @@ const printer = (id: string, name: string, camera: boolean) => ({
   cameraSnapshotUrl: camera ? `/api/cameras/${id}/snapshot` : undefined,
 });
 
+const renderPage = () =>
+  render(
+    <MemoryRouter>
+      <BedClearEvidencePage />
+    </MemoryRouter>
+  );
+
 describe('BedClearEvidencePage', () => {
   beforeEach(() => {
     printersQuery.mockReset();
@@ -30,7 +38,7 @@ describe('BedClearEvidencePage', () => {
       error: null,
       refetch: vi.fn(),
     });
-    render(<BedClearEvidencePage />);
+    renderPage();
 
     // Requesting disabled printers is farm_admin-only and would 403 for queue:read operators.
     expect(printersQuery).toHaveBeenCalledWith();
@@ -49,9 +57,10 @@ describe('BedClearEvidencePage', () => {
       error: null,
       refetch: vi.fn(),
     });
-    render(<BedClearEvidencePage />);
+    renderPage();
 
-    expect(screen.getByText('No printers with cameras')).toBeInTheDocument();
+    expect(screen.getByText('No enabled printers with cameras')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Manage cameras' })).toHaveAttribute('href', '/cameras');
     expect(screen.queryByTestId('evidence-panel')).not.toBeInTheDocument();
   });
 });
