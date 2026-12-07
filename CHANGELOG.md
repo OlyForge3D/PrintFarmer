@@ -83,6 +83,10 @@
 
 ### Fixes
 
+- Restore Obico and PrintGuard opt-in in Edit Printer for enabled linked cameras
+  with a configured stream or snapshot. Existing opt-ins can still be disabled
+  without an eligible camera (#3997).
+
 - The web slicer's settings-view control now sits beside the profile menu in
   the Process header for all levels. Its pill shows Orca-style dots, and it no
   longer takes space beside the Print Settings heading or the settings tabs (#3886).

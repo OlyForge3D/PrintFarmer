@@ -239,7 +239,46 @@ public sealed class PrintersControllerCacheInvalidationTests : IAsyncLifetime, I
         }
     }
 
-    private async Task<Guid> SeedPrinterAsync(bool withCamera = false)
+    [Theory]
+    [InlineData(false, true, false, null, "http://camera.local/snapshot.jpg", HttpStatusCode.BadRequest)]
+    [InlineData(true, false, true, null, " ", HttpStatusCode.BadRequest)]
+    [InlineData(true, true, true, null, "http://camera.local/snapshot.jpg", HttpStatusCode.OK)]
+    [InlineData(false, true, true, "http://camera.local/stream", null, HttpStatusCode.OK)]
+    public async Task UpdatePrinter_MonitoringOptIn_RequiresEnabledConfiguredCamera(
+        bool obico, bool printGuard, bool cameraEnabled, string? streamUrl, string? snapshotUrl, HttpStatusCode expected)
+    {
+        Guid printerId = await SeedPrinterAsync(withCamera: true, configureCamera: camera =>
+        {
+            camera.IsEnabled = cameraEnabled;
+            camera.StreamUrl = streamUrl;
+            camera.SnapshotUrl = snapshotUrl;
+        });
+
+        await using WebApplicationFactory<Program> host = _factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services => services.Configure<PrintGuardShadowSettings>(settings =>
+            {
+                settings.Enabled = true;
+                settings.ApiUrl = "http://printguard.local";
+            })));
+        using HttpClient client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = _client!.DefaultRequestHeaders.Authorization;
+        using HttpResponseMessage get = await client.GetAsync($"/api/printers/{printerId}");
+        get.EnsureSuccessStatusCode();
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/printers/{printerId}")
+        {
+            Content = JsonContent.Create(new UpdatePrinterDto(ObicoEnabled: obico, PrintGuardEnabled: printGuard)),
+        };
+        request.Headers.IfMatch.ParseAdd(get.Headers.ETag!.Tag);
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        response.StatusCode.Should().Be(expected);
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        Printer saved = await scope.ServiceProvider.GetRequiredService<AppDbContext>().Printers.SingleAsync(p => p.Id == printerId);
+        saved.ObicoEnabled.Should().Be(obico && expected == HttpStatusCode.OK);
+        saved.PrintGuardEnabled.Should().Be(printGuard && expected == HttpStatusCode.OK);
+    }
+
+    private async Task<Guid> SeedPrinterAsync(bool withCamera = false, Action<Camera>? configureCamera = null)
     {
         await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -283,6 +322,7 @@ public sealed class PrintersControllerCacheInvalidationTests : IAsyncLifetime, I
                     }
                 },
             };
+            configureCamera?.Invoke(camera);
             camera.PrinterLinks.Single().CameraId = camera.Id;
             printer.CameraLinks.Add(camera.PrinterLinks.Single());
             db.Cameras.Add(camera);

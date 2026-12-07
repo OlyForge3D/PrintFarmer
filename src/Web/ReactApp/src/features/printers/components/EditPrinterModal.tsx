@@ -501,7 +501,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
   if (!isOpen || !formData) return null;
 
   const hasEnabledLinkedCamera = linkedCameras.some(
-    (camera) => camera.isEnabled && !!(camera.streamUrl || camera.snapshotUrl),
+    (camera) => camera.isEnabled && (camera.streamConfigured || camera.snapshotConfigured),
   );
   const canToggleObico = hasEnabledLinkedCamera || !!formData.obicoEnabled;
   const canTogglePrintGuard = hasEnabledLinkedCamera || !!formData.printGuardEnabled;
