@@ -1,5 +1,5 @@
 import { PrinterCoordinateRow } from '@/features/printers/components/PrinterCoordinateRow';
-import { PrinterMotionHelp } from '@/features/printers/components/PrinterControlsMode';
+import { PrinterMotionHelp, PrinterMotionHelpTip } from '@/features/printers/components/PrinterControlsMode';
 import { MotionControlButton } from '@/features/printers/components/MotionControlButton';
 import { ControlPadButton, MoveDistanceSlider } from '@/common/components/ui';
 import type { MoveRequest, PrinterBackend, PrinterMovementSupportStatus } from '@/types/api';
@@ -117,8 +117,9 @@ export function MovementControlSection({
       <div className={layout === 'sidebar' ? 'flex flex-wrap gap-4 items-start' : 'flex flex-wrap gap-6 items-start'}>
         {/* Left Column: Move */}
         <div className={layout === 'sidebar' ? 'flex flex-col gap-1 items-start' : 'flex flex-col gap-2 items-start'}>
-          <div className={layout === 'sidebar' ? 'text-[10px] uppercase text-pf-text-secondary font-bold tracking-wide' : 'text-xs uppercase text-pf-text-secondary font-bold tracking-wide -ml-1'}>
+          <div className={layout === 'sidebar' ? 'flex items-center gap-1 text-[10px] uppercase text-pf-text-secondary font-bold tracking-wide' : 'flex items-center gap-1 text-xs uppercase text-pf-text-secondary font-bold tracking-wide -ml-1'}>
             Move
+            <span className="normal-case font-normal tracking-normal"><PrinterMotionHelpTip /></span>
           </div>
           <div className="flex gap-2 items-start max-sm:flex-wrap max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11">
             {/* XY Pad */}
