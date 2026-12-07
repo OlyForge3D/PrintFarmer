@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Button } from '@/common/components/ui';
+import { Button, InfoTooltip } from '@/common/components/ui';
 import { SnowflakeIcon } from '@/common/components/icons/MdiIcons';
 import { apiClient } from '@/services/api';
 import { useAuth } from '@/features/auth/hooks/useAuth';
@@ -9,6 +9,8 @@ import { TemperaturePresetMenu } from '@/features/printers/components/Temperatur
 import { HEATER_LABELS } from '@/features/printers/constants/temperaturePresets';
 import { primaryHeater, primaryHeaterLimits, primaryHeaterPower } from '@/features/printers/utils/additionalPrinterSensors';
 import type { PrinterSensor, PrinterTemperatures } from '@/types/api';
+
+const MAX_TEMP_UNKNOWN_TEXT = 'maximum temperature unknown. Integer commands rely on firmware limits; this endpoint does not enforce an upper bound.';
 
 interface TemperatureControlSectionProps {
   printerId: string;
@@ -64,12 +66,15 @@ export function TemperatureControlSection({
         const reportedCurrent = reportedTemperatures === undefined
           ? row.current
           : reportedTemperatures[row.heater === 'hotend' ? 'hotendTemp' : 'bedTemp'];
+        const limitUnknown = max === undefined;
         return <PrinterThermalRow key={`${printerId}-${row.heater}-${row.heater === 'hotend' ? activeExtruderId : ''}`}
-          warning={max === undefined ? `${row.name} maximum temperature unknown. Integer commands rely on firmware limits; this endpoint does not enforce an upper bound.` : undefined}
+          warning={limitUnknown ? `${row.name} ${MAX_TEMP_UNKNOWN_TEXT}` : undefined}
+          nameLabel={limitUnknown ? `${row.name}${unavailable ? ' Unavailable' : ''}` : undefined}
           name={<span className="flex min-w-0 items-center gap-1 @[441px]/sensors:gap-2" data-sensor-name>
             <PrinterSensorGlyph kind={row.heater === 'hotend' ? 'Nozzle' : 'Bed'}
               temperature={isOnline && !unavailable ? reportedCurrent : undefined} />
             <span>{row.name}{unavailable && <span className="block text-xs font-normal text-pf-text-secondary">Unavailable</span>}</span>
+            {limitUnknown && <InfoTooltip label={`${row.name} temperature limit`} content={`${row.name} ${MAX_TEMP_UNKNOWN_TEXT}`} />}
           </span>}
           state={<span>{power}</span>}
           current={<span>{Number.isFinite(row.current) ? `${row.current!.toFixed(1)}°C` : ''}</span>}

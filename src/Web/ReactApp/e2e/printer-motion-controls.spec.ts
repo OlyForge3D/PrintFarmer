@@ -56,7 +56,11 @@ test.describe('Printer motion feedback without physical commands', () => {
     for (const name of ['Detail coordinates', 'Sidebar coordinates']) {
       const region = page.getByRole('region', { name });
       await expect(region.getByRole('button', { name: /^(Guided|Expert)$/ })).toHaveCount(0);
-      await expect(region.getByText(/Jog moves by the selected step/)).toBeVisible();
+      const help = region.getByRole('button', { name: 'Coordinate movement help' });
+      await expect(help).toBeVisible();
+      await help.focus();
+      await expect(region.getByRole('tooltip')).toContainText('Tab or Enter sends one move.');
+      await help.blur();
       await expect(region.getByText('Motion help', { exact: true })).toHaveCount(0);
     }
     expect(await page.evaluate(() => localStorage.getItem('pf.printer-controls.mode'))).toBeNull();
@@ -65,7 +69,7 @@ test.describe('Printer motion feedback without physical commands', () => {
   for (const state of [
     {
       name: 'unknown',
-      message: "PrintFarmer could not confirm remote Home and jog support. Check the printer connection and credentials. Use the printer's physical controls while remote motion is unavailable.",
+      message: "Remote motion unavailable. Use the printer's physical controls.",
     },
     {
       name: 'unsupported',
@@ -78,6 +82,12 @@ test.describe('Printer motion feedback without physical commands', () => {
         await page.goto(`/src/test/fixtures/printer-motion.html?support=${state.name}`);
         const region = page.getByRole('region', { name: `Motion support ${state.name === 'unknown' ? 'Unknown' : 'Unsupported'}` });
         await expect(region.getByText(state.message, { exact: true })).toBeVisible();
+        if (state.name === 'unknown') {
+          await region.getByRole('button', { name: 'Why remote motion is unavailable' }).focus();
+          await expect(region.getByRole('tooltip')).toContainText('could not confirm remote Home and jog support');
+          await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+          await page.keyboard.press('Escape');
+        }
         for (const control of await region.getByRole('button', { name: /Home all axes|Home X\/Y|Home Z|Jog [XYZ]/ }).all()) {
           await expect(control).toBeDisabled();
         }

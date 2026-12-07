@@ -610,7 +610,7 @@ test('unknown heater limits warn accessibly while allowing integer entry on both
       await expect(input).toBeEnabled();
       await expect(input).not.toHaveAttribute('max');
       await expect(input).toHaveAccessibleDescription(new RegExp(`${name} maximum temperature unknown.*firmware limits.*does not enforce an upper bound`));
-      await expect(scope.getByText(new RegExp(`${name} maximum temperature unknown`))).toBeVisible();
+      await expect(scope.getByRole('button', { name: `${name} temperature limit` })).toBeVisible();
       await input.fill('65.5');
       await input.press('Enter');
       await input.press('Tab');
