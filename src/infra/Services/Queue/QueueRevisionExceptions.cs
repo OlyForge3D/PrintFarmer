@@ -147,12 +147,20 @@ public sealed class QueueDispatchReconciliationRequiredException : QueueSemantic
         Guid printerId,
         string? printerName,
         Guid dispatchAttemptId)
-        : base(DefaultMessage)
+        : base(BuildMessage(printerName))
     {
         JobId = jobId;
         PrinterId = printerId;
         PrinterName = printerName;
         DispatchAttemptId = dispatchAttemptId;
+    }
+
+    // Clients without a native recovery flow (the iOS app) display this detail verbatim.
+    private static string BuildMessage(string? printerName)
+    {
+        string name = string.IsNullOrWhiteSpace(printerName) ? "the printer" : printerName;
+        return $"PrintFarmer can't confirm whether {name} started this print. Check {name}. "
+            + "If it isn't printing, release it in the PrintFarmer web app, then cancel the job.";
     }
 
     /// <summary>The job whose dispatch is indeterminate.</summary>

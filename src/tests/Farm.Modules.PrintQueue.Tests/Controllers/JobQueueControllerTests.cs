@@ -681,13 +681,23 @@ public class JobQueueControllerTests
         IActionResult result = await _controller.CancelJobAsync(jobId);
 
         ConflictObjectResult conflict = Assert.IsType<ConflictObjectResult>(result);
-        object body = conflict.Value!;
+        string json = System.Text.Json.JsonSerializer.Serialize(
+            conflict.Value,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(json);
+        System.Text.Json.JsonElement root = document.RootElement;
         Assert.Equal(
-            "dispatch_reconciliation_required",
-            body.GetType().GetProperty("error")!.GetValue(body));
-        Assert.Equal(printerId, body.GetType().GetProperty("printerId")!.GetValue(body));
-        Assert.Equal("Voron 2.4", body.GetType().GetProperty("printerName")!.GetValue(body));
-        Assert.Equal(attemptId, body.GetType().GetProperty("dispatchAttemptId")!.GetValue(body));
+            ["error", "detail", "jobId", "printerId", "printerName", "dispatchAttemptId"],
+            root.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal("dispatch_reconciliation_required", root.GetProperty("error").GetString());
+        Assert.Equal(
+            "PrintFarmer can't confirm whether Voron 2.4 started this print. Check Voron 2.4. "
+                + "If it isn't printing, release it in the PrintFarmer web app, then cancel the job.",
+            root.GetProperty("detail").GetString());
+        Assert.Equal(jobId, root.GetProperty("jobId").GetGuid());
+        Assert.Equal(printerId, root.GetProperty("printerId").GetGuid());
+        Assert.Equal("Voron 2.4", root.GetProperty("printerName").GetString());
+        Assert.Equal(attemptId, root.GetProperty("dispatchAttemptId").GetGuid());
     }
 
     [Fact]

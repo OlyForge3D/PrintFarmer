@@ -11,12 +11,20 @@ const STARTING_STATE: AutoDispatchEffectiveState = 'Starting';
 export const dispatchReconciliationQueryKey = (printerId: string) =>
   ['dispatch-reconciliation', printerId] as const;
 
-/** Reads a printer's dispatch reconciliation resource while `enabled`. */
-export function useDispatchReconciliation(printerId: string | undefined, enabled: boolean) {
+/**
+ * Reads a printer's dispatch reconciliation resource while `enabled`.
+ * A `freshnessKey` gives the caller its own cache entry so it never reuses an older snapshot.
+ */
+export function useDispatchReconciliation(
+  printerId: string | undefined,
+  enabled: boolean,
+  freshnessKey?: string | null
+) {
+  const baseKey = dispatchReconciliationQueryKey(printerId ?? '');
   return useQuery({
-    queryKey: dispatchReconciliationQueryKey(printerId ?? ''),
+    queryKey: freshnessKey === undefined ? baseKey : [...baseKey, freshnessKey ?? ''],
     queryFn: () => apiClient.getDispatchReconciliation(printerId!),
-    enabled: enabled && !!printerId,
+    enabled: enabled && !!printerId && freshnessKey !== null,
     staleTime: RECONCILIATION_STALE_TIME_MS,
     retry: false,
   });

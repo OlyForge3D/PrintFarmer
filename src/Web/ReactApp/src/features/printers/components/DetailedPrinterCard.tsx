@@ -470,7 +470,7 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
       <div className="mb-3 empty:hidden">
         <DispatchRecoveryBanner
           printerId={printer.id}
-          printerName={printer.name ?? 'Printer'}
+          printerName={printer.name}
           autoDispatchState={autoDispatchStatus?.state}
         />
       </div>

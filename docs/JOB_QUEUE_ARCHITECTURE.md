@@ -571,7 +571,8 @@ attempt `Indeterminate`. Two behaviours keep that state recoverable:
   dead-lettered as `control_barrier_timeout`, not
   `manual_control_reconciliation_required`. It never reached hardware, so it
   does not block a later cancel or exclude the attempt from reconciliation.
-- **Typed conflict.** `POST /api/jobs/{id}/cancel` and abort return `409` with
+- **Typed conflict.** `POST /api/job-queue/{id}/cancel` and
+  `POST /api/job-queue/{id}/abort-print` return `409` with
   `{ "error": "dispatch_reconciliation_required", "detail", "jobId",
   "printerId", "printerName", "dispatchAttemptId" }` instead of queuing another
   control behind the barrier.

@@ -8,7 +8,7 @@ import type { AutoDispatchEffectiveState } from '@/types/api';
 
 interface DispatchRecoveryBannerProps {
   printerId: string;
-  printerName: string;
+  printerName?: string | null;
   autoDispatchState: AutoDispatchEffectiveState | string | undefined;
 }
 
@@ -24,7 +24,7 @@ export function DispatchRecoveryBanner({
 
   if (!claim && !open) return null;
 
-  const name = claim?.printerName || printerName;
+  const name = claim?.printerName || printerName || 'this printer';
 
   return (
     <>
@@ -36,7 +36,12 @@ export function DispatchRecoveryBanner({
           <p className="mb-2 text-xs font-medium text-pf-warning">
             PrintFarmer can&apos;t confirm whether {name} started this print.
           </p>
-          <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setOpen(true)}
+            aria-label={`Resolve ${name}`}
+          >
             Resolve
           </Button>
         </div>

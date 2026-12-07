@@ -54,7 +54,14 @@ export function DispatchRecoveryDialog({
   onReleased,
 }: DispatchRecoveryDialogProps) {
   const queryClient = useQueryClient();
-  const { data, isLoading, error: loadError, refetch } = useDispatchReconciliation(printerId, isOpen);
+  // Each opening reads its own snapshot: a cached card probe may predate the 409 that opened us.
+  const [openNonce, setOpenNonce] = useState<string | null>(null);
+  const {
+    data,
+    isPending,
+    error: loadError,
+    refetch,
+  } = useDispatchReconciliation(printerId, isOpen, openNonce);
   const [checked, setChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +72,9 @@ export function DispatchRecoveryDialog({
       setChecked(false);
       setError(null);
       setIdempotencyKey(generateUUID());
+      setOpenNonce(generateUUID());
+    } else {
+      setOpenNonce(null);
     }
   }, [isOpen, printerId]);
 
@@ -132,8 +142,8 @@ export function DispatchRecoveryDialog({
   );
 
   let body: ReactNode;
-  if (isLoading) {
-    body = <Spinner size="md" />;
+  if (isPending && !loadError) {
+    body = <Spinner size="md" role="img" aria-label={`Loading ${name}'s status`} />;
   } else if (loadError || !reconciliation) {
     body = (
       <Alert variant="error">

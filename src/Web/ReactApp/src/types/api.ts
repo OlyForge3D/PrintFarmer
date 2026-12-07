@@ -4270,11 +4270,11 @@ export interface DispatchRecoveryRequest {
 /** 409 body returned by job cancel/abort while a dispatch claim awaits reconciliation. */
 export interface DispatchReconciliationRequiredError {
   error: 'dispatch_reconciliation_required';
-  detail?: string;
-  jobId?: string;
-  printerId?: string;
-  printerName?: string | null;
-  dispatchAttemptId?: string;
+  detail: string;
+  jobId: string;
+  printerId: string;
+  printerName: string | null;
+  dispatchAttemptId: string;
 }
 
 // ── Auto-Dispatch ──────────────────────────────────────────────

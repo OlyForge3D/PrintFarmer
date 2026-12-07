@@ -4,7 +4,10 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { DispatchRecoveryDialog } from '../DispatchRecoveryDialog';
-import { dispatchReconciliationRequired } from '../../hooks/useDispatchReconciliation';
+import {
+  dispatchReconciliationQueryKey,
+  dispatchReconciliationRequired,
+} from '../../hooks/useDispatchReconciliation';
 import type { DispatchReconciliation } from '@/types/api';
 
 const { apiMock, toastMock } = vi.hoisted(() => ({
@@ -39,10 +42,9 @@ function reconciliation(overrides: Partial<DispatchReconciliation> = {}): Dispat
   };
 }
 
-function renderDialog() {
+function renderDialog(queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const onClose = vi.fn();
   const onReleased = vi.fn();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
@@ -112,6 +114,22 @@ describe('DispatchRecoveryDialog', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onReleased).toHaveBeenCalled();
     expect(toastMock.success).toHaveBeenCalled();
+  });
+
+  it('ignores a fresh cached snapshot and reads the current claim when opened', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(dispatchReconciliationQueryKey(PRINTER_ID), {
+      reconciliation: reconciliation({ hasIndeterminateClaim: false }),
+      etag: '"rev-6"',
+    });
+
+    renderDialog(queryClient);
+
+    expect(
+      await screen.findByRole('button', { name: 'Release printer and cancel job' })
+    ).toBeInTheDocument();
+    expect(apiMock.getDispatchReconciliation).toHaveBeenCalledWith(PRINTER_ID);
+    expect(screen.queryByText('Voron 2.4 is no longer waiting on this print.')).not.toBeInTheDocument();
   });
 
   it('tells operators without recovery permission to ask an admin', async () => {
