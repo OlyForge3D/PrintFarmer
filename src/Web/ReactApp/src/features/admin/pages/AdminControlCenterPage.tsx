@@ -204,6 +204,7 @@ const OPERATIONAL_DESTINATION_IDS = [
   'ops-maintenance',
   'ops-analytics',
   'ops-auto-dispatch',
+  'ops-bed-clear-evidence',
   'parts-inventory',
 ] as const;
 

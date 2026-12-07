@@ -51,7 +51,6 @@ vi.mock('@/features/printers/components/PrinterFilesModal', () => ({ PrinterFile
 vi.mock('@/features/printers/components/SpoolPickerModal', () => ({ SpoolPickerModal: () => null }));
 vi.mock('@/features/printers/components/PrinterServiceStatus', () => ({ PrinterServiceStatus: () => null }));
 vi.mock('@/features/printers/components/PrinterTroubleshootingButton', () => ({ PrinterTroubleshootingButton: () => null }));
-vi.mock('@/features/printers/components/BedClearEvidencePanel', () => ({ BedClearEvidencePanel: () => null }));
 vi.mock('@/features/printers/components/RuntimeFactorControls', () => ({ RuntimeFactorControls: () => null }));
 
 const printer: Printer = {

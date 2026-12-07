@@ -77,6 +77,9 @@ const LazyWorkerManagementPage = lazy(() =>
 const LazyLoginAuditPage = lazy(() =>
   import('@/features/admin/pages/LoginAuditPage').then(mod => ({ default: mod.LoginAuditPage }))
 );
+const LazyBedClearEvidencePage = lazy(() =>
+  import('@/features/admin/pages/BedClearEvidencePage').then(mod => ({ default: mod.BedClearEvidencePage }))
+);
 const LazyDataManagementPage = lazy(() =>
   import('@/features/admin/pages/DataManagementPage').then(mod => ({ default: mod.DataManagementPage }))
 );
@@ -312,6 +315,7 @@ function AuthenticatedAppRoutes() {
           <Route path="status" element={<AdminDestinationRoute destinationId="ops-status">{lazyRoute(<LazySystemStatusPage />)}</AdminDestinationRoute>} />
           <Route path="workers" element={<AdminDestinationRoute destinationId="ops-workers">{lazyRoute(<LazyWorkerManagementPage tabQueryParamName="workerTab" embedded />)}</AdminDestinationRoute>} />
           <Route path="login-audit" element={<AdminDestinationRoute destinationId="users-audit">{lazyRoute(<LazyLoginAuditPage embedded />)}</AdminDestinationRoute>} />
+          <Route path="bed-clear-evidence" element={<AdminDestinationRoute destinationId="ops-bed-clear-evidence">{lazyRoute(<LazyBedClearEvidencePage />)}</AdminDestinationRoute>} />
           <Route path="data-management" element={<AdminDestinationRoute destinationId="data-management">{lazyRoute(<LazyDataManagementPage embedded />)}</AdminDestinationRoute>} />
           {/*
            * Unlike settings/manage (which route through SettingsShell's own
