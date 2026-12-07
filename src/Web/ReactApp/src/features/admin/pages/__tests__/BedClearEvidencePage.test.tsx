@@ -32,6 +32,8 @@ describe('BedClearEvidencePage', () => {
     });
     render(<BedClearEvidencePage />);
 
+    // Requesting disabled printers is farm_admin-only and would 403 for queue:read operators.
+    expect(printersQuery).toHaveBeenCalledWith();
     const select = screen.getByLabelText('Printer');
     expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Alpha', 'Zed']);
     expect(screen.getByTestId('evidence-panel')).toHaveTextContent('p-alpha');

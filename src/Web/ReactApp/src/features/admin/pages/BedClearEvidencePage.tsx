@@ -6,7 +6,8 @@ import { usePrintersFast } from '@/common/hooks/useApi';
 import { BedClearEvidencePanel } from '@/features/printers/components/BedClearEvidencePanel';
 
 export function BedClearEvidencePage() {
-  const { data: printers, isLoading, error, refetch } = usePrintersFast(true);
+  // includeDisabled is farm_admin-only on the API; queue:read operators must still load this page.
+  const { data: printers, isLoading, error, refetch } = usePrintersFast();
   const cameraPrinters = useMemo(
     () =>
       (printers ?? [])

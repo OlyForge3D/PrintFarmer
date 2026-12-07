@@ -37,6 +37,7 @@ export const REACT_ROUTE_INVENTORY = [
   { id: 'web.login-audit', paths: ['/admin/login-audit'] },
   { id: 'web.data-management', paths: ['/admin/data-management'] },
   { id: 'web.power-monitors', paths: ['/admin/power-monitors'] },
+  { id: 'web.bed-clear-evidence', paths: ['/admin/bed-clear-evidence'] },
   { id: 'web.slicer', paths: ['/slicer'] },
   { id: 'web.profile-import', paths: ['/profiles/import'] },
   { id: 'web.not-found', paths: ['*'] },

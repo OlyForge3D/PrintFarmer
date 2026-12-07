@@ -39,7 +39,9 @@ bypasses the human bed-clear gate.** Scores are not probabilities or confidence.
 There is no automatic printer movement, homing, or hosted model service.
 
 Open **Admin Control Center → Bed-clear evidence** (`/admin/bed-clear-evidence`)
-and choose a printer. Only printers with a linked camera are listed.
+and choose a printer. Only enabled printers with an enabled linked camera are
+listed; evidence for other printers remains available through the
+`/api/bed-clear-detector/printers/{printerId}/evaluations` API.
 Queue-read permission and printer-group access are required. Operators with
 bed-clear-acknowledgement permission can request **Capture shadow sample (no
 dispatch)**; use this for occupied examples, not a Ready click. Another operator
