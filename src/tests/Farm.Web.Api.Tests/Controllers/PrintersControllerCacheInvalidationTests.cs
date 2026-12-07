@@ -244,6 +244,7 @@ public sealed class PrintersControllerCacheInvalidationTests : IAsyncLifetime, I
     [InlineData(true, false, true, null, " ", HttpStatusCode.BadRequest)]
     [InlineData(true, true, true, null, "http://camera.local/snapshot.jpg", HttpStatusCode.OK)]
     [InlineData(false, true, true, "http://camera.local/stream", null, HttpStatusCode.BadRequest)]
+    [InlineData(true, true, true, "http://camera.local/stream", null, HttpStatusCode.BadRequest)]
     public async Task UpdatePrinter_MonitoringOptIn_RequiresEnabledConfiguredCamera(
         bool obico, bool printGuard, bool cameraEnabled, string? streamUrl, string? snapshotUrl, HttpStatusCode expected)
     {
@@ -281,6 +282,14 @@ public sealed class PrintersControllerCacheInvalidationTests : IAsyncLifetime, I
         {
             Dictionary<string, string>? problem = await response.Content.ReadFromJsonAsync<Dictionary<string, string>>();
             problem!["error"].Should().Contain(saved.Name).And.Contain("snapshot URL");
+            if (obico)
+            {
+                problem["error"].Should().Contain("Obico");
+            }
+            if (printGuard)
+            {
+                problem["error"].Should().Contain("PrintGuard");
+            }
         }
     }
 

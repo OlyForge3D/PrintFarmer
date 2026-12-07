@@ -1911,7 +1911,12 @@ public partial class PrintersController(
 
         if ((enablingPrintGuard || enablingObico) && !p.Cameras.Any(camera => camera.IsEnabled && camera.HasConfiguredSnapshot()))
         {
-            string provider = enablingPrintGuard ? "PrintGuard" : "Obico";
+            string provider = (enablingObico, enablingPrintGuard) switch
+            {
+                (true, true) => "Obico and PrintGuard",
+                (true, false) => "Obico",
+                _ => "PrintGuard",
+            };
             return BadRequest(new { error = $"Cannot enable {provider} monitoring for '{p.Name}'. Enable a linked camera with a configured snapshot URL." });
         }
 
