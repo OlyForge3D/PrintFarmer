@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import { SettingInputType } from '@/types/SettingInputType';
 import { InfoIcon, PlusIcon, CloseIcon } from '@/common/components/icons/MdiIcons';
 import { Button, Input, Select, Textarea, Toggle } from '@/common/components/ui';
+import { InfoTooltip as FieldHelp } from '@/common/components/ui/InfoTooltip';
 import { HighlightedText } from '@/features/admin/settings/HighlightedText';
 import { isPropertyRequired, isPropertyAlwaysRequired } from '@/features/admin/settings/settingsAttention';
 
@@ -54,6 +55,8 @@ export interface SettingMetadata {
 }
 
 export interface SettingsPageletProps {
+  /** Opt this scalar settings form into independently operable help and linked errors. */
+  guidedFields?: boolean;
   metadata: SettingMetadata;
   values: Record<string, SettingValue>;
   onChange: (field: string, value: SettingValue) => void;
@@ -205,7 +208,7 @@ const InfoTooltip: React.FC<{ description: string }> = ({ description }) => (
  * or SlicerSettings' per-engine map) is contributed via the section-renderer
  * registry (`section-renderers.tsx`) and rendered by `SettingsPage`, not here.
  */
-export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, values, onChange, fieldErrors, error, isSaving, compact, searchQuery, fieldRenderers }) => {
+export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, values, onChange, fieldErrors, error, isSaving, compact, searchQuery, fieldRenderers, guidedFields }) => {
   const query = searchQuery ?? '';
 
   // Required fields lead, everything else keeps its declared order (#1012).
@@ -262,6 +265,9 @@ export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, valu
         // bare `prop.name` id therefore emits duplicate DOM ids and points every
         // matching label at whichever control rendered first.
         const fieldId = `${metadata.key}.${prop.name}`;
+        const errorId = guidedFields && invalid ? `${fieldId}-error` : undefined;
+        const validationProps = errorId ? { 'aria-invalid': true, 'aria-describedby': errorId } as const : {};
+        const inlineError = err && <div id={errorId} className="text-pf-error text-xs mt-1" role="alert">{err}</div>;
 
         const label = (
           <label
@@ -272,7 +278,7 @@ export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, valu
               {query ? <HighlightedText text={displayName} query={query} /> : displayName}
             </span>
             {isRequired && <span className="text-pf-accent ml-1">*</span>}
-            {hasDescription && <InfoTooltip description={prop.display!.description!} />}
+            {hasDescription && !guidedFields && <InfoTooltip description={prop.display!.description!} />}
           </label>
         );
 
@@ -407,6 +413,8 @@ export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, valu
               */}
               <Toggle
                 id={fieldId}
+                touchTarget={guidedFields}
+                {...validationProps}
                 name={fieldId}
                 size="sm"
                 aria-label={accessibleName}
@@ -415,7 +423,7 @@ export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, valu
                 invalid={invalid}
                 onChange={(e) => onChange(prop.name, e.currentTarget.checked)}
               />
-              {err && <div className="text-pf-error text-xs mt-1" role="alert">{err}</div>}
+              {inlineError}
             </div>
           );
         } else if (isTextArea) {
@@ -444,19 +452,20 @@ export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, valu
                 id={fieldId}
                 name={fieldId}
                 type="number"
+                {...validationProps}
                 value={getInputValue(values[prop.name] as SettingValue)}
                 min={prop.display?.minValue}
                 max={prop.display?.maxValue}
                 step={prop.type === 'Double' || prop.type === 'Single' || prop.type === 'Decimal' ? 'any' : '1'}
                 onChange={(e) => onChange(prop.name, e.currentTarget.value === '' ? '' : Number(e.currentTarget.value))}
                 placeholder={displayName}
-                title={prop.display?.description || displayName}
+                title={guidedFields ? undefined : prop.display?.description || displayName}
                 aria-label={accessibleName}
                 aria-required={isRequired || undefined}
                 invalid={invalid}
                 className={MONO_FIELD_CLASS}
               />
-              {err && <div className="text-pf-error text-xs mt-1" role="alert">{err}</div>}
+              {inlineError}
             </div>
           );
         } else if (isSelect) {
@@ -486,16 +495,17 @@ export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, valu
                 id={fieldId}
                 name={fieldId}
                 type={prop.display?.inputType === SettingInputType.Password ? 'password' : 'text'}
+                {...validationProps}
                 value={String(getInputValue(values[prop.name] as SettingValue))}
                 onChange={(e) => onChange(prop.name, e.currentTarget.value)}
                 placeholder={displayName}
-                title={prop.display?.description || displayName}
+                title={guidedFields ? undefined : prop.display?.description || displayName}
                 aria-label={accessibleName}
                 aria-required={isRequired || undefined}
                 invalid={invalid}
                 className={clsx(isMono && MONO_FIELD_CLASS)}
               />
-              {err && <div className="text-pf-error text-xs mt-1" role="alert">{err}</div>}
+              {inlineError}
             </div>
           );
         }
@@ -534,7 +544,12 @@ export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, valu
             key={prop.name}
             data-setting-property={`${metadata.key}.${prop.name}`}
           >
-            {label}
+            {guidedFields && hasDescription ? (
+              <div className="flex items-center gap-1.5">
+                {label}
+                <FieldHelp activation="press" label={`Help for ${displayName}`} content={prop.display!.description} />
+              </div>
+            ) : label}
             {controlWithUnit}
           </div>
         );

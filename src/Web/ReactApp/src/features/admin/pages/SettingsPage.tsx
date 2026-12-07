@@ -750,6 +750,7 @@ function GroupSaveBlock({
                 <Card.Body noPadding className="pb-1">
                   <SettingsPagelet
                     metadata={displayMeta}
+                    guidedFields={renderer?.guidedFields}
                     isSaving={meta.key === PRINT_GUARD_KEY && savingPrintGuard}
                     values={sectionValues}
                     onChange={(field, value) => handleFieldChange(meta.key, field, value)}

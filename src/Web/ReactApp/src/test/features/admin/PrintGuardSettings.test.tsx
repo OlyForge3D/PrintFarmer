@@ -111,6 +111,46 @@ describe('PrintGuard credential editor', () => {
     expect(screen.getByLabelText('Enable Obico')).toBeChecked();
   });
 
+  it('links invalid fields to their own inline alert and removes both ARIA attributes on correction', async () => {
+    mount();
+    const token = await screen.findByLabelText(label);
+    const service = screen.getByLabelText('Service URL');
+    fireEvent.click(screen.getByRole('radio', { name: /^Everything:/ }));
+    const request = screen.getByLabelText('Request timeout (seconds)');
+    const capture = screen.getByLabelText('Capture timeout (seconds)');
+
+    function expectError(input: HTMLElement, message: string) {
+      expect(input).toHaveAttribute('aria-invalid', 'true');
+      expect(input).toHaveAttribute('aria-describedby', `${input.id}-error`);
+      expect(document.getElementById(`${input.id}-error`)).toHaveAttribute('role', 'alert');
+      expect(input).toHaveAccessibleDescription(message);
+    }
+    function expectCorrected(input: HTMLElement) {
+      expect(input).not.toHaveAttribute('aria-invalid');
+      expect(input).not.toHaveAttribute('aria-describedby');
+      expect(document.getElementById(`${input.id}-error`)).toBeNull();
+    }
+
+    edit('Service URL', 'https://replacement.invalid');
+    expectError(token, 'Replace or clear the API token when changing the PrintGuard service URL.');
+    edit(label, '');
+    expectCorrected(token);
+    fireEvent.click(screen.getByLabelText('Enable PrintGuard'));
+    edit('Service URL', '');
+    expectError(service, 'This field is required.');
+    edit('Service URL', initial.apiUrl);
+    expectCorrected(service);
+    edit('Request timeout (seconds)', '0');
+    edit('Capture timeout (seconds)', '61');
+    expectError(request, 'Minimum is 1');
+    expectError(capture, 'Maximum is 60');
+    edit('Request timeout (seconds)', '1');
+    edit('Capture timeout (seconds)', '60');
+    expectCorrected(request);
+    expectCorrected(capture);
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('shows the actionable destination rejection from a 400 without publishing arbitrary server fields', async () => {
     const message = 'Replace or clear the API token when changing the PrintGuard service URL.';
     post.mockRejectedValueOnce({ statusCode: 400, data: { message, errors: { 'Obico.enabled': 'unsafe detail' } } });
