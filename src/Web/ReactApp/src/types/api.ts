@@ -3356,6 +3356,8 @@ export interface CameraDto {
   id: string;
   name: string;
   description?: string;
+  streamConfigured: boolean;
+  snapshotConfigured: boolean;
   streamUrl?: string;
   snapshotUrl?: string;
   accessMode?: CameraAccessMode;

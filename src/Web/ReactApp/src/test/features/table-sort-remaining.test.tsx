@@ -38,6 +38,7 @@ vi.mock('@/common/hooks/useApi', () => ({
 
 const camera = (id: string, overrides: Partial<CameraDto>): CameraDto => ({
   id, name: id, isEnabled: true, sortOrder: 0, isStandalone: true, createdAt: '2026-01-01',
+  streamConfigured: false, snapshotConfigured: false,
   printerIds: [], printers: [], isLocationDerived: false, userModified: false,
   source: CameraSource.Standalone, cameraType: CameraType.General,
   healthStatus: CameraHealthStatus.Unknown, ...overrides,

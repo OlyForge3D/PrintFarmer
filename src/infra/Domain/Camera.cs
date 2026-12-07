@@ -52,6 +52,9 @@ public class Camera
     [JsonIgnore]
     public string? SnapshotUrl { get; set; }
 
+    /// <summary>Whether snapshot capture has a configured source, independent of camera health.</summary>
+    public bool HasConfiguredSnapshot() => !string.IsNullOrWhiteSpace(SnapshotUrl);
+
     /// <summary>
     /// Whether this camera should be shown in the Camera View
     /// </summary>

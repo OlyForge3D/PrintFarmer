@@ -82,8 +82,8 @@ describe('EditPrinterModal', () => {
       data: [
         {
           id: 'camera-1',
-          streamUrl: 'http://qp4-1.local/cam/stream',
-          snapshotUrl: '',
+          streamConfigured: false,
+          snapshotConfigured: true,
           isEnabled: true,
         },
       ],
@@ -503,7 +503,7 @@ describe('EditPrinterModal', () => {
     expect(screen.getByText(/configure and enable a linked camera.*obico/i)).toBeInTheDocument();
   });
 
-  it('enables Obico checkbox when at least one enabled linked camera is configured', async () => {
+  it('enables both monitoring checkboxes for a snapshot-only linked camera', async () => {
     mockUsePrinterDetails.mockReturnValue({
       data: {
         name: 'qp4-1',
@@ -537,18 +537,19 @@ describe('EditPrinterModal', () => {
 
     const checkbox = await screen.findByLabelText(/enable obico monitoring for this printer/i);
     expect(checkbox).not.toBeDisabled();
+    expect(checkbox).toHaveAccessibleDescription(/^Enable Obico failure detection/);
+    const printGuard = screen.getByLabelText(/enable printguard monitoring for this printer/i);
+    expect(printGuard).toBeEnabled();
+    expect(printGuard).toHaveAccessibleDescription(/^Enable PrintGuard failure detection/);
   });
 
-  it('disables Obico checkbox when only disabled linked cameras exist', async () => {
+  it.each([
+    { isEnabled: false, streamConfigured: true, snapshotConfigured: true },
+    { isEnabled: true, streamConfigured: false, snapshotConfigured: false },
+    { isEnabled: true, streamConfigured: true, snapshotConfigured: false },
+  ])('locks both opt-ins for an ineligible linked camera: %o', async (camera) => {
     mockUsePrinterCameras.mockReturnValue({
-      data: [
-        {
-          id: 'camera-1',
-          streamUrl: 'http://qp4-1.local/cam/stream',
-          snapshotUrl: '',
-          isEnabled: false,
-        },
-      ],
+      data: [{ id: 'camera-1', ...camera }],
     });
 
     render(
@@ -562,6 +563,10 @@ describe('EditPrinterModal', () => {
 
     const checkbox = await screen.findByLabelText(/enable obico monitoring for this printer/i);
     expect(checkbox).toBeDisabled();
+    expect(checkbox).toHaveAccessibleDescription(/configure and enable a linked camera.*obico/i);
+    const printGuard = screen.getByLabelText(/enable printguard monitoring for this printer/i);
+    expect(printGuard).toBeDisabled();
+    expect(printGuard).toHaveAccessibleDescription(/configure and enable a linked camera.*printguard/i);
   });
 
   it('enables Obico checkbox when linked camera exists even without populated legacy camera fields', async () => {
@@ -591,9 +596,10 @@ describe('EditPrinterModal', () => {
       data: [
         {
           id: 'camera-1',
-          streamUrl: 'http://arco.local/cam/stream',
-          snapshotUrl: '',
+          streamConfigured: true,
+          snapshotConfigured: true,
           isEnabled: true,
+          healthStatus: 'Unhealthy',
         },
       ],
     });
@@ -611,7 +617,8 @@ describe('EditPrinterModal', () => {
     expect(checkbox).not.toBeDisabled();
   });
 
-  it('keeps Obico checkbox interactive when already enabled without currently eligible linked cameras', async () => {
+  it('can enable PrintGuard without disabling Obico for a snapshot-only linked camera', async () => {
+    const user = userEvent.setup();
     mockUsePrinterDetails.mockReturnValue({
       data: {
         name: 'qp4-1',
@@ -646,9 +653,14 @@ describe('EditPrinterModal', () => {
     const checkbox = await screen.findByLabelText(/enable obico monitoring for this printer/i);
     expect(checkbox).not.toBeDisabled();
     expect(checkbox).toBeChecked();
+    const printGuard = screen.getByLabelText(/enable printguard monitoring for this printer/i);
+    expect(printGuard).toBeEnabled();
+    await user.click(printGuard);
+    expect(printGuard).toBeChecked();
+    expect(checkbox).toBeChecked();
   });
 
-  it('requires an enabled linked camera to enable PrintGuard, but permits disabling it', async () => {
+  it.each(['Obico', 'PrintGuard'])('permits disabling %s without an eligible camera', async (provider) => {
     const user = userEvent.setup();
     mockUsePrinterCameras.mockReturnValue({ data: [] });
     mockUsePrinterDetails.mockReturnValue({
@@ -657,7 +669,8 @@ describe('EditPrinterModal', () => {
         serverUrl: 'http://qp4-1.local',
         originalServerUrl: 'http://qp4-1.local',
         backend: 'Moonraker',
-        printGuardEnabled: true,
+        printGuardEnabled: provider === 'PrintGuard',
+        obicoEnabled: provider === 'Obico',
         toolheads: [],
       },
     });
@@ -671,7 +684,7 @@ describe('EditPrinterModal', () => {
       />
     );
 
-    const checkbox = await screen.findByLabelText(/enable printguard monitoring for this printer/i);
+    const checkbox = await screen.findByLabelText(new RegExp(`enable ${provider} monitoring for this printer`, 'i'));
     expect(checkbox).toBeEnabled();
     expect(checkbox).toBeChecked();
     await user.click(checkbox);
