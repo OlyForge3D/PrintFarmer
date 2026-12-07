@@ -559,6 +559,32 @@ resolves the open points of the contract above as follows:
   printer `Manage` scope and clear requires job `Manage` scope. Out-of-scope
   resources return `404`.
 
+#### Operator escape hatch from cancel and abort
+
+A cancel or abort requested while the job's dispatch claim is still
+indeterminate (`Starting`, backend outcome unknown) cannot converge on its own:
+without a backend job id or authoritative history, reconciliation keeps the
+attempt `Indeterminate`. Two behaviours keep that state recoverable:
+
+- **Barrier timeout is reissuable.** A cancel/abort control queued behind the
+  attempt's start barrier that times out before reaching the printer is
+  dead-lettered as `control_barrier_timeout`, not
+  `manual_control_reconciliation_required`. It never reached hardware, so it
+  does not block a later cancel or exclude the attempt from reconciliation.
+- **Typed conflict.** `POST /api/job-queue/{id}/cancel` and
+  `POST /api/job-queue/{id}/abort-print` return `409` with
+  `{ "error": "dispatch_reconciliation_required", "detail", "jobId",
+  "printerId", "printerName", "dispatchAttemptId" }` instead of queuing another
+  control behind the barrier.
+
+The React queue dashboard opens a recovery dialog on that `409`, and printer
+cards whose auto-dispatch state is `Starting` show a banner when the
+reconciliation resource reports an indeterminate claim. The dialog asks the
+operator to check the printer physically, then calls `recover` (with
+`senderIsolationConfirmed: false`, so a live or unsettled sender is refused)
+and cancels the job with its fresh row version. Callers without recovery
+permission are told to ask an admin; the dialog never displays identifiers.
+
 The minimum validation matrix covers authorization denial, wrong-printer and
 stale-revision conflicts, duplicate/replayed assertions, concurrent
 reconciliation, atomic rollback when audit or release persistence fails,
