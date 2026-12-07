@@ -2932,6 +2932,38 @@ export class ApiClient {
     return response.data;
   }
 
+  /** Fetch a printer's dispatch reconciliation resource and its state ETag. */
+  async getDispatchReconciliation(
+    printerId: string
+  ): Promise<import("@/types/api").DispatchReconciliationSnapshot> {
+    const response = await this.client.get<import("@/types/api").DispatchReconciliation>(
+      `/dispatch/${encodeURIComponent(printerId)}/reconciliation`,
+      { headers: { "Cache-Control": "no-cache" } }
+    );
+    const etag = response.headers?.etag;
+    return {
+      reconciliation: response.data,
+      etag: typeof etag === "string" ? etag : "",
+    };
+  }
+
+  /** Record the operator's physical check and release an indeterminate dispatch claim. */
+  async recoverDispatchClaim(
+    printerId: string,
+    etag: string,
+    idempotencyKey: string,
+    request: import("@/types/api").DispatchRecoveryRequest
+  ): Promise<void> {
+    if (!etag.trim()) {
+      throw new Error("The reviewed printer does not have an ETag");
+    }
+    await this.client.post(
+      `/dispatch/${encodeURIComponent(printerId)}/reconciliation/recover`,
+      request,
+      { headers: { "If-Match": etag, "Idempotency-Key": idempotencyKey } }
+    );
+  }
+
   /**
    * Delete a print queue job from the queue.
    * Cannot delete jobs that are currently printing.

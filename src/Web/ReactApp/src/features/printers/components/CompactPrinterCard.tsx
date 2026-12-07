@@ -29,6 +29,7 @@ import { useFailureDetectionPollingEnabled } from '@/features/printers/hooks/use
 import { usePrinterTagsFromFleet } from '@/features/printers/hooks/usePrinterTagsFleet';
 import { useQueueSummaryFromFleet } from '@/features/printers/hooks/useQueueSummariesFleet';
 import { BedClearBanner } from '@/features/printers/components/BedClearBanner';
+import { DispatchRecoveryBanner } from '@/features/printers/components/DispatchRecoveryBanner';
 import { MarkBedClearButton } from '@/features/printers/components/MarkBedClearButton';
 import { toast } from 'sonner';
 import {
@@ -295,6 +296,14 @@ export const CompactPrinterCard = React.memo(function CompactPrinterCard({
             ))}
           </div>
         )}
+      </div>
+
+      <div className="px-3 pt-2 empty:hidden">
+        <DispatchRecoveryBanner
+          printerId={printer.id}
+          printerName={printer.name}
+          autoDispatchState={autoDispatchStatus?.state}
+        />
       </div>
 
       {/* Card body — content left, action buttons right */}
