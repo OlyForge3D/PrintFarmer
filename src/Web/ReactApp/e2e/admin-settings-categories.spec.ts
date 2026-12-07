@@ -153,7 +153,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       test(`${category.title} exposes only its own sub-tabs`, async ({ page }, testInfo) => {
         const sub = 'sub' in category ? `&sub=${category.sub}` : '';
         const requests = await mountRoutedToolbarPage(
-          page, `/admin/settings?scope=system&tab=${category.id}${sub}`, seeds,
+          page, category.id === 'failure-detection' ? '/admin/settings?tab=failure-detection' : `/admin/settings?scope=system&tab=${category.id}${sub}`, seeds,
         );
         await expect(page.getByRole('heading', { level: 1 })).toHaveText(category.title);
         if (category.id === 'slicing') {
@@ -178,6 +178,21 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
         const screenshot = testInfo.outputPath(`${category.id}.png`);
         await page.screenshot({ path: screenshot, fullPage: true });
         await testInfo.attach(category.title, { path: screenshot, contentType: 'image/png' });
+        if (category.id === 'failure-detection') {
+          const form = page.locator('[data-section-key="PrintGuard"]');
+          await expect(form.getByTitle(/advisory only.*never automatically pauses or cancels a print.*each printer separately/i)).toBeVisible();
+          await expect(page.locator('main p').filter({ hasText: /advisory only|opt printers in/i })).toHaveCount(0);
+          await expect(form.getByLabel('Read-scoped API token')).toHaveValue('********');
+          await expect(form.getByLabel('Request timeout (seconds)')).toHaveCount(0);
+          await expect(page.getByRole('heading', { name: 'Registered Obico ML Servers' })).toBeVisible();
+          await form.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: testInfo.outputPath('printguard-essential.png') });
+          await page.getByRole('radio', { name: /Everything:/ }).click();
+          await expect(form.getByLabel('Capture timeout (seconds)')).toHaveValue('5');
+          await form.scrollIntoViewIfNeeded();
+          await expect(form).toBeInViewport({ ratio: 0.99 });
+          await page.screenshot({ path: testInfo.outputPath('printguard-advanced.png') });
+        }
         if (category.id === 'hardware') {
           await page.getByText('No NFC tags have been bound yet.', { exact: false }).scrollIntoViewIfNeeded();
           const bindingsScreenshot = testInfo.outputPath('nfc-bindings.png');

@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
@@ -75,7 +75,12 @@ public sealed class PrintGuardSettingsTests : IClassFixture<CustomWebApplication
         {
             using HttpResponseMessage saved = await client.PostAsJsonAsync(Route, new
             {
-                enabled, apiUrl = url, apiToken = token, rowVersion = revision, requestTimeoutSeconds = 7, captureTimeoutSeconds = 3,
+                enabled,
+                apiUrl = url,
+                apiToken = token,
+                rowVersion = revision,
+                requestTimeoutSeconds = 7,
+                captureTimeoutSeconds = 3,
             });
             saved.EnsureSuccessStatusCode();
             string body = await saved.Content.ReadAsStringAsync();
@@ -92,8 +97,12 @@ public sealed class PrintGuardSettingsTests : IClassFixture<CustomWebApplication
         stale.StatusCode.Should().Be(HttpStatusCode.Conflict);
         using var redirect = await client.PostAsJsonAsync(Route, new
         {
-            enabled = true, apiUrl = "http://192.0.2.42", apiToken = first.ApiToken,
-            requestTimeoutSeconds = 5, captureTimeoutSeconds = 5, rowVersion = first.RowVersion,
+            enabled = true,
+            apiUrl = "http://192.0.2.42",
+            apiToken = first.ApiToken,
+            requestTimeoutSeconds = 5,
+            captureTimeoutSeconds = 5,
+            rowVersion = first.RowVersion,
         });
         redirect.StatusCode.Should().Be(HttpStatusCode.BadRequest);
 
@@ -141,7 +150,11 @@ public sealed class PrintGuardSettingsTests : IClassFixture<CustomWebApplication
         var before = await client.GetFromJsonAsync<PrintGuardSettingsDto>(Route);
         using var response = await client.PostAsJsonAsync(Route, new
         {
-            enabled = true, apiUrl, requestTimeoutSeconds, captureTimeoutSeconds, rowVersion = before!.RowVersion,
+            enabled = true,
+            apiUrl,
+            requestTimeoutSeconds,
+            captureTimeoutSeconds,
+            rowVersion = before!.RowVersion,
         });
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         var problem = await response.Content.ReadFromJsonAsync<JsonElement>();

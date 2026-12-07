@@ -1,4 +1,4 @@
-using Farm.Infrastructure.Network;
+﻿using Farm.Infrastructure.Network;
 using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.Configuration;
 

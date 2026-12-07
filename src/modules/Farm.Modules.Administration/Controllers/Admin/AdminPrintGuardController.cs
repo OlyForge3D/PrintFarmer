@@ -1,4 +1,4 @@
-using System.ComponentModel.DataAnnotations;
+﻿using System.ComponentModel.DataAnnotations;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Settings;
 using Microsoft.AspNetCore.Http;

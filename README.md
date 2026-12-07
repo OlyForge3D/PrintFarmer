@@ -63,7 +63,7 @@ See [camera bed-clear evidence](./docs/AUTO_DISPATCH.md#camera-bed-clear-evidenc
 out-of-service printers are excluded from dispatch and fleet availability alerts.
 See [printer service status](./docs/UI.md#printer-service-status).
 ✅ **Multi-Database Support** - SQLite, PostgreSQL, and SQL Server
-✅ **Advisory Print Monitoring** - [Obico per-print capacity routing and independent PrintGuard alerts](./docs/OBICO_ML_API.md#per-print-obico-routing); neither automatically pauses printers
+✅ **Advisory Print Monitoring** - Configure Obico and [PrintGuard](./docs/OBICO_ML_API.md#configure-printguard) in Admin → Failure Detection; opt in per printer for advisory alerts, never automatic pauses
 ✅ **Production Ready** - Docker deployment, health checks, comprehensive monitoring
 
 Admin configuration has dedicated Failure Detection, Costs & Energy, Planning,

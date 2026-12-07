@@ -208,9 +208,17 @@ replace or suppress Obico results. When both providers are enabled, each
 receives the same locally captured JPEG. If only one is selected and ready, it
 can analyze the frame without the other provider.
 
-Configure PrintGuard through the API process environment or another ASP.NET
-configuration provider. The URL is the service root; PrintFarmer appends
-`/api/v1/classify`.
+Configure PrintGuard in **Admin → Failure Detection** (`/admin/settings?tab=failure-detection`).
+Enter the service root; PrintFarmer appends `/api/v1/classify`. Request and
+capture timeouts are under **Everything** (1–60 seconds each, default 5).
+Saving does not opt printers in: enable monitoring separately on printers with
+an enabled linked camera. Monitoring only reports findings.
+
+Until the first save, the API uses the existing `PrintGuardShadow` deployment
+configuration. Saving stores the entire section in the farm database, including
+an encrypted copy of any retained token. The saved section then takes precedence
+over environment changes, including when disabled. The next monitoring cycle,
+health check, and printer opt-in read the saved values without a restart.
 
 The Docker deployment generator preserves these provider settings across
 configuration regeneration. It supplies the bundled service URL only when the
@@ -233,7 +241,13 @@ PFARM__PrintGuardShadow__CaptureTimeoutSeconds=5
 `Enabled` defaults to `false`. `ApiToken` is optional only when the PrintGuard
 instance permits unauthenticated read requests. When tokens are configured,
 use a read-scoped token; never grant PrintFarmer PrintGuard's `control` scope.
-Keep tokens in deployment configuration, not ordinary PrintFarmer settings.
+The settings page returns only a fixed mask. Leave it unchanged to retain the
+token, erase it to clear, or replace it to rotate. When changing the service
+URL, explicitly replace or clear the token to avoid sending a credential to a
+different service. As with other encrypted farm settings, retain the API's
+data-protection keys across restarts and share them between API replicas.
+New destinations are subject to PrintFarmer’s outbound network policy; the
+operator-configured deployment service root remains trusted. Redirects are not followed.
 Use HTTPS if sending them outside a trusted local network. Enabling this
 provider sends printer camera frames to the configured endpoint; verify that
 transfer is acceptable for the farm before enabling it.

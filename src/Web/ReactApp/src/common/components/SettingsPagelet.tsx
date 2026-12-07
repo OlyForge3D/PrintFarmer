@@ -205,7 +205,7 @@ const InfoTooltip: React.FC<{ description: string }> = ({ description }) => (
  * or SlicerSettings' per-engine map) is contributed via the section-renderer
  * registry (`section-renderers.tsx`) and rendered by `SettingsPage`, not here.
  */
-export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, values, onChange, fieldErrors, error, compact, searchQuery, fieldRenderers }) => {
+export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, values, onChange, fieldErrors, error, isSaving, compact, searchQuery, fieldRenderers }) => {
   const query = searchQuery ?? '';
 
   // Required fields lead, everything else keeps its declared order (#1012).
@@ -233,6 +233,7 @@ export const SettingsPagelet: React.FC<SettingsPageletProps> = ({ metadata, valu
   const content = (
     <div
       data-testid="settings-pagelet-measure"
+      inert={isSaving || undefined}
       className="@container max-w-[59rem] divide-y divide-pf-border-divider"
     >
       {orderedProperties.map((prop0: SettingPropertyMetadata) => {
