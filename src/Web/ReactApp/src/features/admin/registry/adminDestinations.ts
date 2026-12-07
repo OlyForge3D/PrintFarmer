@@ -577,7 +577,7 @@ export const ADMIN_DESTINATIONS: readonly AdminDestination[] = [
     kind: 'configuration',
     settingsGroup: 'automation',
     label: 'Failure Detection',
-    description: 'Obico configuration, server pool, and PrintGuard runtime status.',
+    description: 'Obico and PrintGuard settings, Obico server pool, and runtime status.',
     path: '/admin/settings?tab=failure-detection',
     icon: GearIcon,
     group: 'failure-detection',

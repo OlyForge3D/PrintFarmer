@@ -2,6 +2,10 @@
 
 ### Features
 
+- Configure PrintGuard in Admin → Failure Detection, including its masked API
+  token and timeouts. Existing deployments keep their configuration until an
+  administrator saves the section; per-printer opt-ins are unchanged (#3995).
+
 - Regroup admin settings into Failure Detection, Costs & Energy, Planning,
   Operator Features and a single System page (#3745). Move browser slicer modes
   into Slicing, auto-tagging/custom fields into Data, and global maintenance

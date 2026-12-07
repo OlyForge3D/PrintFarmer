@@ -25,6 +25,7 @@ export const SETTINGS_GROUP_TO_LOCATION: Record<string, SettingsSectionLocation>
 export const SETTINGS_SECTION_TO_LOCATION: Record<string, SettingsSectionLocation> = {
   CostTracking: { scopeId: 'system', categoryId: 'costs' },
   Obico: { scopeId: 'system', categoryId: 'failure-detection' },
+  PrintGuard: { scopeId: 'system', categoryId: 'failure-detection' },
   SlicerSettings: { scopeId: 'system', categoryId: 'slicing', subPageId: 'defaults' },
   OperatorFeatures: { scopeId: 'system', categoryId: 'operator-features' },
   AutoTagging: { scopeId: 'system', categoryId: 'data', subPageId: 'auto-tagging' },

@@ -17,6 +17,7 @@ import { HelpButton } from '@/common/components/HelpButton';
 import {
   fetchSettingsMetadata,
   fetchSettingsGroups,
+  fetchSettingsValues,
   saveSettingsValues,
   fetchSettingsUnified,
   type SettingGroupMetadata,
@@ -51,6 +52,9 @@ import {
 } from '@/features/admin/settings/settingsSaveRegistry';
 import { getSectionRenderer } from '@/features/admin/settings/section-renderers';
 import { isEssentialProperty } from '@/features/admin/settings/essential-manifest';
+import {
+  PRINT_GUARD_KEY, printGuardMetadata, printGuardValidationMessage, readPrintGuardSettings,
+} from '@/features/admin/settings/printGuardSettings';
 import { SettingsModeToggle } from '@/features/admin/settings/SettingsModeToggle';
 import { SettingsHeaderPortal } from '@/features/settings/components/SettingsHeaderPortal';
 import { useSettingsMode } from '@/features/admin/settings/useSettingsMode';
@@ -363,6 +367,7 @@ function GroupSaveBlock({
   // `ValidationException` where `errors[sectionKey]` carries the reason. Rendered
   // inline on the section card via `SettingsPagelet.error`.
   const [sectionErrors, setSectionErrors] = useState<Record<string, string>>({});
+  const [savingPrintGuard, setSavingPrintGuard] = useState(false);
   // No `isSaving` / `saveError` here any more. Both were only ever read by this
   // block's own save bar, and that bar now lives on the page. Keeping local
   // copies would give the page two sources of truth for one visible state.
@@ -375,7 +380,7 @@ function GroupSaveBlock({
 
     const metaForSection = metadataItems.find((m) => m.key === sectionKey);
     if (metaForSection) {
-      const errs = validateSection(metaForSection, nextSection);
+      const errs = validateSection(metaForSection, nextSection, state.original[sectionKey]);
       setFieldErrors((prev) => ({ ...prev, [sectionKey]: errs }));
     }
 
@@ -423,7 +428,7 @@ function GroupSaveBlock({
       const sectionKey = String(key);
       const meta = metadataItems.find((m) => m.key === sectionKey);
       if (!meta) continue;
-      const errs = validateSection(meta, state.values[sectionKey] ?? {});
+      const errs = validateSection(meta, state.values[sectionKey] ?? {}, state.original[sectionKey]);
       if (Object.keys(errs).length > 0) allErrors[sectionKey] = errs;
     }
     if (Object.keys(allErrors).length > 0) {
@@ -443,6 +448,9 @@ function GroupSaveBlock({
     const perSectionMessages: Record<string, string> = {};
     let firstMessage: string | undefined;
 
+    // Freeze only the credential form until its masked baseline is accepted. An
+    // in-flight URL edit must not carry the just-submitted raw token to another host.
+    if (changedSectionKeys.includes(PRINT_GUARD_KEY)) setSavingPrintGuard(true);
     for (const sectionKey of changedSectionKeys) {
       const meta = metadataItems.find((m) => m.key === sectionKey);
       if (!meta) continue;
@@ -451,10 +459,11 @@ function GroupSaveBlock({
           throw Object.assign(new Error('Reload required after settings conflict'), { statusCode: 409 });
         }
         const rowVersion = revisions.current[sectionKey];
-        const savedSection = await saveSettingsValues(sectionKey, {
+        const response = await saveSettingsValues(sectionKey, {
           ...(state.values[sectionKey] ?? {}),
           ...(rowVersion !== undefined ? { rowVersion } : {}),
         });
+        const savedSection = sectionKey === PRINT_GUARD_KEY ? readPrintGuardSettings(response) : response;
         if (savedSection?.rowVersion !== undefined) {
           revisions.current[sectionKey] = savedSection.rowVersion;
           // Tokens live in revisions, not in the dirty-value comparison.
@@ -466,9 +475,21 @@ function GroupSaveBlock({
         }
       } catch (err) {
         failed.push(meta.displayName || meta.className);
-        if (isSettingsConflict(err)) {
+        const missingRevision = sectionKey === PRINT_GUARD_KEY && isApiError(err) && err.statusCode === 428;
+        if (isSettingsConflict(err) || missingRevision) {
           conflicts.current.add(sectionKey);
-          const message = 'Settings changed elsewhere. Your edits are preserved. Reload to discard them and review the latest settings before saving.';
+          const message = missingRevision
+            ? 'PrintGuard requires a settings revision. Reload to discard edits and review the latest settings before saving.'
+            : 'Settings changed elsewhere. Your edits are preserved. Reload to discard them and review the latest settings before saving.';
+          perSectionMessages[sectionKey] = message;
+          firstMessage ??= message;
+          continue;
+        }
+        if (sectionKey === PRINT_GUARD_KEY) {
+          // A credential endpoint error body is not metadata, field copy, or safe toast text.
+          const message = isApiError(err) && err.statusCode === 400
+            ? printGuardValidationMessage(err.data)
+            : 'Could not save PrintGuard settings. Your edits are preserved.';
           perSectionMessages[sectionKey] = message;
           firstMessage ??= message;
           continue;
@@ -480,6 +501,7 @@ function GroupSaveBlock({
       }
     }
 
+    if (changedSectionKeys.includes(PRINT_GUARD_KEY)) setSavingPrintGuard(false);
     if (failed.length > 0) {
       // Settle the groups that did save. Each group is its own request, so a
       // partial failure is normal — leaving the successes dirty would show the
@@ -585,8 +607,8 @@ function GroupSaveBlock({
    * concrete signal there is.
    */
   const groupIssues = useMemo(
-    () => deriveSettingsIssues(metadataItems, state.values, sectionErrors),
-    [metadataItems, state.values, sectionErrors],
+    () => deriveSettingsIssues(metadataItems, state.values, sectionErrors, state.original),
+    [metadataItems, state.values, sectionErrors, state.original],
   );
 
   useEffect(() => {
@@ -728,6 +750,8 @@ function GroupSaveBlock({
                 <Card.Body noPadding className="pb-1">
                   <SettingsPagelet
                     metadata={displayMeta}
+                    guidedFields={renderer?.guidedFields}
+                    isSaving={meta.key === PRINT_GUARD_KEY && savingPrintGuard}
                     values={sectionValues}
                     onChange={(field, value) => handleFieldChange(meta.key, field, value)}
                     fieldErrors={fieldErrors[meta.key]}
@@ -774,6 +798,8 @@ export function SettingsPage({
   const [loadVersion, setLoadVersion] = useState(0);
   const reloadInFlight = useRef(false);
   const [error, setError] = useState<unknown>(null);
+  const includePrintGuard = pageKey === 'failure-detection';
+  const [printGuardUnavailable, setPrintGuardUnavailable] = useState(false);
   const handledFieldActivationRef = useRef<string | null>(null);
 
   // ── Page-level save aggregation ────────────────────────────────────────────
@@ -859,11 +885,17 @@ export function SettingsPage({
     else setLoading(true);
     setError(null);
     try {
-      const [meta, groups] = await Promise.all([
+      const [aggregateMetadata, groups, unified, printGuard] = await Promise.all([
         fetchSettingsMetadata(),
         fetchSettingsGroups(),
+        fetchSettingsUnified(),
+        includePrintGuard
+          ? fetchSettingsValues(PRINT_GUARD_KEY).then(readPrintGuardSettings).catch(() => null)
+          : null,
       ]);
-      const unified = await fetchSettingsUnified();
+      // An unsuccessful conflict reload must keep the entire mounted draft.
+      if (includePrintGuard && !printGuard && preserveDraftOnFailure) throw new Error('PrintGuard unavailable');
+      const meta = aggregateMetadata.filter(m => m.key !== PRINT_GUARD_KEY);
       const valueMap: GroupValues = {};
       for (const m of meta) {
         const sectionKey = m.key;
@@ -871,7 +903,9 @@ export function SettingsPage({
           ? ((unified as Record<string, unknown>)[sectionKey] as SectionValues)
           : {};
       }
-      setMetadata(meta);
+      if (printGuard) valueMap[PRINT_GUARD_KEY] = printGuard;
+      setPrintGuardUnavailable(includePrintGuard && !printGuard);
+      setMetadata(printGuard ? [...meta, printGuardMetadata] : meta);
       setGroupMetadata(groups);
       setValues(valueMap);
       setLoadVersion(version => version + 1);
@@ -887,7 +921,7 @@ export function SettingsPage({
       setReloading(false);
       reloadInFlight.current = false;
     }
-  }, []);
+  }, [includePrintGuard]);
 
   useEffect(() => {
     void loadSettings();
@@ -1402,6 +1436,14 @@ export function SettingsPage({
           </>
         )}
 
+        {includePrintGuard && printGuardUnavailable && (
+          <AdminError
+            size="compact"
+            title="PrintGuard settings unavailable"
+            description={dirtyGroupKeys.length ? 'Save or discard your other settings edits before retrying.' : undefined}
+            onRetry={dirtyGroupKeys.length ? undefined : () => void loadSettings()}
+          />
+        )}
         {noMatchingResults && (
           <AdminEmpty
             icon={<SettingsIcon className="w-10 h-10" />}

@@ -4,6 +4,7 @@ import type {
   SettingValue,
 } from '@/common/components/SettingsPagelet';
 import { SettingInputType } from '@/types/SettingInputType';
+import { PRINT_GUARD_KEY, validatePrintGuardDraft } from './printGuardSettings';
 
 /**
  * Deriving "this section needs attention" from real signals.
@@ -187,8 +188,10 @@ const FORMAT_VALIDATORS: Record<string, { test: (v: string) => boolean; message:
 export function validateSection(
   metaItem: SettingMetadata,
   valuesObj: SectionValues,
+  original?: SectionValues,
 ): Record<string, string> {
-  const errs: Record<string, string> = {};
+  const errs: Record<string, string> = metaItem.key === PRINT_GUARD_KEY
+    ? validatePrintGuardDraft(valuesObj, original?.apiUrl) : {};
   for (const prop of metaItem.properties) {
     const val = valuesObj[prop.name];
 
@@ -298,6 +301,9 @@ function describeIssue(
     };
   }
 
+  if (meta.key === PRINT_GUARD_KEY && prop.name === 'apiToken') {
+    return { title: 'Check the PrintGuard token', detail: message };
+  }
   return { title: `${field} is out of range in ${section}`, detail: message };
 }
 
@@ -312,6 +318,7 @@ export function deriveSettingsIssues(
   metadataItems: readonly SettingMetadata[],
   valuesBySection: Readonly<Record<string, SectionValues>>,
   sectionErrors?: Readonly<Record<string, string>> | null,
+  originals?: Readonly<Record<string, SectionValues>>,
 ): SettingsIssue[] {
   const issues: SettingsIssue[] = [];
 
@@ -333,7 +340,7 @@ export function deriveSettingsIssues(
       });
     }
 
-    const fieldErrors = validateSection(meta, values);
+    const fieldErrors = validateSection(meta, values, originals?.[meta.key]);
     for (const prop of meta.properties) {
       const message = fieldErrors[prop.name];
       if (!message) continue;

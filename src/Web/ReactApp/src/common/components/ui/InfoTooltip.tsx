@@ -12,6 +12,8 @@ export interface InfoTooltipProps {
   id?: string;
   /** Additional className applied to the tooltip content panel */
   className?: string;
+  /** Press-open help uses a native popover for light dismissal and Escape, even inside a clipped card. */
+  activation?: 'hover-focus' | 'press';
 }
 
 /**
@@ -29,11 +31,14 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   label = 'More information',
   id,
   className,
+  activation = 'hover-focus',
 }) => {
   const generatedId = useId();
   const tooltipId = id ?? `info-tooltip-${generatedId}`;
   const [isVisible, setIsVisible] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const press = activation === 'press';
+  const Panel = press ? 'span' : 'div';
 
   const show = () => setIsVisible(true);
   const hide = () => setIsVisible(false);
@@ -50,35 +55,44 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   };
 
   return (
-    <span className="relative inline-flex" onMouseEnter={show} onMouseLeave={hide}>
+    <span className="relative inline-flex" onMouseEnter={press ? undefined : show} onMouseLeave={press ? undefined : hide}>
       <Button
         ref={buttonRef}
         type="button"
         variant="ghost"
-        aria-describedby={tooltipId}
+        popoverTarget={press ? tooltipId : undefined}
+        aria-describedby={!press || isVisible ? tooltipId : undefined}
         aria-expanded={isVisible}
-        onFocus={show}
-        onBlur={hide}
-        onKeyDown={handleKeyDown}
-        className="aspect-square w-5 h-5 rounded-full p-0 text-pf-text-muted hover:text-pf-text-primary"
+        onFocus={press ? undefined : show}
+        onBlur={press ? event => {
+          const panel = event.currentTarget.popoverTargetElement;
+          if (panel instanceof HTMLElement) panel.hidePopover();
+        } : hide}
+        onKeyDown={press ? undefined : handleKeyDown}
+        className={clsx('aspect-square w-5 h-5 rounded-full p-0 text-pf-text-muted hover:text-pf-text-primary',
+          press && 'any-pointer-coarse:min-h-11 any-pointer-coarse:min-w-11')}
       >
         <span aria-hidden="true">
           <InfoIcon className="w-3.5 h-3.5" ariaLabel="" />
         </span>
         <span className="sr-only">{label}</span>
       </Button>
-      <div
+      <Panel
         id={tooltipId}
         role="tooltip"
+        popover={press ? 'auto' : undefined}
+        onToggle={press ? event => setIsVisible(event.newState === 'open') : undefined}
         className={clsx(
-          'absolute z-50 left-0 top-full mt-1.5 w-64 px-2.5 py-2 text-xs leading-snug rounded-md shadow-lg',
+          'w-64 px-2.5 py-2 text-xs leading-snug rounded-md shadow-lg',
           'bg-pf-bg-2 text-pf-text-primary border border-pf-border',
-          isVisible ? 'block' : 'hidden',
+          press
+            ? 'fixed max-w-[calc(100vw-2rem)] [position-area:bottom] [position-try-fallbacks:flip-block] supports-[position-area:bottom]:inset-auto supports-[position-area:bottom]:mx-0 supports-[position-area:bottom]:my-1'
+            : clsx('absolute z-50 left-0 top-full mt-1.5', isVisible ? 'block' : 'hidden'),
           className
         )}
       >
         {content}
-      </div>
+      </Panel>
     </span>
   );
 };

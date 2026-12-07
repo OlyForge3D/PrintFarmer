@@ -201,14 +201,8 @@ function FailureDetectionPanel() {
   return (
     <SettingsSection>
       <div className="space-y-6">
-        <p className="text-sm text-pf-text-secondary">
-          PrintGuard is deployment-configured using PFARM__PrintGuardShadow__*.
-          Its per-printer provider state appears in the runtime status below.
-          PrintGuard shadow analysis is advisory only and never automatically pauses or cancels a print.
-          Provider configuration does not opt printers in; enable detection on each printer separately.
-        </p>
         <FailureDetectionStatusCard />
-        {hasPermission('system_settings', 'admin') && <SettingsPage pageKey="failure-detection" introText="Configure Obico and shared monitoring timing." />}
+        {hasPermission('system_settings', 'admin') && <SettingsPage pageKey="failure-detection" introText="Configure Obico, PrintGuard, and shared monitoring timing." />}
         {hasPermission('obico', 'manage') && <ObicoServersSection />}
       </div>
     </SettingsSection>

@@ -239,6 +239,37 @@ public sealed class PrintersControllerCacheInvalidationTests : IAsyncLifetime, I
         }
     }
 
+    [Fact]
+    public async Task UpdatePrinter_SavedPrintGuardSettingsPermitExplicitCameraBackedOptInOnly()
+    {
+        Guid linked = await SeedPrinterAsync(withCamera: true);
+        Guid unlinked = await SeedPrinterAsync();
+        HttpClient client = _client!;
+        using var settings = await client.PostAsJsonAsync("/api/settings/PrintGuard", new
+        {
+            enabled = true,
+            apiUrl = "https://printguard.invalid",
+            requestTimeoutSeconds = 5,
+            captureTimeoutSeconds = 5,
+            rowVersion = SettingsSectionSnapshot.AbsentRowVersion,
+        });
+        settings.EnsureSuccessStatusCode();
+        foreach (var (id, expected) in new[] { (linked, HttpStatusCode.OK), (unlinked, HttpStatusCode.BadRequest) })
+        {
+            using var before = await client.GetAsync($"/api/printers/{id}");
+            before.EnsureSuccessStatusCode();
+            var printer = await before.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+            printer.GetProperty("printGuardEnabled").GetBoolean().Should().BeFalse();
+            using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/printers/{id}")
+            {
+                Content = JsonContent.Create(new UpdatePrinterDto(PrintGuardEnabled: true)),
+            };
+            request.Headers.IfMatch.ParseAdd(before.Headers.ETag!.Tag);
+            using var response = await client.SendAsync(request);
+            response.StatusCode.Should().Be(expected);
+        }
+    }
+
     private async Task<Guid> SeedPrinterAsync(bool withCamera = false)
     {
         await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();

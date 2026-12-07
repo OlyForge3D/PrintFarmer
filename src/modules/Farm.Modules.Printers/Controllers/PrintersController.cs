@@ -40,7 +40,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using IPrinterMonitoringReader = Farm.Infrastructure.Services.Printers.IPrinterMonitoringReader;
 using IPrinterVersionCache = Farm.Infrastructure.Services.Printers.IPrinterVersionCache;
 using MmuControlAction = Farm.Infrastructure.Services.Printers.MmuControlAction;
@@ -89,8 +88,7 @@ public partial class PrintersController(
     AppDbContext? appDbContext = null,
     Farm.Infrastructure.Services.Printers.IPrinterCacheInvalidator? printerCacheInvalidator = null,
     Farm.Infrastructure.Services.Printers.IPrinterSafetyGuard? printerSafetyGuard = null,
-    TimeProvider? timeProvider = null,
-    IOptionsMonitor<PrintGuardShadowSettings>? printGuardSettings = null)
+    TimeProvider? timeProvider = null)
     : ControllerBase
 {
     private const int MaxHistoryQueryEntries = 2000;
@@ -101,7 +99,6 @@ public partial class PrintersController(
     private readonly AppDbContext? _appDbContext = appDbContext;
     private readonly Farm.Infrastructure.Services.Printers.IPrinterCacheInvalidator? _printerCacheInvalidator = printerCacheInvalidator;
     private readonly Farm.Infrastructure.Services.Printers.IPrinterSafetyGuard? _printerSafetyGuard = printerSafetyGuard;
-    private readonly IOptionsMonitor<PrintGuardShadowSettings>? _printGuardSettings = printGuardSettings;
     private readonly ILogger<PrintersController> _logger = logger;
     private readonly Farm.Infrastructure.Services.Printers.IPrintersService _printersService = printersService;
     private readonly Services.Catalog.ICatalogService _catalogService = catalogService;
@@ -1895,14 +1892,12 @@ public partial class PrintersController(
         // Validate provider opt-in before mutating tracked printer preferences.
         if (dto.PrintGuardEnabled == true && !p.PrintGuardEnabled)
         {
-            PrintGuardShadowSettings? settings = _printGuardSettings?.CurrentValue;
-            if (settings is null
-                || !settings.Enabled
-                || !settings.TryGetClassificationEndpoint(out _))
+            PrintGuardShadowSettings settings = HttpContext.RequestServices.GetRequiredService<PrintGuardShadowSettings>();
+            if (!settings.Enabled || !settings.TryGetClassificationEndpoint(out _))
             {
                 return BadRequest(new
                 {
-                    error = "PrintGuard is not enabled with valid deployment configuration. Configure PFARM__PrintGuardShadow__Enabled and PFARM__PrintGuardShadow__ApiUrl before opting in a printer."
+                    error = settings.ConfigurationError ?? "Enable PrintGuard with a valid service URL in Admin > Failure Detection before opting in a printer."
                 });
             }
 

@@ -67,6 +67,7 @@ const ESSENTIAL_SETTINGS_MAP: Readonly<Record<string, ReadonlySet<string>>> = {
 
   // Obico — turn failure detection on/off. Timing/threshold tuning stays advanced.
   Obico: new Set(['enabled']),
+  PrintGuard: new Set(['enabled', 'apiUrl', 'apiToken']),
 
   // Maintenance — the master feature toggle.
   MaintenanceAlerts: new Set(['enabled']),
