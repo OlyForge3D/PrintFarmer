@@ -4457,12 +4457,15 @@ public class PrintJobManagementService(
                     "The persisted active dispatch ownership is inconsistent.");
             }
 
-            // An indeterminate start can only be closed by reconciliation or the operator
-            // recovery escape hatch. A cancel queued behind its start barrier would just time
-            // out, so tell the caller to recover instead of persisting a doomed command.
+            // An indeterminate start without a backend job id can never be closed by history
+            // reconciliation, only by the operator recovery escape hatch. A cancel queued behind
+            // its start barrier would just time out, so tell the caller to recover instead of
+            // persisting a doomed command. With a backend job id, reconciliation can still settle
+            // the start, so the control intent is queued as before.
             if (operation is "cancel" or "abort" &&
                 attempt.Outcome == DispatchAttemptOutcome.Unknown &&
-                attempt.RequiresReconciliation)
+                attempt.RequiresReconciliation &&
+                string.IsNullOrWhiteSpace(attempt.BackendJobId))
             {
                 string? printerName = await _appDbContext.Printers
                     .AsNoTracking()

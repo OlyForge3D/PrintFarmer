@@ -133,6 +133,10 @@ vi.mock('@/features/printers/components/BedClearBanner', () => ({
   BedClearBanner: () => null,
 }));
 
+vi.mock('@/features/printers/components/DispatchRecoveryBanner', () => ({
+  DispatchRecoveryBanner: () => null,
+}));
+
 vi.mock('@/components/TaggingModal', () => ({
   TaggingModal: (props: Record<string, unknown>) => {
     taggingModalRenderMock(props);
