@@ -16,6 +16,8 @@ export interface SectionRendererContext {
 }
 
 export interface SectionRenderer {
+  /** Separate press-open field help, linked validation messages and touch-size switch targets. */
+  guidedFields?: boolean;
   fieldRenderers?: Record<string, ComponentType<SettingFieldControlProps>>;
   /**
    * Optional bespoke UI rendered inside the section's card body, after the
@@ -196,6 +198,7 @@ function renderMaterialPriceDefaults({ values, onChange }: SectionRendererContex
  * pagelet — that regresses the whole point of this indirection.
  */
 export const sectionRendererRegistry: Record<string, SectionRenderer> = {
+  PrintGuard: { guidedFields: true },
   FarmIdentity: {
     fieldRenderers: { timeZone: FarmTimeZoneControl },
   },

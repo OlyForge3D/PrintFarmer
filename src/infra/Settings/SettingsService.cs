@@ -271,7 +271,11 @@ public class SettingsService : ISettingsService
                 newRowVersions[key] = entity is null
                     ? SettingsSectionSnapshot.AbsentRowVersion
                     : RevisionETag.Encode(entity.Revision);
-                if (!string.IsNullOrWhiteSpace(settingsJson))
+                if (type == typeof(PrintGuardShadowSettings) && entity is not null)
+                {
+                    instance = PrintGuardShadowSettings.ReadStored(settingsJson);
+                }
+                else if (!string.IsNullOrWhiteSpace(settingsJson))
                 {
                     try
                     {

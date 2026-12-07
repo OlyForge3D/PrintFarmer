@@ -596,6 +596,17 @@ public class JobQueueController(
                     : Convert.ToBase64String(rev.CurrentDispatchStateRowVersion),
             }),
 
+        QueueDispatchReconciliationRequiredException reconcile => Conflict(
+            new
+            {
+                error = QueueDispatchReconciliationRequiredException.ErrorCode,
+                detail = reconcile.Message,
+                jobId = reconcile.JobId,
+                printerId = reconcile.PrinterId,
+                printerName = reconcile.PrinterName,
+                dispatchAttemptId = reconcile.DispatchAttemptId,
+            }),
+
         QueueSemanticConflictException sem => Conflict(
             new { error = "semantic_conflict", detail = sem.Message }),
 

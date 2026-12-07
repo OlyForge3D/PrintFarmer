@@ -47,6 +47,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { printGuardMetadata } from '../printGuardSettings';
 
 // Import the private manifest map for the drift check by re-reading the source
 // file directly. This is more robust than importing the compiled module (which
@@ -213,6 +214,8 @@ function readManifestFromSource(): Map<string, string[]> {
 
 describe('essential-manifest drift guard', () => {
   const backendShape = buildBackendSettingsShape();
+  // The PrintGuard editor binds to a dedicated DTO, never its encrypted AppSetting.
+  const editorShape = new Map(backendShape).set(printGuardMetadata.key, new Set(printGuardMetadata.properties.map(p => p.name)));
   const manifest = readManifestFromSource();
 
   it('discovers at least the settings sections the manifest references', () => {
@@ -226,10 +229,10 @@ describe('essential-manifest drift guard', () => {
     expect(manifest.size).toBeGreaterThan(0);
   });
 
-  it('resolves every manifest section key to a real backend AppSetting', () => {
+  it('resolves every manifest section key to a settings schema', () => {
     const missingSections: string[] = [];
     for (const sectionKey of manifest.keys()) {
-      if (!backendShape.has(sectionKey)) {
+      if (!editorShape.has(sectionKey)) {
         missingSections.push(sectionKey);
       }
     }
@@ -244,7 +247,7 @@ describe('essential-manifest drift guard', () => {
   it('resolves every manifest property to a real backend JsonPropertyName', () => {
     const missingProperties: string[] = [];
     for (const [sectionKey, properties] of manifest) {
-      const backendProperties = backendShape.get(sectionKey);
+      const backendProperties = editorShape.get(sectionKey);
       if (!backendProperties) {
         continue; // Reported by the previous test.
       }

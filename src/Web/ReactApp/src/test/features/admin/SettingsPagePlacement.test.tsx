@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsPage } from '@/features/admin/pages/SettingsPage';
+import { fetchSettingsValues } from '@/services/settingsApi';
 
 const sections = vi.hoisted(() => [
   ['CostTracking', 'Operations'],
@@ -36,6 +37,9 @@ vi.mock('@/services/settingsApi', () => ({
     sections.map(([key]) => [key, { testValue: 'unchanged', rowVersion: `${key}-v1` }]),
   )),
   saveSettingsValues: vi.fn(),
+  fetchSettingsValues: vi.fn(async () => ({
+    enabled: false, apiUrl: '', apiToken: '', requestTimeoutSeconds: 5, captureTimeoutSeconds: 5, rowVersion: 'v1',
+  })),
 }));
 vi.mock('@/hooks/useSlicer', () => ({ useSlicer: () => ({ isSlicerAvailable: true }) }));
 vi.mock('@/common/hooks/usePageTour', () => ({ usePageTour: () => ({ startTour: vi.fn() }) }));
@@ -43,6 +47,7 @@ vi.mock('@/features/admin/settings/section-renderers', () => ({ getSectionRender
 
 describe('settings section placement', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     localStorage.setItem('pf.settings.mode', 'everything');
   });
 
@@ -58,6 +63,13 @@ describe('settings section placement', () => {
   ])('renders only the sections owned by %s, even when metadata groups overlap', async (pageKey, expected) => {
     render(<MemoryRouter><SettingsPage pageKey={pageKey} /></MemoryRouter>);
     await screen.findByLabelText(`${expected[0]} field`);
+    if (pageKey === 'failure-detection') {
+      expect(fetchSettingsValues).toHaveBeenCalledWith('PrintGuard');
+      expect(screen.getByLabelText('Enable PrintGuard')).not.toBeChecked();
+    } else {
+      expect(fetchSettingsValues).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText('Enable PrintGuard')).not.toBeInTheDocument();
+    }
     for (const [section] of sections) {
       if (expected.includes(section)) {
         expect(screen.getByLabelText(`${section} field`)).toHaveValue('unchanged');

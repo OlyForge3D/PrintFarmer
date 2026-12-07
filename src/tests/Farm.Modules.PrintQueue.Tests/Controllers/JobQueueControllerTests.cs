@@ -709,6 +709,46 @@ public class JobQueueControllerTests
     }
 
     [Fact]
+    public async Task CancelJob_WhenDispatchIsIndeterminate_ReturnsTypedConflictAsync()
+    {
+        Guid jobId = Guid.NewGuid();
+        Guid printerId = Guid.NewGuid();
+        Guid attemptId = Guid.NewGuid();
+        _printJobManagementServiceMock
+            .Setup(service => service.CancelJobAsync(
+                jobId.ToString(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new QueueDispatchReconciliationRequiredException(
+                jobId,
+                printerId,
+                "Voron 2.4",
+                attemptId));
+
+        IActionResult result = await _controller.CancelJobAsync(jobId);
+
+        ConflictObjectResult conflict = Assert.IsType<ConflictObjectResult>(result);
+        string json = System.Text.Json.JsonSerializer.Serialize(
+            conflict.Value,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(json);
+        System.Text.Json.JsonElement root = document.RootElement;
+        Assert.Equal(
+            ["error", "detail", "jobId", "printerId", "printerName", "dispatchAttemptId"],
+            root.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal("dispatch_reconciliation_required", root.GetProperty("error").GetString());
+        Assert.Equal(
+            "PrintFarmer can't confirm whether Voron 2.4 started this print. Check Voron 2.4. "
+                + "If it isn't printing, release it in the PrintFarmer web app, then cancel the job.",
+            root.GetProperty("detail").GetString());
+        Assert.Equal(jobId, root.GetProperty("jobId").GetGuid());
+        Assert.Equal(printerId, root.GetProperty("printerId").GetGuid());
+        Assert.Equal("Voron 2.4", root.GetProperty("printerName").GetString());
+        Assert.Equal(attemptId, root.GetProperty("dispatchAttemptId").GetGuid());
+    }
+
+    [Fact]
     public async Task MoveQueuedJob_WhenETagIsStale_ReturnsPreconditionFailedWithCurrentETagsAsync()
     {
         Guid jobId = Guid.NewGuid();

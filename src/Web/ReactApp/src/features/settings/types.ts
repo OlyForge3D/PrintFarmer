@@ -86,7 +86,7 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
     id: 'failure-detection',
     scopeId: 'system',
     label: 'Failure Detection',
-    description: 'Obico configuration, server pool, and PrintGuard runtime status.',
+    description: 'Obico and PrintGuard settings, Obico server pool, and runtime status.',
     keywords: ['failure', 'detection', 'obico', 'printguard', 'monitoring'],
     subPages: [],
   },
