@@ -194,6 +194,7 @@ these documented owners:
 | File | Unwrapped fields | Reason |
 |---|---|---|
 | `features/admin/components/SystemLogsContent.tsx` | `CorrelationId`, `Level`, `From`, `To`, `Metadata` | Primary simple-query fields; controls the active query mode and export. |
+| `features/admin/pages/BedClearEvidencePage.tsx` | `Printer` | Selects the printer whose evidence panel is displayed; not a filter within that panel. |
 | `features/admin/pages/LoginAuditPage.tsx` | `Username`, `Rows per page` | Primary username search and result page-size controls; date and status refinements use FiltersDisclosure. |
 | `features/filamentManagement/components/FilamentsTab.tsx` | `Search`, `Sort`, `Show` | Primary search, result ordering and page-size controls. |
 | `features/filamentManagement/components/SpoolsTab.tsx` | `Search`, `Sort`, `Show` | Primary search, result ordering and page-size controls. |

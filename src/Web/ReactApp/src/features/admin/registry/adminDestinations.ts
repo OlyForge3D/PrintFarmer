@@ -297,6 +297,20 @@ export const ADMIN_DESTINATIONS: readonly AdminDestination[] = [
     isHubTile: true,
   },
   {
+    id: 'ops-bed-clear-evidence',
+    kind: 'operational',
+    label: 'Bed-Clear Evidence',
+    description: 'Review and label camera bed-clear samples for printers with cameras.',
+    path: '/admin/bed-clear-evidence',
+    icon: PrinterIcon,
+    group: 'operations',
+    // Admin tool; BedClearEvaluationsController reads require `[RequirePermission(Queue.Read)]`.
+    requiredRole: null,
+    requiredPermission: { resource: 'queue', action: 'read' },
+    keywords: ['bed-clear', 'bed clear', 'camera', 'evidence', 'detector', 'samples'],
+    isHubTile: true,
+  },
+  {
     id: 'parts-inventory',
     kind: 'operational',
     label: 'Printed Parts',
