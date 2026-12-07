@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
 
 const {
+  abortPrint,
   acknowledgeBedClearAndStart,
   dispatchPrintQueueJob,
   getPrinter,
@@ -11,6 +12,7 @@ const {
   getQueueJob,
   queuedJobs,
 } = vi.hoisted(() => ({
+  abortPrint: vi.fn(),
   acknowledgeBedClearAndStart: vi.fn(),
   dispatchPrintQueueJob: vi.fn(),
   getPrinter: vi.fn(),
@@ -75,18 +77,43 @@ vi.mock('@/features/queue/components/QueueJobsTable', () => ({
   QueueJobsTable: ({
     jobs,
     onDispatch,
+    onAbortPrint,
   }: {
     jobs: Array<{ job: { id: string } }>;
     onDispatch?: (jobId: string) => void;
+    onAbortPrint?: (jobId: string) => void;
   }) => (
     <div>
       {jobs.map((entry) => (
-        <button key={entry.job.id} type="button" onClick={() => onDispatch?.(entry.job.id)}>
-          Start {entry.job.id}
-        </button>
+        <div key={entry.job.id}>
+          <button type="button" onClick={() => onDispatch?.(entry.job.id)}>
+            Start {entry.job.id}
+          </button>
+          <button type="button" onClick={() => onAbortPrint?.(entry.job.id)}>
+            Abort {entry.job.id}
+          </button>
+        </div>
       ))}
     </div>
   ),
+}));
+vi.mock('@/features/queue/components/DispatchRecoveryDialog', () => ({
+  DispatchRecoveryDialog: ({
+    isOpen,
+    printerId,
+    printerName,
+    jobId,
+  }: {
+    isOpen: boolean;
+    printerId: string;
+    printerName?: string | null;
+    jobId?: string | null;
+  }) =>
+    isOpen ? (
+      <div role="dialog" aria-label="Dispatch recovery" data-printer-id={printerId} data-job-id={jobId}>
+        {printerName}
+      </div>
+    ) : null,
 }));
 vi.mock('@/features/queue/components/QueueJobsCollectionViews', () => ({
   QueueJobsCardView: () => null,
@@ -104,7 +131,7 @@ vi.mock('@/features/queue/components/AutoDispatchGlobalToggle', () => ({
 }));
 vi.mock('@/features/scheduling/components/ScheduleModal', () => ({ ScheduleModal: () => null }));
 vi.mock('@/services/api', () => ({
-  apiClient: { dispatchPrintQueueJob, getPrinter, getPrinterStatus, getQueueJob },
+  apiClient: { abortPrint, dispatchPrintQueueJob, getPrinter, getPrinterStatus, getQueueJob },
 }));
 vi.mock('@/services/api/autoDispatchApi', () => ({ acknowledgeBedClearAndStart }));
 vi.mock('@/services/printer-signalr', () => ({
@@ -370,5 +397,50 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
       "Could not load the job's current state to confirm the bed is clear."
     );
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('PrintQueueDashboardPage unconfirmed start recovery', () => {
+  const printerId = '3f2a1c9e-1111-4222-8333-444455556666';
+
+  beforeEach(() => {
+    abortPrint.mockReset();
+    queuedJobs.length = 0;
+    queuedJobs.push({
+      job: { id: 'job-1', name: 'Benchy', rowVersion: 'rv-1', assignedPrinterId: printerId, status: 'Starting' },
+      assignedPrinter: { id: printerId, name: 'Voron 2.4' },
+    });
+  });
+
+  it('opens the recovery dialog instead of an error when abort needs reconciliation', async () => {
+    abortPrint.mockRejectedValue({
+      statusCode: 409,
+      data: {
+        error: 'dispatch_reconciliation_required',
+        printerId,
+        printerName: 'Voron 2.4',
+        jobId: 'job-1',
+      },
+    });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abort job-1' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Dispatch recovery' });
+    expect(dialog).toHaveTextContent('Voron 2.4');
+    expect(dialog).toHaveAttribute('data-printer-id', printerId);
+    expect(dialog).toHaveAttribute('data-job-id', 'job-1');
+    expect(abortPrint).toHaveBeenCalledWith('job-1', 'rv-1');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps the normal error for other abort conflicts', async () => {
+    abortPrint.mockRejectedValue({ statusCode: 409, message: 'Job changed', data: { error: 'concurrency_conflict' } });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abort job-1' }));
+
+    await waitFor(() => expect(abortPrint).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog', { name: 'Dispatch recovery' })).not.toBeInTheDocument();
   });
 });

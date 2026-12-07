@@ -18,6 +18,8 @@ import QueueTimelineTab from "../components/QueueTimelineTab";
 import QueueDateRangeBar, { defaultDateRange } from "../components/QueueDateRangeBar";
 import type { DateRange } from "../components/QueueDateRangeBar";
 import { AutoDispatchGlobalToggle } from "../components/AutoDispatchGlobalToggle";
+import { DispatchRecoveryDialog } from "../components/DispatchRecoveryDialog";
+import { dispatchReconciliationRequired } from "../hooks/useDispatchReconciliation";
 import {
   advanceDispatchUploadFence,
   fenceDispatchAttempt,
@@ -92,6 +94,11 @@ export function PrintQueueDashboardPage() {
     rowVersion: string;
   } | null>(null);
   const [cancelingJobId, setCancelingJobId] = useState<string | null>(null);
+  const [recoveryTarget, setRecoveryTarget] = useState<{
+    printerId: string;
+    printerName: string | null;
+    jobId: string;
+  } | null>(null);
   const [bedClearPrompt, setBedClearPrompt] = useState<BedClearPrompt | null>(null);
   const [isConfirmingBedClear, setIsConfirmingBedClear] = useState(false);
   const [queueViewMode, setQueueViewModeState] = useState<QueueViewMode>(() => {
@@ -227,6 +234,18 @@ export function PrintQueueDashboardPage() {
         "This job changed after you reviewed it. Review refreshed state and confirm again."
     );
   }, [invalidateQueue]);
+
+  /** Opens the recovery dialog when cancel/abort hit an unconfirmed start; returns whether it did. */
+  const openDispatchRecovery = useCallback((error: unknown, jobId: string) => {
+    const required = dispatchReconciliationRequired(error);
+    if (!required) return false;
+    setRecoveryTarget({
+      printerId: required.printerId,
+      printerName: required.printerName ?? null,
+      jobId: required.jobId ?? jobId,
+    });
+    return true;
+  }, []);
 
   const handleReviewedMutationFailure = useCallback(async (
     error: unknown,
@@ -394,6 +413,7 @@ export function PrintQueueDashboardPage() {
     } catch (err) {
       setShowCancelConfirmation(false);
       setJobToCancel(null);
+      if (openDispatchRecovery(err, jobToCancel.jobId)) return;
       await handleReviewedMutationFailure(
         err,
         [jobToCancel.jobId],
@@ -402,7 +422,7 @@ export function PrintQueueDashboardPage() {
     } finally {
       setCancelingJobId(null);
     }
-  }, [jobToCancel, handleReviewedMutationFailure, invalidateQueue]);
+  }, [jobToCancel, handleReviewedMutationFailure, invalidateQueue, openDispatchRecovery]);
 
   const handlePauseJob = async (jobId: string) => {
     if (!confirmRefreshedIntent([jobId], "pause")) return;
@@ -449,6 +469,7 @@ export function PrintQueueDashboardPage() {
       await apiClient.abortPrint(jobId, rowVersion);
       invalidateQueue();
     } catch (err) {
+      if (openDispatchRecovery(err, jobId)) return;
       await handleReviewedMutationFailure(
         err,
         [jobId],
@@ -460,6 +481,7 @@ export function PrintQueueDashboardPage() {
     handleReviewedMutationFailure,
     invalidateQueue,
     jobs,
+    openDispatchRecovery,
   ]);
 
   /** Actually send the dispatch request for a job (no spool check). */
@@ -999,6 +1021,17 @@ export function PrintQueueDashboardPage() {
           setJobToCancel(null);
         }}
       />
+
+      {recoveryTarget && (
+        <DispatchRecoveryDialog
+          isOpen
+          printerId={recoveryTarget.printerId}
+          printerName={recoveryTarget.printerName}
+          jobId={recoveryTarget.jobId}
+          onReleased={() => void invalidateQueue()}
+          onClose={() => setRecoveryTarget(null)}
+        />
+      )}
 
       {/* Bed-clear confirmation before starting on a printer that finished its last print */}
       <ConfirmationModal
