@@ -56,16 +56,43 @@ test.describe('Printer motion feedback without physical commands', () => {
     for (const name of ['Detail coordinates', 'Sidebar coordinates']) {
       const region = page.getByRole('region', { name });
       await expect(region.getByRole('button', { name: /^(Guided|Expert)$/ })).toHaveCount(0);
-      await expect(region.getByText(/Jog moves by the selected step/)).toBeVisible();
+      const help = region.getByRole('button', { name: 'Coordinate movement help' });
+      await expect(help).toBeVisible();
+      await help.focus();
+      await expect(region.getByRole('tooltip')).toContainText('Tab or Enter sends one move.');
+      await help.blur();
       await expect(region.getByText('Motion help', { exact: true })).toHaveCount(0);
     }
     expect(await page.evaluate(() => localStorage.getItem('pf.printer-controls.mode'))).toBeNull();
   });
 
+  test('coordinate and motion help popovers stay within a 390px viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await mountCoordinateFixture(page);
+    const noAddedOverflow = async (open: () => Promise<void>) => {
+      const before = await page.evaluate(() => Math.max(document.documentElement.scrollWidth, window.innerWidth));
+      await open();
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(before);
+    };
+    for (const name of ['Detail coordinates', 'Sidebar coordinates']) {
+      const region = page.getByRole('region', { name });
+      await noAddedOverflow(async () => {
+        await region.getByRole('button', { name: 'Coordinate movement help' }).focus();
+        await expect(region.getByRole('tooltip')).toBeVisible();
+      });
+      await page.keyboard.press('Escape');
+    }
+    await page.goto('/src/test/fixtures/printer-motion.html?support=supported');
+    await noAddedOverflow(async () => {
+      await page.getByRole('button', { name: 'Motion controls help' }).first().focus();
+      await expect(page.getByRole('tooltip').filter({ hasText: 'Jog moves by the selected step' }).first()).toBeVisible();
+    });
+  });
+
   for (const state of [
     {
       name: 'unknown',
-      message: "PrintFarmer could not confirm remote Home and jog support. Check the printer connection and credentials. Use the printer's physical controls while remote motion is unavailable.",
+      message: "Remote motion unavailable. Check the printer connection and credentials, or use the printer's physical controls.",
     },
     {
       name: 'unsupported',
@@ -78,6 +105,12 @@ test.describe('Printer motion feedback without physical commands', () => {
         await page.goto(`/src/test/fixtures/printer-motion.html?support=${state.name}`);
         const region = page.getByRole('region', { name: `Motion support ${state.name === 'unknown' ? 'Unknown' : 'Unsupported'}` });
         await expect(region.getByText(state.message, { exact: true })).toBeVisible();
+        if (state.name === 'unknown') {
+          await region.getByRole('button', { name: 'Why remote motion is unavailable' }).focus();
+          await expect(region.getByRole('tooltip')).toContainText('could not confirm remote Home and jog support');
+          await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+          await page.keyboard.press('Escape');
+        }
         for (const control of await region.getByRole('button', { name: /Home all axes|Home X\/Y|Home Z|Jog [XYZ]/ }).all()) {
           await expect(control).toBeDisabled();
         }

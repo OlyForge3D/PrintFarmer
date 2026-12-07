@@ -5,7 +5,6 @@ import { Button } from '@/common/components/ui';
 import { AuthContext } from '@/common/contexts/auth-context';
 import { PrinterCoordinateRow } from '@/features/printers/components/PrinterCoordinateRow';
 import { MovementControlSection } from '@/features/printers/components/MovementControlSection';
-import { PrinterMotionHelp } from '@/features/printers/components/PrinterControlsMode';
 import { PrinterBackend, type PrinterMovementSupportStatus } from '@/types/api';
 import '@/index.css';
 
@@ -33,7 +32,6 @@ export function mountCoordinates(element: HTMLElement) {
           onMove={(axis, amount) => { setSubmitted(`${axis}:${amount}`); }}
           onMoveTo={submitPosition}
         />
-        <PrinterMotionHelp />
         <Button disabled={!pending} onClick={() => finish.current?.()}>Complete fixture motion</Button>
         <output data-testid="submitted-motion">{submitted}</output>
       </section>
