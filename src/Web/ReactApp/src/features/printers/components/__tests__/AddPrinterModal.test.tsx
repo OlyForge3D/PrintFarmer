@@ -2,6 +2,9 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AddPrinterModal } from '../AddPrinterModal';
+import { usePrinterControlsMode } from '@/features/printers/hooks/use-printer-controls-mode';
+
+vi.mock('@/features/printers/hooks/use-printer-controls-mode', () => ({ usePrinterControlsMode: vi.fn() }));
 
 const createPrinter = vi.fn();
 const testConnection = vi.fn();
@@ -51,7 +54,22 @@ vi.mock('@/common/components/modals/Modal', () => ({
 describe('AddPrinterModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(usePrinterControlsMode).mockReturnValue({ mode: 'guided' });
     hasPermission.mockReturnValue(true);
+  });
+
+  it.each(['guided', 'expert'] as const)('shows cost explanations only when guided (%s)', mode => {
+    vi.mocked(usePrinterControlsMode).mockReturnValue({ mode });
+    render(<AddPrinterModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} />);
+    for (const [label, hint] of [['Wattage', /^Power consumption in watts/], ['Machine hourly rate', /^Hourly operating cost/]] as const) {
+      const input = screen.getByLabelText(label);
+      expect(input).toBeEnabled();
+      if (mode === 'guided') expect(input).toHaveAccessibleDescription(hint);
+      else {
+        expect(input).not.toHaveAttribute('aria-describedby');
+        expect(screen.queryByText(hint)).not.toBeInTheDocument();
+      }
+    }
   });
 
   const fillRequiredFields = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
@@ -426,10 +444,12 @@ describe('AddPrinterModal', () => {
       await user.click(screen.getByRole('button', { name: /add printer/i }));
 
       expect(await screen.findByText('Wattage must be zero or greater')).toBeInTheDocument();
+      expect(screen.getByLabelText('Wattage')).toHaveAccessibleDescription('Wattage must be zero or greater');
       expect(createPrinter).not.toHaveBeenCalled();
     });
 
     it('blocks submission and shows an inline error for a negative machine hourly rate', async () => {
+      vi.mocked(usePrinterControlsMode).mockReturnValue({ mode: 'expert' });
       const user = userEvent.setup();
       render(<AddPrinterModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} />);
       await fillRequiredFields(user, 'Valid Name');
@@ -438,6 +458,7 @@ describe('AddPrinterModal', () => {
       await user.click(screen.getByRole('button', { name: /add printer/i }));
 
       expect(await screen.findByText('Machine hourly rate must be zero or greater')).toBeInTheDocument();
+      expect(screen.getByLabelText('Machine hourly rate')).toHaveAccessibleDescription('Machine hourly rate must be zero or greater');
       expect(createPrinter).not.toHaveBeenCalled();
     });
   });

@@ -2,6 +2,10 @@
 
 ### Features
 
+- Hide printer cost hints in Expert mode, along with Edit Printer explanations
+  for file scans, camera location, dispatch defaults, the external spool holder,
+  and enabled failure detection. Keep permission notices, prerequisites, and errors (#4015).
+
 - Configure PrintGuard in Admin → Failure Detection, including its masked API
   token and timeouts. Existing deployments keep their configuration until an
   administrator saves the section; per-printer opt-ins are unchanged (#3995).

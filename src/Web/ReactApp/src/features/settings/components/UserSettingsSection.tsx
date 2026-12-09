@@ -257,7 +257,7 @@ function UserSettingsForm({
               <fieldset className="min-w-0" aria-describedby={`${id}-mode-help`}>
                 <legend className="text-base font-semibold text-pf-text-primary">Printer control mode</legend>
                 <p id={`${id}-mode-help`} className="mt-1 max-w-prose text-sm text-pf-text-secondary">
-                  Guided shows printer-motion help and hints; Expert collapses them. This account preference is shared by printer detail and sidebar controls. It does not change permissions or protections.
+                  Guided shows extra hints. Expert hides them. Permissions and protections stay the same.
                 </p>
                 <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
                   <Radio id={`${id}-guided`} name={`${id}-mode`} label="Guided" value="Guided"
