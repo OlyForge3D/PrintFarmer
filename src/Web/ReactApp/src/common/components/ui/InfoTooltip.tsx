@@ -14,6 +14,8 @@ export interface InfoTooltipProps {
   className?: string;
   /** Press-open help uses a native popover for light dismissal and Escape, even inside a clipped card. */
   activation?: 'hover-focus' | 'press';
+  /** Enlarge the coarse-pointer trigger and keep its focused help open through synthetic mouseleave. */
+  touchTarget?: boolean;
 }
 
 /**
@@ -32,6 +34,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   id,
   className,
   activation = 'hover-focus',
+  touchTarget = false,
 }) => {
   const generatedId = useId();
   const tooltipId = id ?? `info-tooltip-${generatedId}`;
@@ -42,6 +45,13 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
 
   const show = () => setIsVisible(true);
   const hide = () => setIsVisible(false);
+
+  const handleMouseLeave = () => {
+    if (touchTarget && window.matchMedia('(any-pointer: coarse)').matches && document.activeElement === buttonRef.current) {
+      return;
+    }
+    hide();
+  };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'Escape' && isVisible) {
@@ -55,7 +65,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   };
 
   return (
-    <span className="relative inline-flex" onMouseEnter={press ? undefined : show} onMouseLeave={press ? undefined : hide}>
+    <span className="relative inline-flex" onMouseEnter={press ? undefined : show} onMouseLeave={press ? undefined : handleMouseLeave}>
       <Button
         ref={buttonRef}
         type="button"
@@ -70,7 +80,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
         } : hide}
         onKeyDown={press ? undefined : handleKeyDown}
         className={clsx('aspect-square w-5 h-5 rounded-full p-0 text-pf-text-muted hover:text-pf-text-primary',
-          press && 'any-pointer-coarse:min-h-11 any-pointer-coarse:min-w-11')}
+          (press || touchTarget) && 'any-pointer-coarse:min-h-11 any-pointer-coarse:min-w-11')}
       >
         <span aria-hidden="true">
           <InfoIcon className="w-3.5 h-3.5" ariaLabel="" />

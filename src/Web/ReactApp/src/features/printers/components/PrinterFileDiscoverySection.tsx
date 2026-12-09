@@ -140,6 +140,7 @@ export function PrinterFileDiscoverySection({ printerId, showHints }: PrinterFil
                     <InfoTooltip
                       content="Applies immediately; not saved with this form."
                       className="left-auto right-0"
+                      touchTarget
                     />
                   )}
                 </div>

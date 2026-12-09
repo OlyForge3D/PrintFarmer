@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrinterFileCatalogPage, PrinterFileScanStatus } from '@/types/api';
 import { PrinterFileDiscoverySection } from '@/features/printers/components/PrinterFileDiscoverySection';
 
+const finePointerMedia = window.matchMedia('(any-pointer: coarse)');
 const mocks = vi.hoisted(() => ({
   catalog: vi.fn(), refresh: vi.fn(), enabled: vi.fn(), hasPermission: vi.fn(),
 }));
@@ -59,6 +60,7 @@ function statusValue(term: string) {
 describe('PrinterFileDiscoverySection', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(window.matchMedia).mockReturnValue(finePointerMedia);
     mocks.hasPermission.mockReturnValue(true);
     mocks.catalog.mockResolvedValue(page());
     mocks.refresh.mockResolvedValue(undefined);
