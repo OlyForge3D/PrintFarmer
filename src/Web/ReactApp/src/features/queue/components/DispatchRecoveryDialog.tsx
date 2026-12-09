@@ -22,6 +22,7 @@ export interface DispatchRecoveryDialogProps {
   /** Identity observed at the entry point; never recover a replacement claim. */
   jobId?: string | null;
   dispatchAttemptId?: string | null;
+  blockedJobName?: string;
   onClose: () => void;
   /** Called after the printer was released (whether or not the follow-up cancel succeeded). */
   onReleased?: () => void;
@@ -52,6 +53,7 @@ export function DispatchRecoveryDialog({
   printerName,
   jobId,
   dispatchAttemptId,
+  blockedJobName,
   onClose,
   onReleased,
 }: DispatchRecoveryDialogProps) {
@@ -66,7 +68,8 @@ export function DispatchRecoveryDialog({
   } = useDispatchReconciliation(printerId, isOpen, openNonce);
   const [physicalVersion, setPhysicalVersion] = useState('');
   const [isolationVersion, setIsolationVersion] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [pendingAction, setPendingAction] = useState<'finish' | 'release' | null>(null);
+  const submitting = pendingAction !== null;
   const [error, setError] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState('');
 
@@ -99,7 +102,7 @@ export function DispatchRecoveryDialog({
   const handleRelease = async (finished: boolean) => {
     if (!ready || !reconciliation?.dispatchAttemptId || reconciliation.claimRevision == null || !data ||
         (finished && !canMarkFinished)) return;
-    setSubmitting(true);
+    setPendingAction(finished ? 'finish' : 'release');
     setError(null);
     try {
       await apiClient.recoverDispatchClaim(printerId, data.etag, idempotencyKey, {
@@ -114,8 +117,8 @@ export function DispatchRecoveryDialog({
       setPhysicalVersion('');
       setIsolationVersion('');
       setIdempotencyKey(generateUUID());
-      setSubmitting(false);
       await queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
+      setPendingAction(null);
       return;
     }
 
@@ -136,23 +139,27 @@ export function DispatchRecoveryDialog({
     } catch (err) {
       toast.error(`Released ${name}, but failed to cancel the job: ${mutationErrorMessage(err, 'Unknown error')}`);
     } finally {
-      setSubmitting(false);
       await queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
+      setPendingAction(null);
       onReleased?.();
       onClose();
     }
   };
 
-  const title = `PrintFarmer can't confirm whether ${name} started this print.`;
+  const title = blockedJobName ? `Resolve the previous print on ${name}` :
+    `PrintFarmer can't confirm whether ${name} started this print.`;
+  const pendingText = pendingAction === 'finish' ? 'Recording one finished copy…' :
+    pendingAction === 'release' ? 'Releasing the printer…' : '';
 
   const footer = (
-    <div className="flex flex-wrap justify-end gap-2">
+    <div className="flex flex-wrap justify-end gap-2 [&_button]:min-h-11">
+      <span className="sr-only" role="status">{pendingText}</span>
       <Button variant="secondary" onClick={onClose} disabled={submitting}>
         Keep waiting
       </Button>
       {hasClaim && canRecover && canMarkFinished && (
         <Button variant="primary" onClick={() => void handleRelease(true)} disabled={!ready}>
-          Mark finished
+          {pendingAction === 'finish' ? pendingText : 'Mark finished'}
         </Button>
       )}
       {hasClaim && canRecover && (
@@ -161,7 +168,7 @@ export function DispatchRecoveryDialog({
           onClick={() => void handleRelease(false)}
           disabled={!ready}
         >
-          {claimJobId ? 'Release printer and cancel job' : 'Release printer'}
+          {pendingAction === 'release' ? pendingText : claimJobId ? 'Release printer and cancel job' : 'Release printer'}
         </Button>
       )}
     </div>
@@ -185,11 +192,16 @@ export function DispatchRecoveryDialog({
     body = <p className="text-sm text-pf-text-primary">Ask an admin to release {name}.</p>;
   } else {
     body = (
-      <div className="space-y-4">
+      <div className="space-y-3 [&_label]:min-h-11 [&_label]:w-full">
+        {blockedJobName && (
+          <p className="break-words text-sm text-pf-text-primary">
+            <strong>{blockedJobName}</strong> was not started. It will stay queued.
+          </p>
+        )}
         <p className="text-sm text-pf-text-primary">
-          Check {name} in person{reconciliation.jobName && <> for <strong>{reconciliation.jobName}</strong></>}.
-          {' '}{canMarkFinished ? 'If this copy finished, mark it finished. Otherwise, release the printer only if it is idle.' :
-            'Release the printer only if it is idle.'} Nothing else will start from this dialog.
+          {reconciliation.jobName && <>{blockedJobName ? 'Previous job' : 'Job to check'}: <strong className="break-words">{reconciliation.jobName}</strong>. </>}
+          Check {name} in person. {canMarkFinished && 'Mark finished records one copy. '}
+          {claimJobId && 'Release and cancel applies only to this job. '}Neither action starts another print.
         </p>
         <Checkbox
           id={CHECKBOX_ID}

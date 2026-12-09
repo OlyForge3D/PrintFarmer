@@ -89,6 +89,8 @@ describe('DispatchRecoveryDialog', () => {
   });
 
   it('requires sender isolation before marking the old copy finished without cancelling it', async () => {
+    let finishRecovery: () => void = () => { throw new Error('Recovery did not start'); };
+    apiMock.recoverDispatchClaim.mockImplementationOnce(() => new Promise<void>(resolve => { finishRecovery = resolve; }));
     apiMock.getDispatchReconciliation.mockResolvedValue({
       reconciliation: reconciliation({ senderSettled: false }), etag: '"rev-7"',
     });
@@ -99,6 +101,10 @@ describe('DispatchRecoveryDialog', () => {
     expect(finish).toBeDisabled();
     await user.click(screen.getByLabelText(/original sender can no longer deliver/));
     await user.click(finish);
+    expect(screen.getByRole('status')).toHaveTextContent('Recording one finished copy');
+    expect(finish).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Release printer and cancel job' })).toBeDisabled();
+    finishRecovery();
     await waitFor(() => expect(onReleased).toHaveBeenCalledOnce());
     expect(apiMock.recoverDispatchClaim).toHaveBeenCalledWith(PRINTER_ID, '"rev-7"', expect.any(String),
       expect.objectContaining({ dispatchAttemptId: ATTEMPT_ID, claimRevision: 7, physicalCheckConfirmed: true,

@@ -90,6 +90,7 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
       fireEvent.change(screen.getByLabelText('Select printer for benchy.gcode'), { target: { value: 'printer-1' } });
       fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
       expect(await screen.findByText('Previous plate')).toBeInTheDocument();
+      expect(screen.getByRole('dialog')).toHaveTextContent('benchy.gcode was not started');
       fireEvent.click(screen.getByLabelText('I checked Printer 1 and it is idle'));
       fireEvent.click(screen.getByRole('button', { name: 'Mark finished' }));
       expect(await screen.findByRole('button', { name: /Start Print Now/ })).toBeEnabled();

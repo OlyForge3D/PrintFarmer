@@ -38,10 +38,25 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await page.goto('/printQueue');
     await page.getByRole('button', { name: /^Start print/i }).first().click();
     const dialog = page.getByRole('dialog');
+    await expect(dialog).toHaveAccessibleName('Resolve the previous print on Cedar');
+    await expect(dialog).toContainText('Sensor mount was not started');
+    await expect(dialog).toContainText('Previous job: Enclosure bracket');
     await expect(dialog.getByText('Enclosure bracket', { exact: true })).toBeVisible();
     const finish = dialog.getByRole('button', { name: 'Mark finished' });
     await expect(finish).toBeDisabled();
     await expect(finish).toBeInViewport();
+    const targets = await dialog.locator('label, button').evaluateAll(elements => elements
+      .filter(el => el.tagName === 'LABEL' || el.textContent?.trim())
+      .map(el => {
+        const { width, height } = el.getBoundingClientRect();
+        return { label: el.textContent?.trim(), width, height };
+      }));
+    expect(targets.length).toBe(5);
+    for (const target of targets) {
+      expect(target.width, target.label).toBeGreaterThanOrEqual(44);
+      expect(target.height, target.label).toBeGreaterThanOrEqual(44);
+    }
+    await testInfo.attach('recovery-target-sizes', { body: JSON.stringify(targets), contentType: 'application/json' });
     await page.screenshot({ path: testInfo.outputPath(`recovery-${viewport.width}.png`) });
     await dialog.getByLabel('I checked Cedar and it is idle').check();
     await expect(finish).toBeDisabled();

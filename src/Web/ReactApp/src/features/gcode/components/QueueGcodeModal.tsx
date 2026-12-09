@@ -337,6 +337,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
         printerName={recovery.printerName}
         jobId={recovery.jobId}
         dispatchAttemptId={recovery.dispatchAttemptId}
+        blockedJobName={successState && recovery.jobId !== successState.jobId ? file.name || 'The selected job' : undefined}
         onClose={() => setRecovery(null)}
       />
     );
