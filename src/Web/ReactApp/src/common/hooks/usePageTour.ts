@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useCallback } from 'react';
 import { driver, type DriveStep, type Driver, type Config } from 'driver.js';
+import { apiClient } from '@/services/api';
+import { useUserSettings } from '@/features/settings/hooks/useUserSettings';
 
 export interface TourStepDefinition {
   element: string;
@@ -9,47 +11,68 @@ export interface TourStepDefinition {
   };
 }
 
+/** Page tours the server accepts claims for; keep in sync with SettingsController. */
+export type PageTourId = 'dashboard' | 'printers' | 'print-queue' | 'settings';
+
 interface UsePageTourOptions {
-  tourId: string;
+  tourId: PageTourId;
   steps: TourStepDefinition[];
   autoStart?: boolean;
 }
 
 interface UsePageTourReturn {
   startTour: () => void;
-  hasSeenTour: boolean;
-  resetTour: () => void;
 }
 
-const STORAGE_PREFIX = 'pf-tour-seen-';
+interface PageTourClaimResponse {
+  tourId: string;
+  claimed: boolean;
+}
 
-function getTourSeen(tourId: string): boolean {
+const AUTO_START_DELAY_MS = 500;
+
+// Pre-#4016 builds recorded tours as seen per browser. Honour that read-only so
+// existing users are not re-toured; the account claim is now the source of truth.
+const LEGACY_STORAGE_PREFIX = 'pf-tour-seen-';
+
+function hasLegacyTourSeen(tourId: string): boolean {
   try {
-    return localStorage.getItem(`${STORAGE_PREFIX}${tourId}`) === 'true';
+    return localStorage.getItem(`${LEGACY_STORAGE_PREFIX}${tourId}`) === 'true';
   } catch {
     return false;
   }
 }
 
-function setTourSeen(tourId: string, seen: boolean): void {
-  try {
-    if (seen) {
-      localStorage.setItem(`${STORAGE_PREFIX}${tourId}`, 'true');
-    } else {
-      localStorage.removeItem(`${STORAGE_PREFIX}${tourId}`);
-    }
-  } catch {
-    // Private browsing or storage full — silently ignore
-  }
+async function claimPageTour(tourId: PageTourId): Promise<boolean> {
+  const res = await apiClient.post<PageTourClaimResponse>(
+    `/settings/user/tours/${encodeURIComponent(tourId)}/claim`,
+  );
+  return res.data?.claimed === true;
 }
 
+/**
+ * Page tour with account-level first-visit behaviour.
+ *
+ * Guided accounts auto-open each tour at most once per account: the tour opens only
+ * when the server confirms this request created the claim, so concurrent first visits
+ * open it once and an interrupted tour still counts as presented. Expert accounts never
+ * auto-open. Any loading or failure state fails closed (no auto-open). `startTour`
+ * always replays the tour on demand, in either mode.
+ */
 export function usePageTour({
   tourId,
   steps,
   autoStart = true,
 }: UsePageTourOptions): UsePageTourReturn {
-  const [hasSeenTour, setHasSeenTour] = useState(() => getTourSeen(tourId));
   const driverRef = useRef<Driver | null>(null);
+  const claimedTourRef = useRef<PageTourId | null>(null);
+
+  const legacySeen = useMemo(() => hasLegacyTourSeen(tourId), [tourId]);
+  const autoStartCandidate = autoStart && !legacySeen;
+  const settings = useUserSettings({ enabled: autoStartCandidate });
+  const shouldAutoStart = autoStartCandidate
+    && settings.data !== undefined
+    && settings.data.printerControlMode !== 'Expert';
 
   const buildDriverSteps = useCallback((): DriveStep[] => {
     return steps
@@ -95,34 +118,44 @@ export function usePageTour({
           element.removeAttribute('aria-expanded');
         }
       },
-      onDestroyed: () => {
-        setHasSeenTour(true);
-        setTourSeen(tourId, true);
-      },
     };
 
     driverRef.current = driver(config);
     driverRef.current.drive();
-  }, [buildDriverSteps, tourId]);
+  }, [buildDriverSteps]);
 
-  const resetTour = useCallback(() => {
-    setHasSeenTour(false);
-    setTourSeen(tourId, false);
-  }, [tourId]);
-
-  // Auto-start on first visit. React to `autoStart` flips too so a same-page
-  // deep-link that adds `?field=` after mount can still cancel a pending first-
-  // visit timer before it steals focus from the targeted control.
+  const startTourRef = useRef(startTour);
   useEffect(() => {
-    if (!autoStart || hasSeenTour) return;
+    startTourRef.current = startTour;
+  }, [startTour]);
 
+  // Claim, then auto-start on the account's first visit. React to `autoStart` flips
+  // too so a same-page deep-link that adds `?field=` after mount can still cancel a
+  // pending first-visit timer before it steals focus from the targeted control. The
+  // claim is recorded inside the timer so a StrictMode effect replay cannot claim twice.
+  useEffect(() => {
+    if (!shouldAutoStart || claimedTourRef.current === tourId) return;
+
+    let active = true;
     // Delay slightly to ensure DOM elements are rendered
     const timer = setTimeout(() => {
-      startTour();
-    }, 500);
+      if (claimedTourRef.current === tourId) return;
+      claimedTourRef.current = tourId;
+      claimPageTour(tourId).then(
+        (claimed) => {
+          if (claimed && active) startTourRef.current();
+        },
+        () => {
+          // Fail closed: without a confirmed claim the tour stays available via replay.
+        },
+      );
+    }, AUTO_START_DELAY_MS);
 
-    return () => clearTimeout(timer);
-  }, [autoStart, hasSeenTour, startTour]);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [shouldAutoStart, tourId]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -134,5 +167,5 @@ export function usePageTour({
     };
   }, []);
 
-  return { startTour, hasSeenTour, resetTour };
+  return { startTour };
 }

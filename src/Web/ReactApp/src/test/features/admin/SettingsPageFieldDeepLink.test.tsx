@@ -29,7 +29,7 @@ const matchMediaMock = vi.fn().mockImplementation(() => ({
   removeEventListener: vi.fn(),
 }));
 const usePageTourMock = vi.fn<typeof import('@/common/hooks/usePageTour').usePageTour>(
-  () => ({ startTour: vi.fn(), hasSeenTour: true, resetTour: vi.fn() }),
+  () => ({ startTour: vi.fn() }),
 );
 
 vi.mock('@/services/settingsApi', async () => {
