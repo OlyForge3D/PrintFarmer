@@ -78,6 +78,10 @@ unsupported Home/jog controls, and identify explicit endpoint rejection
 separately from transport uncertainty. Use the printer's physical controls;
 changing credentials cannot add an unsupported endpoint.
 
+Printer cards keep unsupported Home/jog controls disabled without an explanatory
+notice; the printer details sidebar retains that notice. Connection or discovery
+uncertainty still displays feedback on both surfaces.
+
 Legacy Raspberry Pi PrusaLink has a different API and can expose these controls.
 Jog and coordinate entry still require the selected axis to be explicitly
 reported as homed. Missing homing telemetry is not proof of homing, even when

@@ -104,7 +104,11 @@ test.describe('Printer motion feedback without physical commands', () => {
         await page.setViewportSize({ width: viewportWidth, height: 900 });
         await page.goto(`/src/test/fixtures/printer-motion.html?support=${state.name}`);
         const region = page.getByRole('region', { name: `Motion support ${state.name === 'unknown' ? 'Unknown' : 'Unsupported'}` });
-        await expect(region.getByText(state.message, { exact: true })).toBeVisible();
+        if (state.name === 'unsupported') {
+          await expect(region.getByText(state.message, { exact: true })).toHaveCount(0);
+        } else {
+          await expect(region.getByText(state.message, { exact: true })).toBeVisible();
+        }
         if (state.name === 'unknown') {
           await region.getByRole('button', { name: 'Why remote motion is unavailable' }).focus();
           await expect(region.getByRole('tooltip')).toContainText('could not confirm remote Home and jog support');
