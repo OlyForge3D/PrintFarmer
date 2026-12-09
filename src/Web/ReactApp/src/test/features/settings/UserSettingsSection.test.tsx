@@ -114,7 +114,7 @@ describe('UserSettingsSection', () => {
   it('defaults older responses to Guided and stages Expert until Save Preferences', () => {
     render(<UserSettingsSection />);
     expect(screen.getByRole('radio', { name: 'Guided' })).toBeChecked();
-    expect(screen.getByRole('group', { name: 'Printer control mode' })).toHaveAccessibleDescription(/does not change permissions or protections/);
+    expect(screen.getByRole('group', { name: 'Printer control mode' })).toHaveAccessibleDescription(/Permissions and protections stay the same/);
     fireEvent.click(screen.getByRole('radio', { name: 'Expert' }));
     expect(mockMutate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Save Preferences' }));

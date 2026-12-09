@@ -115,7 +115,11 @@ Web controls offer **Guided** (the default) and **Expert** presentation. The
 selection is saved to your user account on the backend and follows you across
 devices, including the printer detail card and sidebar. Guided adds inline
 input hints and precautions; Expert keeps those in keyboard- and touch-accessible
-help. Neither mode changes permissions, valid-request requirements, firmware
+help. Guided also explains the cost fields in Add and Edit Printer. In Edit
+Printer it adds details about file scans, camera location, model dispatch
+defaults, the external spool holder, and failure detection. Expert omits
+these explanations. Prerequisites, permission notices, and errors stay visible.
+Neither mode changes permissions, valid-request requirements, firmware
 protections, concurrent-command coordination, or emergency-stop access.
 
 The initiating control shows request activity immediately. Failures and

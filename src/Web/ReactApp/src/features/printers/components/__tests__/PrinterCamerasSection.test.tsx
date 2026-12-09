@@ -56,12 +56,12 @@ const makeCamera = (overrides: Partial<CameraDto> = {}): CameraDto => ({
   ...overrides,
 } as CameraDto);
 
-const renderSection = () => {
+const renderSection = (showHints = true) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
   render(
     <QueryClientProvider client={queryClient}>
-      <PrinterCamerasSection printerId={PRINTER_ID} />
+      <PrinterCamerasSection printerId={PRINTER_ID} showHints={showHints} />
     </QueryClientProvider>
   );
   return { invalidate };
@@ -86,12 +86,13 @@ describe('PrinterCamerasSection', () => {
     ]);
   });
 
-  it('lists cameras linked to the printer with a primary badge', async () => {
-    renderSection();
+  it.each([true, false])('lists linked cameras and their locations with showHints=%s', async showHints => {
+    renderSection(showHints);
 
     const list = await screen.findByRole('list', { name: 'Linked cameras' });
     const items = within(list).getAllByRole('listitem');
     expect(items).toHaveLength(2);
+    expect(!!screen.queryByText(/Cameras linked to this printer use the printer's location/)).toBe(showHints);
     expect(cameraServiceMock.getAllCameras).toHaveBeenCalledWith({ printerId: PRINTER_ID });
     expect(within(items[0]).getByText('Primary')).toBeInTheDocument();
     expect(within(items[0]).getByText(/Lab \(from printer\)/)).toBeInTheDocument();

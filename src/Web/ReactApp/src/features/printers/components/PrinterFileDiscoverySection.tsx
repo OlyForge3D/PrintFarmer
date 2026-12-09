@@ -12,6 +12,7 @@ import type { PrinterFileScanOutcome } from '@/types/api';
 
 interface PrinterFileDiscoverySectionProps {
   printerId: string;
+  showHints: boolean;
 }
 
 type DiscoveryChange = { kind: 'refresh' } | { kind: 'enabled'; enabled: boolean };
@@ -32,7 +33,7 @@ const OUTCOME_LABEL: Record<PrinterFileScanOutcome, string> = {
  * applied immediately through their own endpoints; nothing here is part of the printer form
  * (buttons are type="button" so they never submit it).
  */
-export function PrinterFileDiscoverySection({ printerId }: PrinterFileDiscoverySectionProps) {
+export function PrinterFileDiscoverySection({ printerId, showHints }: PrinterFileDiscoverySectionProps) {
   const headingId = useId();
   const { hasPermission } = useAuth();
   const canRead = hasPermission('printer_files', 'read');
@@ -148,11 +149,13 @@ export function PrinterFileDiscoverySection({ printerId }: PrinterFileDiscoveryS
                   onClick={() => change.mutate({ kind: 'refresh' })}
                 />
               </div>
-              <p className="text-xs text-pf-text-secondary">
-                Changes apply immediately and are not saved with this form. Scans run only while the printer is idle.
-                Force refresh bypasses automatic-discovery settings and backoff; it waits briefly for file I/O capacity, but never interrupts printing.
-                Global scan cadence and budgets are in Admin Settings &gt; Files.
-              </p>
+              {showHints && (
+                <p className="text-xs text-pf-text-secondary">
+                  Changes apply immediately and are not saved with this form. Scans run only while the printer is idle.
+                  Force refresh bypasses automatic-discovery settings and backoff; it waits briefly for file I/O capacity, but never interrupts printing.
+                  Global scan cadence and budgets are in Admin Settings &gt; Files.
+                </p>
+              )}
             </>
           ) : (
             <p className="text-xs text-pf-text-secondary">You do not have permission to change file discovery for this printer.</p>
