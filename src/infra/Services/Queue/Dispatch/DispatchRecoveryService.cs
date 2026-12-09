@@ -487,11 +487,11 @@ public sealed class DispatchRecoveryService(
         state.ActiveJobId = null;
         state.ActiveDispatchAttemptId = null;
         ClearStartBarrier(state, attempt.Id);
-        if (state.AcknowledgedJobId is not null && state.AcknowledgedJobId == attempt.PrintJobId)
-        {
-            ClearAcknowledgement(state);
-        }
 
+        // The physical check closes this claim; it is not clearance to start the next job.
+        ClearAcknowledgement(state);
+        state.BedPreConfirmed = false;
+        state.AutoDispatchState = AutoDispatchState.PendingReady;
         state.QueueRevision++;
 
         _ = QueueAuditWriter.Add(

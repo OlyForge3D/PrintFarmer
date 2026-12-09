@@ -511,7 +511,10 @@ export function PrintQueueDashboardPage() {
       // Refresh first: invalidateQueue clears the error banner synchronously,
       // so it must run before any dispatch failure message is shown.
       void invalidateQueue();
-      if (result.kind === "reconciliation") {
+      if (result.kind === "conflict" && result.recovery) {
+        setRecoveryTarget(result.recovery);
+        return;
+      } else if (result.kind === "reconciliation") {
         setError(
           result.dispatch.errorDetail ??
             "The backend outcome is unknown. The attempt remains fenced while reconciliation runs."

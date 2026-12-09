@@ -561,6 +561,14 @@ resolves the open points of the contract above as follows:
 
 #### Operator escape hatch from cancel and abort
 
+An owning `start` barrier with no persisted outcome is eligible after ten
+minutes **from backend-call entry**, on the next two-minute scan. The scanner
+marks it indeterminate before probing the printer. Age, an offline/idle
+transition, or a filename match does not prove that the sender stopped.
+Without that proof the start stays fenced until the original sender records its
+outcome or an authorized operator confirms isolation. Recovery clears old
+bed-clear consent; it does not dispatch the next job.
+
 A cancel or abort requested while the job's dispatch claim is still
 indeterminate (`Starting`, backend outcome unknown) cannot converge on its own:
 without a backend job id or authoritative history, reconciliation keeps the

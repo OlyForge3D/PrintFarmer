@@ -248,6 +248,7 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
       httpStatus: 400,
       observedPrinterState: 'Complete',
     });
+
     // A racy status read must not override what the dispatch gate observed.
     getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Printing' });
     renderDashboard();
@@ -257,6 +258,20 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     expect(await screen.findByRole('dialog', { name: 'Confirm bed is clear' })).toBeInTheDocument();
     expect(getPrinterStatus).not.toHaveBeenCalled();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('opens recovery for the old owner, not the newly queued job', async () => {
+    dispatchPrintQueueJob.mockResolvedValue({
+      kind: 'conflict', httpStatus: 409, errorCode: 'dispatch_reconciliation_required',
+      recovery: { jobId: 'old-job', printerId, printerName: 'Prusa', dispatchAttemptId: 'old-attempt' },
+    });
+    renderDashboard();
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Dispatch recovery' });
+    expect(dialog).toHaveAttribute('data-job-id', 'old-job');
+    expect(dialog).toHaveTextContent('Prusa');
+    expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+    expect(acknowledgeBedClearAndStart).not.toHaveBeenCalled();
   });
 
   it('does not prompt when the dispatch gate observed a non-Complete state', async () => {

@@ -3139,6 +3139,8 @@ export type DispatchClientResult =
       detail?: string;
       /** Telemetry state observed by the backend when a telemetry gate denied dispatch. */
       observedPrinterState?: string;
+      /** The previous job holding this printer, never the job that just failed to start. */
+      recovery?: DispatchReconciliationRequiredError;
       job?: QueuedPrintJobDto;
     };
 
