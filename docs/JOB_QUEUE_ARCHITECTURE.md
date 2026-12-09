@@ -145,6 +145,10 @@ assigned rows remain fixed and the allocator's `NextPosition` watermark is not
 changed. Updated rows receive new row versions. A successful reorder broadcasts
 the existing lowercase `jobqueueupdate` event.
 
+In the active queue's table and card views, use the play button to start an
+assigned print, the calendar to schedule it, or the circled X to cancel it.
+Hover or focus a button to see its action. The list view retains text labels.
+
 The React active-queue dashboard offers Move up/Move down buttons and native
 pointer drag in table, list, and card views. Reordering is available only to
 users with `Queue.Write` while the dashboard shows the unfiltered priority

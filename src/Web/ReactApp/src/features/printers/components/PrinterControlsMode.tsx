@@ -11,15 +11,17 @@ export function PrinterMotionHelpTip() {
   return <InfoTooltip label="Motion controls help" content={MOTION_HELP_TEXT} className="w-56 max-w-[calc(100vw-2rem)]" />;
 }
 
-/** Remote-motion support state. Shown in every mode because the operator must use physical controls. */
+/** Remote-motion support state; cards omit the confirmed-unsupported notice. */
 export function PrinterMotionHelp({
   movementSupportStatus,
   movementUnavailable = false,
   backend,
+  showUnsupported = true,
 }: {
   movementSupportStatus?: PrinterMovementSupportStatus;
   movementUnavailable?: boolean;
   backend?: PrinterBackend;
+  showUnsupported?: boolean;
 }) {
   let supportStatus = movementSupportStatus;
   if (supportStatus === undefined && movementUnavailable) {
@@ -32,7 +34,7 @@ export function PrinterMotionHelp({
       <p role="status">Remote motion unavailable. Check the printer connection and credentials, or use the printer&apos;s physical controls.</p>
     </div>
   );
-  if (supportStatus === 'Unsupported') return (
+  if (supportStatus === 'Unsupported' && showUnsupported) return (
     <p role="status" className="mt-2 text-xs text-pf-text-secondary">
       Remote Home and jog controls are not supported by this printer&apos;s API. Use the printer&apos;s physical controls.
     </p>
