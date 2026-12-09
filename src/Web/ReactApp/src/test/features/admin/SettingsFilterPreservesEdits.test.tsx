@@ -77,7 +77,7 @@ vi.mock('@/hooks/useSlicer', () => ({
 }));
 
 vi.mock('@/common/hooks/usePageTour', () => ({
-  usePageTour: () => ({ startTour: vi.fn(), hasSeenTour: true, resetTour: vi.fn() }),
+  usePageTour: () => ({ startTour: vi.fn() }),
 }));
 
 vi.mock('@/features/admin/tours/settings.tour', () => ({ settingsTour: [] }));

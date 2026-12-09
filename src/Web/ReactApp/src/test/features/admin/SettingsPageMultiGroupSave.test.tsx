@@ -105,7 +105,7 @@ vi.mock('@/hooks/useSlicer', () => ({
   useSlicer: () => ({ isSlicerAvailable: true, workerCount: 1 }),
 }));
 vi.mock('@/common/hooks/usePageTour', () => ({
-  usePageTour: () => ({ startTour: vi.fn(), hasSeenTour: true, resetTour: vi.fn() }),
+  usePageTour: () => ({ startTour: vi.fn() }),
 }));
 vi.mock('@/features/admin/tours/settings.tour', () => ({ settingsTour: [] }));
 vi.mock('@/features/admin/components/ObicoServersSection', () => ({

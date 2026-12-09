@@ -6,7 +6,7 @@ import type { UserSettingsResponse, UpdateUserSettingsRequest } from '@/features
 
 export const USER_SETTINGS_KEY = ['settings', 'user'] as const;
 
-export function useUserSettings() {
+export function useUserSettings(options?: { enabled?: boolean }) {
   return useQuery<UserSettingsResponse>({
     queryKey: USER_SETTINGS_KEY,
     queryFn: async () => {
@@ -14,6 +14,7 @@ export function useUserSettings() {
       return res.data;
     },
     staleTime: 60_000,
+    enabled: options?.enabled ?? true,
   });
 }
 
