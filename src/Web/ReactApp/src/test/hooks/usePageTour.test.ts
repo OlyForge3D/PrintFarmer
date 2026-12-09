@@ -3,7 +3,7 @@ import { createElement, type ReactNode } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { usePageTour } from '@/common/hooks/usePageTour';
+import { __resetPageTourClaimCacheForTests, usePageTour } from '@/common/hooks/usePageTour';
 import { USER_SETTINGS_KEY } from '@/features/settings/hooks/useUserSettings';
 
 const { driveMock, driverMock, postMock } = vi.hoisted(() => {
@@ -47,6 +47,7 @@ describe('usePageTour autoStart flips (SettingsPage ?field= deep links)', () => 
     vi.useFakeTimers();
     vi.clearAllMocks();
     window.localStorage.clear();
+    __resetPageTourClaimCacheForTests();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     accountSeq += 1;
     queryClient.setQueryData(USER_SETTINGS_KEY, { printerControlMode: 'Guided', userId: `flip-${accountSeq}` });

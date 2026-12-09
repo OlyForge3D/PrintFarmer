@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createElement, StrictMode, type ReactElement, type ReactNode } from 'react';
 import { renderHook, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { usePageTour } from '@/common/hooks/usePageTour';
+import { __resetPageTourClaimCacheForTests, usePageTour } from '@/common/hooks/usePageTour';
 import type { PageTourId, TourStepDefinition } from '@/common/hooks/usePageTour';
 import { USER_SETTINGS_KEY } from '@/features/settings/hooks/useUserSettings';
 import { bumpAuthEpoch } from '@/common/auth/authEpoch';
@@ -49,7 +49,7 @@ let accountId = '';
 let target: HTMLElement;
 let targetVisible = true;
 
-// Claims resolved in one SPA session are cached per account, so each test uses a fresh one.
+// The session claim cache is reset before each test; each test also seeds a fresh account.
 function seedMode(mode: 'Guided' | 'Expert' | undefined, userId = accountId) {
   queryClient.setQueryData(USER_SETTINGS_KEY, { printerControlMode: mode, userId });
 }
@@ -83,6 +83,7 @@ describe('usePageTour', () => {
     vi.clearAllMocks();
     vi.useFakeTimers();
     localStorage.clear();
+    __resetPageTourClaimCacheForTests();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     accountSeq += 1;
     accountId = `account-${accountSeq}`;

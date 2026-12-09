@@ -39,6 +39,11 @@ const TARGET_RETRY_LIMIT = 20;
 // repeat the claim round trip. A full reload starts empty and asks the server again.
 const resolvedClaims = new Set<string>();
 
+/** Test-only reset for the per-session claim cache. */
+export function __resetPageTourClaimCacheForTests(): void {
+  resolvedClaims.clear();
+}
+
 // Pre-#4016 builds recorded tours as seen per browser. Honour that read-only so
 // existing users are not re-toured; the account claim is now the source of truth.
 const LEGACY_STORAGE_PREFIX = 'pf-tour-seen-';
