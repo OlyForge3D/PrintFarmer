@@ -82,6 +82,41 @@ describe('PrinterFileDiscoverySection', () => {
     expect(!!screen.queryByText(/Changes apply immediately.*Global scan cadence/)).toBe(showHints);
   });
 
+  it('explains the immediate effect on demand in Expert without changing or submitting the form', async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderSection(false);
+    const help = await screen.findByRole('button', { name: 'More information' });
+    expect(screen.queryByText(/Changes apply immediately.*Global scan cadence/)).not.toBeInTheDocument();
+    expect(help).toHaveAttribute('aria-expanded', 'false');
+
+    await user.hover(help);
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Applies immediately; not saved with this form\.$/);
+    expect(help).toHaveAttribute('aria-expanded', 'true');
+    await user.unhover(help);
+    expect(help).toHaveAttribute('aria-expanded', 'false');
+
+    await user.tab();
+    expect(screen.getByRole('checkbox', { name: 'Automatic file discovery' })).toHaveFocus();
+    await user.tab();
+    expect(help).toHaveFocus();
+    expect(help).toHaveAccessibleDescription('Applies immediately; not saved with this form.');
+    expect(help).toHaveAttribute('aria-expanded', 'true');
+    await user.keyboard('{Enter}');
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(mocks.enabled).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(help).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('keeps the paragraph and omits the info tooltip in Guided', async () => {
+    renderSection(true);
+    await screen.findByRole('checkbox', { name: 'Automatic file discovery' });
+    expect(screen.getByText(/Changes apply immediately.*Global scan cadence/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'More information' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tooltip', { hidden: true })).not.toBeInTheDocument();
+  });
+
   it('applies the automatic-discovery toggle immediately without submitting the printer form', async () => {
     let complete!: () => void;
     mocks.enabled.mockReturnValue(new Promise<void>(resolve => { complete = resolve; }));
