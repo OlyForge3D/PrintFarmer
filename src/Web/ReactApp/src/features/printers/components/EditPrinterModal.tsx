@@ -19,6 +19,7 @@ import { getErrorMessage } from '@/common/utils/apiErrors';
 import { hasExternalSpoolHolder } from '@/features/printers/utils/materialLoadout';
 import { PrinterCamerasSection } from '@/features/printers/components/PrinterCamerasSection';
 import { PrinterFileDiscoverySection } from '@/features/printers/components/PrinterFileDiscoverySection';
+import { usePrinterControlsMode } from '@/features/printers/hooks/use-printer-controls-mode';
 
 export interface EditPrinterModalProps {
   printerId: string | null;
@@ -28,6 +29,7 @@ export interface EditPrinterModalProps {
 }
 
 export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: EditPrinterModalProps) {
+  const showHints = usePrinterControlsMode().mode === 'guided';
   const { data: printerDetails } = usePrinterDetails(printerId || '');
   const { data: linkedCameras = [] } = usePrinterCameras(printerId || undefined);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
@@ -1047,7 +1049,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
             </div>
 
             {/* Files on printer (discovery) — applies immediately, outside the form submit */}
-            {printerId && <PrinterFileDiscoverySection printerId={printerId} />}
+            {printerId && <PrinterFileDiscoverySection printerId={printerId} showHints={showHints} />}
 
             {/* Camera Configuration */}
             <div className="border-t pt-5 mt-5">
@@ -1056,7 +1058,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
               </div>
               <div className="space-y-4">
                 {printerId && (
-                  <PrinterCamerasSection printerId={printerId} onDialogOpenChange={setCameraDialogOpen} />
+                  <PrinterCamerasSection printerId={printerId} showHints={showHints} onDialogOpenChange={setCameraDialogOpen} />
                 )}
                 {formData.backend === PrinterBackend.PrusaLink && (
                   <FormField label="Buddy Camera IP" htmlFor="buddy-camera-ip">
@@ -1085,7 +1087,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                 <FormField
                   label="Wattage (W)"
                   htmlFor="printer-wattage"
-                  helper="Power consumption in watts. Leave blank to use model default or global setting."
+                  helper={showHints && 'Power consumption in watts. Leave blank to use model default or global setting.'}
                 >
                   <Input
                     id="printer-wattage"
@@ -1101,7 +1103,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                 <FormField
                   label="Machine Hourly Rate ($)"
                   htmlFor="printer-hourly-rate"
-                  helper="Hourly operating cost. Leave blank to use the global default."
+                  helper={showHints && 'Hourly operating cost. Leave blank to use the global default.'}
                 >
                   <Input
                     id="printer-hourly-rate"
@@ -1121,7 +1123,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
             <FormField
               label="Model Dispatch Defaults"
               htmlFor="use-model-dispatch-defaults"
-              helper="When enabled, this printer inherits dispatch settings from its model"
+              helper={showHints && 'When enabled, this printer inherits dispatch settings from its model'}
             >
               <Toggle
                 id="use-model-dispatch-defaults"
@@ -1136,7 +1138,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
               <FormField
                 label="Filament box"
                 htmlFor="show-external-spool"
-                helper="Adds the external spool holder to the filament slots. Hiding it keeps its spool assignment."
+                helper={showHints && 'Adds the external spool holder to the filament slots. Hiding it keeps its spool assignment.'}
               >
                 <Toggle
                   id="show-external-spool"
@@ -1156,12 +1158,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
               helper={
                 !hasMonitoringCamera
                   ? "Configure and enable a linked camera with a snapshot URL on the Cameras page to enable Obico failure detection."
-                  : "Enable Obico failure detection for this printer. The app uses the best available Obico ML server when one is configured, or falls back to the global Obico Failure Detection settings."
+                  : showHints && "Enable Obico failure detection for this printer. The app uses the best available Obico ML server when one is configured, or falls back to the global Obico Failure Detection settings."
               }
             >
               <Checkbox
                 id="obico-enabled"
-                aria-describedby="obico-monitoring-help"
+                aria-describedby={!hasMonitoringCamera || showHints ? 'obico-monitoring-help' : undefined}
                 checked={formData.obicoEnabled || false}
                 disabled={!canToggleObico}
                 onChange={e => {
@@ -1183,12 +1185,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
               helper={
                 !hasMonitoringCamera
                   ? "Configure and enable a linked camera with a snapshot URL on the Cameras page to enable PrintGuard failure detection."
-                  : "Enable PrintGuard failure detection for this printer. This runs independently of Obico monitoring."
+                  : showHints && "Enable PrintGuard failure detection for this printer. This runs independently of Obico monitoring."
               }
             >
               <Checkbox
                 id="print-guard-enabled"
-                aria-describedby="print-guard-monitoring-help"
+                aria-describedby={!hasMonitoringCamera || showHints ? 'print-guard-monitoring-help' : undefined}
                 checked={formData.printGuardEnabled ?? false}
                 disabled={!canTogglePrintGuard}
                 onChange={e => {

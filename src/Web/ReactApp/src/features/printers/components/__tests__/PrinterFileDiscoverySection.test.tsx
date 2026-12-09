@@ -37,12 +37,13 @@ function page(overrides: Partial<PrinterFileCatalogPage> = {}): PrinterFileCatal
 }
 
 /** Rendered inside a form, as in the Edit printer modal, to prove nothing here submits it. */
-function renderSection(onSubmit = vi.fn((event: SubmitEvent) => event.preventDefault())) {
+function renderSection(showHints = true) {
+  const onSubmit = vi.fn((event: SubmitEvent) => event.preventDefault());
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <form aria-label="Edit printer" onSubmit={(event) => onSubmit(event.nativeEvent as SubmitEvent)}>
-        <PrinterFileDiscoverySection printerId="printer-1" />
+        <PrinterFileDiscoverySection printerId="printer-1" showHints={showHints} />
       </form>
     </QueryClientProvider>,
   );
@@ -73,8 +74,12 @@ describe('PrinterFileDiscoverySection', () => {
     const time = within(statusValue('Last complete scan')).getByText(completedAt.toLocaleDateString());
     expect(time.tagName).toBe('TIME');
     expect(time).toHaveAttribute('title', completedAt.toLocaleString());
-    expect(screen.getByText(/Changes apply immediately and are not saved with this form/)).toBeInTheDocument();
-    expect(screen.getByText(/Admin Settings > Files/)).toBeInTheDocument();
+  });
+
+  it.each([true, false])('keeps the refresh action available with showHints=%s', async showHints => {
+    renderSection(showHints);
+    expect(await screen.findByRole('button', { name: 'Force refresh' })).toBeEnabled();
+    expect(!!screen.queryByText(/Changes apply immediately.*Global scan cadence/)).toBe(showHints);
   });
 
   it('applies the automatic-discovery toggle immediately without submitting the printer form', async () => {
@@ -208,7 +213,7 @@ describe('PrinterFileDiscoverySection', () => {
 
   it('shows status without controls when the server denies management of this printer', async () => {
     mocks.catalog.mockResolvedValue(page({ printers: [{ ...page().printers[0], canManage: false }] }));
-    renderSection();
+    renderSection(false);
     expect(await screen.findByText(/do not have permission to change file discovery/)).toBeInTheDocument();
     expect(statusValue('Status')).toHaveTextContent(/^Complete$/);
     expect(screen.queryByRole('checkbox', { name: 'Automatic file discovery' })).not.toBeInTheDocument();

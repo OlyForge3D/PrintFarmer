@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AddPrinterModal } from '../AddPrinterModal';
+vi.mock('@/features/printers/hooks/use-printer-controls-mode', () => ({ usePrinterControlsMode: () => ({ mode: 'guided' }) }));
 
 // Regression test for #1820: at a 320px mobile viewport, the Add Printer
 // modal footer's Cancel, Test, and Add Printer buttons rendered as bare

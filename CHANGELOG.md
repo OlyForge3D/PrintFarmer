@@ -2,6 +2,9 @@
 
 ### Features
 
+- Show optional Add and Edit Printer form hints only in Guided mode. Expert
+  keeps permission notices, camera prerequisites, and validation errors (#4015).
+
 - Configure PrintGuard in Admin → Failure Detection, including its masked API
   token and timeouts. Existing deployments keep their configuration until an
   administrator saves the section; per-printer opt-ins are unchanged (#3995).

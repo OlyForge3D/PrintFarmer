@@ -2,6 +2,9 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AddPrinterModal } from '../AddPrinterModal';
+import { usePrinterControlsMode } from '@/features/printers/hooks/use-printer-controls-mode';
+
+vi.mock('@/features/printers/hooks/use-printer-controls-mode', () => ({ usePrinterControlsMode: vi.fn() }));
 
 const createPrinter = vi.fn();
 const testConnection = vi.fn();
@@ -51,7 +54,16 @@ vi.mock('@/common/components/modals/Modal', () => ({
 describe('AddPrinterModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(usePrinterControlsMode).mockReturnValue({ mode: 'guided' });
     hasPermission.mockReturnValue(true);
+  });
+
+  it.each(['guided', 'expert'] as const)('shows cost explanations only when guided (%s)', mode => {
+    vi.mocked(usePrinterControlsMode).mockReturnValue({ mode });
+    render(<AddPrinterModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} />);
+    expect(screen.getByLabelText('Wattage')).toBeEnabled();
+    expect(!!screen.queryByText(/^Power consumption in watts/)).toBe(mode === 'guided');
+    expect(!!screen.queryByText(/^Hourly operating cost/)).toBe(mode === 'guided');
   });
 
   const fillRequiredFields = async (user: ReturnType<typeof userEvent.setup>, name: string) => {

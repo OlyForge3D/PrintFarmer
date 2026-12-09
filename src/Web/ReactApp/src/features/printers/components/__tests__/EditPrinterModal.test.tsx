@@ -3,6 +3,9 @@ import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EditPrinterModal } from '../EditPrinterModal';
 import { PrinterBackend } from '@/types/api';
+import { usePrinterControlsMode } from '@/features/printers/hooks/use-printer-controls-mode';
+
+vi.mock('@/features/printers/hooks/use-printer-controls-mode', () => ({ usePrinterControlsMode: vi.fn() }));
 
 const mockUsePrinterDetails = vi.fn();
 const mockUseUpdatePrinter = vi.fn();
@@ -76,6 +79,7 @@ describe('EditPrinterModal', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(usePrinterControlsMode).mockReturnValue({ mode: 'guided' });
     mockUseModels.mockReturnValue({ data: [] });
 
     mockUsePrinterCameras.mockReturnValue({
@@ -428,6 +432,22 @@ describe('EditPrinterModal', () => {
       <EditPrinterModal printerId="printer-1" isOpen onClose={vi.fn()} onSuccess={vi.fn()} />,
     );
 
+    it.each(['guided', 'expert'] as const)('shows explanatory hints only in Guided (%s)', async mode => {
+      vi.mocked(usePrinterControlsMode).mockReturnValue({ mode });
+      mockUsePrinterDetails.mockReturnValue({ data: qidiDetails() });
+      renderModal();
+      expect(await screen.findByLabelText('Show external spool')).toBeEnabled();
+      for (const hint of [/^Power consumption in watts/, /^Hourly operating cost/, /^When enabled, this printer inherits/,
+        /^Adds the external spool holder/, /^Enable Obico failure detection/, /^Enable PrintGuard failure detection/]) {
+        expect(!!screen.queryByText(hint)).toBe(mode === 'guided');
+      }
+      if (mode === 'expert') {
+        for (const control of [/enable obico monitoring for this printer/i, /enable printguard monitoring for this printer/i]) {
+          expect(screen.getByLabelText(control)).not.toHaveAttribute('aria-describedby');
+        }
+      }
+    });
+
     it('defaults off when the printer has never set it, and saves it via the update flow', async () => {
       const user = userEvent.setup();
       mockUsePrinterDetails.mockReturnValue({ data: qidiDetails() });
@@ -463,6 +483,7 @@ describe('EditPrinterModal', () => {
   });
 
   it('disables Obico checkbox when no linked cameras are configured', async () => {
+    vi.mocked(usePrinterControlsMode).mockReturnValue({ mode: 'expert' });
     mockUsePrinterCameras.mockReturnValue({
       data: [],
     });
@@ -500,7 +521,9 @@ describe('EditPrinterModal', () => {
 
     const checkbox = await screen.findByLabelText(/enable obico monitoring for this printer/i);
     expect(checkbox).toBeDisabled();
-    expect(screen.getByText(/configure and enable a linked camera.*obico/i)).toBeInTheDocument();
+    expect(checkbox).toHaveAccessibleDescription(/configure and enable a linked camera.*obico/i);
+    expect(screen.getByLabelText(/enable printguard monitoring for this printer/i))
+      .toHaveAccessibleDescription(/configure and enable a linked camera.*printguard/i);
   });
 
   it('enables both monitoring checkboxes for a snapshot-only linked camera', async () => {

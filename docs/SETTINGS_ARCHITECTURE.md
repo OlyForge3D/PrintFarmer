@@ -53,10 +53,10 @@ are required.
 Preferences destination, including the user-menu entry and Printables links.
 `SettingsShell` owns the active route and renders the user preferences page.
 
-- **Preferences** starts with account settings: Guided/Expert printer-motion
-  guidance, locale, items per page, and Printables username. Guided shows help
-  and hints; Expert collapses them. This shared account preference also applies
-  to printer detail/sidebar shortcuts; it never changes permissions or motion
+- **Preferences** starts with account settings: Guided/Expert presentation,
+  locale, items per page, and Printables username. Guided shows extra hints in
+  printer controls and forms. Expert hides optional form hints, not errors or
+  prerequisites. This account preference never changes permissions or motion
   protections. Changes here use the group's **Save Preferences** button.
 - **Appearance** uses `sub=appearance` and contains the existing full theme
   gallery and live preview, retaining immediate theme selection behavior.
