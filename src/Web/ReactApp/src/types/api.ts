@@ -4251,6 +4251,8 @@ export interface DispatchReconciliation {
   printerName?: string | null;
   hasIndeterminateClaim: boolean;
   jobId?: string | null;
+  jobName?: string | null;
+  canMarkFinished?: boolean;
   dispatchAttemptId?: string | null;
   claimRevision?: number | null;
   claimAgeSeconds?: number | null;
@@ -4270,6 +4272,7 @@ export interface DispatchRecoveryRequest {
   claimRevision: number;
   physicalCheckConfirmed: boolean;
   senderIsolationConfirmed?: boolean;
+  completedPrintConfirmed?: boolean;
   note?: string;
   clientReportedAtUtc?: string;
 }

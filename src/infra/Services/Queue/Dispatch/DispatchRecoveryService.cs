@@ -25,6 +25,9 @@ public sealed class DispatchRecoveryRequest
     /// </summary>
     public bool? SenderIsolationConfirmed { get; set; }
 
+    /// <summary>The operator verified that this particular copy physically finished.</summary>
+    public bool CompletedPrintConfirmed { get; set; }
+
     public string? Note { get; set; }
 
     /// <summary>Client-reported assertion time. Recorded but never trusted.</summary>
@@ -56,6 +59,8 @@ public sealed class DispatchRecoveryAuditDto
     public DateTime ServerRecordedAtUtc { get; set; }
 
     public int AssertionVersion { get; set; }
+
+    public bool CompletedPrintConfirmed { get; set; }
 
     public bool PhysicalCheckConfirmed { get; set; }
 
@@ -115,6 +120,7 @@ public sealed class DispatchRecoveryService(
 {
     /// <summary>Version of the operator assertion text accepted by this server.</summary>
     public const int AssertionVersion = 1;
+    private const int FinishedCopyAssertionVersion = 2;
 
     /// <summary>Maximum operator note length.</summary>
     public const int MaxNoteLength = 1000;
@@ -159,6 +165,7 @@ public sealed class DispatchRecoveryService(
         QueueDispatchAttempt? attempt = state?.ActiveDispatchAttemptId is Guid attemptId
             ? await db.QueueDispatchAttempts
                 .AsNoTracking()
+                .Include(candidate => candidate.PrintJob)
                 .FirstOrDefaultAsync(candidate => candidate.Id == attemptId, ct)
             : null;
         Guid? lastAuditId = await LatestAcceptedAuditIdAsync(printerId, ct);
@@ -215,7 +222,7 @@ public sealed class DispatchRecoveryService(
             "physical=true",
             senderIsolationConfirmed ? "isolation=true" : "isolation=false",
             note ?? string.Empty,
-            "reported=" + reportedToken));
+            "reported=" + reportedToken + (request.CompletedPrintConfirmed ? "\ncompleted=true" : string.Empty)));
 
         DispatchRecoveryResult? replay = await TryReplayAsync(scopeHash, fingerprint, ct);
         if (replay is not null)
@@ -232,6 +239,7 @@ public sealed class DispatchRecoveryService(
                 attemptId,
                 claimRevision,
                 senderIsolationConfirmed,
+                request.CompletedPrintConfirmed,
                 note,
                 clientReportedAtUtc,
                 correlationId,
@@ -349,6 +357,7 @@ public sealed class DispatchRecoveryService(
         Guid attemptId,
         long claimRevision,
         bool senderIsolationConfirmed,
+        bool completedPrintConfirmed,
         string? note,
         DateTime? clientReportedAtUtc,
         string? correlationId,
@@ -379,7 +388,7 @@ public sealed class DispatchRecoveryService(
             ActorSubject = Truncate(actorSubject, 256),
             ActorRecordedAtUtc = now,
             ClientReportedAtUtc = clientReportedAtUtc,
-            AssertionVersion = AssertionVersion,
+            AssertionVersion = completedPrintConfirmed ? FinishedCopyAssertionVersion : AssertionVersion,
             PhysicalCheckConfirmed = true,
             SenderIsolationConfirmed = senderIsolationConfirmed,
             SenderSettledAtUtc = attempt?.PrinterId == printerId ? attempt.BackendSenderSettledAtUtc : null,
@@ -443,7 +452,19 @@ public sealed class DispatchRecoveryService(
                 ct);
         }
 
-        object evidence = BuildEvidence(attempt);
+        PrintJob? job = attempt.PrintJobId is Guid jobId
+            ? await db.PrintJobs.FirstOrDefaultAsync(candidate => candidate.Id == jobId, ct)
+            : null;
+        if (completedPrintConfirmed && !CanMarkFinished(job, printerId))
+        {
+            return await CommitDecisionAsync(transaction, journal, TransitionRejectedStale, 412, StateETag(state),
+                new { error = TransitionRejectedStale, detail = "This copy is no longer waiting for completion.", recoveryAuditId = journal.Id },
+                evidence: null, ct);
+        }
+
+        object evidence = completedPrintConfirmed
+            ? new { operatorConfirmedCompleted = true, prior = BuildEvidence(attempt) }
+            : BuildEvidence(attempt);
         int deadLetteredStart = await DeadLetterStartCommandsAsync(attempt, now, ct);
         int supersededControl = await SupersedeControlCommandsAsync(attempt, now, ct);
         await RejectBedClearCommandAsync(attempt.Id, now, ct);
@@ -454,33 +475,50 @@ public sealed class DispatchRecoveryService(
         attempt.BackendCallPhase = DispatchBackendCallPhase.Terminal;
         attempt.TerminalAtUtc = now;
         attempt.ErrorCode = "operator_recovery";
-        attempt.ErrorDetail = "Operator asserted the dispatch did not start; PrintFarmer did not independently verify printer state.";
+        attempt.ErrorDetail = completedPrintConfirmed
+            ? "Operator confirmed this copy finished; PrintFarmer did not independently verify completion."
+            : "Operator asserted the job is not printing; PrintFarmer did not independently verify printer state.";
         attempt.UpdatedAtUtc = now;
 
-        PrintJob? job = attempt.PrintJobId is Guid jobId
-            ? await db.PrintJobs.FirstOrDefaultAsync(candidate => candidate.Id == jobId, ct)
-            : null;
         if (job is not null && job.Status == PrintJobStatus.Starting)
         {
             // AssignedPrinterId and QueuePosition are intentionally unchanged (Lead ruling):
             // calibration jobs keep their immutable printer, and the operator block prevents
             // any automatic redispatch until an explicit clear.
-            job.Status = PrintJobStatus.Queued;
-            job.ActualStartTime = null;
-            job.BlockedReasonCode = JobBlockedReasonCode.OperatorRecoveryRequired;
-            job.BlockedReasonJson = JsonSerializer.Serialize(
-                new { dispatchAttemptId = attempt.Id, recoveryAuditId = journal.Id },
-                JsonOptions);
+            if (completedPrintConfirmed)
+            {
+                job.CompletedCopies++;
+            }
+
+            if (completedPrintConfirmed && job.CompletedCopies == job.Copies)
+            {
+                job.Status = PrintJobStatus.Completed;
+                job.ActualEndTime = now;
+                job.ActiveExternalPrinterId = null;
+                job.FailureReason = null;
+                job.BlockedReasonCode = null;
+                job.BlockedReasonJson = null;
+            }
+            else
+            {
+                job.Status = PrintJobStatus.Queued;
+                job.ActualStartTime = null;
+                job.BlockedReasonCode = JobBlockedReasonCode.OperatorRecoveryRequired;
+                job.BlockedReasonJson = JsonSerializer.Serialize(
+                    new { dispatchAttemptId = attempt.Id, recoveryAuditId = journal.Id },
+                    JsonOptions);
+            }
+
             job.UpdatedAt = now;
             db.JobStateHistories.Add(new JobStateHistory
             {
                 Id = Guid.NewGuid(),
                 JobId = job.Id,
                 FromState = nameof(PrintJobStatus.Starting),
-                ToState = nameof(PrintJobStatus.Queued),
+                ToState = job.Status.ToString(),
                 TransitionedAtUtc = now,
                 CreatedAt = now,
-                Notes = $"Operator recovery {journal.Id:D}: operator asserted the dispatch did not start (not independently verified).",
+                Notes = $"Operator recovery {journal.Id:D}: {(completedPrintConfirmed ? "copy confirmed finished" : "job reported not printing")} (not independently verified).",
             });
         }
 
@@ -509,6 +547,20 @@ public sealed class DispatchRecoveryService(
 
         if (job is not null)
         {
+            if (completedPrintConfirmed)
+            {
+                string eventType = job.Status == PrintJobStatus.Completed
+                    ? DispatchClaimService.EventTypeJobCompleted
+                    : DispatchClaimService.EventTypeJobCopyCompleted;
+                await DispatchClaimService.AddLifecycleOutboxEventAsync(
+                    db, sequenceAllocator, eventType, job.Id, attempt.PrinterId, attempt.Id, job.RowVersion,
+                    failureCode: null,
+                    payloadJson: QueueLifecycleEventWriter.BuildTerminalPayload(
+                        job.Id, attempt.PrinterId, attempt.Id, job.Status.ToString(),
+                        job.JobKind?.ToString() ?? nameof(JobKind.Standard), failureCode: null),
+                    ct, timeProvider: timeProvider);
+            }
+
             await DispatchClaimService.AddLifecycleOutboxEventAsync(
                 db,
                 sequenceAllocator,
@@ -595,6 +647,7 @@ public sealed class DispatchRecoveryService(
     {
         if (state.PhysicalControlCommandId.HasValue &&
             !(state.PhysicalControlCommandId == attempt.Id &&
+              state.PhysicalControlAttemptId == attempt.Id &&
               string.Equals(state.PhysicalControlOperation, StartBarrierOperation, StringComparison.Ordinal)))
         {
             return "physical_control_barrier";
@@ -691,9 +744,14 @@ public sealed class DispatchRecoveryService(
             .Select(entry => (Guid?)entry.Id)
             .FirstOrDefaultAsync(ct);
 
+    private static bool CanMarkFinished(PrintJob? job, Guid printerId) =>
+        job is { Status: PrintJobStatus.Starting } && job.AssignedPrinterId == printerId &&
+        job.CompletedCopies < job.Copies;
+
     internal static bool IsIndeterminate(PrinterDispatchState? state, QueueDispatchAttempt? attempt) =>
         state is not null &&
         attempt is not null &&
+        state.PrinterId == attempt.PrinterId &&
         state.ActiveDispatchAttemptId == attempt.Id &&
         state.ActiveJobId == attempt.PrintJobId &&
         attempt.Outcome == DispatchAttemptOutcome.Unknown &&
@@ -741,6 +799,8 @@ public sealed class DispatchRecoveryService(
             printerName = printer?.Name,
             hasIndeterminateClaim = true,
             jobId = indeterminate.PrintJobId,
+            jobName = indeterminate.PrintJob?.AssignedPrinterId == indeterminate.PrinterId ? indeterminate.PrintJob.Name : null,
+            canMarkFinished = CanMarkFinished(indeterminate.PrintJob, indeterminate.PrinterId),
             dispatchAttemptId = indeterminate.Id,
             claimRevision = indeterminate.Revision,
             claimAgeSeconds = (long)age.TotalSeconds,
@@ -782,6 +842,7 @@ public sealed class DispatchRecoveryService(
             ActorRecordedAtUtc = entry.ActorRecordedAtUtc,
             ServerRecordedAtUtc = entry.ServerRecordedAtUtc,
             AssertionVersion = entry.AssertionVersion,
+            CompletedPrintConfirmed = entry.AssertionVersion == FinishedCopyAssertionVersion,
             PhysicalCheckConfirmed = entry.PhysicalCheckConfirmed,
             SenderIsolationConfirmed = entry.SenderIsolationConfirmed,
             SenderSettledAtUtc = entry.SenderSettledAtUtc,

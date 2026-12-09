@@ -274,6 +274,8 @@ export type { PfRequestConfig } from "@/services/api/httpClient";
 /** Revision fields of GET /job-queue/{id} (backend JobQueuePrintJobDto). */
 export interface QueueJobRevisions {
   id: string;
+  status?: string;
+  blockedReasonCode?: string | null;
   rowVersion?: string | null;
   dispatchStateRowVersion?: string | null;
   assignedPrinterId?: string | null;

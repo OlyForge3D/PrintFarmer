@@ -98,6 +98,7 @@ export function PrintQueueDashboardPage() {
     printerId: string;
     printerName: string | null;
     jobId: string;
+    dispatchAttemptId: string;
   } | null>(null);
   const [bedClearPrompt, setBedClearPrompt] = useState<BedClearPrompt | null>(null);
   const [isConfirmingBedClear, setIsConfirmingBedClear] = useState(false);
@@ -243,6 +244,7 @@ export function PrintQueueDashboardPage() {
       printerId: required.printerId,
       printerName: required.printerName ?? null,
       jobId: required.jobId ?? jobId,
+      dispatchAttemptId: required.dispatchAttemptId,
     });
     return true;
   }, []);
@@ -1031,6 +1033,7 @@ export function PrintQueueDashboardPage() {
           printerId={recoveryTarget.printerId}
           printerName={recoveryTarget.printerName}
           jobId={recoveryTarget.jobId}
+          dispatchAttemptId={recoveryTarget.dispatchAttemptId}
           onReleased={() => void invalidateQueue()}
           onClose={() => setRecoveryTarget(null)}
         />
