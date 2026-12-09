@@ -1087,10 +1087,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                 <FormField
                   label="Wattage (W)"
                   htmlFor="printer-wattage"
+                  helperId="printer-wattage-help"
                   helper={showHints && 'Power consumption in watts. Leave blank to use model default or global setting.'}
                 >
                   <Input
                     id="printer-wattage"
+                    aria-describedby={showHints ? 'printer-wattage-help' : undefined}
                     type="number"
                     value={formData.wattage ?? ''}
                     onChange={e => handleInputChange('wattage', e.target.value ? parseFloat(e.target.value) : undefined)}
@@ -1103,10 +1105,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                 <FormField
                   label="Machine Hourly Rate ($)"
                   htmlFor="printer-hourly-rate"
+                  helperId="printer-hourly-rate-help"
                   helper={showHints && 'Hourly operating cost. Leave blank to use the global default.'}
                 >
                   <Input
                     id="printer-hourly-rate"
+                    aria-describedby={showHints ? 'printer-hourly-rate-help' : undefined}
                     type="number"
                     value={formData.machineHourlyRate ?? ''}
                     onChange={e => handleInputChange('machineHourlyRate', e.target.value ? parseFloat(e.target.value) : undefined)}
@@ -1123,10 +1127,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
             <FormField
               label="Model Dispatch Defaults"
               htmlFor="use-model-dispatch-defaults"
+              helperId="model-dispatch-defaults-help"
               helper={showHints && 'When enabled, this printer inherits dispatch settings from its model'}
             >
               <Toggle
                 id="use-model-dispatch-defaults"
+                aria-describedby={showHints ? 'model-dispatch-defaults-help' : undefined}
                 checked={formData.useModelDispatchDefaults ?? true}
                 onChange={e => handleInputChange('useModelDispatchDefaults', e.target.checked)}
                 label="Use model dispatch defaults"
@@ -1138,10 +1144,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
               <FormField
                 label="Filament box"
                 htmlFor="show-external-spool"
+                helperId="external-spool-help"
                 helper={showHints && 'Adds the external spool holder to the filament slots. Hiding it keeps its spool assignment.'}
               >
                 <Toggle
                   id="show-external-spool"
+                  aria-describedby={showHints ? 'external-spool-help' : undefined}
                   checked={formData.showExternalSpool ?? false}
                   onChange={e => handleInputChange('showExternalSpool', e.target.checked)}
                   label="Show external spool"

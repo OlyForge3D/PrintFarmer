@@ -55,8 +55,9 @@ Preferences destination, including the user-menu entry and Printables links.
 
 - **Preferences** starts with account settings: Guided/Expert presentation,
   locale, items per page, and Printables username. Guided shows extra hints in
-  printer controls and forms. Expert hides optional form hints, not errors or
-  prerequisites. This account preference never changes permissions or motion
+  printer controls and forms. Expert omits the [mode-specific printer form
+  hints](../README.md), not errors or prerequisites. This account preference
+  never changes permissions or motion
   protections. Changes here use the group's **Save Preferences** button.
 - **Appearance** uses `sub=appearance` and contains the existing full theme
   gallery and live preview, retaining immediate theme selection behavior.

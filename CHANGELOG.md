@@ -2,8 +2,9 @@
 
 ### Features
 
-- Show optional Add and Edit Printer form hints only in Guided mode. Expert
-  keeps permission notices, camera prerequisites, and validation errors (#4015).
+- Hide printer cost hints in Expert mode, along with Edit Printer explanations
+  for file scans, camera location, dispatch defaults, the external spool holder,
+  and enabled failure detection. Keep notices, prerequisites, and errors (#4015).
 
 - Configure PrintGuard in Admin → Failure Detection, including its masked API
   token and timeouts. Existing deployments keep their configuration until an

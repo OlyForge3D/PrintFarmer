@@ -437,13 +437,17 @@ describe('EditPrinterModal', () => {
       mockUsePrinterDetails.mockReturnValue({ data: qidiDetails() });
       renderModal();
       expect(await screen.findByLabelText('Show external spool')).toBeEnabled();
-      for (const hint of [/^Power consumption in watts/, /^Hourly operating cost/, /^When enabled, this printer inherits/,
-        /^Adds the external spool holder/, /^Enable Obico failure detection/, /^Enable PrintGuard failure detection/]) {
-        expect(!!screen.queryByText(hint)).toBe(mode === 'guided');
-      }
-      if (mode === 'expert') {
-        for (const control of [/enable obico monitoring for this printer/i, /enable printguard monitoring for this printer/i]) {
-          expect(screen.getByLabelText(control)).not.toHaveAttribute('aria-describedby');
+      for (const [control, hint] of [
+        ['Wattage (W)', /^Power consumption in watts/], ['Machine Hourly Rate ($)', /^Hourly operating cost/],
+        ['Use model dispatch defaults', /^When enabled, this printer inherits/], ['Show external spool', /^Adds the external spool holder/],
+        [/enable obico monitoring for this printer/i, /^Enable Obico failure detection/],
+        [/enable printguard monitoring for this printer/i, /^Enable PrintGuard failure detection/],
+      ] as const) {
+        const input = screen.getByLabelText(control);
+        if (mode === 'guided') expect(input).toHaveAccessibleDescription(hint);
+        else {
+          expect(input).not.toHaveAttribute('aria-describedby');
+          expect(screen.queryByText(hint)).not.toBeInTheDocument();
         }
       }
     });
