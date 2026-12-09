@@ -107,7 +107,9 @@ function QueueJobActions({
   onSchedule?: (jobId: string) => void;
 }) {
   const dispatchProgress = dispatchUploadProgressByJobId?.[jobId];
+  const canStart = (status === "Queued" || status === "Assigned") && hasAssignedPrinter;
   const dispatchProgressText = (() => {
+    if (!canStart || dispatchingJobId !== jobId) return undefined;
     if (!dispatchProgress || dispatchProgress.isCompleted) {
       if (dispatchProgress?.isFailed) return "Failed";
       return "Starting...";
@@ -117,12 +119,12 @@ function QueueJobActions({
     return `Uploading ${dispatchProgress.percentage}%...`;
   })();
 
-  return (
+  const buttons = (
     <div className="flex gap-1.5 flex-wrap">
-      {(status === "Queued" || status === "Assigned") && hasAssignedPrinter && (
+      {canStart && (
         <QueueJobActionButton action="Start print" jobContext={jobContext}
           onActivate={() => onDispatch?.(jobId)}
-          progressText={dispatchingJobId === jobId ? dispatchProgressText : undefined}
+          progressText={dispatchProgressText}
         />
       )}
       {(status === "Queued" || status === "Assigned") && onSchedule && (
@@ -171,6 +173,14 @@ function QueueJobActions({
         />
       )}
     </div>
+  );
+  return (
+    <>
+      {buttons}
+      {jobContext && dispatchProgressText && (
+        <span className="basis-full text-xs text-pf-text-secondary">{dispatchProgressText}</span>
+      )}
+    </>
   );
 }
 

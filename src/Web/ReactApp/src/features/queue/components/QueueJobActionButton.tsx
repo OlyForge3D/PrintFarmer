@@ -22,8 +22,10 @@ export function QueueJobActionButton({ action, jobContext, onActivate, disabled,
     <Button
       variant={!jobContext && action === "Schedule" ? "subtle" : variant}
       size="sm"
-      className={jobContext && !progressText ? "size-9 pointer-coarse:size-11" : undefined}
-      iconCenter={jobContext && !progressText ? <Icon className="size-5 shrink-0" /> : undefined}
+      className={jobContext ? "size-9 pointer-coarse:size-11" : undefined}
+      iconCenter={jobContext ? (
+        progressText ? <Spinner size="sm" className="text-current!" /> : <Icon className="size-5 shrink-0" />
+      ) : undefined}
       aria-label={jobContext ? `${action} ${jobContext}${progressText ? `: ${progressText}` : ""}` : undefined}
       disabled={disabled || Boolean(progressText)}
       onClick={(event) => {

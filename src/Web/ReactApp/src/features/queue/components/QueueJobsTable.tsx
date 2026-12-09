@@ -253,7 +253,9 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
     const deadlineState = getDeadlineState(deadlineAtUtc, status);
     const deadlineDisplay = formatDateTime(deadlineAtUtc);
     const dispatchProgress = dispatchUploadProgressByJobId?.[jobId];
+    const canStart = (status === "Queued" || status === "Assigned") && Boolean(jobWrapper.assignedPrinter);
     const dispatchProgressText = (() => {
+      if (!canStart || dispatchingJobId !== jobId) return undefined;
       if (!dispatchProgress || dispatchProgress.isCompleted) {
         if (dispatchProgress?.isFailed) return "Failed";
         return "Starting...";
@@ -482,10 +484,10 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
                   }
                 />
               )}
-              {(status === "Queued" || status === "Assigned") && jobWrapper.assignedPrinter && (
+              {canStart && (
                 <QueueJobActionButton action="Start print" jobContext={jobActionContext}
                   onActivate={() => onDispatch?.(jobId)}
-                  progressText={dispatchingJobId === jobId ? dispatchProgressText : undefined}
+                  progressText={dispatchProgressText}
                 />
               )}
               {(status === "Queued" || status === "Assigned") && onSchedule && (
@@ -547,7 +549,7 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
           {...(ariaRowIndexBase !== undefined ? { "aria-rowindex": ariaRowIndexBase + 1 } : {})}
         >
           <td aria-hidden="true" />
-          <td colSpan={7} className="px-2 pr-4 pb-2.5 pt-0.5">
+          <td colSpan={dispatchProgressText ? 6 : 7} className="px-2 pr-4 pb-2.5 pt-0.5">
             <div className="flex items-center gap-x-4 gap-y-1 flex-wrap">
               {projectName && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium bg-pf-accent/10 text-pf-accent border border-pf-accent/20">
@@ -598,6 +600,9 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
               ) : null}
             </div>
           </td>
+          {dispatchProgressText && (
+            <td className="px-2 pb-2.5 pt-0.5 text-xs text-pf-text-secondary">{dispatchProgressText}</td>
+          )}
         </tr>
       </tbody>
     );

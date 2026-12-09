@@ -116,7 +116,8 @@ describe("Queue view mode + collection renderers", () => {
     render(<QueueJobsCardView jobs={[createMockJob()]} dispatchingJobId="job-1" cancelingJobId="job-1" />);
     const start = screen.getByRole("button", { name: /^Start print .*Starting\.\.\./ });
     expect(start).toBeDisabled();
-    expect(start).toHaveTextContent("Starting...");
+    expect(start).toHaveTextContent(/^$/);
+    expect(screen.getByText("Starting...")).toBeVisible();
     expect(screen.getByRole("button", { name: /^Cancel benchy/ })).toBeDisabled();
   });
 
