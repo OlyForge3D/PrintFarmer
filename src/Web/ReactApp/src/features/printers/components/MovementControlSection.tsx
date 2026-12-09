@@ -324,6 +324,7 @@ export function MovementControlSection({
         movementSupportStatus={movementSupportStatus}
         movementUnavailable={movementUnavailable}
         backend={backend}
+        showUnsupported={layout === 'sidebar'}
       />
     </div>
   );

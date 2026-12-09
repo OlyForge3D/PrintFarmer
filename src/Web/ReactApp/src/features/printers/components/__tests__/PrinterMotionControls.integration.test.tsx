@@ -439,9 +439,15 @@ describe.each<Surface>(["detail", "sidebar"])(
       for (const field of screen.getAllByRole('spinbutton', { name: /absolute target/ })) expect(field).toBeDisabled();
     });
 
-    it('disables Home and motion when the printer does not expose a movement endpoint', () => {
+    it.each(['Guided', 'Expert'] as const)('disables unsupported motion without card warning copy in %s mode', mode => {
+      accountMode = mode;
       render(<Controls surface={surface} movement={false} overrides={{ backend: PrinterBackend.PrusaLink }} />);
-      expect(screen.getByText("Remote Home and jog controls are not supported by this printer's API. Use the printer's physical controls.")).toBeVisible();
+      const warning = screen.queryByText("Remote Home and jog controls are not supported by this printer's API. Use the printer's physical controls.");
+      if (surface === 'detail') {
+        expect(warning).not.toBeInTheDocument();
+      } else {
+        expect(warning).toBeVisible();
+      }
       for (const button of screen.getAllByRole('button', { name: /Home all axes|Home X\/Y|Home Z|Jog [XYZ]/ })) {
         expect(button).toBeDisabled();
         fireEvent.click(button);
