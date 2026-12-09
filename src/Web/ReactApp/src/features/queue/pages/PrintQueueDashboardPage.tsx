@@ -98,6 +98,8 @@ export function PrintQueueDashboardPage() {
     printerId: string;
     printerName: string | null;
     jobId: string;
+    dispatchAttemptId: string;
+    blockedJobName?: string;
   } | null>(null);
   const [bedClearPrompt, setBedClearPrompt] = useState<BedClearPrompt | null>(null);
   const [isConfirmingBedClear, setIsConfirmingBedClear] = useState(false);
@@ -243,6 +245,7 @@ export function PrintQueueDashboardPage() {
       printerId: required.printerId,
       printerName: required.printerName ?? null,
       jobId: required.jobId ?? jobId,
+      dispatchAttemptId: required.dispatchAttemptId,
     });
     return true;
   }, []);
@@ -511,7 +514,13 @@ export function PrintQueueDashboardPage() {
       // Refresh first: invalidateQueue clears the error banner synchronously,
       // so it must run before any dispatch failure message is shown.
       void invalidateQueue();
-      if (result.kind === "reconciliation") {
+      if (result.kind === "conflict" && result.recovery) {
+        setRecoveryTarget({
+          ...result.recovery,
+          blockedJobName: result.recovery.jobId !== jobId ? target.jobName || 'The selected job' : undefined,
+        });
+        return;
+      } else if (result.kind === "reconciliation") {
         setError(
           result.dispatch.errorDetail ??
             "The backend outcome is unknown. The attempt remains fenced while reconciliation runs."
@@ -1028,6 +1037,8 @@ export function PrintQueueDashboardPage() {
           printerId={recoveryTarget.printerId}
           printerName={recoveryTarget.printerName}
           jobId={recoveryTarget.jobId}
+          dispatchAttemptId={recoveryTarget.dispatchAttemptId}
+          blockedJobName={recoveryTarget.blockedJobName}
           onReleased={() => void invalidateQueue()}
           onClose={() => setRecoveryTarget(null)}
         />

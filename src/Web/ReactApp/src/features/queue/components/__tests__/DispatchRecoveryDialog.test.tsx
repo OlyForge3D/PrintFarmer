@@ -26,7 +26,7 @@ vi.mock('sonner', () => ({ toast: toastMock }));
 const PRINTER_ID = '11111111-1111-1111-1111-111111111111';
 const JOB_ID = '22222222-2222-2222-2222-222222222222';
 const ATTEMPT_ID = '33333333-3333-3333-3333-333333333333';
-const CHECKBOX_LABEL = 'I checked Voron 2.4 and it is not printing this job';
+const CHECKBOX_LABEL = 'I checked Voron 2.4 and it is idle';
 
 function reconciliation(overrides: Partial<DispatchReconciliation> = {}): DispatchReconciliation {
   return {
@@ -34,6 +34,8 @@ function reconciliation(overrides: Partial<DispatchReconciliation> = {}): Dispat
     printerName: 'Voron 2.4',
     hasIndeterminateClaim: true,
     jobId: JOB_ID,
+    jobName: 'First plate',
+    canMarkFinished: true,
     dispatchAttemptId: ATTEMPT_ID,
     claimRevision: 7,
     senderSettled: true,
@@ -54,6 +56,7 @@ function renderDialog(queryClient = new QueryClient({ defaultOptions: { queries:
       printerId={PRINTER_ID}
       printerName="Fallback"
       jobId={JOB_ID}
+      dispatchAttemptId={ATTEMPT_ID}
       onClose={onClose}
       onReleased={onReleased}
     />,
@@ -67,7 +70,7 @@ describe('DispatchRecoveryDialog', () => {
     vi.clearAllMocks();
     apiMock.getDispatchReconciliation.mockResolvedValue({ reconciliation: reconciliation(), etag: '"rev-7"' });
     apiMock.recoverDispatchClaim.mockResolvedValue(undefined);
-    apiMock.getQueueJob.mockResolvedValue({ id: JOB_ID, rowVersion: 'row-1' });
+    apiMock.getQueueJob.mockResolvedValue({ id: JOB_ID, rowVersion: 'row-1', status: 'Queued', blockedReasonCode: 'OperatorRecoveryRequired' });
     apiMock.cancelPrintQueueJob.mockResolvedValue(undefined);
   });
 
@@ -77,14 +80,47 @@ describe('DispatchRecoveryDialog', () => {
     expect(
       await screen.findByText("PrintFarmer can't confirm whether Voron 2.4 started this print.")
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("Check Voron 2.4. If it isn't printing, you can release it and cancel the job.")
-    ).toBeInTheDocument();
+    expect(screen.getByText('First plate')).toBeInTheDocument();
     expect(screen.getByLabelText(CHECKBOX_LABEL)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Keep waiting' })).toBeInTheDocument();
     for (const id of [PRINTER_ID, JOB_ID, ATTEMPT_ID]) {
       expect(document.body.textContent).not.toContain(id);
     }
+  });
+
+  it('requires sender isolation before marking the old copy finished without cancelling it', async () => {
+    let finishRecovery: () => void = () => { throw new Error('Recovery did not start'); };
+    apiMock.recoverDispatchClaim.mockImplementationOnce(() => new Promise<void>(resolve => { finishRecovery = resolve; }));
+    apiMock.getDispatchReconciliation.mockResolvedValue({
+      reconciliation: reconciliation({ senderSettled: false }), etag: '"rev-7"',
+    });
+    const user = userEvent.setup();
+    const { onReleased } = renderDialog();
+    const finish = await screen.findByRole('button', { name: 'Mark finished' });
+    await user.click(screen.getByLabelText(CHECKBOX_LABEL));
+    expect(finish).toBeDisabled();
+    await user.click(screen.getByLabelText(/original sender can no longer deliver/));
+    await user.click(finish);
+    expect(screen.getByRole('status')).toHaveTextContent('Recording one finished copy');
+    expect(finish).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Release printer and cancel job' })).toBeDisabled();
+    finishRecovery();
+    await waitFor(() => expect(onReleased).toHaveBeenCalledOnce());
+    expect(apiMock.recoverDispatchClaim).toHaveBeenCalledWith(PRINTER_ID, '"rev-7"', expect.any(String),
+      expect.objectContaining({ dispatchAttemptId: ATTEMPT_ID, claimRevision: 7, physicalCheckConfirmed: true,
+        completedPrintConfirmed: true, senderIsolationConfirmed: true }));
+    expect(apiMock.getQueueJob).not.toHaveBeenCalled();
+    expect(apiMock.cancelPrintQueueJob).not.toHaveBeenCalled();
+  });
+
+  it('refuses a replacement attempt, even for the same printer and job', async () => {
+    apiMock.getDispatchReconciliation.mockResolvedValue({
+      reconciliation: reconciliation({ dispatchAttemptId: 'replacement' }), etag: '"new"',
+    });
+    renderDialog();
+    expect(await screen.findByText('Voron 2.4 is no longer waiting on this print.')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Mark finished' })).not.toBeInTheDocument();
   });
 
   it('releases the printer then cancels the job only after the physical check is confirmed', async () => {

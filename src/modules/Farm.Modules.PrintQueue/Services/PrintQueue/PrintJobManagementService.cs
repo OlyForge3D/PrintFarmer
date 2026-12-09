@@ -1608,6 +1608,26 @@ public class PrintJobManagementService(
 
             if (!claimResult.Success || claimResult.Attempt is null)
             {
+                if (claimResult.ErrorCode == "printer_physical_control_in_flight" && _appDbContext is not null)
+                {
+                    var owner = await (
+                        from state in _appDbContext.PrinterDispatchStates.AsNoTracking()
+                        join attempt in _appDbContext.QueueDispatchAttempts.AsNoTracking()
+                            on state.ActiveDispatchAttemptId equals attempt.Id
+                        where state.PrinterId == job.AssignedPrinterId && attempt.PrinterId == state.PrinterId &&
+                              state.PhysicalControlOperation == "start" && state.PhysicalControlCommandId == attempt.Id &&
+                              state.PhysicalControlAttemptId == attempt.Id && state.ActiveJobId == attempt.PrintJobId &&
+                              attempt.PrintJobId.HasValue && attempt.Outcome == DispatchAttemptOutcome.Unknown &&
+                              attempt.RequiresReconciliation
+                        select new { attempt.PrintJobId, AttemptId = attempt.Id })
+                        .SingleOrDefaultAsync(cancellationToken);
+                    if (owner?.PrintJobId is Guid ownerJobId)
+                    {
+                        throw new QueueDispatchReconciliationRequiredException(
+                            ownerJobId, job.AssignedPrinterId.Value, job.AssignedPrinter.Name, owner.AttemptId);
+                    }
+                }
+
                 if (claimResult.CurrentFilamentCheck is not null &&
                     claimResult.CurrentFilamentCheckVersion is { Length: > 0 })
                 {
@@ -4468,7 +4488,7 @@ public class PrintJobManagementService(
             if (operation is "cancel" or "abort" &&
                 attempt.Outcome == DispatchAttemptOutcome.Unknown &&
                 attempt.RequiresReconciliation &&
-                string.IsNullOrWhiteSpace(attempt.BackendJobId))
+                (string.IsNullOrWhiteSpace(attempt.BackendJobId) || attempt.BackendSenderSettledAtUtc is null))
             {
                 string? printerName = await _appDbContext.Printers
                     .AsNoTracking()

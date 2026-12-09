@@ -62,6 +62,7 @@ import {
   QueuedPrintJobDto,
   MoveQueuedJobPositionRequest,
   DispatchClientResult,
+  DispatchReconciliationRequiredError,
   QueueHistoryPageDto,
   QueueOverviewDto,
   QueueStatsDto,
@@ -273,6 +274,8 @@ export type { PfRequestConfig } from "@/services/api/httpClient";
 /** Revision fields of GET /job-queue/{id} (backend JobQueuePrintJobDto). */
 export interface QueueJobRevisions {
   id: string;
+  status?: string;
+  blockedReasonCode?: string | null;
   rowVersion?: string | null;
   dispatchStateRowVersion?: string | null;
   assignedPrinterId?: string | null;
@@ -2828,6 +2831,7 @@ export class ApiClient {
     if (!axios.isAxiosError(error) || error.response?.status !== 400) {
       return undefined;
     }
+
     const body = error.response.data as {
       errorCode?: unknown;
       detail?: unknown;
@@ -2843,6 +2847,18 @@ export class ApiClient {
       detail: typeof body.detail === "string" ? body.detail : undefined,
       observedPrinterState:
         typeof body.observedPrinterState === "string" ? body.observedPrinterState : undefined,
+    };
+  }
+
+  private static recoveryConflict(response: AxiosResponse): DispatchClientResult | undefined {
+    const body: Partial<DispatchReconciliationRequiredError> | null = response.data;
+    if (response.status !== 409 || body?.error !== 'dispatch_reconciliation_required' ||
+        typeof body.printerId !== 'string' || typeof body.jobId !== 'string' ||
+        typeof body.dispatchAttemptId !== 'string' || typeof body.detail !== 'string') return undefined;
+    const { error, detail, jobId, printerId, dispatchAttemptId } = body;
+    return {
+      kind: 'conflict', httpStatus: 409, errorCode: error, detail,
+      recovery: { error, detail, jobId, printerId, dispatchAttemptId, printerName: body.printerName ?? null },
     };
   }
 
@@ -3049,6 +3065,8 @@ export class ApiClient {
       };
     }
 
+    const recovery = ApiClient.recoveryConflict(response);
+    if (recovery) return recovery;
     const body = response.data as {
       error?: string;
       detail?: string;
@@ -3124,6 +3142,8 @@ export class ApiClient {
       };
     }
 
+    const recovery = ApiClient.recoveryConflict(response);
+    if (recovery) return recovery;
     const body = response.data as {
       error?: string;
       detail?: string;

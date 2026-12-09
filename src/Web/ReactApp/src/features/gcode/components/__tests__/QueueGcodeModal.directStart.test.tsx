@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueueGcodeModal } from '@/features/gcode/components/QueueGcodeModal';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { GcodeFile } from '@/types/api';
 
 const { api, enqueue } = vi.hoisted(() => ({
@@ -9,6 +10,8 @@ const { api, enqueue } = vi.hoisted(() => ({
     getFilaments: vi.fn(),
     dispatchPrintQueueJob: vi.fn(),
     getPrinter: vi.fn(),
+    getDispatchReconciliation: vi.fn(),
+    recoverDispatchClaim: vi.fn(),
   },
   enqueue: vi.fn(),
 }));
@@ -74,6 +77,28 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
     expect(screen.queryByText(/No Spool Loaded|Material Mismatch/i)).not.toBeInTheDocument();
     expect(await screen.findByText('Print job dispatched to printer')).toBeInTheDocument();
   });
+
+  it('recovers the blocking copy without enqueueing or dispatching the new print again', async () => {
+      const owner = { printerId: 'printer-1', printerName: 'Printer 1', jobId: 'old-job', dispatchAttemptId: 'old-attempt' };
+      api.dispatchPrintQueueJob.mockResolvedValue({ kind: 'conflict', recovery: owner });
+      api.getDispatchReconciliation.mockResolvedValue({ reconciliation: { ...owner, jobName: 'Previous plate',
+        hasIndeterminateClaim: true, senderSettled: true, recoveryPermission: true, canMarkFinished: true, claimRevision: 7 }, etag: '"7"' });
+      await act(async () => {
+        render(<QueryClientProvider client={new QueryClient()}><QueueGcodeModal file={file} isOpen onClose={vi.fn()} /></QueryClientProvider>);
+      });
+      fireEvent.click(screen.getByLabelText('Auto-assign best available printer (recommended)'));
+      fireEvent.change(screen.getByLabelText('Select printer for benchy.gcode'), { target: { value: 'printer-1' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
+      expect(await screen.findByText('Previous plate')).toBeInTheDocument();
+      expect(screen.getByRole('dialog')).toHaveTextContent('benchy.gcode was not started');
+      fireEvent.click(screen.getByLabelText('I checked Printer 1 and it is idle'));
+      fireEvent.click(screen.getByRole('button', { name: 'Mark finished' }));
+      expect(await screen.findByRole('button', { name: /Start Print Now/ })).toBeEnabled();
+      expect(api.recoverDispatchClaim).toHaveBeenCalledWith('printer-1', '"7"', expect.any(String),
+        expect.objectContaining({ dispatchAttemptId: 'old-attempt', completedPrintConfirmed: true }));
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(api.dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+    });
 
   it('shows the start failure and re-enables Start Print Now when dispatch is rejected after queueing', async () => {
     api.dispatchPrintQueueJob.mockResolvedValue({
