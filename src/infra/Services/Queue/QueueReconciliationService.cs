@@ -64,7 +64,7 @@ public sealed class QueueReconciliationService(
             {
                 await ReconcileStaleAttemptsAsync(stoppingToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
@@ -96,8 +96,10 @@ public sealed class QueueReconciliationService(
             .Where(a =>
                 a.Outcome == DispatchAttemptOutcome.InProgress &&
                 a.ClaimedAtUtc < staleCutoff &&
+                (a.BackendCallPhase != DispatchBackendCallPhase.BackendCall || a.BackendCallStartedAtUtc < staleCutoff) &&
                 a.PrintJob != null &&
                 a.PrintJob.Status == PrintJobStatus.Starting)
+            .OrderBy(a => a.ClaimedAtUtc)
             .Take(20)
             .ToListAsync(ct);
 
@@ -109,6 +111,7 @@ public sealed class QueueReconciliationService(
                 a.RequiresReconciliation &&
                 a.PrintJob != null &&
                 a.PrintJob.Status == PrintJobStatus.Starting)
+            .OrderBy(a => a.LastReconciledAtUtc ?? a.ClaimedAtUtc)
             .Take(20)
             .ToListAsync(ct);
 
@@ -118,7 +121,8 @@ public sealed class QueueReconciliationService(
             .Where(a =>
                 a.PrintJobId == null &&
                 a.Outcome == DispatchAttemptOutcome.InProgress &&
-                a.ClaimedAtUtc < staleCutoff)
+                a.ClaimedAtUtc < staleCutoff &&
+                (a.BackendCallPhase != DispatchBackendCallPhase.BackendCall || a.BackendCallStartedAtUtc < staleCutoff))
             .Take(20)
             .ToListAsync(ct);
 
@@ -286,15 +290,25 @@ public sealed class QueueReconciliationService(
             return;
         }
 
-        bool unresolvedStartMayReconcile =
-            string.Equals(
-                activeState.PhysicalControlOperation,
-                "start",
-                StringComparison.Ordinal) &&
+        bool ownsStartBarrier = activeState.PhysicalControlCommandId == attempt.Id &&
+            activeState.PhysicalControlAttemptId == attempt.Id &&
+            string.Equals(activeState.PhysicalControlOperation, "start", StringComparison.Ordinal);
+        if (ownsStartBarrier &&
+            attempt.Outcome == DispatchAttemptOutcome.InProgress &&
+            attempt.BackendCallPhase == DispatchBackendCallPhase.BackendCall &&
+            attempt.BackendCallStartedAtUtc < _timeProvider.GetUtcNow().UtcDateTime - StaleAttemptAge)
+        {
+            // Age proves only that no response was persisted. Make the claim recoverable
+            // before a possibly slow probe, without asserting sender cessation or replaying I/O.
+            MarkRequiresReconciliation(attempt, "No start response was recorded before the reconciliation deadline.");
+            activeState.PhysicalControlRequiresReconciliation = true;
+            await db.SaveChangesAsync(ct);
+        }
+
+        bool unresolvedStartMayReconcile = ownsStartBarrier &&
             attempt.BackendCallPhase == DispatchBackendCallPhase.AwaitingReconciliation;
         bool hasOutstandingControl =
             (activeState.PhysicalControlCommandId.HasValue &&
-             activeState.PhysicalControlAttemptId == attempt.Id &&
              !unresolvedStartMayReconcile) ||
             await db.QueueDispatchOutbox
                 .AsNoTracking()
@@ -326,6 +340,14 @@ public sealed class QueueReconciliationService(
         // Query the authoritative backend for the current printer state.
         BackendReconciliationOutcome outcome = await QueryBackendOutcomeAsync(
             printersSvc, attempt, ct);
+        if (unresolvedStartMayReconcile && activeState.PhysicalControlRequiresReconciliation &&
+            attempt.BackendSenderSettledAtUtc is null)
+        {
+            // A live sender could still submit after this observation, even if the
+            // backend is currently idle or has a matching file from another submission.
+            outcome = BackendReconciliationOutcome.BackendIndeterminate;
+        }
+
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
         activeState.Revision = Math.Max(1, activeState.Revision) + 1;
@@ -1197,7 +1219,7 @@ public sealed class QueueReconciliationService(
             // Idle backend, every exact identity was authoritatively absent.
             return BackendReconciliationOutcome.AbsentFromBackend;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }

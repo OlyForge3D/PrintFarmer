@@ -19,8 +19,10 @@ export interface DispatchRecoveryDialogProps {
   printerId: string;
   /** Name known to the caller; the reconciliation resource's name wins when present. */
   printerName?: string | null;
-  /** Job the operator tried to cancel; the claim's own job wins when present. */
+  /** Identity observed at the entry point; never recover a replacement claim. */
   jobId?: string | null;
+  dispatchAttemptId?: string | null;
+  blockedJobName?: string;
   onClose: () => void;
   /** Called after the printer was released (whether or not the follow-up cancel succeeded). */
   onReleased?: () => void;
@@ -50,6 +52,8 @@ export function DispatchRecoveryDialog({
   printerId,
   printerName,
   jobId,
+  dispatchAttemptId,
+  blockedJobName,
   onClose,
   onReleased,
 }: DispatchRecoveryDialogProps) {
@@ -62,14 +66,17 @@ export function DispatchRecoveryDialog({
     error: loadError,
     refetch,
   } = useDispatchReconciliation(printerId, isOpen, openNonce);
-  const [checked, setChecked] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [physicalVersion, setPhysicalVersion] = useState('');
+  const [isolationVersion, setIsolationVersion] = useState('');
+  const [pendingAction, setPendingAction] = useState<'finish' | 'release' | null>(null);
+  const submitting = pendingAction !== null;
   const [error, setError] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState('');
 
   useEffect(() => {
     if (isOpen) {
-      setChecked(false);
+      setPhysicalVersion('');
+      setIsolationVersion('');
       setError(null);
       setIdempotencyKey(generateUUID());
       setOpenNonce(generateUUID());
@@ -80,62 +87,88 @@ export function DispatchRecoveryDialog({
 
   const reconciliation = data?.reconciliation;
   const name = reconciliation?.printerName || printerName || FALLBACK_PRINTER_NAME;
-  const claimJobId = reconciliation?.jobId ?? jobId ?? null;
+  const claimJobId = reconciliation?.jobId;
   const canRecover = reconciliation?.recoveryPermission === true;
-  const hasClaim = reconciliation?.hasIndeterminateClaim === true;
+  const hasClaim = reconciliation?.hasIndeterminateClaim === true &&
+    reconciliation.printerId === printerId && reconciliation.dispatchAttemptId === dispatchAttemptId &&
+    (claimJobId ?? null) === (jobId ?? null) && !!dispatchAttemptId;
+  const version = hasClaim && data?.etag ? `${dispatchAttemptId}:${reconciliation.claimRevision}:${data.etag}` : '';
+  const needsIsolation = reconciliation?.senderSettled !== true;
+  const checked = !!version && physicalVersion === version;
+  const isolated = !!version && isolationVersion === version;
+  const ready = canRecover && checked && (!needsIsolation || isolated) && !submitting;
+  const canMarkFinished = !!claimJobId && reconciliation?.canMarkFinished === true;
 
-  const handleRelease = async () => {
-    if (!reconciliation?.dispatchAttemptId || reconciliation.claimRevision == null || !data) return;
-    setSubmitting(true);
+  const handleRelease = async (finished: boolean) => {
+    if (!ready || !reconciliation?.dispatchAttemptId || reconciliation.claimRevision == null || !data ||
+        (finished && !canMarkFinished)) return;
+    setPendingAction(finished ? 'finish' : 'release');
     setError(null);
     try {
       await apiClient.recoverDispatchClaim(printerId, data.etag, idempotencyKey, {
         dispatchAttemptId: reconciliation.dispatchAttemptId,
         claimRevision: reconciliation.claimRevision,
         physicalCheckConfirmed: true,
-        senderIsolationConfirmed: false,
-        clientReportedAtUtc: new Date().toISOString(),
+        senderIsolationConfirmed: needsIsolation && isolated,
+        ...(finished && { completedPrintConfirmed: true }),
       });
     } catch (err) {
       setError(recoveryFailureMessage(err, name));
+      setPhysicalVersion('');
+      setIsolationVersion('');
       setIdempotencyKey(generateUUID());
-      setSubmitting(false);
       await queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
+      setPendingAction(null);
       return;
     }
 
     try {
-      if (claimJobId) {
+      if (finished) {
+        toast.success(`One copy marked finished on ${name}. Check the bed before another start.`);
+      } else if (claimJobId) {
         const job = await apiClient.getQueueJob(claimJobId);
-        if (!job.rowVersion) throw new Error('Refresh the queue and cancel the job again.');
+        if (job.id !== claimJobId || !job.rowVersion || job.status !== 'Queued' ||
+            job.blockedReasonCode !== 'OperatorRecoveryRequired') {
+          throw new Error('The recovered job changed. Review it in the queue.');
+        }
         await apiClient.cancelPrintQueueJob(claimJobId, job.rowVersion);
+        toast.success(`Released ${name} and cancelled the job`);
+      } else {
+        toast.success(`Released ${name}`);
       }
-      toast.success(`Released ${name} and cancelled the job`);
     } catch (err) {
       toast.error(`Released ${name}, but failed to cancel the job: ${mutationErrorMessage(err, 'Unknown error')}`);
     } finally {
-      setSubmitting(false);
       await queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
+      setPendingAction(null);
       onReleased?.();
       onClose();
     }
   };
 
-  const title = `PrintFarmer can't confirm whether ${name} started this print.`;
+  const title = blockedJobName ? `Resolve the previous print on ${name}` :
+    `PrintFarmer can't confirm whether ${name} started this print.`;
+  const pendingText = pendingAction === 'finish' ? 'Recording one finished copy…' :
+    pendingAction === 'release' ? 'Releasing the printer…' : '';
 
   const footer = (
-    <div className="flex flex-wrap justify-end gap-2">
+    <div className="flex flex-wrap justify-end gap-2 [&_button]:min-h-11">
+      <span className="sr-only" role="status">{pendingText}</span>
       <Button variant="secondary" onClick={onClose} disabled={submitting}>
         Keep waiting
       </Button>
+      {hasClaim && canRecover && canMarkFinished && (
+        <Button variant="primary" onClick={() => void handleRelease(true)} disabled={!ready}>
+          {pendingAction === 'finish' ? pendingText : 'Mark finished'}
+        </Button>
+      )}
       {hasClaim && canRecover && (
         <Button
           variant="danger"
-          onClick={handleRelease}
-          loading={submitting}
-          disabled={!checked || submitting}
+          onClick={() => void handleRelease(false)}
+          disabled={!ready}
         >
-          Release printer and cancel job
+          {pendingAction === 'release' ? pendingText : claimJobId ? 'Release printer and cancel job' : 'Release printer'}
         </Button>
       )}
     </div>
@@ -159,17 +192,39 @@ export function DispatchRecoveryDialog({
     body = <p className="text-sm text-pf-text-primary">Ask an admin to release {name}.</p>;
   } else {
     body = (
-      <div className="space-y-4">
+      <div className="space-y-3 [&_label]:min-h-11 [&_label]:w-full">
+        {blockedJobName && (
+          <p className="break-words text-sm text-pf-text-primary">
+            <strong>{blockedJobName}</strong> was not started. It will stay queued.
+          </p>
+        )}
         <p className="text-sm text-pf-text-primary">
-          Check {name}. If it isn&apos;t printing, you can release it and cancel the job.
+          {reconciliation.jobName && <>{blockedJobName ? 'Previous job' : 'Job to check'}: <strong className="break-words">{reconciliation.jobName}</strong>. </>}
+          Check {name} in person. {canMarkFinished && 'Mark finished records one copy. '}
+          {claimJobId && 'Release and cancel applies only to this job. '}Neither action starts another print.
         </p>
         <Checkbox
           id={CHECKBOX_ID}
-          label={`I checked ${name} and it is not printing this job`}
+          label={`I checked ${name} and it is idle`}
           checked={checked}
           disabled={submitting}
-          onChange={(event) => setChecked(event.target.checked)}
+          onChange={(event) => setPhysicalVersion(event.target.checked ? version : '')}
         />
+        {needsIsolation && (
+          <div className="space-y-2">
+            <p className="text-sm text-pf-text-secondary">
+              The original start request may still arrive. Closing this page does not stop it.
+              If you cannot verify the sending process has stopped, keep waiting.
+            </p>
+            <Checkbox
+              id="dispatch-recovery-sender-isolation"
+              label="I verified the original sender can no longer deliver this start"
+              checked={isolated}
+              disabled={submitting}
+              onChange={(event) => setIsolationVersion(event.target.checked ? version : '')}
+            />
+          </div>
+        )}
         {error && <Alert variant="error">{error}</Alert>}
       </div>
     );

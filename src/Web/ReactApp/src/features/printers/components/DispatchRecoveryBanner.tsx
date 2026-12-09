@@ -20,9 +20,9 @@ export function DispatchRecoveryBanner({
 }: DispatchRecoveryBannerProps) {
   const queryClient = useQueryClient();
   const claim = useStuckDispatchClaim(printerId, autoDispatchState);
-  const [open, setOpen] = useState(false);
+  const [openedClaim, setOpenedClaim] = useState<typeof claim>();
 
-  if (!claim && !open) return null;
+  if (!claim && !openedClaim) return null;
 
   const name = claim?.printerName || printerName || 'this printer';
 
@@ -39,7 +39,7 @@ export function DispatchRecoveryBanner({
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => setOpen(true)}
+            onClick={() => setOpenedClaim(claim)}
             aria-label={`Resolve ${name}`}
           >
             Resolve
@@ -47,11 +47,12 @@ export function DispatchRecoveryBanner({
         </div>
       )}
       <DispatchRecoveryDialog
-        isOpen={open}
+        isOpen={!!openedClaim}
         printerId={printerId}
         printerName={name}
-        jobId={claim?.jobId}
-        onClose={() => setOpen(false)}
+        jobId={openedClaim?.jobId}
+        dispatchAttemptId={openedClaim?.dispatchAttemptId}
+        onClose={() => setOpenedClaim(undefined)}
         onReleased={() => {
           void queryClient.invalidateQueries({ queryKey: ['auto-dispatch'] });
           void queryClient.invalidateQueries({ queryKey: queryKeys.printers });

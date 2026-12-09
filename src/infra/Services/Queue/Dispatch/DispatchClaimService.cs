@@ -918,6 +918,7 @@ public sealed class DispatchClaimService(
             return false;
         }
 
+        await _db.Entry(attempt).ReloadAsync(ct);
         if (attempt.Outcome == DispatchAttemptOutcome.Accepted ||
             attempt.BackendCallPhase is DispatchBackendCallPhase.Accepted or
                 DispatchBackendCallPhase.PostAccept)
@@ -944,6 +945,7 @@ public sealed class DispatchClaimService(
             await LoadPendingTerminalControlIntentAsync(attempt, ct);
 
         attempt.Outcome = DispatchAttemptOutcome.FailedBeforeStart;
+        attempt.RequiresReconciliation = false;
         attempt.ErrorCode = errorCode;
         attempt.ErrorDetail = RedactedFailureDetail(errorCode);
         attempt.IsRetryable =
@@ -1127,6 +1129,7 @@ public sealed class DispatchClaimService(
             return false;
         }
 
+        await _db.Entry(attempt).ReloadAsync(ct);
         PrinterDispatchState? dispatchState = await LoadActiveAttemptStateAsync(attempt, ct);
         if (dispatchState is null)
         {
@@ -1141,6 +1144,8 @@ public sealed class DispatchClaimService(
         DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
 
         attempt.Outcome = DispatchAttemptOutcome.Accepted;
+        attempt.RequiresReconciliation = false;
+        attempt.ErrorDetail = null;
         attempt.BackendAcceptedAtUtc = nowUtc;
         attempt.BackendCallPhase = DispatchBackendCallPhase.Accepted;
         attempt.BackendResponseAtUtc = nowUtc;
@@ -1256,6 +1261,7 @@ public sealed class DispatchClaimService(
             return false;
         }
 
+        await _db.Entry(attempt).ReloadAsync(ct);
         if (attempt.Outcome == DispatchAttemptOutcome.Accepted ||
             attempt.BackendCallPhase is DispatchBackendCallPhase.Accepted or
                 DispatchBackendCallPhase.PostAccept)

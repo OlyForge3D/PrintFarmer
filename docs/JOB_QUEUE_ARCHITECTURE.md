@@ -392,9 +392,10 @@ retry, stale-lease cleanup, or alternative dispatch path:
    a current printer/dispatch revision. This is intentionally the existing
    farm-wide, administrator-grantable reconciliation permission; no new
    printer-resource permission or role bypass is implied. The confirmation
-   names the exact printer, job, and attempt and requires an affirmative assertion equivalent to
-   "I physically checked this printer and confirm that this dispatch did not
-   start." A free-form note may add context but cannot replace the assertion.
+   is bound to the exact printer, job, and attempt. The operator must verify
+   the printer is idle. If the sender is not known to have settled, the operator
+   must also verify it can no longer deliver the original start. Closing the
+   browser or observing idle telemetry is not sufficient.
 3. The API re-reads the claim under its database fence immediately before
    accepting the assertion. It accepts only the still-indeterminate attempt
    identified by the submitted revision. A changed, terminal, or already
@@ -431,7 +432,7 @@ The durable read and write contract is a printer-scoped reconciliation resource:
 
 - `GET /api/dispatch/{printerId}/reconciliation` returns the current
   indeterminate claim (or an explicit empty result) with `printerId`,
-  `printerName`, `jobId`, `dispatchAttemptId`, `claimRevision`, `claimAgeSeconds`,
+  `printerName`, `jobId`, `jobName`, `canMarkFinished`, `dispatchAttemptId`, `claimRevision`, `claimAgeSeconds`,
   `claimedAtUtc`, `lastReconciledAtUtc`, redacted `lastEvidence`, string
   `outcome`, string `escalationLevel`, `recoveryPermission`, and
   `recoveryAuditId` when recovery has settled. It emits the opaque current claim
@@ -455,6 +456,12 @@ The durable read and write contract is a printer-scoped reconciliation resource:
   the key with a different body or scope returns `409`; a new key must pass
   the `If-Match` check. A successful new request returns `200` with the
   resulting reconciliation resource and `recoveryAuditId`.
+  When the operator verifies this particular copy physically finished, the UI
+  submits `completedPrintConfirmed: true` and, if required, `senderIsolationConfirmed: true`.
+  This credits exactly one copy; any remaining copies stay queued and blocked.
+  The attempt is `OperatorRecovered`, not backend-accepted. Completion emits no
+  hardware command. Bed clearance is still required. If a new start opened
+  this dialog, it targets only the older claim and never retries the new start.
 - `GET /api/dispatch/{printerId}/reconciliation/audit/{auditId}` returns the
   authorized, redacted immutable recovery-evidence record, including
   `auditId`, `printerId`, `jobId`, `dispatchAttemptId`, `claimRevision`,
@@ -564,6 +571,14 @@ resolves the open points of the contract above as follows:
   resources return `404`.
 
 #### Operator escape hatch from cancel and abort
+
+An owning `start` barrier with no persisted outcome is eligible after ten
+minutes **from backend-call entry**, on the next two-minute scan. The scanner
+marks it indeterminate before probing the printer. Age, an offline/idle
+transition, or a filename match does not prove that the sender stopped.
+Without that proof the start stays fenced until the original sender records its
+outcome or an authorized operator confirms isolation. Recovery clears old
+bed-clear consent; it does not dispatch the next job.
 
 A cancel or abort requested while the job's dispatch claim is still
 indeterminate (`Starting`, backend outcome unknown) cannot converge on its own:
