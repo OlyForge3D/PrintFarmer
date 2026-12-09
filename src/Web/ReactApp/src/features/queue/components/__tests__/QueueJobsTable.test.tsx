@@ -290,8 +290,7 @@ describe("QueueJobsTable Component", () => {
 
     render(<QueueJobsTable jobs={mockJobs} {...mockHandlers} />);
 
-    const cancelButtons = screen.getAllByText("Cancel");
-    fireEvent.click(cancelButtons[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel test-print.gcode on Printer 1 Queued" }));
 
     expect(onCancel).toHaveBeenCalledWith("job-1");
   });
@@ -321,11 +320,7 @@ describe("QueueJobsTable Component", () => {
       "Cancel another-print.gcode on Printer 1 Printing",
     );
 
-    // Visible label must stay concise — only the accessible name is qualified.
-    expect(cancelButtons[0]).toHaveTextContent("Cancel");
-    expect(cancelButtons[0]).not.toHaveTextContent("test-print.gcode");
-    expect(cancelButtons[1]).toHaveTextContent("Cancel");
-    expect(cancelButtons[1]).not.toHaveTextContent("another-print.gcode");
+    for (const button of cancelButtons) expect(button).toHaveTextContent(/^$/);
 
     const abortButton = screen.getByRole("button", {
       name: "Abort another-print.gcode on Printer 1 Printing",
@@ -339,12 +334,9 @@ describe("QueueJobsTable Component", () => {
     ).toHaveTextContent("Pause");
   });
 
-  it.each([
-    { status: "Queued", visible: "Start Print", labelPrefix: "Start print" },
-    { status: "Assigned", visible: "Start Print", labelPrefix: "Start print" },
-  ])(
-    "qualifies the Start Print accessible name for a $status job without changing its visible label",
-    ({ status, visible, labelPrefix }) => {
+  it.each(["Queued", "Assigned"])(
+    "names the start glyph for a %s job",
+    (status) => {
       const job = createMockJob({
         job: { ...createMockJob().job, status },
       });
@@ -352,14 +344,13 @@ describe("QueueJobsTable Component", () => {
       render(<QueueJobsTable jobs={[job]} onCancel={vi.fn()} />);
 
       const button = screen.getByRole("button", {
-        name: `${labelPrefix} test-print.gcode on Printer 1 ${status}`,
+        name: `Start print test-print.gcode on Printer 1 ${status}`,
       });
-      expect(button).toHaveTextContent(visible);
-      expect(button).not.toHaveTextContent("test-print.gcode");
+      expect(button).toHaveTextContent(/^$/);
     },
   );
 
-  it("qualifies the Schedule accessible name without changing its visible label", () => {
+  it("names the schedule glyph and explains it on keyboard focus", () => {
     const job = createMockJob({
       job: { ...createMockJob().job, status: "Queued" },
     });
@@ -371,8 +362,9 @@ describe("QueueJobsTable Component", () => {
     const button = screen.getByRole("button", {
       name: "Schedule test-print.gcode on Printer 1 Queued",
     });
-    expect(button).toHaveTextContent("Schedule");
-    expect(button).not.toHaveTextContent("test-print.gcode");
+    expect(button).toHaveTextContent(/^$/);
+    fireEvent.focus(button);
+    expect(button).toHaveAccessibleDescription("Schedule this job for a specific time");
   });
 
   it("qualifies the Pause and Abort accessible names for a Printing job without changing their visible labels", () => {
@@ -692,7 +684,7 @@ describe("QueueJobsTable Component", () => {
     onEdit.mockClear();
 
     // Enter on a child action control must NOT be hijacked into edit (WCAG 2.1.1).
-    const cancelButton = screen.getAllByText("Cancel")[0];
+    const cancelButton = screen.getAllByRole("button", { name: /^Cancel / })[0];
     fireEvent.keyDown(cancelButton, { key: "Enter" });
     expect(onEdit).not.toHaveBeenCalled();
   });

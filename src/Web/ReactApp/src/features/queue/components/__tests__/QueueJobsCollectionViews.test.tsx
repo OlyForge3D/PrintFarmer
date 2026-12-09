@@ -92,6 +92,34 @@ describe("Queue view mode + collection renderers", () => {
     expect(onCancel).toHaveBeenCalledWith("job-1");
   });
 
+  it("activates each named card glyph from the keyboard without opening job details", async () => {
+    const user = userEvent.setup();
+    const onEdit = vi.fn();
+    const handlers = { onDispatch: vi.fn(), onSchedule: vi.fn(), onCancel: vi.fn() };
+    render(<QueueJobsCardView jobs={[createMockJob()]} onEdit={onEdit} {...handlers} />);
+
+    screen.getByRole("combobox", { name: "Job priority" }).focus();
+    for (const [action, handler] of [
+      ["Start print", handlers.onDispatch], ["Schedule", handlers.onSchedule], ["Cancel", handlers.onCancel],
+    ] as const) {
+      const button = screen.getByRole("button", { name: `${action} benchy.gcode on Printer One Queued` });
+      expect(button).toHaveTextContent(/^$/);
+      await user.tab();
+      expect(button).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(handler).toHaveBeenCalledExactlyOnceWith("job-1");
+    }
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  it("shows dispatch feedback instead of the card glyph and disables pending actions", () => {
+    render(<QueueJobsCardView jobs={[createMockJob()]} dispatchingJobId="job-1" cancelingJobId="job-1" />);
+    const start = screen.getByRole("button", { name: /^Start print .*Starting\.\.\./ });
+    expect(start).toBeDisabled();
+    expect(start).toHaveTextContent("Starting...");
+    expect(screen.getByRole("button", { name: /^Cancel benchy/ })).toBeDisabled();
+  });
+
   it("supports both keyboard reorder buttons and restricts pointer drops to the same priority", async () => {
     const firstBase = createMockJob();
     const first = createMockJob({

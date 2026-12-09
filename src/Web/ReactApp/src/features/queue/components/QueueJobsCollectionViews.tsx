@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Button, ProgressBar, Select, Spinner } from "@/common/components/ui";
+import { Button, ProgressBar, Select } from "@/common/components/ui";
 import clsx from "clsx";
 import { AlertTriangle, Clock, DollarSign, FolderOpen, Layers, Palette, Timer } from "lucide-react";
 import type { QueuedPrintJobWithFileMetaDto } from "@/services/printQueueService";
 import { PrintJobPriority, type DispatchUploadProgressDto } from "@/types/api";
 import { QueueJobReorderControls } from "@/features/queue/components/QueueJobReorderControls";
+import { QueueJobActionButton } from "@/features/queue/components/QueueJobActionButton";
 import type { QueueReorderInteractions } from "@/features/queue/components/QueueJobReorderControls";
 
 const DUE_SOON_HOURS = 24;
@@ -78,6 +79,7 @@ function getStatusColor(status: string): string {
 
 function QueueJobActions({
   jobId,
+  jobContext,
   status,
   hasAssignedPrinter,
   dispatchingJobId,
@@ -91,6 +93,7 @@ function QueueJobActions({
   onSchedule,
 }: {
   jobId: string;
+  jobContext?: string;
   status: string;
   hasAssignedPrinter: boolean;
   dispatchingJobId: string | null;
@@ -117,36 +120,13 @@ function QueueJobActions({
   return (
     <div className="flex gap-1.5 flex-wrap">
       {(status === "Queued" || status === "Assigned") && hasAssignedPrinter && (
-        <Button
-          onClick={(e) => {
-            e.stopPropagation();
-            onDispatch?.(jobId);
-          }}
-          variant="primary"
-          size="sm"
-          disabled={dispatchingJobId === jobId}
-        >
-          {dispatchingJobId === jobId ? (
-            <span className="flex items-center gap-1">
-              <Spinner size="sm" />
-              {dispatchProgressText}
-            </span>
-          ) : (
-            "Start Print"
-          )}
-        </Button>
+        <QueueJobActionButton action="Start print" jobContext={jobContext}
+          onActivate={() => onDispatch?.(jobId)}
+          progressText={dispatchingJobId === jobId ? dispatchProgressText : undefined}
+        />
       )}
       {(status === "Queued" || status === "Assigned") && onSchedule && (
-        <Button
-          onClick={(e) => {
-            e.stopPropagation();
-            onSchedule(jobId);
-          }}
-          variant="subtle"
-          size="sm"
-        >
-          Schedule
-        </Button>
+        <QueueJobActionButton action="Schedule" jobContext={jobContext} onActivate={() => onSchedule(jobId)} />
       )}
       {status === "Printing" && (
         <Button
@@ -185,17 +165,10 @@ function QueueJobActions({
         </Button>
       )}
       {status !== "Completed" && status !== "Cancelled" && (
-        <Button
-          onClick={(e) => {
-            e.stopPropagation();
-            onCancel?.(jobId);
-          }}
-          variant="danger"
-          size="sm"
+        <QueueJobActionButton action="Cancel" jobContext={jobContext}
+          onActivate={() => onCancel?.(jobId)}
           disabled={cancelingJobId === jobId}
-        >
-          Cancel
-        </Button>
+        />
       )}
     </div>
   );
@@ -404,6 +377,7 @@ function QueueJobCommon({
             </Select>
             <QueueJobActions
               jobId={jobId}
+              jobContext={compact ? undefined : `${fileName} on ${printerName} ${status}`}
               status={status}
               hasAssignedPrinter={Boolean(jobWrapper.assignedPrinter)}
               dispatchingJobId={dispatchingJobId}
