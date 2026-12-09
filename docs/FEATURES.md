@@ -31,19 +31,26 @@ as a fleet filter. Bed editing and temperature controls remain available.
 ## Page Tours
 
 The Dashboard, Printers, Print Queue and Settings pages each have a guided
-tour. Use the **Take a tour of this page** button to replay a tour at any time,
-in either Printer Control Mode.
+tour. Select the **?** button next to the page title (labelled **Take a tour of
+this page** for assistive technology) to replay a tour at any time, in either
+Printer Control Mode.
 
 - **Guided mode**: each tour opens automatically on your first visit to that
-  page, at most once per account—not once per browser or device. A tour that
-  was opened and then interrupted (navigating away, closing it early) still
-  counts as shown.
+  page, at most once per account—not once per browser or device. The tour
+  counts as shown as soon as it starts opening, so one that is interrupted
+  (navigating away, closing it early) does not open again.
 - **Expert mode**: tours never open automatically.
+
+A first-visit tour waits for a later visit, without counting as shown, if you
+click or type on the page before it opens or if none of the page elements it
+highlights appear.
 
 PrintFarmer records only which tours your account has been shown. If your
 settings or that record cannot be loaded, the tour stays closed rather than
 risk reopening; the replay button still works. Browsers that dismissed a tour
-before this change continue to suppress it on that browser.
+before this change continue to suppress it on that browser. Because earlier
+versions remembered tours per browser, a Guided account may see each tour once
+more after upgrading, on the first browser without that earlier record.
 
 ## Location System
 

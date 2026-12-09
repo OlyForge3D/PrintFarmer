@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useCallback } from 'react';
 import { driver, type DriveStep, type Driver, type Config } from 'driver.js';
 import { apiClient } from '@/services/api';
 import { useUserSettings } from '@/features/settings/hooks/useUserSettings';
+import { getAuthEpoch } from '@/common/auth/authEpoch';
 
 export interface TourStepDefinition {
   element: string;
@@ -30,6 +31,13 @@ interface PageTourClaimResponse {
 }
 
 const AUTO_START_DELAY_MS = 500;
+// Targets can render after the page shell (lazy data, skeletons); wait up to ~10s for them.
+const TARGET_RETRY_INTERVAL_MS = 500;
+const TARGET_RETRY_LIMIT = 20;
+
+// Account+tour pairs this SPA session already resolved, so remounting a page does not
+// repeat the claim round trip. A full reload starts empty and asks the server again.
+const resolvedClaims = new Set<string>();
 
 // Pre-#4016 builds recorded tours as seen per browser. Honour that read-only so
 // existing users are not re-toured; the account claim is now the source of truth.
@@ -55,9 +63,12 @@ async function claimPageTour(tourId: PageTourId): Promise<boolean> {
  *
  * Guided accounts auto-open each tour at most once per account: the tour opens only
  * when the server confirms this request created the claim, so concurrent first visits
- * open it once and an interrupted tour still counts as presented. Expert accounts never
- * auto-open. Any loading or failure state fails closed (no auto-open). `startTour`
- * always replays the tour on demand, in either mode.
+ * open it once and an interrupted tour still counts as presented. The claim is only made
+ * once at least one tour target is visible and only if the user has not yet clicked or
+ * typed on the page, so a late-loading tour never steals focus mid-task; skipped visits
+ * leave the tour unclaimed for a later visit. Expert accounts never auto-open. Any
+ * loading or failure state fails closed (no auto-open). `startTour` always replays the
+ * tour on demand, in either mode.
  */
 export function usePageTour({
   tourId,
@@ -66,6 +77,7 @@ export function usePageTour({
 }: UsePageTourOptions): UsePageTourReturn {
   const driverRef = useRef<Driver | null>(null);
   const claimedTourRef = useRef<PageTourId | null>(null);
+  const interactedRef = useRef(false);
 
   const legacySeen = useMemo(() => hasLegacyTourSeen(tourId), [tourId]);
   const autoStartCandidate = autoStart && !legacySeen;
@@ -73,6 +85,7 @@ export function usePageTour({
   const shouldAutoStart = autoStartCandidate
     && settings.data !== undefined
     && settings.data.printerControlMode !== 'Expert';
+  const accountId = settings.data?.userId;
 
   const buildDriverSteps = useCallback((): DriveStep[] => {
     return steps
@@ -125,9 +138,25 @@ export function usePageTour({
   }, [buildDriverSteps]);
 
   const startTourRef = useRef(startTour);
+  const buildDriverStepsRef = useRef(buildDriverSteps);
   useEffect(() => {
     startTourRef.current = startTour;
-  }, [startTour]);
+    buildDriverStepsRef.current = buildDriverSteps;
+  }, [startTour, buildDriverSteps]);
+
+  // Any click or key press on the page means the user has started working; a first-visit
+  // tour that has not been claimed yet then waits for a later visit instead of interrupting.
+  useEffect(() => {
+    const markInteracted = () => {
+      interactedRef.current = true;
+    };
+    document.addEventListener('pointerdown', markInteracted, true);
+    document.addEventListener('keydown', markInteracted, true);
+    return () => {
+      document.removeEventListener('pointerdown', markInteracted, true);
+      document.removeEventListener('keydown', markInteracted, true);
+    };
+  }, []);
 
   // Claim, then auto-start on the account's first visit. React to `autoStart` flips
   // too so a same-page deep-link that adds `?field=` after mount can still cancel a
@@ -135,27 +164,47 @@ export function usePageTour({
   // claim is recorded inside the timer so a StrictMode effect replay cannot claim twice.
   useEffect(() => {
     if (!shouldAutoStart || claimedTourRef.current === tourId) return;
+    const claimKey = `${accountId ?? ''}:${tourId}`;
+    if (resolvedClaims.has(claimKey)) return;
 
     let active = true;
-    // Delay slightly to ensure DOM elements are rendered
-    const timer = setTimeout(() => {
-      if (claimedTourRef.current === tourId) return;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const tryClaim = () => {
+      if (!active || claimedTourRef.current === tourId || interactedRef.current) return;
+      // Never record a tour as presented while none of its targets is visible.
+      if (buildDriverStepsRef.current().length === 0) {
+        attempts += 1;
+        if (attempts < TARGET_RETRY_LIMIT) {
+          timer = setTimeout(tryClaim, TARGET_RETRY_INTERVAL_MS);
+        }
+        return;
+      }
+
       claimedTourRef.current = tourId;
+      const epochAtClaim = getAuthEpoch();
       claimPageTour(tourId).then(
         (claimed) => {
+          // A response that outlived a logout/login belongs to the previous identity.
+          if (getAuthEpoch() !== epochAtClaim) return;
+          resolvedClaims.add(claimKey);
           if (claimed && active) startTourRef.current();
         },
         () => {
           // Fail closed: without a confirmed claim the tour stays available via replay.
         },
       );
-    }, AUTO_START_DELAY_MS);
+    };
+
+    // Delay slightly to ensure DOM elements are rendered
+    timer = setTimeout(tryClaim, AUTO_START_DELAY_MS);
 
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [shouldAutoStart, tourId]);
+  }, [shouldAutoStart, tourId, accountId]);
 
   // Cleanup on unmount
   useEffect(() => {

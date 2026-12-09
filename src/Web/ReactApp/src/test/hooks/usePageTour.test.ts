@@ -26,6 +26,7 @@ vi.mock('@/services/api', () => ({
 
 describe('usePageTour autoStart flips (SettingsPage ?field= deep links)', () => {
   let queryClient: QueryClient;
+  let accountSeq = 0;
 
   function renderSettingsTour(autoStart: boolean) {
     return renderHook(
@@ -47,7 +48,10 @@ describe('usePageTour autoStart flips (SettingsPage ?field= deep links)', () => 
     vi.clearAllMocks();
     window.localStorage.clear();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    queryClient.setQueryData(USER_SETTINGS_KEY, { printerControlMode: 'Guided' });
+    accountSeq += 1;
+    queryClient.setQueryData(USER_SETTINGS_KEY, { printerControlMode: 'Guided', userId: `flip-${accountSeq}` });
+    // jsdom has no layout; give the tour target a real box so the hook may claim it.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ width: 100, height: 40 } as DOMRect);
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation(() => ({
@@ -61,6 +65,7 @@ describe('usePageTour autoStart flips (SettingsPage ?field= deep links)', () => 
   afterEach(() => {
     queryClient.clear();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('cancels a pending auto-start without claiming when autoStart flips false before the timer fires', async () => {

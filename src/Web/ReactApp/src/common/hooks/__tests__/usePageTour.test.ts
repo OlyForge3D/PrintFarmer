@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { usePageTour } from '@/common/hooks/usePageTour';
 import type { PageTourId, TourStepDefinition } from '@/common/hooks/usePageTour';
 import { USER_SETTINGS_KEY } from '@/features/settings/hooks/useUserSettings';
+import { bumpAuthEpoch } from '@/common/auth/authEpoch';
 
 const { mockDrive, mockDestroy, mockGet, mockPost } = vi.hoisted(() => ({
   mockDrive: vi.fn(),
@@ -43,9 +44,14 @@ function deferred<T>() {
 }
 
 let queryClient: QueryClient;
+let accountSeq = 0;
+let accountId = '';
+let target: HTMLElement;
+let targetVisible = true;
 
-function seedMode(mode: 'Guided' | 'Expert' | undefined) {
-  queryClient.setQueryData(USER_SETTINGS_KEY, { printerControlMode: mode });
+// Claims resolved in one SPA session are cached per account, so each test uses a fresh one.
+function seedMode(mode: 'Guided' | 'Expert' | undefined, userId = accountId) {
+  queryClient.setQueryData(USER_SETTINGS_KEY, { printerControlMode: mode, userId });
 }
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -78,11 +84,23 @@ describe('usePageTour', () => {
     vi.useFakeTimers();
     localStorage.clear();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    accountSeq += 1;
+    accountId = `account-${accountSeq}`;
+    target = document.createElement('div');
+    target.dataset.tour = 'widget-a';
+    document.body.appendChild(target);
+    targetVisible = true;
+    // jsdom has no layout; report a real box for the tour target while it is "visible".
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ width: targetVisible ? 120 : 0, height: targetVisible ? 40 : 0 }) as DOMRect,
+    );
   });
 
   afterEach(() => {
     queryClient.clear();
     vi.useRealTimers();
+    vi.restoreAllMocks();
+    target.remove();
     localStorage.clear();
   });
 
@@ -209,6 +227,107 @@ describe('usePageTour', () => {
 
     expect(mockPost).toHaveBeenCalledTimes(1);
     expect(mockDrive).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for a visible tour target before claiming', async () => {
+    seedMode('Guided');
+    mockPost.mockResolvedValue(claimResponse(true));
+    targetVisible = false;
+
+    renderTour();
+    await advance(2000);
+    expect(mockPost).not.toHaveBeenCalled();
+
+    targetVisible = true;
+    await advance(500);
+
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockDrive).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the tour unclaimed when no target ever becomes visible', async () => {
+    seedMode('Guided');
+    targetVisible = false;
+
+    renderTour();
+    await advance(15_000);
+    targetVisible = true;
+    await advance(5_000);
+
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(mockDrive).not.toHaveBeenCalled();
+  });
+
+  it('does not claim or open once the user has clicked or typed on the page', async () => {
+    seedMode('Guided');
+    mockPost.mockResolvedValue(claimResponse(true));
+
+    renderTour();
+    await advance(200);
+    act(() => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    await advance(1000);
+
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(mockDrive).not.toHaveBeenCalled();
+  });
+
+  it('does not open right after the user switches from Expert to Guided on the page', async () => {
+    seedMode('Expert');
+    mockPost.mockResolvedValue(claimResponse(true));
+
+    renderTour({ tourId: 'settings' });
+    await advance(1000);
+    act(() => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    await act(async () => {
+      seedMode('Guided');
+    });
+    await advance(1000);
+
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(mockDrive).not.toHaveBeenCalled();
+  });
+
+  it('skips the claim round trip when the page remounts for the same account', async () => {
+    seedMode('Guided');
+    mockPost.mockResolvedValue(claimResponse(false));
+
+    const first = renderTour();
+    await advance(500);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    const second = renderTour();
+    await advance(1000);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    second.unmount();
+
+    seedMode('Guided', `${accountId}-other`);
+    renderTour();
+    await advance(500);
+    expect(mockPost).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a claim that resolves after the signed-in identity changed', async () => {
+    seedMode('Guided');
+    const claim = deferred<ReturnType<typeof claimResponse>>();
+    mockPost.mockReturnValueOnce(claim.promise).mockResolvedValue(claimResponse(false));
+
+    renderTour();
+    await advance(500);
+    bumpAuthEpoch();
+    await act(async () => {
+      claim.resolve(claimResponse(true));
+      await claim.promise;
+    });
+    expect(mockDrive).not.toHaveBeenCalled();
+
+    renderTour();
+    await advance(500);
+    expect(mockPost).toHaveBeenCalledTimes(2);
   });
 
   it('suppresses auto-open without network calls when the legacy browser flag is set', async () => {

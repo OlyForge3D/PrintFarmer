@@ -1,4 +1,5 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿using System.Collections.Frozen;
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
@@ -257,8 +258,8 @@ public class SettingsController(
     // ─── Page tours ──────────────────────────────────────────────────────────
 
     /// <summary>Page tours the client may claim; bounds per-account storage (issue #4016).</summary>
-    private static readonly HashSet<string> KnownPageTourIds =
-        new HashSet<string>(StringComparer.Ordinal) { "dashboard", "printers", "print-queue", "settings" };
+    private static readonly FrozenSet<string> KnownPageTourIds =
+        new[] { "dashboard", "printers", "print-queue", "settings" }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Atomically records that the current user has been presented a page tour.
