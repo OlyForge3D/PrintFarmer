@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import { Button, ProgressBar, Select, Spinner } from "@/common/components/ui";
+import { Button, ProgressBar, Select } from "@/common/components/ui";
 import { QueuedPrintJobWithFileMetaDto } from "@/services/printQueueService";
 import { PrintJobPriority, type DispatchUploadProgressDto } from "@/types/api";
 import { Download, Clock, Layers, DollarSign, Box, Palette, Timer, FolderOpen, AlertTriangle } from "lucide-react";
@@ -18,6 +18,7 @@ import { FilamentCoverageBadge } from "@/features/filament-coverage/components/F
 import { hasFilamentCoverageDemand } from "@/features/filament-coverage/utils";
 import type { PrinterFilamentCoverage } from "@/features/filament-coverage/types";
 import { QueueJobReorderControls } from "@/features/queue/components/QueueJobReorderControls";
+import { QueueJobActionButton } from "@/features/queue/components/QueueJobActionButton";
 import type { QueueReorderInteractions } from "@/features/queue/components/QueueJobReorderControls";
 import { getQueueMoveNeighbors } from "@/features/queue/utils/queueReordering";
 import type { QueueMoveNeighbors } from "@/features/queue/utils/queueReordering";
@@ -252,7 +253,9 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
     const deadlineState = getDeadlineState(deadlineAtUtc, status);
     const deadlineDisplay = formatDateTime(deadlineAtUtc);
     const dispatchProgress = dispatchUploadProgressByJobId?.[jobId];
+    const canStart = (status === "Queued" || status === "Assigned") && Boolean(jobWrapper.assignedPrinter);
     const dispatchProgressText = (() => {
+      if (!canStart || dispatchingJobId !== jobId) return undefined;
       if (!dispatchProgress || dispatchProgress.isCompleted) {
         if (dispatchProgress?.isFailed) return "Failed";
         return "Starting...";
@@ -481,40 +484,14 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
                   }
                 />
               )}
-              {(status === "Queued" || status === "Assigned") && jobWrapper.assignedPrinter && (
-                <Button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDispatch?.(jobId);
-                  }}
-                  variant="primary"
-                  size="sm"
-                  disabled={dispatchingJobId === jobId}
-                  aria-label={`Start print ${jobActionContext}`}
-                >
-                  {dispatchingJobId === jobId ? (
-                    <span className="flex items-center gap-1">
-                      <Spinner size="sm" />
-                      {dispatchProgressText}
-                    </span>
-                  ) : (
-                    "Start Print"
-                  )}
-                </Button>
+              {canStart && (
+                <QueueJobActionButton action="Start print" jobContext={jobActionContext}
+                  onActivate={() => onDispatch?.(jobId)}
+                  progressText={dispatchProgressText}
+                />
               )}
               {(status === "Queued" || status === "Assigned") && onSchedule && (
-                <Button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSchedule(jobId);
-                  }}
-                  variant="subtle"
-                  size="sm"
-                  title="Schedule this job for a specific time"
-                  aria-label={`Schedule ${jobActionContext}`}
-                >
-                  Schedule
-                </Button>
+                <QueueJobActionButton action="Schedule" jobContext={jobActionContext} onActivate={() => onSchedule(jobId)} />
               )}
               {status === "Printing" && (
                 <Button
@@ -557,19 +534,10 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
                 </Button>
               )}
               {status !== "Completed" && status !== "Cancelled" && (
-                <Button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCancel?.(jobId);
-                  }}
-                  variant="danger"
-                  size="sm"
+                <QueueJobActionButton action="Cancel" jobContext={jobActionContext}
+                  onActivate={() => onCancel?.(jobId)}
                   disabled={cancelingJobId === jobId}
-                  title="Cancel job and remove from queue"
-                  aria-label={`Cancel ${jobActionContext}`}
-                >
-                  Cancel
-                </Button>
+                />
               )}
             </div>
           </td>
@@ -581,7 +549,7 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
           {...(ariaRowIndexBase !== undefined ? { "aria-rowindex": ariaRowIndexBase + 1 } : {})}
         >
           <td aria-hidden="true" />
-          <td colSpan={7} className="px-2 pr-4 pb-2.5 pt-0.5">
+          <td colSpan={dispatchProgressText ? 6 : 7} className="px-2 pr-4 pb-2.5 pt-0.5">
             <div className="flex items-center gap-x-4 gap-y-1 flex-wrap">
               {projectName && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium bg-pf-accent/10 text-pf-accent border border-pf-accent/20">
@@ -632,6 +600,9 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
               ) : null}
             </div>
           </td>
+          {dispatchProgressText && (
+            <td className="px-2 pb-2.5 pt-0.5 text-xs text-pf-text-secondary">{dispatchProgressText}</td>
+          )}
         </tr>
       </tbody>
     );
