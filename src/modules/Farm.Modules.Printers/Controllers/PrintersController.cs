@@ -1764,6 +1764,7 @@ public partial class PrintersController(
             printer.RowVersion is { Length: > 0 } ? Convert.ToBase64String(printer.RowVersion) : null,
             printer.Model.UpdatedAt,
             Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetReviewFingerprint(printer),
+            await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Manage, ct),
             Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetDifferences(printer).ToArray()));
     }
 

@@ -21,6 +21,7 @@ public sealed record PrinterModelTemplateReviewDto(
     string? RowVersion,
     DateTime ModelUpdatedAt,
     string ReviewFingerprint,
+    bool CanManage,
     PrinterModelTemplateDifferenceDto[] Differences);
 
 /// <summary>

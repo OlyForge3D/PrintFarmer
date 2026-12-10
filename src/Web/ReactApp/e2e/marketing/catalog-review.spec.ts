@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { PrinterModelTemplateReview } from '../../src/types/api';
 import { captureTime, isolateCapture, printers } from './fixtures';
+import { toolbarRouteUser } from '../fixtures/toolbar-routed';
 
 for (const viewport of [{ width: 1440, height: 1100 }, { width: 390, height: 844 }]) {
   test.describe(`catalog review at ${viewport.width}px`, () => {
@@ -17,6 +18,7 @@ for (const viewport of [{ width: 1440, height: 1100 }, { width: 390, height: 844
       rowVersion: 'AAAAAQ==',
       modelUpdatedAt: captureTime,
       reviewFingerprint: 'review-one',
+      canManage: true,
       differences: [
         { field: 'maxBuildVolumeX', label: 'Build volume X (mm)', currentValue: 250, templateValue: 300 },
         { field: 'maxBedTemp', label: 'Maximum bed temperature (°C)', currentValue: 100, templateValue: 120 },
@@ -118,6 +120,21 @@ for (const viewport of [{ width: 1440, height: 1100 }, { width: 390, height: 844
     await dialog.getByRole('button', { name: 'Save choices' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(update).toHaveCount(0);
+    await context.route('**/api/auth/me', route => route.fulfill({
+      json: { ...toolbarRouteUser, roles: ['catalog-review-delegate'], permissions: ['printers:view', 'printers:admin'] },
+    }));
+    hasCatalogUpdate = true;
+    review.canManage = false;
+    await page.goto('/printers?view=collapsed');
+    await update.click();
+    await expect(dialog.getByText('300', { exact: true })).toBeVisible();
+    for (const choice of await dialog.getByRole('button', { name: /Use template|Keep current/ }).all()) {
+      await expect(choice).toBeDisabled();
+    }
+    await expect(dialog.getByRole('button', { name: /Save choices/ })).toBeDisabled();
+    await about.click();
+    await expect(dialog.getByRole('tooltip')).toContainText('printer-group Manage access');
+    await page.screenshot({ path: testInfo.outputPath(`catalog-view-only-${viewport.width}.png`), animations: 'disabled' });
     expect(errors).toEqual([]);
     expect(isolation.violations).toEqual([]);
   });

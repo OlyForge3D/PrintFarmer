@@ -60,7 +60,11 @@ firmware, or backend settings. An existing nozzle diameter remains
 administrator-owned and is not proposed for replacement. Nozzle choices show
 model names, and measured fields include their units. The button's focus/hover
 tooltip and the dialog's tappable info control explain the saved-record scope.
-Users without `printers:admin` can inspect the review but cannot choose or save.
+Users without both `printers:admin` and printer-group Manage access can inspect
+the review but cannot choose or save. The review's `canManage` capability reflects
+the server's current per-printer group access. If that access disappears during
+a save, the dialog closes with an access/unavailable message rather than
+suggesting repeated attempts.
 
 Keep decisions are stored for the printer against the exact template value,
 not per browser or user. They survive refresh and restart; a later change to

@@ -11,7 +11,7 @@ import { toast } from 'sonner';
 
 type ReviewChoice = 'accept' | 'keep';
 const reviewExplanation = "Choices update PrintFarmer's saved configuration only, not the physical printer or firmware.";
-const permissionExplanation = 'Printer administration permission is required to save choices.';
+const permissionExplanation = 'Printer administration permission and printer-group Manage access are required to save choices.';
 
 function formatValue(value: unknown): string {
   if (value === null || value === undefined) {
@@ -30,7 +30,6 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
   printerName: string;
 }) {
   const { hasPermission } = useAuth();
-  const canSave = hasPermission('printers', 'admin');
   const [isOpen, setIsOpen] = useState(false);
   const [selection, setSelection] = useState<{
     review: PrinterModelTemplateReview;
@@ -42,6 +41,7 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
     queryFn: () => apiClient.getPrinterModelTemplateReview(printerId),
     enabled: isOpen,
   });
+  const canSave = hasPermission('printers', 'admin') && reviewQuery.data?.canManage === true;
   // Refetches must not carry consent from an older set of values to a newer one.
   const choices = selection?.review === reviewQuery.data ? selection?.choices ?? {} : {};
   const saveReview = useMutation({
@@ -74,6 +74,11 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
     onError: (error) => {
       if (isApiError(error) && error.statusCode === 403) {
         toast.error('You do not have permission to change this printer.');
+      } else if (isApiError(error) && error.statusCode === 404) {
+        setIsOpen(false);
+        setSelection(null);
+        void queryClient.invalidateQueries({ queryKey: ['printers'] });
+        toast.error('This printer is no longer available or you no longer have permission to change it.');
       } else if (isApiError(error) && error.statusCode === 409) {
         setSelection(null);
         void queryClient.invalidateQueries({ queryKey: ['printers', printerId, 'template-differences'] });

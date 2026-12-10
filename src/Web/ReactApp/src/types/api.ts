@@ -833,6 +833,7 @@ export interface PrinterModelTemplateReview {
   rowVersion: string | null;
   modelUpdatedAt: string;
   reviewFingerprint: string;
+  canManage: boolean;
   differences: PrinterModelTemplateDifference[];
 }
 

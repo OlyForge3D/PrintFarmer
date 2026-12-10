@@ -41,6 +41,7 @@ describe('PrinterCatalogUpdateReview', () => {
       rowVersion: 'AAAAAQ==',
       modelUpdatedAt: '2026-12-09T12:00:00Z',
       reviewFingerprint: 'review-one',
+      canManage: true,
       differences: [
         { field: 'maxBuildVolumeX', label: 'Build volume X', currentValue: 250, templateValue: 300 },
         { field: 'hasEnclosure', label: 'Enclosure', currentValue: false, templateValue: true },
@@ -141,9 +142,40 @@ describe('PrinterCatalogUpdateReview', () => {
     }
     const save = screen.getByRole('button', { name: /Save choices/ });
     expect(save).toHaveAttribute('aria-disabled', 'true');
-    expect(save).toHaveAccessibleName(expect.stringContaining('Printer administration permission is required'));
+    expect(save).toHaveAccessibleName(expect.stringContaining('Printer administration permission and printer-group Manage access are required'));
     fireEvent.click(save);
     expect(api.applyModelTemplateReview).not.toHaveBeenCalled();
+  });
+
+  it('disables editing for a delegated printer admin with group View access only', async () => {
+    const review = await api.getPrinterModelTemplateReview();
+    api.getPrinterModelTemplateReview.mockResolvedValue({ ...review, canManage: false });
+    mountReview();
+    fireEvent.click(screen.getByRole('button', { name: 'Review catalog update for Printer One' }));
+    expect(await screen.findByText('250')).toBeInTheDocument();
+    for (const button of screen.getAllByRole('button', { name: /Use template|Keep current/ })) {
+      expect(button).toBeDisabled();
+    }
+    const save = screen.getByRole('button', { name: /Save choices/ });
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect(save).toHaveAccessibleName(expect.stringContaining('printer-group Manage access'));
+    fireEvent.click(save);
+    expect(api.applyModelTemplateReview).not.toHaveBeenCalled();
+  });
+
+  it('closes an unavailable review without suggesting another save attempt', async () => {
+    api.applyModelTemplateReview.mockRejectedValue({ statusCode: 404, message: 'Not found' });
+    mountReview();
+    fireEvent.click(screen.getByRole('button', { name: 'Review catalog update for Printer One' }));
+    const volumeChoice = await screen.findByRole('group', { name: 'Choose Build volume X' });
+    fireEvent.click(within(volumeChoice).getByRole('button', { name: 'Use template' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Choose Enclosure' })).getByRole('button', { name: 'Keep current' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save choices' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      'This printer is no longer available or you no longer have permission to change it.'
+    ));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(api.applyModelTemplateReview).toHaveBeenCalledTimes(1);
   });
 
   it('explains a permission failure without discarding decisions', async () => {

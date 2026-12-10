@@ -193,6 +193,13 @@ public sealed class PrinterReadAuthorizationTests : IAsyncLifetime, IDisposable
             : CreateForeignRoleClient(Guid.NewGuid());
         client.DefaultRequestHeaders.Add("X-Test-Permissions", "printers:admin");
 
+        if (hasViewAccess)
+        {
+            PrinterModelTemplateReviewDto review = (await client.GetFromJsonAsync<PrinterModelTemplateReviewDto>(
+                BuildUrl(printerId, "template-differences")))!;
+            review.CanManage.Should().BeFalse();
+        }
+
         HttpResponseMessage response = await client.PostAsJsonAsync(
             BuildUrl(printerId, "apply-template"),
             new ApplyPrinterModelTemplateReviewDto(
@@ -224,6 +231,7 @@ public sealed class PrinterReadAuthorizationTests : IAsyncLifetime, IDisposable
         client.DefaultRequestHeaders.Add("X-Test-Permissions", "printers:admin");
         PrinterModelTemplateReviewDto review = (await client.GetFromJsonAsync<PrinterModelTemplateReviewDto>(
             BuildUrl(printerId, "template-differences")))!;
+        review.CanManage.Should().BeTrue();
 
         if (change == "template-nozzle")
         {
