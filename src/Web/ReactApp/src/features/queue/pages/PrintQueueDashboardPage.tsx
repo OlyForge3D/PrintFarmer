@@ -70,13 +70,15 @@ interface BedClearPrompt {
   printerConfigRevision: number;
 }
 
-function dispatchMessage(target: DispatchTarget, detail: string, nextStep: string): string {
+type QueueError = string | { dispatchMessage: string };
+
+function dispatchMessage(target: DispatchTarget, detail: string, nextStep: string): QueueError {
   const name = target.printerName?.trim() || "The selected printer";
   if (target.printerId && /^[0-9a-f-]+$/i.test(target.printerId) &&
       detail.toLowerCase().includes(target.printerId.toLowerCase())) {
-    return `${detail.replace(new RegExp(target.printerId, "gi"), () => name)} ${nextStep}`;
+    return { dispatchMessage: `${detail.replace(new RegExp(target.printerId, "gi"), () => name)} ${nextStep}` };
   }
-  return `${name}: ${detail} ${nextStep}`;
+  return { dispatchMessage: `${name}: ${detail} ${nextStep}` };
 }
 
 export function PrintQueueDashboardPage() {
@@ -86,7 +88,15 @@ export function PrintQueueDashboardPage() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { startTour } = usePageTour({ tourId: 'print-queue', steps: printQueueTour });
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<QueueError | null>(null);
+  const alertRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!error || typeof error === "string" || !alertRef.current) return;
+    const bounds = alertRef.current.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
+      alertRef.current.scrollIntoView({ block: "center", behavior: "instant" });
+    }
+  }, [error]);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   const [materialFilter, setMaterialFilter] = useState<string | null>(null);
@@ -221,7 +231,7 @@ export function PrintQueueDashboardPage() {
 
   const requireFreshReview = useCallback(async (
     jobIds: string[],
-    message?: string
+    message?: QueueError
   ) => {
     jobIds.forEach((jobId) => {
       reviewRequiredJobIds.current.add(jobId);
@@ -258,7 +268,7 @@ export function PrintQueueDashboardPage() {
     error: unknown,
     jobIds: string[],
     fallback: string,
-    formatMessage?: (message: string) => string
+    formatMessage?: (message: string) => QueueError
   ) => {
     const status = mutationErrorStatus(error);
     const detail = mutationErrorMessage(error, fallback);
@@ -326,7 +336,8 @@ export function PrintQueueDashboardPage() {
     });
   }, [jobs]);
 
-  const displayError = error || (jobsError ? (jobsError instanceof Error ? jobsError.message : "Failed to load jobs") : null);
+  const displayError = (typeof error === "string" ? error : error?.dispatchMessage)
+    || (jobsError ? (jobsError instanceof Error ? jobsError.message : "Failed to load jobs") : null);
 
   // Keyboard navigation for job list (only for active tab)
   const { selectedIndex } = useKeyboardNavigation(
@@ -800,9 +811,11 @@ export function PrintQueueDashboardPage() {
       titleActions={<HelpButton onClick={startTour} />}
     >
       {displayError && (
-        <Alert type="error" className="mb-4">
-          {displayError}
-        </Alert>
+        <div ref={alertRef}>
+          <Alert type="error" className="mb-4">
+            {displayError}
+          </Alert>
+        </div>
       )}
 
       {/* Stats Summary */}
