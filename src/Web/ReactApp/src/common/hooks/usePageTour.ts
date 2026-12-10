@@ -71,7 +71,9 @@ async function claimPageTour(tourId: PageTourId): Promise<boolean> {
  * open it once and an interrupted tour still counts as presented. The claim is only made
  * once at least one tour target is visible and only if the user has not yet clicked or
  * typed on the page, so a late-loading tour never steals focus mid-task; skipped visits
- * leave the tour unclaimed for a later visit. Expert accounts never auto-open. Any
+ * leave the tour unclaimed for a later visit. A click or key press while the claim is in
+ * flight also suppresses the auto-open, but the claim already counts the tour as shown,
+ * so it is not auto-opened again (replay still works). Expert accounts never auto-open. Any
  * loading or failure state fails closed (no auto-open). `startTour` always replays the
  * tour on demand, in either mode.
  */
@@ -142,6 +144,13 @@ export function usePageTour({
     driverRef.current.drive();
   }, [buildDriverSteps]);
 
+  // An explicit replay supersedes any pending first-visit auto-open, even without a
+  // pointer or key event (e.g. a programmatic call), so a late claim cannot restart it.
+  const replayTour = useCallback(() => {
+    interactedRef.current = true;
+    startTour();
+  }, [startTour]);
+
   const startTourRef = useRef(startTour);
   const buildDriverStepsRef = useRef(buildDriverSteps);
   useEffect(() => {
@@ -149,17 +158,20 @@ export function usePageTour({
     buildDriverStepsRef.current = buildDriverSteps;
   }, [startTour, buildDriverSteps]);
 
-  // Any click or key press on the page means the user has started working; a first-visit
+  // Any click, tap or key press on the page means the user has started working; a first-visit
   // tour that has not been claimed yet then waits for a later visit instead of interrupting.
+  // `click` also covers assistive technology that activates controls without pointer or key events.
   useEffect(() => {
     const markInteracted = () => {
       interactedRef.current = true;
     };
     document.addEventListener('pointerdown', markInteracted, true);
     document.addEventListener('keydown', markInteracted, true);
+    document.addEventListener('click', markInteracted, true);
     return () => {
       document.removeEventListener('pointerdown', markInteracted, true);
       document.removeEventListener('keydown', markInteracted, true);
+      document.removeEventListener('click', markInteracted, true);
     };
   }, []);
 
@@ -194,7 +206,8 @@ export function usePageTour({
           // A response that outlived a logout/login belongs to the previous identity.
           if (getAuthEpoch() !== epochAtClaim) return;
           resolvedClaims.add(claimKey);
-          if (claimed && active) startTourRef.current();
+          // A click or key press while the claim was in flight means the user started working.
+          if (claimed && active && !interactedRef.current) startTourRef.current();
         },
         () => {
           // Fail closed: without a confirmed claim the tour stays available via replay.
@@ -221,5 +234,5 @@ export function usePageTour({
     };
   }, []);
 
-  return { startTour };
+  return { startTour: replayTour };
 }
