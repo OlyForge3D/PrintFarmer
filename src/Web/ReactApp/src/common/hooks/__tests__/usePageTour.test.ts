@@ -274,6 +274,68 @@ describe('usePageTour', () => {
     expect(mockDrive).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['clicks', () => new Event('pointerdown', { bubbles: true })],
+    ['types', () => new KeyboardEvent('keydown', { key: 'a', bubbles: true })],
+  ])('does not open a claim that resolves after the user %s during the request', async (_, interaction) => {
+    seedMode('Guided');
+    const claim = deferred<ReturnType<typeof claimResponse>>();
+    mockPost.mockReturnValue(claim.promise);
+
+    renderTour();
+    await advance(500);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      document.body.dispatchEvent(interaction());
+    });
+    await act(async () => {
+      claim.resolve(claimResponse(true));
+      await claim.promise;
+    });
+    await advance(1000);
+
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockDrive).not.toHaveBeenCalled();
+  });
+
+  it('opens a claim that resolves late when the user has not interacted', async () => {
+    seedMode('Guided');
+    const claim = deferred<ReturnType<typeof claimResponse>>();
+    mockPost.mockReturnValue(claim.promise);
+
+    renderTour();
+    await advance(2000);
+    expect(mockDrive).not.toHaveBeenCalled();
+
+    await act(async () => {
+      claim.resolve(claimResponse(true));
+      await claim.promise;
+    });
+
+    expect(mockDrive).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the tour once when the user replays it while the claim is pending', async () => {
+    seedMode('Guided');
+    const claim = deferred<ReturnType<typeof claimResponse>>();
+    mockPost.mockReturnValue(claim.promise);
+
+    const { result } = renderTour();
+    await advance(500);
+    act(() => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      result.current.startTour();
+    });
+    await act(async () => {
+      claim.resolve(claimResponse(true));
+      await claim.promise;
+    });
+
+    expect(mockDrive).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).not.toHaveBeenCalled();
+  });
+
   it('does not open right after the user switches from Expert to Guided on the page', async () => {
     seedMode('Expert');
     mockPost.mockResolvedValue(claimResponse(true));

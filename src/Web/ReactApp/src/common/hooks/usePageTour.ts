@@ -194,7 +194,8 @@ export function usePageTour({
           // A response that outlived a logout/login belongs to the previous identity.
           if (getAuthEpoch() !== epochAtClaim) return;
           resolvedClaims.add(claimKey);
-          if (claimed && active) startTourRef.current();
+          // A click or key press while the claim was in flight means the user started working.
+          if (claimed && active && !interactedRef.current) startTourRef.current();
         },
         () => {
           // Fail closed: without a confirmed claim the tour stays available via replay.
