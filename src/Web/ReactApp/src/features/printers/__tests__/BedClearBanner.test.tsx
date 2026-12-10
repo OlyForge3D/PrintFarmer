@@ -16,6 +16,7 @@ vi.mock('@/services/api/autoDispatchApi', () => ({
   skipAutoDispatchJob: vi.fn().mockResolvedValue(undefined),
   cancelAutoDispatch: vi.fn().mockResolvedValue(undefined),
   preClearAutoDispatchBed: vi.fn().mockResolvedValue({}),
+  markPrinterBedClear: vi.fn().mockResolvedValue({}),
 }));
 
 vi.mock('sonner', () => ({
@@ -83,6 +84,7 @@ import {
   skipAutoDispatchJob,
   cancelAutoDispatch,
   preClearAutoDispatchBed,
+  markPrinterBedClear,
 } from '@/services/api/autoDispatchApi';
 import { toast } from 'sonner';
 import { usePreClearBed } from '@/features/printers/hooks/useAutoDispatch';
@@ -790,6 +792,72 @@ describe('BedClearBanner', () => {
     fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith('Network error');
+    });
+  });
+
+  describe('when auto-dispatch is off for the printer', () => {
+    const disabledStatus: AutoDispatchStatus = { ...baseStatus, enabled: false };
+    const bedClearRecorded = {
+      printerId: 'printer-1',
+      confirmed: true,
+      dispatchInitiated: false,
+    };
+
+    it('records a printer-level bed clear without starting a job', async () => {
+      vi.mocked(markPrinterBedClear).mockResolvedValueOnce(bedClearRecorded);
+      render(
+        <BedClearBanner printerId="printer-1" printerName="col1" autoDispatchStatus={disabledStatus} />,
+        { wrapper: createWrapper() },
+      );
+
+      fireEvent.click(screen.getByLabelText('Confirm bed clear for col1'));
+
+      await waitFor(() => {
+        expect(markPrinterBedClear).toHaveBeenCalledWith('printer-1');
+      });
+      await waitFor(() => {
+        expect(toast.success).toHaveBeenCalledWith('Bed marked clear');
+      });
+      expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('hides the skip and cancel auto-dispatch actions', () => {
+      render(
+        <BedClearBanner printerId="printer-1" printerName="col1" autoDispatchStatus={disabledStatus} />,
+        { wrapper: createWrapper() },
+      );
+
+      expect(screen.getByLabelText('Confirm bed clear for col1')).toBeInTheDocument();
+      expect(screen.queryByLabelText('Skip next queued job')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('Cancel auto-dispatch')).not.toBeInTheDocument();
+    });
+
+    it('falls back to a printer-level bed clear when a stale status still says auto-dispatch is on', async () => {
+      vi.mocked(confirmAutoDispatchReady).mockRejectedValueOnce({
+        statusCode: 400,
+        message: 'Auto-dispatch is off for col1, so no job was started.',
+        data: {
+          error: 'auto_dispatch_disabled',
+          detail: 'Auto-dispatch is off for col1, so no job was started.',
+        },
+      });
+      vi.mocked(markPrinterBedClear).mockResolvedValueOnce(bedClearRecorded);
+      render(
+        <BedClearBanner printerId="printer-1" printerName="col1" autoDispatchStatus={baseStatus} />,
+        { wrapper: createWrapper() },
+      );
+
+      fireEvent.click(screen.getByLabelText('Confirm bed clear for col1'));
+
+      await waitFor(() => {
+        expect(markPrinterBedClear).toHaveBeenCalledWith('printer-1');
+      });
+      await waitFor(() => {
+        expect(toast.success).toHaveBeenCalledWith('Bed marked clear');
+      });
+      expect(confirmAutoDispatchReady).toHaveBeenCalledWith('printer-1', 'dispatch-v1');
+      expect(toast.error).not.toHaveBeenCalled();
     });
   });
 

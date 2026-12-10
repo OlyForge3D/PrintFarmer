@@ -685,7 +685,7 @@ public class AutoDispatchService(
 
         if (!printer.AutoDispatchEnabled)
         {
-            throw new InvalidOperationException($"Auto-dispatch is not enabled for printer {printer.Name}");
+            throw AutoDispatchDisabledException.ForPrinter(printer.Name);
         }
 
         QueuedJobSelection queuedJobs = await GetQueuedJobSelectionAsync(printerId, includeGcodeFile: true, ct);
@@ -1300,6 +1300,20 @@ public class AutoDispatchService(
                 confirmedAfterPrintJobId = confirmation.ConfirmedAfterPrintJobId,
             },
             timeProvider: _timeProvider);
+
+        // With auto-dispatch off nothing will consume a leftover ready-gate prompt, so the
+        // operator's printer-level confirmation also retires it.
+        bool clearedReadyPrompt = false;
+        if (!printer.AutoDispatchEnabled &&
+            printer.DispatchState is { } dispatchState &&
+            (dispatchState.AutoDispatchState is AutoDispatchState.PendingReady or AutoDispatchState.Ready ||
+             dispatchState.BedPreConfirmed))
+        {
+            dispatchState.AutoDispatchState = AutoDispatchState.None;
+            dispatchState.BedPreConfirmed = false;
+            clearedReadyPrompt = true;
+        }
+
         await db.SaveChangesAsync(ct);
 
         logger.LogInformation(
@@ -1307,6 +1321,13 @@ public class AutoDispatchService(
             actorSubject,
             printerId,
             confirmation.ConfirmedAfterPrintJobId);
+
+        if (clearedReadyPrompt)
+        {
+            AutoDispatchStatusDto status = await BuildStatusDtoAsync(printer, ct);
+            await hub.Clients.Group(AuthorizedHubGroups.Printer(printerId))
+                .SendAsync(AutoDispatchStateChangedEventName, status, ct);
+        }
 
         bool dispatchInitiated = false;
         if (printer.AutoDispatchEnabled)

@@ -159,6 +159,15 @@ public class AutoDispatchController(
         {
             return RevisionConflict();
         }
+        catch (AutoDispatchDisabledException ex)
+        {
+            logger.LogWarning("[AutoDispatchReadyGate] MarkReady rejected for printer {PrinterId}: auto-dispatch is off", printerId);
+            return BadRequest(new
+            {
+                error = AutoDispatchDisabledException.ErrorCode,
+                detail = ex.Message,
+            });
+        }
         catch (InvalidOperationException ex)
         {
             logger.LogWarning("[AutoDispatchReadyGate] MarkReady failed for printer {PrinterId}: {Error}", printerId, ex.Message);
