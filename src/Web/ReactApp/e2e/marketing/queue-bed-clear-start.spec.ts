@@ -43,6 +43,8 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(error).toContainText(printer.name);
     await expect(error).toContainText(/check.*idle.*refresh/i);
     await expect(error).not.toContainText(printer.id);
+    await error.scrollIntoViewIfNeeded();
+    await expect(error).toBeInViewport();
     await page.screenshot({ path: testInfo.outputPath(`busy-${viewport.width}.png`) });
     observedPrinterState = 'Complete';
     await start.click();
