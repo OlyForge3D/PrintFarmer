@@ -70,9 +70,15 @@ interface BedClearPrompt {
   printerConfigRevision: number;
 }
 
-function withPrinterName(detail: string, printerId: string, printerName?: string): string {
-  if (!printerName || !/^[0-9a-f-]+$/i.test(printerId)) return detail;
-  return detail.replace(new RegExp(printerId, "gi"), () => printerName);
+type QueueError = string | { dispatchMessage: string };
+
+function dispatchMessage(target: DispatchTarget, detail: string, nextStep: string): QueueError {
+  const name = target.printerName?.trim() || "The selected printer";
+  if (target.printerId && /^[0-9a-f-]+$/i.test(target.printerId) &&
+      detail.toLowerCase().includes(target.printerId.toLowerCase())) {
+    return { dispatchMessage: `${detail.replace(new RegExp(target.printerId, "gi"), () => name)} ${nextStep}` };
+  }
+  return { dispatchMessage: `${name}: ${detail} ${nextStep}` };
 }
 
 export function PrintQueueDashboardPage() {
@@ -82,7 +88,15 @@ export function PrintQueueDashboardPage() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { startTour } = usePageTour({ tourId: 'print-queue', steps: printQueueTour });
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<QueueError | null>(null);
+  const alertRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!error || typeof error === "string" || !alertRef.current) return;
+    const bounds = alertRef.current.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
+      alertRef.current.scrollIntoView({ block: "center", behavior: "instant" });
+    }
+  }, [error]);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   const [materialFilter, setMaterialFilter] = useState<string | null>(null);
@@ -217,7 +231,7 @@ export function PrintQueueDashboardPage() {
 
   const requireFreshReview = useCallback(async (
     jobIds: string[],
-    message?: string
+    message?: QueueError
   ) => {
     jobIds.forEach((jobId) => {
       reviewRequiredJobIds.current.add(jobId);
@@ -253,17 +267,17 @@ export function PrintQueueDashboardPage() {
   const handleReviewedMutationFailure = useCallback(async (
     error: unknown,
     jobIds: string[],
-    fallback: string
+    fallback: string,
+    formatMessage?: (message: string) => QueueError
   ) => {
     const status = mutationErrorStatus(error);
+    const detail = mutationErrorMessage(error, fallback);
+    const message = formatMessage ? formatMessage(detail) : detail;
     if (status === 412 || status === 428) {
-      await requireFreshReview(
-        jobIds,
-        mutationErrorMessage(error, fallback)
-      );
+      await requireFreshReview(jobIds, message);
       return;
     }
-    setError(mutationErrorMessage(error, fallback));
+    setError(message);
   }, [requireFreshReview]);
 
   const confirmRefreshedIntent = useCallback((
@@ -322,7 +336,8 @@ export function PrintQueueDashboardPage() {
     });
   }, [jobs]);
 
-  const displayError = error || (jobsError ? (jobsError instanceof Error ? jobsError.message : "Failed to load jobs") : null);
+  const displayError = (typeof error === "string" ? error : error?.dispatchMessage)
+    || (jobsError ? (jobsError instanceof Error ? jobsError.message : "Failed to load jobs") : null);
 
   // Keyboard navigation for job list (only for active tab)
   const { selectedIndex } = useKeyboardNavigation(
@@ -491,7 +506,7 @@ export function PrintQueueDashboardPage() {
   const executeDispatch = useCallback(async (
     jobId: string,
     reviewedRowVersion: string,
-    target: DispatchTarget = {}
+    target: DispatchTarget
   ) => {
     setDispatchingJobId(jobId);
     setDispatchUploadProgressByJobId((prev) => {
@@ -507,7 +522,7 @@ export function PrintQueueDashboardPage() {
       if (result.kind === "stale") {
         await requireFreshReview(
           [jobId],
-          "This job changed after you reviewed it. Review the refreshed row before confirming again."
+          dispatchMessage(target, "This job changed after you reviewed it.", "Review the refreshed row before confirming again.")
         );
         return;
       }
@@ -522,8 +537,8 @@ export function PrintQueueDashboardPage() {
         return;
       } else if (result.kind === "reconciliation") {
         setError(
-          result.dispatch.errorDetail ??
-            "The backend outcome is unknown. The attempt remains fenced while reconciliation runs."
+          dispatchMessage(target, result.dispatch.errorDetail ?? "The start outcome is unknown.",
+            "Check the printer and queue while reconciliation runs.")
         );
       } else if (
         result.kind === "conflict" &&
@@ -558,7 +573,7 @@ export function PrintQueueDashboardPage() {
               jobId,
               jobName: target.jobName ?? "this job",
               printerId,
-              printerName: target.printerName ?? "The printer",
+              printerName: printer.name || target.printerName || "The selected printer",
               jobETag: freshJob.rowVersion,
               dispatchStateETag: freshJob.dispatchStateRowVersion,
               printerConfigRevision: printer.configurationRevision,
@@ -566,23 +581,19 @@ export function PrintQueueDashboardPage() {
             return;
           } catch {
             setError(
-              "Could not load the job's current state to confirm the bed is clear. Refresh and try again."
+              dispatchMessage(target, "Could not load the job's current state to confirm the bed is clear.", "Refresh and review the job before starting.")
             );
           }
         } else {
           setError(
-            `${result.errorCode}: ${withPrinterName(
-              result.detail ?? "Dispatch was not accepted.",
-              printerId,
-              target.printerName
-            )}${result.job?.dispatchResult?.isRetryable ? " Retry after reviewing refreshed state." : ""}`
+            dispatchMessage(target, `${result.errorCode}: ${result.detail ?? "The printer is not confirmed idle."}`,
+              "Check that the printer is idle, then refresh the queue before starting.")
           );
         }
       } else if (result.kind === "conflict" || result.kind === "unavailable") {
         setError(
-          `${result.errorCode}: ${result.detail ?? "Dispatch was not accepted."}${
-            result.job?.dispatchResult?.isRetryable ? " Retry after reviewing refreshed state." : ""
-          }`
+          dispatchMessage(target, `${result.errorCode}: ${result.detail ?? "Dispatch was not accepted."}`,
+            "Check the printer and refresh the queue before trying again.")
         );
       }
       if (
@@ -600,7 +611,8 @@ export function PrintQueueDashboardPage() {
       await handleReviewedMutationFailure(
         err,
         [jobId],
-        "Failed to start print job"
+        "Could not confirm whether the print started.",
+        message => dispatchMessage(target, message, "Check the printer and refresh the queue before trying again.")
       );
     } finally {
       setDispatchingJobId(null);
@@ -617,15 +629,16 @@ export function PrintQueueDashboardPage() {
     if (!confirmRefreshedIntent([jobId], "dispatch")) return;
     const jobWrapper = jobs.find(j => j.job.id === jobId);
     const reviewedRowVersion = jobWrapper?.job.rowVersion;
+    const target = {
+      jobName: jobWrapper?.job.name,
+      printerId: jobWrapper?.job.assignedPrinterId ?? jobWrapper?.assignedPrinter?.id,
+      printerName: jobWrapper?.assignedPrinter?.name,
+    };
     if (!reviewedRowVersion) {
-      setError("This job has no reviewed revision. Refresh and review it again.");
+      setError(dispatchMessage(target, "This job has no reviewed revision.", "Refresh and review it again."));
       return;
     }
-    await executeDispatch(jobId, reviewedRowVersion, {
-      jobName: jobWrapper.job.name,
-      printerId: jobWrapper.job.assignedPrinterId ?? jobWrapper.assignedPrinter?.id,
-      printerName: jobWrapper.assignedPrinter?.name,
-    });
+    await executeDispatch(jobId, reviewedRowVersion, target);
   }, [confirmRefreshedIntent, jobs, executeDispatch]);
 
   /** Acknowledge the cleared bed for exactly the reviewed job and start it. */
@@ -650,18 +663,15 @@ export function PrintQueueDashboardPage() {
       if (result.kind === "stale") {
         await requireFreshReview(
           [prompt.jobId],
-          "This job or printer changed after you reviewed it. Review the refreshed row before starting again."
+          dispatchMessage(prompt, "This job or printer changed after you reviewed it.", "Review the refreshed row before starting again.")
         );
         return;
       }
       await invalidateQueue();
       if ("errorCode" in result) {
         setError(
-          `${result.errorCode}: ${withPrinterName(
-            result.detail ?? "The print was not started.",
-            prompt.printerId,
-            prompt.printerName
-          )}`
+          dispatchMessage(prompt, `${result.errorCode}: ${result.detail ?? "The start was not confirmed."}`,
+            "Check the printer and refresh the queue before trying again.")
         );
       }
     } catch (err) {
@@ -672,13 +682,14 @@ export function PrintQueueDashboardPage() {
         await handleReviewedMutationFailure(
           err,
           [prompt.jobId],
-          "The print was not started."
+          "The print was not started.",
+          message => dispatchMessage(prompt, message, "Review the printer and queue before trying again.")
         );
         return;
       }
       await invalidateQueue();
       setError(
-        "Could not confirm whether the print started. Check the printer and queue before trying again."
+        dispatchMessage(prompt, "Could not confirm whether the print started.", "Check the printer and queue before trying again.")
       );
     } finally {
       setIsConfirmingBedClear(false);
@@ -800,9 +811,11 @@ export function PrintQueueDashboardPage() {
       titleActions={<HelpButton onClick={startTour} />}
     >
       {displayError && (
-        <Alert type="error" className="mb-4">
-          {displayError}
-        </Alert>
+        <div ref={alertRef}>
+          <Alert type="error" className="mb-4">
+            {displayError}
+          </Alert>
+        </div>
       )}
 
       {/* Stats Summary */}
