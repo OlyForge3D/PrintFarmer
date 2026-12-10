@@ -202,6 +202,14 @@ it names the printer's current latest terminal print (or none, when the printer
 has no terminal print) and post-dates that print's end. Going offline, a
 state/file change, or a newer terminal print invalidates it.
 
+When printer auto-dispatch is off, the print-complete overlay's confirm action
+uses the same printer-level bed-clear endpoint as "Mark bed clear". It records
+the confirmation, dismisses any leftover ready prompt, and starts no job; a
+later manual Start can use that confirmation. Skip and Cancel auto-dispatch
+are hidden while auto-dispatch is off. If the displayed status is stale, a
+typed `auto_dispatch_disabled` response redirects confirmation to the same
+printer-level action. With auto-dispatch on, the ready workflow is unchanged.
+
 Without a valid printer-level confirmation, a queue claim may still consume the
 job's own bed-clear acknowledgement while telemetry reports `Complete`. The
 acknowledgement flow accepts `Complete` (in addition to explicit idle) only for
