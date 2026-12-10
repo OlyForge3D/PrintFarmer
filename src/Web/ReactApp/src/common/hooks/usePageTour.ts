@@ -158,17 +158,20 @@ export function usePageTour({
     buildDriverStepsRef.current = buildDriverSteps;
   }, [startTour, buildDriverSteps]);
 
-  // Any click or key press on the page means the user has started working; a first-visit
+  // Any click, tap or key press on the page means the user has started working; a first-visit
   // tour that has not been claimed yet then waits for a later visit instead of interrupting.
+  // `click` also covers assistive technology that activates controls without pointer or key events.
   useEffect(() => {
     const markInteracted = () => {
       interactedRef.current = true;
     };
     document.addEventListener('pointerdown', markInteracted, true);
     document.addEventListener('keydown', markInteracted, true);
+    document.addEventListener('click', markInteracted, true);
     return () => {
       document.removeEventListener('pointerdown', markInteracted, true);
       document.removeEventListener('keydown', markInteracted, true);
+      document.removeEventListener('click', markInteracted, true);
     };
   }, []);
 

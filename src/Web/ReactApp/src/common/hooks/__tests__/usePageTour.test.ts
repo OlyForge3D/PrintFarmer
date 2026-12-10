@@ -277,6 +277,7 @@ describe('usePageTour', () => {
   it.each([
     ['clicks', () => new Event('pointerdown', { bubbles: true })],
     ['types', () => new KeyboardEvent('keydown', { key: 'a', bubbles: true })],
+    ['activates a control with assistive technology', () => new MouseEvent('click', { bubbles: true })],
   ])('does not open a claim that resolves after the user %s during the request', async (_, interaction) => {
     seedMode('Guided');
     const claim = deferred<ReturnType<typeof claimResponse>>();

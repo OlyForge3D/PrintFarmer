@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -217,14 +217,18 @@ describe('PrintersPage first-visit tour', () => {
   });
 
   it.each([
-    ['clicks', async (user: ReturnType<typeof userEvent.setup>) => {
+    ['a click', async (user: ReturnType<typeof userEvent.setup>) => {
       await user.click(screen.getByRole('button', { name: 'Edit Printer' }));
     }],
-    ['presses Enter on', async (user: ReturnType<typeof userEvent.setup>) => {
+    ['Enter', async (user: ReturnType<typeof userEvent.setup>) => {
       screen.getByRole('button', { name: 'Edit Printer' }).focus();
       await user.keyboard('{Enter}');
     }],
-  ])('keeps Edit Printer in front when the user %s it while the claim is in flight', async (_label, openEdit) => {
+    // Screen readers and voice control can activate a control with a bare click event.
+    ['assistive technology', async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Printer' }));
+    }],
+  ])('keeps Edit Printer in front when the user opens it with %s while the claim is in flight', async (_label, openEdit) => {
     const user = userEvent.setup();
     const claim = await renderWithPendingClaim();
 
