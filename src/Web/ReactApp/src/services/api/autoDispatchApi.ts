@@ -210,6 +210,7 @@ export async function acknowledgeBedClearAndStart(input: {
   dispatchStateETag: string;
   expectedPrinterConfigRevision?: number | null;
   idempotencyKey: string;
+  requireAutoDispatchEnabled?: boolean;
 }): Promise<BedClearAcknowledgementResult> {
   const response = await client.post<
     {
@@ -225,6 +226,7 @@ export async function acknowledgeBedClearAndStart(input: {
       printerId: input.printerId,
       expectedPrinterConfigRevision:
         input.expectedPrinterConfigRevision ?? null,
+      ...(input.requireAutoDispatchEnabled ? { requireAutoDispatchEnabled: true } : {}),
     },
     {
       headers: {

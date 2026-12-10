@@ -2,6 +2,7 @@
 using System.Text;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Microsoft.Data.Sqlite;
@@ -130,6 +131,26 @@ public sealed class BedClearAcknowledgementService(
                 BedClearAckOutcome.PreconditionRequired,
                 job.RowVersion, dispatchState.RowVersion,
                 "Both If-Match and X-Dispatch-State-If-Match are required for bed-clear acknowledgements.");
+        }
+
+        Printer? printer = await _db.Printers
+            .Include(p => p.Toolheads)
+            .FirstOrDefaultAsync(p => p.Id == request.PrinterId, ct);
+
+        if (printer is null)
+        {
+            return new AcknowledgeBedClearResult(
+                BedClearAckOutcome.PrinterOfflineOrStale,
+                job.RowVersion, dispatchState.RowVersion,
+                $"Printer {request.PrinterId} not found.");
+        }
+
+        if (request.RequireAutoDispatchEnabled && !printer.AutoDispatchEnabled)
+        {
+            return new AcknowledgeBedClearResult(
+                BedClearAckOutcome.AutoDispatchDisabled,
+                job.RowVersion, dispatchState.RowVersion,
+                AutoDispatchDisabledException.ForPrinter(printer.Name).Message);
         }
 
         byte[] effectiveJobRevision = request.IfMatchJob;
@@ -282,18 +303,6 @@ public sealed class BedClearAcknowledgementService(
                 BedClearAckOutcome.PreconditionRequired,
                 job.RowVersion, dispatchState.RowVersion,
                 "expectedPrinterConfigRevision is required for bed-clear acknowledgements.");
-        }
-
-        Printer? printer = await _db.Printers
-            .Include(p => p.Toolheads)
-            .FirstOrDefaultAsync(p => p.Id == request.PrinterId, ct);
-
-        if (printer is null)
-        {
-            return new AcknowledgeBedClearResult(
-                BedClearAckOutcome.PrinterOfflineOrStale,
-                job.RowVersion, dispatchState.RowVersion,
-                $"Printer {request.PrinterId} not found.");
         }
 
         if (printer.ConfigurationRevision != request.ExpectedPrinterConfigRevision.Value)
@@ -552,6 +561,13 @@ public sealed class BedClearAcknowledgementService(
                 BedClearAckOutcome.PrinterBusy,
                 job.RowVersion, dispatchState.RowVersion,
                 $"Printer is not explicitly idle (observed '{currentSnapshot?.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
+        }
+
+        if (request.RequireAutoDispatchEnabled)
+        {
+            // Fence the enabled read in the same revision-checked transaction as the start
+            // command, even when disabling auto-dispatch leaves dispatch state unchanged.
+            _db.Entry(printer).Property(candidate => candidate.AutoDispatchEnabled).IsModified = true;
         }
 
         // Persist the acknowledgement on dispatch state.

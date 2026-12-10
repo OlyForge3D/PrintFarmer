@@ -168,17 +168,20 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
     }
 
     [Theory]
-    [InlineData(AutoDispatchState.PendingReady, false)]
-    [InlineData(AutoDispatchState.Ready, false)]
-    [InlineData(AutoDispatchState.None, true)]
+    [InlineData(AutoDispatchState.PendingReady, false, JobKind.Standard)]
+    [InlineData(AutoDispatchState.Ready, false, JobKind.Standard)]
+    [InlineData(AutoDispatchState.None, true, JobKind.Standard)]
+    [InlineData(AutoDispatchState.PendingReady, false, JobKind.FilamentCalibration)]
     public async Task Mark_AutoDispatchOff_RetiresLeftoverReadyPromptWithoutStartingJob(
         AutoDispatchState storedState,
-        bool bedPreConfirmed)
+        bool bedPreConfirmed,
+        JobKind jobKind)
     {
         Printer printer = await SeedPrinterAsync(autoDispatchEnabled: false);
         printer.DispatchState!.AutoDispatchState = storedState;
         printer.DispatchState.BedPreConfirmed = bedPreConfirmed;
         PrintJob queued = AddQueuedJob(printer.Id);
+        queued.JobKind = jobKind;
         await _db.SaveChangesAsync();
         SetSnapshot(printer.Id, online: true, state: "Complete");
         Mock<IClientProxy> proxy = new();
@@ -188,6 +191,10 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
 
         marked.Confirmed.Should().BeTrue();
         marked.DispatchInitiated.Should().BeFalse();
+        (await _db.BedClearEvaluations.SingleAsync()).ConfirmsPrinterBedClear.Should().BeTrue();
+        (await _db.QueueDispatchOutbox.AnyAsync(e =>
+            e.EventType == Farm.Infrastructure.Services.Queue.BedClearAcknowledgementService.BackendStartCommandEventType))
+            .Should().BeFalse();
         PrinterDispatchState persisted = await _db.PrinterDispatchStates.AsNoTracking()
             .SingleAsync(state => state.PrinterId == printer.Id);
         persisted.AutoDispatchState.Should().Be(AutoDispatchState.None);

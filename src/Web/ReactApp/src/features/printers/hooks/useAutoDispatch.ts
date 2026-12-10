@@ -185,11 +185,12 @@ function getReviewedStatus(variables: ConfirmBedClearVariables): AutoDispatchSta
 
 function reviewedMutationError(
   statusCode: number,
-  detail: string | undefined
-): Error & { statusCode: number; data: { detail?: string } } {
+  detail: string | undefined,
+  errorCode?: string
+): Error & { statusCode: number; data: { detail?: string; error?: string } } {
   return Object.assign(
     new Error(detail ?? 'The reviewed mutation was not accepted.'),
-    { statusCode, data: { detail } }
+    { statusCode, data: { detail, ...(errorCode ? { error: errorCode } : {}) } }
   );
 }
 
@@ -437,6 +438,7 @@ export function useConfirmBedClear() {
           dispatchStateETag,
           expectedPrinterConfigRevision:
             status.nextJobPrinterConfigRevision,
+          requireAutoDispatchEnabled: true,
           idempotencyKey: stableBedClearIdempotencyKey(
             status.nextJobId,
             status.nextJobETag,
@@ -446,7 +448,8 @@ export function useConfirmBedClear() {
       if (result.kind !== 'accepted' && result.kind !== 'replayed') {
         throw reviewedMutationError(
           result.httpStatus,
-          'detail' in result ? result.detail : undefined
+          'detail' in result ? result.detail : undefined,
+          'errorCode' in result ? result.errorCode : undefined
         );
       }
       return {

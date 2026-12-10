@@ -17,6 +17,7 @@ vi.mock('@/services/api/autoDispatchApi', () => ({
   cancelAutoDispatch: vi.fn().mockResolvedValue(undefined),
   preClearAutoDispatchBed: vi.fn().mockResolvedValue({}),
   markPrinterBedClear: vi.fn().mockResolvedValue({}),
+  acknowledgeBedClearAndStart: vi.fn(),
 }));
 
 vi.mock('sonner', () => ({
@@ -85,6 +86,7 @@ import {
   cancelAutoDispatch,
   preClearAutoDispatchBed,
   markPrinterBedClear,
+  acknowledgeBedClearAndStart,
 } from '@/services/api/autoDispatchApi';
 import { toast } from 'sonner';
 import { usePreClearBed } from '@/features/printers/hooks/useAutoDispatch';
@@ -857,6 +859,46 @@ describe('BedClearBanner', () => {
         expect(toast.success).toHaveBeenCalledWith('Bed marked clear');
       });
       expect(confirmAutoDispatchReady).toHaveBeenCalledWith('printer-1', 'dispatch-v1');
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('fences stale calibration confirmation and stays busy until printer bed-clear settles', async () => {
+      vi.mocked(acknowledgeBedClearAndStart).mockResolvedValueOnce({
+        kind: 'conflict',
+        httpStatus: 409,
+        errorCode: 'auto_dispatch_disabled',
+        detail: 'Auto-dispatch is off for col1, so no job was started.',
+      });
+      let finishBedClear!: (value: typeof bedClearRecorded) => void;
+      vi.mocked(markPrinterBedClear).mockImplementationOnce(() =>
+        new Promise(resolve => { finishBedClear = resolve; }),
+      );
+      render(
+        <BedClearBanner
+          printerId="printer-1"
+          printerName="col1"
+          autoDispatchStatus={{ ...baseStatus, nextJobKind: 'FilamentCalibration', nextJobPrinterConfigRevision: 7 }}
+        />,
+        { wrapper: createWrapper() },
+      );
+
+      const confirm = screen.getByLabelText('Confirm bed clear for col1');
+      fireEvent.click(confirm);
+      await waitFor(() => expect(markPrinterBedClear).toHaveBeenCalledWith('printer-1'));
+      expect(acknowledgeBedClearAndStart).toHaveBeenCalledWith(expect.objectContaining({
+        jobId: 'job-1',
+        printerId: 'printer-1',
+        expectedPrinterConfigRevision: 7,
+        requireAutoDispatchEnabled: true,
+      }));
+      expect(confirm).toBeDisabled();
+      fireEvent.click(confirm);
+      expect(markPrinterBedClear).toHaveBeenCalledTimes(1);
+      expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
+
+      await act(async () => { finishBedClear(bedClearRecorded); });
+      await waitFor(() => expect(confirm).toBeEnabled());
+      expect(toast.success).toHaveBeenCalledWith('Bed marked clear');
       expect(toast.error).not.toHaveBeenCalled();
     });
   });
