@@ -42,8 +42,10 @@ Printer Control Mode.
 - **Expert mode**: tours never open automatically.
 
 A first-visit tour waits for a later visit, without counting as shown, if you
-click or type on the page before it opens or if none of the page elements it
-highlights appear.
+click or type on the page before PrintFarmer starts recording it as shown, or
+if none of the page elements it highlights appear. If you click or type while
+that record is still being saved, the tour stays closed but counts as shown,
+so it does not open automatically later; replay it from the help button.
 
 PrintFarmer records only which tours your account has been shown. If your
 settings or that record cannot be loaded, the tour stays closed rather than

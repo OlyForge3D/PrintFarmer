@@ -71,7 +71,9 @@ async function claimPageTour(tourId: PageTourId): Promise<boolean> {
  * open it once and an interrupted tour still counts as presented. The claim is only made
  * once at least one tour target is visible and only if the user has not yet clicked or
  * typed on the page, so a late-loading tour never steals focus mid-task; skipped visits
- * leave the tour unclaimed for a later visit. Expert accounts never auto-open. Any
+ * leave the tour unclaimed for a later visit. A click or key press while the claim is in
+ * flight also suppresses the auto-open, but the claim already counts the tour as shown,
+ * so it is not auto-opened again (replay still works). Expert accounts never auto-open. Any
  * loading or failure state fails closed (no auto-open). `startTour` always replays the
  * tour on demand, in either mode.
  */
@@ -141,6 +143,13 @@ export function usePageTour({
     driverRef.current = driver(config);
     driverRef.current.drive();
   }, [buildDriverSteps]);
+
+  // An explicit replay supersedes any pending first-visit auto-open, even without a
+  // pointer or key event (e.g. a programmatic call), so a late claim cannot restart it.
+  const replayTour = useCallback(() => {
+    interactedRef.current = true;
+    startTour();
+  }, [startTour]);
 
   const startTourRef = useRef(startTour);
   const buildDriverStepsRef = useRef(buildDriverSteps);
@@ -222,5 +231,5 @@ export function usePageTour({
     };
   }, []);
 
-  return { startTour };
+  return { startTour: replayTour };
 }

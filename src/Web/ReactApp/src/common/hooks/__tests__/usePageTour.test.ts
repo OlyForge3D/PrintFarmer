@@ -316,15 +316,16 @@ describe('usePageTour', () => {
     expect(mockDrive).toHaveBeenCalledTimes(1);
   });
 
-  it('opens the tour once when the user replays it while the claim is pending', async () => {
+  it('opens the tour once when it is replayed programmatically while the claim is pending', async () => {
     seedMode('Guided');
     const claim = deferred<ReturnType<typeof claimResponse>>();
     mockPost.mockReturnValue(claim.promise);
 
     const { result } = renderTour();
     await advance(500);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    // No pointer or key event: the replay itself must supersede the pending auto-open.
     act(() => {
-      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
       result.current.startTour();
     });
     await act(async () => {
