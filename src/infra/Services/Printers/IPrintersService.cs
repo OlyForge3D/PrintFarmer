@@ -295,6 +295,20 @@ public interface IPrintersService
     Task<bool> ApplyModelTemplateAsync(Printer printer, bool forceOverwrite, CancellationToken ct);
 
     /// <summary>
+    /// Applies or keeps the currently differing catalog values selected by the operator.
+    /// </summary>
+    /// <param name="printer">Tracked printer with its model and toolheads loaded.</param>
+    /// <param name="acceptedFields">Field keys whose template values should be applied.</param>
+    /// <param name="keptFields">Field keys whose current printer values should be retained.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>True when a printer hardware value was changed.</returns>
+    Task<bool> ApplyModelTemplateReviewAsync(
+        Printer printer,
+        IReadOnlyCollection<string> acceptedFields,
+        IReadOnlyCollection<string> keptFields,
+        CancellationToken ct);
+
+    /// <summary>
     /// Resolves a printer hostname to its base URL and IP address.
     /// </summary>
     /// <param name="serverUrl">The server URL or hostname to resolve</param>

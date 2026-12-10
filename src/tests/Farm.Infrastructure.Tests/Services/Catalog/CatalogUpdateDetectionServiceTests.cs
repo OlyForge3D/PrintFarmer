@@ -42,11 +42,11 @@ public class CatalogUpdateDetectionServiceTests
     [Fact]
     public async Task DetectAndHandleUpdatesAsync_ModelUpdatedAfterLastSync_CreatesNotification()
     {
-        // Model was updated AFTER the printer's last recorded model sync — a genuine update is
-        // available and detection must fire.
+        // The printer's stored bed-temperature value differs from the current catalog value.
         (string dbName, _, Guid userId) = await SeedAsync(
             modelUpdatedAt: DateTime.UtcNow,
-            lastModelSyncAt: DateTime.UtcNow.AddDays(-1));
+            lastModelSyncAt: DateTime.UtcNow.AddDays(-1),
+            modelMaxBedTemp: 100);
 
         CatalogUpdateDetectionService service = CreateService(dbName, userId, autoApply: false, out CatalogUpdateSettings settings);
 
@@ -64,11 +64,13 @@ public class CatalogUpdateDetectionServiceTests
     [Fact]
     public async Task DetectAndHandleUpdatesAsync_ModelSyncedAfterModelUpdate_CreatesNoNotification()
     {
-        // Negative control: the last recorded sync happened AFTER the model's most recent
-        // update, so no catalog update is pending and no notification should be created.
+        // A newer catalog revision must not create a notification when the printer already
+        // stores the catalog values.
         (string dbName, _, _) = await SeedAsync(
-            modelUpdatedAt: DateTime.UtcNow.AddDays(-1),
-            lastModelSyncAt: DateTime.UtcNow);
+            modelUpdatedAt: DateTime.UtcNow,
+            lastModelSyncAt: DateTime.UtcNow.AddDays(-1),
+            modelMaxBedTemp: 100,
+            printerMaxBedTemp: 100);
 
         CatalogUpdateDetectionService service = CreateService(dbName, Guid.NewGuid(), autoApply: false, out CatalogUpdateSettings settings);
 
@@ -94,7 +96,8 @@ public class CatalogUpdateDetectionServiceTests
         // "detection is dead" symptom of #2228 one level deeper, in the auto-apply path.
         (string dbName, Guid printerId, Guid userId) = await SeedAsync(
             modelUpdatedAt: DateTime.UtcNow,
-            lastModelSyncAt: DateTime.UtcNow.AddDays(-1));
+            lastModelSyncAt: DateTime.UtcNow.AddDays(-1),
+            modelMaxBedTemp: 100);
 
         var printersService = new Mock<IPrintersService>();
         printersService
@@ -145,7 +148,8 @@ public class CatalogUpdateDetectionServiceTests
         // successful auto-apply pass.
         (string dbName, Guid printerId, Guid userId) = await SeedAsync(
             modelUpdatedAt: DateTime.UtcNow,
-            lastModelSyncAt: DateTime.UtcNow.AddDays(-1));
+            lastModelSyncAt: DateTime.UtcNow.AddDays(-1),
+            modelMaxBedTemp: 100);
 
         var printersService = new Mock<IPrintersService>();
         printersService
@@ -177,7 +181,9 @@ public class CatalogUpdateDetectionServiceTests
 
     private static async Task<(string DbName, Guid PrinterId, Guid UserId)> SeedAsync(
         DateTime modelUpdatedAt,
-        DateTime? lastModelSyncAt)
+        DateTime? lastModelSyncAt,
+        int? modelMaxBedTemp = 120,
+        int? printerMaxBedTemp = 120)
     {
         string dbName = $"CatalogUpdateDetectionServiceTests_{Guid.NewGuid():N}";
 
@@ -191,7 +197,9 @@ public class CatalogUpdateDetectionServiceTests
         {
             Id = modelId,
             Name = "Test model",
-            UpdatedAt = modelUpdatedAt
+            UpdatedAt = modelUpdatedAt,
+            MaxBedTemp = modelMaxBedTemp,
+            MaxPrintSpeed = 150,
         });
 
         db.Printers.Add(new Printer
@@ -201,7 +209,9 @@ public class CatalogUpdateDetectionServiceTests
             Backend = (int)PrinterBackend.Moonraker,
             ModelId = modelId,
             ServerUrl = "http://catalog-detection-test.local",
-            IsEnabled = true
+            IsEnabled = true,
+            MaxBedTemp = printerMaxBedTemp,
+            MaxPrintSpeed = 150,
         });
 
         db.PrinterServiceStates.Add(new PrinterServiceState

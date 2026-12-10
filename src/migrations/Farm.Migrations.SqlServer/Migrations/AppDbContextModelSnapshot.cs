@@ -7361,6 +7361,9 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("CatalogUpdateKeptValuesJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime>("LastCapabilityUpdate")
                         .HasColumnType("datetime2");
 

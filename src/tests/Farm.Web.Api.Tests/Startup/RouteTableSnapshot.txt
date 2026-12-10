@@ -369,6 +369,7 @@ GET /api/printers/{id:guid}/printjob/objects -> Farm.Modules.Printers::Farm.Modu
 GET /api/printers/{id:guid}/snapshot -> Farm.Modules.Printers::Farm.Modules.Printers.Controllers.PrintersController.GetSnapshotAsync [auth=policy=;roles=;schemes=] [effective=authenticated]
 GET /api/printers/{id:guid}/spoolman/spools -> Farm.Modules.Printers::Farm.Modules.Printers.Controllers.PrintersController.GetPrinterSpoolsAsync [auth=policy=;roles=;schemes=] [effective=authenticated]
 GET /api/printers/{id:guid}/status -> Farm.Modules.Printers::Farm.Modules.Printers.Controllers.PrintersController.GetStatusAsync [auth=policy=;roles=;schemes=] [effective=authenticated]
+GET /api/printers/{id:guid}/template-differences -> Farm.Modules.Printers::Farm.Modules.Printers.Controllers.PrintersController.GetModelTemplateDifferencesAsync [auth=policy=;roles=;schemes=] [effective=authenticated]
 GET /api/printers/{id:guid}/toolheads/{toolheadIndex:int}/swap-validation -> Farm.Modules.Printers::Farm.Modules.Printers.Controllers.PrintersController.GetToolheadSwapValidationAsync [auth=policy=;roles=;schemes=] [effective=authenticated]
 GET /api/printers/{id}/history -> Farm.Modules.Printers::Farm.Modules.Printers.Controllers.PrintersController.GetHistoryAsync [auth=policy=;roles=;schemes=] [effective=authenticated]
 GET /api/printers/{id}/history/totals -> Farm.Modules.Printers::Farm.Modules.Printers.Controllers.PrintersController.GetHistoryTotalsAsync [auth=policy=;roles=;schemes=] [effective=authenticated]

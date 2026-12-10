@@ -1071,6 +1071,7 @@ public class PrintersService(
                 : null,
             ConfigurationRevision = p.ConfigurationRevision,
             ShowExternalSpool = p.ShowExternalSpool,
+            HasCatalogUpdate = PrinterModelTemplateDiff.GetDifferences(p).Count > 0,
         };
     }
 #pragma warning restore CS8603
@@ -1194,6 +1195,7 @@ public class PrintersService(
                     : null,
                 ConfigurationRevision = p.ConfigurationRevision,
                 ShowExternalSpool = p.ShowExternalSpool,
+                HasCatalogUpdate = PrinterModelTemplateDiff.GetDifferences(p).Count > 0,
                 CurrentJobThumbnailUrl = PrinterThumbnailUrl.Create(
                     dto.Id,
                     dto.State,
@@ -2070,24 +2072,30 @@ public class PrintersService(
     /// <returns>Array of summaries with status from the shared cache.</returns>
     public async Task<PrinterSummaryDto[]> GetAllSummaryDtosAsync(CancellationToken ct)
     {
-        List<PrinterSummaryDto> summaries = await _db.Printers
+        List<Printer> printers = await _db.Printers
             .AsNoTracking()
-            .Select(p => new PrinterSummaryDto(
-                p.Id,
-                p.Name,
-                false,
-                null,
-                p.InMaintenance,
-                p.IsEnabled,
-                p.Model != null && p.ServiceState != null && p.ServiceState.LastModelSyncAt != null && p.Model.UpdatedAt > p.ServiceState.LastModelSyncAt,
-                p.Model != null ? p.Model.UpdatedAt : null))
+            .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
+            .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
+            .Include(p => p.Toolheads)
+            .Include(p => p.ServiceState)
+            .AsSplitQuery()
             .ToListAsync(ct);
 
         IReadOnlyDictionary<Guid, PrinterStatusDto> cachedStatuses = _statusCache.GetAllStatuses();
-        return summaries
-            .Select(summary => cachedStatuses.TryGetValue(summary.Id, out PrinterStatusDto? status)
-                ? summary with { IsOnline = status.IsOnline, State = status.State }
-                : summary)
+        return printers
+            .Select(printer =>
+            {
+                cachedStatuses.TryGetValue(printer.Id, out PrinterStatusDto? status);
+                return new PrinterSummaryDto(
+                    printer.Id,
+                    printer.Name,
+                    status?.IsOnline ?? false,
+                    status?.State,
+                    printer.InMaintenance,
+                    printer.IsEnabled,
+                    PrinterModelTemplateDiff.GetDifferences(printer).Count > 0,
+                    printer.Model?.UpdatedAt);
+            })
             .ToArray();
     }
 
@@ -2192,7 +2200,7 @@ public class PrintersService(
                     FrontendUrl: PrinterClientUrl.Create(p.FrontendUrl),
                     Location: p.Location == null ? null : new LocationSummaryDto(p.Location.Id, p.Location.Name, p.Location.Description),
                     ObicoEnabled: p.ObicoEnabled,
-                    HasCatalogUpdate: p.Model != null && p.ServiceState != null && p.ServiceState.LastModelSyncAt != null && p.Model.UpdatedAt > p.ServiceState.LastModelSyncAt,
+                    HasCatalogUpdate: PrinterModelTemplateDiff.GetDifferences(p).Count > 0,
                     EstimatedCompletionTimeUtc: status.PrintTimeLeftSeconds is { } timeLeft ? DateTime.UtcNow.AddSeconds(timeLeft) : null,
                     CurrentLayer: status.CurrentLayer,
                     TotalLayers: status.TotalLayers,
@@ -2255,7 +2263,7 @@ public class PrintersService(
                     FrontendUrl: PrinterClientUrl.Create(p.FrontendUrl),
                     Location: p.Location == null ? null : new LocationSummaryDto(p.Location.Id, p.Location.Name, p.Location.Description),
                     ObicoEnabled: p.ObicoEnabled,
-                    HasCatalogUpdate: p.Model != null && p.ServiceState != null && p.ServiceState.LastModelSyncAt != null && p.Model.UpdatedAt > p.ServiceState.LastModelSyncAt,
+                    HasCatalogUpdate: PrinterModelTemplateDiff.GetDifferences(p).Count > 0,
                     BedTypeId: p.BedTypeId,
                     BedTypeName: p.BedType?.Name,
                     BedTypeColor: p.BedType?.Color,
@@ -2690,7 +2698,7 @@ public class PrintersService(
             FrontendUrl: PrinterClientUrl.Create(p.FrontendUrl),
             Location: p.Location == null ? null : new LocationSummaryDto(p.Location.Id, p.Location.Name, p.Location.Description),
             ObicoEnabled: p.ObicoEnabled,
-            HasCatalogUpdate: p.Model != null && p.ServiceState != null && p.ServiceState.LastModelSyncAt != null && p.Model.UpdatedAt > p.ServiceState.LastModelSyncAt,
+            HasCatalogUpdate: PrinterModelTemplateDiff.GetDifferences(p).Count > 0,
             UseModelDispatchDefaults: p.UseModelDispatchDefaults,
             RowVersion: rowVersion,
             ConfigurationRevision: p.ConfigurationRevision,
@@ -3198,6 +3206,137 @@ public class PrintersService(
     }
 
     /// <summary>
+    /// Applies only the template differences explicitly accepted by the operator and persists
+    /// template values they chose to keep.
+    /// </summary>
+    public async Task<bool> ApplyModelTemplateReviewAsync(
+        Printer printer,
+        IReadOnlyCollection<string> acceptedFields,
+        IReadOnlyCollection<string> keptFields,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(printer);
+        ArgumentNullException.ThrowIfNull(acceptedFields);
+        ArgumentNullException.ThrowIfNull(keptFields);
+
+        IReadOnlyList<PrinterModelTemplateDifferenceDto> differences = PrinterModelTemplateDiff.GetDifferences(printer);
+        Dictionary<string, PrinterModelTemplateDifferenceDto> differencesByField =
+            differences.ToDictionary(difference => difference.Field, StringComparer.Ordinal);
+        var accepted = new HashSet<string>(acceptedFields, StringComparer.Ordinal);
+        var kept = new HashSet<string>(keptFields, StringComparer.Ordinal);
+
+        if (accepted.Count != acceptedFields.Count || kept.Count != keptFields.Count || accepted.Overlaps(kept))
+        {
+            throw new ArgumentException("Each differing field must have exactly one review decision.");
+        }
+
+        if (accepted.Concat(kept).Any(field => !differencesByField.ContainsKey(field)))
+        {
+            throw new ArgumentException("The review contains a field that is no longer different.");
+        }
+
+        if (accepted.Count == 0 && kept.Count == 0)
+        {
+            return false;
+        }
+
+        Dictionary<string, string> savedKeptValues =
+            PrinterModelTemplateDiff.ReadKeptValues(printer.ServiceState?.CatalogUpdateKeptValuesJson);
+        bool updated = false;
+        bool createMmuGates = false;
+
+        foreach (string field in accepted)
+        {
+            PrinterModelTemplateDifferenceDto difference = differencesByField[field];
+            savedKeptValues.Remove(field);
+            ApplyReviewDifference(printer, difference);
+            updated = true;
+            createMmuGates |= field == "multiMaterial" && difference.TemplateValue is true;
+        }
+
+        foreach (string field in kept)
+        {
+            savedKeptValues[field] = PrinterModelTemplateDiff.SerializeTemplateValue(differencesByField[field].TemplateValue);
+        }
+
+        PrinterServiceState serviceState = EnsureServiceState(printer);
+        serviceState.CatalogUpdateKeptValuesJson = savedKeptValues.Count == 0
+            ? null
+            : JsonSerializer.Serialize(savedKeptValues);
+        serviceState.LastModelSyncAt = DateTime.UtcNow;
+
+        if (updated)
+        {
+            serviceState.LastCapabilityUpdate = DateTime.UtcNow;
+        }
+
+        if (createMmuGates)
+        {
+            await SyncMmuVirtualToolheadsAsync(printer, mmuGateCount: 4, ct).ConfigureAwait(false);
+        }
+
+        return updated;
+    }
+
+    private static void ApplyReviewDifference(Printer printer, PrinterModelTemplateDifferenceDto difference)
+    {
+        switch (difference.Field)
+        {
+            case "maxBuildVolumeX":
+                printer.MaxBuildVolumeX = (double)difference.TemplateValue!;
+                return;
+            case "maxBuildVolumeY":
+                printer.MaxBuildVolumeY = (double)difference.TemplateValue!;
+                return;
+            case "maxBuildVolumeZ":
+                printer.MaxBuildVolumeZ = (double)difference.TemplateValue!;
+                return;
+            case "maxPrintSpeed":
+                printer.MaxPrintSpeed = (int)difference.TemplateValue!;
+                return;
+            case "maxBedTemp":
+                printer.MaxBedTemp = (int)difference.TemplateValue!;
+                return;
+            case "hasHeatedBed":
+                printer.HasHeatedBed = (bool)difference.TemplateValue!;
+                return;
+            case "hasEnclosure":
+                printer.HasEnclosure = (bool)difference.TemplateValue!;
+                return;
+            case "multiMaterial":
+                printer.MultiMaterial = (bool)difference.TemplateValue!;
+                return;
+            case "supportsAutoLeveling":
+                printer.SupportsAutoLeveling = (bool)difference.TemplateValue!;
+                return;
+        }
+
+        string[] fieldParts = difference.Field.Split('.', 3);
+        if (fieldParts.Length == 3
+            && int.TryParse(fieldParts[1], out int toolheadIndex)
+            && printer.Toolheads.FirstOrDefault(toolhead => toolhead.Index == toolheadIndex) is { } toolhead)
+        {
+            switch (fieldParts[2])
+            {
+                case "nozzleModelId":
+                    toolhead.NozzleModelId = (Guid)difference.TemplateValue!;
+                    toolhead.UpdatedAt = DateTime.UtcNow;
+                    return;
+                case "nozzleDiameter":
+                    toolhead.NozzleDiameter = (double)difference.TemplateValue!;
+                    toolhead.UpdatedAt = DateTime.UtcNow;
+                    return;
+                case "supportedMaterials":
+                    toolhead.SupportedMaterials = ((string[])difference.TemplateValue!).ToArray();
+                    toolhead.UpdatedAt = DateTime.UtcNow;
+                    return;
+            }
+        }
+
+        throw new ArgumentException($"Unsupported catalog template field '{difference.Field}'.", nameof(difference));
+    }
+
+    /// <summary>
     /// Applies template defaults from the PrinterModel to an existing printer.
     /// Copies hardware specifications (build volume, max temps, supported materials, etc.)
     /// from the associated PrinterModel to the printer.
@@ -3222,47 +3361,61 @@ public class PrintersService(
         }
 
         bool updated = false;
+        Dictionary<string, string> keptValues =
+            PrinterModelTemplateDiff.ReadKeptValues(printer.ServiceState?.CatalogUpdateKeptValuesJson);
 
         // Apply hardware specifications from template
-        if (modelTemplate.MaxX != null && (forceOverwrite || printer.MaxBuildVolumeX == null))
+        if (modelTemplate.MaxX != null
+            && !IsKeptTemplateValue(keptValues, "maxBuildVolumeX", modelTemplate.MaxX)
+            && (forceOverwrite || printer.MaxBuildVolumeX is null))
         {
             printer.MaxBuildVolumeX = modelTemplate.MaxX;
             updated = true;
         }
 
-        if (modelTemplate.MaxY != null && (forceOverwrite || printer.MaxBuildVolumeY == null))
+        if (modelTemplate.MaxY != null
+            && !IsKeptTemplateValue(keptValues, "maxBuildVolumeY", modelTemplate.MaxY)
+            && (forceOverwrite || printer.MaxBuildVolumeY is null))
         {
             printer.MaxBuildVolumeY = modelTemplate.MaxY;
             updated = true;
         }
 
-        if (modelTemplate.MaxZ != null && (forceOverwrite || printer.MaxBuildVolumeZ == null))
+        if (modelTemplate.MaxZ != null
+            && !IsKeptTemplateValue(keptValues, "maxBuildVolumeZ", modelTemplate.MaxZ)
+            && (forceOverwrite || printer.MaxBuildVolumeZ is null))
         {
             printer.MaxBuildVolumeZ = modelTemplate.MaxZ;
             updated = true;
         }
 
-        if (modelTemplate.MaxPrintSpeed != null && (forceOverwrite || printer.MaxPrintSpeed == null))
+        if (modelTemplate.MaxPrintSpeed != null
+            && !IsKeptTemplateValue(keptValues, "maxPrintSpeed", modelTemplate.MaxPrintSpeed)
+            && (forceOverwrite || printer.MaxPrintSpeed is null))
         {
             printer.MaxPrintSpeed = modelTemplate.MaxPrintSpeed;
             updated = true;
         }
 
-        if (modelTemplate.MaxBedTemp != null && (forceOverwrite || printer.MaxBedTemp == null))
+        if (modelTemplate.MaxBedTemp != null
+            && !IsKeptTemplateValue(keptValues, "maxBedTemp", modelTemplate.MaxBedTemp)
+            && (forceOverwrite || printer.MaxBedTemp is null))
         {
             printer.MaxBedTemp = modelTemplate.MaxBedTemp;
             updated = true;
         }
 
         // Apply boolean capabilities
-        if (forceOverwrite || (!printer.HasEnclosure && modelTemplate.HasEnclosure))
+        if (!IsKeptTemplateValue(keptValues, "hasEnclosure", modelTemplate.HasEnclosure)
+            && (forceOverwrite || (!printer.HasEnclosure && modelTemplate.HasEnclosure)))
         {
             printer.HasEnclosure = modelTemplate.HasEnclosure;
             updated = true;
         }
 
         bool createMmuGates = false;
-        if (forceOverwrite || (!printer.MultiMaterial && modelTemplate.MultiMaterial))
+        if (!IsKeptTemplateValue(keptValues, "multiMaterial", modelTemplate.MultiMaterial)
+            && (forceOverwrite || (!printer.MultiMaterial && modelTemplate.MultiMaterial)))
         {
             printer.MultiMaterial = modelTemplate.MultiMaterial;
             updated = true;
@@ -3271,13 +3424,15 @@ public class PrintersService(
             createMmuGates = modelTemplate.MultiMaterial;
         }
 
-        if (forceOverwrite || (!printer.SupportsAutoLeveling && modelTemplate.SupportsAutoLeveling))
+        if (!IsKeptTemplateValue(keptValues, "supportsAutoLeveling", modelTemplate.SupportsAutoLeveling)
+            && (forceOverwrite || (!printer.SupportsAutoLeveling && modelTemplate.SupportsAutoLeveling)))
         {
             printer.SupportsAutoLeveling = modelTemplate.SupportsAutoLeveling;
             updated = true;
         }
 
-        if (forceOverwrite || (!printer.HasHeatedBed && modelTemplate.HasHeatedBed))
+        if (!IsKeptTemplateValue(keptValues, "hasHeatedBed", modelTemplate.HasHeatedBed)
+            && (forceOverwrite || (!printer.HasHeatedBed && modelTemplate.HasHeatedBed)))
         {
             printer.HasHeatedBed = modelTemplate.HasHeatedBed;
             updated = true;
@@ -3285,6 +3440,7 @@ public class PrintersService(
 
         // Get default toolhead values from model's toolhead templates
         PrinterModelToolheadDto? defaultModelToolhead = modelTemplate.Toolheads?.FirstOrDefault(t => t.IsPrimary) ?? modelTemplate.Toolheads?.FirstOrDefault();
+        var keptNozzleDiameters = new HashSet<Guid>();
 
         // Apply toolhead defaults from model template
         if (printer.Toolheads?.Count > 0)
@@ -3293,9 +3449,16 @@ public class PrintersService(
             {
                 // Find matching toolhead template by index, otherwise use default
                 PrinterModelToolheadDto? matchingTemplate = modelTemplate.Toolheads?.FirstOrDefault(t => t.Index == toolhead.Index) ?? defaultModelToolhead;
+                if (matchingTemplate?.NozzleDiameter is > 0
+                    && IsKeptTemplateValue(keptValues, $"toolhead.{toolhead.Index}.nozzleDiameter", matchingTemplate.NozzleDiameter))
+                {
+                    keptNozzleDiameters.Add(toolhead.Id);
+                }
 
                 // Apply NozzleModelId from template
-                if (matchingTemplate?.NozzleModelId != null && (forceOverwrite || toolhead.NozzleModelId == null))
+                if (matchingTemplate?.NozzleModelId != null
+                    && !IsKeptTemplateValue(keptValues, $"toolhead.{toolhead.Index}.nozzleModelId", matchingTemplate.NozzleModelId)
+                    && (forceOverwrite || toolhead.NozzleModelId is null))
                 {
                     toolhead.NozzleModelId = matchingTemplate.NozzleModelId;
                     toolhead.UpdatedAt = DateTime.UtcNow;
@@ -3304,14 +3467,18 @@ public class PrintersService(
 
                 // The stored nozzle diameter is per-printer and admin-owned: the template only
                 // fills a missing value, even when forceOverwrite is set.
-                if (matchingTemplate?.NozzleDiameter is > 0 && toolhead.NozzleDiameter == null)
+                if (matchingTemplate?.NozzleDiameter is > 0
+                    && !IsKeptTemplateValue(keptValues, $"toolhead.{toolhead.Index}.nozzleDiameter", matchingTemplate.NozzleDiameter)
+                    && toolhead.NozzleDiameter is null)
                 {
                     toolhead.NozzleDiameter = matchingTemplate.NozzleDiameter;
                     toolhead.UpdatedAt = DateTime.UtcNow;
                     updated = true;
                 }
 
-                if (modelTemplate.SupportedFilamentTypes?.Length > 0 && (forceOverwrite || toolhead.SupportedMaterials == null || toolhead.SupportedMaterials.Length == 0))
+                if (modelTemplate.SupportedFilamentTypes?.Length > 0
+                    && !IsKeptTemplateValue(keptValues, $"toolhead.{toolhead.Index}.supportedMaterials", modelTemplate.SupportedFilamentTypes)
+                    && (forceOverwrite || toolhead.SupportedMaterials is null || toolhead.SupportedMaterials.Length == 0))
                 {
                     toolhead.SupportedMaterials = modelTemplate.SupportedFilamentTypes;
                     toolhead.UpdatedAt = DateTime.UtcNow;
@@ -3319,7 +3486,7 @@ public class PrintersService(
                 }
             }
 
-            if (await SeedToolheadNozzleDiametersAsync(printer.Toolheads, ct).ConfigureAwait(false) > 0)
+            if (await SeedToolheadNozzleDiametersAsync(printer.Toolheads, ct, keptNozzleDiameters).ConfigureAwait(false) > 0)
             {
                 updated = true;
             }
@@ -3332,8 +3499,8 @@ public class PrintersService(
 
         updated = PerToolAttributionCapability.Refresh(printer) || updated;
 
-        // Always mark the sync as complete so HasCatalogUpdate clears,
-        // even when the printer already has all template values.
+        // Record when the template was last synced for auditing; the pending catalog-update
+        // flag is derived from remaining value differences, not from this timestamp.
         EnsureServiceState(printer).LastModelSyncAt = DateTime.UtcNow;
 
         if (updated)
@@ -3361,6 +3528,18 @@ public class PrintersService(
 
         printer.ServiceState = new PrinterServiceState { PrinterId = printer.Id };
         return printer.ServiceState;
+    }
+
+    private static bool IsKeptTemplateValue(
+        Dictionary<string, string> keptValues,
+        string field,
+        object? templateValue)
+    {
+        return keptValues.TryGetValue(field, out string? keptValue)
+            && string.Equals(
+                keptValue,
+                PrinterModelTemplateDiff.SerializeTemplateValue(templateValue),
+                StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -5645,9 +5824,15 @@ public class PrintersService(
     /// value was provided. Model values are creation-time defaults only; afterwards the stored
     /// per-printer value is authoritative and is never re-derived from the model.
     /// </summary>
-    private async Task<int> SeedToolheadNozzleDiametersAsync(IEnumerable<Toolhead> toolheads, CancellationToken ct)
+    private async Task<int> SeedToolheadNozzleDiametersAsync(
+        IEnumerable<Toolhead> toolheads,
+        CancellationToken ct,
+        HashSet<Guid>? excludedToolheadIds = null)
     {
-        List<Toolhead> unseeded = [.. toolheads.Where(t => t.NozzleDiameter == null && t.NozzleModelId != null)];
+        List<Toolhead> unseeded = [.. toolheads.Where(t =>
+            t.NozzleDiameter is null
+            && t.NozzleModelId is not null
+            && excludedToolheadIds?.Contains(t.Id) is not true)];
         if (unseeded.Count == 0)
         {
             return 0;

@@ -113,15 +113,17 @@ public class CatalogUpdateDetectionService(
         // Load all enabled printers that have a real model assigned
         List<Printer> printers = await db.Printers
             .AsNoTracking()
-            .Include(p => p.Model)
+            .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
+            .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.Toolheads)
             .Include(p => p.ServiceState)
+            .AsSplitQuery()
             .Where(p => p.IsEnabled && p.Model != null)
             .ToListAsync(ct);
 
-        // Identify printers whose model has been updated since last sync
+        // Identify printers with template values that differ from their stored configuration.
         List<Printer> outdated = printers
-            .Where(p => p.Model != null && p.ServiceState != null && p.Model.UpdatedAt > (p.ServiceState.LastModelSyncAt ?? DateTime.MinValue))
+            .Where(p => PrinterModelTemplateDiff.GetDifferences(p).Count > 0)
             .ToList();
 
         if (outdated.Count == 0)
@@ -174,14 +176,11 @@ public class CatalogUpdateDetectionService(
                     continue;
                 }
 
-                bool applied = await printersService.ApplyModelTemplateAsync(p, forceOverwrite: false, ct);
+                bool applied = await printersService.ApplyModelTemplateAsync(p, forceOverwrite: true, ct);
 
-                // ApplyModelTemplateAsync always advances LastModelSyncAt on the tracked
-                // ServiceState — even when it returns false because the printer already had
-                // every template value set — specifically so HasCatalogUpdate clears once the
-                // sync is recorded. Saving must not be conditioned on `applied`, or a printer
-                // that needs no further template changes would never have its sync timestamp
-                // persisted and would be re-detected as outdated on every subsequent scan.
+                // ApplyModelTemplateAsync always records LastModelSyncAt on the tracked
+                // ServiceState, even when it returns false, so save unconditionally. Pending
+                // detection itself is value-based and clears once no unkept difference remains.
                 await db.SaveChangesAsync(ct);
                 if (applied)
                 {

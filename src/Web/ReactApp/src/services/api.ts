@@ -1140,13 +1140,26 @@ export class ApiClient {
     return response.data;
   }
 
-  async applyModelTemplate(id: string): Promise<void> {
-    await this.client.post(`/printers/${id}/apply-template`);
+  async getPrinterModelTemplateReview(id: string): Promise<import("@/types/api").PrinterModelTemplateReview> {
+    const response = await this.client.get<import("@/types/api").PrinterModelTemplateReview>(
+      `/printers/${id}/template-differences`
+    );
+    return response.data;
   }
 
-  async applyAllModelTemplates(): Promise<{ updated: number; total: number }> {
-    const response = await this.client.post<{ updated: number; total: number }>('/printers/apply-templates');
-    return response.data;
+  async applyModelTemplateReview(
+    id: string,
+    acceptedFields: string[],
+    keptFields: string[],
+    expectedRowVersion: string | null,
+    expectedModelUpdatedAt: string
+  ): Promise<void> {
+    await this.client.post(`/printers/${id}/apply-template`, {
+      acceptedFields,
+      keptFields,
+      expectedRowVersion,
+      expectedModelUpdatedAt,
+    });
   }
 
   async deletePrinter(id: string): Promise<void> {

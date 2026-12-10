@@ -39,9 +39,11 @@ clock; existing schedules and UTC planning hours are unchanged.
 ✅ **Printer Discovery** - Auto-detect Moonraker and PrusaLink printers on network  
 ✅ **Cameras** - First-class `/cameras` page (all, by location, by printer); cameras link to many printers and are auto-discovered and kept in sync from printer backends  
 
-The Printer Dashboard uses a responsive three-column widget grid. Maintenance and
-configuration banner dismissals survive refresh for the same signed-in user and
-browser; new alerts or catalog revisions reappear. Profile-import tasks indicate
+The Printer Dashboard uses a responsive three-column widget grid. Maintenance
+banner dismissals survive refresh for the same signed-in user and browser;
+new alerts reappear. Catalog **Update** buttons open a per-printer value review:
+use each template value or keep the current value, without changing printer hardware.
+Kept values remain resolved until that template value changes. Profile-import tasks indicate
 missing imported slicer profiles, not available upgrades. See
 [dashboard dismissal behavior](docs/UI.md#dashboard-home) for scope and limitations.
 
