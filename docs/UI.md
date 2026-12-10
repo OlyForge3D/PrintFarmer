@@ -219,8 +219,13 @@ See [storage setup and limits](PRINTER_FILE_CATALOG_API.md#shared-thumbnail-stor
 
 Per-printer automatic discovery, scan status, and **Force refresh** live in the
 **Files** section of the printer's Edit dialog. Those changes apply immediately
-and are not part of the form save. Global discovery cadence and budgets remain
-under Admin Settings > Files.
+and are not part of the form save. Guided mode explains this in the existing
+paragraph; Expert mode provides an info tooltip beside **Automatic file
+discovery**: "Applies immediately; not saved with this form." This help control
+has a larger touch target on coarse-pointer devices; desktop appearance is
+unchanged. On those devices, including touchscreen laptops used with a mouse,
+focused help stays open when the pointer leaves; blur and Escape still dismiss it.
+Global discovery cadence and budgets remain under Admin Settings > Files.
 
 The icon-only **Force refresh** control, to the right of the table/card view
 toggle on **On printers**, scans every online printer you can manage with bounded

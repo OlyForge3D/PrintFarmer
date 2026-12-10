@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Alert, Button, Spinner, Toggle } from '@/common/components/ui';
+import { Alert, Button, InfoTooltip, Spinner, Toggle } from '@/common/components/ui';
 import { RefreshIcon } from '@/common/components/icons/MdiIcons';
 import { useAuth } from '@/features/auth/hooks/useAuth';
 import { FileDate } from '@/features/files/components/FileDate';
@@ -129,12 +129,21 @@ export function PrinterFileDiscoverySection({ printerId, showHints }: PrinterFil
           {source.canManage ? (
             <>
               <div className="flex flex-wrap items-center gap-4">
-                <Toggle
-                  label="Automatic file discovery"
-                  checked={enabled}
-                  disabled={change.isPending}
-                  onChange={event => change.mutate({ kind: 'enabled', enabled: event.target.checked })}
-                />
+                <div className="inline-flex items-center gap-1">
+                  <Toggle
+                    label="Automatic file discovery"
+                    checked={enabled}
+                    disabled={change.isPending}
+                    onChange={event => change.mutate({ kind: 'enabled', enabled: event.target.checked })}
+                  />
+                  {!showHints && (
+                    <InfoTooltip
+                      content="Applies immediately; not saved with this form."
+                      className="left-auto right-0"
+                      touchTarget
+                    />
+                  )}
+                </div>
                 <Button
                   type="button"
                   size="sm"
