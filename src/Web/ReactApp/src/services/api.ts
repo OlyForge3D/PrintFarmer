@@ -256,6 +256,7 @@ import type {
 } from "@/types/models";
 import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from "axios";
 import axios from "axios";
+import { isApiError } from "@/common/utils/apiErrors";
 import { client as sharedHttpClient, type PfRequestConfig } from "@/services/api/httpClient";
 import type {
   ModelCollection,
@@ -2828,11 +2829,11 @@ export class ApiClient {
    * undefined so callers keep throwing them as before.
    */
   private static typedDispatchClaimDenial(error: unknown): DispatchClientResult | undefined {
-    if (!axios.isAxiosError(error) || error.response?.status !== 400) {
+    if (!isApiError(error) || error.statusCode !== 400) {
       return undefined;
     }
 
-    const body = error.response.data as {
+    const body = error.data as {
       errorCode?: unknown;
       detail?: unknown;
       observedPrinterState?: unknown;
