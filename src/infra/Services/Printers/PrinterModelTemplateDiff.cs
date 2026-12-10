@@ -1,4 +1,5 @@
-﻿using System.Text.Json;
+﻿using System.Security.Cryptography;
+using System.Text.Json;
 using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Services.Printers;
@@ -20,11 +21,11 @@ public static class PrinterModelTemplateDiff
         Dictionary<string, string> keptValues = ReadKeptValues(printer.ServiceState?.CatalogUpdateKeptValuesJson);
         var differences = new List<PrinterModelTemplateDifferenceDto>();
 
-        Add(differences, keptValues, "maxBuildVolumeX", "Build volume X", printer.MaxBuildVolumeX, printer.Model.MaxX);
-        Add(differences, keptValues, "maxBuildVolumeY", "Build volume Y", printer.MaxBuildVolumeY, printer.Model.MaxY);
-        Add(differences, keptValues, "maxBuildVolumeZ", "Build volume Z", printer.MaxBuildVolumeZ, printer.Model.MaxZ);
-        Add(differences, keptValues, "maxPrintSpeed", "Maximum print speed", printer.MaxPrintSpeed, printer.Model.MaxPrintSpeed);
-        Add(differences, keptValues, "maxBedTemp", "Maximum bed temperature", printer.MaxBedTemp, printer.Model.MaxBedTemp);
+        Add(differences, keptValues, "maxBuildVolumeX", "Build volume X (mm)", printer.MaxBuildVolumeX, printer.Model.MaxX);
+        Add(differences, keptValues, "maxBuildVolumeY", "Build volume Y (mm)", printer.MaxBuildVolumeY, printer.Model.MaxY);
+        Add(differences, keptValues, "maxBuildVolumeZ", "Build volume Z (mm)", printer.MaxBuildVolumeZ, printer.Model.MaxZ);
+        Add(differences, keptValues, "maxPrintSpeed", "Maximum print speed (mm/s)", printer.MaxPrintSpeed, printer.Model.MaxPrintSpeed);
+        Add(differences, keptValues, "maxBedTemp", "Maximum bed temperature (\u00b0C)", printer.MaxBedTemp, printer.Model.MaxBedTemp);
         Add(differences, keptValues, "hasHeatedBed", "Heated bed", printer.HasHeatedBed, printer.Model.HasHeatedBed);
         Add(differences, keptValues, "hasEnclosure", "Enclosure", printer.HasEnclosure, printer.Model.HasEnclosure);
         Add(differences, keptValues, "multiMaterial", "Multi-material", printer.MultiMaterial, printer.Model.MultiMaterial);
@@ -55,7 +56,9 @@ public static class PrinterModelTemplateDiff
                     $"toolhead.{toolhead.Index}.nozzleModelId",
                     $"{toolhead.Name} nozzle model",
                     toolhead.NozzleModelId,
-                    template.NozzleModelId);
+                    template.NozzleModelId,
+                    toolhead.NozzleModel?.Name ?? (toolhead.NozzleModelId is null ? "Not set" : "Unavailable nozzle model"),
+                    template.NozzleModel?.Name ?? "Unavailable nozzle model");
             }
 
             // The stored nozzle diameter is admin-owned; the catalog only supplies a missing value.
@@ -65,7 +68,7 @@ public static class PrinterModelTemplateDiff
                     differences,
                     keptValues,
                     $"toolhead.{toolhead.Index}.nozzleDiameter",
-                    $"{toolhead.Name} nozzle diameter",
+                    $"{toolhead.Name} nozzle diameter (mm)",
                     toolhead.NozzleDiameter,
                     template.NozzleModel.Diameter);
             }
@@ -86,6 +89,29 @@ public static class PrinterModelTemplateDiff
         }
 
         return differences;
+    }
+
+    /// <summary>
+    /// Binds review decisions to the exact displayed values, including related catalog data
+    /// whose edits do not advance the printer or model's own concurrency token.
+    /// </summary>
+    public static string GetReviewFingerprint(Printer printer)
+    {
+        byte[] snapshot = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            printer.Id,
+            printer.ModelId,
+            Differences = GetDifferences(printer).OrderBy(difference => difference.Field, StringComparer.Ordinal)
+                .Select(difference => new
+                {
+                    difference.Field,
+                    CurrentValue = SerializeTemplateValue(difference.CurrentValue),
+                    TemplateValue = SerializeTemplateValue(difference.TemplateValue),
+                    difference.CurrentDisplayValue,
+                    difference.TemplateDisplayValue
+                })
+        });
+        return Convert.ToHexString(SHA256.HashData(snapshot));
     }
 
     public static Dictionary<string, string> ReadKeptValues(string? json)
@@ -124,7 +150,9 @@ public static class PrinterModelTemplateDiff
         string field,
         string label,
         object? currentValue,
-        object? templateValue)
+        object? templateValue,
+        string? currentDisplayValue = null,
+        string? templateDisplayValue = null)
     {
         if (templateValue is null || ValuesEqual(currentValue, templateValue))
         {
@@ -138,7 +166,8 @@ public static class PrinterModelTemplateDiff
             return;
         }
 
-        differences.Add(new PrinterModelTemplateDifferenceDto(field, label, currentValue, templateValue));
+        differences.Add(new PrinterModelTemplateDifferenceDto(
+            field, label, currentValue, templateValue, currentDisplayValue, templateDisplayValue));
     }
 
     private static bool ValuesEqual(object? currentValue, object? templateValue)

@@ -62,6 +62,7 @@ import { FailureDetectionMonitoringBadge } from '@/features/printers/components/
 import { FailureDetectionMonitoringSummary } from '@/features/printers/components/FailureDetectionMonitoringSummary';
 import { PrinterTroubleshootingButton } from '@/features/printers/components/PrinterTroubleshootingButton';
 import { PrinterServiceStatus } from '@/features/printers/components/PrinterServiceStatus';
+import { PrinterCatalogUpdateReview } from '@/features/printers/components/PrinterCatalogUpdateReview';
 import { PrinterCameraPreview } from '@/features/printers/components/PrinterCameraPreview';
 import {
   canExcludeObject,
@@ -296,6 +297,9 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
             recentEvents={recentEvents}
           />
           {recentFailure && <FailureDetectionBadge event={recentFailure} />}
+          {printer.hasCatalogUpdate && (
+            <PrinterCatalogUpdateReview printerId={printer.id} printerName={printer.name} />
+          )}
           {!isOnline && printer.isEnabled !== false && <PrinterTroubleshootingButton key={printer.id} printer={printer} />}
           <div className="ml-auto shrink-0">
             {browserUrl ? (

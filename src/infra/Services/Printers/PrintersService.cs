@@ -28,6 +28,7 @@ using Farm.Infrastructure.Parsing;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.Cameras;
+using Farm.Infrastructure.Services.Catalog;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Services.StorageManagement;
@@ -3235,6 +3236,11 @@ public class PrintersService(
             throw new ArgumentException("The review contains a field that is no longer different.");
         }
 
+        if (accepted.Count + kept.Count != differences.Count)
+        {
+            throw new ArgumentException("Choose accept or keep for every differing field.");
+        }
+
         if (accepted.Count == 0 && kept.Count == 0)
         {
             return false;
@@ -3243,7 +3249,7 @@ public class PrintersService(
         Dictionary<string, string> savedKeptValues =
             PrinterModelTemplateDiff.ReadKeptValues(printer.ServiceState?.CatalogUpdateKeptValuesJson);
         bool updated = false;
-        bool createMmuGates = false;
+        bool wasMultiMaterial = printer.MultiMaterial;
 
         foreach (string field in accepted)
         {
@@ -3251,7 +3257,6 @@ public class PrintersService(
             savedKeptValues.Remove(field);
             ApplyReviewDifference(printer, difference);
             updated = true;
-            createMmuGates |= field == "multiMaterial" && difference.TemplateValue is true;
         }
 
         foreach (string field in kept)
@@ -3270,10 +3275,14 @@ public class PrintersService(
             serviceState.LastCapabilityUpdate = DateTime.UtcNow;
         }
 
-        if (createMmuGates)
+        // Keep-only decisions also participate in the printer's optimistic concurrency check.
+        if (_db.Entry(printer).State != EntityState.Detached)
         {
-            await SyncMmuVirtualToolheadsAsync(printer, mmuGateCount: 4, ct).ConfigureAwait(false);
+            _db.Entry(printer).Property(p => p.Revision).IsModified = true;
         }
+
+        await SyncMmuToolheadsOnEntityAsync(printer, wasMultiMaterial, ct: ct).ConfigureAwait(false);
+        await CatalogUpdateNotifications.ReconcileAsync(_db, [printer], _logger, ct).ConfigureAwait(false);
 
         return updated;
     }
@@ -3413,15 +3422,12 @@ public class PrintersService(
             updated = true;
         }
 
-        bool createMmuGates = false;
+        bool wasMultiMaterial = printer.MultiMaterial;
         if (!IsKeptTemplateValue(keptValues, "multiMaterial", modelTemplate.MultiMaterial)
             && (forceOverwrite || (!printer.MultiMaterial && modelTemplate.MultiMaterial)))
         {
             printer.MultiMaterial = modelTemplate.MultiMaterial;
             updated = true;
-
-            // Gates are created after the toolhead loop so they copy the primary's filled diameter.
-            createMmuGates = modelTemplate.MultiMaterial;
         }
 
         if (!IsKeptTemplateValue(keptValues, "supportsAutoLeveling", modelTemplate.SupportsAutoLeveling)
@@ -3492,7 +3498,9 @@ public class PrintersService(
             }
         }
 
-        if (createMmuGates)
+        await SyncMmuToolheadsOnEntityAsync(printer, wasMultiMaterial, ct: ct).ConfigureAwait(false);
+
+        if (wasMultiMaterial && printer.MultiMaterial)
         {
             await SyncMmuVirtualToolheadsAsync(printer, mmuGateCount: 4, ct).ConfigureAwait(false);
         }
@@ -3502,6 +3510,7 @@ public class PrintersService(
         // Record when the template was last synced for auditing; the pending catalog-update
         // flag is derived from remaining value differences, not from this timestamp.
         EnsureServiceState(printer).LastModelSyncAt = DateTime.UtcNow;
+        await CatalogUpdateNotifications.ReconcileAsync(_db, [printer], _logger, ct).ConfigureAwait(false);
 
         if (updated)
         {

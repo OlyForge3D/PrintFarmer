@@ -1763,6 +1763,7 @@ public partial class PrintersController(
             printer.Model.Name,
             printer.RowVersion is { Length: > 0 } ? Convert.ToBase64String(printer.RowVersion) : null,
             printer.Model.UpdatedAt,
+            Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetReviewFingerprint(printer),
             Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetDifferences(printer).ToArray()));
     }
 
@@ -1791,6 +1792,11 @@ public partial class PrintersController(
         [FromBody] ApplyPrinterModelTemplateReviewDto request,
         CancellationToken ct)
     {
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Manage, ct))
+        {
+            return NotFound();
+        }
+
         try
         {
             Printer? printer = await _printersService.FindByIdForTemplateUpdateAsync(id, ct);
@@ -1808,7 +1814,11 @@ public partial class PrintersController(
                 ? Convert.ToBase64String(printer.RowVersion)
                 : null;
             if (!string.Equals(request.ExpectedRowVersion, currentRowVersion, StringComparison.Ordinal)
-                || request.ExpectedModelUpdatedAt != printer.Model.UpdatedAt)
+                || request.ExpectedModelUpdatedAt != printer.Model.UpdatedAt
+                || !string.Equals(
+                    request.ExpectedReviewFingerprint,
+                    Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetReviewFingerprint(printer),
+                    StringComparison.Ordinal))
             {
                 return Conflict(new { error = "Printer or catalog values changed. Review the current differences again." });
             }

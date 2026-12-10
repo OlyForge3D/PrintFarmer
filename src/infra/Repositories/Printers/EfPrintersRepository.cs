@@ -87,7 +87,7 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
         Printer? printer = await _db.Printers
             .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
             .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
-            .Include(p => p.Toolheads)
+            .Include(p => p.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.Cameras)
             .Include(p => p.ServiceState)
             .AsSplitQuery()

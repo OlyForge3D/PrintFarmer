@@ -822,6 +822,8 @@ export interface PrinterModelTemplateDifference {
   label: string;
   currentValue: unknown;
   templateValue: unknown;
+  currentDisplayValue?: string | null;
+  templateDisplayValue?: string | null;
 }
 
 export interface PrinterModelTemplateReview {
@@ -830,6 +832,7 @@ export interface PrinterModelTemplateReview {
   modelName: string;
   rowVersion: string | null;
   modelUpdatedAt: string;
+  reviewFingerprint: string;
   differences: PrinterModelTemplateDifference[];
 }
 

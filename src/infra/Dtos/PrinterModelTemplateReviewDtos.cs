@@ -7,7 +7,9 @@ public sealed record PrinterModelTemplateDifferenceDto(
     string Field,
     string Label,
     object? CurrentValue,
-    object? TemplateValue);
+    object? TemplateValue,
+    string? CurrentDisplayValue = null,
+    string? TemplateDisplayValue = null);
 
 /// <summary>
 /// Template differences available for review on one printer.
@@ -18,6 +20,7 @@ public sealed record PrinterModelTemplateReviewDto(
     string ModelName,
     string? RowVersion,
     DateTime ModelUpdatedAt,
+    string ReviewFingerprint,
     PrinterModelTemplateDifferenceDto[] Differences);
 
 /// <summary>
@@ -27,4 +30,5 @@ public sealed record ApplyPrinterModelTemplateReviewDto(
     string[] AcceptedFields,
     string[] KeptFields,
     string? ExpectedRowVersion,
-    DateTime ExpectedModelUpdatedAt);
+    DateTime ExpectedModelUpdatedAt,
+    string ExpectedReviewFingerprint);

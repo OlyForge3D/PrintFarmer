@@ -1220,6 +1220,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             nameof(Toolhead.OffsetX) or
             nameof(Toolhead.OffsetY) or
             nameof(Toolhead.OffsetZ) or
+            nameof(Toolhead.NozzleModelId) or
             nameof(Toolhead.NozzleDiameter) or
             nameof(Toolhead.NozzleType) or
             nameof(Toolhead.NozzleMaterial) or

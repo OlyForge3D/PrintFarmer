@@ -115,7 +115,7 @@ public class CatalogUpdateDetectionService(
             .AsNoTracking()
             .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
             .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
-            .Include(p => p.Toolheads)
+            .Include(p => p.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.ServiceState)
             .AsSplitQuery()
             .Where(p => p.IsEnabled && p.Model != null)
@@ -125,6 +125,9 @@ public class CatalogUpdateDetectionService(
         List<Printer> outdated = printers
             .Where(p => PrinterModelTemplateDiff.GetDifferences(p).Count > 0)
             .ToList();
+        HashSet<(Guid PrinterId, Guid UserId)> alreadyNotified =
+            await CatalogUpdateNotifications.ReconcileAsync(db, printers, _logger, ct);
+        await db.SaveChangesAsync(ct);
 
         if (outdated.Count == 0)
         {
@@ -143,7 +146,7 @@ public class CatalogUpdateDetectionService(
         }
         else
         {
-            await NotifyUsersAsync(db, usersRepository, outdated, ct);
+            await NotifyUsersAsync(db, usersRepository, outdated, alreadyNotified, ct);
         }
     }
 
@@ -166,9 +169,11 @@ public class CatalogUpdateDetectionService(
 
                 // Reload with tracking for write operations
                 Printer? p = await db.Printers
-                    .Include(p => p.Model)
-                    .Include(p => p.Toolheads)
+                    .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
+                    .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
+                    .Include(p => p.Toolheads).ThenInclude(t => t.NozzleModel)
                     .Include(p => p.ServiceState)
+                    .AsSplitQuery()
                     .FirstOrDefaultAsync(x => x.Id == readonly_p.Id, ct);
 
                 if (p is null)
@@ -198,44 +203,40 @@ public class CatalogUpdateDetectionService(
 
     /// <summary>
     /// Creates in-app notifications for active users about available catalog updates.
-    /// Deduplicates: skips printers that already have an unread CatalogUpdateAvailable notification.
+    /// Deduplicates per user and exact pending review; obsolete alerts are retired before this call.
     /// </summary>
     private async Task NotifyUsersAsync(
         AppDbContext db,
         IUsersRepository usersRepository,
         List<Printer> outdated,
+        HashSet<(Guid PrinterId, Guid UserId)> alreadyNotified,
         CancellationToken ct)
     {
-        // Collect IDs of printers that already have unread notifications (prevent spam)
-        HashSet<string> alreadyNotifiedPrinterIds = await GetAlreadyNotifiedPrinterIdsAsync(db, ct);
-
         IReadOnlyList<Farm.Infrastructure.Contracts.Auth.UserDto> allUsers = await usersRepository.GetUsersAsync(ct);
         IEnumerable<Farm.Infrastructure.Contracts.Auth.UserDto> activeUsers = allUsers.Where(u => u.IsActive);
 
         foreach (Printer printer in outdated)
         {
-            if (alreadyNotifiedPrinterIds.Contains(printer.Id.ToString()))
-            {
-                _logger.LogDebug(
-                    "Skipping notification for printer '{Name}' — unread catalog update notification already exists",
-                    printer.Name);
-                continue;
-            }
-
             string subject = $"Configuration update available: {printer.Name}";
             string body = $"The catalog model \"{printer.Model!.Name}\" has been updated. " +
-                          $"Apply the latest template to \"{printer.Name}\" to get the newest configuration defaults.";
+                          $"Review the differing values for \"{printer.Name}\" and choose which saved settings to accept or keep.";
 
             string metadata = JsonSerializer.Serialize(new
             {
                 printerId = printer.Id.ToString(),
                 printerName = printer.Name,
                 modelId = printer.ModelId.ToString(),
-                modelName = printer.Model!.Name
+                modelName = printer.Model!.Name,
+                reviewFingerprint = PrinterModelTemplateDiff.GetReviewFingerprint(printer)
             });
 
             foreach (Farm.Infrastructure.Contracts.Auth.UserDto user in activeUsers)
             {
+                if (alreadyNotified.Contains((printer.Id, user.Id)))
+                {
+                    continue;
+                }
+
                 var notification = new Notification
                 {
                     UserId = user.Id,
@@ -255,49 +256,5 @@ public class CatalogUpdateDetectionService(
         }
 
         await db.SaveChangesAsync(ct);
-    }
-
-    /// <summary>
-    /// Returns a set of printer ID strings that already have at least one unread
-    /// CatalogUpdateAvailable notification, to avoid duplicate notification spam.
-    /// </summary>
-    private static async Task<HashSet<string>> GetAlreadyNotifiedPrinterIdsAsync(
-        AppDbContext db,
-        CancellationToken ct)
-    {
-        List<string?> existingMetadata = await db.Notifications
-            .AsNoTracking()
-            .Where(n => n.Type == NotificationType.CatalogUpdateAvailable && !n.IsRead)
-            .Select(n => n.Metadata)
-            .Distinct()
-            .ToListAsync(ct);
-
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string? meta in existingMetadata)
-        {
-            if (string.IsNullOrEmpty(meta))
-            {
-                continue;
-            }
-
-            try
-            {
-                using JsonDocument doc = JsonDocument.Parse(meta);
-                if (doc.RootElement.TryGetProperty("printerId", out JsonElement el))
-                {
-                    string? id = el.GetString();
-                    if (!string.IsNullOrEmpty(id))
-                    {
-                        result.Add(id);
-                    }
-                }
-            }
-            catch (JsonException)
-            {
-                // Ignore malformed metadata entries
-            }
-        }
-
-        return result;
     }
 }

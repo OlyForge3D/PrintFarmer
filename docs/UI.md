@@ -48,7 +48,7 @@ fix does not delete history or silently dismiss old duplicates.
 
 ### Catalog update review
 
-The compact printer card's **Update** button appears only when template-managed
+The compact card, detailed card, and printer table show **Update** only when template-managed
 values differ from the printer's stored values, excluding saved keep decisions.
 A model timestamp change alone does not flag a printer; manually matching the
 template clears the difference.
@@ -57,19 +57,27 @@ Open the button to compare **Current** and **Template** values. Choose **Use
 template** or **Keep current** for every row, then **Save choices**. These changes
 affect only PrintFarmer's saved configuration, never the physical printer,
 firmware, or backend settings. An existing nozzle diameter remains
-administrator-owned and is not proposed for replacement.
+administrator-owned and is not proposed for replacement. Nozzle choices show
+model names, and measured fields include their units. The button's focus/hover
+tooltip and the dialog's tappable info control explain the saved-record scope.
+Users without `printers:admin` can inspect the review but cannot choose or save.
 
 Keep decisions are stored for the printer against the exact template value,
 not per browser or user. They survive refresh and restart; a later change to
 that template value becomes reviewable again. Background notifications and
 AutoApply use the same unresolved differences and respect these decisions.
+Resolved or superseded unread catalog notifications are retired; a new template
+value gets a fresh notification rather than being hidden by an older alert.
 The dashboard's catalog **Apply All** banner has been removed.
 
 `GET /api/printers/{id}/template-differences` returns the review and its printer
-row version and model update time. `POST /api/printers/{id}/apply-template`
-requires `acceptedFields`, `keptFields`, `expectedRowVersion`, and
-`expectedModelUpdatedAt`; writes retain the `printers:admin` and printer-group
-access requirements. Stale reviews return HTTP 409 and must be loaded again.
+row version, model update time, and exact-value `reviewFingerprint`.
+`POST /api/printers/{id}/apply-template` requires `acceptedFields`, `keptFields`,
+`expectedRowVersion`, `expectedModelUpdatedAt`, and `expectedReviewFingerprint`.
+Every current difference must have exactly one decision; incomplete reviews
+return HTTP 400. Writes require `printers:admin` and printer-group Manage access.
+Stale reviews, including changes to related nozzle values or concurrent keep
+decisions, return HTTP 409 and must be loaded again.
 The legacy bulk endpoint remains available for existing API clients.
 
 Upgrade all AppDbContext providers with `PersistCatalogUpdateKeptValues`.

@@ -2,6 +2,7 @@
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Domain.Notifications;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Catalog;
 using Farm.Infrastructure.Services.Printers;
@@ -283,6 +284,98 @@ public class PrintersServiceCatalogUpdateFlagTests
         compare.Should().Throw<InvalidOperationException>().WithMessage("*template updates are blocked*");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplyModelTemplateReviewAsync_IncompleteDecisions_RejectsWithoutWriting(bool partial)
+    {
+        await using AppDbContext db = CreateDbContext();
+        var printer = new Printer
+        {
+            Name = "Incomplete review",
+            Model = new PrinterModel { Name = "Model", MaxX = 300, MaxY = 350, MaxBedTemp = null, MaxPrintSpeed = null },
+            MaxBuildVolumeX = 250,
+            MaxBuildVolumeY = 250
+        };
+        Func<Task> apply = async () => await CreateService(db).ApplyModelTemplateReviewAsync(
+            printer, partial ? ["maxBuildVolumeX"] : [], [], CancellationToken.None);
+
+        await apply.Should().ThrowAsync<ArgumentException>().WithMessage("*every differing field*");
+        printer.MaxBuildVolumeX.Should().Be(250);
+        printer.ServiceState.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ApplyModelTemplateReviewAsync_ConcurrentKeepOnlyDecisions_RejectsStaleWriterAndRetiresAlert()
+    {
+        string database = $"ConcurrentReview_{Guid.NewGuid():N}";
+        await using AppDbContext first = CreateDbContext(database);
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Name = "Concurrent review",
+            Model = new PrinterModel { Id = Guid.NewGuid(), Name = "Model", MaxX = 300, MaxBedTemp = null, MaxPrintSpeed = null },
+            MaxBuildVolumeX = 250,
+            ServiceState = new PrinterServiceState()
+        };
+        first.Printers.Add(printer);
+        await first.SaveChangesAsync();
+        var notification = new Notification
+        {
+            Type = NotificationType.CatalogUpdateAvailable,
+            Metadata = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                printerId = printer.Id,
+                reviewFingerprint = PrinterModelTemplateDiff.GetReviewFingerprint(printer)
+            })
+        };
+        first.Notifications.Add(notification);
+        await first.SaveChangesAsync();
+        long originalRevision = printer.Revision;
+        await using AppDbContext second = CreateDbContext(database);
+        Printer stale = await second.Printers.Include(p => p.Model).Include(p => p.ServiceState).SingleAsync();
+
+        await CreateService(first).ApplyModelTemplateReviewAsync(printer, [], ["maxBuildVolumeX"], CancellationToken.None);
+        await first.SaveChangesAsync();
+        printer.Revision.Should().BeGreaterThan(originalRevision);
+        notification.IsRead.Should().BeTrue();
+        notification.ReadAt.Should().NotBeNull();
+
+        await CreateService(second).ApplyModelTemplateReviewAsync(stale, [], ["maxBuildVolumeX"], CancellationToken.None);
+        Func<Task> saveStale = async () => await second.SaveChangesAsync();
+        await saveStale.Should().ThrowAsync<DbUpdateConcurrencyException>();
+    }
+
+    [Fact]
+    public void GetReviewFingerprint_RelatedNozzleOrCurrentValueChanges_ChangesWithoutParentTokens()
+    {
+        var oldNozzle = new NozzleModelDefinition { Id = Guid.NewGuid(), Name = "Brass 0.6 mm", Diameter = 0.6 };
+        var newNozzle = new NozzleModelDefinition { Id = Guid.NewGuid(), Name = "Hardened 0.4 mm", Diameter = 0.4 };
+        var model = new PrinterModel { Id = Guid.NewGuid(), Name = "Model", MaxBedTemp = null, MaxPrintSpeed = null };
+        model.Toolheads.Add(new PrinterModelToolhead { Index = 0, Name = "Primary", NozzleModelId = newNozzle.Id, NozzleModel = newNozzle });
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Name = "Nozzle review",
+            ModelId = model.Id,
+            Model = model,
+            Toolheads = [new Toolhead { Index = 0, Name = "Primary", NozzleModelId = oldNozzle.Id, NozzleModel = oldNozzle }]
+        };
+        DateTime modelUpdatedAt = model.UpdatedAt;
+        string fingerprint = PrinterModelTemplateDiff.GetReviewFingerprint(printer);
+        PrinterModelTemplateDifferenceDto nozzle = PrinterModelTemplateDiff.GetDifferences(printer)
+            .Single(d => d.Field == "toolhead.0.nozzleModelId");
+        nozzle.CurrentDisplayValue.Should().Be("Brass 0.6 mm");
+        nozzle.TemplateDisplayValue.Should().Be("Hardened 0.4 mm");
+
+        newNozzle.Diameter = 0.8;
+        PrinterModelTemplateDiff.GetReviewFingerprint(printer).Should().NotBe(fingerprint);
+        fingerprint = PrinterModelTemplateDiff.GetReviewFingerprint(printer);
+        printer.Toolheads.Single().NozzleDiameter = 0.6;
+        PrinterModelTemplateDiff.GetReviewFingerprint(printer).Should().NotBe(fingerprint);
+        model.UpdatedAt.Should().Be(modelUpdatedAt);
+    }
+
     private static async Task<(AppDbContext Db, Guid PrinterId)> SeedAsync(
         DateTime modelUpdatedAt,
         bool serviceStateExists,
@@ -328,10 +421,10 @@ public class PrintersServiceCatalogUpdateFlagTests
         return (db, printerId);
     }
 
-    private static AppDbContext CreateDbContext()
+    private static AppDbContext CreateDbContext(string? database = null)
     {
         DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"PrintersServiceCatalogUpdateFlagTests_{Guid.NewGuid():N}")
+            .UseInMemoryDatabase(database ?? $"PrintersServiceCatalogUpdateFlagTests_{Guid.NewGuid():N}")
             .Options;
 
         return new AppDbContext(options);

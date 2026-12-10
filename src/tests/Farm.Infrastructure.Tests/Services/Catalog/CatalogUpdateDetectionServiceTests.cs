@@ -179,6 +179,70 @@ public class CatalogUpdateDetectionServiceTests
             "re-detected as outdated forever, even after auto-apply successfully ran");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DetectAndHandleUpdatesAsync_ResolvedReviewThenNewTemplate_RetiresOldAlertAndNotifiesAgain(bool keep)
+    {
+        (string database, Guid printerId, Guid userId) = await SeedAsync(
+            DateTime.UtcNow, DateTime.UtcNow.AddDays(-1), modelMaxBedTemp: 100);
+        CatalogUpdateDetectionService service = CreateService(database, userId, false, out CatalogUpdateSettings settings);
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            (await db.Notifications.CountAsync()).Should().Be(1, "an unchanged review must not create duplicate unread alerts");
+            Printer printer = await db.Printers.Include(p => p.ServiceState).SingleAsync(p => p.Id == printerId);
+            if (keep)
+            {
+                printer.ServiceState!.CatalogUpdateKeptValuesJson = "{\"maxBedTemp\":\"100\"}";
+            }
+            else
+            {
+                printer.MaxBedTemp = 100;
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            (await db.Notifications.SingleAsync()).IsRead.Should().BeTrue();
+            PrinterModel model = await db.PrinterModels.SingleAsync();
+            model.MaxBedTemp = 110;
+            await db.SaveChangesAsync();
+        }
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using AppDbContext verify = OpenDbContext(database);
+        List<Notification> alerts = await verify.Notifications.OrderBy(n => n.CreatedAt).ToListAsync();
+        alerts.Should().HaveCount(2);
+        alerts[0].IsRead.Should().BeTrue();
+        alerts[1].IsRead.Should().BeFalse();
+        alerts[1].Metadata.Should().NotBe(alerts[0].Metadata);
+        alerts[1].Body.Should().Contain("accept or keep");
+    }
+
+    [Fact]
+    public async Task DetectAndHandleUpdatesAsync_UnreadOlderTemplate_ReplacesAlertForNewDifferences()
+    {
+        (string database, _, Guid userId) = await SeedAsync(
+            DateTime.UtcNow, DateTime.UtcNow.AddDays(-1), modelMaxBedTemp: 100);
+        CatalogUpdateDetectionService service = CreateService(database, userId, false, out CatalogUpdateSettings settings);
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            (await db.PrinterModels.SingleAsync()).MaxBedTemp = 110;
+            await db.SaveChangesAsync();
+        }
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using AppDbContext verify = OpenDbContext(database);
+        (await verify.Notifications.CountAsync()).Should().Be(2);
+        (await verify.Notifications.CountAsync(n => !n.IsRead)).Should().Be(1);
+    }
+
     private static async Task<(string DbName, Guid PrinterId, Guid UserId)> SeedAsync(
         DateTime modelUpdatedAt,
         DateTime? lastModelSyncAt,

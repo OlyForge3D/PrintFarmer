@@ -10,6 +10,8 @@ const api = vi.hoisted(() => ({
   getPrinterModelTemplateReview: vi.fn(),
   applyModelTemplateReview: vi.fn(),
 }));
+const auth = vi.hoisted(() => ({ hasPermission: vi.fn() }));
+vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => auth }));
 
 vi.mock('@/services/api', () => ({
   apiClient: api,
@@ -31,12 +33,14 @@ function mountReview() {
 describe('PrinterCatalogUpdateReview', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    auth.hasPermission.mockReturnValue(true);
     const review: PrinterModelTemplateReview = {
       printerId: 'printer-1',
       printerName: 'Printer One',
       modelName: 'Model One',
       rowVersion: 'AAAAAQ==',
       modelUpdatedAt: '2026-12-09T12:00:00Z',
+      reviewFingerprint: 'review-one',
       differences: [
         { field: 'maxBuildVolumeX', label: 'Build volume X', currentValue: 250, templateValue: 300 },
         { field: 'hasEnclosure', label: 'Enclosure', currentValue: false, templateValue: true },
@@ -54,7 +58,8 @@ describe('PrinterCatalogUpdateReview', () => {
     mountReview();
 
     const button = screen.getByRole('button', { name: 'Review catalog update for Printer One' });
-    expect(button).toHaveAttribute('title', expect.stringContaining('saved configuration only'));
+    fireEvent.focus(button);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('saved configuration only');
     fireEvent.click(button);
 
     expect(await screen.findByRole('dialog', { name: 'Review catalog update' })).toBeInTheDocument();
@@ -81,7 +86,8 @@ describe('PrinterCatalogUpdateReview', () => {
         ['maxBuildVolumeX'],
         ['hasEnclosure'],
         'AAAAAQ==',
-        '2026-12-09T12:00:00Z'
+        '2026-12-09T12:00:00Z',
+        'review-one'
       );
     });
   });
@@ -111,7 +117,7 @@ describe('PrinterCatalogUpdateReview', () => {
   });
 
   it('keeps the dialog open and clears choices after a rejected save', async () => {
-    api.applyModelTemplateReview.mockRejectedValue(new Error('The review is stale'));
+    api.applyModelTemplateReview.mockRejectedValue({ statusCode: 409, message: 'The review is stale' });
     mountReview();
     fireEvent.click(screen.getByRole('button', { name: 'Review catalog update for Printer One' }));
     const volumeChoice = await screen.findByRole('group', { name: 'Choose Build volume X' });
@@ -123,5 +129,49 @@ describe('PrinterCatalogUpdateReview', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save choices' })).toBeDisabled();
     await waitFor(() => expect(api.getPrinterModelTemplateReview).toHaveBeenCalledTimes(2));
+  });
+
+  it('lets viewers read values without offering writable choices', async () => {
+    auth.hasPermission.mockReturnValue(false);
+    mountReview();
+    fireEvent.click(screen.getByRole('button', { name: 'Review catalog update for Printer One' }));
+    expect(await screen.findByText('250')).toBeInTheDocument();
+    for (const button of screen.getAllByRole('button', { name: 'Use template' })) {
+      expect(button).toBeDisabled();
+    }
+    const save = screen.getByRole('button', { name: /Save choices/ });
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect(save).toHaveAccessibleName(expect.stringContaining('Printer administration permission is required'));
+    fireEvent.click(save);
+    expect(api.applyModelTemplateReview).not.toHaveBeenCalled();
+  });
+
+  it('explains a permission failure without discarding decisions', async () => {
+    api.applyModelTemplateReview.mockRejectedValue({ statusCode: 403, message: 'Forbidden' });
+    mountReview();
+    fireEvent.click(screen.getByRole('button', { name: 'Review catalog update for Printer One' }));
+    const volumeChoice = await screen.findByRole('group', { name: 'Choose Build volume X' });
+    fireEvent.click(within(volumeChoice).getByRole('button', { name: 'Use template' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Choose Enclosure' })).getByRole('button', { name: 'Keep current' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save choices' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('You do not have permission to change this printer.'));
+    expect(within(volumeChoice).getByRole('button', { name: 'Use template' })).toHaveAttribute('aria-pressed', 'true');
+    expect(api.getPrinterModelTemplateReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows readable nozzle names instead of opaque identifiers', async () => {
+    api.getPrinterModelTemplateReview.mockResolvedValue({
+      differences: [{
+        field: 'toolhead.0.nozzleModelId', label: 'Primary nozzle model',
+        currentValue: 'old-id', templateValue: 'new-id',
+        currentDisplayValue: 'Brass 0.6 mm', templateDisplayValue: 'Hardened 0.4 mm',
+      }],
+    });
+    mountReview();
+    fireEvent.click(screen.getByRole('button', { name: 'Review catalog update for Printer One' }));
+    expect(await screen.findByText('Brass 0.6 mm')).toBeInTheDocument();
+    expect(screen.getByText('Hardened 0.4 mm')).toBeInTheDocument();
+    expect(screen.queryByText('old-id')).not.toBeInTheDocument();
+    expect(screen.queryByText('new-id')).not.toBeInTheDocument();
   });
 });

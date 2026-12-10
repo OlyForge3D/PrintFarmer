@@ -1152,13 +1152,15 @@ export class ApiClient {
     acceptedFields: string[],
     keptFields: string[],
     expectedRowVersion: string | null,
-    expectedModelUpdatedAt: string
+    expectedModelUpdatedAt: string,
+    expectedReviewFingerprint: string
   ): Promise<void> {
     await this.client.post(`/printers/${id}/apply-template`, {
       acceptedFields,
       keptFields,
       expectedRowVersion,
       expectedModelUpdatedAt,
+      expectedReviewFingerprint,
     });
   }
 

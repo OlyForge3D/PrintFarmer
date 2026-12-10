@@ -1,13 +1,17 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
-import { Button, Spinner } from '@/common/components/ui';
+import { Button, InfoTooltip, Spinner, Tooltip } from '@/common/components/ui';
 import { Modal } from '@/common/components/modals/Modal';
+import { isApiError } from '@/common/utils/apiErrors';
+import { useAuth } from '@/features/auth/hooks/useAuth';
 import { apiClient } from '@/services/api';
 import type { PrinterModelTemplateDifference, PrinterModelTemplateReview } from '@/types/api';
 import { toast } from 'sonner';
 
 type ReviewChoice = 'accept' | 'keep';
+const reviewExplanation = "Choices update PrintFarmer's saved configuration only, not the physical printer or firmware.";
+const permissionExplanation = 'Printer administration permission is required to save choices.';
 
 function formatValue(value: unknown): string {
   if (value === null || value === undefined) {
@@ -25,6 +29,8 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
   printerId: string;
   printerName: string;
 }) {
+  const { hasPermission } = useAuth();
+  const canSave = hasPermission('printers', 'admin');
   const [isOpen, setIsOpen] = useState(false);
   const [selection, setSelection] = useState<{
     review: PrinterModelTemplateReview;
@@ -55,23 +61,31 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
         acceptedFields,
         keptFields,
         reviewQuery.data.rowVersion,
-        reviewQuery.data.modelUpdatedAt
+        reviewQuery.data.modelUpdatedAt,
+        reviewQuery.data.reviewFingerprint
       );
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['printers'] });
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
       setIsOpen(false);
       toast.success('Catalog choices saved');
     },
-    onError: () => {
-      setSelection(null);
-      void queryClient.invalidateQueries({ queryKey: ['printers', printerId, 'template-differences'] });
-      toast.error('Failed to save catalog choices. Review the current values again.');
+    onError: (error) => {
+      if (isApiError(error) && error.statusCode === 403) {
+        toast.error('You do not have permission to change this printer.');
+      } else if (isApiError(error) && error.statusCode === 409) {
+        setSelection(null);
+        void queryClient.invalidateQueries({ queryKey: ['printers', printerId, 'template-differences'] });
+        toast.error('Printer or catalog values changed. Review the current values again.');
+      } else {
+        toast.error('Failed to save catalog choices. Please try again.');
+      }
     },
   });
 
   const differences = reviewQuery.data?.differences ?? [];
-  const allChoicesMade = differences.length > 0
+  const allChoicesMade = canSave && differences.length > 0
     && !reviewQuery.isFetching && !reviewQuery.isError
     && differences.every(difference => choices[difference.field] !== undefined);
 
@@ -91,20 +105,21 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
       <div className="grid grid-cols-2 gap-3 text-sm">
         <div>
           <div className="text-xs text-pf-text-secondary">Current</div>
-          <div className="break-words text-pf-text-primary">{formatValue(difference.currentValue)}</div>
+          <div className="break-words text-pf-text-primary">{difference.currentDisplayValue ?? formatValue(difference.currentValue)}</div>
         </div>
         <div>
           <div className="text-xs text-pf-text-secondary">Template</div>
-          <div className="break-words text-pf-text-primary">{formatValue(difference.templateValue)}</div>
+          <div className="break-words text-pf-text-primary">{difference.templateDisplayValue ?? formatValue(difference.templateValue)}</div>
         </div>
       </div>
       <div role="group" aria-label={`Choose ${difference.label}`} className="flex gap-2">
         <Button
           type="button"
           size="sm"
+          className="min-h-11 min-w-11"
           variant={choices[difference.field] === 'accept' ? 'primary' : 'secondary'}
           aria-pressed={choices[difference.field] === 'accept'}
-          disabled={saveReview.isPending || reviewQuery.isFetching}
+          disabled={!canSave || saveReview.isPending || reviewQuery.isFetching}
           onClick={() => setChoice(difference.field, 'accept')}
         >
           Use template
@@ -112,9 +127,10 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
         <Button
           type="button"
           size="sm"
+          className="min-h-11 min-w-11"
           variant={choices[difference.field] === 'keep' ? 'primary' : 'secondary'}
           aria-pressed={choices[difference.field] === 'keep'}
-          disabled={saveReview.isPending || reviewQuery.isFetching}
+          disabled={!canSave || saveReview.isPending || reviewQuery.isFetching}
           onClick={() => setChoice(difference.field, 'keep')}
         >
           Keep current
@@ -125,33 +141,42 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
 
   return (
     <>
-      <Button
-        type="button"
-        variant="unstyled"
-        iconLeft={<RefreshCw className="h-3 w-3" />}
-        onClick={openReview}
-        title="Review catalog values; choices update PrintFarmer's saved configuration only"
-        aria-label={`Review catalog update for ${printerName}`}
-        className="inline-flex min-h-6 items-center gap-1 px-2 py-0.5 rounded-xs text-xs font-medium bg-blue-500/20 border border-blue-400/40 text-blue-300 shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pf-accent"
+      <Tooltip
+        content={reviewExplanation}
+        position="bottom"
+        className="w-64 whitespace-normal!"
+        wrapperClassName="shrink-0"
       >
-        Update
-      </Button>
+        <Button
+          type="button"
+          variant="unstyled"
+          iconLeft={<RefreshCw className="h-3 w-3" />}
+          onClick={openReview}
+          aria-label={`Review catalog update for ${printerName}`}
+          className="inline-flex min-h-11 min-w-11 items-center gap-1 px-2 py-0.5 rounded-xs text-xs font-medium bg-blue-500/20 border border-blue-400/40 text-blue-300 shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pf-accent"
+        >
+          Update
+        </Button>
+      </Tooltip>
       <Modal
         isOpen={isOpen}
         onClose={() => setIsOpen(false)}
         title="Review catalog update"
-        size="lg"
+        width="max-w-3xl"
         isDisabled={saveReview.isPending}
         footer={
           <>
-            <Button type="button" variant="secondary" disabled={saveReview.isPending} onClick={() => setIsOpen(false)}>
+            <Button type="button" variant="secondary" className="min-h-11 min-w-11" disabled={saveReview.isPending} onClick={() => setIsOpen(false)}>
               Cancel
             </Button>
             <Button
               type="button"
               variant="primary"
+              className="min-h-11 min-w-11"
               loading={saveReview.isPending}
               disabled={!allChoicesMade || saveReview.isPending}
+              explainedDisabled={!canSave}
+              aria-label={canSave ? undefined : `Save choices. ${permissionExplanation}`}
               onClick={() => saveReview.mutate()}
             >
               Save choices
@@ -159,6 +184,14 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
           </>
         }
       >
+        <div className="flex items-center justify-end gap-2">
+          <InfoTooltip
+            activation="press"
+            touchTarget
+            label="About catalog choices"
+            content={canSave ? reviewExplanation : `${reviewExplanation} ${permissionExplanation}`}
+          />
+        </div>
         {reviewQuery.isLoading ? (
           <div className="flex justify-center py-8"><Spinner size="md" /></div>
         ) : reviewQuery.isError ? (
