@@ -370,6 +370,104 @@ public class CalibrationAcceptanceMatrixTests : IAsyncDisposable
     // G2: Exact acknowledgement replay and mismatched key semantics
     // =========================================================================
 
+    [Theory]
+    [InlineData(false, JobKind.Standard)]
+    [InlineData(true, JobKind.Standard)]
+    [InlineData(false, JobKind.FilamentCalibration)]
+    [InlineData(true, JobKind.FilamentCalibration)]
+    public async Task AcknowledgeAsync_AutoDispatchConfirmation_FencesEnabledStateWithoutRestrictingManualStart(
+        bool autoDispatchEnabled, JobKind jobKind)
+    {
+        await using AppDbContext seedContext = CreateContext();
+        (Guid printerId, Guid jobId, _) = await SeedFullCalibrationJobAsync(seedContext, jobKind: jobKind);
+        Printer printer = await seedContext.Printers.SingleAsync(p => p.Id == printerId);
+        printer.AutoDispatchEnabled = autoDispatchEnabled;
+        await seedContext.SaveChangesAsync();
+        PrintJob job = await seedContext.PrintJobs.SingleAsync(j => j.Id == jobId);
+        PrinterDispatchState state = await seedContext.PrinterDispatchStates.SingleAsync(s => s.PrinterId == printerId);
+        var request = new AcknowledgeBedClearRequest(
+            jobId, printerId, "operator-1", "auto-dispatch-fence", state.RowVersion,
+            printer.ConfigurationRevision, job.RowVersion, RequireAutoDispatchEnabled: true);
+
+        await using AppDbContext context = CreateContext();
+        AcknowledgeBedClearResult result = await CreateAckService(context).AcknowledgeAsync(request);
+
+        if (!autoDispatchEnabled)
+        {
+            result.Outcome.Should().Be(BedClearAckOutcome.AutoDispatchDisabled);
+            result.ErrorDetail.Should().Contain(printer.Name).And.NotContain(printerId.ToString());
+            (await context.QueueDispatchOutbox.CountAsync(e =>
+                e.EventType == BedClearAcknowledgementService.BackendStartCommandEventType)).Should().Be(0);
+            (await context.BedClearCommandRecords.CountAsync()).Should().Be(0);
+            (await context.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == jobId)).Status
+                .Should().Be(PrintJobStatus.Assigned);
+
+            result = await CreateAckService(context).AcknowledgeAsync(
+                request with { RequireAutoDispatchEnabled = false });
+        }
+
+        if (jobKind == JobKind.FilamentCalibration)
+        {
+            // The existing persisted-input gate remains closed pending #1984, for manual
+            // and automatic starts alike; disabling auto-dispatch must not bypass it.
+            result.Outcome.Should().Be(BedClearAckOutcome.CalibrationJobIncompatible, result.ErrorDetail);
+            result.ErrorDetail.Should().Contain("temporarily unavailable pending #1984");
+        }
+        else
+        {
+            result.Outcome.Should().Be(BedClearAckOutcome.Accepted, result.ErrorDetail);
+        }
+
+        (await context.QueueDispatchOutbox.CountAsync(e =>
+            e.EventType == BedClearAcknowledgementService.BackendStartCommandEventType)).Should()
+            .Be(jobKind == JobKind.FilamentCalibration ? 0 : 1);
+        (await context.Printers.AsNoTracking().SingleAsync(p => p.Id == printerId)).ConfigurationRevision
+            .Should().Be(printer.ConfigurationRevision);
+    }
+
+    [Fact]
+    public async Task AcknowledgeAsync_AutoDispatchDisabledDuringValidation_PersistsNoStartCommand()
+    {
+        await using AppDbContext seedContext = CreateContext();
+        (Guid printerId, Guid jobId, _) = await SeedFullCalibrationJobAsync(seedContext, jobKind: JobKind.Standard);
+        Printer printer = await seedContext.Printers.SingleAsync(p => p.Id == printerId);
+        printer.AutoDispatchEnabled = true;
+        await seedContext.SaveChangesAsync();
+        PrintJob job = await seedContext.PrintJobs.SingleAsync(j => j.Id == jobId);
+        PrinterDispatchState state = await seedContext.PrinterDispatchStates.SingleAsync(s => s.PrinterId == printerId);
+        var request = new AcknowledgeBedClearRequest(
+            jobId, printerId, "operator-1", "auto-dispatch-race", state.RowVersion,
+            printer.ConfigurationRevision, job.RowVersion, RequireAutoDispatchEnabled: true);
+        var snapshot = new PrinterStatusSnapshot(
+            Status: new PrinterStatusDto(Id: printerId, IsOnline: true, State: "idle"),
+            ObservedAtUtc: DateTime.UtcNow,
+            LastSeenAtUtc: DateTime.UtcNow,
+            Source: "test");
+        int reads = 0;
+        Mock<IPrinterStatusSnapshotReader> reader = new();
+        reader.Setup(r => r.GetStatusSnapshot(printerId)).Returns(() =>
+        {
+            if (++reads == 2)
+            {
+                using AppDbContext concurrentContext = CreateContext();
+                concurrentContext.Printers.Single(p => p.Id == printerId).AutoDispatchEnabled = false;
+                concurrentContext.SaveChanges();
+            }
+            return snapshot;
+        });
+
+        await using AppDbContext context = CreateContext();
+        AcknowledgeBedClearResult result = await CreateAckService(context, reader.Object).AcknowledgeAsync(request);
+
+        result.Outcome.Should().Be(BedClearAckOutcome.DispatchRevisionConflict, result.ErrorDetail);
+        await using AppDbContext verification = CreateContext();
+        (await verification.QueueDispatchOutbox.CountAsync(e =>
+            e.EventType == BedClearAcknowledgementService.BackendStartCommandEventType)).Should().Be(0);
+        (await verification.BedClearCommandRecords.CountAsync()).Should().Be(0);
+        (await verification.PrintJobs.SingleAsync(j => j.Id == jobId)).Status.Should().Be(PrintJobStatus.Assigned);
+        (await verification.Printers.SingleAsync(p => p.Id == printerId)).AutoDispatchEnabled.Should().BeFalse();
+    }
+
     [Fact]
     public async Task G2_BedClearAck_ExactReplay_SameKeyAndJob_ReturnsReplayed_NoSecondCommand()
     {

@@ -167,6 +167,73 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
             .WithMessage("Cannot mark the bed clear while a job occupies printer*");
     }
 
+    [Theory]
+    [InlineData(AutoDispatchState.PendingReady, false, JobKind.Standard)]
+    [InlineData(AutoDispatchState.Ready, false, JobKind.Standard)]
+    [InlineData(AutoDispatchState.None, true, JobKind.Standard)]
+    [InlineData(AutoDispatchState.PendingReady, false, JobKind.FilamentCalibration)]
+    public async Task Mark_AutoDispatchOff_RetiresLeftoverReadyPromptWithoutStartingJob(
+        AutoDispatchState storedState,
+        bool bedPreConfirmed,
+        JobKind jobKind)
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: false);
+        printer.DispatchState!.AutoDispatchState = storedState;
+        printer.DispatchState.BedPreConfirmed = bedPreConfirmed;
+        PrintJob queued = AddQueuedJob(printer.Id);
+        queued.JobKind = jobKind;
+        await _db.SaveChangesAsync();
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        Mock<IClientProxy> proxy = new();
+        AutoDispatchService service = CreateService(proxy);
+
+        PrinterBedClearStatusDto marked = await service.MarkPrinterBedClearAsync(printer.Id, Operator);
+
+        marked.Confirmed.Should().BeTrue();
+        marked.DispatchInitiated.Should().BeFalse();
+        (await _db.BedClearEvaluations.SingleAsync()).ConfirmsPrinterBedClear.Should().BeTrue();
+        (await _db.QueueDispatchOutbox.AnyAsync(e =>
+            e.EventType == Farm.Infrastructure.Services.Queue.BedClearAcknowledgementService.BackendStartCommandEventType))
+            .Should().BeFalse();
+        PrinterDispatchState persisted = await _db.PrinterDispatchStates.AsNoTracking()
+            .SingleAsync(state => state.PrinterId == printer.Id);
+        persisted.AutoDispatchState.Should().Be(AutoDispatchState.None);
+        persisted.BedPreConfirmed.Should().BeFalse();
+        (await _db.PrintJobs.AsNoTracking().SingleAsync(job => job.Id == queued.Id)).Status
+            .Should().Be(PrintJobStatus.Queued);
+        (await service.GetStatusAsync(printer.Id)).State.Should().Be(nameof(AutoDispatchState.None));
+        proxy.Verify(
+            p => p.SendCoreAsync(
+                AutoDispatchService.AutoDispatchStateChangedEventName,
+                It.Is<object?[]>(args =>
+                    args.Length == 1 &&
+                    args[0] is AutoDispatchStatusDto &&
+                    ((AutoDispatchStatusDto)args[0]!).State == nameof(AutoDispatchState.None)),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Mark_AutoDispatchOn_LeavesReadyPromptForTheDispatchWorkflow()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        printer.DispatchState!.AutoDispatchState = AutoDispatchState.PendingReady;
+        await _db.SaveChangesAsync();
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        Mock<IClientProxy> proxy = new();
+
+        await CreateService(proxy).MarkPrinterBedClearAsync(printer.Id, Operator);
+
+        (await _db.PrinterDispatchStates.AsNoTracking().SingleAsync(state => state.PrinterId == printer.Id))
+            .AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
+        proxy.Verify(
+            p => p.SendCoreAsync(
+                AutoDispatchService.AutoDispatchStateChangedEventName,
+                It.IsAny<object?[]>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
     [Fact]
     public async Task MarkAndStatus_UnknownPrinter_ThrowKeyNotFound()
     {
@@ -190,9 +257,31 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
                 epochStartedAtUtc ?? now.AddMinutes(-5)));
     }
 
-    private AutoDispatchService CreateService()
+    private PrintJob AddQueuedJob(Guid printerId)
     {
-        Mock<IClientProxy> proxy = new();
+        PrintJob job = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = "queued-job",
+            AssignedPrinterId = printerId,
+            Status = PrintJobStatus.Queued,
+            QueuePosition = 1,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+            QueuedAt = DateTime.UtcNow,
+        };
+        _db.PrintJobs.Add(job);
+        return job;
+    }
+
+    private AutoDispatchService CreateService(Mock<IClientProxy>? proxy = null)
+    {
+        proxy ??= new Mock<IClientProxy>();
+        proxy.Setup(value => value.SendCoreAsync(
+                It.IsAny<string>(),
+                It.IsAny<object?[]>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
         Mock<IHubClients> clients = new();
         clients.Setup(value => value.Group(It.IsAny<string>())).Returns(proxy.Object);
         Mock<IHubContext<PrinterHub>> hub = new();

@@ -168,6 +168,35 @@ public class CalibrationQueueDispatchTests
 
     [Fact]
     [Trait("Category", "Unit")]
+    public async Task AcknowledgeBedClear_AutoDispatchDisabled_ReturnsTypedConflict()
+    {
+        var request = new AcknowledgeBedClearRequestDto
+        {
+            PrinterId = Guid.NewGuid(),
+            IdempotencyKey = "auto-dispatch-disabled",
+            RequireAutoDispatchEnabled = true,
+        };
+        _bedClearSvc
+            .Setup(s => s.AcknowledgeAsync(
+                It.Is<AcknowledgeBedClearRequest>(r => r.RequireAutoDispatchEnabled),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AcknowledgeBedClearResult(
+                BedClearAckOutcome.AutoDispatchDisabled, null, null,
+                "Auto-dispatch is off for col1, so no job was started."));
+        SetIfMatchHeader("AAAA");
+
+        IActionResult result = await _controller.AcknowledgeBedClearAndStartAsync(
+            Guid.NewGuid(), request, CancellationToken.None);
+
+        var conflict = Assert.IsType<ConflictObjectResult>(result);
+        string response = System.Text.Json.JsonSerializer.Serialize(conflict.Value);
+        Assert.Contains("auto_dispatch_disabled", response);
+        Assert.Contains("col1", response);
+        Assert.DoesNotContain(request.PrinterId.ToString(), response);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
     public async Task AcknowledgeBedClear_Accepted_Returns202()
     {
         // Arrange

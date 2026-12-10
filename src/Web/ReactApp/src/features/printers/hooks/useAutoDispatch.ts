@@ -185,16 +185,29 @@ function getReviewedStatus(variables: ConfirmBedClearVariables): AutoDispatchSta
 
 function reviewedMutationError(
   statusCode: number,
-  detail: string | undefined
-): Error & { statusCode: number; data: { detail?: string } } {
+  detail: string | undefined,
+  errorCode?: string
+): Error & { statusCode: number; data: { detail?: string; error?: string } } {
   return Object.assign(
     new Error(detail ?? 'The reviewed mutation was not accepted.'),
-    { statusCode, data: { detail } }
+    { statusCode, data: { detail, ...(errorCode ? { error: errorCode } : {}) } }
   );
 }
 
 export const READY_DISPATCH_TIMEOUT_MESSAGE =
   'The printer is taking longer than expected to accept the job. PrintFarmer will keep checking — refresh in a minute before retrying.';
+
+const AUTO_DISPATCH_DISABLED_ERROR_CODE = 'auto_dispatch_disabled';
+
+function isAutoDispatchDisabledError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const data = (error as { data?: unknown }).data;
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { error?: unknown }).error === AUTO_DISPATCH_DISABLED_ERROR_CODE
+  );
+}
 
 function isClientTimeout(error: unknown): boolean {
   return (
@@ -425,6 +438,7 @@ export function useConfirmBedClear() {
           dispatchStateETag,
           expectedPrinterConfigRevision:
             status.nextJobPrinterConfigRevision,
+          requireAutoDispatchEnabled: true,
           idempotencyKey: stableBedClearIdempotencyKey(
             status.nextJobId,
             status.nextJobETag,
@@ -434,7 +448,8 @@ export function useConfirmBedClear() {
       if (result.kind !== 'accepted' && result.kind !== 'replayed') {
         throw reviewedMutationError(
           result.httpStatus,
-          'detail' in result ? result.detail : undefined
+          'detail' in result ? result.detail : undefined,
+          'errorCode' in result ? result.errorCode : undefined
         );
       }
       return {
@@ -460,6 +475,8 @@ export function useConfirmBedClear() {
       // Any rejection leaves the reviewed state unknown; refresh it so the
       // banner reflects why dispatch did not start.
       qc.invalidateQueries({ queryKey: KEYS.status(printerId) });
+      // The ready flow records a printer-level bed clear instead (issue #4027).
+      if (isAutoDispatchDisabledError(error)) return;
       return handleMutationError(
         qc,
         error,
@@ -481,6 +498,7 @@ export function useAutoDispatchReadyFlow(
   onDispatchInitiated?: (result: AutoDispatchReadyResult) => void
 ) {
   const confirmation = useConfirmBedClear();
+  const markBedClear = useMarkPrinterBedClear();
   const [challenge, setChallenge] = useState<FilamentOverrideChallenge | null>(null);
 
   const handleStandardResult = (
@@ -541,7 +559,22 @@ export function useAutoDispatchReadyFlow(
     status: AutoDispatchStatus,
     printerName: string
   ) => {
-    const response = await confirmation.mutateAsync(status);
+    // With auto-dispatch off, confirming only records the clear bed; the
+    // operator starts the next job manually (issue #4027).
+    if (!status.enabled) {
+      await markBedClear.mutateAsync(status.printerId);
+      return;
+    }
+
+    let response: ConfirmBedClearResult;
+    try {
+      response = await confirmation.mutateAsync(status);
+    } catch (error) {
+      // The cached status still said auto-dispatch was on.
+      if (!isAutoDispatchDisabledError(error)) throw error;
+      await markBedClear.mutateAsync(status.printerId);
+      return;
+    }
     if (response.kind === 'calibration') {
       const jobName = status.nextJobName ?? 'Calibration job';
       toast.success(
@@ -586,6 +619,7 @@ export function useAutoDispatchReadyFlow(
   return {
     challenge,
     confirmation,
+    markBedClear,
     confirmReady,
     confirmFilamentOverride,
     cancelFilamentOverride: () => setChallenge(null),
