@@ -336,6 +336,7 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
       "printer_busy_telemetry: Printer Voron 2.4 is not in an explicitly idle state per telemetry (observed 'Printing')."
     );
     expect(alert).not.toHaveTextContent(printerId);
+    expect(alert).toHaveTextContent('Check that the printer is idle, then refresh the queue');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(getQueueJob).not.toHaveBeenCalled();
   });
@@ -395,7 +396,7 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Bed is clear – Start' }));
 
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('Operator role required.');
+    expect(alert).toHaveTextContent('Voron 2.4: Operator role required. Review the printer and queue');
     expect(alert).not.toHaveTextContent('Could not confirm whether the print started.');
     expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
   });
