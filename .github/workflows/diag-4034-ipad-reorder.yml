@@ -15,6 +15,7 @@ concurrency:
 jobs:
   diagnose:
     name: Run unchanged iPad reorder test once
+    if: ${{ false }}
     runs-on: macos-26
     timeout-minutes: 75
     env:
@@ -251,5 +252,83 @@ jobs:
         with:
           name: diag-4034-focused-native
           path: evidence
+          if-no-files-found: error
+          retention-days: 30
+
+  extract:
+    name: Extract newly failed shard without rerunning tests
+    runs-on: macos-26
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Download new failed shard
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: 16570134498
+          run-id: 48863246471
+          github-token: ${{ github.token }}
+          path: original
+          merge-multiple: true
+
+      - name: Export failure activities and attachments
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          xcodebuild -version | tee evidence/xcode.txt
+          test "$(sed -n '1p' evidence/xcode.txt)" = 'Xcode 26.6'
+          test "$(sed -n '2p' evidence/xcode.txt)" = 'Build version 17F113'
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+
+          base = pathlib.Path("evidence")
+          bundle = pathlib.Path("original/XCUIShard.xcresult")
+          tests = (
+              "testQueueAccessibilityReorderControlsRespectEligibility",
+              "testQueueDestinationSurvivesIdentifierPromotionAndChangedBadgeLabel",
+              "testQueueReorderDragUpdatesTheRenderedQueueWithinOneGroup",
+          )
+          commands = [
+              (["get", "test-results", kind, "--path", str(bundle)], f"{kind}.json")
+              for kind in ("summary", "tests")
+          ]
+          for test in tests:
+              for kind in ("activities", "test-details"):
+                  commands.append((
+                      ["get", "test-results", kind, "--path", str(bundle),
+                       "--test-id", f"HarvestUITests/{test}()"], f"{test}-{kind}.json"))
+          for kind in ("attachments", "diagnostics"):
+              commands.append((
+                  ["export", kind, "--path", str(bundle),
+                   "--output-path", str(base / kind)], f"{kind}-export.txt"))
+          failures = []
+          for args, name in commands:
+              result = subprocess.run(["xcrun", "xcresulttool", *args],
+                                      capture_output=True, text=True, timeout=120)
+              (base / name).write_text(result.stdout)
+              (base / (name + ".stderr")).write_text(result.stderr)
+              print(f"exit={result.returncode} {' '.join(args)}", flush=True)
+              if result.returncode:
+                  failures.append({"command": args, "exit": result.returncode,
+                                   "stderr": result.stderr})
+          (base / "export-errors.json").write_text(json.dumps(failures, indent=2))
+          if failures:
+              raise SystemExit("Native export errors; retained in export-errors.json")
+          PY
+
+      - name: Preserve new failure evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diag-4034-new-failure
+          path: |
+            evidence
+            original
           if-no-files-found: error
           retention-days: 30
