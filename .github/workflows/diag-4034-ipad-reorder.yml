@@ -14,8 +14,8 @@ concurrency:
 
 jobs:
   diagnose:
-    name: Run unchanged iPad reorder test once
-    if: ${{ false }}
+    name: Trace three unchanged reorder test executions
+    if: ${{ true }}
     runs-on: macos-26
     timeout-minutes: 75
     env:
@@ -46,6 +46,65 @@ jobs:
           test "$(sed -n '1p' evidence/xcode.txt)" = 'Xcode 26.6'
           test "$(sed -n '2p' evidence/xcode.txt)" = 'Build version 17F113'
           printf 'ImageOS=%s\nImageVersion=%s\n' "$ImageOS" "$ImageVersion" > evidence/runner-image.txt
+
+      - name: Add temporary scenario-only callback telemetry
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+
+          model = pathlib.Path("mobile/PrintFarmer/ViewModels/JobListViewModel.swift")
+          view = pathlib.Path("mobile/PrintFarmer/Views/Jobs/JobListView.swift")
+          def replace_once(text, old, new):
+              if text.count(old) != 1:
+                  raise RuntimeError(f"Expected one instrumentation anchor: {old}")
+              return text.replace(old, new, 1)
+
+          text = model.read_text()
+          helper = r'''
+              func traceReorder(_ phase: String) {
+                  #if DEBUG
+                  guard CommandLine.arguments.contains("--uitesting-queue-reorder") else { return }
+                  NSLog("%@", "REORDER_TRACE \(phase) ids=\(queuedJobs.map { $0.id }) active=\(isViewActive) authorized=\(queueWriteAuthorized) network=\(isNetworkReachable) fresh=\(hasFreshQueueSnapshot) moving=\(isReorderingQueue) error=\(errorMessage ?? "none")")
+                  #endif
+              }
+
+          '''
+          anchor = "    func moveQueuedRows(fromOffsets offsets: IndexSet, toOffset destination: Int) async {\n"
+          text = replace_once(text, anchor, helper + anchor + r'''        traceReorder("moveRows:begin offsets=\(offsets) destination=\(destination)")
+                  defer { traceReorder("moveRows:end") }
+          ''')
+          anchor = "        guard queueWriteAuthorized else {\n"
+          text = replace_once(text, anchor, r'''        traceReorder("moveGroup:begin offsets=\(offsets) destination=\(destination) group=\(groupID)")
+                  defer { traceReorder("moveGroup:end") }
+          ''' + anchor)
+          anchor = "        jobs = replacingGroup(groupID, with: reordered, in: jobs)\n"
+          text = replace_once(text, anchor, anchor + '        traceReorder("optimistic")\n')
+          anchor = "                neighbor: neighbor\n            )\n            guard isViewActive else { return }\n"
+          text = replace_once(text, anchor, "                neighbor: neighbor\n            )\n            traceReorder(\"service:success\")\n            guard isViewActive else { return }\n")
+          anchor = "            if queueStateEpoch == mutationEpoch {\n"
+          text = replace_once(text, anchor, r'''            traceReorder("service:failure \(error)")
+          ''' + anchor)
+          anchor = "    private func refreshQueue() async -> Bool {\n"
+          text = replace_once(text, anchor, anchor + '        traceReorder("refresh:begin")\n        defer { traceReorder("refresh:end") }\n')
+          model.write_text(text)
+
+          text = view.read_text()
+          anchor = "                    .onMove { offsets, destination in\n"
+          text = replace_once(text, anchor, anchor + r'''                        viewModel.traceReorder("onMove offsets=\(offsets) destination=\(destination)")
+          ''')
+          anchor = "            queueEditMode = isActive ? .active : .inactive\n"
+          text = replace_once(text, anchor, r'''            viewModel.traceReorder("editMode active=\(isActive)")
+          ''' + anchor)
+          anchor = "        .onDisappear {\n"
+          text = replace_once(text, anchor, anchor + '            viewModel.traceReorder("onDisappear")\n')
+          view.write_text(text)
+          PY
+          git diff --binary > evidence/instrumentation.patch
+          test "$(git hash-object mobile/PrintFarmerUITests/HarvestUITests.swift)" = \
+            "$(git rev-parse "$SOURCE_SHA:mobile/PrintFarmerUITests/HarvestUITests.swift")"
+          printf 'Baseline %s plus instrumentation.patch; test source unchanged.\n' "$SOURCE_SHA" > evidence/source-description.txt
 
       - name: Resolve package dependencies
         timeout-minutes: 10
@@ -94,7 +153,7 @@ jobs:
             ../evidence/devices.json >/dev/null
           ../scripts/ci/boot-ios-simulator.sh "$udid" 2>&1 | tee ../evidence/boot.log
 
-      - name: Build unchanged source for testing
+      - name: Build telemetry-instrumented baseline for testing
         timeout-minutes: 20
         working-directory: mobile
         shell: bash
@@ -109,9 +168,9 @@ jobs:
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
             SWIFT_STRICT_CONCURRENCY=minimal build-for-testing \
             2>&1 | tee ../evidence/build.log
-          git diff --exit-code "$SOURCE_SHA" -- PrintFarmer PrintFarmerUITests scripts
+          git diff --exit-code "$SOURCE_SHA" -- PrintFarmerUITests scripts
 
-      - name: Run only the unchanged reorder test, without retry
+      - name: Run three predeclared reorder samples with unchanged assertions
         timeout-minutes: 25
         working-directory: mobile
         shell: bash
@@ -122,7 +181,7 @@ jobs:
           xcrun simctl io "$SIMULATOR_UDID" recordVideo --codec=h264 ../evidence/reorder-full.mp4 \
             >../evidence/recording.log 2>&1 &
           video_pid=$!
-          xcrun simctl spawn "$SIMULATOR_UDID" log stream --style compact --level debug \
+          xcrun simctl spawn "$SIMULATOR_UDID" log stream --style compact --level info \
             --predicate 'process == "PrintFarmer" OR process == "PrintFarmerUITests-Runner"' \
             >../evidence/app-stream.log 2>&1 &
           log_pid=$!
@@ -148,18 +207,28 @@ jobs:
           sleep 2
           kill -0 "$video_pid"
           kill -0 "$log_pid"
-          python3 scripts/run-tests.py -- test-without-building \
-            -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -destination-timeout 90 \
-            -derivedDataPath build-4034 \
-            -clonedSourcePackagesDirPath build-4034/SourcePackages \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
-            -only-testing:PrintFarmerUITests/HarvestUITests/testQueueReorderDragUpdatesTheRenderedQueueWithinOneGroup \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -resultBundlePath ../evidence/Reorder.xcresult \
-            2>&1 | tee ../evidence/Reorder.log
+          failures=0
+          for iteration in 1 2 3; do
+            echo "REORDER_SAMPLE_START $iteration $(date -u '+%Y-%m-%dT%H:%M:%SZ')" | tee -a ../evidence/samples.txt
+            set +e
+            python3 scripts/run-tests.py -- test-without-building \
+              -project PrintFarmer.xcodeproj -scheme PrintFarmer \
+              -configuration Debug \
+              -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+              -destination-timeout 90 \
+              -derivedDataPath build-4034 \
+              -clonedSourcePackagesDirPath build-4034/SourcePackages \
+              CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+              -only-testing:PrintFarmerUITests/HarvestUITests/testQueueReorderDragUpdatesTheRenderedQueueWithinOneGroup \
+              -parallel-testing-enabled NO -disable-concurrent-destination-testing \
+              -resultBundlePath "../evidence/Reorder-$iteration.xcresult" \
+              2>&1 | tee "../evidence/Reorder-$iteration.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            echo "REORDER_SAMPLE_END $iteration exit=$status $(date -u '+%Y-%m-%dT%H:%M:%SZ')" | tee -a ../evidence/samples.txt
+            if [ "$status" -ne 0 ]; then failures=$((failures + 1)); fi
+          done
+          test "$failures" -eq 0
 
       - name: Export focused result, attachments, and app crash reports
         if: always()
@@ -190,7 +259,7 @@ jobs:
                                    "stderr": result.stderr})
               return result
 
-          for name in ("Reorder",):
+          for name in ("Reorder-1", "Reorder-2", "Reorder-3"):
               bundle = base / f"{name}.xcresult"
               if not bundle.is_dir():
                   raise RuntimeError(f"Missing focused bundle: {bundle}; inspect build and test logs")
@@ -250,13 +319,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: diag-4034-focused-native
+          name: diag-4034-telemetry
           path: evidence
           if-no-files-found: error
           retention-days: 30
 
   extract:
     name: Extract newly failed shard without rerunning tests
+    if: ${{ false }}
     runs-on: macos-26
     timeout-minutes: 10
     permissions:
