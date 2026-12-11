@@ -3190,11 +3190,20 @@ export class ApiClient {
 
   // ============ Dispatch history ============
 
-  async getDispatchHistory(page: number = 1, pageSize: number = 20, dateFrom?: Date, dateTo?: Date): Promise<DispatchHistoryPageDto> {
+  async getDispatchHistory(
+    page: number = 1,
+    pageSize: number = 20,
+    dateFrom?: Date,
+    dateTo?: Date,
+    sortBy: "time" | "job" | "printer" | "action" | "score" = "time",
+    sortDirection: "asc" | "desc" = "desc",
+  ): Promise<DispatchHistoryPageDto> {
     const response = await this.client.get<DispatchHistoryPageDto>('/dispatch/history', {
       params: {
         page,
         pageSize,
+        sortBy,
+        sortDirection,
         ...(dateFrom && { dateFrom: dateFrom.toISOString() }),
         ...(dateTo && { dateTo: dateTo.toISOString() }),
       },

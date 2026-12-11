@@ -6,12 +6,14 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Toolbar, FilterChip, ControlIcon } from "@/common/components/ui";
 import { mdiChevronLeft, mdiChevronRight } from '@mdi/js';
 import { apiClient } from "@/services/api";
 import type { QueueOverviewDto, QueueStatsDto, TimelineEventDto } from "@/types/api";
+import type { DateRange } from "./QueueDateRangeBar";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const TIMELINE_LIMIT = 500;
@@ -22,11 +24,10 @@ const MS_PER_WEEK = 7 * MS_PER_DAY;
 const MIN_BAR_PX = 4;
 const LANE_H = 48;
 const AXIS_H = 36;
-const LABEL_W = 192;
+const LABEL_W = "clamp(7rem, 24vw, 12rem)";
 const REFRESH_MS = 30_000;
 const NOW_TICK_MS = 60_000;
 const STAGGER = 22;
-const CARD_STAGGER = 65;
 
 // min pixels/hour so bars are never too thin to read
 const MIN_PX_PER_H: Record<ZoomLevel, number> = { day: 52, week: 20 };
@@ -194,6 +195,8 @@ interface QueueTimelineTabProps {
   stats: QueueStatsDto | null;
   dateFrom: Date | null;
   dateTo: Date | null;
+  dateControls?: ReactNode;
+  onWindowChange?: (range: DateRange) => void;
 }
 
 // ── StatCard ──────────────────────────────────────────────────────────────────
@@ -201,35 +204,16 @@ interface StatCardProps {
   label: string;
   value: string;
   colorClass: string;
-  headline?: boolean;
   tooltip?: string;
-  delay: number;
 }
 
-function StatCard({ label, value, colorClass, headline, tooltip, delay }: StatCardProps) {
+function StatCard({ label, value, colorClass, tooltip }: StatCardProps) {
   return (
-    <div
-      title={tooltip}
-      style={{
-        animationDelay: `${delay}ms`,
-        ...(headline && {
-          borderLeftColor: "var(--pf-accent)",
-          borderLeftWidth: "2px",
-          backgroundImage:
-            "linear-gradient(135deg, color-mix(in srgb, var(--pf-accent) 8%, transparent) 0%, transparent 55%)",
-        }),
-      }}
-      className="pf-card-in bg-pf-bg-1/95 backdrop-blur-sm border border-pf-border rounded-lg p-4 shadow-[0_8px_20px_rgba(0,0,0,0.14)]"
-    >
-      <p className="text-sm font-medium text-pf-text-secondary">{label}</p>
-      <p className={`font-bold tracking-tight ${headline ? "text-4xl mt-0.5" : "text-3xl"} ${colorClass}`}>
+    <div title={tooltip} className="flex items-baseline gap-2">
+      <p className="text-xs font-medium text-pf-text-secondary">{label}</p>
+      <p className={`text-sm font-bold tabular-nums ${colorClass}`}>
         {value}
       </p>
-      {tooltip && headline && (
-        <p className="text-xs text-pf-text-secondary mt-1 truncate" aria-label={tooltip}>
-          {tooltip}
-        </p>
-      )}
     </div>
   );
 }
@@ -271,7 +255,7 @@ function PillGroup<T extends string>({ options, active, onChange, ariaLabel }: P
 }
 
 // ── Main component ─────────────────────────────────────────────────────────────
-export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimelineTabProps) {
+export default function QueueTimelineTab({ stats, dateFrom, dateTo, dateControls, onWindowChange }: QueueTimelineTabProps) {
   // ── UI state ────────────────────────────────────────────────────────────────
   const dateFromMs = dateFrom?.getTime() ?? null;
   const dateToMs = dateTo?.getTime() ?? null;
@@ -391,6 +375,14 @@ export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimel
     return () => ro.disconnect();
   }, [hasLanes, isError]);
 
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !chartW) return;
+    const now = Date.now();
+    const target = now >= winStart && now <= winEnd ? now : winStart;
+    el.scrollLeft = Math.max(0, (target - winStart) * pxPerMs - chartW * 0.65);
+  }, [winStart, winEnd, chartW, pxPerMs, hasLanes, isError]);
+
   // ── Stats summary ─────────────────────────────────────────────────────────────
   const summary = useMemo(() => {
     const active = overview.filter((p) => Boolean(p.currentJobId) || !p.isAvailable).length;
@@ -405,8 +397,6 @@ export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimel
       ? `${staffedMs ? "Staffed hours" : "Continuous"}: ${fmtAbs(new Date(doneMs))}`
       : undefined;
     return {
-      queued: stats?.totalQueued ?? 0,
-      printing: stats?.totalPrinting ?? 0,
       active,
       doneMs,
       doneTooltip,
@@ -428,26 +418,23 @@ export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimel
   const toX = useCallback((ms: number) => (ms - winStart) * pxPerMs, [winStart, pxPerMs]);
 
   // ── Navigation handlers ───────────────────────────────────────────────────
+  const setWindow = useCallback((start: number, end: number) => {
+    setManualWindow({ start, end, externalWindowKey });
+    onWindowChange?.({ from: new Date(start), to: new Date(end) });
+  }, [externalWindowKey, onWindowChange]);
+
   const goToday = useCallback(() => {
     const dur = activeZoom === "day" ? MS_PER_DAY : MS_PER_WEEK;
     const half = dur / 2;
     const now = Date.now();
-    setManualWindow({
-      start: now - half,
-      end: now - half + dur,
-      externalWindowKey,
-    });
-  }, [activeZoom, externalWindowKey]);
+    setWindow(now - half, now - half + dur);
+  }, [activeZoom, setWindow]);
 
   const step = useCallback(
     (dir: -1 | 1) => {
-      setManualWindow({
-        start: winStart + dir * winDur,
-        end: winEnd + dir * winDur,
-        externalWindowKey,
-      });
+      setWindow(winStart + dir * winDur, winEnd + dir * winDur);
     },
-    [externalWindowKey, winDur, winEnd, winStart],
+    [setWindow, winDur, winEnd, winStart],
   );
 
   const applyZoom = useCallback(
@@ -456,18 +443,13 @@ export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimel
       const dur = z === "day" ? MS_PER_DAY : MS_PER_WEEK;
       const half = z === "day" ? 12 * MS_PER_HOUR : 3.5 * MS_PER_DAY;
       const now = Date.now();
-      setManualWindow({
-        start: now - half,
-        end: now - half + dur,
-        externalWindowKey,
-      });
+      setWindow(now - half, now - half + dur);
     },
-    [externalWindowKey],
+    [setWindow],
   );
 
   const handleModeChange = useCallback((newMode: ViewMode) => {
     setMode(newMode);
-    scrollRef.current?.scrollTo({ left: 0 });
   }, []);
 
   const toggleFullscreen = useCallback(() => {
@@ -482,27 +464,19 @@ export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimel
     (e: React.KeyboardEvent) => {
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        setManualWindow({
-          start: winStart - winDur,
-          end: winEnd - winDur,
-          externalWindowKey,
-        });
+        step(-1);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        setManualWindow({
-          start: winStart + winDur,
-          end: winEnd + winDur,
-          externalWindowKey,
-        });
+        step(1);
       }
     },
-    [externalWindowKey, winDur, winEnd, winStart],
+    [step],
   );
 
   // ── Render ────────────────────────────────────────────────────────────────
   const fsClass = isFullscreen
     ? "bg-pf-bg-0 p-4 h-screen flex flex-col gap-3 overflow-hidden"
-    : "space-y-4";
+    : "min-w-0";
 
   return (
     <>
@@ -513,51 +487,27 @@ export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimel
         {/* ── Stat cards ──────────────────────────────────────────────────── */}
         <section
           aria-label="Queue statistics"
-          className={`grid grid-cols-2 xl:grid-cols-4 gap-3 ${isFullscreen ? "flex-shrink-0" : ""}`}
+          className={`flex flex-wrap gap-x-6 gap-y-2 px-3 py-2 border-b border-pf-border ${isFullscreen ? "flex-shrink-0" : ""}`}
         >
-          <StatCard
-            label="Prints Queued"
-            value={String(summary.queued)}
-            colorClass="text-[var(--pf-info)]"
-            delay={0}
-          />
-          <StatCard
-            label="Printing Now"
-            value={String(summary.printing)}
-            colorClass="text-pf-success"
-            delay={CARD_STAGGER}
-          />
           <StatCard
             label="Printers Active"
             value={String(summary.active)}
             colorClass="text-pf-text-primary"
-            delay={CARD_STAGGER * 2}
           />
           <StatCard
             label="Until All Done"
             value={summary.doneMs != null ? fmtRelative(summary.doneMs, nowMs) : "—"}
             colorClass="text-pf-accent"
-            headline
             tooltip={summary.doneTooltip}
-            delay={CARD_STAGGER * 3}
           />
         </section>
 
         {/* ── Toolbar ─────────────────────────────────────────────────────── */}
         <Toolbar
-          className={isFullscreen ? "flex-shrink-0" : ""}
+          className="mb-0! px-3 py-2 border-b border-pf-border shrink-0"
           aria-label="Chart controls"
         >
-          <PillGroup
-            options={[
-              { value: "printers" as ViewMode, label: "Printers" },
-              { value: "queue-items" as ViewMode, label: "Queue Items" },
-            ]}
-            active={mode}
-            onChange={handleModeChange}
-            ariaLabel="View mode"
-          />
-
+          {dateControls}
           <PillGroup
             options={[
               { value: "day" as ZoomLevel, label: "Day" },
@@ -597,7 +547,16 @@ export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimel
             <ControlIcon path={mdiChevronRight} />
           </Button>
 
-          <span className="flex-1" aria-hidden="true" />
+          <Toolbar.Spacer />
+          <PillGroup
+            options={[
+              { value: "printers" as ViewMode, label: "Printers" },
+              { value: "queue-items" as ViewMode, label: "Queue Items" },
+            ]}
+            active={mode}
+            onChange={handleModeChange}
+            ariaLabel="View mode"
+          />
 
           {/* Live pulse indicator */}
           {(() => {
@@ -639,8 +598,7 @@ export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimel
           tabIndex={0}
           onKeyDown={handleChartKey}
           className={[
-            "border border-pf-border rounded-lg bg-pf-bg-1/95 overflow-hidden",
-            "shadow-[0_12px_28px_rgba(0,0,0,0.16)] backdrop-blur-sm",
+            "bg-pf-bg-1 overflow-hidden",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pf-accent",
             isFullscreen ? "flex-1 flex flex-col min-h-0 overflow-hidden" : "",
           ]
@@ -737,7 +695,8 @@ export default function QueueTimelineTab({ stats, dateFrom, dateTo }: QueueTimel
               {/* ── Scrollable chart area ── */}
               <div
                 ref={scrollRef}
-                className={`flex-1 overflow-x-auto ${isFullscreen ? "overflow-y-auto" : "overflow-y-hidden"}`}
+                className={`min-w-0 flex-1 overflow-x-auto ${isFullscreen ? "overflow-y-auto" : "overflow-y-hidden"}`}
+                data-testid="timeline-scroll"
               >
                 {/* Fixed-width inner container */}
                 <div style={{ width: totalChartPx, minWidth: totalChartPx }}>

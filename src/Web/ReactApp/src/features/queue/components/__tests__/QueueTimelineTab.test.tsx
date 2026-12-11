@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import QueueTimelineTab, { buildTicks } from "../QueueTimelineTab";
@@ -78,11 +78,13 @@ const TEST_DATE_TO = new Date("2026-06-25T00:00:00.000Z");
 interface RenderTimelineOptions {
   dateFrom?: Date;
   dateTo?: Date;
+  onWindowChange?: (range: { from: Date | null; to: Date | null }) => void;
 }
 
 function renderTimeline({
   dateFrom = TEST_DATE_FROM,
   dateTo = TEST_DATE_TO,
+  onWindowChange,
 }: RenderTimelineOptions = {}) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -97,6 +99,7 @@ function renderTimeline({
         stats={stats}
         dateFrom={dateFrom}
         dateTo={dateTo}
+        onWindowChange={onWindowChange}
       />
     </QueryClientProvider>
   );
@@ -132,7 +135,10 @@ describe("QueueTimelineTab", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-06-24T12:00:00.000Z"));
     global.ResizeObserver = class ResizeObserver {
-      observe() {}
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{ target, contentRect: { width: 600 } } as ResizeObserverEntry], this);
+      }
       unobserve() {}
       disconnect() {}
     };
@@ -160,12 +166,10 @@ describe("QueueTimelineTab", () => {
     renderTimeline();
 
     expect(await screen.findByText("RocketVase.gcode")).toBeInTheDocument();
-    expect(screen.getByText("Prints Queued")).toBeInTheDocument();
-    expect(screen.getByText("Printing Now")).toBeInTheDocument();
+    expect(screen.queryByText("Prints Queued")).not.toBeInTheDocument();
+    expect(screen.queryByText("Printing Now")).not.toBeInTheDocument();
     expect(screen.getByText("Printers Active")).toBeInTheDocument();
     expect(screen.getByText("Until All Done")).toBeInTheDocument();
-    expect(screen.getByText("6")).toBeInTheDocument();
-    expect(screen.getByText("3")).toBeInTheDocument();
     expect(screen.getByText("Core One A")).toBeInTheDocument();
     expect(screen.getByText("Core One B")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /CaseTop\.gcode/i })).toBeInTheDocument();
@@ -198,6 +202,42 @@ describe("QueueTimelineTab", () => {
     expect(await screen.findByRole("img", { name: /RecentWidget\.gcode on Core One A/i })).toBeInTheDocument();
     expect(screen.getByText("Now")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Week" })).toHaveAttribute("aria-pressed", "true");
+    const scroll = screen.getByTestId("timeline-scroll");
+    await waitFor(() => expect(scroll.scrollLeft).toBeGreaterThan(2500));
+    scroll.scrollLeft = 100;
+    fireEvent.click(screen.getByRole("button", { name: "Queue Items" }));
+    expect(scroll.scrollLeft).toBe(100);
+  });
+
+  it("reports the exact new range for zoom, Today and period navigation", async () => {
+    getAnalyticsTimelineMock.mockResolvedValue(timelineEvents);
+    getQueueOverviewMock.mockResolvedValue(queueOverview);
+    const onWindowChange = vi.fn();
+    renderTimeline({ onWindowChange });
+    await screen.findByRole("img", { name: /RocketVase\.gcode on Core One A/i });
+
+    fireEvent.click(screen.getByRole("button", { name: "Week" }));
+    expect(onWindowChange).toHaveBeenLastCalledWith({
+      from: new Date("2026-06-21T00:00:00Z"), to: new Date("2026-06-28T00:00:00Z"),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Next period" }));
+    expect(onWindowChange).toHaveBeenLastCalledWith({
+      from: new Date("2026-06-28T00:00:00Z"), to: new Date("2026-07-05T00:00:00Z"),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    expect(onWindowChange).toHaveBeenLastCalledWith({
+      from: new Date("2026-06-21T00:00:00Z"), to: new Date("2026-06-28T00:00:00Z"),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Day" }));
+    expect(onWindowChange).toHaveBeenLastCalledWith({ from: TEST_DATE_FROM, to: TEST_DATE_TO });
+    fireEvent.keyDown(screen.getByRole("region", { name: /Queue Gantt/ }), { key: "ArrowLeft" });
+    expect(onWindowChange).toHaveBeenLastCalledWith({
+      from: new Date("2026-06-23T00:00:00Z"), to: TEST_DATE_FROM,
+    });
+    await waitFor(() => expect(getAnalyticsTimelineMock).toHaveBeenLastCalledWith(
+      new Date("2026-06-22T21:36:00Z"), new Date("2026-06-24T02:24:00Z"),
+      undefined, undefined, 500,
+    ));
   });
 
   it("renders empty state when no timeline events exist", async () => {

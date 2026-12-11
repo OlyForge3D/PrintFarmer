@@ -85,6 +85,26 @@ loading assigned printers; an optional model filter remains a database predicate
 The calculation stays in .NET for provider consistency and returns zero for no
 matches. Provider retry strategies may still buffer results internally.
 
+### Print Queue dashboard workspace
+
+The four tabs share one workspace with compact, tab-local metrics: live queued,
+printing, paused and wait-time metrics in **Print Queue**; active printers and
+completion planning in **Timeline**; selected-period statistics in **History**;
+and the filtered event count in **Dispatch Log**.
+
+Toolbars put scope/date controls first, followed by filters and sorting, then view
+and refresh controls. On a first phone visit, Print Queue defaults to List and
+History to Cards. An explicitly saved view always wins; switching views remains
+available on phones. These presentation defaults do not change operations,
+permissions, confirmation gates, or queue order.
+
+Timeline opens on a day centered on the current time, independently of History's
+and Dispatch Log's selected period, and scrolls the current time into view when it
+lies inside the selected range. Day/Week, Today, and previous/next navigation update the date
+controls to match the chart window. Changing the grouping preserves horizontal
+position. History retains all existing sort modes; Dispatch Log sorts its whole
+filtered result before pagination (see [dispatch history](AUTO_DISPATCH.md#dispatch-dashboard)).
+
 ### Priority contract
 
 `PrintJobPriority` is the canonical queue-priority scale at every API and UI

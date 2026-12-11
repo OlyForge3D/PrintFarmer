@@ -32,9 +32,15 @@ vi.mock('@/features/queue/components/QueueViewModeSelector', () => ({
   QueueViewModeSelector: () => null,
 }));
 vi.mock('@/features/queue/components/JobDetailsModal', () => ({ default: () => null }));
-vi.mock('@/features/queue/components/QueueHistoryTab', () => ({ default: () => null }));
-vi.mock('@/features/queue/components/DispatchLogTab', () => ({ default: () => null }));
-vi.mock('@/features/queue/components/QueueTimelineTab', () => ({ default: () => null }));
+vi.mock('@/features/queue/components/QueueHistoryTab', () => ({
+  default: ({ dateControls }: { dateControls?: import('react').ReactNode }) => dateControls,
+}));
+vi.mock('@/features/queue/components/DispatchLogTab', () => ({
+  default: ({ dateControls }: { dateControls?: import('react').ReactNode }) => dateControls,
+}));
+vi.mock('@/features/queue/components/QueueTimelineTab', () => ({
+  default: ({ dateControls }: { dateControls?: import('react').ReactNode }) => dateControls,
+}));
 vi.mock('@/features/queue/components/AutoDispatchGlobalToggle', () => ({
   AutoDispatchGlobalToggle: () => null,
 }));
@@ -84,7 +90,7 @@ describe('PrintQueueDashboardPage tab strip overflow contract (issue #1754)', ()
       'Dispatch Log',
     ]);
     expect(tablist).toHaveClass('overflow-x-auto');
-    expect(within(screen.getByRole('tabpanel')).queryByRole('group', { name: 'Queue date controls' }))
+    expect(within(screen.getByRole('tabpanel')).queryByRole('group', { name: 'Date range presets' }))
       .not.toBeInTheDocument();
 
     for (const [tabName, panelId] of [
@@ -104,14 +110,14 @@ describe('PrintQueueDashboardPage tab strip overflow contract (issue #1754)', ()
 
       const panel = screen.getByRole('tabpanel');
       expect(panel).toHaveAttribute('id', `panel-${panelId}`);
-      expect(within(panel).getByRole('group', { name: 'Queue date controls' })).toBeInTheDocument();
+      expect(within(panel).getByRole('group', { name: 'Date range presets' })).toBeInTheDocument();
       expect(within(panel).getByText('Date range')).toBeInTheDocument();
     }
 
     fireEvent.click(screen.getByRole('tab', { name: 'Print Queue' }));
     const queuePanel = screen.getByRole('tabpanel');
     expect(queuePanel).toHaveAttribute('id', 'panel-print-queue');
-    expect(within(queuePanel).queryByRole('group', { name: 'Queue date controls' }))
+    expect(within(queuePanel).queryByRole('group', { name: 'Date range presets' }))
       .not.toBeInTheDocument();
   });
 });

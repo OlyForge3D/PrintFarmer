@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Alert } from "@/common/components/ui/Alert";
 import { Pagination } from "@/common/components/ui/toolbar";
 import HistoryFiltersBar from "./HistoryFiltersBar";
@@ -40,7 +40,8 @@ export default function QueueHistoryTab({
   onViewDetails,
   dateFrom,
   dateTo,
-}: QueueHistoryTabProps) {
+  dateControls,
+}: QueueHistoryTabProps & { dateControls?: ReactNode }) {
   // State
   const [jobs, setJobs] = useState<HistoryJob[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -94,7 +95,8 @@ export default function QueueHistoryTab({
   const STORAGE_KEY_VIEW_MODE = 'printfarmer-queue-history-viewmode';
   const [viewMode, setViewModeState] = useState<"cards" | "table">(() => {
     const saved = localStorage.getItem(STORAGE_KEY_VIEW_MODE);
-    return saved === 'cards' || saved === 'table' ? saved : 'table';
+    return saved === 'cards' || saved === 'table' ? saved
+      : window.matchMedia("(max-width: 639px)").matches ? 'cards' : 'table';
   });
   
   const setViewMode = useCallback((mode: "cards" | "table") => {
@@ -283,7 +285,7 @@ export default function QueueHistoryTab({
   const totalPages = Math.ceil(totalCount / pageSize);
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0">
       {/* Error Alert */}
       {error && (
         <Alert type="error">
@@ -301,6 +303,7 @@ export default function QueueHistoryTab({
         isLoading={loading}
         viewMode={viewMode}
         onViewModeChange={setViewMode}
+        dateControls={dateControls}
       />
 
       {/* Statistics Panel */}
@@ -338,7 +341,7 @@ export default function QueueHistoryTab({
               onSort={handleSort}
             />
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 p-3">
               {filteredJobs.map((job) => (
                 <HistoryJobCard
                   key={job.id}

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
 
 const {
@@ -23,7 +23,8 @@ const {
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
-    data: queryKey[0] === 'queue-jobs' ? queuedJobs : undefined,
+    data: queryKey[0] === 'queue-jobs' ? queuedJobs : queryKey[0] === 'queue-stats'
+      ? { totalQueued: 3, totalPrinting: 2, totalPaused: 1, averageWaitTimeMinutes: 24 } : undefined,
     isLoading: false,
     isFetching: false,
     error: null,
@@ -119,8 +120,8 @@ vi.mock('@/features/queue/components/DispatchRecoveryDialog', () => ({
     ) : null,
 }));
 vi.mock('@/features/queue/components/QueueJobsCollectionViews', () => ({
-  QueueJobsCardView: () => null,
-  QueueJobsListView: () => null,
+  QueueJobsCardView: () => <div aria-label="Queue cards" />,
+  QueueJobsListView: () => <div aria-label="Queue list" />,
 }));
 vi.mock('@/features/queue/components/QueueViewModeSelector', () => ({
   QueueViewModeSelector: () => null,
@@ -162,9 +163,10 @@ vi.mock('@/features/queue/hooks/useQueueReordering', () => ({
   }),
 }));
 
-function renderDashboard() {
+function renderDashboard(preference?: string) {
   localStorage.clear();
-  render(
+  if (preference) localStorage.setItem('printfarmer-queue-view-mode', preference);
+  return render(
     <MemoryRouter initialEntries={['/printQueue/print-queue']}>
       <Routes>
         <Route path="/printQueue/:tabId" element={<PrintQueueDashboardPage />} />
@@ -172,6 +174,33 @@ function renderDashboard() {
     </MemoryRouter>,
   );
 }
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('PrintQueueDashboardPage tab-local layout', () => {
+  it('only shows the live metrics inside Print Queue', () => {
+    renderDashboard();
+    expect(screen.getByText('Queued Jobs')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Timeline' }));
+    expect(screen.queryByText('Queued Jobs')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'History' }));
+    expect(screen.queryByText('Currently Printing')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Dispatch Log' }));
+    expect(screen.queryByText('Paused Jobs')).not.toBeInTheDocument();
+  });
+
+  it('defaults phones to List but preserves an explicit saved Cards preference', () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true } as MediaQueryList)));
+    queuedJobs.length = 0;
+    queuedJobs.push({ job: { id: 'phone-job', name: 'Bracket', status: 'Queued', priority: 'Normal' } });
+    const { unmount } = renderDashboard();
+    expect(screen.getByLabelText('Queue list')).toBeInTheDocument();
+    expect(localStorage.getItem('printfarmer-queue-view-mode')).toBeNull();
+    unmount();
+    renderDashboard('cards');
+    expect(screen.getByLabelText('Queue cards')).toBeInTheDocument();
+  });
+});
 
 describe('PrintQueueDashboardPage start print (issue #3947)', () => {
   beforeEach(() => {

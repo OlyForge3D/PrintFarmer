@@ -296,14 +296,13 @@ function QueueJobCommon({
         }
       }}
       className={clsx(
-        "rounded-lg border border-pf-border bg-pf-bg-1/95 hover:bg-pf-bg-2/60 transition-all duration-200 p-3",
-        "shadow-[0_8px_22px_rgba(0,0,0,0.14)] motion-safe:hover:-translate-y-px motion-safe:hover:shadow-[0_14px_28px_rgba(0,0,0,0.2)]",
+        "rounded-lg border border-pf-border bg-pf-bg-1 hover:bg-pf-bg-2/60 transition-colors p-3",
         deadlineState === "due-soon" && "bg-pf-warning/5",
         deadlineState === "overdue" && "bg-pf-error/10"
       )}
     >
       <div className={clsx("flex gap-3", compact ? "items-start" : "items-start")}>
-        <div className="w-14 h-14 shrink-0 rounded bg-pf-bg-2 overflow-hidden flex items-center justify-center">
+        <div className="w-10 h-10 sm:w-14 sm:h-14 shrink-0 rounded bg-pf-bg-2 overflow-hidden flex items-center justify-center">
           {thumbnailUrl && thumbnailUrl !== thumbnailFailedUrl ? (
             <img
               src={thumbnailUrl}
@@ -315,10 +314,10 @@ function QueueJobCommon({
             <span className="text-pf-text-tertiary text-xs">—</span>
           )}
         </div>
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 flex flex-col gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
-              <h3 className="text-sm font-medium text-pf-text-primary truncate">{fileName}</h3>
+              <h3 className="text-sm font-medium text-pf-text-primary break-all sm:break-normal sm:truncate" title={fileName}>{fileName}</h3>
               <p className="text-xs text-pf-text-secondary truncate">{printerName}</p>
             </div>
             <span className={clsx("inline-flex px-2 py-0.5 rounded-xs text-xs font-medium shrink-0", getStatusColor(status))}>
@@ -339,7 +338,7 @@ function QueueJobCommon({
             </div>
           )}
 
-          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-pf-text-secondary">
+          <div className="order-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-pf-text-secondary">
             <span className="inline-flex items-center gap-1"><Clock className="h-3 w-3" aria-hidden="true" />{deadlineDisplay === "-" ? "No deadline" : deadlineDisplay}</span>
             <span className="inline-flex items-center gap-1"><Timer className="h-3 w-3" aria-hidden="true" />Est {estimatedTimeDisplay}</span>
             {material && <span className="inline-flex items-center gap-1"><Layers className="h-3 w-3" aria-hidden="true" />{material}</span>}
@@ -354,7 +353,7 @@ function QueueJobCommon({
             )}
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap" onClick={(e) => e.stopPropagation()}>
+          <div className="order-2 flex items-center gap-2 flex-wrap" onClick={(e) => e.stopPropagation()}>
             {canReorder && status === "Queued" && (
               <QueueJobReorderControls
                 fileName={fileName}
@@ -378,6 +377,7 @@ function QueueJobCommon({
               value={priority}
               onChange={(e) => onPriority?.(jobId, e.target.value as PrintJobPriority)}
               className="text-xs w-28"
+              containerClassName="w-auto!"
               aria-label="Job priority"
             >
               <option value={PrintJobPriority.Low}>Low</option>

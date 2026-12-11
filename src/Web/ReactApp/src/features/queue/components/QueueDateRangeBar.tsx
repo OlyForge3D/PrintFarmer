@@ -55,6 +55,8 @@ export interface QueueDateRangeBarProps {
   dateFrom: Date | null;
   dateTo: Date | null;
   onChange: (range: DateRange) => void;
+  inline?: boolean;
+  showRange?: boolean;
 }
 
 /**
@@ -62,7 +64,7 @@ export interface QueueDateRangeBarProps {
  * Provides quick presets (24h / 7d / 30d / 90d / All) and
  * an expandable custom From / To date picker.
  */
-export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueDateRangeBarProps) {
+export default function QueueDateRangeBar({ dateFrom, dateTo, onChange, inline = false, showRange = false }: QueueDateRangeBarProps) {
   const [expanded, setExpanded] = useState(false);
 
   const activePreset = detectActivePreset(dateFrom, dateTo);
@@ -96,10 +98,8 @@ export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueD
       ? `${formatDisplay(dateFrom)} – ${formatDisplay(dateTo)}`
       : "All time";
 
-  return (
-    <div className="bg-pf-bg-1 border border-pf-border rounded-lg mb-4">
-      {/* Always-visible row */}
-      <Toolbar aria-label="Queue date controls" className="px-3 py-2">
+  const controls = (
+    <>
         {/* Calendar icon + label */}
         <span className="inline-flex items-center gap-1 text-xs font-medium text-pf-text-secondary shrink-0 select-none">
           <ControlIcon path={mdiCalendar} /> Date range
@@ -141,13 +141,12 @@ export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueD
               : "text-pf-text-secondary"
           } hover:text-pf-text-primary hover:bg-pf-bg-2`}
         >
-          <span>{activePreset === null ? rangeSummary : "Custom…"}</span>
+          <span>{showRange || activePreset === null ? rangeSummary : "Custom…"}</span>
         </Button>
-      </Toolbar>
 
       {/* Expandable custom date inputs */}
       {expanded && (
-        <div className="px-3 pb-3 pt-0 border-t border-pf-border">
+        <div className="basis-full px-3 pb-3 pt-0 border-t border-pf-border">
           <div className="pf-inline-form pt-3">
             <ToolbarField label="From" htmlFor="queue-date-from">
               <Input id="queue-date-from"
@@ -170,7 +169,12 @@ export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueD
           </div>
         </div>
       )}
-    </div>
+    </>
+  );
+  return inline ? controls : (
+    <Toolbar aria-label="Queue date controls" className="mb-0! px-3 py-2 border-b border-pf-border">
+      {controls}
+    </Toolbar>
   );
 }
 

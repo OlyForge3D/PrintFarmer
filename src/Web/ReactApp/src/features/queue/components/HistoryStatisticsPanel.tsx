@@ -26,51 +26,48 @@ export default function HistoryStatisticsPanel({
   const total = stats.totalCompleted + stats.totalFailed + stats.totalCancelled;
 
   return (
-    <div className="bg-pf-bg-1 border border-pf-border rounded-lg p-4 space-y-4">
+    <div className="border-b border-pf-border px-3 py-2 space-y-2">
       {/* Main Statistics Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+      <div className="flex flex-wrap gap-x-6 gap-y-2">
         {/* Success Rate */}
-        <div className="text-center">
-          <div className="text-xs font-medium text-pf-text-secondary uppercase mb-1">
+        <div className="flex items-baseline gap-2" title={`${stats.totalCompleted} of ${total}`}>
+          <div className="text-xs font-medium text-pf-text-secondary">
             Success Rate
           </div>
-          <div className="text-3xl font-bold text-pf-success">{stats.successRate}%</div>
-          <div className="text-xs text-pf-text-secondary mt-1">
-            {stats.totalCompleted} of {total}
-          </div>
+          <div className="text-sm font-bold tabular-nums text-pf-success">{stats.successRate}%</div>
         </div>
 
         {/* Completed Count */}
-        <div className="text-center">
-          <div className="text-xs font-medium text-pf-text-secondary uppercase mb-1">
+        <div className="flex items-baseline gap-2">
+          <div className="text-xs font-medium text-pf-text-secondary">
             Completed
           </div>
-          <div className="text-3xl font-bold text-pf-success">{stats.totalCompleted}</div>
+          <div className="text-sm font-bold tabular-nums text-pf-success">{stats.totalCompleted}</div>
         </div>
 
         {/* Failed Count */}
-        <div className="text-center">
-          <div className="text-xs font-medium text-pf-text-secondary uppercase mb-1">
+        <div className="flex items-baseline gap-2">
+          <div className="text-xs font-medium text-pf-text-secondary">
             Failed
           </div>
-          <div className="text-3xl font-bold text-pf-error">{stats.totalFailed}</div>
+          <div className="text-sm font-bold tabular-nums text-pf-error">{stats.totalFailed}</div>
         </div>
 
         {/* Cancelled Count */}
-        <div className="text-center">
-          <div className="text-xs font-medium text-pf-text-secondary uppercase mb-1">
+        <div className="flex items-baseline gap-2">
+          <div className="text-xs font-medium text-pf-text-secondary">
             Cancelled
           </div>
-          <div className="text-3xl font-bold text-pf-warning">{stats.totalCancelled}</div>
+          <div className="text-sm font-bold tabular-nums text-pf-warning">{stats.totalCancelled}</div>
         </div>
 
         {/* Average Duration */}
-        <div className="text-center">
-          <div className="text-xs font-medium text-pf-text-secondary uppercase mb-1">
+        <div className="flex items-baseline gap-2">
+          <div className="text-xs font-medium text-pf-text-secondary">
             Avg Duration
           </div>
-          <div className="text-3xl font-bold text-pf-text-primary">{stats.averageDurationMinutes}</div>
-          <div className="text-xs text-pf-text-secondary mt-1">minutes</div>
+          <div className="text-sm font-bold tabular-nums text-pf-text-primary">{stats.averageDurationMinutes}</div>
+          <div className="text-xs text-pf-text-secondary">minutes</div>
         </div>
       </div>
 

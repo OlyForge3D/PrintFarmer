@@ -623,13 +623,13 @@ function QueueJobsTableFrame({ containerRef, ariaRowCount, onFocusCapture, onBlu
   return (
     <div
       ref={containerRef}
-      className="border border-pf-border rounded-lg bg-pf-bg-1 overflow-hidden"
+      className="bg-pf-bg-1 overflow-hidden"
       {...(onFocusCapture ? { onFocusCapture } : {})}
       {...(onBlurCapture ? { onBlurCapture } : {})}
     >
       <div className="overflow-x-auto">
         <table
-          className="w-full table-fixed text-sm"
+          className="w-[64rem] min-w-full table-fixed text-sm"
           aria-label="Print job queue"
           {...(ariaRowCount !== undefined ? { "aria-rowcount": ariaRowCount } : {})}
         >
