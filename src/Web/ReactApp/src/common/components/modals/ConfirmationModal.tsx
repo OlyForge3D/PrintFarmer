@@ -64,7 +64,7 @@ export function ConfirmationModal({
         </div>
       }
     >
-      <p className="text-pf-text-secondary mb-4">
+      <p className="text-pf-text-secondary mb-4 break-words">
         {message}
       </p>
       {children}

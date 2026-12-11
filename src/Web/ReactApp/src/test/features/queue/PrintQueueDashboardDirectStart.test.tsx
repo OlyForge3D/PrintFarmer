@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
@@ -46,6 +46,7 @@ vi.mock('@/common/components/modals/ConfirmationModal', () => ({
     cancelButtonText,
     onConfirm,
     onCancel,
+    children,
   }: {
     isOpen: boolean;
     title: string;
@@ -54,10 +55,12 @@ vi.mock('@/common/components/modals/ConfirmationModal', () => ({
     cancelButtonText?: string;
     onConfirm: () => void;
     onCancel: () => void;
+    children?: React.ReactNode;
   }) =>
     isOpen ? (
       <div role="dialog" aria-label={title}>
         <p>{message}</p>
+        {children}
         <button type="button" onClick={onCancel}>{cancelButtonText}</button>
         <button type="button" onClick={onConfirm}>{confirmButtonText}</button>
       </div>
@@ -234,9 +237,12 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
 
     const dialog = await screen.findByRole('dialog', { name: 'Confirm bed is clear' });
-    expect(dialog).toHaveTextContent(
-      'Voron 2.4 finished its last print. Confirm the finished print has been removed and the bed is clear before starting "Benchy".'
-    );
+    const message = within(dialog).getByText('Remove the finished print from Voron 2.4 before starting:');
+    const jobName = within(dialog).getByText('Benchy');
+    expect(jobName).not.toBe(message);
+    expect(jobName.tagName).toBe('P');
+    expect(jobName).toHaveClass('font-mono');
+    expect(jobName).toHaveTextContent(/^Benchy$/);
     expect(getQueueJob).toHaveBeenCalledWith('job-1');
     expect(acknowledgeBedClearAndStart).not.toHaveBeenCalled();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
