@@ -2,6 +2,11 @@
 
 ### Fixed
 
+- Correct the Prusa CORE One L catalog build volume to Prusa's published
+  300 × 300 × 330 mm (previously 300 mm in Z). Existing printers that
+  still store 300 mm appear in per-printer catalog review instead of being
+  overwritten (#4041).
+
 - Clarify Edit Printer's **Printer file index** with a compact auto-index/status
   row, relative scan times, and a printer-filtered file-count link. Hide empty
   reasons and keep explanations in on-demand help in Expert mode. Exact scan
