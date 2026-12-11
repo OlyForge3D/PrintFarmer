@@ -85,6 +85,7 @@ for (const viewport of [
           const tooltip = section.getByRole('tooltip').filter({ hasText: time.exact });
           await expect(tooltip).toBeVisible();
           await expect(trigger).toHaveAccessibleDescription(time.exact);
+          await expect(tooltip).toBeInViewport({ ratio: 1 });
           const box = await tooltip.boundingBox();
           if (!box) throw new Error('Exact scan timestamp is not visible');
           expect(box.width).toBeGreaterThan(await trigger.evaluate(element => element.getBoundingClientRect().width));
