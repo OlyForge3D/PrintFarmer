@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceStrict } from 'date-fns';
 import { toast } from 'sonner';
-import { Alert, Button, InfoTooltip, Spinner, Toggle } from '@/common/components/ui';
+import { Alert, Button, InfoTooltip, Spinner, Toggle, Tooltip } from '@/common/components/ui';
 import { RefreshIcon } from '@/common/components/icons/MdiIcons';
 import { useAuth } from '@/features/auth/hooks/useAuth';
 import { describeReasonCode, toValidDate } from '@/features/files/utils/fileDisplay';
@@ -35,10 +35,18 @@ const OUTCOME_LABEL: Record<PrinterFileScanOutcome, string> = {
 
 function ScanTime({ date, now, label }: { date: Date; now: number; label: string }) {
   const exactTime = `${label}: ${date.toLocaleString()}`;
+  const relativeTime = formatDistanceStrict(date, now, { addSuffix: true });
   return (
-    <time dateTime={date.toISOString()} title={exactTime} aria-label={exactTime}>
-      {formatDistanceStrict(date, now, { addSuffix: true })}
-    </time>
+    <Tooltip content={exactTime} className="max-w-64 whitespace-normal!" wrapperClassName="align-middle" touchTarget>
+      <Button
+        type="button"
+        variant="unstyled"
+        aria-label={`${label}: ${relativeTime}`}
+        className="cursor-help rounded-xs any-pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pf-accent"
+      >
+        <time dateTime={date.toISOString()}>{relativeTime}</time>
+      </Button>
+    </Tooltip>
   );
 }
 
@@ -146,11 +154,11 @@ export function PrinterFileDiscoverySection({ printerId, showHints }: PrinterFil
                 onChange={event => change.mutate({ kind: 'enabled', enabled: event.target.checked })}
               />
             )}
-            <p role="status" aria-label="Printer file index status" className="min-w-0 break-words text-pf-text-secondary">
+            <div role="status" aria-label="Printer file index status" className="min-w-0 break-words text-pf-text-secondary">
               {status?.isScanning ? 'Scanning (file I/O active)' : OUTCOME_LABEL[status?.outcome ?? 'NeverScanned']}
               {status?.isStale ? ' · Stale' : ''}
               {lastCompleteScan && <> · <ScanTime date={lastCompleteScan} now={now} label="Last complete scan" /></>}
-            </p>
+            </div>
             <div className="ml-auto flex items-center gap-3">
               <Link
                 to={`/files?source=printers&printer=${encodeURIComponent(printerId)}`}
@@ -178,9 +186,9 @@ export function PrinterFileDiscoverySection({ printerId, showHints }: PrinterFil
           {reason ? (
             <p className="break-words text-xs text-pf-text-secondary">{reason}</p>
           ) : nextScan ? (
-            <p className="text-xs text-pf-text-secondary">
+            <div className="text-xs text-pf-text-secondary">
               Next scan <ScanTime date={nextScan} now={now} label="Next scan" />
-            </p>
+            </div>
           ) : null}
           {source.canManage && showHints && <p className="text-xs text-pf-text-secondary">{INDEX_HINT}</p>}
           {!source.canManage && (

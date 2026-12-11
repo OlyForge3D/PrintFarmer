@@ -43,7 +43,7 @@ for (const viewport of [
         await expect(section.getByRole('checkbox', { name: 'Auto-index' })).toBeChecked();
         await expect(section.getByText('Next scan in 25 minutes')).toBeVisible();
         await expect(section.getByText('None', { exact: true })).toHaveCount(0);
-        await expect(section.locator('time').first()).toHaveAttribute('title', 'Last complete scan: 10/30/2026, 12:00:00 PM');
+        await expect(section.locator('time').first()).toHaveAttribute('datetime', '2026-10-30T12:00:00.000Z');
         const explanation = section.getByText(/Indexes the files on this printer/);
         if (mode === 'Guided') await expect(explanation).toBeVisible();
         else await expect(explanation).toBeHidden();
@@ -68,6 +68,32 @@ for (const viewport of [
           await page.screenshot({ path: testInfo.outputPath('index-help.png'), animations: 'disabled' });
           await page.keyboard.press('Escape');
           await expect(explanation).toBeHidden();
+          await expect(dialog).toBeVisible();
+        }
+
+        for (const time of [
+          { name: 'Last complete scan: 2 hours ago', exact: 'Last complete scan: 10/30/2026, 12:00:00 PM', capture: 'last-scan', tabs: 1 },
+          { name: 'Next scan: in 25 minutes', exact: 'Next scan: 10/30/2026, 2:25:00 PM', capture: 'next-scan', tabs: 3 },
+        ]) {
+          const trigger = section.getByRole('button', { name: time.name, exact: true });
+          if (viewport.name === 'mobile') await trigger.tap();
+          else {
+            if (time.capture === 'last-scan') await section.getByRole('checkbox', { name: 'Auto-index' }).focus();
+            for (let tab = 0; tab < time.tabs; tab++) await page.keyboard.press('Tab');
+            await expect(trigger).toBeFocused();
+          }
+          const tooltip = section.getByRole('tooltip').filter({ hasText: time.exact });
+          await expect(tooltip).toBeVisible();
+          await expect(trigger).toHaveAccessibleDescription(time.exact);
+          const box = await tooltip.boundingBox();
+          if (!box) throw new Error('Exact scan timestamp is not visible');
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+          if (mode === 'Expert') {
+            await page.screenshot({ path: testInfo.outputPath(`index-${time.capture}.png`), animations: 'disabled' });
+          }
+          await page.keyboard.press('Escape');
+          await expect(tooltip).toHaveCount(0);
           await expect(dialog).toBeVisible();
         }
 

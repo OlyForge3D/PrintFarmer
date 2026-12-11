@@ -85,8 +85,8 @@ describe('PrinterFileDiscoverySection', () => {
     const time = within(scanStatus()).getByText('2 hours ago');
     expect(time.tagName).toBe('TIME');
     expect(time).toHaveAttribute('dateTime', completedAt.toISOString());
-    expect(time).toHaveAttribute('title', `Last complete scan: ${completedAt.toLocaleString()}`);
-    expect(time).toHaveAccessibleName(`Last complete scan: ${completedAt.toLocaleString()}`);
+    expect(within(scanStatus()).getByRole('button', { name: 'Last complete scan: 2 hours ago' })).toContainElement(time);
+    expect(time).not.toHaveAttribute('title');
   });
 
   it.each([0, 1, 1234])('links the catalog total of %i files to this printer without counting the one-item page', async total => {
@@ -107,10 +107,34 @@ describe('PrinterFileDiscoverySection', () => {
     }));
     renderSection();
     const nextTime = await screen.findByText('in 25 minutes');
-    expect(nextTime.parentElement).toHaveTextContent(/^Next scan in 25 minutes$/);
-    expect(nextTime).toHaveAttribute('title', `Next scan: ${nextScan.toLocaleString()}`);
+    expect(screen.getByText('Next scan', { exact: true })).toHaveTextContent(/^Next scan in 25 minutes$/);
+    expect(screen.getByRole('button', { name: 'Next scan: in 25 minutes' })).toContainElement(nextTime);
     expect(nextTime).toHaveAttribute('dateTime', nextScan.toISOString());
     expect(screen.queryByText(/^None$/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['Last complete scan', '2 hours ago', '2026-10-25T12:00:00Z'],
+    ['Next scan', 'in 25 minutes', '2026-10-25T14:25:00Z'],
+  ])('reveals %s with keyboard focus and dismisses it without submitting or changing the printer', async (label, relativeTime, timestamp) => {
+    mocks.catalog.mockResolvedValue(page({
+      scans: [{ ...completeScan, nextScanAtUtc: '2026-10-25T14:25:00Z' }],
+    }));
+    const user = userEvent.setup();
+    const { onSubmit } = renderSection();
+    const trigger = await screen.findByRole('button', { name: `${label}: ${relativeTime}` });
+    for (let tab = 0; tab < 5 && document.activeElement !== trigger; tab++) await user.tab();
+    expect(trigger).toHaveFocus();
+    const exactTime = `${label}: ${new Date(timestamp).toLocaleString()}`;
+    expect(screen.getByRole('tooltip')).toHaveTextContent(exactTime);
+    expect(trigger).toHaveAccessibleDescription(exactTime);
+    await user.keyboard('{Enter} ');
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.enabled).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
   });
 
   it.each([null, 'not-a-date'])('omits unavailable scan timestamps rather than inventing an age (%s)', async timestamp => {

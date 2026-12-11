@@ -123,7 +123,8 @@ Neither mode changes permissions, valid-request requirements, firmware
 protections, concurrent-command coordination, or emergency-stop access.
 
 Edit Printer's **Printer file index** summarizes automatic indexing, scan status
-and relative scan times, with exact timestamps in tooltips. Its file-count link
+and relative scan times, with exact timestamps available by hovering, focusing,
+or tapping each time. Its file-count link
 opens **Files > On printers** filtered to that printer. Indexing captures metadata
 and thumbnails; it does not copy files to the server's local library. Use the
 separate **Copy to local library** action for that.

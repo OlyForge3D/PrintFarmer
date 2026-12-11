@@ -4,7 +4,8 @@
 
 - Clarify Edit Printer's **Printer file index** with a compact auto-index/status
   row, relative scan times, and a printer-filtered file-count link. Hide empty
-  reasons and keep explanations in on-demand help in Expert mode (#4032).
+  reasons and keep explanations in on-demand help in Expert mode. Exact scan
+  timestamps support hover, keyboard focus, and touch (#4032).
 
 ### Features
 
