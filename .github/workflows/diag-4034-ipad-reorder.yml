@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   diagnose:
-    name: Trace the unchanged Harvest prefix through reorder once
+    name: Controlled demo timer A-B with unchanged reorder assertions
     if: ${{ true }}
     runs-on: macos-26
     timeout-minutes: 75
@@ -88,6 +88,8 @@ jobs:
           ''' + anchor)
           anchor = "    private func refreshQueue() async -> Bool {\n"
           text = replace_once(text, anchor, anchor + '        traceReorder("refresh:begin")\n        defer { traceReorder("refresh:end") }\n')
+          anchor = "    private func handleQueueInvalidation() async {\n"
+          text = replace_once(text, anchor, anchor + '        traceReorder("invalidation")\n')
           model.write_text(text)
 
           text = view.read_text()
@@ -100,11 +102,25 @@ jobs:
           anchor = "        .onDisappear {\n"
           text = replace_once(text, anchor, anchor + '            viewModel.traceReorder("onDisappear")\n')
           view.write_text(text)
+
+          demo = pathlib.Path("mobile/PrintFarmer/Services/Demo/DemoSignalRService.swift")
+          text = demo.read_text()
+          text = replace_once(
+              text,
+              "try? await Task.sleep(nanoseconds: 5_000_000_000)",
+              'try? await Task.sleep(nanoseconds: CommandLine.arguments.contains("--uitesting-queue-reorder") ? 250_000_000 : 5_000_000_000)')
+          anchor = "                    jobQueueHub.deliver(queueUpdate)\n"
+          text = replace_once(text, anchor, r'''                    if CommandLine.arguments.contains("--uitesting-queue-reorder") {
+                                  NSLog("%@", "REORDER_TRACE demo:queue-tick tick=\(tick)")
+                              }
+          ''' + anchor)
+          demo.write_text(text)
           PY
           git diff --binary > evidence/instrumentation.patch
           test "$(git hash-object mobile/PrintFarmerUITests/HarvestUITests.swift)" = \
             "$(git rev-parse "$SOURCE_SHA:mobile/PrintFarmerUITests/HarvestUITests.swift")"
           printf 'Baseline %s plus instrumentation.patch; test source unchanged.\n' "$SOURCE_SHA" > evidence/source-description.txt
+          printf 'Controlled A/B: scenario-only demo queue ticks every 1.5s, then identical instrumentation with scenario simulation disabled. One unchanged test per variant; no retries.\n' > evidence/experiment.txt
 
       - name: Resolve package dependencies
         timeout-minutes: 10
@@ -170,7 +186,7 @@ jobs:
             2>&1 | tee ../evidence/build.log
           git diff --exit-code "$SOURCE_SHA" -- PrintFarmerUITests scripts
 
-      - name: Replay the failed shard's Harvest prefix once with unchanged assertions
+      - name: Run one accelerated-timer and one simulation-disabled sample
         timeout-minutes: 25
         working-directory: mobile
         shell: bash
@@ -207,8 +223,30 @@ jobs:
           sleep 2
           kill -0 "$video_pid"
           kill -0 "$log_pid"
-          failures=0
-          for iteration in 1; do
+          statuses=()
+          for iteration in 1 2; do
+            if [ "$iteration" -eq 2 ]; then
+              python3 - <<'PY'
+          import pathlib
+          path = pathlib.Path("PrintFarmer/Utilities/UITestBootstrap.swift")
+          text = path.read_text()
+          anchor = "            services.jobService = QueueReorderUITestJobService()\n"
+          if text.count(anchor) != 1:
+              raise RuntimeError("Expected one queue scenario service anchor")
+          path.write_text(text.replace(anchor, anchor + "            services.signalRService = DemoSignalRService(simulatesProgress: false)\n", 1))
+          PY
+              git diff --binary > ../evidence/simulation-disabled.patch
+              xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
+                -configuration Debug \
+                -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+                -destination-timeout 90 \
+                -derivedDataPath build-4034 \
+                -clonedSourcePackagesDirPath build-4034/SourcePackages \
+                CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+                SWIFT_STRICT_CONCURRENCY=minimal build-for-testing \
+                2>&1 | tee ../evidence/build-simulation-disabled.log
+            fi
+            git diff --exit-code "$SOURCE_SHA" -- PrintFarmerUITests scripts
             echo "REORDER_SAMPLE_START $iteration $(date -u '+%Y-%m-%dT%H:%M:%SZ')" | tee -a ../evidence/samples.txt
             set +e
             python3 scripts/run-tests.py -- test-without-building \
@@ -219,13 +257,6 @@ jobs:
               -derivedDataPath build-4034 \
               -clonedSourcePackagesDirPath build-4034/SourcePackages \
               CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
-              -only-testing:PrintFarmerUITests/HarvestUITests/testAddSkuRowExposesSkuPicker \
-              -only-testing:PrintFarmerUITests/HarvestUITests/testCancellingHarvestSheetDismissesWithoutSubmitting \
-              -only-testing:PrintFarmerUITests/HarvestUITests/testCompletedJobExposesHarvestAction \
-              -only-testing:PrintFarmerUITests/HarvestUITests/testHarvestActionPresentsHarvestSheet \
-              -only-testing:PrintFarmerUITests/HarvestUITests/testQueueAccessibilityReorderControlsRespectEligibility \
-              -only-testing:PrintFarmerUITests/HarvestUITests/testQueueDestinationSurvivesIdentifierPromotionAndChangedBadgeLabel \
-              -only-testing:PrintFarmerUITests/HarvestUITests/testQueueRecentShowsOnlyFailuresAndHistoryShowsCompletedJobs \
               -only-testing:PrintFarmerUITests/HarvestUITests/testQueueReorderDragUpdatesTheRenderedQueueWithinOneGroup \
               -parallel-testing-enabled NO -disable-concurrent-destination-testing \
               -resultBundlePath "../evidence/Reorder-$iteration.xcresult" \
@@ -233,9 +264,11 @@ jobs:
             status=${PIPESTATUS[0]}
             set -e
             echo "REORDER_SAMPLE_END $iteration exit=$status $(date -u '+%Y-%m-%dT%H:%M:%SZ')" | tee -a ../evidence/samples.txt
-            if [ "$status" -ne 0 ]; then failures=$((failures + 1)); fi
+            statuses+=("$status")
           done
-          test "$failures" -eq 0
+          printf 'A/B exit statuses: timer-on=%s timer-off=%s; inspect traces and failure identity before drawing a conclusion.\n' "${statuses[0]}" "${statuses[1]}" | tee -a ../evidence/samples.txt
+          test "${statuses[0]}" -eq 65
+          test "${statuses[1]}" -eq 0
 
       - name: Export focused result, attachments, and app crash reports
         if: always()
@@ -266,7 +299,7 @@ jobs:
                                    "stderr": result.stderr})
               return result
 
-          for name in ("Reorder-1",):
+          for name in ("Reorder-1", "Reorder-2"):
               bundle = base / f"{name}.xcresult"
               if not bundle.is_dir():
                   raise RuntimeError(f"Missing focused bundle: {bundle}; inspect build and test logs")
@@ -326,7 +359,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: diag-4034-prefix
+          name: diag-4034-timer-ab
           path: evidence
           if-no-files-found: error
           retention-days: 30
