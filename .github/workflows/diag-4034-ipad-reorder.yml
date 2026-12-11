@@ -1,0 +1,137 @@
+name: Temporary 4034 iPad reorder diagnostics
+
+on:
+  push:
+    branches: [diag/4034-ipad-reorder]
+    paths: [.github/workflows/diag-4034-ipad-reorder.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: diag-4034-ipad-reorder
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    name: Extract original native evidence
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      SOURCE_SHA: 510a9b423b1d3b8b3714bbb5cb4bcf25c1071bf1
+      TEST_ID: HarvestUITests/testQueueReorderDragUpdatesTheRenderedQueueWithinOneGroup()
+    steps:
+      - name: Checkout exact source under investigation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 510a9b423b1d3b8b3714bbb5cb4bcf25c1071bf1
+          persist-credentials: false
+
+      - name: Verify source and pinned native toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD | tee evidence/source-sha.txt
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          sw_vers | tee evidence/macos.txt
+          xcodebuild -version | tee evidence/xcode.txt
+          test "$(sed -n '1p' evidence/xcode.txt)" = 'Xcode 26.6'
+          test "$(sed -n '2p' evidence/xcode.txt)" = 'Build version 17F113'
+          printf 'ImageOS=%s\nImageVersion=%s\n' "$ImageOS" "$ImageVersion" > evidence/runner-image.txt
+
+      - name: Download retained first attempt and retry
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: 16384764756
+          run-id: 48493528849
+          github-token: ${{ github.token }}
+          path: original
+          merge-multiple: true
+
+      - name: Export original activities, screenshots, and diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          base = pathlib.Path("evidence")
+          failures = []
+
+          def export(command, output):
+              result = subprocess.run(
+                  ["xcrun", "xcresulttool", *command],
+                  text=True, capture_output=True, timeout=120)
+              output.write_text(result.stdout)
+              output.with_suffix(output.suffix + ".stderr").write_text(result.stderr)
+              print(f"exit={result.returncode} {' '.join(command)}", flush=True)
+              if result.returncode:
+                  failures.append({"command": command, "exit": result.returncode,
+                                   "stderr": result.stderr})
+              return result
+
+          for name in ("XCUIShard", "XCUIShard-retry"):
+              bundle = pathlib.Path("original") / f"{name}.xcresult"
+              if not bundle.is_dir():
+                  raise RuntimeError(f"Missing original bundle: {bundle}")
+              out = base / name
+              out.mkdir()
+              for kind in ("summary", "tests"):
+                  export(["get", "test-results", kind, "--path", str(bundle)],
+                         out / f"{kind}.json")
+              for kind in ("activities", "test-details"):
+                  export(["get", "test-results", kind, "--path", str(bundle),
+                          "--test-id", os.environ["TEST_ID"]], out / f"{kind}.json")
+              export(["export", "attachments", "--path", str(bundle),
+                      "--output-path", str(out / "attachments")],
+                     out / "attachments-export.txt")
+              export(["export", "diagnostics", "--path", str(bundle),
+                      "--output-path", str(out / "diagnostics")],
+                     out / "diagnostics-export.txt")
+              root = export(["get", "object", "--legacy", "--path", str(bundle),
+                             "--format", "json"], out / "legacy-root.json")
+              if root.returncode == 0:
+                  for index, action in enumerate(json.loads(root.stdout).get("actions", {}).get("_values", [])):
+                      ref = action.get("actionResult", {}).get("testsRef", {}).get("id", {}).get("_value")
+                      if not ref:
+                          continue
+                      tests = export(["get", "object", "--legacy", "--path", str(bundle),
+                                      "--format", "json", "--id", ref], out / f"legacy-tests-{index}.json")
+                      if tests.returncode:
+                          continue
+                      def inspect(node):
+                          if isinstance(node, dict):
+                              if "testQueueReorderDragUpdatesTheRenderedQueueWithinOneGroup" in node.get("identifier", {}).get("_value", ""):
+                                  summary = node.get("summaryRef", {}).get("id", {}).get("_value")
+                                  if summary:
+                                      export(["get", "object", "--legacy", "--path", str(bundle),
+                                              "--format", "json", "--id", summary],
+                                             out / f"legacy-reorder-{index}.json")
+                              for child in node.values():
+                                  inspect(child)
+                          elif isinstance(node, list):
+                              for child in node:
+                                  inspect(child)
+                      inspect(json.loads(tests.stdout))
+          (base / "export-errors.json").write_text(json.dumps(failures, indent=2))
+          if failures:
+              print("::warning::Some native exports failed; see export-errors.json. No tests were run.")
+          PY
+
+      - name: Preserve original bundles and exported evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diag-4034-original-native
+          path: |
+            evidence
+            original
+          if-no-files-found: error
+          retention-days: 30
