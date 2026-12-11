@@ -6,7 +6,8 @@ name: UI full-source count ratchet
 # not a required check, so its absence does not block merge. The steps still
 # need a pull_request payload; the job-level guard below turns a manual dispatch
 # into a skipped no-op instead of a failed run. Re-enabling it needs a trigger
-# that delivers that payload and its own security review.
+# that delivers that payload and its own security review; that follow-up is
+# tracked in issue #4046.
 on:
   workflow_dispatch:
 

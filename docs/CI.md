@@ -215,7 +215,8 @@ Git/vendor/scanner failure and output-write failure exit nonzero. A report is
 replaced only after a complete successful scan; a previous report left behind
 after failure is **stale**, not the result of that failed run.
 
-This report is Layer 2; the separate count ratchet below is Layer 4.
+This report is Layer 2; the separate count ratchet below is Layer 4, which is
+currently dormant and not enforced (see its dormant notice).
 Changed-file CI remains unchanged. There is no remediation,
 human-approved visual/a11y baseline or weekly automation here.
 Missing source roots/files, unexpected exclusions or a detector missing a
@@ -227,6 +228,11 @@ report is reversible; shipping inaccessible or misleading operational UI can
 have downstream effects that replacing JSON does not undo.
 
 ### Total-count non-regression ceiling (Layer 4)
+
+> **Not enforced while dormant.** The ratchet workflow currently never runs on
+> PRs (see the dormant notice below and issue #4046), so no PR is checked
+> against this ceiling. The policy below describes how a run behaves once a
+> working trigger is restored.
 
 [`ui-count-ceiling.json`](../.impeccable/ui-count-ceiling.json) pins the
 observational snapshot above by SHA-256 and explicitly allows **51 supported,
@@ -289,7 +295,8 @@ its static-HTML engine and other gate behavior remain unchanged.
 The new [`ui-count-ratchet.yml`](../.github/workflows/ui-count-ratchet.yml)
 follows the repository's trusted-default-branch execution pattern.
 
-> **Dormant (issue #4039).** Every `pull_request_target` run of this workflow
+> **Dormant (issue #4039; restoration tracked in #4046).** Every
+> `pull_request_target` run of this workflow
 > ended in `startup_failure`, so that trigger was removed. Nothing starts the
 > workflow automatically and `ui/full-source-count` is not posted on PRs. It is
 > not a required status, so merges are unaffected. The only remaining trigger is
@@ -343,12 +350,15 @@ provenance fail explicitly, without manufacturing a passing report.
 and a 14-day artifact for completed scans. Infrastructure/provenance errors
 fail even though they are not increases in observed debt.
 
-This becomes operational only after the workflow, tooling, baseline and
-allowance land together on the trusted default branch. It cannot securely
-judge its own first deployment from PR-head tooling. Repository administrators
-must select `ui/full-source-count` as a required status if they want it to be a
-merge requirement; this implementation does not modify repository rulesets.
-The existing changed-file design checks are neither removed nor relaxed.
+The workflow, tooling, baseline and allowance have landed on the trusted
+default branch, but the ratchet is **not operational while dormant**: no
+trigger starts it on PRs. It cannot securely judge its own first deployment
+from PR-head tooling. **Do not make `ui/full-source-count` a required status
+while the workflow is dormant**: the status is never posted, so requiring it
+would block every PR. Only after a working trigger is restored through its own
+security review (#4046) may repository administrators choose to require it;
+this implementation does not modify repository rulesets. The existing
+changed-file design checks are neither removed nor relaxed.
 
 ### Deliberately refreshing or lowering the ceiling
 

@@ -306,7 +306,9 @@ jobs:
               await postStatus(outOfScope.state, outOfScope.description);
               core.notice(
                 `squad/pre-pr-verdict NOT_APPLICABLE: ${outOfScope.reason}. ` +
-                `Add the '${gate.squadScopeLabel}' label if this is squad-authored work.`,
+                `If this is squad-authored work, add the '${gate.squadScopeLabel}' label, then ` +
+                `re-evaluate with a PR comment or 'gh workflow run squad-review-verdict.yml ` +
+                `-f pr_number=<N>'; a label change alone does not re-run this workflow.`,
               );
               return;
             }

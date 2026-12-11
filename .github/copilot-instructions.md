@@ -756,8 +756,9 @@ Squad-Head-SHA: 0123456789abcdef0123456789abcdef01234567
 **What this record genuinely buys you**, despite being self-attested:
 
 - **SHA binding** — a record is valid only for the exact commit it names. Push again
-  and it goes stale and the gate fails. This really does prevent review-then-push-more,
-  and it is the strongest control here.
+  and the new head has no `squad/pre-pr-verdict` status, which blocks merge, until the
+  next comment, review or dispatch reports the record as stale. This really does
+  prevent review-then-push-more, and it is the strongest control here.
 - **Presence** — the gate fails when nothing reviewed the change at all, catching the
   real failure mode of a PR merging with zero examination.
 - **Audit trail** — which reviewer agent ran, which SHA it examined, what it concluded.
