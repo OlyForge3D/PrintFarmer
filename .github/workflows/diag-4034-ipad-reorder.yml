@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   diagnose:
-    name: Trace three unchanged reorder test executions
+    name: Trace the unchanged Harvest prefix through reorder once
     if: ${{ true }}
     runs-on: macos-26
     timeout-minutes: 75
@@ -170,7 +170,7 @@ jobs:
             2>&1 | tee ../evidence/build.log
           git diff --exit-code "$SOURCE_SHA" -- PrintFarmerUITests scripts
 
-      - name: Run three predeclared reorder samples with unchanged assertions
+      - name: Replay the failed shard's Harvest prefix once with unchanged assertions
         timeout-minutes: 25
         working-directory: mobile
         shell: bash
@@ -208,7 +208,7 @@ jobs:
           kill -0 "$video_pid"
           kill -0 "$log_pid"
           failures=0
-          for iteration in 1 2 3; do
+          for iteration in 1; do
             echo "REORDER_SAMPLE_START $iteration $(date -u '+%Y-%m-%dT%H:%M:%SZ')" | tee -a ../evidence/samples.txt
             set +e
             python3 scripts/run-tests.py -- test-without-building \
@@ -219,6 +219,13 @@ jobs:
               -derivedDataPath build-4034 \
               -clonedSourcePackagesDirPath build-4034/SourcePackages \
               CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+              -only-testing:PrintFarmerUITests/HarvestUITests/testAddSkuRowExposesSkuPicker \
+              -only-testing:PrintFarmerUITests/HarvestUITests/testCancellingHarvestSheetDismissesWithoutSubmitting \
+              -only-testing:PrintFarmerUITests/HarvestUITests/testCompletedJobExposesHarvestAction \
+              -only-testing:PrintFarmerUITests/HarvestUITests/testHarvestActionPresentsHarvestSheet \
+              -only-testing:PrintFarmerUITests/HarvestUITests/testQueueAccessibilityReorderControlsRespectEligibility \
+              -only-testing:PrintFarmerUITests/HarvestUITests/testQueueDestinationSurvivesIdentifierPromotionAndChangedBadgeLabel \
+              -only-testing:PrintFarmerUITests/HarvestUITests/testQueueRecentShowsOnlyFailuresAndHistoryShowsCompletedJobs \
               -only-testing:PrintFarmerUITests/HarvestUITests/testQueueReorderDragUpdatesTheRenderedQueueWithinOneGroup \
               -parallel-testing-enabled NO -disable-concurrent-destination-testing \
               -resultBundlePath "../evidence/Reorder-$iteration.xcresult" \
@@ -259,7 +266,7 @@ jobs:
                                    "stderr": result.stderr})
               return result
 
-          for name in ("Reorder-1", "Reorder-2", "Reorder-3"):
+          for name in ("Reorder-1",):
               bundle = base / f"{name}.xcresult"
               if not bundle.is_dir():
                   raise RuntimeError(f"Missing focused bundle: {bundle}; inspect build and test logs")
@@ -319,7 +326,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: diag-4034-telemetry
+          name: diag-4034-prefix
           path: evidence
           if-no-files-found: error
           retention-days: 30
