@@ -287,9 +287,19 @@ The changed-file non-HTML detector uses these same authorized bug fixes;
 its static-HTML engine and other gate behavior remain unchanged.
 
 The new [`ui-count-ratchet.yml`](../.github/workflows/ui-count-ratchet.yml)
-follows the repository's trusted-default-branch execution pattern:
+follows the repository's trusted-default-branch execution pattern.
 
-- `pull_request_target` loads trusted workflow logic; the checkout explicitly
+> **Dormant (issue #4039).** Every `pull_request_target` run of this workflow
+> ended in `startup_failure`, so that trigger was removed. Nothing starts the
+> workflow automatically and `ui/full-source-count` is not posted on PRs. It is
+> not a required status, so merges are unaffected. The only remaining trigger is
+> a manual `workflow_dispatch`, which the job-level
+> `if: github.event.pull_request != null` guard skips. The design below
+> describes how a PR-payload run behaves if a working trigger is restored
+> through its own security review.
+
+- The workflow was designed for `pull_request_target`, which loads trusted
+  workflow logic; the checkout explicitly
   selects the default branch, never the PR head, with no persisted credentials.
 - The workflow fetches `refs/pull/<number>/head` as Git objects and verifies the
   fetched SHA matches the event head. It never checks out, imports or installs
@@ -328,7 +338,8 @@ the total is within the ceiling; an increase exits `1` **with full evidence**.
 Missing/incompatible policy or baseline, incorrect counts/hashes, unavailable
 source objects, broken scanning, lost platform capability and invalid
 provenance fail explicitly, without manufacturing a passing report.
-`ui/full-source-count` is posted on the PR head, with pending/failure states
+`ui/full-source-count` is posted on the PR head when a PR-payload run occurs
+(none do while the workflow is dormant), with pending/failure states
 and a 14-day artifact for completed scans. Infrastructure/provenance errors
 fail even though they are not increases in observed debt.
 

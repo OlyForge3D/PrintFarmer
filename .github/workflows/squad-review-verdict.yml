@@ -122,18 +122,16 @@ name: Record squad review (self-attested)
 
 run-name: "Squad review record for PR #${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}"
 
+# TRIGGERS: PR comments, PR reviews, and manual dispatch only (issue #4039).
+# The former pull_request_target trigger never started (every run ended in
+# startup_failure), so it was removed. Pushes and label changes therefore do
+# not re-evaluate the gate. A new head has no `squad/pre-pr-verdict` status
+# until a comment, a review, or
+# `gh workflow run squad-review-verdict.yml -f pr_number=<N>` evaluates it, and
+# a missing required status blocks merge, so this fails safe. Replacing it with
+# `pull_request` is a separate, security-relevant redesign (definition loaded
+# from the PR merge ref, read-only token on forks) that needs its own review.
 on:
-  pull_request_target:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-      - edited
-      # Scope is carried by the `squad` label, so the status must be
-      # re-evaluated whenever that label is applied or removed.
-      - labeled
-      - unlabeled
   issue_comment:
     types: [created, edited, deleted]
   pull_request_review:
@@ -171,9 +169,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Checks out the default branch, never the pull request head, so a PR can
-      # never supply the logic that judges it. pull_request_target already runs
-      # the workflow definition from the default branch; this keeps the helper
-      # module on the same footing.
+      # never supply the gate module that judges it. issue_comment loads this
+      # workflow definition from the default branch, but pull_request_review
+      # loads it from the PR merge ref, so this explicit checkout is what keeps
+      # the helper module on default-branch footing for every trigger.
       - name: Check out gate logic from the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -264,9 +263,8 @@ jobs:
             // dedicated labeller would have to rely on its `labeled` event
             // waking this workflow up, and GitHub does not start new workflow
             // runs from events caused by the default GITHUB_TOKEN — so the
-            // re-evaluation would never fire, and the two workflows would race
-            // on `opened`. Doing both in one run removes the race and the token
-            // problem together.
+            // re-evaluation would never fire. Doing both in one run avoids the
+            // token problem and any ordering race between two workflows.
             //
             // Safe as opt-in ONLY because Ralph will not auto-merge an
             // unlabelled PR; see gate.squadScopeLabel and ralph-reference.md.

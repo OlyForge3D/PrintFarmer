@@ -303,7 +303,10 @@ Flow:
    Keep it draft until review, required CI, and current-head evidence pass.
 6. Each required reviewer records their review as a PR comment in the
    canonical format below. The `squad-review-verdict.yml` workflow re-evaluates
-   automatically on every comment, review, and push. Verify before marking ready
+   automatically on every PR comment and review; a push or label change does not
+   trigger it (issue #4039). After moving the head, re-run it with a comment or
+   `gh workflow run squad-review-verdict.yml -f pr_number=<N>`; until then the
+   required status is missing for the new head, which blocks merge. Verify before marking ready
    and again before merge; merge with `--match-head-commit <reviewedHeadSha>`.
 
 An authenticated exact-head owner override can authorize readiness/merge without
@@ -669,8 +672,11 @@ authentication is therefore mandatory, not optional:
   laundering pattern rejected above.
 
 Reviewers record reviews as PR comments. `.github/workflows/squad-review-verdict.yml`
-re-evaluates on every PR comment, review, and push, and publishes the
-`squad/pre-pr-verdict` commit status on the PR's live head SHA. The canonical
+re-evaluates on every PR comment and review, or on manual dispatch
+(`gh workflow run squad-review-verdict.yml -f pr_number=<N>`), and publishes the
+`squad/pre-pr-verdict` commit status on the PR's live head SHA. Pushes and label
+changes do not trigger it, so a new head carries no status until the next
+evaluation. The canonical
 comment format is:
 
 ```text
