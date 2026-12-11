@@ -94,7 +94,7 @@ import { FilesPage } from '../FilesPage';
 
 describe('FilesPage unified pagination', () => {
   it('requests only the displayed page, preserves server order and forwards cancellation', async () => {
-    apiMocks.getUnifiedFiles.mockResolvedValue({
+    const response = {
       items: [
         {
           source: 'Gcode',
@@ -134,6 +134,14 @@ describe('FilesPage unified pagination', () => {
       page: 2,
       pageSize: 50,
       totalPages: 51,
+    };
+    let releaseResponse!: () => void;
+    const responseReady = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    apiMocks.getUnifiedFiles.mockImplementation(async () => {
+      await responseReady;
+      return response;
     });
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -157,7 +165,11 @@ describe('FilesPage unified pagination', () => {
       filter: 'all',
       printerId: undefined,
     }, forwardedSignal);
-    expect(screen.getByLabelText('total files')).toHaveTextContent('2505');
+    expect(screen.getByLabelText('total files')).toHaveTextContent('0');
+    releaseResponse();
+    await waitFor(() => {
+      expect(screen.getByLabelText('total files')).toHaveTextContent('2505');
+    });
     expect(screen.getAllByRole('listitem').map((item) => item.textContent))
       .toEqual(['z-last.gcode', 'a-first.stlFunctional']);
 
