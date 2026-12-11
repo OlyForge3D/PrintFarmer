@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageTemplate } from "@/common/components/PageTemplate";
 import { Alert } from "@/common/components/ui/Alert";
 import { ConfirmationModal } from "@/common/components/modals/ConfirmationModal";
+import { withSoftBreaks } from "@/common/utils/softBreaks";
 import { Tabs } from "@/common/components/ui/Tabs";
 import { useKeyboardNavigation } from "@/common/hooks/useKeyboardNavigation";
 import { useKeyboardShortcuts } from "@/common/hooks/useKeyboardShortcuts";
@@ -1063,7 +1064,7 @@ export function PrintQueueDashboardPage() {
         title="Confirm bed is clear"
         message={
           bedClearPrompt
-            ? `${bedClearPrompt.printerName} finished its last print. Confirm the finished print has been removed and the bed is clear before starting "${bedClearPrompt.jobName}".`
+            ? `Remove the finished print from ${bedClearPrompt.printerName} before starting:`
             : ""
         }
         confirmButtonText="Bed is clear – Start"
@@ -1073,7 +1074,13 @@ export function PrintQueueDashboardPage() {
         onCancel={() => {
           if (!isConfirmingBedClear) setBedClearPrompt(null);
         }}
-      />
+      >
+        {bedClearPrompt && (
+          <p className="font-mono text-sm text-pf-text-primary break-words">
+            {withSoftBreaks(bedClearPrompt.jobName)}
+          </p>
+        )}
+      </ConfirmationModal>
 
       {/* Mobile Fallback Modal - only show on mobile or if modal explicitly requested */}
       {isJobDetailsModalOpen && (

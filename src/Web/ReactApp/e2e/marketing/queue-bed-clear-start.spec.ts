@@ -6,7 +6,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     const isolation = await isolateCapture(context, { printQueue: true });
     const printer = { id: '00000000-0000-4000-8000-000000000003', name: 'Cedar', configurationRevision: 7 };
     const job = {
-      id: 'next-plate', name: 'Sensor mount', fileName: 'sensor-mount.gcode', status: 'Queued',
+      id: 'next-plate', name: 'Sensor_mount_v3_PLA_0.2mm_0.4n_2h14m_Voron24_left-bracket_FINAL.gcode', fileName: 'sensor-mount.gcode', status: 'Queued',
       assignedPrinterId: printer.id, priority: 'Normal', queuePosition: 1, rowVersion: 'job-rv',
       copies: 1, completedCopies: 0, remainingCopies: 1, createdAtUtc: captureTime, updatedAtUtc: captureTime,
     };
@@ -49,8 +49,12 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     observedPrinterState = 'Complete';
     await start.click();
     const dialog = page.getByRole('dialog', { name: 'Confirm bed is clear' });
-    await expect(dialog).toContainText('Cedar finished its last print');
-    await expect(dialog).toContainText('Sensor mount');
+    await expect(dialog).toContainText(`Remove the finished print from ${printer.name} before starting:`);
+    await expect(dialog).toContainText(job.name);
+    const overflow = await dialog.evaluate(el => [...el.querySelectorAll('*')].some(
+      node => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX !== 'visible',
+    ));
+    expect(overflow).toBe(false);
     await expect(error).toHaveCount(0);
     expect(confirmations).toBe(0);
     await page.screenshot({ path: testInfo.outputPath(`confirm-${viewport.width}.png`) });
