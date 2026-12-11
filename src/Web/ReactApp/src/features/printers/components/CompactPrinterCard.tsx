@@ -20,6 +20,7 @@ import { PrinterTroubleshootingButton } from '@/features/printers/components/Pri
 import { PrinterServiceStatus } from '@/features/printers/components/PrinterServiceStatus';
 import { PrinterCameraPreview } from '@/features/printers/components/PrinterCameraPreview';
 import { EstimatedCompletionBadge } from '@/features/printers/components/EstimatedCompletionBadge';
+import { PrinterCatalogUpdateReview } from '@/features/printers/components/PrinterCatalogUpdateReview';
 import type { Printer, PrinterBackendCapabilitiesDto, MmuGate } from '@/types/api';
 import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
 import { useAutoDispatchStatus, useSetAutoDispatchEnabled } from '@/features/printers/hooks/useAutoDispatch';
@@ -229,15 +230,7 @@ export const CompactPrinterCard = React.memo(function CompactPrinterCard({
           />
           {recentFailure && <FailureDetectionBadge event={recentFailure} />}
           {printer.hasCatalogUpdate && (
-            <span
-              title="A catalog model update is available. Open printer details to apply."
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs text-xs font-medium bg-blue-500/20 border border-blue-400/40 text-blue-300 shrink-0 cursor-default"
-            >
-              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-              Update
-            </span>
+            <PrinterCatalogUpdateReview printerId={printer.id} printerName={printer.name} />
           )}
           {!isOnline && printer.isEnabled !== false && <PrinterTroubleshootingButton key={printer.id} printer={printer} />}
           <div className="ml-auto flex shrink-0 items-center gap-0.5">

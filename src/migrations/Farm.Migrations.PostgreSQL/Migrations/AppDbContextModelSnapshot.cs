@@ -7336,6 +7336,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("CatalogUpdateKeptValuesJson")
+                        .HasColumnType("text");
+
                     b.Property<DateTime>("LastCapabilityUpdate")
                         .HasColumnType("timestamp with time zone");
 

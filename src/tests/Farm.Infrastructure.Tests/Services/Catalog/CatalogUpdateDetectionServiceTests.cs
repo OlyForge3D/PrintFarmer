@@ -8,8 +8,10 @@ using Farm.Infrastructure.Services.Background;
 using Farm.Infrastructure.Services.Catalog;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Settings;
+using Farm.Infrastructure.Tests.Services.Printers;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -42,11 +44,11 @@ public class CatalogUpdateDetectionServiceTests
     [Fact]
     public async Task DetectAndHandleUpdatesAsync_ModelUpdatedAfterLastSync_CreatesNotification()
     {
-        // Model was updated AFTER the printer's last recorded model sync — a genuine update is
-        // available and detection must fire.
+        // The printer's stored bed-temperature value differs from the current catalog value.
         (string dbName, _, Guid userId) = await SeedAsync(
             modelUpdatedAt: DateTime.UtcNow,
-            lastModelSyncAt: DateTime.UtcNow.AddDays(-1));
+            lastModelSyncAt: DateTime.UtcNow.AddDays(-1),
+            modelMaxBedTemp: 100);
 
         CatalogUpdateDetectionService service = CreateService(dbName, userId, autoApply: false, out CatalogUpdateSettings settings);
 
@@ -64,11 +66,13 @@ public class CatalogUpdateDetectionServiceTests
     [Fact]
     public async Task DetectAndHandleUpdatesAsync_ModelSyncedAfterModelUpdate_CreatesNoNotification()
     {
-        // Negative control: the last recorded sync happened AFTER the model's most recent
-        // update, so no catalog update is pending and no notification should be created.
+        // A newer catalog revision must not create a notification when the printer already
+        // stores the catalog values.
         (string dbName, _, _) = await SeedAsync(
-            modelUpdatedAt: DateTime.UtcNow.AddDays(-1),
-            lastModelSyncAt: DateTime.UtcNow);
+            modelUpdatedAt: DateTime.UtcNow,
+            lastModelSyncAt: DateTime.UtcNow.AddDays(-1),
+            modelMaxBedTemp: 100,
+            printerMaxBedTemp: 100);
 
         CatalogUpdateDetectionService service = CreateService(dbName, Guid.NewGuid(), autoApply: false, out CatalogUpdateSettings settings);
 
@@ -79,105 +83,203 @@ public class CatalogUpdateDetectionServiceTests
         notifications.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task DetectAndHandleUpdatesAsync_AutoApplyEnabled_PersistsSyncWithoutDuplicateServiceStateRow()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DetectAndHandleUpdatesAsync_AutoApplyMissingValue_PersistsWithoutDuplicateServiceStateRow(bool existingState)
     {
-        // Regression coverage for a review finding on the #2228 fix: the AutoApply re-query
-        // (which reloads each outdated printer WITH tracking, in its own per-printer service
-        // scope) must also Include(ServiceState). PrintersService's real ApplyModelTemplateAsync
-        // unconditionally calls an "EnsureServiceState" helper that creates a brand-new
-        // PrinterServiceState when the navigation is null. If the re-query omits the Include,
-        // that helper always sees null (every outdated printer already has a ServiceState row by
-        // construction of the "outdated" filter) and creates a duplicate row colliding on the
-        // PrinterId primary key — SaveChangesAsync then throws, is swallowed by the per-printer
-        // catch block, and LastModelSyncAt silently never advances, reproducing the exact
-        // "detection is dead" symptom of #2228 one level deeper, in the auto-apply path.
         (string dbName, Guid printerId, Guid userId) = await SeedAsync(
             modelUpdatedAt: DateTime.UtcNow,
-            lastModelSyncAt: DateTime.UtcNow.AddDays(-1));
+            lastModelSyncAt: DateTime.UtcNow.AddDays(-1),
+            modelMaxBedTemp: 110,
+            printerMaxBedTemp: null);
+        if (!existingState)
+        {
+            await using AppDbContext seed = OpenDbContext(dbName);
+            seed.PrinterServiceStates.Remove(await seed.PrinterServiceStates.SingleAsync());
+            await seed.SaveChangesAsync();
+        }
 
-        var printersService = new Mock<IPrintersService>();
-        printersService
-            .Setup(s => s.ApplyModelTemplateAsync(It.IsAny<Printer>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-            .Callback<Printer, bool, CancellationToken>((printer, _, _) =>
-            {
-                // Mirrors PrintersService.EnsureServiceState + the "always mark sync complete"
-                // line in ApplyModelTemplateAsync: creates a ServiceState row from scratch when
-                // the navigation was never loaded, exactly like the production helper does.
-                printer.ServiceState ??= new PrinterServiceState { PrinterId = printer.Id };
-                printer.ServiceState.LastModelSyncAt = DateTime.UtcNow;
-            })
-            .ReturnsAsync(true);
-
-        CatalogUpdateDetectionService service = CreateService(
-            dbName, userId, autoApply: true, out CatalogUpdateSettings settings, printersService.Object);
+        CatalogUpdateDetectionService service = CreateService(dbName, userId, true, out CatalogUpdateSettings settings);
 
         await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
 
         await using AppDbContext db = OpenDbContext(dbName);
-
-        (await db.PrinterServiceStates.AsNoTracking().CountAsync()).Should().Be(
-            1, "the auto-apply re-query must Include(ServiceState) so the existing row is reused " +
-               "instead of creating a duplicate that collides on the PrinterId primary key");
-
-        PrinterServiceState? state = await db.PrinterServiceStates
-            .AsNoTracking()
-            .SingleOrDefaultAsync(s => s.PrinterId == printerId);
-        state.Should().NotBeNull();
-        state!.LastModelSyncAt.Should().NotBeNull().And.BeAfter(DateTime.UtcNow.AddMinutes(-1),
-            "a successful auto-apply must persist the new sync timestamp — before the ServiceState " +
-            "Include was added to the re-query, the duplicate-key failure was silently swallowed and " +
-            "LastModelSyncAt never advanced from its stale seeded value");
+        (await db.PrinterServiceStates.CountAsync()).Should().Be(1);
+        (await db.Printers.SingleAsync(p => p.Id == printerId)).MaxBedTemp.Should().Be(110);
+        (await db.PrinterServiceStates.SingleAsync()).LastModelSyncAt.Should().BeAfter(DateTime.UtcNow.AddMinutes(-1));
+        (await db.Notifications.CountAsync()).Should().Be(0, "a completed auto-fill has no remaining review to notify");
     }
 
     [Fact]
-    public async Task DetectAndHandleUpdatesAsync_AutoApplyReturnsFalse_StillPersistsSyncTimestamp()
+    public async Task DetectAndHandleUpdatesAsync_AutoApplyPreservesOverride_NotifiesAndKeepsWithoutRepeatedWrites()
     {
-        // Regression coverage for a review finding on the #2228 fix: PrintersService's real
-        // ApplyModelTemplateAsync unconditionally advances ServiceState.LastModelSyncAt — even
-        // when it returns false because the printer already has every template value set —
-        // specifically so HasCatalogUpdate clears once the sync is recorded (see its "Always
-        // mark the sync as complete" comment). AutoApplyUpdatesAsync must persist that change
-        // regardless of the mock/real service's boolean return value: gating SaveChangesAsync on
-        // `applied` would leave LastModelSyncAt stale whenever no template fields needed
-        // updating, so the printer would be re-detected as outdated on every subsequent scan —
-        // reproducing the "detection never actually resolves" symptom of #2228 even after a
-        // successful auto-apply pass.
-        (string dbName, Guid printerId, Guid userId) = await SeedAsync(
-            modelUpdatedAt: DateTime.UtcNow,
-            lastModelSyncAt: DateTime.UtcNow.AddDays(-1));
-
-        var printersService = new Mock<IPrintersService>();
-        printersService
-            .Setup(s => s.ApplyModelTemplateAsync(It.IsAny<Printer>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-            .Callback<Printer, bool, CancellationToken>((printer, _, _) =>
-            {
-                // Mirrors the real ApplyModelTemplateAsync: it always advances the sync
-                // timestamp on the tracked ServiceState even when no template field changed.
-                printer.ServiceState ??= new PrinterServiceState { PrinterId = printer.Id };
-                printer.ServiceState.LastModelSyncAt = DateTime.UtcNow;
-            })
-            .ReturnsAsync(false); // No template fields needed changing — production returns false here.
-
-        CatalogUpdateDetectionService service = CreateService(
-            dbName, userId, autoApply: true, out CatalogUpdateSettings settings, printersService.Object);
+        (string database, Guid printerId, Guid userId) = await SeedAsync(
+            DateTime.UtcNow, DateTime.UtcNow.AddDays(-1), modelMaxBedTemp: 110, printerMaxBedTemp: 90);
+        await using (AppDbContext seed = OpenDbContext(database))
+        {
+            (await seed.Printers.SingleAsync()).MaxPrintSpeed = null;
+            await seed.SaveChangesAsync();
+        }
+        var writes = new SavedEntriesInterceptor();
+        CatalogUpdateDetectionService service = CreateService(database, userId, true, out CatalogUpdateSettings settings, writes);
 
         await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
 
-        await using AppDbContext db = OpenDbContext(dbName);
-        PrinterServiceState? state = await db.PrinterServiceStates
-            .AsNoTracking()
-            .SingleOrDefaultAsync(s => s.PrinterId == printerId);
-        state.Should().NotBeNull();
-        state!.LastModelSyncAt.Should().NotBeNull().And.BeAfter(DateTime.UtcNow.AddMinutes(-1),
-            "ApplyModelTemplateAsync returning false (no fields needed changing) must not prevent " +
-            "the advanced sync timestamp from being saved — otherwise the printer would be " +
-            "re-detected as outdated forever, even after auto-apply successfully ran");
+        Printer first;
+        string notificationId;
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            first = await db.Printers.Include(p => p.Model).Include(p => p.ServiceState).SingleAsync();
+            first.MaxBedTemp.Should().Be(90);
+            first.MaxPrintSpeed.Should().Be(150);
+            PrinterModelTemplateDiff.GetDifferences(first).Should().ContainSingle()
+                .Which.Field.Should().Be("maxBedTemp");
+            Notification notification = await db.Notifications.SingleAsync();
+            notificationId = notification.Id;
+            notification.IsRead.Should().BeFalse();
+            notification.Metadata.Should().Contain(PrinterModelTemplateDiff.GetReviewFingerprint(first),
+                "notification consent must describe the post-fill review, not the pre-fill snapshot");
+        }
+        int firstScanWrites = writes.SavedEntries;
+        firstScanWrites.Should().BeGreaterThan(0);
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        writes.SavedEntries.Should().Be(firstScanWrites, "unchanged pending overrides must not trigger writes on later scans");
+
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            Printer printer = await db.Printers.Include(p => p.Model).Include(p => p.ServiceState).SingleAsync(p => p.Id == printerId);
+            printer.Revision.Should().Be(first.Revision);
+            printer.ServiceState!.LastModelSyncAt.Should().Be(first.ServiceState!.LastModelSyncAt);
+            printer.ServiceState.LastCapabilityUpdate.Should().Be(first.ServiceState.LastCapabilityUpdate);
+            (await db.Notifications.SingleAsync()).Id.Should().Be(notificationId);
+            await PrintersServiceCatalogUpdateFlagTests.CreateService(db).ApplyModelTemplateReviewAsync(
+                printer, [], ["maxBedTemp"], CancellationToken.None);
+            await db.SaveChangesAsync();
+        }
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        writes.SavedEntries.Should().Be(firstScanWrites);
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            Printer printer = await db.Printers.Include(p => p.Model).Include(p => p.ServiceState).SingleAsync();
+            printer.MaxBedTemp.Should().Be(90);
+            PrinterModelTemplateDiff.GetDifferences(printer).Should().BeEmpty();
+            (await db.Notifications.SingleAsync()).IsRead.Should().BeTrue();
+            printer.Model!.MaxBedTemp = 120;
+            await db.SaveChangesAsync();
+        }
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        int newTemplateWrites = writes.SavedEntries;
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        writes.SavedEntries.Should().Be(newTemplateWrites);
+        await using AppDbContext verify = OpenDbContext(database);
+        (await verify.Printers.SingleAsync()).MaxBedTemp.Should().Be(90);
+        (await verify.Notifications.CountAsync()).Should().Be(2);
+        (await verify.Notifications.CountAsync(notification => !notification.IsRead)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task DetectAndHandleUpdatesAsync_AutoApplyRespectsPersistedKeepOfMissingValue()
+    {
+        (string database, _, Guid userId) = await SeedAsync(
+            DateTime.UtcNow, DateTime.UtcNow.AddDays(-1), modelMaxBedTemp: 110, printerMaxBedTemp: null);
+        Printer kept;
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            kept = await db.Printers.Include(p => p.Model).Include(p => p.ServiceState).SingleAsync();
+            await PrintersServiceCatalogUpdateFlagTests.CreateService(db).ApplyModelTemplateReviewAsync(
+                kept, [], ["maxBedTemp"], CancellationToken.None);
+            await db.SaveChangesAsync();
+        }
+        var writes = new SavedEntriesInterceptor();
+        CatalogUpdateDetectionService service = CreateService(database, userId, true, out CatalogUpdateSettings settings, writes);
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+
+        writes.SavedEntries.Should().Be(0);
+        await using AppDbContext verify = OpenDbContext(database);
+        Printer printer = await verify.Printers.Include(p => p.ServiceState).SingleAsync();
+        printer.MaxBedTemp.Should().BeNull();
+        printer.Revision.Should().Be(kept.Revision);
+        printer.ServiceState!.LastModelSyncAt.Should().Be(kept.ServiceState!.LastModelSyncAt);
+        (await verify.Notifications.CountAsync()).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DetectAndHandleUpdatesAsync_ResolvedReviewThenNewTemplate_RetiresOldAlertAndNotifiesAgain(bool keep)
+    {
+        (string database, Guid printerId, Guid userId) = await SeedAsync(
+            DateTime.UtcNow, DateTime.UtcNow.AddDays(-1), modelMaxBedTemp: 100);
+        CatalogUpdateDetectionService service = CreateService(database, userId, false, out CatalogUpdateSettings settings);
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            (await db.Notifications.CountAsync()).Should().Be(1, "an unchanged review must not create duplicate unread alerts");
+            Printer printer = await db.Printers.Include(p => p.ServiceState).SingleAsync(p => p.Id == printerId);
+            if (keep)
+            {
+                printer.ServiceState!.CatalogUpdateKeptValuesJson = "{\"maxBedTemp\":\"100\"}";
+            }
+            else
+            {
+                printer.MaxBedTemp = 100;
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            (await db.Notifications.SingleAsync()).IsRead.Should().BeTrue();
+            PrinterModel model = await db.PrinterModels.SingleAsync();
+            model.MaxBedTemp = 110;
+            await db.SaveChangesAsync();
+        }
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using AppDbContext verify = OpenDbContext(database);
+        List<Notification> alerts = await verify.Notifications.OrderBy(n => n.CreatedAt).ToListAsync();
+        alerts.Should().HaveCount(2);
+        alerts[0].IsRead.Should().BeTrue();
+        alerts[1].IsRead.Should().BeFalse();
+        alerts[1].Metadata.Should().NotBe(alerts[0].Metadata);
+        alerts[1].Body.Should().Contain("accept or keep");
+    }
+
+    [Fact]
+    public async Task DetectAndHandleUpdatesAsync_UnreadOlderTemplate_ReplacesAlertForNewDifferences()
+    {
+        (string database, _, Guid userId) = await SeedAsync(
+            DateTime.UtcNow, DateTime.UtcNow.AddDays(-1), modelMaxBedTemp: 100);
+        CatalogUpdateDetectionService service = CreateService(database, userId, false, out CatalogUpdateSettings settings);
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using (AppDbContext db = OpenDbContext(database))
+        {
+            (await db.PrinterModels.SingleAsync()).MaxBedTemp = 110;
+            await db.SaveChangesAsync();
+        }
+
+        await service.DetectAndHandleUpdatesAsync(settings, CancellationToken.None);
+        await using AppDbContext verify = OpenDbContext(database);
+        (await verify.Notifications.CountAsync()).Should().Be(2);
+        (await verify.Notifications.CountAsync(n => !n.IsRead)).Should().Be(1);
     }
 
     private static async Task<(string DbName, Guid PrinterId, Guid UserId)> SeedAsync(
         DateTime modelUpdatedAt,
-        DateTime? lastModelSyncAt)
+        DateTime? lastModelSyncAt,
+        int? modelMaxBedTemp = 120,
+        int? printerMaxBedTemp = 120)
     {
         string dbName = $"CatalogUpdateDetectionServiceTests_{Guid.NewGuid():N}";
 
@@ -191,7 +293,9 @@ public class CatalogUpdateDetectionServiceTests
         {
             Id = modelId,
             Name = "Test model",
-            UpdatedAt = modelUpdatedAt
+            UpdatedAt = modelUpdatedAt,
+            MaxBedTemp = modelMaxBedTemp,
+            MaxPrintSpeed = 150,
         });
 
         db.Printers.Add(new Printer
@@ -201,7 +305,9 @@ public class CatalogUpdateDetectionServiceTests
             Backend = (int)PrinterBackend.Moonraker,
             ModelId = modelId,
             ServerUrl = "http://catalog-detection-test.local",
-            IsEnabled = true
+            IsEnabled = true,
+            MaxBedTemp = printerMaxBedTemp,
+            MaxPrintSpeed = 150,
         });
 
         db.PrinterServiceStates.Add(new PrinterServiceState
@@ -228,7 +334,7 @@ public class CatalogUpdateDetectionServiceTests
         Guid userId,
         bool autoApply,
         out CatalogUpdateSettings settings,
-        IPrintersService? printersService = null)
+        SaveChangesInterceptor? interceptor = null)
     {
         settings = new CatalogUpdateSettings { Enabled = true, AutoApply = autoApply };
 
@@ -246,9 +352,17 @@ public class CatalogUpdateDetectionServiceTests
         // every IServiceScope created inside the service under test — including the dedicated
         // per-printer scopes in the auto-apply path — gets its own fresh AppDbContext instance
         // that must rely on explicit .Include() calls, just like production.
-        services.AddDbContext<AppDbContext>(o => o.UseInMemoryDatabase(dbName));
+        services.AddDbContext<AppDbContext>(o =>
+        {
+            o.UseInMemoryDatabase(dbName);
+            if (interceptor is not null)
+            {
+                o.AddInterceptors(interceptor);
+            }
+        });
         services.AddSingleton(usersRepository.Object);
-        services.AddSingleton(printersService ?? Mock.Of<IPrintersService>());
+        services.AddScoped<IPrintersService>(scope =>
+            PrintersServiceCatalogUpdateFlagTests.CreateService(scope.GetRequiredService<AppDbContext>()));
         ServiceProvider provider = services.BuildServiceProvider();
 
         var settingsMonitor = new Mock<IOptionsMonitor<CatalogUpdateSettings>>();
@@ -259,5 +373,17 @@ public class CatalogUpdateDetectionServiceTests
             NullLogger<CatalogUpdateDetectionService>.Instance,
             settingsMonitor.Object,
             Mock.Of<IBackgroundServiceMonitor>());
+    }
+
+    private sealed class SavedEntriesInterceptor : SaveChangesInterceptor
+    {
+        public int SavedEntries { get; private set; }
+
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            SavedEntries += result;
+            return ValueTask.FromResult(result);
+        }
     }
 }
