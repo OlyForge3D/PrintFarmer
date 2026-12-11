@@ -25,18 +25,14 @@ At widths of 1024px and up, the grid is Tasks / Active Jobs / Recent Prints, the
 Farm Cost / Background Services / Maintenance Alerts. It uses two columns from
 768px to 1023px, and one column below 768px.
 
-**Banner dismissal:** maintenance and configuration dismissals are saved per
+**Banner dismissal:** maintenance dismissals are saved per
 signed-in user in this browser's local storage. They survive refresh, but do not
-sync across devices or hide the underlying maintenance/configuration views.
-New maintenance alerts, a new occurrence or severity change, and newer catalog
-revisions reappear. Successfully observing the condition resolved also resets its
+sync across devices or hide the underlying maintenance views.
+New maintenance alerts and a new occurrence or severity change reappear.
+Successfully observing the condition resolved also resets its
 dismissal, including within the same visit. Failed requests do not reset it.
-An empty successful printer-summary response can be a startup fallback rather
-than proof of resolution, so it preserves configuration dismissals until a
-nonempty summary confirms resolution or a new revision arrives.
-Anonymous users and older servers without a catalog revision get session-only
-configuration dismissal. Storage failures show a warning and hide only for the
-current session. Dismiss does not complete maintenance or apply configuration.
+Anonymous users get session-only dismissal. Storage failures show a warning
+and hide only for the current session. Dismiss does not complete maintenance.
 The existing maintenance severity selection is unchanged.
 
 **Pending Tasks:** "Import slicer profiles" means the model lacks imported
@@ -50,9 +46,53 @@ wrap above their actions so the model identity remains readable in narrow cards.
 Already-open tasks remain visible until acted on; the
 fix does not delete history or silently dismiss old duplicates.
 
-The printer summary API adds nullable `catalogUpdateRevision`, derived from the
-catalog model's update timestamp, so a newer update for the same printer is not
-confused with a previously dismissed one. No database migration is needed.
+### Catalog update review
+
+The compact card, detailed card, and printer table show **Update** only when template-managed
+values differ from the printer's stored values, excluding saved keep decisions.
+A model timestamp change alone does not flag a printer; manually matching the
+template clears the difference.
+
+Open the button to compare **Current** and **Template** values. Choose **Use
+template** or **Keep current** for every row, then **Save choices**. These changes
+affect only PrintFarmer's saved configuration, never the physical printer,
+firmware, or backend settings. An existing nozzle diameter remains
+administrator-owned and is not proposed for replacement. Nozzle choices show
+model names, and measured fields include their units. The button's focus/hover
+tooltip and the dialog's tappable info control explain the saved-record scope.
+Users without both `printers:admin` and printer-group Manage access can inspect
+the review but cannot choose or save. The review's `canManage` capability reflects
+the server's current per-printer group access. If that access disappears during
+a save, the dialog closes with an access/unavailable message rather than
+suggesting repeated attempts.
+
+Keep decisions are stored for the printer against the exact template value,
+not per browser or user. They survive refresh and restart; a later change to
+that template value becomes reviewable again. Background notifications and
+AutoApply use the same unresolved differences and respect these decisions.
+AutoApply fills only null (missing) template-managed values; it never replaces
+an existing printer-specific value. False capabilities, zero numeric values,
+and empty material lists are not assumed to be missing. Remaining differences
+stay reviewable and produce the same deduplicated notifications as manual mode.
+For example, a saved maximum bed temperature of 90 remains 90 when the catalog
+changes to 110. Repeated scans do not rewrite unchanged printer records.
+Resolved or superseded unread catalog notifications are retired; a new template
+value gets a fresh notification rather than being hidden by an older alert.
+The dashboard's catalog **Apply All** banner has been removed.
+
+`GET /api/printers/{id}/template-differences` returns the review and its printer
+row version, model update time, and exact-value `reviewFingerprint`.
+`POST /api/printers/{id}/apply-template` requires `acceptedFields`, `keptFields`,
+`expectedRowVersion`, `expectedModelUpdatedAt`, and `expectedReviewFingerprint`.
+Every current difference must have exactly one decision; incomplete reviews
+return HTTP 400. Writes require `printers:admin` and printer-group Manage access.
+Stale reviews, including changes to related nozzle values or concurrent keep
+decisions, return HTTP 409 and must be loaded again.
+The legacy bulk endpoint remains available for existing API clients.
+
+Upgrade all AppDbContext providers with `PersistCatalogUpdateKeptValues`.
+Rolling back that migration deletes saved keep decisions; it does not restore
+previously accepted printer values.
 
 ### Printer service status
 

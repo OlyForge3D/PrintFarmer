@@ -354,7 +354,7 @@ export interface PrinterMetadata {
   printGuardEnabled?: boolean;
   /** Whether this printer inherits dispatch settings from its model. */
   useModelDispatchDefaults?: boolean;
-  /** True when the printer's linked catalog model has been updated since the last template sync. */
+  /** True when at least one stored printer value differs from its linked catalog model and has not been kept. */
   hasCatalogUpdate?: boolean;
   /** Manufacturer ID (foreign key) */
   manufacturerId?: string;
@@ -815,6 +815,26 @@ export interface PrinterSummary {
   hasCatalogUpdate: boolean;
   /** Catalog model revision; absent on older servers, so unknown updates must not be persistently hidden. */
   catalogUpdateRevision?: string | null;
+}
+
+export interface PrinterModelTemplateDifference {
+  field: string;
+  label: string;
+  currentValue: unknown;
+  templateValue: unknown;
+  currentDisplayValue?: string | null;
+  templateDisplayValue?: string | null;
+}
+
+export interface PrinterModelTemplateReview {
+  printerId: string;
+  printerName: string;
+  modelName: string;
+  rowVersion: string | null;
+  modelUpdatedAt: string;
+  reviewFingerprint: string;
+  canManage: boolean;
+  differences: PrinterModelTemplateDifference[];
 }
 
 /**
@@ -1775,7 +1795,7 @@ export interface PrinterDetails {
   wattage?: number;
   /** Per-printer machine hourly rate override for cost tracking. */
   machineHourlyRate?: number;
-  /** True when the printer's linked catalog model has been updated since the last template sync. */
+  /** True when at least one stored printer value differs from its linked catalog model and has not been kept. */
   hasCatalogUpdate?: boolean;
   /** Whether this printer inherits dispatch settings from its model. */
   useModelDispatchDefaults?: boolean;

@@ -7315,6 +7315,9 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("CatalogUpdateKeptValuesJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("LastCapabilityUpdate")
                         .HasColumnType("TEXT");
 

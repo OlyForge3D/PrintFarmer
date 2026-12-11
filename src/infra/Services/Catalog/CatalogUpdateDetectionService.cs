@@ -16,10 +16,10 @@ namespace Farm.Infrastructure.Services.Catalog;
 
 /// <summary>
 /// Background service that periodically checks whether any printer's linked catalog
-/// model has been updated since the printer last had its template applied.
+/// model has template values that differ from the printer's stored configuration.
 /// When drift is detected, in-app notifications are created for all active users,
 /// and — if <see cref="CatalogUpdateSettings.AutoApply"/> is enabled — the template
-/// is applied automatically.
+/// fills missing values automatically. Existing values still require explicit review.
 /// </summary>
 public class CatalogUpdateDetectionService(
     IServiceProvider serviceProvider,
@@ -111,18 +111,36 @@ public class CatalogUpdateDetectionService(
         IUsersRepository usersRepository = scope.ServiceProvider.GetRequiredService<IUsersRepository>();
 
         // Load all enabled printers that have a real model assigned
-        List<Printer> printers = await db.Printers
+        IQueryable<Printer> printerQuery = db.Printers
             .AsNoTracking()
-            .Include(p => p.Model)
-            .Include(p => p.Toolheads)
+            .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
+            .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
+            .Include(p => p.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.ServiceState)
-            .Where(p => p.IsEnabled && p.Model != null)
-            .ToListAsync(ct);
+            .AsSplitQuery()
+            .Where(p => p.IsEnabled && p.Model != null);
+        List<Printer> printers = await printerQuery.ToListAsync(ct);
 
-        // Identify printers whose model has been updated since last sync
+        // Identify printers with template values that differ from their stored configuration.
         List<Printer> outdated = printers
-            .Where(p => p.Model != null && p.ServiceState != null && p.Model.UpdatedAt > (p.ServiceState.LastModelSyncAt ?? DateTime.MinValue))
+            .Where(p => PrinterModelTemplateDiff.GetDifferences(p).Count > 0)
             .ToList();
+        if (settings.AutoApply && outdated.Count > 0)
+        {
+            await AutoApplyUpdatesAsync(outdated, ct);
+
+            // Auto-fill runs in isolated scopes. Notify only about the values still pending
+            // after those writes, and bind the alert to the resulting review fingerprint.
+            printers = await printerQuery.ToListAsync(ct);
+            outdated = printers.Where(p => PrinterModelTemplateDiff.GetDifferences(p).Count > 0).ToList();
+        }
+
+        HashSet<(Guid PrinterId, Guid UserId)> alreadyNotified =
+            await CatalogUpdateNotifications.ReconcileAsync(db, printers, _logger, ct);
+        if (db.ChangeTracker.HasChanges())
+        {
+            await db.SaveChangesAsync(ct);
+        }
 
         if (outdated.Count == 0)
         {
@@ -135,18 +153,11 @@ public class CatalogUpdateDetectionService(
             outdated.Count,
             printers.Count);
 
-        if (settings.AutoApply)
-        {
-            await AutoApplyUpdatesAsync(outdated, ct);
-        }
-        else
-        {
-            await NotifyUsersAsync(db, usersRepository, outdated, ct);
-        }
+        await NotifyUsersAsync(db, usersRepository, outdated, alreadyNotified, ct);
     }
 
     /// <summary>
-    /// Automatically applies the latest catalog model template to all outdated printers.
+    /// Fills missing catalog-managed values without replacing existing printer-specific values.
     /// Each printer is processed in its own service scope (fresh <see cref="AppDbContext"/> and
     /// <see cref="IPrintersService"/>) so that a failure applying one printer's template cannot
     /// leave partially-tracked changes in a shared change tracker that a later, successful
@@ -164,29 +175,24 @@ public class CatalogUpdateDetectionService(
 
                 // Reload with tracking for write operations
                 Printer? p = await db.Printers
-                    .Include(p => p.Model)
-                    .Include(p => p.Toolheads)
+                    .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
+                    .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
+                    .Include(p => p.Toolheads).ThenInclude(t => t.NozzleModel)
                     .Include(p => p.ServiceState)
+                    .AsSplitQuery()
                     .FirstOrDefaultAsync(x => x.Id == readonly_p.Id, ct);
 
-                if (p is null)
+                if (p is null || !p.IsEnabled)
                 {
                     continue;
                 }
 
-                bool applied = await printersService.ApplyModelTemplateAsync(p, forceOverwrite: false, ct);
-
-                // ApplyModelTemplateAsync always advances LastModelSyncAt on the tracked
-                // ServiceState — even when it returns false because the printer already had
-                // every template value set — specifically so HasCatalogUpdate clears once the
-                // sync is recorded. Saving must not be conditioned on `applied`, or a printer
-                // that needs no further template changes would never have its sync timestamp
-                // persisted and would be re-detected as outdated on every subsequent scan.
-                await db.SaveChangesAsync(ct);
+                bool applied = printersService.ApplyMissingModelTemplateValues(p);
                 if (applied)
                 {
+                    await db.SaveChangesAsync(ct);
                     _logger.LogInformation(
-                        "[AutoApply] Applied catalog update to printer '{Name}' (model: '{Model}')",
+                        "[AutoApply] Filled missing catalog values for printer '{Name}' (model: '{Model}')",
                         p.Name, p.Model?.Name);
                 }
             }
@@ -199,44 +205,40 @@ public class CatalogUpdateDetectionService(
 
     /// <summary>
     /// Creates in-app notifications for active users about available catalog updates.
-    /// Deduplicates: skips printers that already have an unread CatalogUpdateAvailable notification.
+    /// Deduplicates per user and exact pending review; obsolete alerts are retired before this call.
     /// </summary>
     private async Task NotifyUsersAsync(
         AppDbContext db,
         IUsersRepository usersRepository,
         List<Printer> outdated,
+        HashSet<(Guid PrinterId, Guid UserId)> alreadyNotified,
         CancellationToken ct)
     {
-        // Collect IDs of printers that already have unread notifications (prevent spam)
-        HashSet<string> alreadyNotifiedPrinterIds = await GetAlreadyNotifiedPrinterIdsAsync(db, ct);
-
         IReadOnlyList<Farm.Infrastructure.Contracts.Auth.UserDto> allUsers = await usersRepository.GetUsersAsync(ct);
         IEnumerable<Farm.Infrastructure.Contracts.Auth.UserDto> activeUsers = allUsers.Where(u => u.IsActive);
 
         foreach (Printer printer in outdated)
         {
-            if (alreadyNotifiedPrinterIds.Contains(printer.Id.ToString()))
-            {
-                _logger.LogDebug(
-                    "Skipping notification for printer '{Name}' — unread catalog update notification already exists",
-                    printer.Name);
-                continue;
-            }
-
             string subject = $"Configuration update available: {printer.Name}";
             string body = $"The catalog model \"{printer.Model!.Name}\" has been updated. " +
-                          $"Apply the latest template to \"{printer.Name}\" to get the newest configuration defaults.";
+                          $"Review the differing values for \"{printer.Name}\" and choose which saved settings to accept or keep.";
 
             string metadata = JsonSerializer.Serialize(new
             {
                 printerId = printer.Id.ToString(),
                 printerName = printer.Name,
                 modelId = printer.ModelId.ToString(),
-                modelName = printer.Model!.Name
+                modelName = printer.Model!.Name,
+                reviewFingerprint = PrinterModelTemplateDiff.GetReviewFingerprint(printer)
             });
 
             foreach (Farm.Infrastructure.Contracts.Auth.UserDto user in activeUsers)
             {
+                if (alreadyNotified.Contains((printer.Id, user.Id)))
+                {
+                    continue;
+                }
+
                 var notification = new Notification
                 {
                     UserId = user.Id,
@@ -255,50 +257,9 @@ public class CatalogUpdateDetectionService(
                 printer.Name, printer.Model.Name);
         }
 
-        await db.SaveChangesAsync(ct);
-    }
-
-    /// <summary>
-    /// Returns a set of printer ID strings that already have at least one unread
-    /// CatalogUpdateAvailable notification, to avoid duplicate notification spam.
-    /// </summary>
-    private static async Task<HashSet<string>> GetAlreadyNotifiedPrinterIdsAsync(
-        AppDbContext db,
-        CancellationToken ct)
-    {
-        List<string?> existingMetadata = await db.Notifications
-            .AsNoTracking()
-            .Where(n => n.Type == NotificationType.CatalogUpdateAvailable && !n.IsRead)
-            .Select(n => n.Metadata)
-            .Distinct()
-            .ToListAsync(ct);
-
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string? meta in existingMetadata)
+        if (db.ChangeTracker.HasChanges())
         {
-            if (string.IsNullOrEmpty(meta))
-            {
-                continue;
-            }
-
-            try
-            {
-                using JsonDocument doc = JsonDocument.Parse(meta);
-                if (doc.RootElement.TryGetProperty("printerId", out JsonElement el))
-                {
-                    string? id = el.GetString();
-                    if (!string.IsNullOrEmpty(id))
-                    {
-                        result.Add(id);
-                    }
-                }
-            }
-            catch (JsonException)
-            {
-                // Ignore malformed metadata entries
-            }
+            await db.SaveChangesAsync(ct);
         }
-
-        return result;
     }
 }

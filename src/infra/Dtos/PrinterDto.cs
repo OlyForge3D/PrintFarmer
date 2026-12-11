@@ -40,7 +40,7 @@ namespace Farm.Infrastructure;
 /// <param name="Location">Location information (farm location assignment).</param>
 /// <param name="ObicoEnabled">Whether Obico AI failure detection is enabled for the printer.</param>
 /// <param name="PrintGuardEnabled">Whether PrintGuard failure detection is enabled for the printer.</param>
-/// <param name="HasCatalogUpdate">True when the printer's linked catalog model has been updated since the last template sync.</param>
+/// <param name="HasCatalogUpdate">True when at least one current catalog template value differs from the printer's stored value.</param>
 /// <param name="UseModelDispatchDefaults">Whether this printer inherits dispatch settings from its model.</param>
 /// <param name="CameraAccessMode">Client presentation mode for snapshot-only versus stream-capable cameras.</param>
 /// <param name="CameraStreamFormat">Transport format for the stream URL, such as MJPEG, WebRTC, or RTSP.</param>
