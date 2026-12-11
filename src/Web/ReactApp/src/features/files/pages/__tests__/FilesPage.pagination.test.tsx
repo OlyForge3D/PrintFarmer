@@ -165,7 +165,7 @@ describe('FilesPage unified pagination', () => {
       filter: 'all',
       printerId: undefined,
     }, forwardedSignal);
-    expect(screen.getByLabelText('total files')).toHaveTextContent('0');
+    expect(screen.getByLabelText('total files')).toHaveTextContent(/^0$/);
     releaseResponse();
     await waitFor(() => {
       expect(screen.getByLabelText('total files')).toHaveTextContent('2505');
