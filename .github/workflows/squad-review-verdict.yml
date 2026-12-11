@@ -308,7 +308,7 @@ jobs:
                 `squad/pre-pr-verdict NOT_APPLICABLE: ${outOfScope.reason}. ` +
                 `If this is squad-authored work, add the '${gate.squadScopeLabel}' label, then ` +
                 `re-evaluate with a PR comment or 'gh workflow run squad-review-verdict.yml ` +
-                `-f pr_number=<N>'; a label change alone does not re-run this workflow.`,
+                `-f pr_number=${prNumber}'; a label change alone does not re-run this workflow.`,
               );
               return;
             }
