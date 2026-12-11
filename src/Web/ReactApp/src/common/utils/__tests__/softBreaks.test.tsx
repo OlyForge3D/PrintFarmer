@@ -19,4 +19,10 @@ describe('withSoftBreaks', () => {
     expect(renderBreaks('Benchy').innerHTML).toBe('Benchy');
     expect(renderBreaks('part_').innerHTML).toBe('part_');
   });
+
+  it('handles consecutive and leading separators and empty text', () => {
+    expect(renderBreaks('a__b').innerHTML).toBe('a_<wbr>_<wbr>b');
+    expect(renderBreaks('.hidden').innerHTML).toBe('.<wbr>hidden');
+    expect(renderBreaks('').innerHTML).toBe('');
+  });
 });

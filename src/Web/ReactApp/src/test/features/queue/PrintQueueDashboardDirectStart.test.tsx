@@ -237,8 +237,12 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
 
     const dialog = await screen.findByRole('dialog', { name: 'Confirm bed is clear' });
-    expect(within(dialog).getByText('Remove the finished print from Voron 2.4 before starting:')).toBeInTheDocument();
-    expect(within(dialog).getByText('Benchy')).toBeInTheDocument();
+    const message = within(dialog).getByText('Remove the finished print from Voron 2.4 before starting:');
+    const jobName = within(dialog).getByText('Benchy');
+    expect(jobName).not.toBe(message);
+    expect(jobName.tagName).toBe('P');
+    expect(jobName).toHaveClass('font-mono');
+    expect(jobName).toHaveTextContent(/^Benchy$/);
     expect(getQueueJob).toHaveBeenCalledWith('job-1');
     expect(acknowledgeBedClearAndStart).not.toHaveBeenCalled();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
