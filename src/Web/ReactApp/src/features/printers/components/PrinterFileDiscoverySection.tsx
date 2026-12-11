@@ -37,7 +37,7 @@ function ScanTime({ date, now, label }: { date: Date; now: number; label: string
   const exactTime = `${label}: ${date.toLocaleString()}`;
   const relativeTime = formatDistanceStrict(date, now, { addSuffix: true });
   return (
-    <Tooltip content={exactTime} className="max-w-64 whitespace-normal!" wrapperClassName="align-middle" touchTarget>
+    <Tooltip content={exactTime} className="w-max max-w-64 whitespace-normal!" wrapperClassName="align-middle" touchTarget>
       <Button
         type="button"
         variant="unstyled"

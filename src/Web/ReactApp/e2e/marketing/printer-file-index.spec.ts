@@ -87,6 +87,7 @@ for (const viewport of [
           await expect(trigger).toHaveAccessibleDescription(time.exact);
           const box = await tooltip.boundingBox();
           if (!box) throw new Error('Exact scan timestamp is not visible');
+          expect(box.width).toBeGreaterThan(await trigger.evaluate(element => element.getBoundingClientRect().width));
           expect(box.x).toBeGreaterThanOrEqual(0);
           expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
           if (mode === 'Expert') {
