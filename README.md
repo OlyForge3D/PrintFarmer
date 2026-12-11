@@ -43,7 +43,9 @@ The Printer Dashboard uses a responsive three-column widget grid. Maintenance
 banner dismissals survive refresh for the same signed-in user and browser;
 new alerts reappear. Catalog **Update** buttons open a per-printer value review:
 use each template value or keep the current value, without changing printer hardware.
-Kept values remain resolved until that template value changes. Profile-import tasks indicate
+Kept values remain resolved until that template value changes. Background AutoApply
+fills missing values only; existing settings remain pending for explicit review.
+Profile-import tasks indicate
 missing imported slicer profiles, not available upgrades. See
 [dashboard dismissal behavior](docs/UI.md#dashboard-home) for scope and limitations.
 

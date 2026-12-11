@@ -270,6 +270,96 @@ public class PrintersServiceCatalogUpdateFlagTests
     }
 
     [Fact]
+    public void ApplyMissingModelTemplateValues_PreservesExistingAndAmbiguousValues_FillsOnlyNulls()
+    {
+        using AppDbContext db = CreateDbContext();
+        var nozzle = new NozzleModelDefinition { Id = Guid.NewGuid(), Name = "Catalog nozzle", Diameter = 0.4 };
+        var model = new PrinterModel
+        {
+            Id = Guid.NewGuid(),
+            Name = "Missing-only model",
+            MaxX = 300,
+            MaxY = 300,
+            MaxZ = 350,
+            MaxPrintSpeed = 150,
+            MaxBedTemp = 110,
+            HasHeatedBed = true,
+            HasEnclosure = true,
+            MultiMaterial = true,
+            SupportsAutoLeveling = true
+        };
+        model.SupportedFilamentTypes.Add(new FilamentType { Id = Guid.NewGuid(), Name = "PLA" });
+        model.Toolheads.Add(new PrinterModelToolhead
+        {
+            Id = Guid.NewGuid(),
+            Name = "Catalog toolhead",
+            Index = 0,
+            IsPrimary = true,
+            NozzleModelId = nozzle.Id,
+            NozzleModel = nozzle
+        });
+        Guid existingNozzleId = Guid.NewGuid();
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Name = "Missing-only printer",
+            ModelId = model.Id,
+            Model = model,
+            MaxBuildVolumeX = 0,
+            MaxBuildVolumeY = 250,
+            MaxPrintSpeed = 0,
+            MaxBedTemp = 90,
+            HasHeatedBed = false,
+            HasEnclosure = false,
+            MultiMaterial = false,
+            SupportsAutoLeveling = false,
+            Toolheads =
+            [
+                new Toolhead
+                {
+                    Id = Guid.NewGuid(), Name = "Configured toolhead", Index = 0,
+                    NozzleModelId = existingNozzleId, NozzleDiameter = 0.6, SupportedMaterials = []
+                },
+                new Toolhead { Id = Guid.NewGuid(), Name = "Missing toolhead values", Index = 1 }
+            ]
+        };
+        PrintersService service = CreateService(db);
+
+        service.ApplyMissingModelTemplateValues(printer).Should().BeTrue();
+
+        printer.MaxBuildVolumeX.Should().Be(0);
+        printer.MaxBuildVolumeY.Should().Be(250);
+        printer.MaxBuildVolumeZ.Should().Be(350);
+        printer.MaxPrintSpeed.Should().Be(0);
+        printer.MaxBedTemp.Should().Be(90);
+        printer.HasHeatedBed.Should().BeFalse();
+        printer.HasEnclosure.Should().BeFalse();
+        printer.MultiMaterial.Should().BeFalse();
+        printer.SupportsAutoLeveling.Should().BeFalse();
+        printer.Toolheads.Should().HaveCount(2, "auto-fill must not turn a false MMU flag on or create virtual toolheads");
+        Toolhead configured = printer.Toolheads.Single(toolhead => toolhead.Index == 0);
+        configured.NozzleModelId.Should().Be(existingNozzleId);
+        configured.NozzleDiameter.Should().Be(0.6);
+        configured.SupportedMaterials.Should().BeEmpty();
+        Toolhead missing = printer.Toolheads.Single(toolhead => toolhead.Index == 1);
+        missing.NozzleModelId.Should().Be(nozzle.Id);
+        missing.NozzleDiameter.Should().Be(0.4);
+        missing.SupportedMaterials.Should().Equal("PLA");
+        PrinterModelTemplateDiff.GetDifferences(printer).Select(difference => difference.Field).Should().BeEquivalentTo(
+            "maxBuildVolumeX", "maxBuildVolumeY", "maxPrintSpeed", "maxBedTemp",
+            "hasHeatedBed", "hasEnclosure", "multiMaterial", "supportsAutoLeveling",
+            "toolhead.0.nozzleModelId", "toolhead.0.supportedMaterials");
+
+        DateTime? lastSync = printer.ServiceState!.LastModelSyncAt;
+        DateTime? lastCapabilityUpdate = printer.ServiceState.LastCapabilityUpdate;
+        DateTime toolheadUpdatedAt = missing.UpdatedAt;
+        service.ApplyMissingModelTemplateValues(printer).Should().BeFalse();
+        printer.ServiceState.LastModelSyncAt.Should().Be(lastSync);
+        printer.ServiceState.LastCapabilityUpdate.Should().Be(lastCapabilityUpdate);
+        missing.UpdatedAt.Should().Be(toolheadUpdatedAt);
+    }
+
+    [Fact]
     public void GetDifferences_MalformedKeptValuesJson_BlocksRatherThanDiscardingDecisions()
     {
         var printer = new Printer
@@ -430,7 +520,7 @@ public class PrintersServiceCatalogUpdateFlagTests
         return new AppDbContext(options);
     }
 
-    private static PrintersService CreateService(AppDbContext db, ICatalogService? catalogService = null)
+    internal static PrintersService CreateService(AppDbContext db, ICatalogService? catalogService = null)
     {
         var statusCache = new Mock<IPrinterStatusCacheReader>();
         statusCache.Setup(cache => cache.GetAllStatuses())

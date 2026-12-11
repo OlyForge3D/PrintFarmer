@@ -3287,6 +3287,29 @@ public class PrintersService(
         return updated;
     }
 
+    public bool ApplyMissingModelTemplateValues(Printer printer)
+    {
+        IReadOnlyList<PrinterModelTemplateDifferenceDto> differences = PrinterModelTemplateDiff.GetDifferences(printer);
+        bool updated = false;
+        foreach (PrinterModelTemplateDifferenceDto difference in differences)
+        {
+            // Only null is unambiguously absent. False, zero and [] may be intentional overrides.
+            if (difference.CurrentValue is null)
+            {
+                ApplyReviewDifference(printer, difference);
+                updated = true;
+            }
+        }
+
+        if (updated)
+        {
+            PrinterServiceState state = EnsureServiceState(printer);
+            state.LastModelSyncAt = state.LastCapabilityUpdate = DateTime.UtcNow;
+        }
+
+        return updated;
+    }
+
     private static void ApplyReviewDifference(Printer printer, PrinterModelTemplateDifferenceDto difference)
     {
         switch (difference.Field)

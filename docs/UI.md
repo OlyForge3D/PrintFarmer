@@ -70,6 +70,12 @@ Keep decisions are stored for the printer against the exact template value,
 not per browser or user. They survive refresh and restart; a later change to
 that template value becomes reviewable again. Background notifications and
 AutoApply use the same unresolved differences and respect these decisions.
+AutoApply fills only null (missing) template-managed values; it never replaces
+an existing printer-specific value. False capabilities, zero numeric values,
+and empty material lists are not assumed to be missing. Remaining differences
+stay reviewable and produce the same deduplicated notifications as manual mode.
+For example, a saved maximum bed temperature of 90 remains 90 when the catalog
+changes to 110. Repeated scans do not rewrite unchanged printer records.
 Resolved or superseded unread catalog notifications are retired; a new template
 value gets a fresh notification rather than being hidden by an older alert.
 The dashboard's catalog **Apply All** banner has been removed.

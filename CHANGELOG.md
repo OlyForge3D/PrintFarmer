@@ -3,8 +3,9 @@
 ### Features
 
 - Review catalog differences per printer with **Use template** / **Keep current**
-  choices. Flags and AutoApply now compare stored values and respect persisted
-  keeps; remove the dashboard **Apply All** action. Apply
+  choices. Flags compare stored values and respect persisted keeps; background
+  AutoApply fills only missing values and leaves existing settings for explicit
+  review. Remove the dashboard **Apply All** action. Apply
   `PersistCatalogUpdateKeptValues` for saved decisions (#4031).
 
 - Hide printer cost hints in Expert mode, along with Edit Printer explanations

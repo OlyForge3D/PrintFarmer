@@ -16,10 +16,10 @@ namespace Farm.Infrastructure.Services.Catalog;
 
 /// <summary>
 /// Background service that periodically checks whether any printer's linked catalog
-/// model has been updated since the printer last had its template applied.
+/// model has template values that differ from the printer's stored configuration.
 /// When drift is detected, in-app notifications are created for all active users,
 /// and — if <see cref="CatalogUpdateSettings.AutoApply"/> is enabled — the template
-/// is applied automatically.
+/// fills missing values automatically. Existing values still require explicit review.
 /// </summary>
 public class CatalogUpdateDetectionService(
     IServiceProvider serviceProvider,
@@ -111,23 +111,36 @@ public class CatalogUpdateDetectionService(
         IUsersRepository usersRepository = scope.ServiceProvider.GetRequiredService<IUsersRepository>();
 
         // Load all enabled printers that have a real model assigned
-        List<Printer> printers = await db.Printers
+        IQueryable<Printer> printerQuery = db.Printers
             .AsNoTracking()
             .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
             .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.ServiceState)
             .AsSplitQuery()
-            .Where(p => p.IsEnabled && p.Model != null)
-            .ToListAsync(ct);
+            .Where(p => p.IsEnabled && p.Model != null);
+        List<Printer> printers = await printerQuery.ToListAsync(ct);
 
         // Identify printers with template values that differ from their stored configuration.
         List<Printer> outdated = printers
             .Where(p => PrinterModelTemplateDiff.GetDifferences(p).Count > 0)
             .ToList();
+        if (settings.AutoApply && outdated.Count > 0)
+        {
+            await AutoApplyUpdatesAsync(outdated, ct);
+
+            // Auto-fill runs in isolated scopes. Notify only about the values still pending
+            // after those writes, and bind the alert to the resulting review fingerprint.
+            printers = await printerQuery.ToListAsync(ct);
+            outdated = printers.Where(p => PrinterModelTemplateDiff.GetDifferences(p).Count > 0).ToList();
+        }
+
         HashSet<(Guid PrinterId, Guid UserId)> alreadyNotified =
             await CatalogUpdateNotifications.ReconcileAsync(db, printers, _logger, ct);
-        await db.SaveChangesAsync(ct);
+        if (db.ChangeTracker.HasChanges())
+        {
+            await db.SaveChangesAsync(ct);
+        }
 
         if (outdated.Count == 0)
         {
@@ -140,18 +153,11 @@ public class CatalogUpdateDetectionService(
             outdated.Count,
             printers.Count);
 
-        if (settings.AutoApply)
-        {
-            await AutoApplyUpdatesAsync(outdated, ct);
-        }
-        else
-        {
-            await NotifyUsersAsync(db, usersRepository, outdated, alreadyNotified, ct);
-        }
+        await NotifyUsersAsync(db, usersRepository, outdated, alreadyNotified, ct);
     }
 
     /// <summary>
-    /// Automatically applies the latest catalog model template to all outdated printers.
+    /// Fills missing catalog-managed values without replacing existing printer-specific values.
     /// Each printer is processed in its own service scope (fresh <see cref="AppDbContext"/> and
     /// <see cref="IPrintersService"/>) so that a failure applying one printer's template cannot
     /// leave partially-tracked changes in a shared change tracker that a later, successful
@@ -176,21 +182,17 @@ public class CatalogUpdateDetectionService(
                     .AsSplitQuery()
                     .FirstOrDefaultAsync(x => x.Id == readonly_p.Id, ct);
 
-                if (p is null)
+                if (p is null || !p.IsEnabled)
                 {
                     continue;
                 }
 
-                bool applied = await printersService.ApplyModelTemplateAsync(p, forceOverwrite: true, ct);
-
-                // ApplyModelTemplateAsync always records LastModelSyncAt on the tracked
-                // ServiceState, even when it returns false, so save unconditionally. Pending
-                // detection itself is value-based and clears once no unkept difference remains.
-                await db.SaveChangesAsync(ct);
+                bool applied = printersService.ApplyMissingModelTemplateValues(p);
                 if (applied)
                 {
+                    await db.SaveChangesAsync(ct);
                     _logger.LogInformation(
-                        "[AutoApply] Applied catalog update to printer '{Name}' (model: '{Model}')",
+                        "[AutoApply] Filled missing catalog values for printer '{Name}' (model: '{Model}')",
                         p.Name, p.Model?.Name);
                 }
             }
@@ -255,6 +257,9 @@ public class CatalogUpdateDetectionService(
                 printer.Name, printer.Model.Name);
         }
 
-        await db.SaveChangesAsync(ct);
+        if (db.ChangeTracker.HasChanges())
+        {
+            await db.SaveChangesAsync(ct);
+        }
     }
 }

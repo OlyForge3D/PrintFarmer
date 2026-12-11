@@ -295,6 +295,14 @@ public interface IPrintersService
     Task<bool> ApplyModelTemplateAsync(Printer printer, bool forceOverwrite, CancellationToken ct);
 
     /// <summary>
+    /// Fills only null template-managed values, respecting saved keep decisions.
+    /// Existing values, including false, zero and empty collections, require explicit review.
+    /// </summary>
+    /// <param name="printer">Tracked printer with its model, toolheads and service state loaded.</param>
+    /// <returns>True when a missing value was filled; false leaves the entity unchanged.</returns>
+    bool ApplyMissingModelTemplateValues(Printer printer);
+
+    /// <summary>
     /// Applies or keeps the currently differing catalog values selected by the operator.
     /// </summary>
     /// <param name="printer">Tracked printer with its model and toolheads loaded.</param>
