@@ -20,9 +20,12 @@ export const verdictWorkflowPath = '.github/workflows/squad-review-verdict.yml';
 const trustedStatusCreator = 'github-actions[bot]';
 const displayTitlePattern = /^Squad review record for PR #([1-9]\d*)$/;
 
-// The gate runs only from these four event types. A pull_request (head-ref)
-// trigger would let a PR rewrite the logic that judges it, so it is
-// deliberately excluded.
+// A trusted gate run can only come from these four event types. A
+// pull_request (head-ref) trigger would let a PR rewrite the logic that
+// judges it, so it is deliberately excluded. The workflow no longer
+// subscribes to pull_request_target (issue #4039); it stays accepted here so
+// statuses written by earlier pull_request_target runs still verify against
+// the historical heads Ralph audits.
 const trustedEvents = new Set([
   'pull_request_target',
   'issue_comment',

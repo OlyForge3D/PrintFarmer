@@ -1,8 +1,15 @@
 name: UI full-source count ratchet
 
+# DORMANT (issue #4039): this workflow used to run on pull_request_target, but
+# every such run ended in startup_failure, so that trigger was removed. Nothing
+# starts it automatically and `ui/full-source-count` is no longer posted. It is
+# not a required check, so its absence does not block merge. The steps still
+# need a pull_request payload; the job-level guard below turns a manual dispatch
+# into a skipped no-op instead of a failed run. Re-enabling it needs a trigger
+# that delivers that payload and its own security review; that follow-up is
+# tracked in issue #4046.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, edited]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,6 +21,7 @@ concurrency:
 jobs:
   count-ratchet:
     name: Trusted UI count ceiling
+    if: github.event.pull_request != null
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

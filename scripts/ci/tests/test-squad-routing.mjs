@@ -170,6 +170,14 @@ test('Copilot handoff skips already-assigned issues without posting requests or 
   }
 });
 
+test('heartbeat runs only on issue events and manual dispatch', () => {
+  // pull_request_target runs always ended in startup_failure (issue #4039);
+  // re-adding any PR trigger would bring that noise back.
+  const workflow = readWorkflow('squad-heartbeat.yml');
+  assert.deepEqual(Object.keys(workflow.on).sort(), ['issues', 'workflow_dispatch']);
+  assert.deepEqual(workflow.on.issues.types, ['closed', 'labeled']);
+});
+
 test('heartbeat routes Copilot through the assignment workflow only when auto-assign is enabled', async () => {
   const workflow = readWorkflow('squad-heartbeat.yml');
   const step = workflow.jobs.heartbeat.steps.find(

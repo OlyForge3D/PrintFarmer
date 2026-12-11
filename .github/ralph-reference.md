@@ -172,8 +172,11 @@ or rejection from a PR that never had squad evidence.
   follow-on panel rounds using [Delta-Only Panel Rereview](copilot-instructions.md#delta-only-panel-rereview).
 - `NOT_APPLICABLE` means the PR does not carry the `squad` label, so the gate did
   not evaluate it and no review evidence exists. It is **not** a passing review.
-  Do not merge it unattended — leave it for a human, or add the `squad` label
-  first if it really is squad work and let the gate run.
+  Do not merge it unattended — leave it for a human, or, if it really is squad
+  work, add the `squad` label and then re-run the gate with a PR comment or
+  `gh workflow run squad-review-verdict.yml -f pr_number=<N>`. A label change
+  alone does not trigger the gate, so the stale `NOT_APPLICABLE` remains until
+  then.
 - `SUPERSEDED`, `MISSING`, or `INVALID` is not a review record and does not
   preserve an old rejection. Require fresh panel records naming the new head,
   or an administrator override.

@@ -279,14 +279,17 @@ test('approval preserves malformed allowances, propagates read errors and releas
 test('trusted CI workflow uses no PR checkout/install, binds statuses to head and leaves changed-file checks intact', () => {
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/ui-count-ratchet.yml'), 'utf8');
   const parsed = yaml.load(workflow);
-  assert.ok(parsed.on.pull_request_target);
+  // Dormant since issue #4039: pull_request_target never started, so the only
+  // trigger is a manual dispatch that the job-level guard turns into a no-op.
+  assert.deepEqual(Object.keys(parsed.on), ['workflow_dispatch']);
   assert.deepEqual(parsed.permissions, { contents: 'read' });
   const job = parsed.jobs['count-ratchet'];
+  assert.equal(job.if, 'github.event.pull_request != null');
   assert.deepEqual(job.permissions, { contents: 'read', statuses: 'write' });
   assert.equal(job.steps[0].with.ref, '${{ github.event.repository.default_branch }}');
   assert.equal(job.steps[0].with['persist-credentials'], false);
   assert.equal(job['timeout-minutes'], 10);
-  assert.match(workflow, /pull_request_target:/);
+  assert.doesNotMatch(workflow, /^\s*pull_request(?:_target)?:/m);
   assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /refs\/pull\/\$\{number\}\/head/);
