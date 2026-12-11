@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: diag-4034-ipad-reorder
@@ -15,13 +14,17 @@ concurrency:
 
 jobs:
   diagnose:
-    name: Extract original native evidence
+    name: Run unchanged iPad reorder test once
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 75
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       SOURCE_SHA: 510a9b423b1d3b8b3714bbb5cb4bcf25c1071bf1
       TEST_ID: HarvestUITests/testQueueReorderDragUpdatesTheRenderedQueueWithinOneGroup()
+      IOS_SIMULATOR_DEVICE_FAMILY: iPad
+      IOS_SIMULATOR_DEVICE_PREFIX: iPad Pro 13-inch (M5)
+      IOS_SIMULATOR_DEVICE_PREFERENCE: iPad Pro 13-inch (M5)
+      IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 26.5
     steps:
       - name: Checkout exact source under investigation
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,23 +46,132 @@ jobs:
           test "$(sed -n '2p' evidence/xcode.txt)" = 'Build version 17F113'
           printf 'ImageOS=%s\nImageVersion=%s\n' "$ImageOS" "$ImageVersion" > evidence/runner-image.txt
 
-      - name: Download retained first attempt and retry
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          artifact-ids: 16384764756
-          run-id: 48493528849
-          github-token: ${{ github.token }}
-          path: original
-          merge-multiple: true
+      - name: Resolve package dependencies
+        timeout-minutes: 10
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
+            -resolvePackageDependencies \
+            -clonedSourcePackagesDirPath build-4034/SourcePackages \
+            2>&1 | tee ../evidence/packages.log
 
-      - name: Export original activities, screenshots, and diagnostics
+      - name: Install exact approved runtime and device if absent
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime='com.apple.CoreSimulator.SimRuntime.iOS-26-5'
+          has_runtime() {
+            xcrun simctl list runtimes -j | jq -e --arg runtime "$runtime" \
+              '.runtimes[] | select(.identifier == $runtime and .buildversion == "23F77" and .isAvailable)' >/dev/null
+          }
+          if ! has_runtime; then
+            sudo xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64
+            has_runtime
+          fi
+          if ! xcrun simctl list devices available -j | jq -e --arg runtime "$runtime" \
+            '.devices[$runtime][]? | select(.name == "iPad Pro 13-inch (M5)" and .isAvailable)' >/dev/null; then
+            device_type="$(xcrun simctl list devicetypes -j | jq -er \
+              '.devicetypes[] | select(.name == "iPad Pro 13-inch (M5)" and .productFamily == "iPad") | .identifier')"
+            xcrun simctl create 'iPad Pro 13-inch (M5)' "$device_type" "$runtime"
+          fi
+
+      - name: Resolve and boot the exact iPad destination
+        timeout-minutes: 15
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid="$(../scripts/ci/resolve-ios-simulator.sh --udid 2>../evidence/destination.log)"
+          cat ../evidence/destination.log
+          xcrun simctl list runtimes -j > ../evidence/runtimes.json
+          xcrun simctl list devices available -j > ../evidence/devices.json
+          jq -e --arg udid "$udid" \
+            '.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][] | select(.udid == $udid and .name == "iPad Pro 13-inch (M5)")' \
+            ../evidence/devices.json >/dev/null
+          ../scripts/ci/boot-ios-simulator.sh "$udid" 2>&1 | tee ../evidence/boot.log
+
+      - name: Build unchanged source for testing
+        timeout-minutes: 20
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -destination-timeout 90 \
+            -derivedDataPath build-4034 \
+            -clonedSourcePackagesDirPath build-4034/SourcePackages \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+            SWIFT_STRICT_CONCURRENCY=minimal build-for-testing \
+            2>&1 | tee ../evidence/build.log
+          git diff --exit-code "$SOURCE_SHA" -- PrintFarmer PrintFarmerUITests scripts
+
+      - name: Run only the unchanged reorder test, without retry
+        timeout-minutes: 25
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          date -u '+%Y-%m-%dT%H:%M:%SZ' > ../evidence/test-start.txt
+          xcrun simctl io "$SIMULATOR_UDID" screenshot ../evidence/before-test.png
+          xcrun simctl io "$SIMULATOR_UDID" recordVideo --codec=h264 ../evidence/reorder-full.mp4 \
+            >../evidence/recording.log 2>&1 &
+          video_pid=$!
+          xcrun simctl spawn "$SIMULATOR_UDID" log stream --style compact --level debug \
+            --predicate 'process == "PrintFarmer" OR process == "PrintFarmerUITests-Runner"' \
+            >../evidence/app-stream.log 2>&1 &
+          log_pid=$!
+          finish_capture() {
+            test_status=$?
+            trap - EXIT
+            if kill -0 "$video_pid" 2>/dev/null; then kill -INT "$video_pid"; fi
+            if wait "$video_pid"; then
+              echo 'video_exit=0' >> ../evidence/capture-status.txt
+            else
+              echo "video_exit=$?" >> ../evidence/capture-status.txt
+            fi
+            if kill -0 "$log_pid" 2>/dev/null; then kill -TERM "$log_pid"; fi
+            if wait "$log_pid"; then
+              echo 'log_exit=0' >> ../evidence/capture-status.txt
+            else
+              echo "log_exit=$?" >> ../evidence/capture-status.txt
+            fi
+            echo "test_exit=$test_status" >> ../evidence/capture-status.txt
+            exit "$test_status"
+          }
+          trap finish_capture EXIT
+          sleep 2
+          kill -0 "$video_pid"
+          kill -0 "$log_pid"
+          python3 scripts/run-tests.py -- test-without-building \
+            -project PrintFarmer.xcodeproj -scheme PrintFarmer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -destination-timeout 90 \
+            -derivedDataPath build-4034 \
+            -clonedSourcePackagesDirPath build-4034/SourcePackages \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+            -only-testing:PrintFarmerUITests/HarvestUITests/testQueueReorderDragUpdatesTheRenderedQueueWithinOneGroup \
+            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
+            -resultBundlePath ../evidence/Reorder.xcresult \
+            2>&1 | tee ../evidence/Reorder.log
+
+      - name: Export focused result, attachments, and app crash reports
+        if: always()
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
+          import datetime
           import json
           import os
           import pathlib
+          import shutil
           import subprocess
 
           base = pathlib.Path("evidence")
@@ -77,10 +189,10 @@ jobs:
                                    "stderr": result.stderr})
               return result
 
-          for name in ("XCUIShard", "XCUIShard-retry"):
-              bundle = pathlib.Path("original") / f"{name}.xcresult"
+          for name in ("Reorder",):
+              bundle = base / f"{name}.xcresult"
               if not bundle.is_dir():
-                  raise RuntimeError(f"Missing original bundle: {bundle}")
+                  raise RuntimeError(f"Missing focused bundle: {bundle}; inspect build and test logs")
               out = base / name
               out.mkdir()
               for kind in ("summary", "tests"):
@@ -121,17 +233,23 @@ jobs:
                                   inspect(child)
                       inspect(json.loads(tests.stdout))
           (base / "export-errors.json").write_text(json.dumps(failures, indent=2))
+          start_file = base / "test-start.txt"
+          if start_file.exists():
+              started = datetime.datetime.fromisoformat(start_file.read_text().strip()).timestamp()
+              reports = base / "app-crash-reports"
+              reports.mkdir()
+              for report in (pathlib.Path.home() / "Library/Logs/DiagnosticReports").glob("*"):
+                  if report.is_file() and report.name.startswith("PrintFarmer") and report.stat().st_mtime >= started:
+                      shutil.copy2(report, reports / report.name)
           if failures:
-              print("::warning::Some native exports failed; see export-errors.json. No tests were run.")
+              print("::warning::Some native exports failed; see export-errors.json.")
           PY
 
-      - name: Preserve original bundles and exported evidence
+      - name: Preserve focused diagnostic evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: diag-4034-original-native
-          path: |
-            evidence
-            original
+          name: diag-4034-focused-native
+          path: evidence
           if-no-files-found: error
           retention-days: 30
