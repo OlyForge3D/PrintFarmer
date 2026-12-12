@@ -19,7 +19,6 @@ import re
 import json
 import sys
 import os
-from pathlib import Path
 from typing import Optional
 
 # ── PrintConfig.cpp parser ─────────────────────────────────────────────────

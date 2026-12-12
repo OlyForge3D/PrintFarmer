@@ -14,7 +14,6 @@ Usage: compose-merge.py base.yml addon.yml > merged.yml
 
 import sys
 from ruamel.yaml import YAML
-from collections import OrderedDict
 
 yaml = YAML()
 yaml.preserve_quotes = True
