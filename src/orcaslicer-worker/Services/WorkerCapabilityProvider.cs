@@ -1,6 +1,4 @@
-﻿using Microsoft.Extensions.Configuration;
-
-namespace Farm.OrcaSlicer.Worker.Services;
+﻿namespace Farm.OrcaSlicer.Worker.Services;
 
 /// <summary>
 /// Builds the worker's advertised capability set for job routing (issue #578).

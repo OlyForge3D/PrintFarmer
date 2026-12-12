@@ -1,7 +1,6 @@
 ﻿using System.Text;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Queue.Dispatch;
-using FluentAssertions;
 
 namespace Farm.Infrastructure.Tests.Dispatch;
 

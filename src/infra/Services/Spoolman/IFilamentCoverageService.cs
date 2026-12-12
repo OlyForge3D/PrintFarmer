@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-
-namespace Farm.Infrastructure.Services.Spoolman;
+﻿namespace Farm.Infrastructure.Services.Spoolman;
 
 /// <summary>
 /// Computes spool coverage and predicted runout for one printer or the whole

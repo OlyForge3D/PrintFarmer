@@ -1,14 +1,12 @@
 ﻿#pragma warning disable CS1066, S1006 // Default parameters in explicit interface implementations are architecturally intentional
 
 using System.Globalization;
-using System.IO;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers.Moonraker;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Services.Printers;

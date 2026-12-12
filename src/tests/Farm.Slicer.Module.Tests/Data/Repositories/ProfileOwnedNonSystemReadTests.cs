@@ -1,12 +1,8 @@
 ﻿using System.Collections.Concurrent;
 using System.Data.Common;
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Data.Repositories;
 

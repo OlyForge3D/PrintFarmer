@@ -1,9 +1,5 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Authorization;
-using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Dtos.Auth;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Farm.Modules.Identity.Controllers;

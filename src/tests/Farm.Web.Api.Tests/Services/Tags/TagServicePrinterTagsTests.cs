@@ -8,7 +8,6 @@ using Farm.Infrastructure.Services.Tags;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Tags;
 

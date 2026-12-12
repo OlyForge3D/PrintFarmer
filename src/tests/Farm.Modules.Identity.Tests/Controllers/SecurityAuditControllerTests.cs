@@ -4,7 +4,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Authentication;
 using Farm.Modules.Identity.Controllers.Admin;
 using Farm.Web.Api.Tests;
 using FluentAssertions;

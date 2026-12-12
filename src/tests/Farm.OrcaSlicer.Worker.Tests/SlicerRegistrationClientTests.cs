@@ -2,7 +2,6 @@
 using System.Reflection;
 using System.Text.Json;
 using Farm.OrcaSlicer.Worker.Services;
-using Farm.Slicer.Worker.Core;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;

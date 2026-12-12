@@ -1,17 +1,4 @@
-﻿using System.Collections.Concurrent;
-using System.Net.WebSockets;
-using System.Text;
-using System.Text.Json;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers.Moonraker;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Repositories.Printers;
-using Farm.Infrastructure.Services.Printers;
-using Farm.Infrastructure.Services.SignalR;
-using Farm.Infrastructure.Telemetry;
-using Microsoft.AspNetCore.SignalR;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
+﻿using System.Net.WebSockets;
 
 namespace Farm.Backend.Plugin.Moonraker;
 

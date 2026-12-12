@@ -1,7 +1,6 @@
 ﻿using Farm.Infrastructure.Services.RateLimiting;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.RateLimiting;
 

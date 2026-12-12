@@ -1,9 +1,4 @@
-﻿using System.Collections.Generic;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.Filament;
+﻿namespace Farm.Infrastructure.Services.Filament;
 
 /// <summary>
 /// Service for managing filament types and material presets.

@@ -9,7 +9,6 @@ using Farm.Infrastructure.Services.Sync;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Sync;
 

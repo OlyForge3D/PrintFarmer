@@ -1,5 +1,4 @@
-﻿using System.Linq;
-using System.Reflection;
+﻿using System.Reflection;
 using Farm.Infrastructure.Authorization;
 using Farm.Modules.Inventory.Controllers;
 using FluentAssertions;

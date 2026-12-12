@@ -1,12 +1,8 @@
-﻿using System;
-using System.Collections.Generic;
-using Farm.Backend.Plugin.Core;
-using Farm.Infrastructure.Contracts.Printers;
+﻿using Farm.Backend.Plugin.Core;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Printers;
 

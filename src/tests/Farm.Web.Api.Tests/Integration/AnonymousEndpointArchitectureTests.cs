@@ -1,8 +1,6 @@
 ﻿using Farm.Web.Api.Tests.Startup;
 using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Routing;

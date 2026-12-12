@@ -1,7 +1,5 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Spoolman;
-using FluentAssertions;
 
 namespace Farm.Web.Api.Tests.Services.Spoolman;
 

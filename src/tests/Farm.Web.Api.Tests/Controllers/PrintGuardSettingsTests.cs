@@ -1,18 +1,15 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Services.FailureDetection;
 using Farm.Infrastructure.Settings;
 using Farm.Modules.Administration.Controllers.Admin;
 using Farm.Web.Api.Health;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 

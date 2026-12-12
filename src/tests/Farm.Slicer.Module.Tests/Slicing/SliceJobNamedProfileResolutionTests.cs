@@ -1,19 +1,11 @@
 ﻿using System.Net;
-using System.Net.Http;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Contracts;
 using Farm.Slicer.Module.Contracts.Libraries;
-using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Slicing;
 

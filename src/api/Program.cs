@@ -1,11 +1,8 @@
-﻿using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
-using System.IO;
+﻿using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -17,25 +14,20 @@ using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.Startup;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Settings;
-using Farm.Infrastructure.Telemetry;
 using Farm.Modules.Abstractions;
 using Farm.Slicer.Integration;
 using Farm.Web.Api;
 using Farm.Web.Api.Authorization;
-using Farm.Web.Api.Health;
 using Farm.Web.Api.Infrastructure;
 using Farm.Web.Api.Infrastructure.OpenApi;
 using Farm.Web.Api.Infrastructure.Temp;
 using Farm.Web.Api.Middleware;
-using Farm.Web.Api.Services;
 using Farm.Web.Api.Startup;
 using FluentValidation;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 using OpenTelemetry.Metrics;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -684,9 +676,8 @@ app.MapPost("/api/network-discovery/settings/validate", [RequirePermission("netw
 app.MapPost("/api/network-discovery/auto-detect", [RequirePermission("network_discovery", "admin")] () => ProgramHelpers.AutoDetectNetworkRanges());
 app.MapPost("/api/network-discovery/settings/apply-env", [RequirePermission("network_discovery", "admin")] ([FromServices] ISettingsService settingsService) =>
 {
-    // Allows re-applying environment driven defaults from DISCOVERY_RANGES / DISCOVERY_PORTS
+    // Allows re-applying environment-driven defaults from DISCOVERY_RANGES.
     string? rangesEnv = Environment.GetEnvironmentVariable("DISCOVERY_RANGES");
-    string? portsEnv = Environment.GetEnvironmentVariable("DISCOVERY_PORTS");
     NetworkDiscoverySettings current = settingsService.Get<NetworkDiscoverySettings>() ?? new NetworkDiscoverySettings();
 
     if (!string.IsNullOrWhiteSpace(rangesEnv))

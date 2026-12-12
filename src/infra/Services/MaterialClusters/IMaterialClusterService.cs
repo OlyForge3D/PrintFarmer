@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Domain;
-
-namespace Farm.Infrastructure.Services.MaterialClusters;
+﻿namespace Farm.Infrastructure.Services.MaterialClusters;
 
 public interface IMaterialClusterService
 {

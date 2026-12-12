@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Infrastructure.Annotations;
+﻿namespace Farm.Infrastructure.Annotations;
 
 [Flags]
 public enum ImportExportTargets

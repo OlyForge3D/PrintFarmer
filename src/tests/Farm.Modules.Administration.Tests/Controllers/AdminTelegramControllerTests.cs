@@ -2,7 +2,6 @@
 using Farm.Infrastructure.Services.Security;
 using Farm.Infrastructure.Settings;
 using Farm.Modules.Administration.Controllers.Admin;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
 

@@ -1,7 +1,6 @@
 ﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Collections;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Repositories.Collections;
 

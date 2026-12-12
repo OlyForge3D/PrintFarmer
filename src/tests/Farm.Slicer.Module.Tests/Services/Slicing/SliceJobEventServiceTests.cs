@@ -1,12 +1,9 @@
 ﻿using Farm.Infrastructure.Security;
 using Farm.Slicer.Module.Api.Hubs;
 using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Services;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services.Slicing;
 

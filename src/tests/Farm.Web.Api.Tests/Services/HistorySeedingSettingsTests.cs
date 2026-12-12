@@ -1,5 +1,4 @@
 ﻿using Farm.Modules.Observability.Services.Workers;
-using FluentAssertions;
 
 namespace Farm.Web.Api.Tests.Services;
 

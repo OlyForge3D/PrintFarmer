@@ -6,7 +6,6 @@ using Farm.Infrastructure.Services.Interfaces;
 using Farm.Modules.PrintQueue.DTOs.Retries;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.PrintQueue.Controllers;
 

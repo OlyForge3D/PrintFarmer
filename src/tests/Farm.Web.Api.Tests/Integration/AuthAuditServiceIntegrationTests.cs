@@ -1,15 +1,8 @@
-﻿using System;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Authentication;
 using Farm.Infrastructure.Services.Authentication;
-using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Integration;
 

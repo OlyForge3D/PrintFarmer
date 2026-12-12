@@ -4,7 +4,6 @@ using System.Text.Json;
 using Farm.Slicer.Module.Api.Controllers;
 using Farm.Slicer.Module.Services.Configuration;
 using Farm.Slicer.Module.Tests.Helpers;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;

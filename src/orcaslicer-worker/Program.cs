@@ -1,5 +1,4 @@
-﻿using System.Net.Http.Headers;
-using System.Text.Json;
+﻿using System.Text.Json;
 using Farm.Infrastructure.OrcaSlicer;
 using Farm.OrcaSlicer.Worker.Controllers;
 using Farm.OrcaSlicer.Worker.Health;
@@ -8,10 +7,8 @@ using Farm.Slicer.Module.Dtos;
 using Farm.Slicer.Module.Services.Configuration;
 using Farm.Slicer.Worker.Core; // shared worker core abstractions (IWorkerStateService, WorkerStateService, IProgressReporter, HttpProgressReporter, GracefulShutdownService, ISlicingPipelineService)
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.OrcaSlicer.Worker;
 

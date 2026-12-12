@@ -1,11 +1,7 @@
-﻿using System;
-using System.IO;
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using Farm.Infrastructure.Services.Notifications.NativePush;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Notifications.NativePush;
 

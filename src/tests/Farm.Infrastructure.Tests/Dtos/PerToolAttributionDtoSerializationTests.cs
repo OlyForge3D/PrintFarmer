@@ -1,8 +1,6 @@
 ﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Json;
 
 namespace Farm.Infrastructure.Tests.Dtos;

@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure.Domain;
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Farm.Infrastructure.Data.Configurations;

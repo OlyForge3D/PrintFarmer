@@ -1,24 +1,16 @@
-﻿using System;
-using System.IO;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Authorization;
+﻿using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.RateLimiting;
 using Farm.Infrastructure.Settings;
 using Farm.Modules.Devices.Filters;
-using Farm.Modules.Devices.Services.OctoPrint;
 using Farm.Modules.Gcode.DTOs;
 using Farm.Modules.Gcode.Services.Gcode;
 using Farm.Web.Api.Authorization;
-using Farm.Web.Api.DTOs;
 using Farm.Web.Api.Telemetry;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Farm.Web.Api.Controllers;

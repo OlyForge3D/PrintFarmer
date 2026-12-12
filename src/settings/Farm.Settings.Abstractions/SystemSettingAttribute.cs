@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Settings;
+﻿namespace Farm.Settings;
 
 /// <summary>
 /// Attribute to mark a class as a system setting (bootstrap, config-only).

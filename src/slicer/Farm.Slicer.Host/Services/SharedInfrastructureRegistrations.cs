@@ -14,13 +14,11 @@ using Farm.Infrastructure.Services.Catalog.Caching;
 using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.FolderManagement;
 using Farm.Infrastructure.Services.Gcode;
-using Farm.Infrastructure.Services.Models;
 using Farm.Infrastructure.Services.RateLimiting;
 using Farm.Infrastructure.Services.Security;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Services.Tasks;
 using Farm.Infrastructure.Settings;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 

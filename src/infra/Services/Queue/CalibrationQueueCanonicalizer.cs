@@ -8,7 +8,6 @@ using System.Text;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.PrinterCalibration;
 using Microsoft.EntityFrameworkCore;
 
 namespace Farm.Infrastructure.Services.Queue;

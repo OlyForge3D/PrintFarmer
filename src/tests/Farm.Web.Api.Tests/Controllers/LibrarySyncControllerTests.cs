@@ -9,7 +9,6 @@ using Farm.Web.Api.Controllers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 

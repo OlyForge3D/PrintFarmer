@@ -1,8 +1,5 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using Farm.Infrastructure.Settings;
-using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;

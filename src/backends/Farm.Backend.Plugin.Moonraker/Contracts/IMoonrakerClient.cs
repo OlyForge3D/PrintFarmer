@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 
 namespace Farm.Infrastructure.Contracts.Printers.Moonraker;

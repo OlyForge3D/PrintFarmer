@@ -3,7 +3,6 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -21,7 +20,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
-using Xunit;
 using Xunit.Abstractions;
 
 namespace Farm.Infrastructure.Tests.Services.ShiftPlan;

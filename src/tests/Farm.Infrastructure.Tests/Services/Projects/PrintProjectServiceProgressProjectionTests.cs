@@ -11,7 +11,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 using Xunit.Abstractions;
 
 namespace Farm.Infrastructure.Tests.Services.Projects;

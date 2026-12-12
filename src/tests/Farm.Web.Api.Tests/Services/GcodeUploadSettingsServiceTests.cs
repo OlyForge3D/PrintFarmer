@@ -1,9 +1,6 @@
-﻿using Farm.Infrastructure.Services;
-using Farm.Infrastructure.Services.Quota;
+﻿using Farm.Infrastructure.Services.Quota;
 using Farm.Infrastructure.Settings;
-using Farm.Web.Api.Services;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 
@@ -105,7 +102,7 @@ public class InMemoryGcodeUploadQuotaServiceTests
         var quota = CreateService(1_000_000);
 
         // Act
-        quota.TryAddUsage(null!, 500_000, out long used1, out _);
+        quota.TryAddUsage(null!, 500_000, out _, out _);
         quota.TryAddUsage("", 400_000, out long used2, out _);
 
         // Assert

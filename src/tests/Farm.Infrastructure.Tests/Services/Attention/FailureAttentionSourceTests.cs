@@ -1,19 +1,11 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Attention;
 using Farm.Infrastructure.Services.Attention.Sources;
 using Farm.Infrastructure.Services.FailureDetection;
 using Farm.Infrastructure.Services.Mutations;
 using Farm.Infrastructure.Services.Queue;
-using FluentAssertions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Attention;
 

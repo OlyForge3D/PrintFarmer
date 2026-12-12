@@ -1,6 +1,5 @@
 ﻿using System.Net;
 using System.Text.Json;
-using Farm.Infrastructure;
 using Farm.Slicer.Module.Services;
 
 namespace Farm.Web.Api.Services.SlicerHost;

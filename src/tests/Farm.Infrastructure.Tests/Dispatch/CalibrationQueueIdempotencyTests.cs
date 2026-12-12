@@ -1,16 +1,10 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.Text.Json;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.PrinterCalibration;
 using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Services.Queue;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Dispatch;
 

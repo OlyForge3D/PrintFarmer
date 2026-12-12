@@ -1,7 +1,6 @@
 ﻿using System.Net;
 using System.Text.Json;
 using Farm.Infrastructure.Logging;
-using Farm.Infrastructure.Network;
 using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.Logging;

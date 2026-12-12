@@ -1,10 +1,5 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Services.RateLimiting;
-using Microsoft.Extensions.Logging;
+﻿using Farm.Infrastructure.Services.RateLimiting;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.RateLimiting;
 

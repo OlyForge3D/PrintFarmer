@@ -6,7 +6,6 @@ using Farm.Infrastructure.Services.Authentication;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Roles;
 using Farm.Web.Api.Services.Startup;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;

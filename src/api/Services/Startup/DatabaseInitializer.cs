@@ -1,11 +1,8 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Normalization;
 using Farm.Infrastructure.Services.DataManagement;
 using Farm.Infrastructure.Services.Interfaces;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Web.Api.Services.Startup;
 

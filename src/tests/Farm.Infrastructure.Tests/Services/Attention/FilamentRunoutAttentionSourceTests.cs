@@ -1,12 +1,9 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Dtos.Attention;
+﻿using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Attention;
 using Farm.Infrastructure.Services.Attention.Sources;
 using Farm.Infrastructure.Services.OperatorFeatures;
 using Farm.Infrastructure.Services.Spoolman;
-using FluentAssertions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Attention;
 

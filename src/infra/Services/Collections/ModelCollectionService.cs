@@ -3,7 +3,6 @@ using Farm.Infrastructure.Domain.Sync;
 using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Exceptions;
 using Farm.Infrastructure.Repositories.Collections;
-using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.Sync;
 
 namespace Farm.Infrastructure.Services.Collections;

@@ -1,5 +1,4 @@
 ﻿using Farm.Infrastructure.Services.Queue.Dispatch;
-using FluentAssertions;
 
 namespace Farm.Infrastructure.Tests.Dispatch;
 

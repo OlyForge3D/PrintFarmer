@@ -1,7 +1,4 @@
-﻿using Farm.Slicer.Module.Services;
-using Xunit;
-
-namespace Farm.Slicer.Module.Tests.Services.Slicing;
+﻿namespace Farm.Slicer.Module.Tests.Services.Slicing;
 
 public class ProfileParsingServiceTests
 {

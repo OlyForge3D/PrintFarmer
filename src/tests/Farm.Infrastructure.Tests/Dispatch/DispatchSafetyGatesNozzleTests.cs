@@ -4,8 +4,6 @@
 
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Queue.Dispatch;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Dispatch;
 

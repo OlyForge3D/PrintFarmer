@@ -1,9 +1,4 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Contracts.Printers.Moonraker;
-using Farm.Infrastructure.Contracts.Printers.PrusaLink;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Services.Printers;
 

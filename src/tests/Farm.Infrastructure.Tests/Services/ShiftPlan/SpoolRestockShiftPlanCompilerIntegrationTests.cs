@@ -3,7 +3,6 @@ using Farm.Infrastructure.Repositories.Tasks;
 using Farm.Infrastructure.Services.ShiftPlan;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.ShiftPlan;
 

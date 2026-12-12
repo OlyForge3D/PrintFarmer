@@ -7,7 +7,6 @@ using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Authentication;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
-using Farm.Testing.Shared;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;

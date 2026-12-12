@@ -45,7 +45,7 @@ public static class RevisionConcurrency
 
         foreach (EntityEntry entry in changeTracker.Entries())
         {
-            if (entry.Entity is not IRevisionedEntity revisionedEntity)
+            if (entry.Entity is not IRevisionedEntity)
             {
                 continue;
             }

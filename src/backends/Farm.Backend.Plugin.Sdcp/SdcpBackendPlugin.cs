@@ -1,5 +1,4 @@
 ﻿using Farm.Backend.Plugin.Core;
-using Farm.Infrastructure.Contracts.Printers.Sdcp;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.DependencyInjection;

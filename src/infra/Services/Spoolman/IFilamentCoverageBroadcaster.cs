@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-
-namespace Farm.Infrastructure.Services.Spoolman;
+﻿namespace Farm.Infrastructure.Services.Spoolman;
 
 /// <summary>
 /// Broadcasts filament coverage change notifications over the shared SignalR

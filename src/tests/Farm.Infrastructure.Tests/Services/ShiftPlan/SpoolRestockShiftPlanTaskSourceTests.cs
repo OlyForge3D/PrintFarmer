@@ -1,6 +1,5 @@
 ﻿using System.Text;
 using System.Text.Json;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Interfaces;
@@ -14,7 +13,6 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 using TestDbHelpers = Farm.Testing.Shared.AppDbTestHelpers;
 
 namespace Farm.Infrastructure.Tests.Services.ShiftPlan;

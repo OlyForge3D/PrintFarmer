@@ -4,9 +4,7 @@ using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Exceptions;
 using Farm.Infrastructure.Repositories.Tags;
 using Farm.Infrastructure.Services.Tags;
-using Farm.Web.Api.Tests.TestInfrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Tags;
 

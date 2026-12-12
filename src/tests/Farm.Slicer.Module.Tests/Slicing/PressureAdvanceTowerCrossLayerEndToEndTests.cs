@@ -3,15 +3,8 @@
 using System.Security.Claims;
 using System.Text.Json;
 using Farm.Slicer.Module.Api.Controllers.Slicing;
-using Farm.Slicer.Module.Contracts;
 using Farm.Slicer.Module.Contracts.Libraries;
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Models;
-using Farm.Slicer.Module.Services;
 using Farm.Slicer.Module.Services.Metrics;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -65,7 +58,7 @@ public sealed class PressureAdvanceTowerCrossLayerEndToEndTests : IAsyncDisposab
 
         // --- Stage 1: submit through the real SliceJobController, backed by a real EF Core
         // repository (not a mock) so the resulting SliceJob is genuinely persisted. ---
-        SliceJobController controller = CreateController(context, out Guid userId);
+        SliceJobController controller = CreateController(context, out _);
         var request = new SubmitSliceJobRequest
         {
             SlicerEngine = SlicerEngineType.OrcaSlicer,

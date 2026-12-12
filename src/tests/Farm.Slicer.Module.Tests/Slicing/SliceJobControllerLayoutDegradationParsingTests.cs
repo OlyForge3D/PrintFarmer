@@ -1,9 +1,5 @@
-﻿using System;
-using System.Reflection;
+﻿using System.Reflection;
 using Farm.Slicer.Module.Api.Controllers.Slicing;
-using Farm.Slicer.Module.Models;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Slicing;
 

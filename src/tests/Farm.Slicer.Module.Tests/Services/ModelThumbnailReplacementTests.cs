@@ -1,13 +1,9 @@
 ﻿using System.Text.Json;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Repositories.Tags;
 using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.FolderManagement;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Services.Thumbnails;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -15,7 +11,6 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services;
 

@@ -7,12 +7,10 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Farm.Infrastructure.Network;
 using Farm.Infrastructure.Services.FailureDetection;
-using FluentAssertions;
 using FluentAssertions.Execution;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.FailureDetection;
 

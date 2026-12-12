@@ -5,7 +5,6 @@ using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Authentication;
-using Farm.Modules.Identity.Services.Authentication;
 using Farm.Web.IntegrationTests;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -42,7 +41,7 @@ public class SessionRevocationIntegrationTests : IClassFixture<CustomWebApplicat
         HttpClient client = CreateClient();
 
         // Create and login as admin
-        (string? adminToken, Guid adminUserId) = await CreateAdminUserAsync();
+        (string? adminToken, _) = await CreateAdminUserAsync();
 
         // Create a regular user
         (string? userToken, Guid userId) = await CreateRegularUserAsync("testuser", "test@example.com", "TestPassword123!");
@@ -158,7 +157,7 @@ public class SessionRevocationIntegrationTests : IClassFixture<CustomWebApplicat
         // Arrange
         HttpClient client = CreateClient();
         (string? adminToken, Guid adminUserId) = await CreateAdminUserAsync();
-        (string? userToken, Guid userId) = await CreateRegularUserAsync("testuser2", "test2@example.com", "TestPassword123!");
+        (_, Guid userId) = await CreateRegularUserAsync("testuser2", "test2@example.com", "TestPassword123!");
 
         // Revoke user sessions
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
@@ -338,7 +337,6 @@ public class SessionRevocationIntegrationTests : IClassFixture<CustomWebApplicat
     {
         using IServiceScope scope = _factory.Services.CreateScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        IAuthenticationService authService = scope.ServiceProvider.GetRequiredService<IAuthenticationService>();
 
         // Check if admin already exists
         User? existingAdmin = await db.Users.FirstOrDefaultAsync(u => u.Username == "testadmin");

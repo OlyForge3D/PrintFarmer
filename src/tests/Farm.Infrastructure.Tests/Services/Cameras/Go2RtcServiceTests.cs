@@ -1,16 +1,9 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Net;
-using System.Net.Http;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using System.Net;
 using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Settings;
-using Farm.Settings;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Moq.Protected;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Cameras;
 

@@ -1,12 +1,7 @@
-﻿using System;
-using System.Linq;
-using System.Net;
-using System.Net.Http.Json;
+﻿using System.Net;
 using System.Text.Json;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 

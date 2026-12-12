@@ -10,15 +10,12 @@ using Farm.Infrastructure.Services.Webhooks;
 using Farm.Infrastructure.Tests.Builders;
 using Farm.Modules.Maintenance.Controllers;
 using Farm.Modules.Maintenance.Hubs;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Maintenance;
 

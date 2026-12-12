@@ -1,12 +1,10 @@
 ﻿using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PartsInventory;
 using Farm.Infrastructure.Dtos.PrintQueue;
-using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Idempotency;
@@ -25,7 +23,6 @@ using Farm.Web.Api.Infrastructure.PartsInventory;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.PrintQueue.Controllers;
 
@@ -1289,7 +1286,7 @@ public class JobQueueController(
             });
         }
 
-        if (!PrintFarmerPermissions.TryGetUserId(User, out Guid userId))
+        if (!PrintFarmerPermissions.TryGetUserId(User, out _))
         {
             logger.LogWarning("AcknowledgeBedClear denied: unable to resolve user identity.");
             return StatusCode(

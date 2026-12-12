@@ -1,6 +1,4 @@
-﻿using System;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Microsoft.EntityFrameworkCore;
 

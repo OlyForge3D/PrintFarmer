@@ -1,6 +1,4 @@
 ﻿using System.Globalization;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Services.Notifications.NativePush;

@@ -4,11 +4,9 @@ using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Settings;
-using Farm.Web.Api.Services;
 using Farm.Web.Api.Tests.TestHelpers;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 

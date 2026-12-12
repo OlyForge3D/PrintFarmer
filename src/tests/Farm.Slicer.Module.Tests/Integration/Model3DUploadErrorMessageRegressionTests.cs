@@ -1,11 +1,7 @@
 ﻿using System.Net;
-using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Tasks;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Integration;
 

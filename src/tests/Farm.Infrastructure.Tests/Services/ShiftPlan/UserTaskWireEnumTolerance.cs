@@ -1,6 +1,5 @@
 ﻿using Farm.Infrastructure.Data.Configurations;
 using Farm.Infrastructure.Domain;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.ShiftPlan;
 

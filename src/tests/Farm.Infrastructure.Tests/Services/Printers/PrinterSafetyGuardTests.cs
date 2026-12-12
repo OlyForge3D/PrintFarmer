@@ -1,7 +1,6 @@
 ﻿using System.Globalization;
 using Farm.Infrastructure.Services.Printers;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Printers;
 

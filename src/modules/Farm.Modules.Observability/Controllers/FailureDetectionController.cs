@@ -1,12 +1,10 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.FailureDetection;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Startup;
 using Farm.Infrastructure.Settings;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.Observability.Controllers;
 

@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Domain;
-
-namespace Farm.Infrastructure.Services.ShiftPlan;
+﻿namespace Farm.Infrastructure.Services.ShiftPlan;
 
 /// <summary>
 /// A projected idle window on a printer's queue timeline.

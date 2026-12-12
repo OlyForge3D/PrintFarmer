@@ -1,10 +1,7 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using Farm.Infrastructure.Domain;
 using Farm.Modules.Printers.Controllers.Requests;
 using Farm.Modules.PrintQueue.Controllers.Responses;
-using Farm.Web.Api.Tests;
-using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 

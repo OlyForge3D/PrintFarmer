@@ -1,6 +1,4 @@
-﻿using Xunit;
-
-namespace Farm.Slicer.Module.Tests.TestInfrastructure;
+﻿namespace Farm.Slicer.Module.Tests.TestInfrastructure;
 
 // ArtifactsMetrics (src/slicer/Farm.Slicer.Module/Services/Metrics/ArtifactsMetrics.cs) exposes a
 // single process-wide static gauge (s_storageBytes) observed via a MeterListener that captures

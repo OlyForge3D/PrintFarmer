@@ -1,12 +1,8 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Services.Cost;
+﻿using Farm.Infrastructure.Services.Cost;
 using Farm.Modules.PrintQueue.Controllers;
 using Farm.Modules.PrintQueue.Controllers.Responses;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.PrintQueue.Tests.Controllers;
 

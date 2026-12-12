@@ -1,12 +1,10 @@
 ﻿using System.Net;
 using System.Text.Json;
 using Farm.Infrastructure.Services.ReleaseUpdates;
-using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Integration;
 

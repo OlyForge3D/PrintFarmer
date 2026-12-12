@@ -1,5 +1,4 @@
 ﻿using Farm.Backend.Plugin.Core;
-using Farm.Infrastructure.Contracts.Printers.OctoPrint;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.DependencyInjection;

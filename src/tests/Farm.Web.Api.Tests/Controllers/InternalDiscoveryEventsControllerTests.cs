@@ -1,18 +1,13 @@
 ﻿extern alias PrinterDiscoveryRef;
 
 using System.Net;
-using System.Net.Http.Json;
 using System.Reflection;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Modules.Printers.Controllers;
 using Farm.Modules.Printers.Services.Discovery;
-using Farm.Web.Api.Controllers;
-using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Xunit;
 
 // The broadcaster type lives in the aliased PrinterDiscoveryService assembly (see csproj
 // Aliases="PrinterDiscoveryRef"); alias its constants for readable references below.

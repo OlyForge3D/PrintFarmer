@@ -1,7 +1,6 @@
 ﻿using System.Text.Json;
 using Farm.Slicer.Module.Dtos;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.OrcaSlicer.Worker.Services;
 
@@ -12,13 +11,11 @@ namespace Farm.OrcaSlicer.Worker.Services;
 public class ProfileCacheDb : IDisposable
 {
     private readonly string _dbPath;
-    private readonly ILogger _logger;
     private SqliteConnection? _connection;
     private bool _disposed;
 
-    public ProfileCacheDb(ILogger logger, string? dbPath = null)
+    public ProfileCacheDb(string? dbPath = null)
     {
-        _logger = logger;
         _dbPath = dbPath ?? Path.Join(Path.GetTempPath(), "orcaslicer-profiles.db");
     }
 

@@ -1,7 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
-using FluentAssertions;
-using Xunit;
+﻿using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Tests.Domain;
 

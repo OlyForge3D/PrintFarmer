@@ -1,12 +1,6 @@
-﻿using System;
-using System.IO;
-using System.IO.Compression;
-using System.Linq;
+﻿using System.IO.Compression;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Infrastructure.Services.Models;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services;
 

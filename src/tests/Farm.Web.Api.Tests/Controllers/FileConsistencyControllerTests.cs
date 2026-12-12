@@ -4,7 +4,6 @@ using Farm.Slicer.Module.Domain;
 using Farm.Slicer.Module.Repositories;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 

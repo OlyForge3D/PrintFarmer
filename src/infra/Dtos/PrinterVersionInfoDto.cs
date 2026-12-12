@@ -1,5 +1,4 @@
-﻿using System;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.PrinterCalibration;
 
 namespace Farm.Infrastructure;

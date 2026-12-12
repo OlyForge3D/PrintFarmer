@@ -1,19 +1,8 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.IO;
-using System.Linq;
-using System.Numerics;
-using Assimp;
+﻿using System.Numerics;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Thumbnails;
-using Farm.Slicer.Module.Domain;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Drawing.Processing;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
 
 namespace Farm.Slicer.Module.Services.Rendering;
 

@@ -1,9 +1,5 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.PrintJobs;
-using Farm.Infrastructure.Services.PrintJobs;
 using Farm.Infrastructure.Services.Queue;
 
 namespace Farm.Infrastructure.Services.PrintJobs;

@@ -1,7 +1,5 @@
-﻿using System.Linq;
-using System.Text.Json;
+﻿using System.Text.Json;
 using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Catalog;
 using Farm.Slicer.Module.Data.Repositories;
 using Farm.Slicer.Module.Domain;

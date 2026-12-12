@@ -1,9 +1,6 @@
 ﻿using System.Net;
-using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Integration;
 

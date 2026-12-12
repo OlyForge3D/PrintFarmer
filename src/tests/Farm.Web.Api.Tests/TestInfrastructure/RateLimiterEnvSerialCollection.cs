@@ -1,6 +1,4 @@
-﻿using Xunit;
-
-namespace Farm.Web.Api.Tests.TestInfrastructure;
+﻿namespace Farm.Web.Api.Tests.TestInfrastructure;
 
 /// <summary>
 /// Serializes test classes that would otherwise race on the process-wide

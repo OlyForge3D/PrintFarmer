@@ -1,16 +1,11 @@
 ﻿using System.Net;
-using System.Net.Http;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Backend.Plugin.Moonraker;
 using Farm.Backend.Plugin.OctoPrint;
 using Farm.Backend.Plugin.PrusaLink;
 using Farm.Backend.Plugin.Sdcp;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
 
 namespace Farm.Infrastructure.Tests.Discovery;
 
@@ -858,11 +853,9 @@ public class DiscoveryProbeValidationTests
     {
         private readonly HttpListener _listener;
         private Task? _worker;
-        private readonly int _port;
 
         public LoopbackServerOnPort(int port)
         {
-            _port = port;
             _listener = new HttpListener();
             _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         }

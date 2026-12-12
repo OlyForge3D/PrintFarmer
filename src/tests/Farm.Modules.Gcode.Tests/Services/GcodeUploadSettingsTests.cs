@@ -1,7 +1,5 @@
-﻿using Farm.Infrastructure.Services;
-using Farm.Infrastructure.Settings;
+﻿using Farm.Infrastructure.Settings;
 using Farm.Modules.Gcode.Services.Gcode;
-using FluentAssertions;
 using Moq;
 
 namespace Farm.Modules.Gcode.Tests.Services;

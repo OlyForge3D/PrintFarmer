@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Services.Authentication;
+﻿using Farm.Infrastructure.Services.Authentication;
 using Farm.Infrastructure.Services.Setup;
 using Farm.Infrastructure.Settings;
 using Microsoft.AspNetCore.Authorization;

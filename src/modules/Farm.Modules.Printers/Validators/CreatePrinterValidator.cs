@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Discovery;
+﻿using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 using FluentValidation;
 

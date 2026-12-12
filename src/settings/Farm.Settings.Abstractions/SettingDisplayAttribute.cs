@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Settings;
+﻿namespace Farm.Settings;
 
 /// <summary>
 /// Attribute for customizing the display and UI behavior of settings properties/classes in PrintFarmer.

@@ -1,6 +1,4 @@
-﻿using FluentAssertions;
-
-namespace Farm.Slicer.Module.Tests.Slicing;
+﻿namespace Farm.Slicer.Module.Tests.Slicing;
 
 /// <summary>
 /// Direct unit coverage for <see cref="ProcessOverrideSettingsValidation"/> (issue #2229), beyond

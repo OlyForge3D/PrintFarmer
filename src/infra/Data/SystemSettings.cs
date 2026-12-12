@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Infrastructure.Data;
+﻿namespace Farm.Infrastructure.Data;
 
 public class SystemSettings
 {

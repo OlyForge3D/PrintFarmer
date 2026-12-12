@@ -1,5 +1,4 @@
 ﻿using Farm.Slicer.Module.Services.Metrics;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services.Slicing;
 

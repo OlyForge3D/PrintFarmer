@@ -1,9 +1,6 @@
 ﻿using System.Data.Common;
 using System.Reflection;
-using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Gcode;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 

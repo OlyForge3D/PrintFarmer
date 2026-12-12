@@ -1,11 +1,7 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Api.Controllers.Slicing;
+﻿using Farm.Slicer.Module.Api.Controllers.Slicing;
 using Farm.Slicer.Module.Api.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Controllers;
 

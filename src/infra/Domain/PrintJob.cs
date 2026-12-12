@@ -1,10 +1,6 @@
 ﻿using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
-using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Annotations;
-using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Domain;
 

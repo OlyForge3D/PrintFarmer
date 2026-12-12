@@ -1,7 +1,4 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Modules.Calibration.Services.Calibration;
+﻿using Farm.Modules.Calibration.Services.Calibration;
 using Farm.Slicer.Module.Domain;
 
 namespace Farm.Modules.Calibration.Services.Gcode;

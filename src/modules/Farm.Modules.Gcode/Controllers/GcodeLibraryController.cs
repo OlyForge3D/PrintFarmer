@@ -1,9 +1,5 @@
-﻿using System.Security.Cryptography;
-using Farm.Infrastructure;
+﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Repositories.Gcode;
-using Farm.Infrastructure.Repositories.Queue;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;

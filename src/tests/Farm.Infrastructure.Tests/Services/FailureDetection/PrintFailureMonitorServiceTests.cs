@@ -1,7 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.FailureDetection;
-using FluentAssertions;
+﻿using Farm.Infrastructure.Services.FailureDetection;
 
 namespace Farm.Infrastructure.Tests.Services.FailureDetection;
 

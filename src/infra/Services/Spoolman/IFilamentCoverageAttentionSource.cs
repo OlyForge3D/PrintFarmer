@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-
-namespace Farm.Infrastructure.Services.Spoolman;
+﻿namespace Farm.Infrastructure.Services.Spoolman;
 
 /// <summary>
 /// Narrow seam used by the unified attention feed adapter to consume filament

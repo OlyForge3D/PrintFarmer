@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Web.Api.DTOs.Artifacts;
+﻿namespace Farm.Web.Api.DTOs.Artifacts;
 
 /// <summary>
 /// Canonical API representation of a stored artifact (metadata only; not file bytes).

@@ -1,20 +1,10 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
-using System.Linq;
+﻿using System.Globalization;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.OpenFilamentDb;
 using Farm.Infrastructure.Repositories.Filament;
-using Farm.Infrastructure.Services.Filament;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Startup;
-using Farm.Infrastructure.Telemetry;
 
 namespace Farm.Infrastructure.Services.Filament;
 

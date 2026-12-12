@@ -4,14 +4,12 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.SystemLogs;
 using Farm.Infrastructure.Services.SystemLogs;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.SystemLogs;
 

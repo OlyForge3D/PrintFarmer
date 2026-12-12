@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Catalog;
-using Farm.Modules.Printers.Controllers.Requests;
+﻿using Farm.Modules.Printers.Controllers.Requests;
 
 namespace Farm.Modules.Printers.Services.Catalog;
 

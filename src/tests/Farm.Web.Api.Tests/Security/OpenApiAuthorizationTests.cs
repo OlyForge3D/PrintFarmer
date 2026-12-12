@@ -1,7 +1,6 @@
 ﻿using System.Net;
 using System.Text.Json;
 using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
 
 namespace Farm.Web.Api.Tests.Security;
 
