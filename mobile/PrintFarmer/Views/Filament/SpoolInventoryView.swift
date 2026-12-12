@@ -11,6 +11,7 @@ struct SpoolInventoryView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(AppRouter.self) private var router
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var viewModel = SpoolInventoryViewModel()
     @State private var showAddSpool = false
     @State private var showBarcodeIntake = false
@@ -184,49 +185,33 @@ struct SpoolInventoryView: View {
     }
 
     private var inventoryFilters: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 88, maximum: 150), alignment: .leading)],
-                    alignment: .leading,
-                    spacing: 8
-                ) {
-                    inventoryFilterButtons(allowsWrapping: true)
-                }
-                .padding(.horizontal)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        inventoryFilterButtons(allowsWrapping: false)
-                    }
-                    .padding(.horizontal)
-                }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                inventoryFilterButtons
             }
+            .padding(.horizontal)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 8)
-        .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inventory.filters")
     }
 
     @ViewBuilder
-    private func inventoryFilterButtons(allowsWrapping: Bool) -> some View {
+    private var inventoryFilterButtons: some View {
         inventoryFilter(
             title: "All \(viewModel.count(for: nil))",
             identifier: "inventory.filter.all",
             selected: viewModel.selectedStatus == nil
                 && viewModel.selectedMaterial == nil
-                && !viewModel.showOnlyMissingNFC,
-            allowsWrapping: allowsWrapping
+                && !viewModel.showOnlyMissingNFC
         ) {
             withAnimation { viewModel.clearFilters() }
         }
         inventoryFilter(
             title: "Loaded \(viewModel.count(for: .inUse))",
             identifier: "inventory.filter.loaded",
-            selected: viewModel.selectedStatus == .inUse,
-            allowsWrapping: allowsWrapping
+            selected: viewModel.selectedStatus == .inUse
         ) {
             withAnimation {
                 viewModel.selectedStatus = viewModel.selectedStatus == .inUse ? nil : .inUse
@@ -235,8 +220,7 @@ struct SpoolInventoryView: View {
         inventoryFilter(
             title: "Low \(viewModel.count(for: .low))",
             identifier: "inventory.filter.low",
-            selected: viewModel.selectedStatus == .low,
-            allowsWrapping: allowsWrapping
+            selected: viewModel.selectedStatus == .low
         ) {
             withAnimation {
                 viewModel.selectedStatus = viewModel.selectedStatus == .low ? nil : .low
@@ -244,7 +228,7 @@ struct SpoolInventoryView: View {
         }
 
         ForEach(primaryInventoryMaterials, id: \.self) { material in
-            materialFilter(material, allowsWrapping: allowsWrapping)
+            materialFilter(material)
         }
 
         Menu {
@@ -269,13 +253,14 @@ struct SpoolInventoryView: View {
             let activeCount = (viewModel.selectedMaterial.map(additionalInventoryMaterials.contains) == true ? 1 : 0)
                 + (viewModel.showOnlyMissingNFC ? 1 : 0)
             Text(activeCount == 0 ? "More" : "More \(activeCount)")
-                .font(.caption.weight(.medium))
-                .fixedSize(horizontal: !allowsWrapping, vertical: false)
-                .foregroundStyle(activeCount > 0 ? .white : Color.pfTextSecondary)
+                .font(.body.weight(.medium))
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(activeCount > 0 ? .white : Color.pfTextPrimary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
+                .frame(minWidth: 44, minHeight: 44)
                 .background(
-                    activeCount > 0 ? Color.pfAccent : Color.pfBackgroundTertiary,
+                    activeCount > 0 ? Color.pfButtonPrimary : Color.pfBackgroundTertiary,
                     in: Capsule()
                 )
         }
@@ -298,9 +283,10 @@ struct SpoolInventoryView: View {
                 $0.localizedCaseInsensitiveCompare(material) == .orderedSame
             }
         }
+        let visibleCount = horizontalSizeClass == .compact && dynamicTypeSize >= .xxxLarge ? 1 : 2
         return Array((preferred + viewModel.availableMaterials.filter { material in
             !preferred.contains { $0.localizedCaseInsensitiveCompare(material) == .orderedSame }
-        }).prefix(2))
+        }).prefix(visibleCount))
     }
 
     private var additionalInventoryMaterials: [String] {
@@ -311,12 +297,11 @@ struct SpoolInventoryView: View {
         }
     }
 
-    private func materialFilter(_ material: String, allowsWrapping: Bool) -> some View {
+    private func materialFilter(_ material: String) -> some View {
         inventoryFilter(
             title: material,
             identifier: "inventory.filter.material.\(material)",
-            selected: viewModel.selectedMaterial == material,
-            allowsWrapping: allowsWrapping
+            selected: viewModel.selectedMaterial == material
         ) {
             withAnimation {
                 viewModel.selectedMaterial = viewModel.selectedMaterial == material ? nil : material
@@ -343,19 +328,18 @@ struct SpoolInventoryView: View {
         title: String,
         identifier: String,
         selected: Bool,
-        allowsWrapping: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.caption.weight(.medium))
-                .fixedSize(horizontal: !allowsWrapping, vertical: allowsWrapping)
-                .foregroundStyle(selected ? .white : Color.pfTextSecondary)
+                .font(.body.weight(.medium))
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(selected ? .white : Color.pfTextPrimary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .frame(minHeight: 44)
                 .background(
-                    selected ? Color.pfAccent : Color.pfBackgroundTertiary,
+                    selected ? Color.pfButtonPrimary : Color.pfBackgroundTertiary,
                     in: Capsule()
                 )
         }
@@ -370,9 +354,11 @@ struct SpoolInventoryView: View {
                         showAddSpool = true
                     } label: {
                         Label("Add spool", systemImage: "plus")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.body.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 8)
                             .frame(maxWidth: .infinity, minHeight: 48)
-                            .foregroundStyle(Color.pfAccent)
+                            .foregroundStyle(Color.pfTextPrimary)
                             .background(Color.pfCard, in: RoundedRectangle(cornerRadius: 12))
                             .overlay {
                                 RoundedRectangle(cornerRadius: 12)
@@ -385,7 +371,6 @@ struct SpoolInventoryView: View {
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens the form to register a filament spool.")
                     .accessibilityIdentifier("inventory.addSpool")
-                    .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
 
                     inventoryActions
                 }
@@ -407,6 +392,7 @@ struct SpoolInventoryView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .accessibilityIdentifier("inventory.spoolList")
             }
             .onChange(of: viewModel.highlightedSpoolId) { _, newId in
                 // Scroll animation only. Highlight expiry is owned synchronously
@@ -533,7 +519,7 @@ struct SpoolInventoryRowView: View {
                     }
                     HStack(alignment: .top) {
                         Text("Remaining")
-                            .font(.caption)
+                            .font(.body)
                             .foregroundStyle(Color.pfTextSecondary)
                         Spacer(minLength: 8)
                         weightSummary
@@ -564,18 +550,18 @@ struct SpoolInventoryRowView: View {
 
             if let assignedPrinterName {
                 Label("On \(assignedPrinterName)", systemImage: "printer.fill")
-                    .font(.caption)
-                    .foregroundStyle(Color.pfAccent)
+                    .font(.body)
+                    .foregroundStyle(Color.pfTextPrimary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
             } else if spool.inUse || !assignmentsLoaded {
                 Text("Printer assignment unavailable")
-                    .font(.caption)
+                    .font(.body)
                     .foregroundStyle(Color.pfTextSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(spool.location.map { "\($0) · unassigned" } ?? "Unassigned")
-                    .font(.caption)
+                    .font(.body)
                     .foregroundStyle(Color.pfTextSecondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
@@ -616,16 +602,16 @@ struct SpoolInventoryRowView: View {
 
     private var materialName: some View {
         Text(spool.material)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(Color.pfTextSecondary)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Color.pfTextPrimary)
     }
 
     @ViewBuilder
     private var vendorName: some View {
         if let vendor = spool.vendor, !vendor.isEmpty {
             Text("· \(vendor)")
-                .font(.caption2)
-                .foregroundStyle(Color.pfTextTertiary)
+                .font(.footnote)
+                .foregroundStyle(Color.pfTextPrimary)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -648,8 +634,8 @@ struct SpoolInventoryRowView: View {
             if let initial = spool.initialWeightG, initial.isFinite, initial > 0,
                let remaining = spool.remainingWeightG, remaining.isFinite, remaining >= 0 {
                 Text("of \(Int(initial.rounded())) g")
-                    .font(.caption2)
-                    .foregroundStyle(Color.pfTextTertiary)
+                    .font(.footnote)
+                    .foregroundStyle(Color.pfTextPrimary)
                 if let weightPercent {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
@@ -663,13 +649,13 @@ struct SpoolInventoryRowView: View {
                 }
                 if let weightPercent, weightPercent < 0.2 {
                     Text("Low")
-                        .font(.caption2.weight(.semibold))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(Color.pfError)
                 }
             } else {
                 Text("Weight unavailable")
-                    .font(.caption2)
-                    .foregroundStyle(Color.pfTextTertiary)
+                    .font(.footnote)
+                    .foregroundStyle(Color.pfTextPrimary)
             }
         }
     }

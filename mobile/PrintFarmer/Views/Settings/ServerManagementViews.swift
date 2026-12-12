@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ServersView: View {
     @Environment(ServerRegistry.self) private var registry
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: ServerManagementViewModel?
     @State private var showingAddServer = false
     @State private var editingServer: RegisteredServer?
@@ -16,6 +17,9 @@ struct ServersView: View {
             }
         }
         .navigationTitle("Servers")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+        #endif
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -134,6 +138,9 @@ struct ServersView: View {
                     }
                 } footer: {
                     Text("Switching changes the active server selection. Runtime service rebinding is handled by the multi-server runtime layer.")
+                        .font(.body)
+                        .foregroundStyle(Color.pfTextPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if let errorMessage = viewModel.errorMessage {
@@ -163,36 +170,52 @@ private struct ServerRow: View {
     let server: RegisteredServer
     let isActive: Bool
     let lastCheckedText: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
             Image(systemName: isActive ? "checkmark.circle.fill" : "server.rack")
                 .foregroundStyle(isActive ? Color.pfSuccess : .secondary)
                 .imageScale(.large)
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 6) {
+                let titleLayout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+                titleLayout {
                     Text(server.displayName)
                         .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
                     if isActive {
                         Text("Active")
-                            .font(.caption.weight(.semibold))
+                            .font(.body.weight(.semibold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(Color.pfSuccess.opacity(0.15), in: Capsule())
-                            .foregroundStyle(Color.pfSuccess)
+                            .foregroundStyle(Color.pfTextPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
                 Text(server.normalizedURLString)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .font(.body)
+                    .foregroundStyle(Color.pfTextPrimary)
                     .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                Label(lastCheckedText, systemImage: healthIcon)
-                    .font(.caption)
-                    .foregroundStyle(healthColor)
+                HStack(spacing: 6) {
+                    Image(systemName: healthIcon)
+                        .foregroundStyle(healthColor)
+                        .accessibilityHidden(true)
+                    Text(lastCheckedText)
+                        .font(.body)
+                        .foregroundStyle(Color.pfTextPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -227,10 +250,12 @@ struct ServerEditorView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var viewModel: ServerManagementViewModel
     let mode: PresentationMode
     let showsCancel: Bool
     let showsNavigationTitle: Bool
+    let showsIntroduction: Bool
     @State private var saveTask: Task<Void, Never>?
     @State private var healthTask: Task<Void, Never>?
     @State private var pinRecord: CertificatePinRecord?
@@ -241,12 +266,14 @@ struct ServerEditorView: View {
         viewModel: ServerManagementViewModel,
         mode: PresentationMode,
         showsCancel: Bool = true,
-        showsNavigationTitle: Bool = true
+        showsNavigationTitle: Bool = true,
+        showsIntroduction: Bool = false
     ) {
         self.viewModel = viewModel
         self.mode = mode
         self.showsCancel = showsCancel
         self.showsNavigationTitle = showsNavigationTitle
+        self.showsIntroduction = showsIntroduction
     }
 
     private enum Field: Hashable {
@@ -255,6 +282,27 @@ struct ServerEditorView: View {
 
     var body: some View {
         Form {
+            if showsIntroduction {
+                Section {
+                    VStack(spacing: 8) {
+                        Image(systemName: "server.rack")
+                            .font(.system(size: 48))
+                            .foregroundStyle(Color.pfAccent)
+                            .accessibilityHidden(true)
+                        Text("Add Your First Server")
+                            .font(.title.bold())
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Register a PrintFarmer server before signing in. You can add more servers later from Settings.")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                }
+            }
             Section {
                 TextField("Display Name", text: $viewModel.displayName)
                     .textContentType(.organizationName)
@@ -263,7 +311,7 @@ struct ServerEditorView: View {
                     .onSubmit { focusedField = .url }
                     .accessibilityIdentifier("serverNameField")
 
-                TextField("https://print.example.com", text: $viewModel.serverURL)
+                TextField("Server URL", text: $viewModel.serverURL)
                     .textContentType(.URL)
                     .autocorrectionDisabled()
                     #if os(iOS)
@@ -280,26 +328,48 @@ struct ServerEditorView: View {
                 if let error = viewModel.formValidationError {
                     Text(error)
                         .foregroundStyle(Color.pfError)
-                } else if let normalized = viewModel.normalizedURLString {
-                    Text("Will connect to \(normalized).")
+                } else {
+                    Text("Example: https://print.example.com")
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let normalized = viewModel.normalizedURLString {
+                        Text("Will connect to \(normalized).")
+                    }
                 }
             }
 
             Section {
-                HStack {
-                    healthStatusLabel
-                    Spacer()
-                    Button("Check") {
-                        healthTask?.cancel()
-                        healthTask = Task { await viewModel.checkHealth() }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Reachability")
+                        .font(.headline)
+                    let layout = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        healthStatusLabel
+                        Button {
+                            healthTask?.cancel()
+                            healthTask = Task { await viewModel.checkHealth() }
+                        } label: {
+                            Text("Check")
+                                .foregroundStyle(
+                                    viewModel.formValidationError == nil && viewModel.healthState != .checking
+                                        ? Color.pfTextPrimary : Color.pfTextSecondary
+                                )
+                                .frame(
+                                    minWidth: 44,
+                                    maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil,
+                                    minHeight: 44
+                                )
+                        }
+                        .buttonStyle(ServerSaveButtonStyle())
+                        .disabled(viewModel.formValidationError != nil || viewModel.healthState == .checking)
+                        .accessibilityIdentifier("checkServerHealthButton")
                     }
-                    .disabled(viewModel.formValidationError != nil || viewModel.healthState == .checking)
-                    .accessibilityIdentifier("checkServerHealthButton")
+                    Text("PrintFarmer checks /health and /healthz. Any server HTTP response counts as reachable; network failures are shown here.")
+                        .font(.body)
+                        .foregroundStyle(Color.pfTextPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            } header: {
-                Text("Reachability")
-            } footer: {
-                Text("PrintFarmer checks /health and /healthz. Any server HTTP response counts as reachable; network failures are shown here.")
             }
 
             if let pinRecord {
@@ -331,26 +401,41 @@ struct ServerEditorView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button {
+                focusedField = nil
+                saveTask?.cancel()
+                saveTask = Task {
+                    if await viewModel.save() {
+                        dismiss()
+                    }
+                }
+            } label: {
+                Text("Save")
+                    .font(.body.weight(.semibold))
+                    .fullWidthActionButton(prominence: .prominent)
+                    .foregroundStyle(viewModel.canSave ? Color.white : Color.pfTextSecondary)
+                    .background(
+                        viewModel.canSave ? Color.pfButtonPrimary : Color.pfBackgroundTertiary,
+                        in: RoundedRectangle(cornerRadius: 10)
+                    )
+            }
+            .buttonStyle(ServerSaveButtonStyle())
+            .disabled(!viewModel.canSave)
+            .accessibilityIdentifier("saveServerButton")
+            .padding()
+            .background(Color.pfBackground)
+        }
         .navigationTitle(showsNavigationTitle ? title : "")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
         .toolbar {
             if showsCancel {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Save") {
-                    focusedField = nil
-                    saveTask?.cancel()
-                    saveTask = Task {
-                        if await viewModel.save() {
-                            dismiss()
-                        }
+                    Button { dismiss() } label: {
+                        Text("Cancel")
+                            .font(.body)
                     }
                 }
-                .disabled(!viewModel.canSave)
-                .accessibilityIdentifier("saveServerButton")
             }
         }
         .onAppear(perform: prepare)
@@ -378,20 +463,32 @@ struct ServerEditorView: View {
     private var healthStatusLabel: some View {
         switch viewModel.healthState {
         case .notChecked:
-            Label("Not checked", systemImage: "clock")
-                .foregroundStyle(.secondary)
+            reachabilityLabel("Not checked", systemImage: "clock", color: .pfTextSecondary)
         case .checking:
             Label {
                 Text("Checking…")
+                    .font(.body)
+                    .foregroundStyle(Color.pfTextPrimary)
             } icon: {
                 ProgressView()
             }
         case .reachable(let message):
-            Label(message, systemImage: "checkmark.seal")
-                .foregroundStyle(Color.pfSuccess)
+            reachabilityLabel(message, systemImage: "checkmark.seal", color: .pfSuccess)
         case .unreachable(let message):
-            Label(message, systemImage: "exclamationmark.triangle")
-                .foregroundStyle(Color.pfWarning)
+            reachabilityLabel(message, systemImage: "exclamationmark.triangle", color: .pfWarning)
+        }
+    }
+
+    private func reachabilityLabel(_ text: String, systemImage: String, color: Color) -> some View {
+        Label {
+            Text(text)
+                .font(.body)
+                .foregroundStyle(Color.pfTextPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: systemImage)
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
         }
     }
 
@@ -417,42 +514,32 @@ struct ServerEditorView: View {
     }
 }
 
+private struct ServerSaveButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
 struct AddFirstServerView: View {
     @Environment(ServerRegistry.self) private var registry
     @State private var viewModel: ServerManagementViewModel?
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 24) {
-                Image(systemName: "server.rack")
-                    .font(.system(size: 48))
-                    .foregroundStyle(Color.pfAccent)
-                    .accessibilityHidden(true)
-
-                VStack(spacing: 8) {
-                    Text("Add Your First Server")
-                        .font(.title.bold())
-                        .multilineTextAlignment(.center)
-                    Text("Register a PrintFarmer server before signing in. You can add more servers later from Settings.")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(.horizontal)
-
+            Group {
                 if let viewModel {
                     ServerEditorView(
                         viewModel: viewModel,
                         mode: .add,
                         showsCancel: false,
-                        showsNavigationTitle: false
+                        showsNavigationTitle: false,
+                        showsIntroduction: true
                     )
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
                 } else {
                     ProgressView()
                 }
             }
-            .padding(.vertical, 24)
             .navigationTitle("Server Setup")
             .navigationBarTitleDisplayMode(.inline)
             .task {

@@ -12,70 +12,57 @@ struct AddSpoolView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                if viewModel.isPrefilledFromScan {
-                    Section {
-                        Label("Pre-filled from NFC tag scan", systemImage: "wave.3.right")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.pfAccent)
-                    }
-                }
-
-                if viewModel.isLoading {
-                    Section {
-                        HStack {
-                            Spacer()
-                            ProgressView("Loading options…")
-                            Spacer()
-                        }
-                    }
-                } else {
-                    Group {
-                        filamentSection
-                        if viewModel.isCreatingFilament && !viewModel.isFilamentSelectionLocked {
-                            let suggestions = viewModel.filamentSuggestionList
-                            newFilamentSection(suggestions)
-                            materialSection
-                            vendorSection
-                            suggestionsSection(suggestions)
-                            colorSection
-                            filamentPropertiesSection
-                        }
-                        weightSection
-                    }
-                    .disabled(viewModel.isSaving || viewModel.createdSpool != nil || viewModel.uncertainCreation != nil)
-
-                    if let error = viewModel.errorMessage {
+            VStack(spacing: 0) {
+                formHeader
+                Form {
+                    if viewModel.isPrefilledFromScan {
                         Section {
-                            Text(error)
-                                .foregroundStyle(Color.pfError)
-                                .font(.caption)
+                            Label("Pre-filled from NFC tag scan", systemImage: "wave.3.right")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.pfAccent)
                         }
-                        if !viewModel.hasLoadedReferenceData {
-                            Button("Retry Loading Options") {
-                                Task { await viewModel.loadReferenceData() }
+                    }
+
+                    if viewModel.isLoading {
+                        Section {
+                            HStack {
+                                Spacer()
+                                ProgressView("Loading options…")
+                                Spacer()
+                            }
+                        }
+                    } else {
+                        Group {
+                            filamentSection
+                            if viewModel.isCreatingFilament && !viewModel.isFilamentSelectionLocked {
+                                let suggestions = viewModel.filamentSuggestionList
+                                newFilamentSection(suggestions)
+                                materialSection
+                                vendorSection
+                                suggestionsSection(suggestions)
+                                colorSection
+                                filamentPropertiesSection
+                            }
+                            weightSection
+                        }
+                        .disabled(viewModel.isSaving || viewModel.createdSpool != nil || viewModel.uncertainCreation != nil)
+
+                        if let error = viewModel.errorMessage {
+                            Section {
+                                Text(error)
+                                    .foregroundStyle(Color.pfError)
+                                    .font(.caption)
+                            }
+                            if !viewModel.hasLoadedReferenceData {
+                                Button("Retry Loading Options") {
+                                    Task { await viewModel.loadReferenceData() }
+                                }
                             }
                         }
                     }
                 }
             }
-            .navigationTitle("Add Spool")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(viewModel.isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(viewModel.createdSpool == nil ? "Save" : "Retry Link") {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        saveTask = Task { await viewModel.saveSpool(afterCreate: onSpoolCreated) }
-                    }
-                    .disabled(!viewModel.isFormValid || viewModel.isSaving || viewModel.didSave)
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .task {
                 viewModel.isViewActive = true
                 viewModel.configure(spoolService: services.spoolService)
@@ -95,6 +82,65 @@ struct AddSpoolView: View {
         }
     }
 
+    @ViewBuilder
+    private var formHeader: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    formTitle
+                    HStack {
+                        cancelButton
+                        Spacer()
+                        saveButton
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    cancelButton
+                    Spacer(minLength: 0)
+                    formTitle
+                    Spacer(minLength: 0)
+                    saveButton
+                }
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private var formTitle: some View {
+        Text("Add Spool")
+            .font(dynamicTypeSize.isAccessibilitySize ? .largeTitle.weight(.bold) : .headline)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("addSpool.title")
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel") { dismiss() }
+            .buttonStyle(ActionButtonStyle())
+            .disabled(viewModel.isSaving)
+            .accessibilityIdentifier("addSpool.cancel")
+    }
+
+    private var saveButton: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            saveTask = Task { await viewModel.saveSpool(afterCreate: onSpoolCreated) }
+        } label: {
+            Text(viewModel.createdSpool == nil ? "Save" : "Retry Link")
+                .foregroundStyle(isSaveDisabled ? Color.pfTextSecondary : Color.pfAccent)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(ActionButtonStyle())
+        .disabled(isSaveDisabled)
+        .accessibilityIdentifier("addSpool.save")
+    }
+
+    private var isSaveDisabled: Bool {
+        !viewModel.isFormValid || viewModel.isSaving || viewModel.didSave
+    }
+
     private var filamentSection: some View {
         Section {
             if viewModel.isFilamentSelectionLocked {
@@ -107,7 +153,7 @@ struct AddSpoolView: View {
                 Toggle("Create New Filament", isOn: $viewModel.isCreatingFilament)
                     .accessibilityIdentifier("addSpool.createFilament")
                 if !viewModel.isCreatingFilament {
-                    Picker("Existing Filament", selection: $viewModel.selectedFilamentId) {
+                    Picker(selection: $viewModel.selectedFilamentId) {
                         Text("Select a filament").tag(Optional<Int>.none)
                         ForEach(viewModel.filaments.filter { $0.id > 0 }) { filament in
                             Text([
@@ -116,7 +162,23 @@ struct AddSpoolView: View {
                             ].compactMap { $0 }.joined(separator: " · "))
                                 .tag(Optional(filament.id))
                         }
+                    } label: {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Existing Filament")
+                                    .font(.body.weight(.medium))
+                                Text(selectedFilamentTitle)
+                                    .font(.body)
+                                    .foregroundStyle(Color.pfTextPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Text("Existing Filament")
+                        }
                     }
+                    .pickerStyle(.navigationLink)
+                    .accessibilityValue(selectedFilamentTitle)
                     .accessibilityIdentifier("addSpool.filament")
                     if let message = viewModel.filamentInventoryMessage {
                         Text(message)
@@ -187,6 +249,17 @@ struct AddSpoolView: View {
 
     private var trimmedMaterial: String {
         viewModel.selectedMaterial.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var selectedFilamentTitle: String {
+        guard let id = viewModel.selectedFilamentId,
+              let filament = viewModel.filaments.first(where: { $0.id == id }) else {
+            return "Select a filament"
+        }
+        return [
+            "#\(filament.id)", filament.name, filament.material,
+            filament.vendor, filament.colorHex
+        ].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var noSuggestionsText: String {
@@ -383,31 +456,42 @@ struct AddSpoolView: View {
     // MARK: - Weight
 
     private var weightSection: some View {
-        Section("Weight") {
-            HStack {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout())
+        return Section("Weight") {
+            layout {
                 Text("Total Weight")
-                Spacer()
-                TextField("grams", value: $viewModel.totalWeightG, format: .number)
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 100)
-                Text("g")
-                    .foregroundStyle(Color.pfTextSecondary)
+                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
+                HStack {
+                    TextField("grams", value: $viewModel.totalWeightG, format: .number)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
+                        .accessibilityLabel("Total weight in grams")
+                    Text("g")
+                        .foregroundStyle(Color.pfTextSecondary)
+                        .accessibilityHidden(true)
+                }
             }
 
-            HStack {
+            layout {
                 Text("Spool Weight")
-                Spacer()
-                TextField("grams", value: $viewModel.spoolWeightG, format: .number)
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 100)
-                Text("g")
-                    .foregroundStyle(Color.pfTextSecondary)
+                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
+                HStack {
+                    TextField("grams", value: $viewModel.spoolWeightG, format: .number)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
+                        .accessibilityLabel("Spool weight in grams")
+                    Text("g")
+                        .foregroundStyle(Color.pfTextSecondary)
+                        .accessibilityHidden(true)
+                }
             }
         }
     }
