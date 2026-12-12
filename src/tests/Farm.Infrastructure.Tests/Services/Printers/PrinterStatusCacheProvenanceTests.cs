@@ -1,13 +1,10 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Dtos.Attention;
+﻿using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Attention;
 using Farm.Infrastructure.Services.Diagnostics;
 using Farm.Infrastructure.Services.Mutations;
 using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Printers;
 

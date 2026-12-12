@@ -1,6 +1,5 @@
 ﻿using Farm.Infrastructure.Network;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 
 namespace Farm.Infrastructure.Tests.Infrastructure;
 

@@ -1,7 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using Farm.Infrastructure;
-using Microsoft.Extensions.Logging;
+﻿using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Printers;
 

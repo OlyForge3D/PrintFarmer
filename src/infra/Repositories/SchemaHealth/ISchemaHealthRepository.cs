@@ -1,7 +1,4 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Repositories.SchemaHealth;
+﻿namespace Farm.Infrastructure.Repositories.SchemaHealth;
 
 /// <summary>
 /// Repository for checking database schema health and table existence.

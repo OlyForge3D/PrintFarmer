@@ -3,7 +3,6 @@ using System.Net.Sockets;
 using System.Text;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
-using FluentAssertions;
 
 namespace Farm.Infrastructure.Tests.Discovery;
 

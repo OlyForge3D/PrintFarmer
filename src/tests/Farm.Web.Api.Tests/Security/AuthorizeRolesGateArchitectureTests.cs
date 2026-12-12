@@ -1,7 +1,6 @@
 ﻿using System.Reflection;
 using Farm.Slicer.Module.Api;
 using Farm.Web.Api.Startup;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Hosting;

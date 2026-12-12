@@ -1,17 +1,8 @@
-﻿using System;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.FileManagement;
-using Farm.Infrastructure.Services.Thumbnails;
-using Farm.Slicer.Module.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Slicer.Module.Services.Rendering;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 

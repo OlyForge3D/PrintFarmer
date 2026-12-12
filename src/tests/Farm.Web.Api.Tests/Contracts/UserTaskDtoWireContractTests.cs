@@ -1,7 +1,6 @@
 ﻿using System.Text.Json;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Tasks;
-using Farm.Testing.Shared;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;

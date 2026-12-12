@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Slicer.Module.Data;

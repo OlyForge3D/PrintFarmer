@@ -1,5 +1,4 @@
-﻿using System.IO;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Queue;
 using Microsoft.EntityFrameworkCore;

@@ -6,7 +6,6 @@ using Farm.Modules.Maintenance.Hubs;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Maintenance.Tests.Hubs;
 

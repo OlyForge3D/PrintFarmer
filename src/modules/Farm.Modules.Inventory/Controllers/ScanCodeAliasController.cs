@@ -1,5 +1,4 @@
 ﻿using System.Security.Claims;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Exceptions;
@@ -7,7 +6,6 @@ using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.Inventory.Controllers;
 

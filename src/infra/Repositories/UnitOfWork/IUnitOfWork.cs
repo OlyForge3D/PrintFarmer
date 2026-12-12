@@ -1,7 +1,4 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Repositories.Cameras;
+﻿using Farm.Infrastructure.Repositories.Cameras;
 using Farm.Infrastructure.Repositories.Folder;
 using Farm.Infrastructure.Repositories.Gcode;
 using Farm.Infrastructure.Repositories.Locations;

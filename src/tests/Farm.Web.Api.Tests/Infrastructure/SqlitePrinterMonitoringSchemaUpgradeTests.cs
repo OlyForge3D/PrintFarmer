@@ -1,6 +1,5 @@
 ﻿using Farm.Infrastructure.Data;
 using Farm.Web.Api.Infrastructure;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;

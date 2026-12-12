@@ -1,11 +1,9 @@
 ﻿using System.Text.Json;
-using System.Text.Json.Nodes;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Modules.Calibration.Contracts;
 using Farm.Modules.Calibration.Services.Calibration;
 using Farm.Slicer.Module.Models;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;

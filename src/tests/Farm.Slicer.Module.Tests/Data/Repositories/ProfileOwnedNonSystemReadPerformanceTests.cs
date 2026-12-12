@@ -1,15 +1,11 @@
 ﻿using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
-using Farm.Infrastructure.PrinterCalibration;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Catalog;
 using Farm.Infrastructure.Services.Gcode;
 using Farm.Slicer.Module.Api.Hubs;
 using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -17,7 +13,6 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 using Xunit.Abstractions;
 
 namespace Farm.Slicer.Module.Tests.Data.Repositories;

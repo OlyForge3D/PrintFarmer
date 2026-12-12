@@ -1,12 +1,8 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Dtos.Assets;
+﻿using Farm.Infrastructure.Dtos.Assets;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Services.Assets;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Web.Api.Controllers;
 

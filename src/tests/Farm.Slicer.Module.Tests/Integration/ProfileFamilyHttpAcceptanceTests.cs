@@ -1,24 +1,13 @@
 ﻿extern alias OrcaWorker;
 
 using System.Net;
-using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
-using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.PrinterCalibration;
-using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Services;
-using Farm.Slicer.Module.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 using WorkerServices = OrcaWorker::Farm.OrcaSlicer.Worker.Services;
 
 namespace Farm.Slicer.Module.Tests.Integration;

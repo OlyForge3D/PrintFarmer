@@ -1,8 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.Diagnostics.CodeAnalysis;
-using System.Text.Json.Serialization;
-using Farm.Infrastructure.Annotations;
-using Farm.Infrastructure.Domain;
+﻿using System.Text.Json.Serialization;
 using Farm.Infrastructure.Services.Printers;
 
 namespace Farm.Infrastructure;

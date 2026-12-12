@@ -1,7 +1,4 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.SchemaHealth;
+﻿namespace Farm.Infrastructure.Services.SchemaHealth;
 
 /// <summary>
 /// Service for checking database schema health and readiness.

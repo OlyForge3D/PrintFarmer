@@ -1,6 +1,5 @@
 ﻿using System.Text.RegularExpressions;
 using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Catalog;
 using Farm.Slicer.Module.Models;
 using Farm.Slicer.Module.Services;

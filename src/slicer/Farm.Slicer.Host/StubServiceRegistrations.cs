@@ -3,7 +3,6 @@ using Farm.Infrastructure.Services.Models;
 using Farm.Infrastructure.Services.Thumbnails;
 using Farm.Slicer.Module.Services;
 using Farm.Slicer.Module.Services.Rendering;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Slicer.Host;
 

@@ -1,6 +1,5 @@
 ﻿using Farm.Infrastructure.Authorization;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Farm.Slicer.Module.Api;
 

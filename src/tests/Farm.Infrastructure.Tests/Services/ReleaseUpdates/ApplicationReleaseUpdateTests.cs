@@ -3,12 +3,10 @@ using System.Text;
 using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Services.Background;
 using Farm.Infrastructure.Services.ReleaseUpdates;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
-using Xunit;
 using Listing = Farm.Infrastructure.Services.ReleaseUpdates.GitHubApplicationReleaseSource.GitHubReleaseListing;
 
 namespace Farm.Infrastructure.Tests.Services.ReleaseUpdates;

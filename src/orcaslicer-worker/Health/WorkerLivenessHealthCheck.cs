@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Telemetry;
-using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Logging;
+﻿using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace Farm.OrcaSlicer.Worker.Health;
 

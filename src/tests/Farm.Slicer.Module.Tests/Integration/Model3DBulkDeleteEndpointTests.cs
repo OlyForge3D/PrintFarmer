@@ -1,14 +1,9 @@
 ﻿using System.Data.Common;
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Farm.Infrastructure.Services.StorageManagement;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Integration;
 

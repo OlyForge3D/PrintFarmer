@@ -1,6 +1,4 @@
-﻿using Microsoft.Extensions.Configuration;
-
-namespace Farm.Infrastructure.Settings;
+﻿namespace Farm.Infrastructure.Settings;
 
 /// <summary>
 /// Lightweight provider for system-level settings that must not require database access.

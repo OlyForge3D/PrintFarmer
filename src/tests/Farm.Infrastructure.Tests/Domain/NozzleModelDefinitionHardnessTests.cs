@@ -1,6 +1,4 @@
 ﻿using Farm.Infrastructure.Domain;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Domain;
 

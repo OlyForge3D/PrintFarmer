@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Dtos;
+﻿using Farm.Infrastructure.Dtos;
 
 namespace Farm.Infrastructure.Services.Tags;
 

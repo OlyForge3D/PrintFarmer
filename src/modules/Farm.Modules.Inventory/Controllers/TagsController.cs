@@ -5,7 +5,6 @@ using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Tags;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.Inventory.Controllers;
 

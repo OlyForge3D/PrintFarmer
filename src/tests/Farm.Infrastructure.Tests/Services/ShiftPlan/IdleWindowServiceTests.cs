@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Mutations;
 using Farm.Infrastructure.Services.Queue;
@@ -8,7 +7,6 @@ using Farm.Infrastructure.Services.ShiftPlan;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.ShiftPlan;
 

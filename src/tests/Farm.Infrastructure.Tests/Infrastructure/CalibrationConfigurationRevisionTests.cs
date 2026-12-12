@@ -1,7 +1,5 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 
 namespace Farm.Infrastructure.Tests.Infrastructure;

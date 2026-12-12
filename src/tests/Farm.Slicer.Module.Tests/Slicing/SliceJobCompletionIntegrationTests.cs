@@ -1,15 +1,5 @@
-﻿using System;
-using System.IO;
-using System.Linq;
-using System.Net.Http;
-using System.Text;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
-using Microsoft.AspNetCore.Mvc.Testing;
+﻿using System.Text;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Slicing;
 

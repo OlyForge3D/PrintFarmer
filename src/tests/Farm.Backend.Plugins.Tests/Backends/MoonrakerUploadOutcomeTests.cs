@@ -8,7 +8,6 @@ using Farm.Backend.Plugin.Moonraker;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Farm.Backend.Plugins.Tests.Backends;

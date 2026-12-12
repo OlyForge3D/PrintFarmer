@@ -1,8 +1,6 @@
 ﻿using System.Text.Json.Serialization;
 using Farm.Infrastructure.Services.Background;
 using Farm.Infrastructure.Services.Interfaces;
-using Farm.Infrastructure.Settings;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Farm.Modules.Observability.Services.Workers;

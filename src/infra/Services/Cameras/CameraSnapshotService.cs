@@ -2,7 +2,6 @@
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Cameras;
 using Farm.Infrastructure.Services.StorageManagement;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Cameras;

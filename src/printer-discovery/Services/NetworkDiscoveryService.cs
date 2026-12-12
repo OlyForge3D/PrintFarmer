@@ -1,8 +1,6 @@
 ﻿using System.Net;
-using System.Net.NetworkInformation;
 using System.Text;
 using System.Text.Json;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Discovery;
 
 namespace PrinterDiscovery.Services;

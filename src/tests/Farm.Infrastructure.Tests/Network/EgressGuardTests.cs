@@ -1,10 +1,8 @@
 ﻿using System.Net;
 using System.Net.Sockets;
 using Farm.Infrastructure.Network;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Network;
 

@@ -1,9 +1,7 @@
 ﻿using System.Security.Claims;
 using Farm.Infrastructure.Authorization;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Security;
 

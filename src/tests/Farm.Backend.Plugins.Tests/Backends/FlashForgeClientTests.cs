@@ -2,9 +2,7 @@
 using Farm.Backend.Plugin.FlashForge;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 

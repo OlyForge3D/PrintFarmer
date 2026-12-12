@@ -1,14 +1,9 @@
 ﻿using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Farm.Slicer.Module.Contracts;
 using Farm.Slicer.Module.HostedServices;
-using Farm.Slicer.Module.Models;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;

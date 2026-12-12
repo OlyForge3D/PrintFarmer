@@ -1,11 +1,7 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos.Auth;
+﻿using Farm.Infrastructure.Dtos.Auth;
 using Farm.Infrastructure.Repositories.PasswordPolicy;
 using Farm.Infrastructure.Services.PasswordPolicy;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests;
 

@@ -1,15 +1,10 @@
 ﻿using System.Net;
-using System.Net.Http;
-using System.Security.Cryptography;
 using System.Text;
-using System.Threading.Tasks;
 using Farm.Slicer.Module.Models;
 using Farm.Slicer.Worker.Core;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Slicing;
 

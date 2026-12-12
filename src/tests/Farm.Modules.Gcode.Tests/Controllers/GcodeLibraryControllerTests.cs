@@ -1,5 +1,4 @@
-﻿using System.IO;
-using Farm.Infrastructure;
+﻿using Farm.Infrastructure;
 using Farm.Modules.Gcode.Controllers;
 using Farm.Modules.Gcode.Services.Gcode;
 using Microsoft.AspNetCore.Hosting;
@@ -7,7 +6,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Gcode.Tests.Controllers;
 

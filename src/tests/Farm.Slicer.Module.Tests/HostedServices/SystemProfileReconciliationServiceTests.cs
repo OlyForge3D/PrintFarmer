@@ -1,19 +1,9 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.PrinterCalibration;
+﻿using Farm.Infrastructure.PrinterCalibration;
 using Farm.Slicer.Module.Api.HostedServices;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Dtos;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.HostedServices;
 

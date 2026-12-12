@@ -1,7 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
-
-namespace Farm.Infrastructure.Discovery;
+﻿namespace Farm.Infrastructure.Discovery;
 
 /// <summary>
 /// Request payload for creating a new printer entry from discovery data.

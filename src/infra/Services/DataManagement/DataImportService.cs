@@ -1,12 +1,10 @@
 ﻿using System.Diagnostics;
 using System.Globalization;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.DataManagement;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Repositories.Printers;
-using Farm.Infrastructure.Services.DataManagement;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Modules.Abstractions.Normalization;
 using Microsoft.EntityFrameworkCore;

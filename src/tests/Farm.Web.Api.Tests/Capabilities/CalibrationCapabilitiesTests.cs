@@ -6,7 +6,6 @@ using Farm.Infrastructure.Security;
 using Farm.Modules.Calibration.Services.Capabilities;
 using Farm.Slicer.Module.Data;
 using Farm.Slicer.Module.Domain;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;

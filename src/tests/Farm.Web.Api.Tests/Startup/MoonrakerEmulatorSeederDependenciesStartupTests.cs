@@ -1,11 +1,9 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Catalog;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Cameras;
-using Farm.Infrastructure.Services.Printers;
 using Farm.Slicer.Module.Data;
 using Farm.Web.Api.Services.Startup;
 using Farm.Web.Api.Startup;
@@ -15,7 +13,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Startup;
 

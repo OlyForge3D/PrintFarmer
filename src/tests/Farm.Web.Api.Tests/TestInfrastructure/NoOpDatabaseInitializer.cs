@@ -1,5 +1,4 @@
-﻿using System.Threading.Tasks;
-using Farm.Infrastructure.Services.DataManagement;
+﻿using Farm.Infrastructure.Services.DataManagement;
 using Farm.Web.Api.Services.Startup;
 using Microsoft.Extensions.Logging;
 

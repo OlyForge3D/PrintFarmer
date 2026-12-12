@@ -1,5 +1,4 @@
-﻿using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Messaging;
+﻿using Farm.Slicer.Module.Messaging;
 
 namespace Farm.Slicer.Module.Tests.SlicerServices.Messaging;
 

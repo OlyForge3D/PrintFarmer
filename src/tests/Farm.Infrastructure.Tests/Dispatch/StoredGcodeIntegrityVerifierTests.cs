@@ -6,7 +6,6 @@ using System.Security.Cryptography;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.StorageManagement;
-using FluentAssertions;
 using Moq;
 
 namespace Farm.Infrastructure.Tests.Dispatch;

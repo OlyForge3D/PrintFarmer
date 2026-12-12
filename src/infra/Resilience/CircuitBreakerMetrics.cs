@@ -1,7 +1,4 @@
-﻿using System.Collections.Concurrent;
-using Farm.Infrastructure.Telemetry;
-
-namespace Farm.Infrastructure;
+﻿namespace Farm.Infrastructure;
 
 public record CircuitBreakerMetrics
 {

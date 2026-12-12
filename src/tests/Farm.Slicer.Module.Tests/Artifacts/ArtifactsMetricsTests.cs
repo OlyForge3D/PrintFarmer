@@ -1,20 +1,8 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Diagnostics.Metrics;
-using System.IO;
-using System.Linq;
+﻿using System.Diagnostics.Metrics;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Settings;
-using Farm.Slicer.Module.Services;
 using Farm.Slicer.Module.Services.Metrics;
-using Farm.Slicer.Module.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Artifacts;
 

@@ -1,13 +1,7 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Catalog;
+﻿using Farm.Infrastructure.Services.Catalog;
 using Farm.Infrastructure.Services.Tasks;
 using Farm.Slicer.Module.Api.HostedServices;
 using Farm.Slicer.Module.Api.Repositories;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;

@@ -1,5 +1,4 @@
 ﻿using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
 
 namespace Farm.Infrastructure.Dtos.PrintQueue;
 

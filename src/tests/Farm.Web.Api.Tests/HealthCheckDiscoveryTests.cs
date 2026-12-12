@@ -1,12 +1,9 @@
-﻿using System.Net;
-using Farm.Infrastructure;
+﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Interfaces;
-using Farm.Infrastructure.Services.Startup;
 using Farm.Infrastructure.Settings;
 using Farm.Web.Api.Health;
-using Farm.Web.Api.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;

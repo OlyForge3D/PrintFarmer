@@ -6,7 +6,6 @@ using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Services.OperatorFeatures;
 using Farm.Modules.Maintenance.Controllers.Requests;
 using Farm.Modules.Maintenance.DTOs;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;

@@ -1,8 +1,6 @@
 ﻿using Farm.Web.Api.Infrastructure;
 using Fido2NetLib;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Startup;
 

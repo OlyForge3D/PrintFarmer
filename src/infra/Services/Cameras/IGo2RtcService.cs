@@ -1,8 +1,4 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.Cameras;
+﻿namespace Farm.Infrastructure.Services.Cameras;
 
 /// <summary>
 /// Manages go2rtc stream registration for RTSP cameras.

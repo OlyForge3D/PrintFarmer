@@ -5,8 +5,6 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.NfcDevices;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.SignalR;
-using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
@@ -14,7 +12,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Nfc;
 

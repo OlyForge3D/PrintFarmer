@@ -1,5 +1,4 @@
-﻿using System.Diagnostics;
-using System.Diagnostics.Metrics;
+﻿using System.Diagnostics.Metrics;
 using Farm.Infrastructure.Services.Queue;
 
 namespace Farm.Web.Api.Telemetry;

@@ -7,7 +7,6 @@ using Farm.Infrastructure.Services.FailureDetection;
 using Farm.Infrastructure.Settings;
 using Farm.Web.Api.Health;
 using Farm.Web.Api.Startup;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;

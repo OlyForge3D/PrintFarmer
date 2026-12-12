@@ -1,7 +1,6 @@
 ﻿using System.Text.Json;
 using Farm.Slicer.Module.Dtos;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.OrcaSlicer.Worker.Services;
 

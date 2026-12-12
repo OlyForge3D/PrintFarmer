@@ -1,6 +1,4 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Dtos.Auth;
+﻿using Farm.Infrastructure.Dtos.Auth;
 using Farm.Infrastructure.Services.PasswordPolicy;
 using Farm.Modules.Identity.Controllers;
 using Microsoft.AspNetCore.Mvc;

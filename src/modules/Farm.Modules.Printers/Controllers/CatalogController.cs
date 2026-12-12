@@ -1,14 +1,11 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Authorization;
+﻿using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Exceptions;
-using Farm.Infrastructure.Normalization;
 using Farm.Modules.Printers.Controllers.Requests;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.Printers.Controllers;
 

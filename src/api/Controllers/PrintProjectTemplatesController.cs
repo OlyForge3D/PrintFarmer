@@ -2,7 +2,6 @@
 using Farm.Infrastructure.Services.Projects;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Web.Api.Controllers;
 

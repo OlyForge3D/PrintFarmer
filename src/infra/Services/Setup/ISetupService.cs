@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Setup;
+﻿using Farm.Infrastructure.Contracts.Setup;
 
 namespace Farm.Infrastructure.Services.Setup;
 

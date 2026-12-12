@@ -7,7 +7,6 @@ using Farm.Modules.Calibration.Services.Calibration;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Net.Http.Headers;
 
 namespace Farm.Modules.Calibration.Controllers;
 

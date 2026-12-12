@@ -2,7 +2,6 @@
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Services.Startup;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;

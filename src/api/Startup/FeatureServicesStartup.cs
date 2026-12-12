@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Data;
-using Farm.Web.Api.Middleware;
-using Farm.Web.Api.Services;
+﻿using Farm.Web.Api.Middleware;
 
 namespace Farm.Web.Api.Startup;
 

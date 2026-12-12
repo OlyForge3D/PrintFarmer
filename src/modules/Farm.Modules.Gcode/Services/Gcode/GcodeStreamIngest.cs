@@ -1,5 +1,4 @@
-﻿using System;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 
 namespace Farm.Modules.Gcode.Services.Gcode;
 

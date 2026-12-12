@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Modules.Calibration.Startup;
+﻿using Farm.Modules.Calibration.Startup;
 using Farm.Slicer.Module;
 using Farm.Slicer.Module.Data.Repositories;
 using Farm.Slicer.Module.Services;

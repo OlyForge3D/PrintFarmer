@@ -5,7 +5,6 @@ using Farm.Modules.Printers.Controllers;
 using Farm.Modules.Printers.Controllers.Requests;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Printers.Tests.Controllers;
 

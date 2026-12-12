@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // </copyright>
 
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Domain;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;

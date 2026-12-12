@@ -8,7 +8,6 @@ using Farm.Infrastructure.Services.Setup;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 

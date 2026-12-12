@@ -1,6 +1,4 @@
-﻿using Xunit;
-
-namespace Farm.Modules.Printers.Tests.Controllers;
+﻿namespace Farm.Modules.Printers.Tests.Controllers;
 
 internal sealed class DirectControlTestClock : TimeProvider
 {

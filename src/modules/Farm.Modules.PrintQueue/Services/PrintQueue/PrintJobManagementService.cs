@@ -4,7 +4,6 @@ using System.Data;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Repositories.Queue;

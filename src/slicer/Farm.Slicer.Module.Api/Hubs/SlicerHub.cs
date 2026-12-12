@@ -1,6 +1,5 @@
 ﻿using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Security;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 

@@ -1,7 +1,4 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Authorization;
+﻿using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Security;
 using Farm.Modules.Calibration.Controllers;
 using Farm.Modules.Calibration.Services.Calibration;

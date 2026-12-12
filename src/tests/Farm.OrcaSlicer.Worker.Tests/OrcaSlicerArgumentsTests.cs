@@ -1,5 +1,4 @@
-﻿using Farm.OrcaSlicer.Worker.Services;
-using Farm.Slicer.Module.Models;
+﻿using Farm.Slicer.Module.Models;
 using FluentAssertions;
 using Xunit;
 using static Farm.OrcaSlicer.Worker.Services.OrcaSlicingPipelineService;

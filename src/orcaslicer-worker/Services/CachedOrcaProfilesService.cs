@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Farm.Slicer.Module.Dtos;
 using Farm.Slicer.Worker.Core;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.OrcaSlicer.Worker.Services;
 

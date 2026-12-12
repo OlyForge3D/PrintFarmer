@@ -1,6 +1,5 @@
 ﻿using System.Reflection;
 using Farm.Modules.Calibration.Services.Calibration;
-using FluentAssertions;
 
 namespace Farm.Modules.Calibration.Tests.Calibration;
 

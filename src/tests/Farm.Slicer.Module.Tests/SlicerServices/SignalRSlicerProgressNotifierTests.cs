@@ -1,7 +1,5 @@
 ﻿using Farm.Slicer.Module.Api.Hubs;
 using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Models;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;

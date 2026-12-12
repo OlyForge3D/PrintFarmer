@@ -6,7 +6,6 @@ global using Farm.Infrastructure.Domain;
 global using Farm.Infrastructure.Dtos;
 global using Farm.Infrastructure.Services;
 // Settings abstractions
-global using Farm.Settings;
 global using Farm.Slicer.Module.Contracts;
 global using Farm.Slicer.Module.Data;
 global using Farm.Slicer.Module.Data.Repositories;

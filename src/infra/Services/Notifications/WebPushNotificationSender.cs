@@ -1,5 +1,4 @@
 ﻿using System.Net;
-using Farm.Infrastructure.Domain.Notifications;
 using Microsoft.Extensions.Logging;
 using WebPush;
 using DomainPushSubscription = Farm.Infrastructure.Domain.Notifications.PushSubscription;

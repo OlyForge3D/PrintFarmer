@@ -1,7 +1,6 @@
 ﻿using System.Globalization;
 using System.IO.Compression;
 using System.Text.RegularExpressions;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.OrcaSlicer.Worker.Services.Calibration;
 

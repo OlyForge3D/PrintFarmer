@@ -1,14 +1,7 @@
-﻿using System;
-using System.Net.Http;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Api.Controllers.Slicing;
-using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Services;
+﻿using Farm.Slicer.Module.Api.Controllers.Slicing;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Controllers;
 

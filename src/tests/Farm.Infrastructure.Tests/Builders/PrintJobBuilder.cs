@@ -1,6 +1,4 @@
-﻿using System;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Tests.Builders;
 

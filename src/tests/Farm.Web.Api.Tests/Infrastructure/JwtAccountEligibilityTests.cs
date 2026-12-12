@@ -22,7 +22,6 @@ using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Infrastructure;
 

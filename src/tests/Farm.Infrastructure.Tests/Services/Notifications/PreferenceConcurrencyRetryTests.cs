@@ -1,13 +1,11 @@
 ﻿using System.Reflection;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Services.Notifications;
-using FluentAssertions;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Notifications;
 

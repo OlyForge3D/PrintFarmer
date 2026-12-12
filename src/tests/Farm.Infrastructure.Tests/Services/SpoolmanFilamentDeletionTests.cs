@@ -4,10 +4,8 @@ using System.Text.Json;
 using Farm.Infrastructure.Exceptions;
 using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Settings;
-using Farm.Web.Api.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services;
 

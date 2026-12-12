@@ -6,7 +6,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
-using Xunit;
 using DeterministicDiscoveryFixtureProvider =
     PrinterDiscoveryRef::PrinterDiscovery.Services.DeterministicDiscoveryFixtureProvider;
 using DeterministicDiscoveryFixtureSettings =

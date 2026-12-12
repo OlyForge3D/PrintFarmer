@@ -1,10 +1,8 @@
-﻿using System.Net.Http.Json;
-using System.Text.Json;
+﻿using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Dtos;
 using Farm.Slicer.Module.Services;
 using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Slicer.Host.Services;
 

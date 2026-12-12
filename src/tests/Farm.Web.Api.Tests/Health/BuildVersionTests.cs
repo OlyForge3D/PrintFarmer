@@ -1,5 +1,4 @@
 ﻿using Farm.Web.Api.Health;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Health;
 

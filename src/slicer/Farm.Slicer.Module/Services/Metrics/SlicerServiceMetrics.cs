@@ -1,6 +1,5 @@
 ﻿using System.Diagnostics;
 using System.Diagnostics.Metrics;
-using System.Threading;
 
 namespace Farm.Slicer.Module.Services.Metrics;
 

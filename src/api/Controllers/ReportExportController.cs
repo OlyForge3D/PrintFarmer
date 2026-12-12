@@ -1,7 +1,5 @@
-﻿using Farm.Infrastructure.Dtos;
-using Farm.Infrastructure.Services.Statistics;
+﻿using Farm.Infrastructure.Services.Statistics;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Farm.Web.Api.Controllers;

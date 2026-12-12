@@ -1,6 +1,5 @@
 ﻿using System.Text.Json.Serialization;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Cameras;
 
 namespace Farm.Infrastructure;
 

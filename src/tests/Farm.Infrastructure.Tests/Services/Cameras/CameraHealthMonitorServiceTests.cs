@@ -1,6 +1,4 @@
-﻿using System;
-using Farm.Infrastructure.Services.Cameras;
-using Xunit;
+﻿using Farm.Infrastructure.Services.Cameras;
 
 namespace Farm.Infrastructure.Tests.Services.Cameras;
 

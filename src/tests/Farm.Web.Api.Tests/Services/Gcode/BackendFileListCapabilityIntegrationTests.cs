@@ -1,11 +1,5 @@
-﻿using System;
-using System.Collections.Generic;
-using Farm.Backend.Plugin.Core;
-using Farm.Backend.Plugin.Moonraker;
-using Farm.Backend.Plugin.OctoPrint;
+﻿using Farm.Backend.Plugin.Core;
 using Farm.Backend.Plugin.PrusaLink;
-using Farm.Backend.Plugin.Sdcp;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Contracts.Printers.Moonraker;
 using Farm.Infrastructure.Contracts.Printers.OctoPrint;
@@ -14,7 +8,6 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Gcode;
 

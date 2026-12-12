@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Contracts.Auth;
+﻿using Farm.Infrastructure.Contracts.Auth;
 using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Repositories.Users;

@@ -2,7 +2,6 @@
 using Farm.Infrastructure.Dtos;
 using Farm.Modules.Calibration.Services.Capabilities;
 using Farm.Modules.Calibration.Services.Gcode;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;

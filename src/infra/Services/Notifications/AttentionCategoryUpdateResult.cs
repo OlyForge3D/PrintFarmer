@@ -1,6 +1,4 @@
-﻿using System.Collections.Generic;
-
-namespace Farm.Infrastructure.Services.Notifications;
+﻿namespace Farm.Infrastructure.Services.Notifications;
 
 /// <summary>
 /// Typed outcome envelope returned by

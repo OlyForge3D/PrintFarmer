@@ -1,15 +1,8 @@
 ﻿using System.Data.Common;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Tags;
 using Farm.Infrastructure.Services.FileManagement;
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;

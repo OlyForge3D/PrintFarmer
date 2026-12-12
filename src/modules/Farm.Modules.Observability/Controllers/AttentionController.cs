@@ -1,6 +1,4 @@
 ﻿using System.Globalization;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Attention;
 using Farm.Infrastructure.Services.OperatorFeatures;
@@ -8,7 +6,6 @@ using Farm.Web.Api.Infrastructure.OperatorFeatures;
 using Farm.Web.Api.Infrastructure.PartsInventory;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.Observability.Controllers;
 

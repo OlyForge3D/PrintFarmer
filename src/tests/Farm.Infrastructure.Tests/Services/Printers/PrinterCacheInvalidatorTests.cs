@@ -1,9 +1,5 @@
-﻿using System;
-using System.Collections.Generic;
-using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
+﻿using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Printers;
 

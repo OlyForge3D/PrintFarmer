@@ -1,7 +1,4 @@
-﻿using Farm.Slicer.Module.Services;
-using FluentAssertions;
-
-namespace Farm.Slicer.Module.Tests.Services;
+﻿namespace Farm.Slicer.Module.Tests.Services;
 
 public sealed class OrcaSlicerProfileCompatibilityTests
 {

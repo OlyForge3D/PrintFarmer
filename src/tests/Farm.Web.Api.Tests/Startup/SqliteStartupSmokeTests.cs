@@ -1,7 +1,6 @@
 ﻿using System.Net;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Services.Startup;
-using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;

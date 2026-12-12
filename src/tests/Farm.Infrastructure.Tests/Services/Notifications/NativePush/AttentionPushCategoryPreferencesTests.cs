@@ -1,7 +1,5 @@
 ﻿using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Notifications.NativePush;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Notifications.NativePush;
 
