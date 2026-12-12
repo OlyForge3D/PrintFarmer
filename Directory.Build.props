@@ -127,7 +127,7 @@
       IDISP025: Seal class with no virtual dispose (intentional design)
       
       === Sonar Specific ===
-      S125: Remove commented code (commented for reference/docs)
+      S125: Avoid false positives on explanatory prose; commented-out code is not permitted
       S3260: Private classes should be sealed (internal classes)
       S3267: Use Where LINQ (explicit loops preferred sometimes)
       S4136: Method overloads should be adjacent (logical grouping preferred)
