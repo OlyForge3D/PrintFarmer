@@ -22,7 +22,7 @@ public sealed class VirtualFileSystemDirectoryTests
         fs.CreateDirectory("gcodes", "empty-dir").Should().Be(DirectoryCreateResult.Created);
 
         fs.DirectoryExists("gcodes", "empty-dir").Should().BeTrue();
-        (IReadOnlyList<string> dirs, IReadOnlyList<VirtualFile> files) = fs.ListDirectory("gcodes", string.Empty);
+        (IReadOnlyList<string> dirs, _) = fs.ListDirectory("gcodes", string.Empty);
         dirs.Should().Contain("empty-dir");
 
         (IReadOnlyList<string> childDirs, IReadOnlyList<VirtualFile> childFiles) = fs.ListDirectory("gcodes", "empty-dir");

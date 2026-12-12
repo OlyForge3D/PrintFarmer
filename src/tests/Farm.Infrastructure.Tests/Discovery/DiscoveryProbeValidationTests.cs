@@ -853,11 +853,9 @@ public class DiscoveryProbeValidationTests
     {
         private readonly HttpListener _listener;
         private Task? _worker;
-        private readonly int _port;
 
         public LoopbackServerOnPort(int port)
         {
-            _port = port;
             _listener = new HttpListener();
             _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         }

@@ -9397,7 +9397,6 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         };
         db.Spools.Add(spool);
 
-        Guid snapshotId = Guid.NewGuid();
         db.CalibrationProjects.Add(new CalibrationProject
         {
             Id = gcode.CalibrationProjectId!.Value,

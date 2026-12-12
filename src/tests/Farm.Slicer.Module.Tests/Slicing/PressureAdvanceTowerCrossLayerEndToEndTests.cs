@@ -58,7 +58,7 @@ public sealed class PressureAdvanceTowerCrossLayerEndToEndTests : IAsyncDisposab
 
         // --- Stage 1: submit through the real SliceJobController, backed by a real EF Core
         // repository (not a mock) so the resulting SliceJob is genuinely persisted. ---
-        SliceJobController controller = CreateController(context, out Guid userId);
+        SliceJobController controller = CreateController(context, out _);
         var request = new SubmitSliceJobRequest
         {
             SlicerEngine = SlicerEngineType.OrcaSlicer,

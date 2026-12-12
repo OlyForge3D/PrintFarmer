@@ -13,13 +13,11 @@ public class ConnectionDiagnosticsControllerTests
 {
     private readonly Mock<ILogger<ConnectionDiagnosticsController>> _loggerMock;
     private readonly List<Mock<IPrinterConnectionHealthProvider>> _providerMocks;
-    private readonly ConnectionDiagnosticsController _controller;
 
     public ConnectionDiagnosticsControllerTests()
     {
         _loggerMock = new Mock<ILogger<ConnectionDiagnosticsController>>();
         _providerMocks = new List<Mock<IPrinterConnectionHealthProvider>>();
-        _controller = CreateController();
     }
 
     private ConnectionDiagnosticsController CreateController(params Mock<IPrinterConnectionHealthProvider>[] providers)

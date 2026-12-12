@@ -676,9 +676,8 @@ app.MapPost("/api/network-discovery/settings/validate", [RequirePermission("netw
 app.MapPost("/api/network-discovery/auto-detect", [RequirePermission("network_discovery", "admin")] () => ProgramHelpers.AutoDetectNetworkRanges());
 app.MapPost("/api/network-discovery/settings/apply-env", [RequirePermission("network_discovery", "admin")] ([FromServices] ISettingsService settingsService) =>
 {
-    // Allows re-applying environment driven defaults from DISCOVERY_RANGES / DISCOVERY_PORTS
+    // Allows re-applying environment-driven defaults from DISCOVERY_RANGES.
     string? rangesEnv = Environment.GetEnvironmentVariable("DISCOVERY_RANGES");
-    string? portsEnv = Environment.GetEnvironmentVariable("DISCOVERY_PORTS");
     NetworkDiscoverySettings current = settingsService.Get<NetworkDiscoverySettings>() ?? new NetworkDiscoverySettings();
 
     if (!string.IsNullOrWhiteSpace(rangesEnv))

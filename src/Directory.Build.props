@@ -68,13 +68,13 @@
     <!-- Collections & LINQ -->
     <!-- CA1860/CA1869/CA1850/CA1872/S6602/S6605: Minor optimizations -->
     <!-- Code Style -->
-    <!-- CA1861/S1066/S3358/S1125/S1481/S2139/S2325/S1135: Readability preferences -->
+    <!-- CA1861/S1066/S3358/S1125/S2139/S2325/S1135: Readability preferences -->
     <!-- DTO/Model Properties -->
     <!-- CA1819/CA2227/CA1002/CA1805: DTOs need arrays and setters for JSON -->
     <!-- Naming Conventions -->
     <!-- CA1716/CA1707/CA1711/CA1847: Intentional deviations for clarity -->
     <!-- Sonar Specific -->
-    <!-- S125/S3260/S3267/S4136/S4487/S1450/S1854/S3881/S6603: Design choices -->
+    <!-- S125/S3260/S3267/S4136/S1450/S1854/S3881/S6603: Design choices -->
     <!-- StyleCop Documentation (SA16xx): Documentation rules - prioritize code quality over verbose XML docs -->
     <!-- SA1611: Parameter documentation missing - code should be self-documenting -->
     <!-- SA1615: Return value documentation missing - method names indicate return -->

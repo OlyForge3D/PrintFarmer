@@ -21,7 +21,7 @@ public sealed class PrintersServiceFirmwareRefreshTests
     {
         await using AppDbContext db = CreateDbContext();
         Printer printer = CreatePrinter();
-        var unitOfWork = CreateUnitOfWork(printer, out Mock<IPrintersRepository> repository);
+        var unitOfWork = CreateUnitOfWork(printer, out _);
         PrintersService service = CreateService(db, unitOfWork.Object);
 
         DiscoveredPrinterDto discovered = new() { FirmwareFamily = null };

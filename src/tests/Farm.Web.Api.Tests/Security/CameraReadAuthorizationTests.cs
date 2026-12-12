@@ -135,7 +135,7 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
     [MemberData(nameof(RestrictedCameraIdEndpoints))]
     public async Task PerCameraEndpoint_CrossGroupCallerDenied_Returns404(string suffix)
     {
-        (Guid printerId, Guid cameraId, Guid standaloneCameraId) = await SeedRestrictedFixtureAsync();
+        (_, Guid cameraId, _) = await SeedRestrictedFixtureAsync();
         using HttpClient client = CreateForeignRoleClient();
 
         HttpResponseMessage response = await client.GetAsync(BuildCameraUrl(cameraId, suffix));
@@ -190,7 +190,7 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
     [MemberData(nameof(RestrictedCameraIdEndpoints))]
     public async Task PerCameraEndpoint_MatchingRoleCaller_IsNotDeniedByGroupCheck(string suffix)
     {
-        (Guid printerId, Guid cameraId, Guid allowedRoleId) = await SeedRestrictedFixtureWithRoleAsync();
+        (_, Guid cameraId, Guid allowedRoleId) = await SeedRestrictedFixtureWithRoleAsync();
         using HttpClient client = await CreateClientWithRoleAsync(allowedRoleId);
 
         HttpResponseMessage response = await client.GetAsync(BuildCameraUrl(cameraId, suffix));
@@ -253,7 +253,7 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
     [MemberData(nameof(RestrictedCameraIdEndpoints))]
     public async Task PerCameraEndpoint_FarmAdmin_BypassesGroupCheck(string suffix)
     {
-        (Guid printerId, Guid cameraId, _) = await SeedRestrictedFixtureAsync();
+        (_, Guid cameraId, _) = await SeedRestrictedFixtureAsync();
         using HttpClient client = CreateAdminClient();
 
         HttpResponseMessage response = await client.GetAsync(BuildCameraUrl(cameraId, suffix));
@@ -715,7 +715,6 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
     {
         await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        DateTime now = DateTime.UtcNow;
         var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = $"Open maker {Guid.NewGuid():N}" };
         var model = new PrinterModel { Id = Guid.NewGuid(), ManufacturerId = manufacturer.Id, Name = $"Open model {Guid.NewGuid():N}" };
         var zeroAclGroup = new PrinterGroup { Id = Guid.NewGuid(), Name = $"Zero ACL group {Guid.NewGuid():N}" };

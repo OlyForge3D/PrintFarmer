@@ -563,8 +563,8 @@ public class JobQueueControllerChangesBatchedAuthorizationTests
             _,
             _,
             _,
-            Guid accessiblePrinterId,
-            Guid deniedPrinterId,
+            _,
+            _,
             _,
             _) = await SeedScenarioAsync();
 

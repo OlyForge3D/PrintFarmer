@@ -470,7 +470,6 @@ public sealed class CameraProxyEgressGuardTests
     {
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _cts = new();
-        private readonly Task _acceptLoop;
         private int _connectionCount;
         private string? _lastRequestHost;
 
@@ -478,7 +477,7 @@ public sealed class CameraProxyEgressGuardTests
         {
             _listener = new TcpListener(bindAddress, 0);
             _listener.Start();
-            _acceptLoop = AcceptLoopAsync(respondSuccessfully, _cts.Token);
+            _ = AcceptLoopAsync(respondSuccessfully, _cts.Token);
         }
 
         public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;

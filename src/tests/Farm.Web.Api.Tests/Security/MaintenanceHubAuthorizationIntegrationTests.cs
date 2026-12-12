@@ -88,7 +88,7 @@ public sealed class MaintenanceHubAuthorizationIntegrationTests : IAsyncLifetime
         // "maintenancecompleted" broadcast (a controller-driven path, not the alert-engine path
         // covered above) previously targeted the farm-only group. This exercises the real HTTP
         // controller endpoint end-to-end, not just the engine/notifier services directly.
-        (Guid printerId, Guid alertId, Guid includedUserId, Guid excludedUserId) = await SeedAsync();
+        (Guid printerId, _, Guid includedUserId, Guid excludedUserId) = await SeedAsync();
 
         await using HubConnection excludedConnection = CreateConnection(excludedUserId, roles: "operator");
         await using HubConnection includedConnection = CreateConnection(includedUserId, roles: "operator");

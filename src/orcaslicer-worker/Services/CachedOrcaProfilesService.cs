@@ -56,7 +56,7 @@ public sealed class CachedOrcaProfilesService : ISlicerProfilesService, IAsyncDi
             Environment.GetEnvironmentVariable("PROFILE_CACHE_PATH") ?? "/app/cache",
             "orcaslicer-profiles.db");
 
-        _cacheDb = new ProfileCacheDb(logger, actualDbPath);
+        _cacheDb = new ProfileCacheDb(actualDbPath);
     }
 
     /// <summary>

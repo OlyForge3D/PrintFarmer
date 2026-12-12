@@ -22,19 +22,15 @@ namespace Farm.Web.Api.Tests;
 /// </summary>
 public class HealthCheckDiscoveryTests
 {
-    private readonly Mock<AppDbContext> _mockDbContext;
     private readonly Mock<IHttpClientFactory> _mockHttpClientFactory;
     private readonly Mock<ILogger<ComprehensiveHealthCheck>> _mockLogger;
-    private readonly Mock<ISettingsService> _mockSettingsService;
     private readonly Mock<IHostEnvironment> _mockHostEnvironment;
     private readonly Mock<ISpoolmanService> _mockSpoolmanService;
 
     public HealthCheckDiscoveryTests()
     {
-        _mockDbContext = new Mock<AppDbContext>();
         _mockHttpClientFactory = new Mock<IHttpClientFactory>();
         _mockLogger = new Mock<ILogger<ComprehensiveHealthCheck>>();
-        _mockSettingsService = new Mock<ISettingsService>();
         _mockHostEnvironment = new Mock<IHostEnvironment>();
         _mockSpoolmanService = new Mock<ISpoolmanService>();
 
@@ -433,7 +429,7 @@ public class HealthCheckDiscoveryTests
         SpoolmanConfigDto invalidConfig = new SpoolmanConfigDto("not-a-valid-uri");
 
         // Act
-        bool isValidUri = Uri.TryCreate(invalidConfig.BaseUrl, UriKind.Absolute, out Uri? uri);
+        bool isValidUri = Uri.TryCreate(invalidConfig.BaseUrl, UriKind.Absolute, out _);
 
         // Assert
         _ = isValidUri.Should().BeFalse("Invalid URI should not parse");

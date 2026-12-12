@@ -59,7 +59,7 @@ public class SpoolmanService(HttpClient http, ISettingsService settingsService, 
             raw = "http://" + raw;
         }
 
-        if (!Uri.TryCreate(raw, UriKind.Absolute, out Uri? baseUri))
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out _))
         {
             return new SpoolmanProbeResult(false, Message: "Invalid URL");
         }

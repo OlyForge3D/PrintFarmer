@@ -484,7 +484,7 @@ dotnet_diagnostic.S3267.severity = suggestion
 # Other Low-Priority Style Suppressions
 # Rationale: Remaining rules are cosmetic / low-risk and create noise during higher-priority remediation.
 # They can be re-enabled in a later polishing phase.
-dotnet_diagnostic.S125.severity = warning   # Commented out code
+dotnet_diagnostic.S125.severity = none      # Commented out code (false positives on explanatory comments)
 dotnet_diagnostic.S1135.severity = none     # TODO comments
 dotnet_diagnostic.CA1711.severity = none    # Naming suffix preferences
 dotnet_diagnostic.CA2227.severity = none    # Collection properties settable (acceptable in DTOs / binding models)

@@ -293,7 +293,7 @@ public sealed class OrcaBundleParsingService : IOrcaBundleParsingService
     // Helper methods to extract values with multiple key aliases
     private string? GetStringValue(JsonObject obj, params string[] keys)
     {
-        foreach ((bool found, string? value) in keys
+        foreach ((_, string? value) in keys
             .Select(key => TryGetStringValue(obj, key))
             .Where(result => result.found))
         {

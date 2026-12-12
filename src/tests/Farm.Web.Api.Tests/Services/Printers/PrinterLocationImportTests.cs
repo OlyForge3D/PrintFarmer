@@ -2,7 +2,6 @@
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Locations;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Web.Api.Tests.TestInfrastructure;
 using Microsoft.EntityFrameworkCore;
@@ -21,7 +20,6 @@ public class PrinterLocationImportTests : IAsyncLifetime
     private readonly CustomWebApplicationFactory _factory;
     private AsyncServiceScope _scope;
     private IPrintersService _printersService = null!;
-    private ILocationService _locationService = null!;
     private AppDbContext _dbContext = null!;
     private Location _testLocation1 = null!;
     private Location _testLocation2 = null!;
@@ -38,7 +36,6 @@ public class PrinterLocationImportTests : IAsyncLifetime
         _scope = _factory.Services.CreateAsyncScope();
         _dbContext = _scope.ServiceProvider.GetRequiredService<AppDbContext>();
         _printersService = _scope.ServiceProvider.GetRequiredService<IPrintersService>();
-        _locationService = _scope.ServiceProvider.GetRequiredService<ILocationService>();
         _sensitiveDataProtector = _scope.ServiceProvider.GetRequiredService<Farm.Infrastructure.Services.Security.ISensitiveDataProtector>();
 
         // Create test locations - use unique IDs to avoid conflicts

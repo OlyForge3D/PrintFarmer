@@ -1286,7 +1286,7 @@ public class JobQueueController(
             });
         }
 
-        if (!PrintFarmerPermissions.TryGetUserId(User, out Guid userId))
+        if (!PrintFarmerPermissions.TryGetUserId(User, out _))
         {
             logger.LogWarning("AcknowledgeBedClear denied: unable to resolve user identity.");
             return StatusCode(
