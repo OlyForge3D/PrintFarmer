@@ -203,6 +203,7 @@ these documented owners:
 | `features/auto-dispatch/pages/AutoDispatchDashboardPage.tsx` | `Sort by` | Sorting changes result order, not the result set. |
 | `features/printers/pages/PrintersPage.tsx` | `Sort by` | Sorting changes result order, not the result set. |
 | `features/queue/components/HistoryFiltersBar.tsx` | `Sort by` | Sorting changes result order, not the result set. |
+| `features/queue/components/DispatchLogTab.tsx` | `Sort dispatch events` | Sorting changes result order, not the result set. |
 | `features/queue/components/QueueFiltersBar.tsx` | `Sort by` | Sorting changes result order, not the result set. |
 | `features/fileBrowser/components/FileBrowserToolbar.tsx` | `Search`, `Sort` | Primary search and sorting controls for file browsing. |
 | `features/fileBrowser/components/FileBrowser.tsx` | `Folders` | Folder navigation toggle; not a result-set filter. |

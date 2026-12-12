@@ -1,12 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState, type ReactNode } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Alert } from "@/common/components/ui/Alert";
 import { Badge } from "@/common/components/ui/Badge";
 import { Toolbar, RefreshButton, Pagination } from "@/common/components/ui/toolbar";
 import { Spinner } from "@/common/components/ui/Spinner";
+import { Button } from "@/common/components/ui/Button";
+import { Select } from "@/common/components/ui/Select";
+import { TableHeaderCell, SortIndicator } from "@/common/components/ui/Table";
+import { nextTableSort, type SortState } from "@/common/hooks/useTableSort";
 import { apiClient } from "@/services/api";
-import type { DispatchHistoryDto, DispatchHistoryPageDto } from "@/types/api";
 
 const PAGE_SIZE = 25;
+type SortColumn = "time" | "job" | "printer" | "action" | "score";
+const SORT_COLUMNS = { time: "Time", job: "Job", printer: "Printer", action: "Action", score: "Score" } as const;
 
 function actionBadgeVariant(action: string): "success" | "default" | "warning" | "error" {
   switch (action) {
@@ -28,88 +34,112 @@ function formatTimestamp(iso: string): string {
   });
 }
 
-export default function DispatchLogTab({ dateFrom, dateTo }: { dateFrom: Date | null; dateTo: Date | null }) {
-  const [items, setItems] = useState<DispatchHistoryDto[]>([]);
-  const [totalCount, setTotalCount] = useState(0);
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
+export default function DispatchLogTab({ dateFrom, dateTo, dateControls }: {
+  dateFrom: Date | null;
+  dateTo: Date | null;
+  dateControls?: ReactNode;
+}) {
+  const rangeKey = `${dateFrom?.toISOString() ?? ""}:${dateTo?.toISOString() ?? ""}`;
+  const [pagination, setPagination] = useState({ page: 1, rangeKey });
+  const page = pagination.rangeKey === rangeKey ? pagination.page : 1;
+  const [sortState, setSortState] = useState<SortState<SortColumn>>({ column: null, direction: null });
+  const sortBy = sortState.column ?? "time";
+  const sortDirection = sortState.direction ?? "desc";
+  const { data, isFetching: loading, error, refetch } = useQuery({
+    queryKey: ["dispatch-history", rangeKey, page, sortBy, sortDirection],
+    queryFn: () => apiClient.getDispatchHistory(
+      page, PAGE_SIZE, dateFrom ?? undefined, dateTo ?? undefined, sortBy, sortDirection,
+    ),
+    placeholderData: keepPreviousData,
+  });
+  const items = data?.items ?? [];
+  const totalCount = data?.totalCount ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
-
-  const fetchData = useCallback(async (p: number) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data: DispatchHistoryPageDto = await apiClient.getDispatchHistory(
-        p,
-        PAGE_SIZE,
-        dateFrom ?? undefined,
-        dateTo ?? undefined,
-      );
-      setItems(data.items);
-      setTotalCount(data.totalCount);
-      setPage(data.page);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load dispatch history");
-    } finally {
-      setLoading(false);
-    }
-  }, [dateFrom, dateTo]);
-
-  useEffect(() => {
-    setPage(1);
-    fetchData(1);
-  }, [fetchData]); // re-fetch whenever dateFrom/dateTo change (fetchData dep)
-
-
-  if (loading && items.length === 0) {
-    return (
-      <div className="flex justify-center items-center p-12">
-        <Spinner size="lg" />
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="p-4">
-        <Alert variant="error" title="Error loading dispatch log">
-          {error}
-        </Alert>
-      </div>
-    );
-  }
-
-  if (totalCount === 0 && !loading) {
-    return (
-      <div className="p-8 text-center text-pf-text-secondary">
-        No dispatch history yet. Jobs will appear here when auto-dispatch sends files to printers.
-      </div>
-    );
-  }
+  const handleSort = (column: string) => {
+    if (!["time", "job", "printer", "action", "score"].includes(column)) return;
+    const next = nextTableSort(sortState, column as SortColumn);
+    setSortState(next);
+    setPagination({ page: 1, rangeKey });
+  };
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Summary bar */}
-      <Toolbar aria-label="Dispatch log controls" className="shrink-0 p-4 border-b border-pf-border bg-pf-bg-1">
+    <div className="flex flex-col h-full" aria-busy={loading}>
+      <Toolbar aria-label="Dispatch log controls" className="shrink-0 mb-0! px-3 py-2 border-b border-pf-border">
+        {dateControls}
+        <div className="flex items-center gap-1 sm:hidden">
+          <Select aria-label="Sort dispatch events" value={sortBy}
+            containerClassName="w-auto!" className="pf-control w-auto! py-0"
+            onChange={event => {
+              const column = event.target.value as SortColumn;
+              setSortState({ column, direction: column === "time" ? "desc" : "asc" });
+              setPagination({ page: 1, rangeKey });
+            }}>
+            {Object.entries(SORT_COLUMNS).map(([column, label]) => <option key={column} value={column}>{label}</option>)}
+          </Select>
+          <Button variant="secondary" control className="pf-control--icon"
+            aria-label={sortDirection === "asc" ? "Sort descending" : "Sort ascending"}
+            title={`${SORT_COLUMNS[sortBy]}: ${sortDirection === "asc" ? "ascending" : "descending"}`}
+            onClick={() => {
+              setSortState({ column: sortBy, direction: sortDirection === "asc" ? "desc" : "asc" });
+              setPagination({ page: 1, rangeKey });
+            }}
+            iconCenter={<SortIndicator direction={sortDirection} />}
+          />
+        </div>
+        <Toolbar.Spacer />
+        <RefreshButton onClick={() => void refetch()} busy={loading} />
+      </Toolbar>
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-pf-border">
         <span className="text-sm text-pf-text-secondary">
           {totalCount} dispatch event{totalCount !== 1 ? "s" : ""}
         </span>
-        <Toolbar.Spacer />
-        <RefreshButton onClick={() => fetchData(page)} busy={loading} />
-      </Toolbar>
+        {loading && data && <Spinner size="sm" role="status" aria-label="Loading dispatch log" />}
+      </div>
 
-      {/* Table */}
-      <div className="flex-1 overflow-auto bg-pf-bg-1">
+      {error ? (
+        <Alert variant="error" title="Error loading dispatch log">
+          {error.message}
+        </Alert>
+      ) : loading && !data ? (
+        <div className="flex justify-center items-center p-12"><Spinner size="lg" /></div>
+      ) : totalCount === 0 ? (
+        <div className="p-8 text-center text-pf-text-secondary">
+          No dispatch history yet. Jobs will appear here when auto-dispatch sends files to printers.
+        </div>
+      ) : (
+      <>
+      <div role="list" aria-label="Dispatch events" className="divide-y divide-pf-border sm:hidden">
+        {items.map(row => (
+          <article role="listitem" key={row.id} className="px-3 py-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Badge variant={actionBadgeVariant(row.action)} size="sm">{row.action}</Badge>
+              <time dateTime={row.createdAtUtc} className="text-xs text-pf-text-secondary">{formatTimestamp(row.createdAtUtc)}</time>
+            </div>
+            <h3 className="text-sm font-medium text-pf-text-primary break-all">{row.jobName ?? "—"}</h3>
+            <div className="flex flex-wrap gap-x-4 text-xs text-pf-text-secondary">
+              <span>{row.printerName ?? "—"}</span>
+              <span>Score {row.score != null ? row.score.toFixed(1) : "—"}</span>
+            </div>
+            <p className="text-xs text-pf-text-secondary break-words">{row.reason ?? "—"}</p>
+          </article>
+        ))}
+      </div>
+      <div className="hidden sm:block flex-1 overflow-auto">
         <table className="w-full text-sm">
           <thead className="sticky top-0 bg-pf-bg-2 border-b border-pf-border">
             <tr>
-              <th className="text-left px-4 py-2 font-medium text-pf-text-secondary">Time</th>
-              <th className="text-left px-4 py-2 font-medium text-pf-text-secondary">Job</th>
-              <th className="text-left px-4 py-2 font-medium text-pf-text-secondary">Printer</th>
-              <th className="text-left px-4 py-2 font-medium text-pf-text-secondary">Action</th>
-              <th className="text-right px-4 py-2 font-medium text-pf-text-secondary">Score</th>
+              {(Object.keys(SORT_COLUMNS) as SortColumn[]).map(column => (
+                <TableHeaderCell
+                  key={column}
+                  sortable
+                  sortKey={column}
+                  sortDirection={sortBy === column ? sortDirection : null}
+                  onSort={handleSort}
+                  className={`px-4 py-2 normal-case! tracking-normal! text-sm! ${column === "score" ? "text-right" : "text-left"}`}
+                >
+                  {SORT_COLUMNS[column]}
+                </TableHeaderCell>
+              ))}
               <th className="text-left px-4 py-2 font-medium text-pf-text-secondary">Reason</th>
             </tr>
           </thead>
@@ -141,11 +171,13 @@ export default function DispatchLogTab({ dateFrom, dateTo }: { dateFrom: Date | 
           </tbody>
         </table>
       </div>
+      </>
+      )}
 
       {/* Pagination */}
       {totalPages > 1 && (
         <div className="shrink-0 p-3 border-t border-pf-border bg-pf-bg-1">
-          <Pagination page={page} totalPages={totalPages} onPageChange={fetchData} />
+          <Pagination page={page} totalPages={totalPages} onPageChange={next => setPagination({ page: next, rangeKey })} />
         </div>
       )}
     </div>

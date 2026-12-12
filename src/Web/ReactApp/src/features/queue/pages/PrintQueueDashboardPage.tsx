@@ -103,6 +103,10 @@ export function PrintQueueDashboardPage() {
   const [materialFilter, setMaterialFilter] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<"priority" | "deadline" | "deadline_desc">("priority");
   const [dateRange, setDateRange] = useState<DateRange>(defaultDateRange);
+  const [timelineRange, setTimelineRange] = useState<DateRange>(() => {
+    const now = Date.now();
+    return { from: new Date(now - 12 * 60 * 60 * 1000), to: new Date(now + 12 * 60 * 60 * 1000) };
+  });
   const [showCancelConfirmation, setShowCancelConfirmation] = useState(false);
   const [jobToCancel, setJobToCancel] = useState<{
     jobId: string;
@@ -120,7 +124,8 @@ export function PrintQueueDashboardPage() {
   const [isConfirmingBedClear, setIsConfirmingBedClear] = useState(false);
   const [queueViewMode, setQueueViewModeState] = useState<QueueViewMode>(() => {
     const saved = localStorage.getItem(STORAGE_KEY_QUEUE_VIEW_MODE);
-    return saved && VALID_QUEUE_VIEW_MODES.includes(saved as QueueViewMode) ? (saved as QueueViewMode) : "table";
+    return saved && VALID_QUEUE_VIEW_MODES.includes(saved as QueueViewMode) ? (saved as QueueViewMode)
+      : window.matchMedia("(max-width: 639px)").matches ? "list" : "table";
   });
   
   // Persist active tab — URL path takes priority, then search param, then localStorage
@@ -819,40 +824,6 @@ export function PrintQueueDashboardPage() {
         </div>
       )}
 
-      {/* Stats Summary */}
-      {stats && (
-        <div data-tour="queue-stats" className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-          <div className="bg-pf-bg-1 border border-pf-border rounded-lg p-4">
-            <div className="text-pf-text-secondary text-sm font-medium">Queued Jobs</div>
-            <div className="text-3xl font-bold text-pf-info">
-              {stats.totalQueued}
-            </div>
-          </div>
-          <div className="bg-pf-bg-1 border border-pf-border rounded-lg p-4">
-            <div className="text-pf-text-secondary text-sm font-medium">
-              Currently Printing
-            </div>
-            <div className="text-3xl font-bold text-pf-success">
-              {stats.totalPrinting}
-            </div>
-          </div>
-          <div className="bg-pf-bg-1 border border-pf-border rounded-lg p-4">
-            <div className="text-pf-text-secondary text-sm font-medium">Paused Jobs</div>
-            <div className="text-3xl font-bold text-pf-warning">
-              {stats.totalPaused}
-            </div>
-          </div>
-          <div className="bg-pf-bg-1 border border-pf-border rounded-lg p-4">
-            <div className="text-pf-text-secondary text-sm font-medium">
-              Average Wait Time
-            </div>
-            <div className="text-3xl font-bold text-pf-text-secondary">
-              {Math.round(stats.averageWaitTimeMinutes)}m
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Tabbed Interface */}
       <Tabs activeTab={activeTab} onTabChange={setActiveTab}>
         <div data-tour="queue-tabs">
@@ -864,14 +835,32 @@ export function PrintQueueDashboardPage() {
           </Tabs.List>
         </div>
 
-        <Tabs.Panels>
+        <Tabs.Panels className="p-0! bg-pf-bg-1!">
           {/* Tab 1: Queue */}
           <Tabs.Panel id="print-queue">
             <div className="flex flex-col h-full w-full min-h-0">
+              {stats && (
+                <div data-tour="queue-stats" className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2 px-3 py-2 border-b border-pf-border">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-pf-text-secondary text-xs">Queued Jobs</span>
+                    <span className="text-lg font-bold tabular-nums text-pf-info">{stats.totalQueued}</span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-pf-text-secondary text-xs">Currently Printing</span>
+                    <span className="text-lg font-bold tabular-nums text-pf-success">{stats.totalPrinting}</span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-pf-text-secondary text-xs">Paused Jobs</span>
+                    <span className="text-lg font-bold tabular-nums text-pf-warning">{stats.totalPaused}</span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-pf-text-secondary text-xs">Average Wait Time</span>
+                    <span className="text-lg font-bold tabular-nums text-pf-text-secondary">{Math.round(stats.averageWaitTimeMinutes)}m</span>
+                  </div>
+                </div>
+              )}
               {/* Filters + Auto-dispatch global toggle */}
-              <div data-tour="queue-filters" className="shrink-0 p-4 border-b border-pf-border bg-pf-bg-1">
-                <div className="flex items-center justify-between gap-4 flex-wrap">
-                  <div className="w-full flex-none sm:flex-1 min-w-0">
+              <div data-tour="queue-filters" className="shrink-0">
                     <TableFiltersBar
                       onStatusChange={setStatusFilter}
                       onModelChange={setModelFilter}
@@ -880,16 +869,12 @@ export function PrintQueueDashboardPage() {
                       onRefresh={invalidateQueue}
                       isLoading={loading || isRefreshing}
                       viewControls={<QueueViewModeSelector value={queueViewMode} onChange={setQueueViewMode} />}
+                      scopeControls={<AutoDispatchGlobalToggle />}
                     />
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <AutoDispatchGlobalToggle />
-                  </div>
-                </div>
               </div>
 
               {/* Queue Jobs */}
-              <div data-tour="queue-jobs-table" className="flex-1 overflow-auto bg-pf-bg-1 p-4 min-h-0">
+              <div data-tour="queue-jobs-table" className={`flex-1 overflow-auto min-h-0 ${queueViewMode === "table" ? "" : "p-3"}`}>
                 <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
                   {queueReordering.announcement}
                 </span>
@@ -991,21 +976,17 @@ export function PrintQueueDashboardPage() {
 
           {/* Tab 2: Timeline */}
           <Tabs.Panel id="timeline">
-            <QueueDateRangeBar
-              dateFrom={dateRange.from}
-              dateTo={dateRange.to}
-              onChange={setDateRange}
+            <QueueTimelineTab
+              stats={stats}
+              dateFrom={timelineRange.from}
+              dateTo={timelineRange.to}
+              onWindowChange={setTimelineRange}
+              dateControls={<QueueDateRangeBar inline showRange requireBounds dateFrom={timelineRange.from} dateTo={timelineRange.to} onChange={setTimelineRange} />}
             />
-            <QueueTimelineTab stats={stats} dateFrom={dateRange.from} dateTo={dateRange.to} />
           </Tabs.Panel>
 
           {/* Tab 3: History */}
           <Tabs.Panel id="history">
-            <QueueDateRangeBar
-              dateFrom={dateRange.from}
-              dateTo={dateRange.to}
-              onChange={setDateRange}
-            />
             <QueueHistoryTab
               onRerun={handleRerunJob}
               onViewDetails={(jobId) => {
@@ -1014,17 +995,16 @@ export function PrintQueueDashboardPage() {
               }}
               dateFrom={dateRange.from}
               dateTo={dateRange.to}
+              dateControls={<QueueDateRangeBar inline dateFrom={dateRange.from} dateTo={dateRange.to} onChange={setDateRange} />}
             />
           </Tabs.Panel>
 
           {/* Tab 4: Dispatch Log */}
           <Tabs.Panel id="dispatch-log">
-            <QueueDateRangeBar
-              dateFrom={dateRange.from}
-              dateTo={dateRange.to}
-              onChange={setDateRange}
+            <DispatchLogTab
+              dateFrom={dateRange.from} dateTo={dateRange.to}
+              dateControls={<QueueDateRangeBar inline dateFrom={dateRange.from} dateTo={dateRange.to} onChange={setDateRange} />}
             />
-            <DispatchLogTab dateFrom={dateRange.from} dateTo={dateRange.to} />
           </Tabs.Panel>
         </Tabs.Panels>
       </Tabs>
