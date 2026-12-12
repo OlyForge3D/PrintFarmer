@@ -72,6 +72,24 @@ vi.mock('@/features/queue/hooks/useQueueReordering', () => ({
 }));
 
 describe('PrintQueueDashboardPage tab strip overflow contract (issue #1754)', () => {
+  it('restricts only Timeline to finite dates and preserves All for the history tabs', () => {
+    render(
+      <MemoryRouter initialEntries={['/printQueue/timeline']}>
+        <Routes>
+          <Route path="/printQueue/:tabId" element={<PrintQueueDashboardPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('button', { name: 'All' })).not.toBeInTheDocument();
+    for (const tab of ['History', 'Dispatch Log']) {
+      fireEvent.click(screen.getByRole('tab', { name: tab }));
+      fireEvent.click(screen.getByRole('button', { name: 'All' }));
+      expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true');
+    }
+    fireEvent.click(screen.getByRole('tab', { name: 'Timeline' }));
+    expect(screen.queryByRole('button', { name: 'All' })).not.toBeInTheDocument();
+  });
+
   it('keeps the tablist stable while date controls stay inside dated panels', () => {
     render(
       <MemoryRouter initialEntries={['/printQueue/print-queue']}>

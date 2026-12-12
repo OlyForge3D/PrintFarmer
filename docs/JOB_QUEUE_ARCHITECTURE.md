@@ -101,9 +101,16 @@ permissions, confirmation gates, or queue order.
 Timeline opens on a day centered on the current time, independently of History's
 and Dispatch Log's selected period, and scrolls the current time into view when it
 lies inside the selected range. Day/Week, Today, and previous/next navigation update the date
-controls to match the chart window. Changing the grouping preserves horizontal
-position. History retains all existing sort modes; Dispatch Log sorts its whole
+controls to match the chart window. Timeline offers finite presets and requires
+both custom dates; incomplete or reversed edits show an error and leave the last
+valid chart window in place. History and Dispatch Log retain the **All** preset
+and open-ended date filters. Completion-estimate and success-rate details are
+available from keyboard- and touch-operable information buttons.
+Changing the grouping preserves horizontal position. History retains all existing
+sort modes; Dispatch Log sorts its whole
 filtered result before pagination (see [dispatch history](AUTO_DISPATCH.md#dispatch-dashboard)).
+Dispatch keeps its current rows and controls mounted during page/sort requests,
+with a busy indicator so keyboard focus and the event count do not disappear.
 
 ### Priority contract
 

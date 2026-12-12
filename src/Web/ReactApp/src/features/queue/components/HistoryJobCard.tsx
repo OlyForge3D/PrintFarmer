@@ -117,7 +117,7 @@ export default function HistoryJobCard({
       {/* Header: Name and Status */}
       <div className="flex flex-col sm:flex-row items-start justify-between gap-2 mb-2">
         <div className="min-w-0 flex-1 w-full">
-          <h3 className="font-medium text-pf-text-primary break-all sm:break-normal" title={job.name}>{job.name}</h3>
+          <h3 className="font-medium text-pf-text-primary break-all" title={job.name}>{job.name}</h3>
           <p className="text-sm text-pf-text-secondary">{job.printerName}</p>
         </div>
         <span className={`px-2 py-1 rounded-sm text-xs font-medium whitespace-nowrap ${getStatusColor()}`}>

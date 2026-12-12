@@ -51,6 +51,10 @@ const exceptions = {
     fields: ['Sort by'],
     reason: 'Sorting changes result order, not the result set.',
   },
+  'features/queue/components/DispatchLogTab.tsx': {
+    fields: ['Sort dispatch events'],
+    reason: 'Sorting changes result order, not the result set.',
+  },
   'features/queue/components/QueueFiltersBar.tsx': {
     fields: ['Sort by'],
     reason: 'Sorting changes result order, not the result set.',

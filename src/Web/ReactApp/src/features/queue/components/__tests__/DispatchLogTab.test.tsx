@@ -70,6 +70,48 @@ describe("Dispatch server sorting", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("keeps pagination mounted and focused while the next page loads", async () => {
+    const user = userEvent.setup();
+    renderLog();
+    await screen.findByRole("table");
+    let resolvePage!: (value: typeof response) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { resolvePage = resolve; }));
+    const next = screen.getByRole("button", { name: "Next" });
+    next.focus();
+    await user.keyboard("{Enter}");
+
+    expect(next).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Next" })).toBe(next);
+    expect(screen.getByText("51 dispatch events")).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading dispatch log" })).toBeInTheDocument();
+    resolvePage({ ...response, page: 2 });
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Loading dispatch log" })).not.toBeInTheDocument());
+    expect(next).toHaveFocus();
+  });
+
+  it("retains header focus through delayed keyboard sort cycles and marks the old rows busy", async () => {
+    const user = userEvent.setup();
+    renderLog();
+    await screen.findByRole("table");
+    const header = within(screen.getByRole("columnheader", { name: "Job" })).getByRole("button");
+    header.focus();
+    for (const [key, direction] of [["{Enter}", "asc"], [" ", "desc"]]) {
+      let resolveSort!: (value: typeof response) => void;
+      request.mockImplementationOnce(() => new Promise(resolve => { resolveSort = resolve; }));
+      await user.keyboard(key);
+      await waitFor(() => expect(request).toHaveBeenLastCalledWith(1, 25, from, to, "job", direction));
+      expect(header).toHaveFocus();
+      expect(header.closest('[aria-busy="true"]')).not.toBeNull();
+      expect(within(screen.getByRole("table")).getByText("Zulu")).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: "Loading dispatch log" })).toBeInTheDocument();
+      resolveSort(response);
+      await waitFor(() => expect(screen.queryByRole("status", { name: "Loading dispatch log" })).not.toBeInTheDocument());
+      expect(header).toHaveFocus();
+      expect(screen.getByRole("columnheader", { name: "Job" }))
+        .toHaveAttribute("aria-sort", direction === "asc" ? "ascending" : "descending");
+    }
+  });
+
   it("supports keyboard sorting and prevents an old sorted response replacing the current one", async () => {
     const user = userEvent.setup();
     const { rerender } = renderLog();

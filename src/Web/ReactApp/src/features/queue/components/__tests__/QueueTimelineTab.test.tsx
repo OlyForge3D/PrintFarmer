@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import QueueTimelineTab, { buildTicks } from "../QueueTimelineTab";
+import QueueDateRangeBar, { type DateRange } from "../QueueDateRangeBar";
 import type { QueueOverviewDto, QueueStatsDto, TimelineEventDto } from "@/types/api";
 
 const getAnalyticsTimelineMock = vi.fn();
@@ -79,12 +81,16 @@ interface RenderTimelineOptions {
   dateFrom?: Date;
   dateTo?: Date;
   onWindowChange?: (range: { from: Date | null; to: Date | null }) => void;
+  timelineStats?: QueueStatsDto;
+  withDateControls?: boolean;
 }
 
 function renderTimeline({
   dateFrom = TEST_DATE_FROM,
   dateTo = TEST_DATE_TO,
   onWindowChange,
+  timelineStats = stats,
+  withDateControls = false,
 }: RenderTimelineOptions = {}) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -93,14 +99,22 @@ function renderTimeline({
     },
   });
 
+  function Timeline() {
+    const [range, setRange] = useState<DateRange>({ from: dateFrom, to: dateTo });
+    return <QueueTimelineTab
+      stats={timelineStats}
+      dateFrom={range.from}
+      dateTo={range.to}
+      onWindowChange={withDateControls ? setRange : onWindowChange}
+      dateControls={withDateControls
+        ? <QueueDateRangeBar inline showRange requireBounds dateFrom={range.from} dateTo={range.to} onChange={setRange} />
+        : undefined}
+    />;
+  }
+
   return render(
     <QueryClientProvider client={queryClient}>
-      <QueueTimelineTab
-        stats={stats}
-        dateFrom={dateFrom}
-        dateTo={dateTo}
-        onWindowChange={onWindowChange}
-      />
+      <Timeline />
     </QueryClientProvider>
   );
 }
@@ -248,6 +262,52 @@ describe("QueueTimelineTab", () => {
 
     expect(await screen.findByText("No activity in this window")).toBeInTheDocument();
     expect(screen.getByText("Navigate forward or back, or switch to Week zoom.")).toBeInTheDocument();
+  });
+
+  it("only queries valid finite ranges while custom dates are incomplete or reversed", async () => {
+    getAnalyticsTimelineMock.mockResolvedValue(timelineEvents);
+    getQueueOverviewMock.mockResolvedValue(queueOverview);
+    renderTimeline({ withDateControls: true });
+    await screen.findByText("RocketVase.gcode");
+    expect(screen.queryByRole("button", { name: "All" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "24h" })).toHaveAttribute("aria-pressed", "false");
+    const initialSummary = [TEST_DATE_FROM, TEST_DATE_TO]
+      .map(date => date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }))
+      .join(" – ");
+    const summaryButton = screen.getByRole("button", { name: initialSummary });
+    fireEvent.click(summaryButton);
+    const before = getAnalyticsTimelineMock.mock.calls.length;
+
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Both dates are required");
+    expect(getAnalyticsTimelineMock).toHaveBeenCalledTimes(before);
+    expect(summaryButton).toHaveTextContent(initialSummary);
+
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-06-30" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("From must be on or before To");
+    expect(getAnalyticsTimelineMock).toHaveBeenCalledTimes(before);
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-07-01" } });
+    const start = new Date("2026-06-30T00:00:00").getTime();
+    const end = new Date("2026-07-01T23:59:59").getTime();
+    const padding = (end - start) * 0.1;
+    await waitFor(() => expect(getAnalyticsTimelineMock).toHaveBeenLastCalledWith(
+      new Date(start - padding), new Date(end + padding), undefined, undefined, 500,
+    ));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(summaryButton).toHaveTextContent(/Jun 30.*Jul 1/);
+  });
+
+  it.each([
+    ["Staffed hours", stats, "Jun 25"],
+    ["Continuous", { ...stats, staffedCompletionUtc: undefined }, "Jun 24"],
+  ])("exposes the %s estimate and completion timestamp through a named disclosure", async (label, timelineStats, date) => {
+    getAnalyticsTimelineMock.mockResolvedValue(timelineEvents);
+    getQueueOverviewMock.mockResolvedValue(queueOverview);
+    renderTimeline({ timelineStats });
+    const trigger = await screen.findByRole("button", { name: "Until All Done details" });
+    const details = document.getElementById(trigger.getAttribute("popovertarget")!);
+    expect(details).toHaveTextContent(`${label}: ${date}`);
+    expect(details).toHaveAttribute("popover", "auto");
   });
 
   it("renders error state when timeline request fails", async () => {

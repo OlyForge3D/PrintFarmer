@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Toolbar, FilterChip, ControlIcon } from "@/common/components/ui";
+import { InfoTooltip } from "@/common/components/ui/InfoTooltip";
 import { mdiChevronLeft, mdiChevronRight } from '@mdi/js';
 import { apiClient } from "@/services/api";
 import type { QueueOverviewDto, QueueStatsDto, TimelineEventDto } from "@/types/api";
@@ -209,11 +210,12 @@ interface StatCardProps {
 
 function StatCard({ label, value, colorClass, tooltip }: StatCardProps) {
   return (
-    <div title={tooltip} className="flex items-baseline gap-2">
+    <div className="flex items-baseline gap-2">
       <p className="text-xs font-medium text-pf-text-secondary">{label}</p>
       <p className={`text-sm font-bold tabular-nums ${colorClass}`}>
         {value}
       </p>
+      {tooltip && <InfoTooltip label={`${label} details`} content={tooltip} activation="press" />}
     </div>
   );
 }

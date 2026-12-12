@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Alert } from "@/common/components/ui/Alert";
 import { Badge } from "@/common/components/ui/Badge";
 import { Toolbar, RefreshButton, Pagination } from "@/common/components/ui/toolbar";
@@ -50,6 +50,7 @@ export default function DispatchLogTab({ dateFrom, dateTo, dateControls }: {
     queryFn: () => apiClient.getDispatchHistory(
       page, PAGE_SIZE, dateFrom ?? undefined, dateTo ?? undefined, sortBy, sortDirection,
     ),
+    placeholderData: keepPreviousData,
   });
   const items = data?.items ?? [];
   const totalCount = data?.totalCount ?? 0;
@@ -62,7 +63,7 @@ export default function DispatchLogTab({ dateFrom, dateTo, dateControls }: {
   };
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full" aria-busy={loading}>
       <Toolbar aria-label="Dispatch log controls" className="shrink-0 mb-0! px-3 py-2 border-b border-pf-border">
         {dateControls}
         <div className="flex items-center gap-1 sm:hidden">
@@ -88,10 +89,11 @@ export default function DispatchLogTab({ dateFrom, dateTo, dateControls }: {
         <Toolbar.Spacer />
         <RefreshButton onClick={() => void refetch()} busy={loading} />
       </Toolbar>
-      <div className="px-3 py-2 border-b border-pf-border">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-pf-border">
         <span className="text-sm text-pf-text-secondary">
           {totalCount} dispatch event{totalCount !== 1 ? "s" : ""}
         </span>
+        {loading && data && <Spinner size="sm" role="status" aria-label="Loading dispatch log" />}
       </div>
 
       {error ? (
@@ -175,7 +177,7 @@ export default function DispatchLogTab({ dateFrom, dateTo, dateControls }: {
       {/* Pagination */}
       {totalPages > 1 && (
         <div className="shrink-0 p-3 border-t border-pf-border bg-pf-bg-1">
-          <Pagination page={page} totalPages={totalPages} onPageChange={next => setPagination({ page: next, rangeKey })} disabled={loading} />
+          <Pagination page={page} totalPages={totalPages} onPageChange={next => setPagination({ page: next, rangeKey })} />
         </div>
       )}
     </div>

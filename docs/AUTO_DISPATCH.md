@@ -1045,7 +1045,8 @@ Returns paginated dispatch history log entries, most recent first by default.
 Optional inclusive UTC `dateFrom` / `dateTo` bounds filter the result before sorting
 and pagination. `sortBy` accepts `time`, `job`, `printer`, `action`, or `score`;
 `sortDirection` accepts `asc` or `desc` (default). Invalid sort values return 400.
-Actions sort by their stored string names; missing scores sort last in both
+Job and printer names use the database's configured collation, so case and locale
+ordering can differ between deployments. Actions sort by their stored string names; missing scores sort last in both
 directions. Equal values use newest timestamp, then ascending log ID as stable
 tie-breakers. The response shape is unchanged.
 

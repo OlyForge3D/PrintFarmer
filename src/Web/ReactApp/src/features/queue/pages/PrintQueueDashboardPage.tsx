@@ -981,7 +981,7 @@ export function PrintQueueDashboardPage() {
               dateFrom={timelineRange.from}
               dateTo={timelineRange.to}
               onWindowChange={setTimelineRange}
-              dateControls={<QueueDateRangeBar inline showRange dateFrom={timelineRange.from} dateTo={timelineRange.to} onChange={setTimelineRange} />}
+              dateControls={<QueueDateRangeBar inline showRange requireBounds dateFrom={timelineRange.from} dateTo={timelineRange.to} onChange={setTimelineRange} />}
             />
           </Tabs.Panel>
 

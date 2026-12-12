@@ -1,4 +1,5 @@
 import { HistoryStats } from "./QueueHistoryTab";
+import { InfoTooltip } from "@/common/components/ui/InfoTooltip";
 
 interface HistoryStatisticsPanelProps {
   stats: HistoryStats;
@@ -30,11 +31,12 @@ export default function HistoryStatisticsPanel({
       {/* Main Statistics Grid */}
       <div className="flex flex-wrap gap-x-6 gap-y-2">
         {/* Success Rate */}
-        <div className="flex items-baseline gap-2" title={`${stats.totalCompleted} of ${total}`}>
+        <div className="flex items-baseline gap-2">
           <div className="text-xs font-medium text-pf-text-secondary">
             Success Rate
           </div>
           <div className="text-sm font-bold tabular-nums text-pf-success">{stats.successRate}%</div>
+          <InfoTooltip label="Success Rate details" content={`${stats.totalCompleted} of ${total}`} activation="press" />
         </div>
 
         {/* Completed Count */}
