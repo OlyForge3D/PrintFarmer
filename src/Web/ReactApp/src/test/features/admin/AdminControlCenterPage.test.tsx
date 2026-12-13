@@ -731,9 +731,9 @@ describe('AdminControlCenterPage', () => {
     });
 
     const cards = screen.getAllByTestId('admin-hub-destination');
-    // 8 operational (including Printed Parts, #2588) + 3 standalone
+    // 9 operational (including Printed Parts, #2588, and Bed-Clear Evidence) + 3 standalone
     // configuration (Catalog, Locations, Power Monitors) + 12 categories.
-    expect(cards.length).toBe(23);
+    expect(cards.length).toBe(24);
     // Every card links somewhere absolute.
     for (const card of cards) {
       expect(card.getAttribute('href')).toMatch(/^\//);

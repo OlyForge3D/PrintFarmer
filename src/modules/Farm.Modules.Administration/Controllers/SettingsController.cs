@@ -1,4 +1,5 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿using System.Collections.Frozen;
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
@@ -25,6 +26,7 @@ namespace Farm.Modules.Administration.Controllers;
 /// <item><c>PUT  /api/settings/farm</c> — admin role required.</item>
 /// <item><c>GET  /api/settings/user</c> — current user's settings.</item>
 /// <item><c>PUT  /api/settings/user</c> — current user updates own settings.</item>
+/// <item><c>POST /api/settings/user/tours/{tourId}/claim</c> — atomically records a page tour as presented.</item>
 /// </list>
 /// </remarks>
 [ApiController]
@@ -253,6 +255,59 @@ public class SettingsController(
         return Ok(ToResponse(entity, userId));
     }
 
+    // ─── Page tours ──────────────────────────────────────────────────────────
+
+    /// <summary>Page tours the client may claim; bounds per-account storage (issue #4016).</summary>
+    private static readonly FrozenSet<string> KnownPageTourIds =
+        new[] { "dashboard", "printers", "print-queue", "settings" }.ToFrozenSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Atomically records that the current user has been presented a page tour.
+    /// </summary>
+    /// <remarks>
+    /// Only the request that creates the record receives <c>claimed: true</c>, so
+    /// concurrent first visits from several devices auto-open the tour at most once.
+    /// Clients claim before opening, so an interrupted tour still counts as presented.
+    /// </remarks>
+    [HttpPost("user/tours/{tourId}/claim")]
+    [ProducesResponseType(typeof(PageTourClaimResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ClaimPageTourAsync(string tourId, CancellationToken ct)
+    {
+        if (!KnownPageTourIds.Contains(tourId))
+        {
+            return BadRequest(new { message = "Unknown page tour." });
+        }
+
+        Guid userId = GetUserId();
+        if (await _db.UserPageTourViews.AnyAsync(v => v.UserId == userId && v.TourId == tourId, ct))
+        {
+            return Ok(new PageTourClaimResponse(tourId, Claimed: false));
+        }
+
+        UserPageTourView view = new() { UserId = userId, TourId = tourId };
+        _db.UserPageTourViews.Add(view);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent claim won the composite primary key. Confirm by re-reading rather
+            // than parsing provider error codes; anything else (e.g. a missing user) propagates.
+            _db.Entry(view).State = EntityState.Detached;
+            if (!await _db.UserPageTourViews.AsNoTracking()
+                    .AnyAsync(v => v.UserId == userId && v.TourId == tourId, ct))
+            {
+                throw;
+            }
+
+            return Ok(new PageTourClaimResponse(tourId, Claimed: false));
+        }
+
+        return Ok(new PageTourClaimResponse(tourId, Claimed: true));
+    }
+
     // ─── Helpers ─────────────────────────────────────────────────────────────
     private Guid GetUserId()
     {
@@ -326,6 +381,11 @@ public record UpdateFarmSettingsBody(
     string? RowVersion = null,
     SlicerMode? SlicerMode = null,
     IReadOnlyList<SlicerMode>? EnabledModes = null);
+
+/// <summary>Response body for POST /api/settings/user/tours/{tourId}/claim.</summary>
+/// <param name="TourId">The claimed page tour.</param>
+/// <param name="Claimed">True only for the request that first recorded the tour for this account.</param>
+public record PageTourClaimResponse(string TourId, bool Claimed);
 
 /// <summary>Response body for user settings endpoints.</summary>
 public record UserSettingsResponse(

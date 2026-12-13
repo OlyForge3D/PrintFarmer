@@ -30,11 +30,11 @@ public class CatalogUpdateSettings : IAppSetting
     public int IntervalSeconds { get; set; } = 3600;
 
     /// <summary>
-    /// When true, automatically applies the latest catalog template to any printer
-    /// whose model has been updated, without requiring user action.
-    /// Defaults to false — users are notified and must apply manually.
+    /// When true, fills null template-managed values without replacing existing printer
+    /// values. Remaining differences require explicit review. Saved keep decisions apply.
+    /// Defaults to false — users review all differences manually.
     /// </summary>
     [JsonPropertyName("autoApply")]
-    [SettingDisplay(Name = "Auto-apply updates", Description = "Automatically apply catalog model updates to printers when detected, without user confirmation", InputType = SettingInputType.Boolean)]
+    [SettingDisplay(Name = "Auto-apply updates", Description = "Fill missing catalog values only. Preserve existing settings and saved keep decisions; notify users to review remaining differences.", InputType = SettingInputType.Boolean)]
     public bool AutoApply { get; set; } = false;
 }

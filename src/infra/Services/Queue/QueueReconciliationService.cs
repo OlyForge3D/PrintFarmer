@@ -38,6 +38,18 @@ public sealed class QueueReconciliationService(
     /// <summary>Attempts older than this are considered stale and eligible for forced reconciliation.</summary>
     private static readonly TimeSpan StaleAttemptAge = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// Minimum gap between an attempt's claim and a same-name job's start before reconciliation
+    /// credits that job to an attempt whose start outcome is uncertain. Dispatch file names are
+    /// not unique per attempt, so a job is only attributable when it provably started after the
+    /// claim. Unknown outcomes normally come from upload/start timeouts, so a genuine start lands
+    /// well after claim + 30s; a genuine start inside the margin falls back to manual
+    /// reconciliation (the lease is retained), which is safe. The margin also absorbs clock skew
+    /// between the host that wrote the claim and the host polling the printer, telemetry rounding,
+    /// and poll lag.
+    /// </summary>
+    internal static readonly TimeSpan UncertainStartCreditMargin = TimeSpan.FromSeconds(30);
+
     /// <summary>Outbox command statuses that are still awaiting completion and can be finalized.</summary>
     private static readonly QueueOutboxEventStatus[] PendingOutboxStatuses =
         [QueueOutboxEventStatus.Pending, QueueOutboxEventStatus.Processing];
@@ -52,7 +64,7 @@ public sealed class QueueReconciliationService(
             {
                 await ReconcileStaleAttemptsAsync(stoppingToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
@@ -84,8 +96,10 @@ public sealed class QueueReconciliationService(
             .Where(a =>
                 a.Outcome == DispatchAttemptOutcome.InProgress &&
                 a.ClaimedAtUtc < staleCutoff &&
+                (a.BackendCallPhase != DispatchBackendCallPhase.BackendCall || a.BackendCallStartedAtUtc < staleCutoff) &&
                 a.PrintJob != null &&
                 a.PrintJob.Status == PrintJobStatus.Starting)
+            .OrderBy(a => a.ClaimedAtUtc)
             .Take(20)
             .ToListAsync(ct);
 
@@ -97,6 +111,7 @@ public sealed class QueueReconciliationService(
                 a.RequiresReconciliation &&
                 a.PrintJob != null &&
                 a.PrintJob.Status == PrintJobStatus.Starting)
+            .OrderBy(a => a.LastReconciledAtUtc ?? a.ClaimedAtUtc)
             .Take(20)
             .ToListAsync(ct);
 
@@ -106,7 +121,8 @@ public sealed class QueueReconciliationService(
             .Where(a =>
                 a.PrintJobId == null &&
                 a.Outcome == DispatchAttemptOutcome.InProgress &&
-                a.ClaimedAtUtc < staleCutoff)
+                a.ClaimedAtUtc < staleCutoff &&
+                (a.BackendCallPhase != DispatchBackendCallPhase.BackendCall || a.BackendCallStartedAtUtc < staleCutoff))
             .Take(20)
             .ToListAsync(ct);
 
@@ -274,15 +290,25 @@ public sealed class QueueReconciliationService(
             return;
         }
 
-        bool unresolvedStartMayReconcile =
-            string.Equals(
-                activeState.PhysicalControlOperation,
-                "start",
-                StringComparison.Ordinal) &&
+        bool ownsStartBarrier = activeState.PhysicalControlCommandId == attempt.Id &&
+            activeState.PhysicalControlAttemptId == attempt.Id &&
+            string.Equals(activeState.PhysicalControlOperation, "start", StringComparison.Ordinal);
+        if (ownsStartBarrier &&
+            attempt.Outcome == DispatchAttemptOutcome.InProgress &&
+            attempt.BackendCallPhase == DispatchBackendCallPhase.BackendCall &&
+            attempt.BackendCallStartedAtUtc < _timeProvider.GetUtcNow().UtcDateTime - StaleAttemptAge)
+        {
+            // Age proves only that no response was persisted. Make the claim recoverable
+            // before a possibly slow probe, without asserting sender cessation or replaying I/O.
+            MarkRequiresReconciliation(attempt, "No start response was recorded before the reconciliation deadline.");
+            activeState.PhysicalControlRequiresReconciliation = true;
+            await db.SaveChangesAsync(ct);
+        }
+
+        bool unresolvedStartMayReconcile = ownsStartBarrier &&
             attempt.BackendCallPhase == DispatchBackendCallPhase.AwaitingReconciliation;
         bool hasOutstandingControl =
             (activeState.PhysicalControlCommandId.HasValue &&
-             activeState.PhysicalControlAttemptId == attempt.Id &&
              !unresolvedStartMayReconcile) ||
             await db.QueueDispatchOutbox
                 .AsNoTracking()
@@ -314,6 +340,14 @@ public sealed class QueueReconciliationService(
         // Query the authoritative backend for the current printer state.
         BackendReconciliationOutcome outcome = await QueryBackendOutcomeAsync(
             printersSvc, attempt, ct);
+        if (unresolvedStartMayReconcile && activeState.PhysicalControlRequiresReconciliation &&
+            attempt.BackendSenderSettledAtUtc is null)
+        {
+            // A live sender could still submit after this observation, even if the
+            // backend is currently idle or has a matching file from another submission.
+            outcome = BackendReconciliationOutcome.BackendIndeterminate;
+        }
+
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
         activeState.Revision = Math.Max(1, activeState.Revision) + 1;
@@ -977,12 +1011,30 @@ public sealed class QueueReconciliationService(
             string? currentFile = status.FileName ?? status.JobName;
 
             // If the backend is printing, try to positively match it against the identity
-            // persisted BEFORE the network call (backend job id, command id, or file name).
+            // persisted BEFORE the network call. Dispatch file names are not unique per attempt
+            // (a same-name file can be re-uploaded or started manually), so a name match alone is
+            // never proof: the backend must also report reliable job-start telemetry showing the
+            // active job started after this attempt was claimed.
             if (IsActiveState(status.State))
             {
-                if (MatchesPersistedIdentity(attempt, currentFile))
+                if (currentFile is not null && MatchesPersistedIdentity(attempt, currentFile))
                 {
-                    return BackendReconciliationOutcome.ActiveOnBackend;
+                    if (ActiveJobProvablyStartedAfterClaim(attempt, status, out DateTime? estimatedStartUtc))
+                    {
+                        return BackendReconciliationOutcome.ActiveOnBackend;
+                    }
+
+                    logger.LogWarning(
+                        "[Reconciliation] Printer {PrinterId} is printing '{CurrentFile}', which matches attempt {AttemptId} by name, " +
+                        "but its start ({EstimatedStartUtc}) cannot be proven later than the claim ({ClaimedAtUtc}) plus a {MarginSeconds}s margin — " +
+                        "treating as INDETERMINATE; the lease is retained for manual reconciliation",
+                        attempt.PrinterId,
+                        currentFile,
+                        attempt.Id,
+                        estimatedStartUtc,
+                        NormalizeUtc(attempt.ClaimedAtUtc),
+                        UncertainStartCreditMargin.TotalSeconds);
+                    return BackendReconciliationOutcome.BackendIndeterminate;
                 }
 
                 // CRITICAL: a physically printing backend that we cannot positively match
@@ -1088,8 +1140,32 @@ public sealed class QueueReconciliationService(
                 return BackendReconciliationOutcome.BackendIndeterminate;
             }
 
-            HistoryJob? exactFileMatch = historyProbe.History.Jobs.FirstOrDefault(
-                candidate => MatchesHistoryIdentity(attempt, candidate));
+            if (!TrySelectHistoryMatch(attempt, historyProbe.History.Jobs, out HistoryJob? exactFileMatch))
+            {
+                logger.LogWarning(
+                    "[Reconciliation] History for attempt {AttemptId} has same-name entries that cannot be uniquely attributed " +
+                    "to it (started within {MarginSeconds}s of the claim, without a start time, or more than one after it); retaining every fence",
+                    attempt.Id,
+                    UncertainStartCreditMargin.TotalSeconds);
+                return BackendReconciliationOutcome.BackendIndeterminate;
+            }
+
+            if (exactFileMatch is not null &&
+                string.IsNullOrWhiteSpace(attempt.BackendJobId) &&
+                historyProbe.History.ExcludedEntries.FirstOrDefault(
+                    candidate => MatchesExcludedHistoryIdentity(attempt, candidate)) is { } ambiguousExcluded)
+            {
+                // A filename-only match is attributable only when it is the sole post-claim
+                // same-name evidence; a malformed same-name entry could be this attempt instead.
+                logger.LogWarning(
+                    "[Reconciliation] Attempt {AttemptId} has a same-name history match and malformed same-name evidence " +
+                    "(file='{FileName}', reason='{Reason}'); attribution is ambiguous and every fence is retained",
+                    attempt.Id,
+                    ambiguousExcluded.Filename ?? "(none)",
+                    ambiguousExcluded.Reason);
+                return BackendReconciliationOutcome.BackendIndeterminate;
+            }
+
             if (exactFileMatch is not null)
             {
                 BackendReconciliationOutcome historyOutcome =
@@ -1143,7 +1219,7 @@ public sealed class QueueReconciliationService(
             // Idle backend, every exact identity was authoritatively absent.
             return BackendReconciliationOutcome.AbsentFromBackend;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
@@ -1230,6 +1306,85 @@ public sealed class QueueReconciliationService(
                 StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// Selects the history entry attributable to <paramref name="attempt"/>. Exact backend job
+    /// ids match as before. Without one, same-name entries that clearly predate the claim (by more
+    /// than <see cref="UncertainStartCreditMargin"/>) are ignored; any remaining entry without a
+    /// start time or within the margin of the claim, or more than one remaining entry, makes the
+    /// attribution ambiguous and returns <see langword="false"/>.
+    /// </summary>
+    private static bool TrySelectHistoryMatch(
+        QueueDispatchAttempt attempt,
+        IEnumerable<HistoryJob> jobs,
+        out HistoryJob? match)
+    {
+        if (!string.IsNullOrWhiteSpace(attempt.BackendJobId))
+        {
+            match = jobs.FirstOrDefault(candidate => MatchesHistoryIdentity(attempt, candidate));
+            return true;
+        }
+
+        double claimedAtSeconds = ClaimedAtUnixSeconds(attempt);
+        double marginSeconds = UncertainStartCreditMargin.TotalSeconds;
+        List<HistoryJob> candidates = jobs
+            .Where(candidate => MatchesHistoryIdentity(attempt, candidate))
+            .Where(candidate => !(candidate.StartTime > 0 && candidate.StartTime < claimedAtSeconds - marginSeconds))
+            .ToList();
+
+        match = null;
+        if (candidates.Any(candidate =>
+                candidate.StartTime <= 0 ||
+                double.IsNaN(candidate.StartTime) ||
+                candidate.StartTime <= claimedAtSeconds + marginSeconds) ||
+            candidates.Count > 1)
+        {
+            return false;
+        }
+
+        match = candidates.SingleOrDefault();
+        return true;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> only when the backend reports reliable wall-clock job
+    /// elapsed telemetry (<see cref="PrinterStatusDto.ActiveJobElapsedSeconds"/>) paired with the
+    /// observation time, and the implied job start is later than the claim plus
+    /// <see cref="UncertainStartCreditMargin"/>.
+    /// </summary>
+    private static bool ActiveJobProvablyStartedAfterClaim(
+        QueueDispatchAttempt attempt,
+        PrinterStatusDto status,
+        out DateTime? estimatedStartUtc)
+    {
+        estimatedStartUtc = null;
+        if (status.ObservationStartedAtUtc is not DateTime observedAt ||
+            status.ActiveJobElapsedSeconds is not double elapsedSeconds ||
+            !double.IsFinite(elapsedSeconds) ||
+            elapsedSeconds < 0 ||
+            elapsedSeconds > TimeSpan.MaxValue.TotalSeconds / 2)
+        {
+            return false;
+        }
+
+        DateTime observedAtUtc = NormalizeUtc(observedAt);
+        DateTime estimate;
+        try
+        {
+            estimate = observedAtUtc - TimeSpan.FromSeconds(elapsedSeconds);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return false;
+        }
+
+        estimatedStartUtc = estimate;
+        return estimate <= observedAtUtc &&
+            estimate > NormalizeUtc(attempt.ClaimedAtUtc) + UncertainStartCreditMargin;
+    }
+
+    private static double ClaimedAtUnixSeconds(QueueDispatchAttempt attempt) =>
+        new DateTimeOffset(NormalizeUtc(attempt.ClaimedAtUtc)).ToUnixTimeMilliseconds() / 1000d;
+
     private static bool MatchesExcludedHistoryIdentity(
         QueueDispatchAttempt attempt,
         HistoryExcludedEntryEvidence evidence)
@@ -1248,15 +1403,11 @@ public sealed class QueueReconciliationService(
             return false;
         }
 
-        if (evidence.StartTime is > 0)
+        if (evidence.StartTime is > 0 &&
+            evidence.StartTime.Value < ClaimedAtUnixSeconds(attempt) - UncertainStartCreditMargin.TotalSeconds)
         {
-            double claimedAtSeconds =
-                new DateTimeOffset(NormalizeUtc(attempt.ClaimedAtUtc))
-                    .ToUnixTimeMilliseconds() / 1000d;
-            if (evidence.StartTime.Value + 2 < claimedAtSeconds)
-            {
-                return false;
-            }
+            // Clearly pre-claim: a same-name file from an earlier print is not this attempt.
+            return false;
         }
 
         return EnumerateBackendFileIdentities(attempt).Any(identity =>
@@ -1270,9 +1421,7 @@ public sealed class QueueReconciliationService(
         QueueDispatchAttempt attempt,
         HistoryJob history)
     {
-        double claimedAtSeconds =
-            new DateTimeOffset(NormalizeUtc(attempt.ClaimedAtUtc))
-                .ToUnixTimeMilliseconds() / 1000d;
+        double claimedAtSeconds = ClaimedAtUnixSeconds(attempt);
         if (history.StartTime <= 0 ||
             history.StartTime < Math.Floor(claimedAtSeconds))
         {

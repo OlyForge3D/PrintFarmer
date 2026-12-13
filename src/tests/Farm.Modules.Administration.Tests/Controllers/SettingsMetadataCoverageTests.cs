@@ -154,6 +154,6 @@ public class SettingsMetadataCoverageTests
             .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        Assert.Equal(new[] { HomeAssistantSettings.SectionName, TelegramSettings.SectionName }, hidden);
+        Assert.Equal(new[] { HomeAssistantSettings.SectionName, PrintGuardShadowSettings.StorageKey, TelegramSettings.SectionName }, hidden);
     }
 }

@@ -263,6 +263,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     // Per-user settings (theme, locale, slicer defaults, etc.)
     public DbSet<UserSettings> UserSettings => Set<UserSettings>();
 
+    // Per-account record that a page tour was presented (issue #4016).
+    public DbSet<UserPageTourView> UserPageTourViews => Set<UserPageTourView>();
+
     // Printed-part inventory (see #714). Distinct from MaintenanceComponents which
     // are consumed by printer maintenance, not produced by prints.
     public DbSet<PartInventory> PartInventories => Set<PartInventory>();
@@ -1217,6 +1220,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             nameof(Toolhead.OffsetX) or
             nameof(Toolhead.OffsetY) or
             nameof(Toolhead.OffsetZ) or
+            nameof(Toolhead.NozzleModelId) or
             nameof(Toolhead.NozzleDiameter) or
             nameof(Toolhead.NozzleType) or
             nameof(Toolhead.NozzleMaterial) or

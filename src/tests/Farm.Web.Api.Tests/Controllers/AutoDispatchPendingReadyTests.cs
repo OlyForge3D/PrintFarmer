@@ -217,6 +217,41 @@ public class AutoDispatchPendingReadyTests : IClassFixture<CustomWebApplicationF
         body.Should().Contain("base-64 encoded ETag");
     }
 
+    [Fact]
+    public async Task MarkReady_WhenAutoDispatchIsOff_ReturnsTypedErrorNamingPrinter()
+    {
+        Printer printer = await CreateTestPrinterAsync(name: "col1");
+        await CreateQueuedJobAsync(printer.Id, "queued-job-1", queuePosition: 1);
+        await TransitionPrinterToPendingReadyAsync(printer.Id);
+        HttpResponseMessage statusResponse = await _client!.GetAsync(
+            $"{CurrentRouteBase}/{printer.Id}/status");
+        statusResponse.EnsureSuccessStatusCode();
+        AutoDispatchStatusDto status =
+            (await statusResponse.Content.ReadFromJsonAsync<AutoDispatchStatusDto>(JsonOptions))!;
+        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Printer stored = await context.Printers.SingleAsync(p => p.Id == printer.Id);
+            stored.AutoDispatchEnabled = false;
+            await context.SaveChangesAsync();
+        }
+
+        using HttpRequestMessage readyRequest = new(
+            HttpMethod.Post,
+            $"{CurrentRouteBase}/{printer.Id}/ready");
+        readyRequest.Headers.TryAddWithoutValidation(
+            "If-Match",
+            $"\"{status.DispatchStateETag}\"");
+        HttpResponseMessage response = await _client.SendAsync(readyRequest);
+
+        string body = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, body);
+        using JsonDocument document = JsonDocument.Parse(body);
+        document.RootElement.GetProperty("error").GetString().Should().Be("auto_dispatch_disabled");
+        string? detail = document.RootElement.GetProperty("detail").GetString();
+        detail.Should().Contain("col1").And.NotContain(printer.Id.ToString());
+    }
+
     private async Task<Printer> CreateTestPrinterAsync(string name)
     {
         await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();

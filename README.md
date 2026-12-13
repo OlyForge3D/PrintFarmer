@@ -39,9 +39,13 @@ clock; existing schedules and UTC planning hours are unchanged.
 ✅ **Printer Discovery** - Auto-detect Moonraker and PrusaLink printers on network  
 ✅ **Cameras** - First-class `/cameras` page (all, by location, by printer); cameras link to many printers and are auto-discovered and kept in sync from printer backends  
 
-The Printer Dashboard uses a responsive three-column widget grid. Maintenance and
-configuration banner dismissals survive refresh for the same signed-in user and
-browser; new alerts or catalog revisions reappear. Profile-import tasks indicate
+The Printer Dashboard uses a responsive three-column widget grid. Maintenance
+banner dismissals survive refresh for the same signed-in user and browser;
+new alerts reappear. Catalog **Update** buttons open a per-printer value review:
+use each template value or keep the current value, without changing printer hardware.
+Kept values remain resolved until that template value changes. Background AutoApply
+fills missing values only; existing settings remain pending for explicit review.
+Profile-import tasks indicate
 missing imported slicer profiles, not available upgrades. See
 [dashboard dismissal behavior](docs/UI.md#dashboard-home) for scope and limitations.
 
@@ -63,7 +67,7 @@ See [camera bed-clear evidence](./docs/AUTO_DISPATCH.md#camera-bed-clear-evidenc
 out-of-service printers are excluded from dispatch and fleet availability alerts.
 See [printer service status](./docs/UI.md#printer-service-status).
 ✅ **Multi-Database Support** - SQLite, PostgreSQL, and SQL Server
-✅ **Advisory Print Monitoring** - [Obico per-print capacity routing and independent PrintGuard alerts](./docs/OBICO_ML_API.md#per-print-obico-routing); neither automatically pauses printers
+✅ **Advisory Print Monitoring** - Configure Obico and [PrintGuard](./docs/OBICO_ML_API.md#configure-printguard) in Admin → Failure Detection; opt in per printer for advisory alerts, never automatic pauses
 ✅ **Production Ready** - Docker deployment, health checks, comprehensive monitoring
 
 Admin configuration has dedicated Failure Detection, Costs & Energy, Planning,
@@ -115,8 +119,19 @@ Web controls offer **Guided** (the default) and **Expert** presentation. The
 selection is saved to your user account on the backend and follows you across
 devices, including the printer detail card and sidebar. Guided adds inline
 input hints and precautions; Expert keeps those in keyboard- and touch-accessible
-help. Neither mode changes permissions, valid-request requirements, firmware
+help. Guided also explains the cost fields in Add and Edit Printer. In Edit
+Printer it adds details about file scans, camera location, model dispatch
+defaults, the external spool holder, and failure detection. Expert omits
+these explanations. Prerequisites, permission notices, and errors stay visible.
+Neither mode changes permissions, valid-request requirements, firmware
 protections, concurrent-command coordination, or emergency-stop access.
+
+Edit Printer's **Printer file index** summarizes automatic indexing, scan status
+and relative scan times, with exact timestamps available by hovering, focusing,
+or tapping each time. Its file-count link
+opens **Files > On printers** filtered to that printer. Indexing captures metadata
+and thumbnails; it does not copy files to the server's local library. Use the
+separate **Copy to local library** action for that.
 
 The initiating control shows request activity immediately. Failures and
 unconfirmed outcomes remain visible in both modes. There are no motion receipts,

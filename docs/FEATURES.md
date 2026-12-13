@@ -28,6 +28,32 @@ The filter tour spotlight covers only the filter, sort and view controls while t
 Bed type is configured in printer settings, not shown on fleet cards or used
 as a fleet filter. Bed editing and temperature controls remain available.
 
+## Page Tours
+
+The Dashboard, Printers, Print Queue and Settings pages each have a guided
+tour. Select the **?** button next to the page title (labelled **Take a tour of
+this page** for assistive technology) to replay a tour at any time, in either
+Printer Control Mode.
+
+- **Guided mode**: each tour opens automatically on your first visit to that
+  page, at most once per account—not once per browser or device. The tour
+  counts as shown as soon as PrintFarmer starts recording it, so one that is
+  interrupted (navigating away, closing it early) does not open again.
+- **Expert mode**: tours never open automatically.
+
+A first-visit tour waits for a later visit, without counting as shown, if you
+click, tap or press a key on the page before PrintFarmer starts recording it as
+shown, or if none of the page elements it highlights appear. If you do so while
+that record is still being saved, the tour stays closed but counts as shown, so
+it does not open automatically later; replay it from the **?** button.
+
+PrintFarmer records only which tours your account has been shown. If your
+settings or that record cannot be loaded, the tour stays closed rather than
+risk reopening; the replay button still works. Browsers that dismissed a tour
+before this change continue to suppress it on that browser. Because earlier
+versions remembered tours per browser, a Guided account may see each tour once
+more after upgrading, on the first browser without that earlier record.
+
 ## Location System
 
 Organize your printers by physical location for easier management.

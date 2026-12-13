@@ -135,6 +135,21 @@ admission, permissions, firmware limits, concurrent-command coordination, or
 emergency-stop behavior. Existing clients may ignore the additional response
 property; no mobile implementation change is required.
 
+## Page Tour Claims
+
+`POST /api/settings/user/tours/{tourId}/claim` (authenticated, no request body)
+records that the current account has been presented a page tour. `tourId` must
+be one of the case-sensitive values `dashboard`, `printers`, `print-queue` or
+`settings`; anything else returns `400` with `{ "message": "Unknown page tour." }`.
+
+The response is `{ "tourId": "printers", "claimed": true }` only for the request
+that creates the record. Every later or concurrent request for the same account
+and tour returns `claimed: false`, so the first claim wins across devices. The
+web client claims before auto-opening a tour in Guided mode and opens it only on
+`claimed: true`; replaying a tour never calls this endpoint. The server stores
+only the user and tour identifiers, without timestamps, and deletes them with
+the account.
+
 ## Direct Manual Motion
 
 Use `POST /api/printers/{id}/home`, `/homexy`, `/homez`, `/move`, or `/moveto`

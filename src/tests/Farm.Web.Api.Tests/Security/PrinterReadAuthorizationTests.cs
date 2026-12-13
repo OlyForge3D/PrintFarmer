@@ -181,6 +181,105 @@ public sealed class PrinterReadAuthorizationTests : IAsyncLifetime, IDisposable
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplyTemplate_NoManageAccess_Returns404WithoutReadingOrWriting(bool hasViewAccess)
+    {
+        (Guid printerId, Guid roleId) = await SeedRestrictedPrinterWithRoleAsync();
+        Printer printer = SetupCatalogReviewPrinter(printerId);
+        using HttpClient client = hasViewAccess
+            ? await CreateClientWithRoleAsync(Guid.NewGuid(), roleId, "catalog-viewer")
+            : CreateForeignRoleClient(Guid.NewGuid());
+        client.DefaultRequestHeaders.Add("X-Test-Permissions", "printers:admin");
+
+        if (hasViewAccess)
+        {
+            PrinterModelTemplateReviewDto review = (await client.GetFromJsonAsync<PrinterModelTemplateReviewDto>(
+                BuildUrl(printerId, "template-differences")))!;
+            review.CanManage.Should().BeFalse();
+        }
+
+        HttpResponseMessage response = await client.PostAsJsonAsync(
+            BuildUrl(printerId, "apply-template"),
+            new ApplyPrinterModelTemplateReviewDto(
+                ["toolhead.0.nozzleDiameter"], [], null, printer.Model!.UpdatedAt,
+                PrinterModelTemplateDiff.GetReviewFingerprint(printer)));
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        _printers.Verify(s => s.FindByIdForTemplateUpdateAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        _printers.Verify(s => s.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("template-nozzle")]
+    [InlineData("current-nozzle")]
+    public async Task ApplyTemplate_ReviewSnapshot_RejectsChangedRelatedValues(string change)
+    {
+        (Guid printerId, Guid roleId) = await SeedRestrictedPrinterWithRoleAsync();
+        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.PrinterGroupAccesses.Where(access => access.RoleId == roleId).SingleAsync()).AccessLevel =
+                PrinterGroupAccessLevel.Manage;
+            await db.SaveChangesAsync();
+        }
+
+        Printer printer = SetupCatalogReviewPrinter(printerId);
+        using HttpClient client = await CreateClientWithRoleAsync(Guid.NewGuid(), roleId, "catalog-manager");
+        client.DefaultRequestHeaders.Add("X-Test-Permissions", "printers:admin");
+        PrinterModelTemplateReviewDto review = (await client.GetFromJsonAsync<PrinterModelTemplateReviewDto>(
+            BuildUrl(printerId, "template-differences")))!;
+        review.CanManage.Should().BeTrue();
+
+        if (change == "template-nozzle")
+        {
+            printer.Model!.Toolheads.Single().NozzleModel!.Diameter = 0.8;
+        }
+        else if (change == "current-nozzle")
+        {
+            printer.Toolheads.Single().NozzleDiameter = 0.6;
+        }
+
+        HttpResponseMessage response = await client.PostAsJsonAsync(
+            BuildUrl(printerId, "apply-template"),
+            new ApplyPrinterModelTemplateReviewDto(
+                review.Differences.Select(d => d.Field).ToArray(), [],
+                review.RowVersion, review.ModelUpdatedAt, review.ReviewFingerprint));
+
+        response.StatusCode.Should().Be(change == "none" ? HttpStatusCode.OK : HttpStatusCode.Conflict);
+        _printers.Verify(s => s.ApplyModelTemplateReviewAsync(
+            It.IsAny<Printer>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<IReadOnlyCollection<string>>(),
+            It.IsAny<CancellationToken>()), change == "none" ? Times.Once() : Times.Never());
+        _printers.Verify(s => s.SaveChangesAsync(It.IsAny<CancellationToken>()),
+            change == "none" ? Times.Once() : Times.Never());
+    }
+
+    private Printer SetupCatalogReviewPrinter(Guid printerId)
+    {
+        var nozzle = new NozzleModelDefinition { Id = Guid.NewGuid(), Name = "Review nozzle", Diameter = 0.4 };
+        var model = new PrinterModel
+        {
+            Id = Guid.NewGuid(),
+            Name = "Review model",
+            MaxBedTemp = null,
+            MaxPrintSpeed = null,
+            Toolheads = { new PrinterModelToolhead { Index = 0, Name = "Primary", NozzleModelId = nozzle.Id, NozzleModel = nozzle } }
+        };
+        var printer = new Printer
+        {
+            Id = printerId,
+            Name = "Review printer",
+            ModelId = model.Id,
+            Model = model,
+            Toolheads = [new Toolhead { Index = 0, Name = "Primary", NozzleModelId = nozzle.Id, NozzleModel = nozzle }]
+        };
+        _printers.Setup(s => s.FindByIdForTemplateUpdateAsync(printerId, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
+        _printers.Setup(s => s.FindByIdWithIncludesAsync(printerId, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
+        return printer;
+    }
+
     [Fact]
     public async Task UnloadFilament_CrossGroupCallerDenied_Returns404()
     {

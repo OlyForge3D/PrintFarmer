@@ -62,6 +62,7 @@ import {
   QueuedPrintJobDto,
   MoveQueuedJobPositionRequest,
   DispatchClientResult,
+  DispatchReconciliationRequiredError,
   QueueHistoryPageDto,
   QueueOverviewDto,
   QueueStatsDto,
@@ -255,6 +256,7 @@ import type {
 } from "@/types/models";
 import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from "axios";
 import axios from "axios";
+import { isApiError } from "@/common/utils/apiErrors";
 import { client as sharedHttpClient, type PfRequestConfig } from "@/services/api/httpClient";
 import type {
   ModelCollection,
@@ -273,6 +275,8 @@ export type { PfRequestConfig } from "@/services/api/httpClient";
 /** Revision fields of GET /job-queue/{id} (backend JobQueuePrintJobDto). */
 export interface QueueJobRevisions {
   id: string;
+  status?: string;
+  blockedReasonCode?: string | null;
   rowVersion?: string | null;
   dispatchStateRowVersion?: string | null;
   assignedPrinterId?: string | null;
@@ -1136,13 +1140,28 @@ export class ApiClient {
     return response.data;
   }
 
-  async applyModelTemplate(id: string): Promise<void> {
-    await this.client.post(`/printers/${id}/apply-template`);
+  async getPrinterModelTemplateReview(id: string): Promise<import("@/types/api").PrinterModelTemplateReview> {
+    const response = await this.client.get<import("@/types/api").PrinterModelTemplateReview>(
+      `/printers/${id}/template-differences`
+    );
+    return response.data;
   }
 
-  async applyAllModelTemplates(): Promise<{ updated: number; total: number }> {
-    const response = await this.client.post<{ updated: number; total: number }>('/printers/apply-templates');
-    return response.data;
+  async applyModelTemplateReview(
+    id: string,
+    acceptedFields: string[],
+    keptFields: string[],
+    expectedRowVersion: string | null,
+    expectedModelUpdatedAt: string,
+    expectedReviewFingerprint: string
+  ): Promise<void> {
+    await this.client.post(`/printers/${id}/apply-template`, {
+      acceptedFields,
+      keptFields,
+      expectedRowVersion,
+      expectedModelUpdatedAt,
+      expectedReviewFingerprint,
+    });
   }
 
   async deletePrinter(id: string): Promise<void> {
@@ -2819,6 +2838,46 @@ export class ApiClient {
   // NOTE: This is the simpler job queue API for basic queue management.
   // For the advanced Print Queue Dashboard with detailed analytics, see Print Queue methods below.
 
+  /**
+   * Maps a 400 dispatch refusal that carries a typed claim-denial code (for example
+   * `printer_busy_telemetry`) to a conflict result. Untyped 400s and other errors return
+   * undefined so callers keep throwing them as before.
+   */
+  private static typedDispatchClaimDenial(error: unknown): DispatchClientResult | undefined {
+    if (!isApiError(error) || error.statusCode !== 400) {
+      return undefined;
+    }
+
+    const body = error.data as {
+      errorCode?: unknown;
+      detail?: unknown;
+      observedPrinterState?: unknown;
+    } | undefined;
+    if (typeof body?.errorCode !== "string" || !body.errorCode) {
+      return undefined;
+    }
+    return {
+      kind: "conflict",
+      httpStatus: 400,
+      errorCode: body.errorCode,
+      detail: typeof body.detail === "string" ? body.detail : undefined,
+      observedPrinterState:
+        typeof body.observedPrinterState === "string" ? body.observedPrinterState : undefined,
+    };
+  }
+
+  private static recoveryConflict(response: AxiosResponse): DispatchClientResult | undefined {
+    const body: Partial<DispatchReconciliationRequiredError> | null = response.data;
+    if (response.status !== 409 || body?.error !== 'dispatch_reconciliation_required' ||
+        typeof body.printerId !== 'string' || typeof body.jobId !== 'string' ||
+        typeof body.dispatchAttemptId !== 'string' || typeof body.detail !== 'string') return undefined;
+    const { error, detail, jobId, printerId, dispatchAttemptId } = body;
+    return {
+      kind: 'conflict', httpStatus: 409, errorCode: error, detail,
+      recovery: { error, detail, jobId, printerId, dispatchAttemptId, printerName: body.printerName ?? null },
+    };
+  }
+
   private queueJobIfMatch(rowVersion: string): string {
     const value = rowVersion.trim();
     if (!value) {
@@ -2905,6 +2964,38 @@ export class ApiClient {
     return response.data;
   }
 
+  /** Fetch a printer's dispatch reconciliation resource and its state ETag. */
+  async getDispatchReconciliation(
+    printerId: string
+  ): Promise<import("@/types/api").DispatchReconciliationSnapshot> {
+    const response = await this.client.get<import("@/types/api").DispatchReconciliation>(
+      `/dispatch/${encodeURIComponent(printerId)}/reconciliation`,
+      { headers: { "Cache-Control": "no-cache" } }
+    );
+    const etag = response.headers?.etag;
+    return {
+      reconciliation: response.data,
+      etag: typeof etag === "string" ? etag : "",
+    };
+  }
+
+  /** Record the operator's physical check and release an indeterminate dispatch claim. */
+  async recoverDispatchClaim(
+    printerId: string,
+    etag: string,
+    idempotencyKey: string,
+    request: import("@/types/api").DispatchRecoveryRequest
+  ): Promise<void> {
+    if (!etag.trim()) {
+      throw new Error("The reviewed printer does not have an ETag");
+    }
+    await this.client.post(
+      `/dispatch/${encodeURIComponent(printerId)}/reconciliation/recover`,
+      request,
+      { headers: { "If-Match": etag, "Idempotency-Key": idempotencyKey } }
+    );
+  }
+
   /**
    * Delete a print queue job from the queue.
    * Cannot delete jobs that are currently printing.
@@ -2951,21 +3042,28 @@ export class ApiClient {
   ): Promise<DispatchClientResult> {
     const etag = this.queueJobIfMatch(reviewedRowVersion);
     // Dispatch can take longer than the global Axios timeout due to G-code upload time.
-    const response = await this.client.post<
+    let response: AxiosResponse<
       QueuedPrintJobDto | {
         error?: string;
         detail?: string;
         job?: QueuedPrintJobDto;
       }
-    >(
-      `/job-queue/${jobId}/dispatch`,
-      undefined,
-      {
-        timeout: 0,
-        headers: { "If-Match": etag },
-        validateStatus: (status) => [200, 202, 409, 412, 503].includes(status),
-      }
-    );
+    >;
+    try {
+      response = await this.client.post(
+        `/job-queue/${jobId}/dispatch`,
+        undefined,
+        {
+          timeout: 0,
+          headers: { "If-Match": etag },
+          validateStatus: (status) => [200, 202, 409, 412, 503].includes(status),
+        }
+      );
+    } catch (error) {
+      const denial = ApiClient.typedDispatchClaimDenial(error);
+      if (denial) return denial;
+      throw error;
+    }
     if (response.status === 200 || response.status === 202) {
       const job = response.data as QueuedPrintJobDto;
       if (!job.dispatchResult) {
@@ -2983,6 +3081,8 @@ export class ApiClient {
       };
     }
 
+    const recovery = ApiClient.recoveryConflict(response);
+    if (recovery) return recovery;
     const body = response.data as {
       error?: string;
       detail?: string;
@@ -3019,21 +3119,28 @@ export class ApiClient {
     reviewedRowVersion: string
   ): Promise<DispatchClientResult> {
     const etag = this.queueJobIfMatch(reviewedRowVersion);
-    const response = await this.client.post<
+    let response: AxiosResponse<
       QueuedPrintJobDto | {
         error?: string;
         detail?: string;
         job?: QueuedPrintJobDto;
       }
-    >(
-      `/job-queue/${jobId}/dispatch-to`,
-      { printerId },
-      {
-        timeout: 0,
-        headers: { "If-Match": etag },
-        validateStatus: (status) => [200, 202, 409, 412, 503].includes(status),
-      }
-    );
+    >;
+    try {
+      response = await this.client.post(
+        `/job-queue/${jobId}/dispatch-to`,
+        { printerId },
+        {
+          timeout: 0,
+          headers: { "If-Match": etag },
+          validateStatus: (status) => [200, 202, 409, 412, 503].includes(status),
+        }
+      );
+    } catch (error) {
+      const denial = ApiClient.typedDispatchClaimDenial(error);
+      if (denial) return denial;
+      throw error;
+    }
     if (response.status === 200 || response.status === 202) {
       const job = response.data as QueuedPrintJobDto;
       if (!job.dispatchResult) {
@@ -3051,6 +3158,8 @@ export class ApiClient {
       };
     }
 
+    const recovery = ApiClient.recoveryConflict(response);
+    if (recovery) return recovery;
     const body = response.data as {
       error?: string;
       detail?: string;
@@ -3081,11 +3190,20 @@ export class ApiClient {
 
   // ============ Dispatch history ============
 
-  async getDispatchHistory(page: number = 1, pageSize: number = 20, dateFrom?: Date, dateTo?: Date): Promise<DispatchHistoryPageDto> {
+  async getDispatchHistory(
+    page: number = 1,
+    pageSize: number = 20,
+    dateFrom?: Date,
+    dateTo?: Date,
+    sortBy: "time" | "job" | "printer" | "action" | "score" = "time",
+    sortDirection: "asc" | "desc" = "desc",
+  ): Promise<DispatchHistoryPageDto> {
     const response = await this.client.get<DispatchHistoryPageDto>('/dispatch/history', {
       params: {
         page,
         pageSize,
+        sortBy,
+        sortDirection,
         ...(dateFrom && { dateFrom: dateFrom.toISOString() }),
         ...(dateTo && { dateTo: dateTo.toISOString() }),
       },

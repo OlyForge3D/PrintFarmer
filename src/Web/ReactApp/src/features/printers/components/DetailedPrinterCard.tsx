@@ -31,6 +31,7 @@ import { PrinterActionBar } from '@/features/printers/components/PrinterActionBa
 import { CancelPrintConfirmation } from '@/features/printers/components/CancelPrintConfirmation';
 import { usePrinterControls } from '@/features/printers/hooks/use-printer-controls';
 import { BedClearBanner } from '@/features/printers/components/BedClearBanner';
+import { DispatchRecoveryBanner } from '@/features/printers/components/DispatchRecoveryBanner';
 import { MarkBedClearButton } from '@/features/printers/components/MarkBedClearButton';
 import { PrintProgressBar } from '@/features/printers/components/PrintProgressBar';
 import { PrinterImage } from '@/common/components/PrinterImage';
@@ -61,6 +62,7 @@ import { FailureDetectionMonitoringBadge } from '@/features/printers/components/
 import { FailureDetectionMonitoringSummary } from '@/features/printers/components/FailureDetectionMonitoringSummary';
 import { PrinterTroubleshootingButton } from '@/features/printers/components/PrinterTroubleshootingButton';
 import { PrinterServiceStatus } from '@/features/printers/components/PrinterServiceStatus';
+import { PrinterCatalogUpdateReview } from '@/features/printers/components/PrinterCatalogUpdateReview';
 import { PrinterCameraPreview } from '@/features/printers/components/PrinterCameraPreview';
 import {
   canExcludeObject,
@@ -295,6 +297,9 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
             recentEvents={recentEvents}
           />
           {recentFailure && <FailureDetectionBadge event={recentFailure} />}
+          {printer.hasCatalogUpdate && (
+            <PrinterCatalogUpdateReview printerId={printer.id} printerName={printer.name} />
+          )}
           {!isOnline && printer.isEnabled !== false && <PrinterTroubleshootingButton key={printer.id} printer={printer} />}
           <div className="ml-auto shrink-0">
             {browserUrl ? (
@@ -465,6 +470,14 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
           />
         </div>
       )}
+
+      <div className="mb-3 empty:hidden">
+        <DispatchRecoveryBanner
+          printerId={printer.id}
+          printerName={printer.name}
+          autoDispatchState={autoDispatchStatus?.state}
+        />
+      </div>
 
       {/* Progress bar + ETA row — always occupy the same space (and say "No active
           print" when idle, like the compact card) so cards in a grid line up. */}

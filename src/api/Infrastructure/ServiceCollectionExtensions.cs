@@ -239,6 +239,8 @@ public static class ServiceCollectionExtensions
         _ = services.Configure<Farm.Infrastructure.Settings.BackendTimeoutSettings>(configuration.GetSection(Farm.Infrastructure.Settings.BackendTimeoutSettings.SectionName));
         _ = services.Configure<Farm.Infrastructure.Settings.ObicoSettings>(configuration.GetSection(Farm.Infrastructure.Settings.ObicoSettings.SectionName));
         _ = services.Configure<Farm.Infrastructure.Settings.PrintGuardShadowSettings>(configuration.GetSection(Farm.Infrastructure.Settings.PrintGuardShadowSettings.SectionName));
+        _ = services.AddScoped<PrintGuardConfiguration>();
+        _ = services.AddScoped(sp => sp.GetRequiredService<PrintGuardConfiguration>().Effective());
         RegisterBackendClientPlugins(services, configuration);  // Register backend client plugins FIRST - they register HTTP clients
         RegisterHttpClients(services);
         RegisterPrinterServices(services);  // Then register printer services that depend on HTTP clients
@@ -738,8 +740,10 @@ public static class ServiceCollectionExtensions
         _ = services.AddKeyedScoped<Farm.Infrastructure.Services.FailureDetection.IFailureDetectionProvider>(
             "Obico",
             (sp, _) => sp.GetRequiredService<Farm.Infrastructure.Services.FailureDetection.ObicoFailureDetectionService>());
+        _ = services.AddTransient<Farm.Infrastructure.Services.FailureDetection.PrintGuardEgressHandler>();
         _ = services.AddHttpClient("PrintGuard", client => client.Timeout = Timeout.InfiniteTimeSpan)
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            .AddHttpMessageHandler<Farm.Infrastructure.Services.FailureDetection.PrintGuardEgressHandler>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
         _ = services.AddScoped<Farm.Infrastructure.Services.FailureDetection.PrintGuardFailureDetectionProvider>();
         _ = services.AddScoped<Farm.Infrastructure.Services.FailureDetection.IPrintGuardFailureDetectionProvider>(sp => sp.GetRequiredService<Farm.Infrastructure.Services.FailureDetection.PrintGuardFailureDetectionProvider>());
         _ = services.AddKeyedScoped<Farm.Infrastructure.Services.FailureDetection.IFailureDetectionProvider>(

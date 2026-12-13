@@ -567,6 +567,8 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
             CurrentSpoolId = SpoolId,
         });
         _db.AddRange(manufacturer, model, printer);
+        var camera = new Camera { Id = Guid.NewGuid(), Name = "Bed camera", CameraType = CameraType.Bed };
+        _db.AddRange(camera, new CameraPrinter { PrinterId = printer.Id, CameraId = camera.Id, IsPrimary = true });
         await _db.SaveChangesAsync();
         printer.DispatchState = new PrinterDispatchState
         {

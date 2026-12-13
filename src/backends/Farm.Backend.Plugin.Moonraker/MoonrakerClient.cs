@@ -252,6 +252,7 @@ public partial class MoonrakerClient(
             string? jobName = null;
             string? thumb = null;
             double? printDuration = null;
+            double? totalDuration = null;
             double? startTime = null;
             int? currentLayer = null;
             int? totalLayers = null;
@@ -290,6 +291,8 @@ public partial class MoonrakerClient(
                         {
                         }
                     }
+
+                    totalDuration = MoonrakerJobTelemetry.ReadTotalDurationSeconds(ps);
 
                     if (ps.TryGetProperty("start_time", out JsonElement st) &&
                         st.ValueKind == JsonValueKind.Number &&
@@ -358,7 +361,10 @@ public partial class MoonrakerClient(
                 printDuration,
                 MoonrakerThumbnailCacheIdentity.Create(startTime, thumbnailFileSize, thumbnailFileModified),
                 currentLayer,
-                totalLayers);
+                totalLayers)
+            {
+                ActiveJobElapsedSeconds = totalDuration,
+            };
         }
         catch
         {
@@ -690,6 +696,7 @@ public partial class MoonrakerClient(
             RawActivityState = string.Equals(status.State, "ready", StringComparison.OrdinalIgnoreCase) &&
                 !string.IsNullOrWhiteSpace(job?.PrintState) ? job.PrintState : null,
             Sensors = sensors?.Snapshot(),
+            ActiveJobElapsedSeconds = job?.ActiveJobElapsedSeconds,
         };
     }
 

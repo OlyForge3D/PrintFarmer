@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
@@ -88,7 +89,7 @@ public class DispatchQueueStatusTests : IClassFixture<CustomWebApplicationFactor
         public int Page { get; set; }
         public int PageSize { get; set; }
 #pragma warning restore S1144
-        public List<object> Items { get; set; } = [];
+        public List<DispatchHistoryDto> Items { get; set; } = [];
     }
 
     // =========================================================================
@@ -269,6 +270,65 @@ public class DispatchQueueStatusTests : IClassFixture<CustomWebApplicationFactor
     // =========================================================================
     // DISPATCH HISTORY TESTS
     // =========================================================================
+
+    [Theory]
+    [InlineData("time", "asc")]
+    [InlineData("time", "desc")]
+    [InlineData("job", "asc")]
+    [InlineData("job", "desc")]
+    [InlineData("printer", "asc")]
+    [InlineData("printer", "desc")]
+    [InlineData("action", "asc")]
+    [InlineData("action", "desc")]
+    [InlineData("score", "asc")]
+    [InlineData("score", "desc")]
+    public async Task GetDispatchHistory_SortsFilteredResultsBeforePaging_WithStableTies(string sortBy, string direction)
+    {
+        using IServiceScope scope = _factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Guid folderId = await EnsureRootFolderAsync(db);
+        DateTime start = new(2025, 6, 15, 12, 0, 0, DateTimeKind.Utc);
+        List<Guid> ids = [];
+        for (int i = 1; i <= 5; i++)
+        {
+            int rank = Math.Min(i, 3);
+            Guid printerId = await SeedPrinterAsync(db, i);
+            Guid jobId = await SeedQueuedJobAsync(db, folderId, i, printerId);
+            (await db.Printers.FindAsync(printerId))!.Name = $"Printer {rank}";
+            (await db.PrintJobs.FindAsync(jobId))!.Name = $"Job {rank}";
+            Guid id = Guid.Parse($"00000000-0000-0000-0000-{i:D12}");
+            ids.Add(id);
+            db.DispatchLogs.Add(new DispatchLog(i == 5 ? start.AddDays(-1) : start.AddMinutes(rank))
+            {
+                Id = id,
+                PrintJobId = jobId,
+                PrinterId = printerId,
+                Action = rank == 1 ? DispatchAction.Dispatched : rank == 2 ? DispatchAction.Failed : DispatchAction.Rejected,
+                Score = rank == 3 ? null : rank * 10,
+            });
+        }
+
+        await db.SaveChangesAsync();
+        string query = $"pageSize=2&dateFrom=2025-06-15T12:00:00Z&sortBy={sortBy}&sortDirection={direction}";
+        DispatchHistoryResponse? first = await _client.GetFromJsonAsync<DispatchHistoryResponse>(
+            $"/api/dispatch/history?page=1&{query}", JsonOptions);
+        DispatchHistoryResponse? second = await _client.GetFromJsonAsync<DispatchHistoryResponse>(
+            $"/api/dispatch/history?page=2&{query}", JsonOptions);
+        first!.TotalCount.Should().Be(4);
+        second!.TotalCount.Should().Be(4);
+        int[] expected = direction == "asc" ? [0, 1, 2, 3]
+            : sortBy == "score" ? [1, 0, 2, 3] : [2, 3, 1, 0];
+        first.Items.Concat(second.Items).Select(x => x.Id).Should().Equal(expected.Select(i => ids[i]));
+    }
+
+    [Theory]
+    [InlineData("sortBy=reason")]
+    [InlineData("sortDirection=sideways")]
+    public async Task GetDispatchHistory_InvalidSort_ReturnsBadRequest(string query)
+    {
+        HttpResponseMessage response = await _client.GetAsync($"/api/dispatch/history?{query}");
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
 
     [Fact]
     [Trait("Category", "Dispatch")]

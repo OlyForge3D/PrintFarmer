@@ -8,6 +8,7 @@ using Farm.Infrastructure.Dtos.PartsInventory;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Security;
+using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Idempotency;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.OperatorFeatures;
@@ -596,6 +597,17 @@ public class JobQueueController(
                     : Convert.ToBase64String(rev.CurrentDispatchStateRowVersion),
             }),
 
+        QueueDispatchReconciliationRequiredException reconcile => Conflict(
+            new
+            {
+                error = QueueDispatchReconciliationRequiredException.ErrorCode,
+                detail = reconcile.Message,
+                jobId = reconcile.JobId,
+                printerId = reconcile.PrinterId,
+                printerName = reconcile.PrinterName,
+                dispatchAttemptId = reconcile.DispatchAttemptId,
+            }),
+
         QueueSemanticConflictException sem => Conflict(
             new { error = "semantic_conflict", detail = sem.Message }),
 
@@ -779,7 +791,7 @@ public class JobQueueController(
         {
             telemetryService.RecordPrinterOperation("dispatch", id.ToString(), false);
             logger.LogWarning("Cannot dispatch job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(DispatchRejectionBody(ex));
         }
         catch (Exception ex)
         {
@@ -1137,7 +1149,7 @@ public class JobQueueController(
         catch (InvalidOperationException ex)
         {
             logger.LogWarning("Cannot dispatch job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(DispatchRejectionBody(ex));
         }
         catch (Exception ex)
         {
@@ -1294,7 +1306,8 @@ public class JobQueueController(
             IdempotencyKey: idempotencyKey,
             IfMatchDispatchState: ifMatchDispatchBytes,
             ExpectedPrinterConfigRevision: request.ExpectedPrinterConfigRevision,
-            IfMatchJob: ifMatchJobBytes);
+            IfMatchJob: ifMatchJobBytes,
+            RequireAutoDispatchEnabled: request.RequireAutoDispatchEnabled);
 
         try
         {
@@ -1317,6 +1330,9 @@ public class JobQueueController(
 
                 BedClearAckOutcome.PrinterBusy => Conflict(
                     new { error = "printer_busy", detail = result.ErrorDetail }),
+
+                BedClearAckOutcome.AutoDispatchDisabled => Conflict(
+                    new { error = AutoDispatchDisabledException.ErrorCode, detail = result.ErrorDetail }),
 
                 BedClearAckOutcome.JobNotDispatchable => Conflict(
                     new { error = "job_not_dispatchable", detail = result.ErrorDetail }),
@@ -1376,6 +1392,21 @@ public class JobQueueController(
             bedClearCommandId = result.BedClearCommandId,
             bedClearIdempotencyKeySha256 = result.BedClearIdempotencyKeySha256,
         };
+
+    /// <summary>
+    /// Builds the 400 body for a refused dispatch. The legacy <c>error</c> text is unchanged;
+    /// typed claim denials additionally expose their code, detail, and observed printer state.
+    /// </summary>
+    private static object DispatchRejectionBody(InvalidOperationException ex) =>
+        ex is DispatchClaimDeniedException denied
+            ? (object)new
+            {
+                error = ex.Message,
+                errorCode = denied.ErrorCode,
+                detail = denied.ErrorDetail,
+                observedPrinterState = denied.ObservedPrinterState,
+            }
+            : new { error = ex.Message };
 
     private ObjectResult MapDispatchResponse(QueuedPrintJobDto result) =>
         result.DispatchResult?.Outcome switch

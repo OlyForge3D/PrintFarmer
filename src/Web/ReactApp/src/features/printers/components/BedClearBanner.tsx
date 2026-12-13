@@ -42,7 +42,10 @@ export function BedClearBanner({
 
   if (!requiresBedClearConfirmation(autoDispatchStatus, printerState)) return null;
 
-  const isAnyPending = readyFlow.confirmation.isPending || skipNextJob.isPending || cancelAutoDispatch.isPending;
+  const isConfirmPending = readyFlow.confirmation.isPending || readyFlow.markBedClear.isPending;
+  const isAnyPending = isConfirmPending || skipNextJob.isPending || cancelAutoDispatch.isPending;
+  // Skip and Cancel act on auto-dispatch, so they have nothing to do while it is off.
+  const showAutoDispatchActions = autoDispatchStatus.enabled !== false;
 
   const handleConfirm = async () => {
     try {
@@ -98,35 +101,39 @@ export function BedClearBanner({
             variant="success"
             size="sm"
             onClick={handleConfirm}
-            loading={readyFlow.confirmation.isPending}
+            loading={isConfirmPending}
             disabled={isAnyPending}
             iconCenter={<CheckCircleIcon className="h-4 w-4" />}
             aria-label={`Confirm bed clear for ${printerName}`}
             title="Confirm bed is clear"
             className="flex-1 h-9 p-0!"
           />
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={handleSkip}
-            loading={skipNextJob.isPending}
-            disabled={isAnyPending}
-            iconCenter={<SkipForwardIcon className="h-4 w-4" />}
-            aria-label="Skip next queued job"
-            title="Skip this job"
-            className="flex-1 h-9 p-0!"
-          />
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={handleCancel}
-            loading={cancelAutoDispatch.isPending}
-            disabled={isAnyPending}
-            iconCenter={<CloseIcon className="h-4 w-4" />}
-            aria-label="Cancel auto-dispatch"
-            title="Cancel auto-dispatch"
-            className="flex-1 h-9 p-0!"
-          />
+          {showAutoDispatchActions && (
+            <>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleSkip}
+                loading={skipNextJob.isPending}
+                disabled={isAnyPending}
+                iconCenter={<SkipForwardIcon className="h-4 w-4" />}
+                aria-label="Skip next queued job"
+                title="Skip this job"
+                className="flex-1 h-9 p-0!"
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleCancel}
+                loading={cancelAutoDispatch.isPending}
+                disabled={isAnyPending}
+                iconCenter={<CloseIcon className="h-4 w-4" />}
+                aria-label="Cancel auto-dispatch"
+                title="Cancel auto-dispatch"
+                className="flex-1 h-9 p-0!"
+              />
+            </>
+          )}
         </div>
       </div>
 

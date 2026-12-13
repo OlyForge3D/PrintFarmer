@@ -88,7 +88,9 @@ public sealed class DatabaseMigrationTests
             "20261110155826_AddPrinterExpectedOffline",
             "20261111013812_ConsolidatePrinterServiceStatus",
             "20261203193626_AddPrinterBedClearConfirmation",
-            "20261204220959_MoveLoadedSpoolToToolheads");
+            "20261204220959_MoveLoadedSpoolToToolheads",
+            "20261209211756_AddUserPageTourViews",
+            "20261210060127_PersistCatalogUpdateKeptValues");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -1036,7 +1038,9 @@ public sealed class DatabaseMigrationTests
             "20261110155826_AddPrinterExpectedOffline",
             "20261111013812_ConsolidatePrinterServiceStatus",
             "20261203193626_AddPrinterBedClearConfirmation",
-            "20261204220959_MoveLoadedSpoolToToolheads");
+            "20261204220959_MoveLoadedSpoolToToolheads",
+            "20261209211756_AddUserPageTourViews",
+            "20261210060127_PersistCatalogUpdateKeptValues");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1607,6 +1611,8 @@ public sealed class DatabaseMigrationTests
                 "20261111013829_ConsolidatePrinterServiceStatus",
                 "20261203193609_AddPrinterBedClearConfirmation",
                 "20261204220953_MoveLoadedSpoolToToolheads",
+                "20261209211746_AddUserPageTourViews",
+                "20261210055837_PersistCatalogUpdateKeptValues",
             ]
             :
             [
@@ -1660,6 +1666,8 @@ public sealed class DatabaseMigrationTests
                 "20261111013847_ConsolidatePrinterServiceStatus",
                 "20261203193613_AddPrinterBedClearConfirmation",
                 "20261204220956_MoveLoadedSpoolToToolheads",
+                "20261209211751_AddUserPageTourViews",
+                "20261210055855_PersistCatalogUpdateKeptValues",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");

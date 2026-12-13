@@ -13,7 +13,6 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Moq;
 
 namespace Farm.Infrastructure.Tests.Services.FailureDetection;
@@ -96,8 +95,7 @@ public sealed class PrintFailureMonitorPersistenceTests : IDisposable
         ObicoSettings settings = new() { Enabled = true };
         Mock<ISettingsService> settingsService = new();
         settingsService.Setup(service => service.Get<ObicoSettings>()).Returns(settings);
-        Mock<IOptionsMonitor<PrintGuardShadowSettings>> options = new();
-        options.SetupGet(value => value.CurrentValue).Returns(new PrintGuardShadowSettings());
+        PrintGuardShadowSettings printGuard = new();
         Mock<IDbContextFactory<AppDbContext>> factory = new();
         factory.Setup(value => value.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(CreateDbContext);
         Mock<IObicoConnectivityProbe> probe = new();
@@ -110,7 +108,7 @@ public sealed class PrintFailureMonitorPersistenceTests : IDisposable
         services.AddScoped(_ => CreateDbContext());
         services.AddScoped<IFailureDetectionIncidentHistoryService, FailureDetectionIncidentHistoryService>();
         services.AddSingleton(settingsService.Object);
-        services.AddSingleton(options.Object);
+        services.AddSingleton(printGuard);
         services.AddSingleton<IObicoServerAssignmentService>(new ObicoServerAssignmentService(
             factory.Object, probe.Object, Microsoft.Extensions.Logging.Abstractions.NullLogger<ObicoServerAssignmentService>.Instance));
         using ServiceProvider provider = services.BuildServiceProvider();
@@ -177,11 +175,8 @@ public sealed class PrintFailureMonitorPersistenceTests : IDisposable
         }
 
         settings.Enabled = false;
-        options.SetupGet(value => value.CurrentValue).Returns(new PrintGuardShadowSettings
-        {
-            Enabled = true,
-            ApiUrl = "http://printguard.invalid"
-        });
+        printGuard.Enabled = true;
+        printGuard.ApiUrl = "http://printguard.invalid";
         await RunCycleAsync();
         FailureDetectionPrinterStatusDto printGuardOnly = status.GetSnapshot().Printers.Single();
         printGuardOnly.State.Should().Be("unknown");
@@ -274,11 +269,9 @@ public sealed class PrintFailureMonitorPersistenceTests : IDisposable
                 ConfidenceThreshold = 0.8m,
             });
 
-        Mock<IOptionsMonitor<PrintGuardShadowSettings>> optionsMonitor = new();
-        optionsMonitor.SetupGet(options => options.CurrentValue).Returns(new PrintGuardShadowSettings());
         Mock<IServiceProvider> serviceProvider = new();
         serviceProvider.Setup(provider => provider.GetService(typeof(ISettingsService))).Returns(settingsService.Object);
-        serviceProvider.Setup(provider => provider.GetService(typeof(IOptionsMonitor<PrintGuardShadowSettings>))).Returns(optionsMonitor.Object);
+        serviceProvider.Setup(provider => provider.GetService(typeof(PrintGuardShadowSettings))).Returns(new PrintGuardShadowSettings());
 
         Mock<IServiceScope> scope = new();
         scope.SetupGet(createdScope => createdScope.ServiceProvider).Returns(serviceProvider.Object);
@@ -489,8 +482,6 @@ public sealed class PrintFailureMonitorPersistenceTests : IDisposable
             RequestTimeoutSeconds = 7,
             CaptureTimeoutSeconds = 3,
         };
-        Mock<IOptionsMonitor<PrintGuardShadowSettings>> optionsMonitor = new();
-        optionsMonitor.SetupGet(options => options.CurrentValue).Returns(() => printGuardSettings);
 
         ServiceCollection services = new();
         _ = services.AddScoped(_ => CreateDbContext());
@@ -506,7 +497,7 @@ public sealed class PrintFailureMonitorPersistenceTests : IDisposable
                 [printer.Id] = new("global", "http://obico.local", "http://obico.local", null)
             });
         _ = services.AddSingleton<IObicoServerAssignmentService>(routing.Object);
-        _ = services.AddSingleton<IOptionsMonitor<PrintGuardShadowSettings>>(optionsMonitor.Object);
+        _ = services.AddSingleton(printGuardSettings);
         _ = services.AddSingleton<ICameraSnapshotCaptureService>(snapshotCapture.Object);
         _ = services.AddKeyedSingleton<IFailureDetectionProvider>("Obico", obicoProvider.Object);
         _ = services.AddKeyedSingleton<IFailureDetectionProvider>("PrintGuard", printGuardProvider.Object);
@@ -615,7 +606,7 @@ public sealed class PrintFailureMonitorPersistenceTests : IDisposable
             provider.Provider == "PrintGuard"
             && provider.State == "disabled"
             && provider.LastOutcome == (captureHasValidImage ? "healthy" : "error")
-            && provider.Reason == "PrintGuard is disabled in deployment configuration. Set PFARM__PrintGuardShadow__Enabled=true and configure PFARM__PrintGuardShadow__ApiUrl.");
+            && provider.Reason == "PrintGuard is disabled. Configure it in Admin > Failure Detection.");
         snapshotCapture.Verify(
             service => service.CaptureAsync(
                 "http://camera.local/snapshot.jpg",

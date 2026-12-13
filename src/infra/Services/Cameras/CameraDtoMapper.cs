@@ -24,7 +24,7 @@ public static class CameraDtoMapper
             StreamUrl = camera.StreamUrl,
             SnapshotUrl = camera.SnapshotUrl,
             StreamConfigured = !string.IsNullOrWhiteSpace(camera.StreamUrl),
-            SnapshotConfigured = !string.IsNullOrWhiteSpace(camera.SnapshotUrl),
+            SnapshotConfigured = camera.HasConfiguredSnapshot(),
             IsEnabled = camera.IsEnabled,
             SortOrder = camera.SortOrder,
             Location = camera.Location,

@@ -194,6 +194,7 @@ these documented owners:
 | File | Unwrapped fields | Reason |
 |---|---|---|
 | `features/admin/components/SystemLogsContent.tsx` | `CorrelationId`, `Level`, `From`, `To`, `Metadata` | Primary simple-query fields; controls the active query mode and export. |
+| `features/admin/pages/BedClearEvidencePage.tsx` | `Printer` | Selects the printer whose evidence panel is displayed; not a filter within that panel. |
 | `features/admin/pages/LoginAuditPage.tsx` | `Username`, `Rows per page` | Primary username search and result page-size controls; date and status refinements use FiltersDisclosure. |
 | `features/filamentManagement/components/FilamentsTab.tsx` | `Search`, `Sort`, `Show` | Primary search, result ordering and page-size controls. |
 | `features/filamentManagement/components/SpoolsTab.tsx` | `Search`, `Sort`, `Show` | Primary search, result ordering and page-size controls. |
@@ -202,6 +203,7 @@ these documented owners:
 | `features/auto-dispatch/pages/AutoDispatchDashboardPage.tsx` | `Sort by` | Sorting changes result order, not the result set. |
 | `features/printers/pages/PrintersPage.tsx` | `Sort by` | Sorting changes result order, not the result set. |
 | `features/queue/components/HistoryFiltersBar.tsx` | `Sort by` | Sorting changes result order, not the result set. |
+| `features/queue/components/DispatchLogTab.tsx` | `Sort dispatch events` | Sorting changes result order, not the result set. |
 | `features/queue/components/QueueFiltersBar.tsx` | `Sort by` | Sorting changes result order, not the result set. |
 | `features/fileBrowser/components/FileBrowserToolbar.tsx` | `Search`, `Sort` | Primary search and sorting controls for file browsing. |
 | `features/fileBrowser/components/FileBrowser.tsx` | `Folders` | Folder navigation toggle; not a result-set filter. |

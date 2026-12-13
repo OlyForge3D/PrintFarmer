@@ -51,6 +51,9 @@ public enum BedClearAckOutcome
 
     /// <summary>Authorization failure — caller lacks required permissions (403).</summary>
     Forbidden,
+
+    /// <summary>Auto-dispatch was disabled before an auto-dispatch confirmation (409).</summary>
+    AutoDispatchDisabled,
 }
 
 /// <summary>
@@ -69,6 +72,9 @@ public enum BedClearAckOutcome
 /// Printer configuration revision current at the time of the request.
 /// Dispatch rejects the request if the printer has advanced beyond this value.
 /// </param>
+/// <param name="RequireAutoDispatchEnabled">
+/// Requires current printer auto-dispatch to be enabled; manual Start leaves this false.
+/// </param>
 public sealed record AcknowledgeBedClearRequest(
     Guid JobId,
     Guid PrinterId,
@@ -76,7 +82,8 @@ public sealed record AcknowledgeBedClearRequest(
     string IdempotencyKey,
     byte[]? IfMatchDispatchState,
     long? ExpectedPrinterConfigRevision,
-    byte[]? IfMatchJob = null);
+    byte[]? IfMatchJob = null,
+    bool RequireAutoDispatchEnabled = false);
 
 /// <summary>
 /// Result of a bed-clear acknowledgement request.

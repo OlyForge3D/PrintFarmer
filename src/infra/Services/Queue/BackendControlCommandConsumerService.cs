@@ -26,6 +26,12 @@ public sealed class BackendControlCommandConsumerService(
 
     public const string EventType = "PrintFarmer.Queue.BackendControlCommand.v1";
 
+    /// <summary>
+    /// Dead-letter code for a lifecycle command that timed out waiting for another command's
+    /// printer barrier. It never reached hardware, so it does not block reissue.
+    /// </summary>
+    public const string BarrierTimeoutFailureCode = "control_barrier_timeout";
+
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan StaleLeaseAge = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan ManualReviewAge = TimeSpan.FromHours(24);
@@ -278,10 +284,13 @@ public sealed class BackendControlCommandConsumerService(
             return;
         }
 
+        // The command never acquired the barrier, so it never reached the printer. Use a
+        // distinct code: unlike manual_control_reconciliation_required (an indeterminate
+        // hardware call), this must not block reissue or stop start reconciliation.
         command.Status = QueueOutboxEventStatus.DeadLettered;
-        command.FailureCode = "manual_control_reconciliation_required";
+        command.FailureCode = BarrierTimeoutFailureCode;
         command.LastError =
-            "The cancellation could not acquire the printer barrier; manual reconciliation is required.";
+            "The lifecycle command could not acquire the printer barrier and never reached the printer.";
         command.CompletedAtUtc = now;
         command.RetryAfterUtc = null;
         await using QueueOutboxTransactionScope transaction =

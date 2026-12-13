@@ -1,6 +1,32 @@
 ## [Unreleased]
 
+### Fixed
+
+- Correct the Prusa CORE One L catalog build volume to Prusa's published
+  300 × 300 × 330 mm (previously 300 mm in Z). Existing printers that
+  still store 300 mm appear in per-printer catalog review instead of being
+  overwritten (#4041).
+
+- Clarify Edit Printer's **Printer file index** with a compact auto-index/status
+  row, relative scan times, and a printer-filtered file-count link. Hide empty
+  reasons and keep explanations in on-demand help in Expert mode. Exact scan
+  timestamps support hover, keyboard focus, and touch (#4032).
+
 ### Features
+
+- Review catalog differences per printer with **Use template** / **Keep current**
+  choices. Flags compare stored values and respect persisted keeps; background
+  AutoApply fills only missing values and leaves existing settings for explicit
+  review. Remove the dashboard **Apply All** action. Apply
+  `PersistCatalogUpdateKeptValues` for saved decisions (#4031).
+
+- Hide printer cost hints in Expert mode, along with Edit Printer explanations
+  for file scans, camera location, dispatch defaults, the external spool holder,
+  and enabled failure detection. Keep permission notices, prerequisites, and errors (#4015).
+
+- Configure PrintGuard in Admin → Failure Detection, including its masked API
+  token and timeouts. Existing deployments keep their configuration until an
+  administrator saves the section; per-printer opt-ins are unchanged (#3995).
 
 - Regroup admin settings into Failure Detection, Costs & Energy, Planning,
   Operator Features and a single System page (#3745). Move browser slicer modes
@@ -82,6 +108,10 @@
   genesis before its four general slots become operational.
 
 ### Fixes
+
+- Edit Printer now allows Obico and PrintGuard opt-in when a linked, enabled
+  camera has a configured snapshot URL. Stream-only cameras cannot supply the
+  required frames. Existing opt-ins can still be disabled without a camera (#3997).
 
 - The web slicer's settings-view control now sits beside the profile menu in
   the Process header for all levels. Its pill shows Orca-style dots, and it no

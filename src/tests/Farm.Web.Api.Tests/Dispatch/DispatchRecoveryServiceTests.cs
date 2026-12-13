@@ -143,6 +143,58 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
         (await db.DispatchRecoveryJournalEntries.CountAsync()).Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(1, PrintJobStatus.Completed, DispatchClaimService.EventTypeJobCompleted)]
+    [InlineData(2, PrintJobStatus.Queued, DispatchClaimService.EventTypeJobCopyCompleted)]
+    public async Task RecoverAsync_ConfirmedFinishedCopy_CountsOnceWithoutClearingBedOrClaimingBackendAcceptance(
+        int copies, PrintJobStatus expectedStatus, string expectedEvent)
+    {
+        RecoveryFixture fixture = await SeedIndeterminateClaimAsync(senderSettled: false, copies: copies);
+        await using AppDbContext db = CreateContext();
+        DispatchRecoveryService sut = CreateRecoveryService(db);
+        var request = new DispatchRecoveryRequest
+        {
+            DispatchAttemptId = fixture.AttemptId,
+            ClaimRevision = fixture.AttemptRevision,
+            PhysicalCheckConfirmed = true,
+            CompletedPrintConfirmed = true,
+        };
+        DispatchRecoveryResult denied = await RecoverAsync(sut, fixture, "unfenced", request);
+        JsonError(denied).Should().Be(DispatchRecoveryService.TransitionRejectedSenderIsolationRequired);
+        request.SenderIsolationConfirmed = true;
+        DispatchRecoveryResult result = await RecoverAsync(sut, fixture, "finished", request);
+        result.StatusCode.Should().Be(StatusCodes.Status200OK);
+        (await RecoverAsync(sut, fixture, "finished", request)).Should().Be(result);
+        request.CompletedPrintConfirmed = false;
+        JsonError(await RecoverAsync(sut, fixture, "finished", request)).Should().Be("idempotency_key_reused");
+
+        await using AppDbContext verify = CreateContext();
+        PrintJob job = await verify.PrintJobs.SingleAsync();
+        job.CompletedCopies.Should().Be(1);
+        job.Status.Should().Be(expectedStatus);
+        if (copies == 1)
+        {
+            job.ActualEndTime.Should().Be(Now.UtcDateTime);
+        }
+        else
+        {
+            job.BlockedReasonCode.Should().Be(JobBlockedReasonCode.OperatorRecoveryRequired);
+        }
+
+        QueueDispatchAttempt attempt = await verify.QueueDispatchAttempts.SingleAsync();
+        attempt.Outcome.Should().Be(DispatchAttemptOutcome.OperatorRecovered);
+        attempt.BackendAcceptedAtUtc.Should().BeNull();
+        attempt.BackendSenderSettledAtUtc.Should().BeNull();
+        PrinterDispatchState state = await verify.PrinterDispatchStates.SingleAsync();
+        state.ActiveDispatchAttemptId.Should().BeNull();
+        state.AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
+        state.BedPreConfirmed.Should().BeFalse();
+        (await verify.QueueDispatchOutbox.CountAsync(row => row.EventType == expectedEvent)).Should().Be(1);
+        (await verify.QueueDispatchOutbox.AnyAsync(row => row.Status == QueueOutboxEventStatus.Pending &&
+            (row.EventType == BedClearAcknowledgementService.BackendStartCommandEventType ||
+             row.EventType == BackendControlCommandConsumerService.EventType))).Should().BeFalse();
+    }
+
     [Fact]
     [Trait("Category", "DbHeavy")]
     public async Task RecoverAsync_ReplayWithNewIfMatch_ReplaysAndClientTimeIsFingerprinted()
@@ -520,7 +572,8 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
     private async Task<RecoveryFixture> SeedIndeterminateClaimAsync(
         bool senderSettled,
         LiveSenderKind liveSenderKind = LiveSenderKind.None,
-        DateTime? claimedAtUtc = null)
+        DateTime? claimedAtUtc = null,
+        int copies = 1)
     {
         await using AppDbContext db = CreateContext();
         await db.Database.EnsureCreatedAsync();
@@ -567,6 +620,7 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
         {
             Id = jobId,
             Name = "Recovery job",
+            Copies = copies,
             AssignedPrinterId = printerId,
             Status = PrintJobStatus.Starting,
             QueuePosition = 1,

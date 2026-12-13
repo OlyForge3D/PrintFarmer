@@ -61,6 +61,8 @@ public sealed class BedClearEvaluationsControllerTests : IDisposable
     [Fact]
     public async Task Capture_WhenRequested_DoesNotAcknowledgeReadinessOrDispatch()
     {
+        await AttachCameraAsync();
+
         IActionResult result = await _controller.CaptureAsync(_printerId, CancellationToken.None);
 
         result.Should().BeOfType<AcceptedResult>();
@@ -72,6 +74,38 @@ public sealed class BedClearEvaluationsControllerTests : IDisposable
         (await _db.PrinterDispatchStates.CountAsync()).Should().Be(0);
         (await _db.DispatchLogs.CountAsync()).Should().Be(0);
         (await _db.BedClearCommandRecords.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Capture_WhenPrinterHasNoCamera_ReturnsConflictWithoutSample()
+    {
+        IActionResult result = await _controller.CaptureAsync(_printerId, CancellationToken.None);
+
+        ObjectResult problem = result.Should().BeOfType<ObjectResult>().Which;
+        problem.StatusCode.Should().Be(StatusCodes.Status409Conflict);
+        problem.Value.Should().BeOfType<ProblemDetails>()
+            .Which.Type.Should().Be(BedClearEvaluationReasons.NoCameraAttached);
+        (await _db.BedClearEvaluations.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task GetEvaluationsAndMetrics_ExcludeNoCameraConfirmations()
+    {
+        BedClearEvaluation evidence = await AddSampleAsync();
+        BedClearEvaluation confirmation = await AddSampleAsync();
+        confirmation.ImageFilePath = null;
+        confirmation.ConfirmsPrinterBedClear = true;
+        confirmation.ReasonCode = BedClearEvaluationReasons.NoCameraAttached;
+        await _db.SaveChangesAsync();
+
+        JsonElement evaluations = Metrics(
+            await _controller.GetEvaluationsAsync(_printerId, CancellationToken.None));
+        JsonElement metrics = Metrics(await _controller.GetMetricsAsync(_printerId, CancellationToken.None));
+
+        evaluations.EnumerateArray().Select(item => item.GetProperty("Id").GetGuid())
+            .Should().Equal(evidence.Id);
+        metrics.GetProperty("sampleCount").GetInt32().Should().Be(1);
+        (await _db.BedClearEvaluations.CountAsync()).Should().Be(2);
     }
 
     [Fact]
@@ -250,6 +284,14 @@ public sealed class BedClearEvaluationsControllerTests : IDisposable
 
     private static JsonElement Metrics(IActionResult result) =>
         JsonSerializer.SerializeToElement(result.Should().BeOfType<OkObjectResult>().Which.Value);
+
+    private async Task AttachCameraAsync()
+    {
+        var camera = new Camera { Id = Guid.NewGuid(), Name = "Bed camera", CameraType = CameraType.Bed };
+        _db.Add(camera);
+        _db.Add(new CameraPrinter { PrinterId = _printerId, CameraId = camera.Id, IsPrimary = true });
+        await _db.SaveChangesAsync();
+    }
 
     private async Task<BedClearEvaluation> AddSampleAsync()
     {

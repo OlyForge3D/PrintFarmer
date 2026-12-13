@@ -57,6 +57,8 @@ public class MoonrakerStatusClient : IPrinterStatusClient, IManagedSpoolProvider
 
             CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"moonraker-{printer.Id}");
 
+            // Captured before the live read so ActiveJobElapsedSeconds can only make a job look older.
+            DateTime observationStartedAtUtc = DateTime.UtcNow;
             PrinterCompositeStatus status = await breaker.ExecuteAsync(
                 async ct => await _client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, ct),
                 ct);
@@ -99,6 +101,8 @@ public class MoonrakerStatusClient : IPrinterStatusClient, IManagedSpoolProvider
             {
                 // The latest read uses print_stats.state when ready; composite State can fall back to readiness.
                 RawActivityState = movement.IsOnline && !string.IsNullOrWhiteSpace(movement.State) ? movement.State : null,
+                ObservationStartedAtUtc = observationStartedAtUtc,
+                ActiveJobElapsedSeconds = status.ActiveJobElapsedSeconds,
             };
             return status.Sensors is not null ? result with { Sensors = status.Sensors } : result;
         }

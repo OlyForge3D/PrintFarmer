@@ -295,7 +295,7 @@
         "path": "src/tests/Farm.Web.Api.Tests/Health/PrintGuardHealthCheckTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "7f8183fd094a7b10753ce6a5f1a4388aa1afeda990c4134417045c78fcec9a2d",
-        "contentSha256": "f8963b246d7aa643be90d002a25ba5b25e6f73a72d13a272a409f72f172d19ac",
+        "contentSha256": "4b6a58374027df44341aa32101218072cd37bccd1a2d6e7dfb157addb8bb980d",
         "reason": "Synthetic credentialed provider.invalid URL tests invalid PrintGuard configuration rejection before network egress."
       },
       {

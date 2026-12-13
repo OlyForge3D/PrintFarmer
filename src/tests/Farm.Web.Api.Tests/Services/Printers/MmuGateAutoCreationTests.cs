@@ -519,8 +519,12 @@ public class MmuGateAutoCreationTests : IAsyncLifetime
         afterToolheads[0].ToolheadType.Should().Be(ToolheadType.Physical);
     }
 
-    [Fact]
-    public async Task SyncMmuToolheadsOnEntityAsync_FallbackGroupReferencesGates_RemovesGroupAndGates()
+    [Theory]
+    [InlineData("toggle")]
+    [InlineData("review")]
+    [InlineData("auto")]
+    [InlineData("keep")]
+    public async Task SyncMmuToolheadsOnEntityAsync_FallbackGroupReferencesGates_PreservesOnlyKeptGates(string updatePath)
     {
         Guid manufacturerId = Guid.NewGuid();
         Guid modelId = Guid.NewGuid();
@@ -594,18 +598,64 @@ public class MmuGateAutoCreationTests : IAsyncLifetime
 
         Printer reloaded = await _dbContext.Printers
             .Include(candidate => candidate.Toolheads)
+            .Include(candidate => candidate.Model)
             .SingleAsync(candidate => candidate.Id == printer.Id);
-        reloaded.MultiMaterial = false;
 
-        await _printersService.SyncMmuToolheadsOnEntityAsync(reloaded, wasMultiMaterial: true);
+        if (updatePath == "toggle")
+        {
+            reloaded.MultiMaterial = false;
+            await _printersService.SyncMmuToolheadsOnEntityAsync(reloaded, wasMultiMaterial: true);
+        }
+        else if (updatePath == "auto")
+        {
+            await _printersService.ApplyModelTemplateAsync(reloaded, forceOverwrite: true, CancellationToken.None);
+        }
+        else
+        {
+            string[] accepted = PrinterModelTemplateDiff.GetDifferences(reloaded)
+                .Where(d => updatePath != "keep" || d.Field != "multiMaterial")
+                .Select(d => d.Field).ToArray();
+            await _printersService.ApplyModelTemplateReviewAsync(
+                reloaded, accepted, updatePath == "keep" ? ["multiMaterial"] : [], CancellationToken.None);
+        }
+
         await _dbContext.SaveChangesAsync();
 
         (await _dbContext.Toolheads.CountAsync(toolhead => toolhead.PrinterId == printer.Id))
-            .Should().Be(1);
+            .Should().Be(updatePath == "keep" ? 3 : 1);
         (await _dbContext.FilamentFallbackGroups.CountAsync(candidate => candidate.PrinterId == printer.Id))
-            .Should().Be(0);
+            .Should().Be(updatePath == "keep" ? 1 : 0);
         (await _dbContext.FilamentFallbackGroupMembers.CountAsync())
-            .Should().Be(0);
+            .Should().Be(updatePath == "keep" ? 2 : 0);
+    }
+
+    [Fact]
+    public async Task ApplyModelTemplateReviewAsync_EnableMultiMaterial_CreatesMmuGates()
+    {
+        (Guid manufacturerId, Guid modelId) = await SeedCatalogAsync("CatalogReview");
+        PrinterModel model = await _dbContext.PrinterModels.SingleAsync(m => m.Id == modelId);
+        model.MultiMaterial = true;
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Name = "Review MMU",
+            ManufacturerId = manufacturerId,
+            ModelId = modelId,
+            Model = model,
+            ServerUrl = "http://review-mmu.invalid",
+            Backend = (int)PrinterBackend.Moonraker,
+            Toolheads = [new Toolhead { Id = Guid.NewGuid(), Index = 0, Name = "Primary", IsPrimary = true, ToolheadType = ToolheadType.Physical }]
+        };
+        _dbContext.Printers.Add(printer);
+        await _dbContext.SaveChangesAsync();
+
+        await _printersService.ApplyModelTemplateReviewAsync(
+            printer, PrinterModelTemplateDiff.GetDifferences(printer).Select(d => d.Field).ToArray(), [], CancellationToken.None);
+        await _dbContext.SaveChangesAsync();
+
+        printer.MultiMaterial.Should().BeTrue();
+        (await _dbContext.Toolheads.CountAsync(t => t.PrinterId == printer.Id && t.ToolheadType == ToolheadType.MmuGate))
+            .Should().Be(4);
     }
 
     [Fact]

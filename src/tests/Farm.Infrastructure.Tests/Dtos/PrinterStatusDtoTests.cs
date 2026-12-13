@@ -24,6 +24,22 @@ public class PrinterStatusDtoTests
         Assert.False(json.RootElement.TryGetProperty("SpeedFactorPercent", out _));
     }
 
+    [Fact]
+    public void ActiveJobElapsedSeconds_IsInternalOnlyAndNeverSerialized()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var dto = new PrinterStatusDto(Id: Guid.NewGuid(), IsOnline: true, State: "Printing")
+        {
+            ActiveJobElapsedSeconds = 754.5,
+        };
+
+        using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(dto, options));
+
+        Assert.False(json.RootElement.TryGetProperty("activeJobElapsedSeconds", out _));
+        Assert.False(json.RootElement.TryGetProperty("ActiveJobElapsedSeconds", out _));
+        Assert.Equal(754.5, dto.ActiveJobElapsedSeconds);
+    }
+
     [Theory]
     [InlineData(null, null)]
     [InlineData("", null)]

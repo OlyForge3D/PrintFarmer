@@ -142,9 +142,8 @@ export function PrinterThermalRow({ name, nameLabel, state, current, target, tes
       <td className="py-1 pl-1">{target(status)}</td>
     </tr>
     <tr><td colSpan={4}>
-      <p id={id} role="status" className={`empty:hidden py-1 text-xs break-words ${message.error ? 'text-pf-error' : 'text-pf-text-secondary'}`}>
-        {warning && <span>{warning}</span>}
-        {warning && message.text && <br />}
+      <p id={id} role="status" className={`empty:hidden text-xs break-words ${message.text ? 'py-1' : ''} ${message.error ? 'text-pf-error' : 'text-pf-text-secondary'}`}>
+        {warning && <span className="sr-only">{warning}</span>}
         {message.text && <span>{message.text}</span>}
       </p>
     </td></tr>

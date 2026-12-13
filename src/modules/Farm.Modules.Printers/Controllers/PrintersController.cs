@@ -40,7 +40,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using IPrinterMonitoringReader = Farm.Infrastructure.Services.Printers.IPrinterMonitoringReader;
 using IPrinterVersionCache = Farm.Infrastructure.Services.Printers.IPrinterVersionCache;
 using MmuControlAction = Farm.Infrastructure.Services.Printers.MmuControlAction;
@@ -89,8 +88,7 @@ public partial class PrintersController(
     AppDbContext? appDbContext = null,
     Farm.Infrastructure.Services.Printers.IPrinterCacheInvalidator? printerCacheInvalidator = null,
     Farm.Infrastructure.Services.Printers.IPrinterSafetyGuard? printerSafetyGuard = null,
-    TimeProvider? timeProvider = null,
-    IOptionsMonitor<PrintGuardShadowSettings>? printGuardSettings = null)
+    TimeProvider? timeProvider = null)
     : ControllerBase
 {
     private const int MaxHistoryQueryEntries = 2000;
@@ -101,7 +99,6 @@ public partial class PrintersController(
     private readonly AppDbContext? _appDbContext = appDbContext;
     private readonly Farm.Infrastructure.Services.Printers.IPrinterCacheInvalidator? _printerCacheInvalidator = printerCacheInvalidator;
     private readonly Farm.Infrastructure.Services.Printers.IPrinterSafetyGuard? _printerSafetyGuard = printerSafetyGuard;
-    private readonly IOptionsMonitor<PrintGuardShadowSettings>? _printGuardSettings = printGuardSettings;
     private readonly ILogger<PrintersController> _logger = logger;
     private readonly Farm.Infrastructure.Services.Printers.IPrintersService _printersService = printersService;
     private readonly Services.Catalog.ICatalogService _catalogService = catalogService;
@@ -1346,7 +1343,7 @@ public partial class PrintersController(
             p.ServiceState?.ObicoServer?.Name,
             p.Wattage,
             p.MachineHourlyRate,
-            p.Model != null && p.ServiceState != null && p.ServiceState.LastModelSyncAt != null && p.Model.UpdatedAt > p.ServiceState.LastModelSyncAt,
+            Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetDifferences(p).Count > 0,
             p.ZOffsetMm,
             p.LastZOffsetCalibrationAt,
             p.UseModelDispatchDefaults,
@@ -1737,43 +1734,113 @@ public partial class PrintersController(
         }
     }
 
+    /// <summary>Returns the printer's currently differing catalog template values for review.</summary>
+    [HttpGet("{id:guid}/template-differences")]
+    [ProducesResponseType(typeof(PrinterModelTemplateReviewDto), 200)]
+    [ProducesResponseType(404)]
+    [ProducesResponseType(409)]
+    public async Task<ActionResult<PrinterModelTemplateReviewDto>> GetModelTemplateDifferencesAsync(Guid id, CancellationToken ct)
+    {
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
+        {
+            return NotFound();
+        }
+
+        Printer? printer = await _printersService.FindByIdWithIncludesAsync(id, ct);
+        if (printer is null)
+        {
+            return NotFound();
+        }
+
+        if (printer.Model is null)
+        {
+            return Conflict("This printer has no linked catalog model.");
+        }
+
+        return Ok(new PrinterModelTemplateReviewDto(
+            printer.Id,
+            printer.Name,
+            printer.Model.Name,
+            printer.RowVersion is { Length: > 0 } ? Convert.ToBase64String(printer.RowVersion) : null,
+            printer.Model.UpdatedAt,
+            Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetReviewFingerprint(printer),
+            await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Manage, ct),
+            Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetDifferences(printer).ToArray()));
+    }
+
     /// <summary>
-    /// Applies template defaults from the printer's associated model.
-    /// Copies hardware specifications (build volume, max temps, supported materials, etc.)
-    /// from the PrinterModel template to the printer, overwriting existing values.
-    /// Useful for backfilling data on existing printers that were created before template support.
+    /// Applies only accepted template values and records each value the operator chose to keep.
+    /// Changes affect the stored PrintFarmer printer configuration, not the physical printer.
     /// </summary>
     /// <param name="id">The unique identifier of the printer.</param>
+    /// <param name="request">The per-value accept/keep decisions.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
-    /// <returns>The updated printer with applied template values.</returns>
-    /// <response code="200">Template applied successfully.</response>
+    /// <returns>The updated printer with accepted template values.</returns>
+    /// <response code="200">Review decisions saved successfully.</response>
+    /// <response code="400">A decision refers to a value that is no longer different.</response>
     /// <response code="404">If the printer was not found.</response>
+    /// <response code="409">The printer or its catalog model changed after the review was loaded, or no catalog model is linked.</response>
     /// <response code="500">If there was an error applying the template.</response>
     [RequirePermission("printers", "admin")]
     [HttpPost("{id:guid}/apply-template")]
     [ProducesResponseType(typeof(PrinterDto), 200)]
+    [ProducesResponseType(400)]
     [ProducesResponseType(404)]
+    [ProducesResponseType(409)]
     [ProducesResponseType(500)]
-    public async Task<ActionResult<PrinterDto>> ApplyModelTemplateAsync(Guid id, CancellationToken ct)
+    public async Task<ActionResult<PrinterDto>> ApplyModelTemplateAsync(
+        Guid id,
+        [FromBody] ApplyPrinterModelTemplateReviewDto request,
+        CancellationToken ct)
     {
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Manage, ct))
+        {
+            return NotFound();
+        }
+
         try
         {
-            // Use FindByIdForTemplateUpdateAsync to get printer with Toolheads and tracking enabled
             Printer? printer = await _printersService.FindByIdForTemplateUpdateAsync(id, ct);
             if (printer == null)
             {
                 return NotFound();
             }
 
-            bool updated = await _printersService.ApplyModelTemplateAsync(printer, forceOverwrite: true, ct);
-
-            if (updated)
+            if (printer.Model is null)
             {
-                await _printersService.SaveChangesAsync(ct);
+                return Conflict("This printer has no linked catalog model.");
             }
+
+            string? currentRowVersion = printer.RowVersion is { Length: > 0 }
+                ? Convert.ToBase64String(printer.RowVersion)
+                : null;
+            if (!string.Equals(request.ExpectedRowVersion, currentRowVersion, StringComparison.Ordinal)
+                || request.ExpectedModelUpdatedAt != printer.Model.UpdatedAt
+                || !string.Equals(
+                    request.ExpectedReviewFingerprint,
+                    Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetReviewFingerprint(printer),
+                    StringComparison.Ordinal))
+            {
+                return Conflict(new { error = "Printer or catalog values changed. Review the current differences again." });
+            }
+
+            await _printersService.ApplyModelTemplateReviewAsync(
+                printer,
+                request.AcceptedFields,
+                request.KeptFields,
+                ct);
+            await _printersService.SaveChangesAsync(ct);
 
             PrinterDto dto = await _printersService.GetPrinterDtoAsync(id, ct) ?? throw new InvalidOperationException("Printer not found after update");
             return Ok(dto);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new { error = "Printer or catalog values changed. Review the current differences again." });
         }
         catch (Exception ex)
         {
@@ -1893,23 +1960,29 @@ public partial class PrintersController(
         }
 
         // Validate provider opt-in before mutating tracked printer preferences.
-        if (dto.PrintGuardEnabled == true && !p.PrintGuardEnabled)
+        bool enablingPrintGuard = dto.PrintGuardEnabled == true && !p.PrintGuardEnabled;
+        bool enablingObico = dto.ObicoEnabled == true && !p.ObicoEnabled;
+        if (enablingPrintGuard)
         {
-            PrintGuardShadowSettings? settings = _printGuardSettings?.CurrentValue;
-            if (settings is null
-                || !settings.Enabled
-                || !settings.TryGetClassificationEndpoint(out _))
+            PrintGuardShadowSettings settings = HttpContext.RequestServices.GetRequiredService<PrintGuardShadowSettings>();
+            if (!settings.Enabled || !settings.TryGetClassificationEndpoint(out _))
             {
                 return BadRequest(new
                 {
-                    error = "PrintGuard is not enabled with valid deployment configuration. Configure PFARM__PrintGuardShadow__Enabled and PFARM__PrintGuardShadow__ApiUrl before opting in a printer."
+                    error = settings.ConfigurationError ?? "Enable PrintGuard with a valid service URL in Admin > Failure Detection before opting in a printer."
                 });
             }
+        }
 
-            if (p.Cameras == null || p.Cameras.Count == 0)
+        if ((enablingPrintGuard || enablingObico) && !p.Cameras.Any(camera => camera.IsEnabled && camera.HasConfiguredSnapshot()))
+        {
+            string provider = (enablingObico, enablingPrintGuard) switch
             {
-                return BadRequest(new { error = "PrintGuard monitoring requires at least one camera configured on the printer." });
-            }
+                (true, true) => "Obico and PrintGuard",
+                (true, false) => "Obico",
+                _ => "PrintGuard",
+            };
+            return BadRequest(new { error = $"Cannot enable {provider} monitoring for '{p.Name}'. Enable a linked camera with a configured snapshot URL." });
         }
 
         // Capture decrypted credentials BEFORE any modifications to avoid phantom changes
@@ -2063,21 +2136,7 @@ public partial class PrintersController(
         // Opt-in is independent of current monitoring capacity. Routes belong to prints.
         if (dto.ObicoEnabled.HasValue && dto.ObicoEnabled.Value != p.ObicoEnabled)
         {
-            if (dto.ObicoEnabled.Value)
-            {
-                // Enabling: validate camera exists
-                bool hasCamera = p.Cameras != null && p.Cameras.Count != 0;
-                if (!hasCamera)
-                {
-                    return BadRequest(new { error = "Obico monitoring requires at least one camera configured on the printer." });
-                }
-
-                p.ObicoEnabled = true;
-            }
-            else
-            {
-                p.ObicoEnabled = false;
-            }
+            p.ObicoEnabled = dto.ObicoEnabled.Value;
         }
 
         if (dto.PrintGuardEnabled.HasValue && dto.PrintGuardEnabled.Value != p.PrintGuardEnabled)

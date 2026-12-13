@@ -151,7 +151,11 @@ test('a plain reviewed description (no sync suffix) is not flagged as carried', 
   assert.doesNotMatch(verdict.reason, /carried forward/);
 });
 
-test('accepts the agent-verdict events the gate actually runs on', () => {
+test('accepts the agent-verdict events the gate runs on, plus historical pull_request_target runs', () => {
+  // The gate now runs only on issue_comment, pull_request_review and
+  // workflow_dispatch. Its pull_request_target trigger was removed (issue
+  // #4039), but the verifier still accepts such runs so older recorded
+  // verdicts remain auditable.
   for (const event of [
     'pull_request_target', 'issue_comment', 'pull_request_review', 'workflow_dispatch',
   ]) {
