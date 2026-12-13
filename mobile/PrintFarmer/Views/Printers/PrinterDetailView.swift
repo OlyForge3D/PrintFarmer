@@ -62,6 +62,7 @@ struct PrinterDetailView: View {
     @State private var printPreviewImage: UIImage?
     @State private var printPreviewPath: String?
     @State private var cameraSelectionForPath: String?
+    @State private var previewRetry = 0
     @State private var directSnapshotLoadFailedFor: UUID?
     // Transient UI state only (issue #2522) — never persisted, resets to
     // `.status` whenever this view is (re)constructed for a printer/server,
@@ -221,6 +222,9 @@ struct PrinterDetailView: View {
                 viewModel.stopSnapshotPolling()
                 coverageViewModel.tearDownSignalR()
             }
+            .onChange(of: viewModel.currentJobThumbnailUrl) { _, path in
+                if cameraSelectionForPath != path { cameraSelectionForPath = nil }
+            }
             .onChange(of: scenePhase) { _, newPhase in
                 handleScenePhaseChange(newPhase)
                 synchronizeSafetyObservation()
@@ -334,7 +338,7 @@ struct PrinterDetailView: View {
             } label: {
                 Text("‹ Farm")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color.pfAccent)
+                    .foregroundStyle(Color.pfTextPrimary)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -1318,6 +1322,11 @@ struct PrinterDetailView: View {
 
     // MARK: - Camera Snapshot
 
+    private struct PreviewRequest: Equatable {
+        let path: String?
+        let retry: Int
+    }
+
     private func cameraSection(_ printer: Printer, maxMediaHeight: CGFloat) -> some View {
         let hasCamera = hasUsableCamera(for: printer)
         let previewPath = viewModel.currentJobThumbnailUrl
@@ -1423,6 +1432,18 @@ struct PrinterDetailView: View {
                 }
                 .foregroundStyle(Color.pfTextPrimary)
                 .accessibilityIdentifier("printer.detail.media.switch")
+            } else if previewPath != nil, !offersPreview {
+                Button {
+                    cameraSelectionForPath = nil
+                    previewRetry += 1
+                } label: {
+                    Label("Retry model preview", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(Color.pfTextPrimary)
+                .accessibilityIdentifier("printer.detail.media.retry")
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -1433,8 +1454,7 @@ struct PrinterDetailView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("printer.detail.hero")
-        .task(id: previewPath) {
-            cameraSelectionForPath = nil
+        .task(id: PreviewRequest(path: previewPath, retry: previewRetry)) {
             await loadPrintPreview(printer: printer, path: previewPath)
         }
         .onDisappear {

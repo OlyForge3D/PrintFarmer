@@ -274,6 +274,7 @@ final class PrinterDetailViewModel {
     @ObservationIgnored private var canonicalPassHasRecoveryDemand = false
     @ObservationIgnored private var canonicalPendingRecoveryDemand = false
     @ObservationIgnored private var liveSensorUpdateRevision: UInt64 = 0
+    @ObservationIgnored private var thermalsDuringLoad = ThermalUpdates()
     @ObservationIgnored private var liveConnectivityRevision: UInt64 = 0
     /// Bumped only by SignalR updates that actually report `state`; a nil-state
     /// update must never let cached or older state override a REST read (#3507).
@@ -551,6 +552,8 @@ final class PrinterDetailViewModel {
 
     private func applyLiveUpdate(_ update: PrinterStatusUpdate) {
         guard isViewActive else { return }
+        if canonicalLoadTask != nil { thermalsDuringLoad.record(update) }
+        let completeThermals = printer?.backend == .moonraker && update.sensors != nil
         if update.sensors != nil {
             liveSensorUpdateRevision &+= 1
         }
@@ -580,7 +583,7 @@ final class PrinterDetailViewModel {
             // or end must never leave the previous job's image attached.
             p.currentJobThumbnailUrl = currentJobThumbnail
             if let cam = update.cameraStreamUrl { p.cameraStreamUrl = cam }
-            if p.backend == .moonraker && update.sensors != nil {
+            if completeThermals {
                 // Moonraker sensor events carry a complete thermal snapshot; null clears stale values.
                 p.activeExtruderId = update.activeExtruderId
                 p.hotendTemp = update.hotendTemp
@@ -655,10 +658,10 @@ final class PrinterDetailViewModel {
             x: update.x ?? previousStatusDetail?.x,
             y: update.y ?? previousStatusDetail?.y,
             z: update.z ?? previousStatusDetail?.z,
-            hotendTemp: update.hotendTemp ?? previousStatusDetail?.hotendTemp,
-            bedTemp: update.bedTemp ?? previousStatusDetail?.bedTemp,
-            hotendTarget: update.hotendTarget ?? previousStatusDetail?.hotendTarget,
-            bedTarget: update.bedTarget ?? previousStatusDetail?.bedTarget,
+            hotendTemp: completeThermals ? update.hotendTemp : update.hotendTemp ?? previousStatusDetail?.hotendTemp,
+            bedTemp: completeThermals ? update.bedTemp : update.bedTemp ?? previousStatusDetail?.bedTemp,
+            hotendTarget: completeThermals ? update.hotendTarget : update.hotendTarget ?? previousStatusDetail?.hotendTarget,
+            bedTarget: completeThermals ? update.bedTarget : update.bedTarget ?? previousStatusDetail?.bedTarget,
             homedAxes: update.homedAxes ?? previousStatusDetail?.homedAxes,
             spoolInfo: update.spoolInfo ?? previousStatusDetail?.spoolInfo,
             mmuStatus: update.mmuStatus ?? previousStatusDetail?.mmuStatus,
@@ -1211,6 +1214,7 @@ final class PrinterDetailViewModel {
         ) else {
             return
         }
+        thermalsDuringLoad = ThermalUpdates()
         let input = CanonicalLoadInput(
             printerId: printerId,
             printerService: printerService,
@@ -1475,8 +1479,10 @@ final class PrinterDetailViewModel {
         _ snapshot: CanonicalSnapshot,
         includesAuthoritativeSnapshot: Bool
     ) {
-        printer = snapshot.printer
-        statusDetail = snapshot.statusDetail
+        var merged = snapshot.printer
+        thermalsDuringLoad.apply(to: &merged)
+        printer = merged
+        statusDetail = snapshot.statusDetail.map { thermalsDuringLoad.merging($0, backend: merged.backend) }
         currentJob = snapshot.currentJob
         if includesAuthoritativeSnapshot {
             snapshotData = snapshot.snapshotData
@@ -1523,6 +1529,7 @@ final class PrinterDetailViewModel {
                 loaded.sensors = liveSensors
             }
             applyLiveConnectivity(to: &loaded, since: authority)
+            thermalsDuringLoad.apply(to: &loaded)
             printer = loaded
             detailSource = .partial
         case .status(var detail):
@@ -1530,6 +1537,7 @@ final class PrinterDetailViewModel {
             if liveSensorsChanged {
                 detail.sensors = current.sensors
             }
+            detail = thermalsDuringLoad.merging(detail, backend: current.backend)
             var applied = Self.applying(detail, to: current)
             applyLiveConnectivity(to: &applied, since: authority)
             printer = applied
@@ -1982,6 +1990,55 @@ final class PrinterDetailViewModel {
         } catch {
             logger.warning("Failed to load active alerts: \(error.localizedDescription)")
             return .unavailable
+        }
+    }
+
+    /// Only overlay fields SignalR supplied during this REST pass. Moonraker
+    /// sensor snapshots can explicitly clear a field, even before the initial
+    /// printer response identifies the backend; sparse events cannot.
+    private struct ThermalUpdates {
+        private struct Field {
+            var value: Double?
+            var clearedBySnapshot = false
+
+            mutating func record(_ reported: Double?, snapshot: Bool) {
+                if let reported {
+                    value = reported
+                    clearedBySnapshot = false
+                } else if snapshot {
+                    clearedBySnapshot = true
+                }
+            }
+
+            func merging(_ rest: Double?, backend: PrinterBackend) -> Double? {
+                backend == .moonraker && clearedBySnapshot ? nil : value ?? rest
+            }
+        }
+
+        private var hotend = Field(), bed = Field(), hotendTarget = Field(), bedTarget = Field()
+
+        mutating func record(_ update: PrinterStatusUpdate) {
+            let snapshot = update.sensors != nil
+            hotend.record(update.hotendTemp, snapshot: snapshot)
+            bed.record(update.bedTemp, snapshot: snapshot)
+            hotendTarget.record(update.hotendTarget, snapshot: snapshot)
+            bedTarget.record(update.bedTarget, snapshot: snapshot)
+        }
+
+        func apply(to printer: inout Printer) {
+            printer.hotendTemp = hotend.merging(printer.hotendTemp, backend: printer.backend)
+            printer.bedTemp = bed.merging(printer.bedTemp, backend: printer.backend)
+            printer.hotendTarget = hotendTarget.merging(printer.hotendTarget, backend: printer.backend)
+            printer.bedTarget = bedTarget.merging(printer.bedTarget, backend: printer.backend)
+        }
+
+        func merging(_ rest: PrinterStatusDetail, backend: PrinterBackend) -> PrinterStatusDetail {
+            var detail = rest
+            detail.hotendTemp = hotend.merging(rest.hotendTemp, backend: backend)
+            detail.bedTemp = bed.merging(rest.bedTemp, backend: backend)
+            detail.hotendTarget = hotendTarget.merging(rest.hotendTarget, backend: backend)
+            detail.bedTarget = bedTarget.merging(rest.bedTarget, backend: backend)
+            return detail
         }
     }
 

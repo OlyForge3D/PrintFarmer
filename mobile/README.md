@@ -348,8 +348,11 @@ is follow-on work in #3235.
 
 Printer detail opens on **Status**. While printing or paused, it shows the
 current model thumbnail. If a camera is also available, use **Show camera**
-and **Show model** to switch. Without a usable thumbnail, Status falls back
-to the camera. The hotend and heated bed show measured and target
+and **Show model** to switch. Status keeps the camera ready while it is in
+the foreground and remembers your selection when you visit another panel
+during the same job. Without a usable thumbnail, Status falls back to the
+camera; **Retry model preview** loads the thumbnail again without leaving
+Status. The hotend and heated bed show measured and target
 temperatures; missing, offline or unconfirmed readings are unavailable,
 not zero. A printer configured without a heated bed omits the bed reading.
 At accessibility text sizes the readings stack vertically.

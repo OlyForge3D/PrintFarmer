@@ -237,7 +237,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                             .accessibilityHidden(true)
                         Text(status)
                             .font(.caption)
-                            .foregroundStyle(statusColor)
+                            .foregroundStyle(Color.pfTextPrimary)
                             .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
                     }
                     if printer.inMaintenance {

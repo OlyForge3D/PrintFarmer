@@ -87,10 +87,53 @@ final class PrinterDetailHeaderUITests: PrintFarmerUITestCase {
         XCTAssertTrue(refresh.waitForExistence(timeout: 5))
         XCTAssertEqual(switchMedia.label, "Show model")
         refresh.tap()
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"].firstMatch
+        selector.buttons["Control"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["printer.detail.panel.control"].waitForExistence(timeout: 5))
+        selector.buttons["Status"].tap()
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5), "The same job keeps the selected camera")
+        XCTAssertEqual(switchMedia.label, "Show model")
         switchMedia.tap()
         XCTAssertTrue(model.waitForExistence(timeout: 5))
         XCTAssertEqual(model.label, "Current print preview")
         XCTAssertFalse(refresh.exists, "Snapshot controls belong to the camera, not to the model")
+    }
+
+    func testUnavailableModelCanBeRetriedOnStatusAtLargestTextSize() {
+        app.launchArguments.removeAll {
+            $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL"
+        }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-issue3496-camera-snapshot",
+            "--uitesting-retry-model-preview", "-pf_theme_mode", "dark",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        card.tap()
+
+        let retry = app.buttons["printer.detail.media.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 8))
+        XCTAssertEqual(retry.label, "Retry model preview")
+        let title = app.staticTexts["printer.detail.camera.title"]
+        XCTAssertEqual(title.label, "Camera")
+        for id in ["printer.detail.camera.rotate", "printer.detail.camera.refresh"] {
+            let control = app.buttons[id]
+            XCTAssertTrue(control.isHittable)
+            XCTAssertGreaterThanOrEqual(control.frame.minX, title.frame.maxX)
+            XCTAssertGreaterThanOrEqual(control.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        }
+        attach("largest-text-camera-header")
+        let status = app.descendants(matching: .any)["printer.detail.panel.status"]
+        for _ in 0..<4 where !retry.isHittable { status.swipeUp() }
+        XCTAssertTrue(retry.isHittable)
+        retry.tap()
+        let model = app.images["printer.detail.camera.media"]
+        XCTAssertTrue(model.waitForExistence(timeout: 8))
+        XCTAssertEqual(model.label, "Current print preview")
+        XCTAssertEqual(app.buttons["printer.detail.media.switch"].label, "Show camera")
+        XCTAssertFalse(retry.exists)
     }
 
     private func attach(_ name: String) {
