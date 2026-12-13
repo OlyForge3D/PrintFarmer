@@ -60,6 +60,39 @@ final class PrinterDetailHeaderUITests: PrintFarmerUITestCase {
         XCTAssertLessThanOrEqual(back.frame.maxY, identity.frame.minY + 1, "The header must stay above the printer identity")
     }
 
+    func testStatusShowsModelAndTemperaturesWithSnapshotCamera() {
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-issue3496-camera-snapshot"
+        ])
+        let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        card.tap()
+
+        let model = app.images["printer.detail.camera.media"]
+        let switchMedia = app.buttons["printer.detail.media.switch"]
+        XCTAssertTrue(model.waitForExistence(timeout: 8))
+        XCTAssertTrue(switchMedia.waitForExistence(timeout: 8))
+        XCTAssertEqual(model.label, "Current print preview")
+        XCTAssertEqual(switchMedia.label, "Show camera")
+        XCTAssertGreaterThanOrEqual(switchMedia.frame.height, 44)
+        let status = app.descendants(matching: .any)["printer.detail.panel.status"]
+        for label in ["Hotend, measured 215°C, target 215°C", "Bed, measured 60°C, target 60°C"] {
+            XCTAssertTrue(status.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label))
+                .firstMatch.waitForExistence(timeout: 5), label)
+        }
+        attach("printing-model-and-temperatures")
+
+        switchMedia.tap()
+        let refresh = app.buttons["printer.detail.camera.refresh"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        XCTAssertEqual(switchMedia.label, "Show model")
+        refresh.tap()
+        switchMedia.tap()
+        XCTAssertTrue(model.waitForExistence(timeout: 5))
+        XCTAssertEqual(model.label, "Current print preview")
+        XCTAssertFalse(refresh.exists, "Snapshot controls belong to the camera, not to the model")
+    }
+
     private func attach(_ name: String) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Issue 3561 \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone") \(name)"

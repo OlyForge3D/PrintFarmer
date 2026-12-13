@@ -3090,6 +3090,21 @@ final class PrinterDetailViewModelTests: XCTestCase {
         )
     }
 
+    func testStatusThumbnailFollowsActiveJobNotCameraFrames() throws {
+        var printer = try TestData.decodePrinter()
+        printer.state = "printing"
+        printer.currentJobThumbnailUrl = "/current-thumbnail"
+        viewModel.printer = printer
+        XCTAssertEqual(viewModel.currentJobThumbnailUrl, "/current-thumbnail")
+
+        viewModel.snapshotData = Data([1])
+        viewModel.printer?.state = "paused"
+        XCTAssertEqual(viewModel.currentJobThumbnailUrl, "/current-thumbnail")
+
+        viewModel.printer?.state = "idle"
+        XCTAssertNil(viewModel.currentJobThumbnailUrl, "An idle printer can retain the previous file")
+    }
+
     func testConfigureSignalRAppliesAndClearsCurrentJobThumbnailAcrossJobChanges() async throws {
         var printer = try TestData.decodePrinter()
         printer.state = "printing"
@@ -3591,7 +3606,9 @@ extension PrinterDetailViewModelTests {
         maintenance.upcomingTasksToReturn = [makeUpcoming(name: "Lube", hoursUntilDue: 10)]
         mockService.detailsToReturn = PrinterDetails(
             id: TestData.testUUID, name: "Prusa MK4", backend: .moonraker,
-            toolheads: [makeToolhead(index: 0, material: "PLA")]
+            toolheads: [makeToolhead(index: 0, material: "PLA")],
+            capabilities: .init(maxBuildVolumeX: nil, maxBuildVolumeY: nil, maxBuildVolumeZ: nil,
+                                maxHotendTemp: nil, maxBedTemp: nil, hasHeatedBed: false)
         )
         mockService.historyToReturn = PrinterHistoryList(count: 1, jobs: [makeHistoryJob(id: "h1", status: "completed", end: 500)])
 
@@ -3599,6 +3616,7 @@ extension PrinterDetailViewModelTests {
         await vm.loadOperatorSections()
 
         XCTAssertEqual(vm.toolheads.count, 1)
+        XCTAssertEqual(vm.hasHeatedBed, false, "Bed visibility uses read-only details, not heater-control permission")
         XCTAssertEqual(vm.assignedQueue.count, 1)
         XCTAssertEqual(vm.printerStatistics?.totalPrintHours, 88)
         XCTAssertEqual(vm.upcomingMaintenance.count, 1)

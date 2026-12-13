@@ -722,8 +722,7 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             XCTAssertTrue(app.otherElements[expectedLayout].waitForExistence(timeout: 5))
             let job = app.otherElements["printer.detail.job"]
             XCTAssertTrue(job.waitForExistence(timeout: 5))
-            // Temperatures and sensor readouts live on Control, not Status.
-            XCTAssertFalse(app.otherElements["printer.detail.temperatures"].exists)
+            XCTAssertTrue(overview.descendants(matching: .any)["printer.detail.temperatures"].exists)
             XCTAssertFalse(app.descendants(matching: .any)["printer.detail.sensors"].exists)
 
             XCTAssertFalse(app.buttons["printer.detail.control.emergencyStop"].exists)
@@ -1734,6 +1733,9 @@ final class Issue3496SnapshotCameraLayoutUITests: Issue3496CameraLayoutUITests {
 
     func testSnapshotCameraHeaderSitsAboveFullWidthMedia() {
         openPrimaryPrinterStatus()
+        let showCamera = app.buttons["Show camera"]
+        XCTAssertTrue(showCamera.waitForExistence(timeout: 8))
+        showCamera.tap()
         assertHeaderAboveMedia(
             buttons: ["printer.detail.camera.rotate", "printer.detail.camera.refresh"],
             name: "camera-snapshot"
@@ -1761,6 +1763,9 @@ final class Issue3496MjpegCameraLayoutUITests: Issue3496CameraLayoutUITests {
 
     func testMjpegCameraHeaderSitsAboveFullWidthMedia() {
         openPrimaryPrinterStatus()
+        let showCamera = app.buttons["Show camera"]
+        XCTAssertTrue(showCamera.waitForExistence(timeout: 8))
+        showCamera.tap()
         // Live mode keeps the same header as snapshot mode (#3496 N05).
         assertHeaderAboveMedia(
             buttons: ["printer.detail.camera.rotate", "printer.detail.camera.refresh"],

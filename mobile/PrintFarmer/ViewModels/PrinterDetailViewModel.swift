@@ -196,6 +196,7 @@ final class PrinterDetailViewModel {
     // MARK: - F7 Printer Detail v2 (issue #712)
     /// F6 toolhead/slot roster for this printer (`GET /api/printers/{id}/details`).
     var toolheads: [Toolhead] = []
+    private(set) var hasHeatedBed: Bool?
     /// Next jobs explicitly assigned to this printer (current + queued), capped
     /// downstream to three for the operator queue section.
     var assignedQueue: [QueuedPrintJobResponse] = []
@@ -1222,7 +1223,6 @@ final class PrinterDetailViewModel {
             snapshotData: snapshotData,
             activeAlerts: activeAlerts,
             failureDetectionStatus: failureDetectionStatus,
-            toolheads: toolheads,
             assignedQueue: assignedQueue,
             printerStatistics: printerStatistics,
             upcomingMaintenance: upcomingMaintenance,
@@ -1460,7 +1460,7 @@ final class PrinterDetailViewModel {
                     && previewMode == .mjpegStream,
                 activeAlerts: loadedAlerts,
                 failureDetectionStatus: loadedFailureStatus,
-                toolheads: operatorSnapshot.toolheads ?? input.toolheads,
+                details: operatorSnapshot.details,
                 assignedQueue: operatorSnapshot.assignedQueue ?? input.assignedQueue,
                 printerStatistics: operatorSnapshot.printerStatistics ?? input.printerStatistics,
                 upcomingMaintenance: operatorSnapshot.upcomingMaintenance ?? input.upcomingMaintenance,
@@ -1489,7 +1489,7 @@ final class PrinterDetailViewModel {
         showLivestream = snapshot.showLivestream
         activeAlerts = snapshot.activeAlerts
         failureDetectionStatus = snapshot.failureDetectionStatus
-        toolheads = snapshot.toolheads
+        if let details = snapshot.details { applyPrinterDetails(details) }
         assignedQueue = snapshot.assignedQueue
         printerStatistics = snapshot.printerStatistics
         upcomingMaintenance = snapshot.upcomingMaintenance
@@ -1828,7 +1828,7 @@ final class PrinterDetailViewModel {
         maintenanceService: (any MaintenanceServiceProtocol)?,
         logger: Logger
     ) async -> OperatorSnapshot {
-        async let toolheadsTask = fetchCanonicalToolheads(
+        async let detailsTask = fetchCanonicalDetails(
             using: printerService,
             printerId: printerId,
             logger: logger
@@ -1848,14 +1848,14 @@ final class PrinterDetailViewModel {
             printerId: printerId,
             logger: logger
         )
-        let (loadedToolheads, loadedQueue, loadedMaintenance, loadedHistory) = await (
-            toolheadsTask,
+        let (details, loadedQueue, loadedMaintenance, loadedHistory) = await (
+            detailsTask,
             queueTask,
             maintenanceTask,
             historyTask
         )
         return OperatorSnapshot(
-            toolheads: loadedToolheads,
+            details: details,
             assignedQueue: loadedQueue,
             printerStatistics: loadedMaintenance.statistics,
             upcomingMaintenance: loadedMaintenance.upcoming,
@@ -1863,15 +1863,15 @@ final class PrinterDetailViewModel {
         )
     }
 
-    nonisolated private static func fetchCanonicalToolheads(
+    nonisolated private static func fetchCanonicalDetails(
         using service: any PrinterServiceProtocol,
         printerId: UUID,
         logger: Logger
-    ) async -> [Toolhead]? {
+    ) async -> PrinterDetails? {
         do {
-            return try await service.getDetails(id: printerId).toolheads
+            return try await service.getDetails(id: printerId)
         } catch {
-            logger.warning("Failed to load toolheads: \(error.localizedDescription)")
+            logger.warning("Failed to load printer details: \(error.localizedDescription)")
             return nil
         }
     }
@@ -2006,7 +2006,7 @@ final class PrinterDetailViewModel {
         let showLivestream: Bool
         let activeAlerts: [PredictiveAlert]
         let failureDetectionStatus: FailureDetectionPrinterStatus?
-        let toolheads: [Toolhead]
+        let details: PrinterDetails?
         let assignedQueue: [QueuedPrintJobResponse]
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]
@@ -2044,7 +2044,6 @@ final class PrinterDetailViewModel {
         let snapshotData: Data?
         let activeAlerts: [PredictiveAlert]
         let failureDetectionStatus: FailureDetectionPrinterStatus?
-        let toolheads: [Toolhead]
         let assignedQueue: [QueuedPrintJobResponse]
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]
@@ -2054,7 +2053,7 @@ final class PrinterDetailViewModel {
     }
 
     private struct OperatorSnapshot {
-        let toolheads: [Toolhead]?
+        let details: PrinterDetails?
         let assignedQueue: [QueuedPrintJobResponse]?
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]?
@@ -2161,23 +2160,24 @@ final class PrinterDetailViewModel {
     func loadOperatorSections() async {
         guard isViewActive else { return }
 
-        async let toolheadsResult = loadToolheads()
+        async let detailsResult = loadPrinterDetails()
         async let queueResult = loadAssignedQueue()
         async let statsResult = loadMaintenance()
         async let historyResult = loadHistory()
 
-        _ = await (toolheadsResult, queueResult, statsResult, historyResult)
+        _ = await (detailsResult, queueResult, statsResult, historyResult)
     }
 
-    private func loadToolheads() async {
-        guard let printerService else { return }
-        do {
-            let details = try await printerService.getDetails(id: printerId)
-            guard isViewActive else { return }
-            toolheads = details.toolheads
-        } catch {
-            logger.warning("Failed to load toolheads: \(error.localizedDescription)")
-        }
+    private func loadPrinterDetails() async {
+        guard let printerService,
+              let details = await Self.fetchCanonicalDetails(using: printerService, printerId: printerId, logger: logger),
+              isViewActive, !Task.isCancelled else { return }
+        applyPrinterDetails(details)
+    }
+
+    private func applyPrinterDetails(_ details: PrinterDetails) {
+        toolheads = details.toolheads
+        hasHeatedBed = details.capabilities?.hasHeatedBed
     }
 
     private func loadAssignedQueue() async {
@@ -2880,7 +2880,8 @@ final class PrinterDetailViewModel {
     /// Relative current-job media endpoint; never expose the printer's internal
     /// thumbnail URL to the client or load it without session authentication.
     var currentJobThumbnailUrl: String? {
-        guard let path = printer?.currentJobThumbnailUrl,
+        guard isPrinting || isPaused,
+              let path = printer?.currentJobThumbnailUrl,
               !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return path
     }

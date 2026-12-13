@@ -344,17 +344,18 @@ appearance. Moving between cached and live content can reset the active Farm
 navigation stack. Consolidating that ownership without losing offline safety
 is follow-on work in #3235.
 
-### Printer Detail: Overview / Controls
+### Printer Detail: Status / Control
 
-Printer detail opens on **Overview**, with printer identity, paired measured and
-target Hotend/Bed temperatures, filament and current work before supporting
-information. Missing or offline readings are unavailable, not zero or ready;
-missing bed telemetry does not establish whether a heated bed is installed.
-At useful iPad widths, camera, queue, maintenance and history occupy a supporting
-column. Narrow split views and accessibility text reflow to one reading column.
+Printer detail opens on **Status**. While printing or paused, it shows the
+current model thumbnail. If a camera is also available, use **Show camera**
+and **Show model** to switch. Without a usable thumbnail, Status falls back
+to the camera. The hotend and heated bed show measured and target
+temperatures; missing, offline or unconfirmed readings are unavailable,
+not zero. A printer configured without a heated bed omits the bed reading.
+At accessibility text sizes the readings stack vertically.
 Navigation remains Farm grid → pushed printer detail.
 
-Both **Overview** and **Controls** remain visible, through the segmented selector
+Both **Status** and **Control** remain visible, through the segmented selector
 or a swipe, even offline or with setup controls disabled. Controls explains the
 restriction (for example, the printer is offline or the account lacks permission).
 Selection is retained when access changes; visibility does not grant permission.
@@ -368,7 +369,7 @@ A full-width, solid red **Emergency Stop** with a white icon and label stays
 above the selector on both pages,
 with confirmation, its own pending guard, and an offline explanation. It never
 requires a timed hold and is not disabled by an unrelated pending command.
-Pause/Resume/Cancel/Stop stay with **Current Job** on Overview. Camera/live view,
+Pause/Resume/Cancel/Stop stay with **Current Job** on Status. Camera/live view,
 queue, history, maintenance, Mainsail, auto-dispatch, failure detection,
 NFC and spool assignment/Eject utilities remain available under their existing gates.
 
