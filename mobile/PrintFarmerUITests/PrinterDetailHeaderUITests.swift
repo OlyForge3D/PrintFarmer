@@ -109,7 +109,12 @@ final class PrinterDetailHeaderUITests: PrintFarmerUITestCase {
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
         ])
         let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
-        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        let farmList = app.scrollViews.matching(
+            NSPredicate(format: "identifier IN %@", ["farm.printerList", "farm.root"])
+        ).firstMatch
+        XCTAssertTrue(farmList.waitForExistence(timeout: 8))
+        for _ in 0..<12 where !card.isHittable { farmList.swipeUp(velocity: .slow) }
+        XCTAssertTrue(card.isHittable, "At AX5 the primary fixture printer starts below the fold")
         card.tap()
 
         let retry = app.buttons["printer.detail.media.retry"]
