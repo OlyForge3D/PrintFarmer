@@ -367,7 +367,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
     }
 
     func restoreAfterAccessibilityAudit(for name: String) throws {
-        if name == "08-account" {
+        if name == "08-account" || name == "44-navigation-account" {
             let backButton = app.navigationBars["Account"].buttons["BackButton"]
             guard backButton.waitForExistence(timeout: 10), backButton.isHittable else {
                 XCTFail("Account must expose its back button after the accessibility audit.")
@@ -383,23 +383,44 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             XCTAssertTrue(app.navigationBars["Account"].waitForExistence(timeout: 10))
         } else if name == "19-harvest" {
             restoreHarvestSheetAfterAudit()
-        } else if name == "10-notifications" {
+        } else if ["09-settings", "10-notifications", "28-offline-write-review"].contains(name) {
             let backButton = app.navigationBars.buttons["Account"]
             guard backButton.waitForExistence(timeout: 10) else {
-                XCTFail("Notifications must expose the Account back button after the accessibility audit.")
+                XCTFail("\(name) must expose the Account back button after the accessibility audit.")
                 return
             }
             backButton.tap()
-            let notificationsButton = app.buttons["account.destination.notifications"]
-            guard notificationsButton.waitForExistence(timeout: 10) else {
-                XCTFail("Account must expose Notifications after dismissing the audited screen.")
+            let destination: String
+            switch name {
+            case "09-settings": destination = "settings"
+            case "28-offline-write-review": destination = "offlineQueue"
+            default: destination = "notifications"
+            }
+            let destinationButton = app.buttons["account.destination.\(destination)"]
+            guard destinationButton.waitForExistence(timeout: 10), destinationButton.isHittable else {
+                XCTFail("Account must expose \(destination) after dismissing the audited screen.")
                 return
             }
-            notificationsButton.tap()
-            XCTAssertTrue(
-                app.staticTexts["notifications.title"].waitForExistence(timeout: 10),
-                "Notifications must be restored after the accessibility audit."
-            )
+            destinationButton.tap()
+            let restored = name == "10-notifications"
+                ? app.staticTexts["notifications.title"]
+                : app.navigationBars[name == "09-settings" ? "Settings" : "Offline Queue"]
+            XCTAssertTrue(restored.waitForExistence(timeout: 10), "\(name) must be restored after the audit.")
+        } else if name == "52-inline-idle-sensors" {
+            let heat = app.buttons["printer.controls.segment.heat"]
+            guard heat.waitForExistence(timeout: 10), heat.isHittable else {
+                XCTFail("Heat must be available to restore the audited sensors screen.")
+                return
+            }
+            if !heat.isSelected {
+                heat.tap()
+            }
+            let control = app.descendants(matching: .any)["printer.detail.panel.control"]
+            let target = app.descendants(matching: .any)[
+                "printer.controls.sensor.heater_generic chamber.TargetTemperature.value"
+            ]
+            for _ in 0..<4 where !target.isHittable { control.swipeUp() }
+            XCTAssertTrue(target.waitForExistence(timeout: 10) && target.isHittable)
         } else if app.buttons["jobDetail.harvestToInventory"].exists {
             restoreJobDetailScrollPositionAfterAudit()
         }
