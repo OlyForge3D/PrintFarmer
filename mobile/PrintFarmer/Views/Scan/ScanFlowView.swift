@@ -33,16 +33,30 @@ struct ScanFlowView: View {
                 if !viewModel.recentScans.isEmpty {
                     recentScansSection
                 }
+                if dynamicTypeSize.isAccessibilitySize {
+                    Section {
+                        Button { dismiss() } label: {
+                            Text("Done")
+                                .font(.body)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Color.pfTextPrimary)
+                        .accessibilityIdentifier("scan.done")
+                    }
+                }
             }
             .navigationTitle("Scan")
             #if os(iOS)
             .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Text("Done")
-                            .font(.body)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { dismiss() } label: {
+                            Text("Done")
+                                .font(.body)
+                        }
                     }
                 }
             }

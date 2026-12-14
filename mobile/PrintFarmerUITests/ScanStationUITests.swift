@@ -45,6 +45,11 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         for _ in 0..<4 where !enlargedHint.exists { list.swipeUp() }
         XCTAssertTrue(enlargedHint.waitForExistence(timeout: 8))
         XCTAssertGreaterThan(enlargedHint.frame.height, standardHeight, "The NFC hint must scale with Dynamic Type")
+        let done = app.buttons["scan.done"]
+        for _ in 0..<4 where !done.isHittable { list.swipeUp() }
+        XCTAssertTrue(done.isHittable)
+        done.tap()
+        XCTAssertTrue(app.buttons["navigation.scan"].waitForExistence(timeout: 8))
     }
 
     func testFilamentKeepsContinuousBarcodeIntake() {
