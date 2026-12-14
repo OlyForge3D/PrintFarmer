@@ -104,13 +104,13 @@ export function usePrinterControls(
       };
       const result = await commands[action]();
       if (!result.success) {
-        toast.error(direct ? printControlFailure(action, name, result) : result.error || result.message || `Failed to ${action}`);
+        toast.error(direct ? printControlFailure(action, result, name) : result.error || result.message || `Failed to ${action}`);
       } else if (direct) {
-        const warning = printControlWarning(action, name, result);
+        const warning = printControlWarning(action, result, name);
         if (warning) toast.warning(warning);
       }
     } catch (error) {
-      toast.error(direct ? printControlFailure(action, name, error) : mutationErrorMessage(error, `Failed to ${action}`));
+      toast.error(direct ? printControlFailure(action, error, name) : mutationErrorMessage(error, `Failed to ${action}`));
     } finally {
       locks.delete(key);
       setPending(new Set(locks));

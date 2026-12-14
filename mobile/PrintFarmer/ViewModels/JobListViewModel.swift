@@ -378,7 +378,7 @@ final class JobListViewModel {
     func abortJob(id: UUID) async {
         let kind = JobPrintControlKind.abort(id)
         guard let jobService, isViewActive,
-              let job = activeJobs.first(where: { $0.job.jobUUID == id })?.job,
+              activeJobs.contains(where: { $0.job.jobUUID == id }),
               printControls.begin(kind) else { return }
         let generation = printControlGeneration
         let result: Result<CommandResult, Error>
@@ -388,7 +388,7 @@ final class JobListViewModel {
             result = .failure(error)
         }
         guard isViewActive, generation == printControlGeneration else { return }
-        let feedback = PrintControlFeedback(kind, printerName: job.printerName, result: result)
+        let feedback = PrintControlFeedback(kind, result: result)
         printControls.record(feedback)
         printControls.finish(kind)
         if feedback.accepted { await loadJobs() }

@@ -495,10 +495,10 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     for (const command of [abortPrint, pauseJob, resumeJob, cancelActiveJob, cancelPrintQueueJob]) command.mockReset();
   });
 
-  it('sends one confirmed cancellation while Pause is pending and preserves the reviewed target', async () => {
+  it('sends one confirmed cancellation during Pause and names the responding printer after reassignment', async () => {
     let finish!: () => void;
     pauseJob.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }).then(() => accepted));
-    cancelActiveJob.mockRejectedValue({ statusCode: 503, message: 'printer p1 timeout' });
+    cancelActiveJob.mockRejectedValue({ statusCode: 503, data: { success: false, printerName: 'North' }, message: 'printer p1 timeout' });
     seed('Printing');
     const pause = screen.getByRole('button', { name: 'Pause job-1' });
     act(() => { pause.click(); pause.click(); });
@@ -511,7 +511,7 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     expect(cancelActiveJob).not.toHaveBeenCalled();
     click('Cancel job-1');
     click('Cancel Job');
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Couldn’t confirm cancellation on Workshop. Check the printer before retrying.'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Couldn’t confirm cancellation on North. Check the printer before retrying.'));
     expect(toast.warning).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Cancel job-1' })).toBeEnabled();
     expect(pause).toBeDisabled();
@@ -565,23 +565,36 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     ['Paused', 'Resume', resumeJob],
     ['Starting', 'Abort', abortPrint],
   ] as const)('reports %s job %s rejection without backend IDs or automatic replay', async (status, action, command) => {
-    command.mockRejectedValue({ statusCode: 502, message: 'p1 refused job-1' });
+    command.mockRejectedValue({ statusCode: 502, data: { success: false, printerName: ' North ' }, message: 'p1 refused job-1' });
     seed(status);
     click(`${action} job-1`);
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`${action} request rejected for Workshop. Check the printer before retrying.`));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`${action} request rejected for North. Check the printer before retrying.`));
     expect(command).toHaveBeenCalledExactlyOnceWith('job-1');
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.warning).not.toHaveBeenCalled();
   });
 
   it.each([
+    [new Error('Workshop timeout'), 'Couldn’t confirm abort on the printer. Check the printer before retrying.'],
+    [{ statusCode: 503, data: { printerName: '  ' } }, 'Couldn’t confirm abort on the printer. Check the printer before retrying.'],
+    [{ statusCode: 502, data: { printerName: '3f2a1c9e-1111-4222-8333-444455556666' } }, 'Abort request rejected for the printer. Check the printer before retrying.'],
+    [{ statusCode: 404, data: { printerName: 'Hidden' } }, 'Abort unavailable for the printer. Refresh and check the printer before retrying.'],
+  ] as const)('does not guess or disclose a target for an unusable Abort response %j', async (error, expected) => {
+    abortPrint.mockRejectedValueOnce(error);
+    seed('Printing');
+    await act(async () => { click('Abort job-1'); });
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(abortPrint).toHaveBeenCalledExactlyOnceWith('job-1');
+  });
+
+  it.each([
     ['Cancel', cancelActiveJob],
     ['Abort', abortPrint],
   ] as const)('keeps the accepted %s warning when an earlier Pause settles', async (action, command) => {
-    const message = `Workshop accepted ${action}, but a print may still start. Check the printer.`;
+    const message = `North accepted ${action}, but a print may still start. Check the printer.`;
     let finishPause!: () => void;
     pauseJob.mockReturnValueOnce(new Promise<void>(resolve => { finishPause = resolve; }).then(() => accepted));
-    command.mockResolvedValueOnce({ ...accepted, warningCode: 'start_in_progress', message });
+    command.mockResolvedValueOnce({ ...accepted, warningCode: 'start_in_progress', printerName: 'North', message: 'Workshop accepted Pause' });
     seed('Printing');
     click('Pause job-1');
     click(`${action} job-1`);
@@ -603,6 +616,14 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it('never infers an accepted Abort target from free text or the cached job', async () => {
+    abortPrint.mockResolvedValueOnce({ ...accepted, warningCode: 'start_in_progress', message: 'Workshop accepted Cancel' });
+    seed('Starting');
+    await act(async () => { click('Abort job-1'); });
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith('The printer accepted Abort, but a print may still start. Check the printer.');
+    expect(abortPrint).toHaveBeenCalledExactlyOnceWith('job-1');
+  });
+
   it('does not promote a warning-like message, unknown code or rejected response to an accepted warning', async () => {
     const message = 'Workshop accepted Abort, but a print may still start. Check the printer.';
     abortPrint.mockResolvedValueOnce({ ...accepted, message })
@@ -611,7 +632,7 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     seed('Starting');
     for (let i = 0; i < 3; i++) await act(async () => { click('Abort job-1'); });
     expect(abortPrint).toHaveBeenCalledTimes(3);
-    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Abort request rejected for Workshop. Check the printer before retrying.');
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Abort request rejected for the printer. Check the printer before retrying.');
     expect(toast.warning).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
   });

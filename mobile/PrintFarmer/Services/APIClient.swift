@@ -929,6 +929,13 @@ actor APIClient {
         let (data, response) = try await performRequest(request, delegate: DirectCommandTaskDelegate())
         try Task.checkCancellation()
         try validateControlSession(requestSession)
+        // Preserve the authorized target before generic HTTP handling discards the response body.
+        if expectedStatus == 200, let http = response as? HTTPURLResponse,
+           http.statusCode == 502 || http.statusCode == 503,
+           let result = try? decoder.decode(CommandResult.self, from: data),
+           !result.success, let name = result.printerName {
+            throw PrintCommandFailure(statusCode: http.statusCode, printerName: name)
+        }
         try validateResponse(response, data: data, authSessionToken: requestSession.authSessionToken)
         if let expectedStatus, let http = response as? HTTPURLResponse, http.statusCode != expectedStatus {
             throw NetworkError.unexpectedStatus(http.statusCode)
@@ -1549,6 +1556,11 @@ actor APIClient {
 }
 
 // MARK: - Errors
+
+struct PrintCommandFailure: Error, Sendable {
+    let statusCode: Int
+    let printerName: String
+}
 
 struct ResponseDecodingFailure: Error, Sendable {
     let targetType: String

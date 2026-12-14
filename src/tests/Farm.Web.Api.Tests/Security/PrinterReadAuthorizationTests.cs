@@ -455,6 +455,48 @@ public sealed class PrinterReadAuthorizationTests : IAsyncLifetime, IDisposable
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public async Task ReassignedJob_ReportsOnlyThePrinterTargetedByAbort(HttpStatusCode status)
+    {
+        (Guid originalId, _) = await SeedRestrictedPrinterWithRoleAsync();
+        (Guid currentId, Guid roleId) = await SeedRestrictedPrinterWithRoleAsync();
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        (await db.Printers.SingleAsync(p => p.Id == currentId)).Name = "Workshop";
+        var job = new PrintJob
+        {
+            Id = Guid.NewGuid(),
+            Name = "Reassigned cube",
+            AssignedPrinterId = originalId,
+            Status = PrintJobStatus.Assigned,
+        };
+        db.PrintJobs.Add(job);
+        await db.SaveChangesAsync();
+        job.AssignedPrinterId = currentId;
+        job.Status = PrintJobStatus.Printing;
+        await db.SaveChangesAsync();
+        BackendControlOutcome outcome = status switch
+        {
+            HttpStatusCode.OK => BackendControlOutcome.Accepted(),
+            HttpStatusCode.BadGateway => BackendControlOutcome.Rejected("unsupported", "Rejected"),
+            _ => BackendControlOutcome.Unknown("Timeout"),
+        };
+        _printers.Setup(p => p.ExecuteControlAsync(currentId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(outcome);
+        using HttpClient client = await CreateClientWithRoleAsync(Guid.NewGuid(), roleId, "viewer");
+        using HttpResponseMessage response = await client.PostAsync($"/api/job-queue/{job.Id}/abort-print", null);
+
+        response.StatusCode.Should().Be(status);
+        JsonElement result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        result.GetProperty("printerName").GetString().Should().Be("Workshop");
+        result.GetProperty("success").GetBoolean().Should().Be(status == HttpStatusCode.OK);
+        _printers.Verify(p => p.ExecuteControlAsync(currentId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+        _printers.Verify(p => p.ExecuteControlAsync(originalId, It.IsAny<BackendControlOperation>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
     [InlineData("printers/{0}/cancel", BackendControlOperation.Cancel, true)]
     [InlineData("job-queue/{1}/abort-print", BackendControlOperation.Abort, true)]
     [InlineData("job-queue-analytics/bulk/cancel", BackendControlOperation.Cancel, true)]

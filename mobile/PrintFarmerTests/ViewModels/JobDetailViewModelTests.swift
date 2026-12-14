@@ -180,7 +180,7 @@ final class JobDetailViewModelTests: XCTestCase {
 
         XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
         XCTAssertEqual(viewModel.printControls.feedback.map(\.message),
-                       ["Abort request accepted for Prusa MK4. Check the printer to confirm."])
+                       ["Abort request accepted for the printer. Check the printer to confirm."])
     }
 
     func testAcceptedAbortWarnsForRespondingPrinterDespiteStaleAssignmentWithoutReplay() async throws {
@@ -190,7 +190,7 @@ final class JobDetailViewModelTests: XCTestCase {
         let path = "/api/job-queue/\(testJobId)"
         for (code, expected) in [
             ("start_in_progress", "Workshop accepted Abort, but a print may still start. Check the printer."),
-            ("other_warning", "Abort request accepted for Prusa MK4. Check the printer to confirm.")
+            ("other_warning", "Abort request accepted for Workshop. Check the printer to confirm.")
         ] {
             api.reset()
             api.stubResponses([
@@ -215,7 +215,7 @@ final class JobDetailViewModelTests: XCTestCase {
     func testAbortWarningDoesNotGuessFromCachedAssignmentWhenRespondingNameIsUnavailable() {
         for name: String? in [nil, "  ", UUID().uuidString] {
             let response = CommandResult(success: true, message: nil, warningCode: "start_in_progress", printerName: name)
-            let feedback = PrintControlFeedback(JobPrintControlKind.abort(testJobId), printerName: "Prusa MK4", result: .success(response))
+            let feedback = PrintControlFeedback(JobPrintControlKind.abort(testJobId), result: .success(response))
             XCTAssertEqual(feedback.message, "The printer accepted Abort, but a print may still start. Check the printer.")
         }
     }
@@ -225,18 +225,29 @@ final class JobDetailViewModelTests: XCTestCase {
         viewModel.configure(jobService: JobService(apiClient: api.apiClient))
         viewModel.job = try TestData.decodePrintJob()
         for (code, message) in [
-            (200, "The abort request was rejected on Prusa MK4. Check the printer before retrying."),
-            (502, "The abort request was rejected on Prusa MK4. Check the printer before retrying."),
-            (503, "Couldn’t confirm abort on Prusa MK4. Check the printer before retrying."),
-            (404, "Couldn’t send the abort request to Prusa MK4. Refresh and check printer access.")
+            (200, "The abort request was rejected on Workshop. Check the printer before retrying."),
+            (502, "The abort request was rejected on Workshop. Check the printer before retrying."),
+            (503, "Couldn’t confirm abort on Workshop. Check the printer before retrying."),
+            (404, "Couldn’t send the abort request to the printer. Refresh and check printer access.")
         ] {
             api.reset()
-            api.stubResponse(json: #"{"success":false,"message":"Internal lease detail"}"#, statusCode: code)
+            api.stubResponse(json: #"{"success":false,"printerName":"Workshop","message":"Internal lease detail"}"#, statusCode: code)
             await viewModel.abortJob()
             XCTAssertEqual(viewModel.printControls.feedback.map(\.message), [message])
             XCTAssertEqual(api.capturedRequests.compactMap { $0.url?.path },
                            ["/api/job-queue/\(testJobId)/abort-print"])
         }
+    }
+
+    func testAbortWithNoResponseNeverGuessesTheCachedPrinterOrReplays() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(jobService: JobService(apiClient: api.apiClient))
+        viewModel.job = try TestData.decodePrintJob()
+        api.stubError(.timedOut)
+        await viewModel.abortJob()
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.message),
+                       ["Couldn’t confirm abort on the printer. Check the printer before retrying."])
+        XCTAssertEqual(api.capturedRequests.map(\.httpMethod), ["POST"])
     }
 
     func testActiveResumeDoesNotRequireAQueueRevision() async throws {
@@ -249,7 +260,7 @@ final class JobDetailViewModelTests: XCTestCase {
         await viewModel.resumeJob()
         XCTAssertEqual(mockJobService.resumeCalledWith, testJobId)
         XCTAssertEqual(viewModel.printControls.feedback.first?.message,
-                       "Resume request accepted for Prusa MK4. Check the printer to confirm.")
+                       "Resume request accepted for the printer. Check the printer to confirm.")
     }
 
     func testActiveAbortDoesNotWaitForPause() async throws {
@@ -268,7 +279,7 @@ final class JobDetailViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
         XCTAssertTrue(viewModel.isPerformingAction)
         XCTAssertEqual(viewModel.printControls.feedback.first?.message,
-                       "The abort request was rejected on Prusa MK4. Check the printer before retrying.")
+                       "The abort request was rejected on the printer. Check the printer before retrying.")
 
         mockJobService.actionErrorToThrow = nil
         barrier.release()

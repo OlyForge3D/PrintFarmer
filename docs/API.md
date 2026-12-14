@@ -171,7 +171,6 @@ If the backend accepts Cancel or Abort while a Start is still in flight,
 `200` and `success: true` still acknowledge the request. The additional
 `warningCode: "start_in_progress"` distinguishes this race from ordinary
 acceptance. Single-control responses include `printerName` on this warning.
-Use that name, not a cached job assignment; if unavailable, use "The printer".
 Show the named warning, for example: "Workshop accepted Cancel,
 but a print may still start. Check the printer." The job remains assigned
 until observation resolves the outcome. Bulk cancel counts the acceptance
@@ -181,6 +180,10 @@ The same delivery rules apply to active `POST /api/job-queue/{id}/cancel`
 and `/abort-print`, `POST /api/job-queue-analytics/jobs/{id}/pause` and
 `/resume`, and `DELETE /api/job-queue-analytics/jobs/{id}`. A fresh action
 from an old print page can affect the **current print on that printer**.
+For job controls, the `200`, `502` and `503` outcomes identify the targeted
+printer in `printerName`. Use that name, never a cached assignment. For
+missing or unusable names, lost responses and access denials, use "the
+printer". A hidden target is not identified.
 Single job results include `jobId`, `success`, `message`, `status` and `code`
 (`accepted`, `rejected` or `unknown` for a backend response). Bulk cancel
 reports per-item failures. Abort returns the matching job to the queue;

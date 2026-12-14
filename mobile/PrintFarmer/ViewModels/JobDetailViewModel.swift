@@ -186,7 +186,7 @@ final class JobDetailViewModel {
             result = .failure(error)
         }
         guard generation == sessionGeneration else { return }
-        let feedback = PrintControlFeedback(kind, printerName: job.assignedPrinterName, result: result)
+        let feedback = PrintControlFeedback(kind, result: result)
         printControls.record(feedback)
         printControls.finish(kind)
         if feedback.accepted { await loadJob() }

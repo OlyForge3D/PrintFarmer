@@ -188,6 +188,9 @@ public sealed class OperatorPrintControlService(
             BackendControlOperation.Cancel => "cancellation",
             _ => operation.ToString().ToLowerInvariant(),
         };
+
+        // A job's assignment on the client may predate the target resolved for this request.
+        string? jobPrinterName = requestedJobId.HasValue ? printer.Name : null;
         return outcome.Status switch
         {
             BackendControlStatus.Accepted when startInProgress => new(
@@ -195,12 +198,12 @@ public sealed class OperatorPrintControlService(
                 "start_in_progress", printer.Name),
             BackendControlStatus.Accepted => new(
                 200,
-                $"{printer.Name}: {action} accepted; physical completion is not confirmed."),
+                $"{printer.Name}: {action} accepted; physical completion is not confirmed.", PrinterName: jobPrinterName),
             BackendControlStatus.Rejected when outcome.ErrorCode == "printer_not_found" => new(404, "Printer not found."),
             BackendControlStatus.Rejected => new(
                 502,
-                $"{printer.Name} rejected {action}. Check the printer's status and supported controls."),
-            _ => new(503, $"Couldn't confirm {action} on {printer.Name}. Check the printer before retrying."),
+                $"{printer.Name} rejected {action}. Check the printer's status and supported controls.", PrinterName: jobPrinterName),
+            _ => new(503, $"Couldn't confirm {action} on {printer.Name}. Check the printer before retrying.", PrinterName: jobPrinterName),
         };
     }
 

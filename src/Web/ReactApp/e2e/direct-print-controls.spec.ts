@@ -61,7 +61,10 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
             const json = queue ? { success: true, message: 'Accepted', jobId: job.id, status: 'accepted' } : { success: true };
             await route.fulfill({ status: 200, json });
           } else {
-            await route.fulfill({ status: queue ? 502 : 503, json: { message: `Backend error for ${printer.id}` } });
+            await route.fulfill({ status: queue ? 502 : 503, json: {
+              success: false, message: `Backend error for ${printer.id}`,
+              ...(queue && { jobId: job.id, printerName: 'North', status: 'rejected', code: 'rejected' }),
+            } });
           }
         });
       }
@@ -76,7 +79,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
         await capture('idle');
       }
       const idleBounds = queue ? await queueBounds() : undefined;
-      const failure = queue ? 'Cancel request rejected for Workshop.' : 'Couldn’t confirm cancellation on Workshop.';
+      const failure = queue ? 'Cancel request rejected for North.' : 'Couldn’t confirm cancellation on Workshop.';
       const failureNotice = page.getByText(`${failure} Check the printer before retrying.`, { exact: true });
       try {
         await pause.click();
@@ -118,6 +121,24 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       expect(requests.external).toEqual([]);
     });
 
+    if (queue) {
+      test(`queue Abort with no response at ${viewport.width}px`, async ({ page }, info) => {
+        await page.setViewportSize(viewport);
+        const requests = await mountRoutedToolbarPage(page, routes.queue, seeds);
+        const commands: string[] = [];
+        await page.route(`**/api/job-queue/${job.id}/abort-print`, async route => {
+          commands.push(route.request().method());
+          await route.abort('timedout');
+        });
+        await page.getByRole('button', { name: /^Abort\b/ }).click();
+        await expect(page.getByText('Couldn’t confirm abort on the printer. Check the printer before retrying.', { exact: true })).toBeInViewport();
+        await captureControls(page, info, `queue-${viewport.width}-abort-no-response.png`);
+        expect(commands).toEqual(['POST']);
+        expect(requests.writes).toEqual([]);
+        expect(requests.external).toEqual([]);
+      });
+    }
+
     for (const action of queue ? ['Cancel', 'Abort'] : ['Cancel']) {
       test(`${surface} ${action} accepted during Start at ${viewport.width}px`, async ({ page }, info) => {
         await page.setViewportSize(viewport);
@@ -128,7 +149,8 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
         const path = queue
           ? `job-queue/${job.id}/${action === 'Abort' ? 'abort-print' : 'cancel'}`
           : `printers/${printer.id}/cancel`;
-        const message = `Workshop accepted ${action}, but a print may still start. Check the printer.`;
+        const printerName = queue ? 'North' : 'Workshop';
+        const message = `${printerName} accepted ${action}, but a print may still start. Check the printer.`;
         const commands: string[] = [];
         await page.route(`**/api/${path}`, async route => {
           const request = route.request();
@@ -137,7 +159,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
           expect(request.headers()['x-queue-only']).toBeUndefined();
           commands.push(action);
           await route.fulfill({ status: 200, json: {
-            success: true, warningCode: 'start_in_progress', message,
+            success: true, warningCode: 'start_in_progress', printerName, message,
             ...(queue && { jobId: job.id, status: 'accepted', code: 'accepted' }),
           } });
         });

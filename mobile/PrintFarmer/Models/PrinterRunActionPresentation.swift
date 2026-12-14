@@ -95,9 +95,16 @@ struct PrintControlFeedback<Kind: PrintControlKind> {
         return name
     }
 
-    init(_ kind: Kind, printerName: String?, result: Result<CommandResult, Error>) {
+    init(_ kind: Kind, printerName: String? = nil, result: Result<CommandResult, Error>) {
         self.kind = kind
-        let printer = Self.displayName(printerName) ?? "the printer"
+        // Only direct controls have a known target when the response has no name.
+        let target: String?
+        switch result {
+        case .success(let response): target = response.printerName
+        case .failure(let error): target = (error as? PrintCommandFailure)?.printerName
+        }
+        let name = Self.displayName(target) ?? Self.displayName(printerName)
+        let printer = name ?? "the printer"
         let action = kind.requestName
         let rejected = "The \(action) request was rejected on \(printer). Check the printer before retrying."
         switch result {
@@ -105,8 +112,7 @@ struct PrintControlFeedback<Kind: PrintControlKind> {
             accepted = response.success
             hasStartWarning = response.success && kind.supportsStartWarning && response.warningCode == "start_in_progress"
             if hasStartWarning {
-                // A job may have changed printers since this screen loaded.
-                let subject = Self.displayName(response.printerName) ?? "The printer"
+                let subject = name ?? "The printer"
                 message = "\(subject) accepted \(kind.requestTitle), but a print may still start. Check the printer."
             } else {
                 message = response.success
@@ -116,7 +122,8 @@ struct PrintControlFeedback<Kind: PrintControlKind> {
         case .failure(let error):
             accepted = false
             hasStartWarning = false
-            switch error as? NetworkError {
+            let failure = error as? PrintCommandFailure
+            switch failure.map({ NetworkError.serverError($0.statusCode) }) ?? (error as? NetworkError) {
             case .serverError(502), .serverErrorMessage(502, _):
                 message = rejected
             case .notFound, .forbidden, .unauthorized:

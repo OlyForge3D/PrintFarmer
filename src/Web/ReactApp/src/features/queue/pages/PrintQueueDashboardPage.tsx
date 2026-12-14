@@ -40,7 +40,7 @@ import {
   mutationErrorMessage,
   mutationErrorStatus,
 } from "@/common/utils/mutationError";
-import { controlPrinterName, printControlFailure, printControlWarning } from "@/common/utils/print-control-feedback";
+import { printControlFailure, printControlWarning } from "@/common/utils/print-control-feedback";
 import { isPrinterOccupyingState } from "@/common/utils/printerStateDisplay";
 import { queueSummariesFleetQueryKey } from "@/features/printers/hooks/useQueueSummariesFleet";
 import { stableBedClearIdempotencyKey } from "@/features/printers/utils/bedClearIdempotencyKey";
@@ -67,8 +67,7 @@ interface DispatchTarget {
 
 interface ActiveJobTarget {
   jobId: string;
-  printerName: string;
-  printerId?: string;
+  printerId: string | undefined;
 }
 
 type CancelTarget = ActiveJobTarget | { jobId: string; rowVersion: string };
@@ -76,7 +75,7 @@ type CancelTarget = ActiveJobTarget | { jobId: string; rowVersion: string };
 function activeJobTarget(entry?: QueuedPrintJobWithFileMetaDto): ActiveJobTarget | undefined {
   if (!entry || !isPrinterOccupyingState(entry.job.status)) return undefined;
   const printerId = entry.job.assignedPrinterId ?? entry.assignedPrinter?.id;
-  return { jobId: entry.job.id, printerId, printerName: controlPrinterName(entry.assignedPrinter?.name, printerId) };
+  return { jobId: entry.job.id, printerId };
 }
 
 interface BedClearPrompt {
@@ -253,7 +252,7 @@ export function PrintQueueDashboardPage() {
 
   // Live commands have no ETag. Never carry consent over to a waiting job or
   // a different printer if the queue refreshes while confirmation is open.
-  if (jobToCancel && "printerName" in jobToCancel) {
+  if (jobToCancel && "printerId" in jobToCancel) {
     const current = activeJobTarget(jobs.find(entry => entry.job.id === jobToCancel.jobId));
     if (!current || current.printerId !== jobToCancel.printerId) setJobToCancel(null);
   }
@@ -462,7 +461,7 @@ export function PrintQueueDashboardPage() {
   }, [confirmRefreshedIntent, jobs]);
 
   const runActiveJobControl = useCallback(async (
-    action: QueueJobControl, { jobId, printerName }: ActiveJobTarget
+    action: QueueJobControl, { jobId }: ActiveJobTarget
   ) => {
     const finish = beginJobControl(jobId, action);
     if (!finish) return;
@@ -475,15 +474,15 @@ export function PrintQueueDashboardPage() {
       };
       const result = await commands[action]();
       if (!result.success) {
-        toast.error(printControlFailure(action, printerName, result));
+        toast.error(printControlFailure(action, result));
         return;
       }
-      const warning = printControlWarning(action, printerName, result);
+      const warning = printControlWarning(action, result);
       if (warning) toast.warning(warning);
       void invalidateQueue();
     } catch (err) {
       if ((action === "cancel" || action === "abort") && openDispatchRecovery(err, jobId)) return;
-      toast.error(printControlFailure(action, printerName, err));
+      toast.error(printControlFailure(action, err));
     } finally {
       finish();
     }
@@ -491,7 +490,7 @@ export function PrintQueueDashboardPage() {
 
   const handleConfirmCancel = useCallback(async () => {
     if (!jobToCancel) return;
-    if ("printerName" in jobToCancel) {
+    if ("printerId" in jobToCancel) {
       setJobToCancel(null);
       await runActiveJobControl("cancel", jobToCancel);
       return;
