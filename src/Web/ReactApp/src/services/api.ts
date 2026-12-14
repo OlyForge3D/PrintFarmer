@@ -283,6 +283,8 @@ export interface QueueJobRevisions {
 }
 
 const AUTO_DISPATCH_API_BASE = "/auto-dispatch";
+const CURRENT_JOB_THUMBNAIL_PATH =
+  /^\/api\/printers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/current-job\/thumbnail\?v=[0-9A-Fa-f]{16}$/i;
 
 interface PrintablesModelSummaryApiDto {
   id: string;
@@ -1561,6 +1563,25 @@ export class ApiClient {
       responseType: "blob",
       signal,
     });
+    return response.data;
+  }
+
+  /**
+   * Fetches the active job's thumbnail through the authenticated printer proxy.
+   * Only the backend's relative `currentJobThumbnailUrl` shape is accepted, so a
+   * printer-reported URL can never redirect this request elsewhere.
+   */
+  async getPrinterCurrentJobThumbnail(
+    currentJobThumbnailUrl: string,
+    signal?: AbortSignal
+  ): Promise<Blob> {
+    if (!CURRENT_JOB_THUMBNAIL_PATH.test(currentJobThumbnailUrl)) {
+      throw new Error("Current job thumbnail requires the printer proxy route.");
+    }
+    const response = await this.client.get<Blob>(
+      currentJobThumbnailUrl.replace(/^\/api(?=\/)/, ""),
+      { responseType: "blob", signal }
+    );
     return response.data;
   }
 
