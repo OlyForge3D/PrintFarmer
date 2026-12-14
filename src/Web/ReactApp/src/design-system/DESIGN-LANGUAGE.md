@@ -1283,6 +1283,15 @@ color-scheme                     /* 'light' | 'dark' */
 --pf-info,    --pf-info-bg,    --pf-info-border,    --pf-info-fg
 ```
 
+### Chart series
+
+Lines and dots for the extra tools and the chamber in the Focus temperature chart. T0 uses `--pf-warning` and
+the bed uses `--pf-info`. Every series is also named in text, so colour is never the only cue. Each theme
+sets values that stay at least 3:1 against its own surfaces.
+
+```text
+--pf-series-t1, --pf-series-t2, --pf-series-t3, --pf-series-chamber
+```
 ### Status (operator-facing printer/job states)
 
 ```text

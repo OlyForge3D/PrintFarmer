@@ -1,4 +1,6 @@
-﻿namespace Farm.Infrastructure;
+﻿using System.Text.Json.Serialization;
+
+namespace Farm.Infrastructure;
 
 /// <summary>
 /// Recent temperature history kept by the printer itself (for example Moonraker's temperature store).
@@ -11,7 +13,7 @@
 /// <param name="SampleIntervalMilliseconds">Spacing of consecutive samples; zero when there is no history.</param>
 /// <param name="Series">One series per plotted heater or chamber sensor, using the same ids as live <c>sensors</c>.</param>
 public sealed record PrinterTemperatureHistoryDto(
-    DateTime? LatestSampleAtUtc,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTime? LatestSampleAtUtc,
     int SampleIntervalMilliseconds,
     IReadOnlyList<PrinterTemperatureHistorySeriesDto> Series)
 {

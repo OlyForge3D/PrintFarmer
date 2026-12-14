@@ -1,4 +1,6 @@
-﻿using Farm.Infrastructure.Contracts.Printers;
+﻿using System.Text.Json;
+using System.Text.Json.Serialization;
+using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
@@ -61,6 +63,41 @@ public sealed class PrintersServiceTemperatureHistoryTests
     }
 
     [Fact]
+    public async Task GetTemperatureHistoryAsync_PrinterTimeout_IsEmptyWhileTheCallerIsStillWaiting()
+    {
+        await using AppDbContext db = CreateDbContext();
+        Printer printer = CreatePrinter();
+        var backend = new Mock<IBackendClient>();
+        backend.As<ISupportsTemperatureHistory>()
+            .Setup(client => client.GetTemperatureHistoryAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TaskCanceledException("the printer did not answer", new TimeoutException()));
+
+        PrinterTemperatureHistoryDto? result = await CreateService(db, printer, backend.Object)
+            .GetTemperatureHistoryAsync(printer.Id, CancellationToken.None);
+
+        Assert.Same(PrinterTemperatureHistoryDto.Empty, result);
+    }
+
+    [Fact]
+    public async Task GetTemperatureHistoryAsync_CallerCancellation_StillPropagates()
+    {
+        await using AppDbContext db = CreateDbContext();
+        Printer printer = CreatePrinter();
+        using var cts = new CancellationTokenSource();
+        var backend = new Mock<IBackendClient>();
+        backend.As<ISupportsTemperatureHistory>()
+            .Setup(client => client.GetTemperatureHistoryAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                cts.Cancel();
+                throw new OperationCanceledException(cts.Token);
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CreateService(db, printer, backend.Object)
+            .GetTemperatureHistoryAsync(printer.Id, cts.Token));
+    }
+
+    [Fact]
     public async Task GetTemperatureHistoryAsync_UnknownPrinter_ReturnsNull()
     {
         await using AppDbContext db = CreateDbContext();
@@ -68,6 +105,16 @@ public sealed class PrintersServiceTemperatureHistoryTests
 
         Assert.Null(await CreateService(db, printer, Mock.Of<IBackendClient>())
             .GetTemperatureHistoryAsync(Guid.NewGuid(), CancellationToken.None));
+    }
+
+    [Fact]
+    public void EmptyHistory_KeepsLatestSampleAtUtcAsAnExplicitNullOnTheWire()
+    {
+        var api = new JsonSerializerOptions(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+        string json = JsonSerializer.Serialize(PrinterTemperatureHistoryDto.Empty, api);
+
+        Assert.Equal("""{"latestSampleAtUtc":null,"sampleIntervalMilliseconds":0,"series":[]}""", json);
     }
 
     private static AppDbContext CreateDbContext() =>

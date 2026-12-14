@@ -217,7 +217,7 @@ export function buildFocusChart({ sensors, stored, live, disconnectedAt = [] }: 
     const newestPoint = points.find(point => point.at === newest.at)!;
     usedStored ||= fromStored;
     series.push({
-      ...sensor, points, measured, targets: toSegments(points, point => (point.target ?? 0) > 0 ? point.target : null),
+      ...sensor, points, measured, targets: toSegments(points, point => point.temperature !== null && (point.target ?? 0) > 0 ? point.target : null),
       latest: { at: newest.at, temperature: newest.value, target: newestPoint.target },
     });
   }

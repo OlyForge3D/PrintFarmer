@@ -4314,9 +4314,10 @@ public class PrintersService(
         {
             return await history.GetTemperatureHistoryAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // An unreachable printer simply has no stored history to offer; the chart keeps collecting live readings.
+            // An unreachable or slow printer simply has no stored history to offer (the client's own timeout surfaces as a
+            // cancellation); the chart keeps collecting live readings. Cancellation requested by the caller still propagates.
             _logger.LogWarning(ex, "Reading stored temperature history failed for printer {PrinterId}", id);
             return PrinterTemperatureHistoryDto.Empty;
         }

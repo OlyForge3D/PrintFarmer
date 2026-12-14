@@ -284,7 +284,7 @@ describe('PrinterFocusView', () => {
       rerender(<LiveFocus p={{ ...observed, progress: 50, sensors: [{ ...tool }] }} />);
       expect(gauge()).toHaveAttribute('data-temperature-state', 'stale');
       expect(gauge().querySelector('line')).toBeNull();
-      expect(screen.getByRole('img', { name: /Hotend: 247\.8 degrees Celsius, no target reported/ })).toBeVisible();
+      expect(screen.getByRole('img', { name: /Hotend: last reported 247\.8 degrees Celsius at .*, no longer current/ })).toBeVisible();
       expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
       rerender(<LiveFocus p={{ ...observed, sensors: [{ ...tool, lastUpdated: new Date().toISOString() }] }} />);
       expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
@@ -371,6 +371,21 @@ describe('PrinterFocusView', () => {
     expect(readings.getByText('T1, 214.6 degrees Celsius, target unknown')).toBeInTheDocument();
     expect(readings.getByText('T0, 31.2 degrees Celsius, target unknown')).toBeInTheDocument();
     expect(readings.queryByText(/247.8|T[01] · active/)).not.toBeInTheDocument();
+  });
+
+  it('promotes a heating tool to a full gauge even when the active tool is unknown', () => {
+    const at = new Date().toISOString();
+    const tool = (index: number, value: number, target?: number): PrinterSensor => ({
+      id: `tool-${index}`, displayName: `T${index}`, kind: 'Nozzle', available: true, lastUpdated: at,
+      readings: [{ quantity: 'Temperature', value, unit: 'Celsius' },
+        ...(target === undefined ? [] : [{ quantity: 'TargetTemperature' as const, value: target, unit: 'Celsius' as const }])],
+    });
+    render(page({ ...printer, activeExtruderId: null, sensors: [tool(0, 31.2), tool(1, 184.6, 235)] }), { wrapper: Wrapper });
+    const readings = within(screen.getByRole('region', { name: 'Temperatures' }));
+    const idleHeading = readings.getByRole('heading', { name: 'Reported nozzles' });
+    const isIdle = (reading: HTMLElement) => Boolean(idleHeading.compareDocumentPosition(reading) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(isIdle(readings.getByText(/^T1, 184\.6.*target 235\.0/))).toBe(false);
+    expect(isIdle(readings.getByText(/^T0, 31\.2/))).toBe(true);
   });
 
   it('puts a single menu and primary controls in the phone bar; confirmation is job-scoped', () => {

@@ -76,12 +76,12 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
   const live = state.kind !== 'offline' && state.kind !== 'out-of-service';
   const reported = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
   const nozzles = live ? getOtherNozzleTemperatures(printer, now) : [];
-  // A tool being heated gets a full gauge beside the active one; idle tools stay small.
-  const heating = reported[0]?.activeTool ? nozzles.filter(reading => (reading.target ?? 0) > 0) : [];
-  const gauges = heating.length ? [reported[0], ...heating, ...reported.slice(1)] : reported;
+  // A tool being heated gets a full gauge beside the active one, even while the active tool is unknown; idle tools stay small.
+  const heating = nozzles.filter(reading => (reading.target ?? 0) > 0);
+  const gauges = heating.length ? [...reported.slice(0, 1), ...heating, ...reported.slice(1)] : reported;
   const others = nozzles.filter(reading => !heating.includes(reading));
   const stored = useStoredPrinterTemperatureHistory(printer.id);
-  const disconnectedAt = usePrinterDisconnects(printer.lastDisconnectedUtc);
+  const disconnectedAt = usePrinterDisconnects(printer.id, printer.lastDisconnectedUtc);
   const { sensors, idleTools } = useMemo(
     () => selectChartSensors({ sensors: printer.sensors, activeExtruderId: printer.activeExtruderId }),
     [printer.sensors, printer.activeExtruderId],
@@ -98,7 +98,8 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
     <>
       <section aria-label="Temperatures">
         <h2 className="pf-focus-label">Temperatures</h2>
-        {gauges.length ? <div className="grid auto-cols-fr grid-flow-col gap-1 [&_svg]:max-w-full">
+        {/* Full gauges only fit three abreast in the Focus column, so more wrap rather than overlap. */}
+        {gauges.length ? <div className={`grid gap-1 [&_svg]:max-w-full ${gauges.length > 3 ? 'grid-cols-3 gap-y-3' : 'auto-cols-fr grid-flow-col'}`}>
           {gauges.map(reading => gauge(reading, 'focus'))}
         </div> : <p className="text-sm text-pf-text-secondary">No temperature data reported.</p>}
         {others.length > 0 && <>
@@ -108,7 +109,7 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
       </section>
       <section aria-label="Temperature history">
         {!live && <p className="mb-1 text-xs text-pf-text-secondary">Historical readings only · no live data</p>}
-        <FocusTemperatureChart model={chart} live={live} idleTools={idleTools} />
+        <FocusTemperatureChart model={chart} live={live} idleTools={idleTools} now={now} />
       </section>
     </>
   );

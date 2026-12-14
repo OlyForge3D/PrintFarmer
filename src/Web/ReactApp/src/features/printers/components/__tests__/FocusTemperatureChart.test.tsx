@@ -113,6 +113,26 @@ describe('FocusTemperatureChart', () => {
     expect(within(screen.getByRole('img')).queryByText('Now')).not.toBeInTheDocument();
   });
 
+  it('stops presenting values as current once a live feed stalls', () => {
+    const model = buildFocusChart({ sensors: [hotend, bed], live: run([hotend, bed], { extruder: [248, 250], heater_bed: [80, 80] }) });
+    const view = (now: number) => <FocusTemperatureChart model={model} live idleTools={false} now={now} />;
+    const { container, rerender } = render(view(model.end + 10_000));
+    expect(container.querySelectorAll('[data-end-label]')).toHaveLength(4);
+    expect(within(screen.getByRole('img')).getByText('Now')).toBeVisible();
+
+    rerender(view(model.end + 45_000));
+    expect(container.querySelectorAll('[data-end-label]')).toHaveLength(0);
+    expect(within(screen.getByRole('img')).queryByText('Now')).not.toBeInTheDocument();
+    expect(screen.getByRole('img')).toHaveAccessibleName(/Hotend: last reported 248 degrees Celsius at .*, no longer current\./);
+  });
+
+  it('announces a target of zero as off, and keeps "no target reported" for a heater that reports none', () => {
+    chart(buildFocusChart({ sensors: [hotend, bed], live: run([hotend, bed], { extruder: [30, 0], heater_bed: [25, null] }) }));
+    const plot = screen.getByRole('img');
+    expect(plot).toHaveAccessibleName(/Hotend: 30\.0 degrees Celsius, target 0 degrees Celsius, heater off\./);
+    expect(plot).toHaveAccessibleName(/Bed: 25\.0 degrees Celsius, no target reported\./);
+  });
+
   it('explains how to read the chart in an info tip', () => {
     chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [30, 0] }) }));
     const help = screen.getByRole('button', { name: 'How to read this chart' });

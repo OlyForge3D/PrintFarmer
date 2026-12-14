@@ -124,6 +124,20 @@ describe('buildFocusChart', () => {
     expect(formatGapDuration(180_000)).toBe('3 min');
   });
 
+  it('breaks target lines wherever the printer recorded no temperature', () => {
+    const history: PrinterTemperatureHistory = {
+      latestSampleAtUtc: new Date(t0).toISOString(), sampleIntervalMilliseconds: 1_000,
+      series: [{
+        sensorId: 'extruder', displayName: 'extruder', kind: 'Nozzle',
+        temperatures: [...Array<number | null>(40).fill(250), ...Array<number | null>(60).fill(null), ...Array<number | null>(40).fill(250)],
+        targets: Array<number | null>(140).fill(250),
+      }],
+    };
+    const [series] = buildFocusChart({ sensors: [nozzle], stored: history, live: [] }).series;
+    expect(series.measured).toHaveLength(2);
+    expect(series.targets).toHaveLength(2);
+  });
+
   it('does not mark a gap in the printer’s record when only one sensor went quiet', () => {
     const live = Array.from({ length: 31 }, (_, i) => i * 10_000).flatMap(offset => [
       ...(offset > 60_000 && offset < 200_000 ? [] : [sample('extruder', t0 + offset, 250)]),

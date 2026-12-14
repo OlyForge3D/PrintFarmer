@@ -9,12 +9,12 @@ import { FocusHistoryReadings } from './FocusHistoryReadings';
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const clockSeconds = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-const toneByTool = ['text-pf-warning', 'text-rose-400', 'text-teal-300', 'text-lime-400'];
+const toneByTool = ['text-pf-warning', 'text-pf-series-t1', 'text-pf-series-t2', 'text-pf-series-t3'];
 const PANEL_FILL = 'var(--pf-bg-0)';
 
 function tone(series: ChartSeries) {
   if (series.kind === 'Bed') return 'text-pf-info';
-  if (series.kind === 'Chamber') return 'text-purple-400';
+  if (series.kind === 'Chamber') return 'text-pf-series-chamber';
   return toneByTool[(series.toolIndex ?? 0) % toneByTool.length];
 }
 
@@ -22,10 +22,18 @@ function degrees(value: number) {
   return `${Number(value.toFixed(1))}°`;
 }
 
-function describe(model: FocusChartModel) {
+function degreesCelsius(value: number) {
+  return `${Number(value.toFixed(1))} degrees Celsius`;
+}
+
+function describe(model: FocusChartModel, reference: number) {
   const gaps = model.gaps.map(gap => `${gap.offline ? 'Printer offline' : 'No data'} between ${clock.format(gap.start)} and ${clock.format(gap.end)}.`);
   const readings = model.series.map(({ label, latest }) => {
-    const target = latest.target !== null && latest.target > 0 ? `target ${Number(latest.target.toFixed(1))} degrees Celsius` : 'no target reported';
+    if (reference - latest.at > PRINTER_TEMPERATURE_STALE_AFTER_MS) {
+      return `${label}: last reported ${degreesCelsius(latest.temperature)} at ${clock.format(latest.at)}, no longer current.`;
+    }
+    const target = latest.target === null ? 'no target reported'
+      : latest.target > 0 ? `target ${degreesCelsius(latest.target)}` : `target 0 degrees Celsius, heater off`;
     return `${label}: ${latest.temperature.toFixed(1)} degrees Celsius, ${target}.`;
   });
   return [...gaps, ...readings, 'See recorded readings for all values.'].join(' ');
@@ -83,7 +91,7 @@ function Diamond({ x, y, r }: { x: number; y: number; r: number }) {
   return <path d={`M${x} ${y - r}l${r} ${r} -${r} ${r} -${r} -${r}Z`} stroke="currentColor" strokeWidth="1.8" fill={PANEL_FILL} />;
 }
 
-function Plot({ model, live, width }: { model: FocusChartModel; live: boolean; width: number }) {
+function Plot({ model, live, width, reference }: { model: FocusChartModel; live: boolean; width: number; reference: number }) {
   const hatch = useId();
   const narrow = width < 470;
   const small = width < 315;
@@ -93,7 +101,9 @@ function Plot({ model, live, width }: { model: FocusChartModel; live: boolean; w
     count + 1 + (series.latest.target !== null && series.latest.target > 0 ? 1 : 0), 0);
   const height = Math.max(first ? 179 : multi ? 224 : 207, 21 * labelCount + 20);
   const x0 = 39;
-  const x1 = width - (narrow ? (multi ? 115 : 127) : 156);
+  // The compact reserve only fits short end labels such as T0 or Bed; Chamber needs the wider one.
+  const compactLabels = multi && model.series.every(series => series.label.length <= 3);
+  const x1 = width - (narrow ? (compactLabels ? 115 : 127) : 156);
   const top = 17;
   const bottom = height - 32;
   const span = model.end - model.start;
@@ -106,7 +116,7 @@ function Plot({ model, live, width }: { model: FocusChartModel; live: boolean; w
   const ticks = span >= 20 * 60_000 ? 4 : 3;
 
   const ends = model.series.flatMap(series => {
-    if (model.end - series.latest.at > PRINTER_TEMPERATURE_STALE_AFTER_MS) return [];
+    if (reference - series.latest.at > PRINTER_TEMPERATURE_STALE_AFTER_MS) return [];
     const measured = { series, target: false, value: series.latest.temperature, cy: y(series.latest.temperature) };
     const target = series.latest.target;
     return target !== null && target > 0 ? [measured, { series, target: true, value: target, cy: y(target) }] : [measured];
@@ -122,7 +132,7 @@ function Plot({ model, live, width }: { model: FocusChartModel; live: boolean; w
     if (narrow && index > 0 && index < ticks && (small || ticks === 3 || index !== Math.floor(ticks / 2))) return null;
     const at = model.start + (span * index) / ticks;
     const anchor = index === 0 ? 'start' : index === ticks ? 'end' : 'middle';
-    const text = index === ticks ? (live ? 'Now' : clock.format(model.end))
+    const text = index === ticks ? (live && reference - model.end <= PRINTER_TEMPERATURE_STALE_AFTER_MS ? 'Now' : clock.format(model.end))
       : span < 60_000 ? `−${Math.round((model.end - at) / 1_000)} s` : clock.format(at);
     return <text key={index} x={x(at)} y={bottom + 25} textAnchor={anchor} className="fill-pf-text-secondary font-mono text-xs">{text}</text>;
   }
@@ -152,7 +162,7 @@ function Plot({ model, live, width }: { model: FocusChartModel; live: boolean; w
   }
 
   return (
-    <svg role="img" aria-label={describe(model)} viewBox={`0 0 ${width} ${height}`} className="block w-full overflow-visible">
+    <svg role="img" aria-label={describe(model, reference)} viewBox={`0 0 ${width} ${height}`} className="block w-full overflow-visible">
       <defs>
         <pattern id={hatch} patternUnits="userSpaceOnUse" width="7" height="7">
           <path d="M-1 1L1 -1 M0 7L7 0 M6 8L8 6" stroke="currentColor" className="text-pf-border" />
@@ -204,8 +214,10 @@ function Plot({ model, live, width }: { model: FocusChartModel; live: boolean; w
   );
 }
 
-export function FocusTemperatureChart({ model, live, idleTools }: { model: FocusChartModel; live: boolean; idleTools: boolean }) {
+/** `now` is the page clock: with it, a live feed that stops reporting stops looking current instead of freezing at "Now". */
+export function FocusTemperatureChart({ model, live, idleTools, now }: { model: FocusChartModel; live: boolean; idleTools: boolean; now?: number }) {
   const [measure, width] = useWidth();
+  const reference = live && now !== undefined ? Math.max(model.end, now) : model.end;
   return (
     <figure aria-label="Temperature history in degrees Celsius" className="m-0">
       <figcaption className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -222,7 +234,7 @@ export function FocusTemperatureChart({ model, live, idleTools }: { model: Focus
         </div>
       ) : <>
         <div ref={measure} className={model.mode === 'first' ? 'mx-auto max-w-[340px]' : undefined}>
-          <Plot model={model} live={live} width={width} />
+          <Plot model={model} live={live} width={width} reference={reference} />
         </div>
         <FocusHistoryReadings series={model.series} at={model.end} source={`${model.source} · ${clockSeconds.format(model.end)}`} />
       </>}
