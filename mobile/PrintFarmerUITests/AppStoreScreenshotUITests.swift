@@ -647,8 +647,8 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             XCTAssertTrue(app.textFields["serverNameField"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.textFields["serverURLField"].waitForExistence(timeout: 10))
         } else if name == "32-scan-permission-error" {
-            let alert = app.alerts["Scan Error"]
-            let okay = alert.buttons["OK"]
+            let title = app.staticTexts["Scan Error"]
+            let okay = app.buttons["OK"]
             guard okay.waitForExistence(timeout: 10), okay.isHittable else {
                 XCTFail("Scan Error must expose OK after the accessibility audit.")
                 return
@@ -660,7 +660,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                 return
             }
             scan.tap()
-            XCTAssertTrue(alert.waitForExistence(timeout: 10))
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
         } else if name == "38-part-lookup" {
             let cancel = app.navigationBars["Printed Parts"].buttons["Cancel"]
             guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
@@ -1842,9 +1842,90 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
 
     func testCaptureScanPermissionError() throws {
         try openSyntheticScan("--uitesting-catalog-scan-error")
-        try require(app.alerts["Scan Error"])
-        try require(app.alerts["Scan Error"].buttons["OK"])
+        try require(app.staticTexts["Scan Error"])
+        try require(app.buttons["OK"])
         try capture("32-scan-permission-error")
+    }
+
+    func testDiagnosticScanErrorNativeAudit() throws {
+        try openSyntheticScan("--uitesting-catalog-scan-error")
+        try require(app.staticTexts["Scan Error"])
+        try app.performAccessibilityAudit(for: .all)
+    }
+
+    func testScanErrorAcknowledgmentAndReturnAtTextSizes() throws {
+        var token: Int32 = NOTIFY_TOKEN_INVALID
+        XCTAssertEqual(
+            notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.scan-error-invocations", &token),
+            UInt32(NOTIFY_STATUS_OK)
+        )
+        defer { notify_cancel(token) }
+        func scanCount() -> UInt64 {
+            var value: UInt64 = 0
+            XCTAssertEqual(notify_get_state(token, &value), UInt32(NOTIFY_STATUS_OK))
+            return value
+        }
+        for category in [
+            "UICTContentSizeCategoryL", "UICTContentSizeCategoryXXXL",
+            "UICTContentSizeCategoryAccessibilityM", "UICTContentSizeCategoryAccessibilityXXXL"
+        ] {
+            XCTAssertEqual(notify_set_state(token, 0), UInt32(NOTIFY_STATUS_OK))
+            captureContentSize = category
+            app.launchArguments = ["--uitesting"] + additionalLaunchArguments
+            relaunchAppForTest(additionalArguments: [
+                "--uitesting-catalog-scanner", "--uitesting-catalog-scan-error",
+                "--uitesting-sheet-lifecycle"
+            ])
+            XCUIDevice.shared.orientation = .portrait
+            try tapRequired(app.buttons["navigation.scan"])
+            XCTAssertEqual(scanCount(), 0, "Opening Scan must not request the camera.")
+            let scan = app.buttons["scan.primary"]
+            try tapRequired(scan)
+            let title = app.staticTexts["Scan Error"]
+            let message = app.staticTexts["Permission denied. Check Settings."]
+            let okay = app.buttons["OK"]
+            try require(title)
+            try require(message)
+            try require(okay)
+            XCTAssertTrue(title.isHittable && message.isHittable && okay.isHittable)
+            XCTAssertFalse(scan.isHittable, "The error must keep the underlying scanner modal.")
+            XCTAssertEqual(scanCount(), 1)
+            let measurements: [String: Any] = [
+                "category": category, "nativeAlert": app.alerts["Scan Error"].exists,
+                "titleFrame": NSStringFromCGRect(title.frame),
+                "messageFrame": NSStringFromCGRect(message.frame),
+                "okayFrame": NSStringFromCGRect(okay.frame),
+                "windowFrame": NSStringFromCGRect(app.windows.firstMatch.frame)
+            ]
+            let frames = XCTAttachment(
+                data: try JSONSerialization.data(withJSONObject: measurements, options: [.sortedKeys]),
+                uniformTypeIdentifier: "public.json"
+            )
+            frames.name = "scan-error-frames-\(category)"
+            frames.lifetime = .keepAlways
+            add(frames)
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = "scan-error-\(category)"
+            image.lifetime = .keepAlways
+            add(image)
+            try tapRequired(okay)
+            XCTAssertTrue(title.waitForNonExistence(timeout: 10))
+            try require(scan)
+            XCTAssertTrue(scan.isHittable)
+            XCTAssertEqual(scanCount(), 1, "Acknowledgment alone must not retry the camera.")
+            try tapRequired(scan)
+            try require(title)
+            XCTAssertEqual(scanCount(), 2, "A new explicit scan must still reach the service.")
+            try tapRequired(okay)
+            XCTAssertTrue(title.waitForNonExistence(timeout: 10))
+            let done = category.contains("Accessibility")
+                ? app.buttons["scan.done"] : app.navigationBars.buttons["Done"]
+            for _ in 0..<8 where !done.isHittable { app.collectionViews.firstMatch.swipeUp() }
+            try tapRequired(done)
+            try require(app.buttons["navigation.scan"])
+            XCTAssertFalse(title.exists)
+            XCTAssertEqual(scanCount(), 2)
+        }
     }
 
     private func openSyntheticScan(_ scenario: String) throws {

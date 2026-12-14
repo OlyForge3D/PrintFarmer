@@ -2614,7 +2614,8 @@ enum UITestBootstrap {
         }
 
         nonisolated func scanBarcode() async -> BarcodeScanResult {
-            result
+            UITestSheetLifecycleProbe.increment("scan-error-invocations")
+            return result
         }
     }
     #endif
