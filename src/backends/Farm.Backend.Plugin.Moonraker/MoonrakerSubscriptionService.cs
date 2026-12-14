@@ -3176,6 +3176,10 @@ public sealed class MoonrakerSubscriptionService(
         CancellationToken ct)
     {
         state.ThumbnailFileMetadataFetchedAtUtc = DateTime.UtcNow;
+
+        // This optional refresh runs inline with the printer's WebSocket receive loop.
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
             Uri baseUri = new(serverUrl);
@@ -3192,14 +3196,15 @@ public sealed class MoonrakerSubscriptionService(
             using HttpResponseMessage response = await client.SendAsync(
                 request,
                 HttpCompletionOption.ResponseHeadersRead,
-                ct).ConfigureAwait(false);
+                timeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return;
             }
 
-            await using Stream stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+            await using Stream stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token).ConfigureAwait(false);
+            timeout.Token.ThrowIfCancellationRequested();
             if (!document.RootElement.TryGetProperty("result", out JsonElement result) ||
                 result.ValueKind != JsonValueKind.Object)
             {
@@ -3212,6 +3217,10 @@ public sealed class MoonrakerSubscriptionService(
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            _logger.LogDebug("Current-job thumbnail metadata refresh timed out.");
         }
         catch (Exception ex)
         {

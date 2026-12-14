@@ -156,6 +156,49 @@ public sealed class MoonrakerSensorSubscriptionTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ProcessStatusUpdateAsync_StalledThumbnailMetadata_KeepsPreviewAndPublishesNextProgress()
+    {
+        await ProcessStatusAsync("""{"print_stats":{"filename":"cube.gcode"}}""");
+        CancellationToken metadataToken = default;
+        _configuration.Respond = async (_, token) =>
+        {
+            metadataToken = token;
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException("Expected the metadata request to time out.");
+        };
+        _cts.CancelAfter(TimeSpan.FromSeconds(10));
+        using JsonDocument active = JsonDocument.Parse("""{"print_stats":{"state":"printing"}}""");
+        await _service.ProcessStatusUpdateAsync(
+            active.RootElement, _printerId, "http://sensor.invalid", null, null,
+            "http://sensor.invalid/server/files/gcodes/.thumbs/cube.png", null, _cts.Token);
+
+        Assert.True(metadataToken.IsCancellationRequested);
+        Assert.False(_cts.IsCancellationRequested);
+        string preview = Assert.IsType<string>(_cached[^1].CurrentJobThumbnailUrl);
+        await ProcessStatusAsync("""{"display_status":{"progress":0.75}}""");
+
+        PrinterStatusUpdate broadcast = Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]);
+        Assert.Equal(75, broadcast.Progress);
+        Assert.Equal(preview, broadcast.CurrentJobThumbnailUrl);
+        Assert.Equal(preview, _cached[^1].CurrentJobThumbnailUrl);
+        Assert.Single(_configuration.Requests, r => r.Path.StartsWith("/server/files/metadata?", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ProcessStatusUpdateAsync_CallerCancelsThumbnailRefresh_PropagatesCancellation()
+    {
+        _configuration.Respond = (_, token) =>
+        {
+            _cts.Cancel();
+            return Task.FromCanceled<HttpResponseMessage>(token);
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ProcessStatusAsync("""{"print_stats":{"state":"printing","filename":"cube.gcode"}}"""));
+        Assert.Empty(_broadcasts);
+    }
+
+    [Fact]
     public async Task SendOfflineStatusAsync_AfterObservedOnline_PublishesSameOutageAsReplayAndFleet()
     {
         await _service.SendOfflineStatusAsync(_printerId, Printer.Name, "Initially offline", _cts.Token);
