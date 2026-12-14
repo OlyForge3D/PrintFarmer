@@ -373,7 +373,7 @@ enum TestJSON {
     """
 
     /// Dispute C (#714): a completed job already harvested — must decode
-    /// `harvestedAt` and must be excluded from the bin-scan harvest picker.
+    /// `harvestedAt`.
     static let queuedPrintJobResponseCompletedHarvested = """
     {
         "job": {

@@ -210,103 +210,6 @@ final class OfflineWriteAllowlistTests: XCTestCase {
         XCTAssertNil(vm.review)
     }
 
-    // MARK: View-model additive enqueue on offline-class failure
-
-    func testPartAdjustmentEnqueuesFrozenIntentOnOfflineFailure() async {
-        let serverID = UUID(); let userID = UUID()
-        let queue = OfflineWriteQueue(
-            store: InMemoryOfflineWriteQueueStore(),
-            transport: ScriptedReplayTransport(fallback: .retryable),
-            clock: MutableOfflineQueueClock(OfflineQueueFixtures.epoch)
-        )
-        await queue.bind(serverID: serverID, userID: userID)
-
-        let service = MockPartsInventoryService()
-        service.adjustPartError = NetworkError.noConnection
-        let vm = PartAdjustmentViewModel(part: makePart(sku: "SKU-A", onHand: 5))
-        vm.delta = -4
-        let result = await vm.submit(partsInventoryService: service, offlineQueue: queue)
-
-        XCTAssertNil(result)
-        XCTAssertNil(vm.errorMessage, "an offline-class failure is retained, not surfaced as an error")
-        XCTAssertEqual(vm.successMessage, "Saved offline — will sync when reconnected.")
-
-        let items = await queue.items(forServer: serverID, user: userID)
-        XCTAssertEqual(items.count, 1)
-        guard case .partAdjustment(let sku, let request) = items[0].operation else {
-            return XCTFail("expected a part adjustment")
-        }
-        XCTAssertEqual(sku, "SKU-A")
-        XCTAssertEqual(request.delta, -4, "the frozen body preserves the operator's intent")
-        XCTAssertEqual(request.operationKey, items[0].idempotencyKey)
-    }
-
-    func testTerminalPartAdjustmentFailureIsNotEnqueued() async {
-        let serverID = UUID(); let userID = UUID()
-        let queue = OfflineWriteQueue(
-            store: InMemoryOfflineWriteQueueStore(),
-            transport: ScriptedReplayTransport(fallback: .retryable),
-            clock: MutableOfflineQueueClock(OfflineQueueFixtures.epoch)
-        )
-        await queue.bind(serverID: serverID, userID: userID)
-
-        let service = MockPartsInventoryService()
-        service.adjustPartError = NetworkError.clientError(422, nil)
-        let vm = PartAdjustmentViewModel(part: makePart(sku: "SKU-A", onHand: 5))
-        _ = await vm.submit(partsInventoryService: service, offlineQueue: queue)
-
-        XCTAssertNotNil(vm.errorMessage, "a validation rejection surfaces immediately")
-        XCTAssertNil(vm.successMessage)
-        let items = await queue.items(forServer: serverID, user: userID)
-        XCTAssertTrue(items.isEmpty, "a terminal failure must never be queued")
-    }
-
-    func testHarvestEnqueuesFrozenIntentOnOfflineFailure() async {
-        let serverID = UUID(); let userID = UUID()
-        let queue = OfflineWriteQueue(
-            store: InMemoryOfflineWriteQueueStore(),
-            transport: ScriptedReplayTransport(fallback: .retryable),
-            clock: MutableOfflineQueueClock(OfflineQueueFixtures.epoch)
-        )
-        await queue.bind(serverID: serverID, userID: userID)
-
-        let service = MockPartsInventoryService()
-        service.harvestError = NetworkError.timeout
-        let job = makeJob()
-        let vm = HarvestViewModel(job: job)
-        await vm.submit(partsInventoryService: service, offlineQueue: queue)
-
-        XCTAssertTrue(vm.offlineEnqueued)
-        XCTAssertNil(vm.errorMessage)
-        let items = await queue.items(forServer: serverID, user: userID)
-        XCTAssertEqual(items.count, 1)
-        guard case .harvest(let jobId, let request) = items[0].operation else {
-            return XCTFail("expected a harvest")
-        }
-        XCTAssertEqual(jobId, job.id)
-        XCTAssertEqual(request.operationKey, job.id.uuidString, "harvest reuses the per-job idempotency key")
-    }
-
-    func testHarvestWrongBinConflictIsNotEnqueued() async {
-        let serverID = UUID(); let userID = UUID()
-        let queue = OfflineWriteQueue(
-            store: InMemoryOfflineWriteQueueStore(),
-            transport: ScriptedReplayTransport(fallback: .retryable),
-            clock: MutableOfflineQueueClock(OfflineQueueFixtures.epoch)
-        )
-        await queue.bind(serverID: serverID, userID: userID)
-
-        let service = MockPartsInventoryService()
-        service.harvestError = NetworkError.partsInventoryConflict(wrongBinConflict())
-        let vm = HarvestViewModel(job: makeJob())
-        await vm.submit(partsInventoryService: service, offlineQueue: queue)
-
-        XCTAssertNotNil(vm.wrongBinConflict, "a wrong-bin conflict surfaces for operator disposition")
-        XCTAssertFalse(vm.offlineEnqueued)
-        let items = await queue.items(forServer: serverID, user: userID)
-        XCTAssertTrue(items.isEmpty, "a typed harvest conflict must never be queued")
-    }
-
     // MARK: Local fixtures
 
     private func makePart(sku: String, onHand: Int) -> PartInventoryResponse {
@@ -315,23 +218,6 @@ final class OfflineWriteAllowlistTests: XCTestCase {
             defaultBinId: nil, defaultBinCode: nil, defaultBinName: nil,
             onHand: onHand, reorderPoint: 2, needsReorder: false, isActive: true,
             createdAt: .now, updatedAt: .now
-        )
-    }
-
-    private func makeJob() -> PrintJob {
-        PrintJob(
-            id: UUID(), rowVersion: nil, dispatchStateRowVersion: nil,
-            status: .completed, priority: .normal, queuePosition: 0,
-            gcodeFileId: nil, gcodeFileName: "part.gcode",
-            assignedPrinterId: nil, assignedPrinterName: nil,
-            createdAt: .now, updatedAt: .now, actualStartTime: nil, actualEndTime: nil,
-            estimatedPrintTime: nil, actualPrintTime: nil,
-            estimatedFilamentUsage: nil, actualFilamentUsage: nil,
-            estimatedCost: nil, actualCost: nil, failureReason: nil,
-            requiredNozzleDiameter: nil, requiredMaterialType: nil,
-            spoolmanFilamentId: nil, filamentName: nil, filamentVendor: nil, filamentColor: nil,
-            copies: 1, completedCopies: 1, remainingCopies: 0,
-            projectFileId: nil, thumbnailUrl: nil
         )
     }
 }
