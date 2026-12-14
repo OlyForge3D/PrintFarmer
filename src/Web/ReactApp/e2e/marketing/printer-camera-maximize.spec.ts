@@ -232,10 +232,19 @@ async function expectWholeFrameVisible(
   return { drawn, containerBox };
 }
 
-const viewports = [
+const viewports: ReadonlyArray<{
+  name: string;
+  width: number;
+  height: number;
+  touch: boolean;
+  pixelRatio: number;
+  /** Limit the run to these scenarios; the landscape phone only needs the vertically tightest ones. */
+  only?: readonly string[];
+}> = [
   { name: 'desktop', width: 1440, height: 1000, touch: false, pixelRatio: 1 },
   { name: 'mobile', width: 390, height: 844, touch: true, pixelRatio: 2 },
-] as const;
+  { name: 'landscape', width: 844, height: 390, touch: true, pixelRatio: 2, only: ['compact-snapshot-rotated', 'detailed-stream'] },
+];
 
 const scenarios = [
   { id: 'compact-snapshot', view: 'collapsed', printerId: 'demo-2', name: 'Birch', feed: 'snapshot', natural: snapshotSize, rotation: 0, polling: true },
@@ -253,6 +262,7 @@ for (const viewport of viewports) {
     });
 
     for (const scenario of scenarios) {
+      if (viewport.only && !viewport.only.includes(scenario.id)) continue;
       test(`${scenario.id}: expands in the tab and restores without reloading the feed`, async ({ page, context, browser }, testInfo) => {
         test.setTimeout(90_000);
         const isolation = await isolateCapture(context);
@@ -313,6 +323,7 @@ for (const viewport of viewports) {
           const overlay = page.getByRole('dialog', { name: `${scenario.name} camera` });
           await expect(overlay).toBeVisible();
           await expect(overlay).toHaveAttribute('aria-modal', 'true');
+          await expect(overlay).toHaveAttribute('data-printer-id', scenario.printerId);
           const restore = overlay.getByRole('button', { name: 'Restore camera' });
           await expect(restore).toBeFocused();
           await expect(restore).toHaveAttribute('title', 'Restore camera');

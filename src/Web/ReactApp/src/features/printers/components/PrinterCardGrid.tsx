@@ -330,9 +330,11 @@ function VirtualizedPrinterCardGrid({
         if (card?.dataset.printerId) setFocusedPrinterId(card.dataset.printerId);
       }}
       onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setFocusedPrinterId(undefined);
-        }
+        const next = event.relatedTarget;
+        // Overlays portaled out of this subtree, such as a maximized camera, carry their own data-printer-id.
+        const staysOnPrinter = next instanceof Element
+          && (event.currentTarget.contains(next) || next.closest('[data-printer-id]') !== null);
+        if (!staysOnPrinter) setFocusedPrinterId(undefined);
       }}
     >
       {renderedItems}

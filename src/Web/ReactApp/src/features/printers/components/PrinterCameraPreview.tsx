@@ -236,7 +236,10 @@ export function PrinterCameraPreview({
           )}
         >
           {isMaximized && (
-            <span className="min-w-0 truncate text-sm font-medium text-pf-text-primary">
+            <span
+              title={printerName}
+              className="min-w-0 line-clamp-2 wrap-break-word text-sm font-medium text-pf-text-primary"
+            >
               {printerName}
             </span>
           )}
@@ -305,14 +308,17 @@ export function PrinterCameraPreview({
       />
       {createPortal(frame, frameHost)}
       {isMaximized && createPortal(
+        // data-printer-id keeps the virtualized printer grid from unmounting this card while
+        // focus is inside the overlay, which is portaled outside the card's DOM subtree.
         <div
           ref={overlayRef}
           role="dialog"
           aria-modal="true"
           aria-label={`${printerName} camera`}
           data-pf-camera-overlay
+          data-printer-id={printerId}
           tabIndex={-1}
-          className="fixed inset-0 z-50 flex flex-col bg-pf-bg-0 focus:outline-hidden"
+          className="fixed inset-0 z-50 flex flex-col overscroll-contain bg-pf-bg-0 focus:outline-hidden"
         />,
         document.body
       )}

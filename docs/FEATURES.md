@@ -365,19 +365,6 @@ Users with `cameras:admin` also see **Manage** (`/cameras?cameraTab=manage`)
 to add, edit, enable/disable, and delete cameras. Camera management no longer
 lives in admin settings.
 
-### Maximizing a Printer Camera Preview
-
-The camera preview on each printer card (compact and detailed) ends its toolbar
-with a **Maximize camera** button. It expands the same feed to fill the browser
-tab, uncropped, without opening a new tab or window and without starting a
-second camera connection. It does not use the browser's full-screen mode.
-
-- The card's rotation and Live/Snapshot mode carry over, and the rotate and mode
-  controls stay available in the expanded view.
-- Press **Esc** or **Restore camera** to return to the card; keyboard focus goes
-  back to the button.
-- The button only appears when the printer has a camera feed to show.
-
 ### Location Rules
 
 - **Exactly one linked printer:** the camera's location is the printer's
@@ -424,6 +411,23 @@ Configure it in **Admin Settings → Printers → Camera Sync** (section
   cameras back, or link the camera to the printer again manually.
 - **Permissions:** Remove and Discover require `printers:admin`; editing,
   adding, and linking require `cameras:admin`.
+
+### Maximizing a Printer Camera Preview
+
+The camera preview on each printer card (compact and detailed) ends its toolbar
+with a **Maximize camera** button, to the right of the rotate, Live/Snapshot,
+and open-in-new-tab controls. It expands the same feed to fill the browser tab,
+uncropped, without opening a new tab or window and without starting a second
+camera connection. It does not use the browser's full-screen mode.
+
+- The card's rotation and Live/Snapshot mode carry over. The rotate, mode, and
+  open-in-new-tab controls stay available in the expanded view, next to the
+  printer's name.
+- Press **Esc** or **Restore camera** to return to the card; keyboard focus goes
+  back to the button.
+- The button only appears when the printer has a camera stream or snapshot the
+  preview can show. A printer with no camera, or only a stream format that
+  cannot be embedded, does not show it.
 
 ### Access Rules
 

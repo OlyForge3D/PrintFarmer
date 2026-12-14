@@ -80,8 +80,10 @@ function keepTabWithin(event: KeyboardEvent, overlay: HTMLElement) {
  * to the same nodes throughout.
  *
  * While maximized: Escape restores, Tab stays inside the overlay, and the tour overlay is
- * hidden like it is for modals. Focus returns to the toggle after each toggle because the
- * browser blurs an element whose ancestor is moved.
+ * hidden like it is for modals. After every toggle, focus is placed back on the toggle button:
+ * the browser blurs a focused element when its ancestor is moved, and landing on the control the
+ * user just activated (now "Restore") keeps keyboard and screen reader users oriented instead of
+ * dropping them on the document or the dialog container.
  *
  * @param canMaximize - Whether the frame has media to show; it is restored if this turns false.
  */
