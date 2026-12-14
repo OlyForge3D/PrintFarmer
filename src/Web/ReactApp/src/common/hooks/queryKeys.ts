@@ -14,6 +14,7 @@ export const queryKeys = {
   printerHistoryJob: (printerId: string, jobId: string) => ['printers', printerId, 'history', jobId] as const,
   printerHistoryTotals: (printerId: string) => ['printers', printerId, 'history', 'totals'] as const,
   printJobObjects: (printerId: string) => ['printers', printerId, 'printjob', 'objects'] as const,
+  printerTemperatureHistory: (printerId: string) => ['printers', printerId, 'temperature-history'] as const,
   manufacturers: ['manufacturers'] as const,
   models: (manufacturerId?: string) => ['models', manufacturerId] as const,
   hotendModels: ['hotend-models'] as const,

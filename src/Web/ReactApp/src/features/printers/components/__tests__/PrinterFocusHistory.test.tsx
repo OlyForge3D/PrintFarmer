@@ -1,9 +1,8 @@
 import { StrictMode } from 'react';
-import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrinterBackend, type Printer, type PrinterSensor } from '@/types/api';
 import { PRINTER_TEMPERATURE_HISTORY_MS, usePrinterTemperatureHistory } from '../../hooks/usePrinterTemperatureHistory';
-import { PrinterTemperatureTrend } from '../PrinterTemperatureTrend';
 
 const start = Date.UTC(2026, 0, 5, 10);
 const stamp = (offset: number) => new Date(start + offset).toISOString();
@@ -118,61 +117,5 @@ describe('in-page fleet temperature history', () => {
     expect(result.current.other).toHaveLength(1);
     act(() => vi.advanceTimersByTime(PRINTER_TEMPERATURE_HISTORY_MS + 60_000));
     expect(result.current).toEqual({});
-  });
-
-  it('plots isolated observations and splits both measured and target lines without bridging missing targets', () => {
-    const offsets = [-90_000, -89_000, -88_000, -87_000, -86_000, -1_000];
-    const samples = offsets.map((offset, i) => ({
-      sensorId: 'n', sensorName: 'Nozzle', kind: 'Nozzle' as const, temperature: 220.1,
-      target: i === 1 ? null : 220, observedAt: start + offset, startsSegment: i === 3,
-    }));
-    const { container, rerender } = render(<PrinterTemperatureTrend samples={samples} now={start} />);
-    expect(container.querySelectorAll('[data-series="temperature"] polyline')).toHaveLength(2);
-    expect(container.querySelectorAll('[data-series="temperature"] circle')).toHaveLength(3);
-    expect(container.querySelectorAll('[data-series="target"] polyline')).toHaveLength(1);
-    expect(container.querySelectorAll('[data-series="target"] path')).toHaveLength(4);
-    rerender(<PrinterTemperatureTrend samples={samples} now={start + PRINTER_TEMPERATURE_HISTORY_MS} />);
-    expect(screen.getByText('No temperature readings collected in the last 30 minutes.')).toBeInTheDocument();
-  });
-
-  it('labels both nozzles without color and distinguishes an isolated target from a measured point at the same value', () => {
-    const sample = { sensorId: 'T0', sensorName: 'Nozzle', kind: 'Nozzle' as const, temperature: 220,
-      target: 220, observedAt: start, startsSegment: true };
-    render(<PrinterTemperatureTrend samples={[sample, { ...sample, sensorId: 'T1', target: null }]} now={start} />);
-    const first = screen.getByRole('img', { name: /Nozzle \(T0\) temperature history/ });
-    const second = screen.getByRole('img', { name: /Nozzle \(T1\) temperature history/ });
-    expect(first.querySelector('[data-series="temperature"] circle[fill="currentColor"]')).not.toBeNull();
-    expect(first.querySelector('[data-series="target"] path[fill="none"]')).not.toBeNull();
-    expect(first.querySelector('polyline')).toBeNull();
-    expect(second.querySelector('[data-series="target"] path')).toBeNull();
-    expect(screen.getByText('Nozzle (T0)')).toBeVisible();
-    expect(screen.getByText('Nozzle (T1)')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'View recorded readings' }));
-    const table = within(screen.getByRole('table', { name: /Recorded readings as of/ }));
-    expect(table.getByRole('columnheader', { name: 'Measured °C' })).toBeVisible();
-    expect(table.getByRole('columnheader', { name: 'Target °C' })).toBeVisible();
-    expect(table.getByRole('row', { name: /Nozzle \(T0\) 220\.0 220\.0/ })).toBeVisible();
-    expect(table.getByRole('row', { name: /Nozzle \(T1\) 220\.0 Not reported/ })).toBeVisible();
-  });
-
-  it('discloses all observed times and values, paginated and stable while fresh telemetry arrives', () => {
-    const samples = Array.from({ length: 22 }, (_, i) => ({
-      sensorId: 'bed', sensorName: 'Bed', kind: 'Bed' as const, temperature: 40 + i / 10,
-      target: i ? 60 : null, observedAt: start - (22 - i) * 1_000, startsSegment: i === 0,
-    }));
-    const { rerender } = render(<PrinterTemperatureTrend samples={samples} now={start} />);
-    const table = () => within(screen.getByRole('table'));
-    expect(screen.queryByRole('table')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'View recorded readings' }));
-    expect(table().getAllByRole('row')).toHaveLength(21);
-    fireEvent.click(screen.getByRole('button', { name: 'Older readings' }));
-    expect(table().getAllByRole('row')).toHaveLength(3);
-    const oldest = table().getByRole('row', { name: /Bed 40\.0 Not reported/ });
-    expect(oldest.querySelector('time')).toHaveAttribute('datetime', new Date(start - 22_000).toISOString());
-    rerender(<PrinterTemperatureTrend samples={[...samples, { ...samples[1], observedAt: start, temperature: 45.7 }]} now={start} />);
-    expect(table().getAllByRole('row')).toHaveLength(3);
-    fireEvent.click(screen.getByRole('button', { name: 'Hide recorded readings' }));
-    fireEvent.click(screen.getByRole('button', { name: 'View recorded readings' }));
-    expect(table().getByRole('row', { name: /Bed 45\.7 60\.0/ })).toBeVisible();
   });
 });

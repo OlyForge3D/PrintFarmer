@@ -1,6 +1,10 @@
+import { useMemo } from 'react';
 import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
 import { formatPrinterState } from '@/common/utils/printerStateDisplay';
+import { usePrinterDisconnects } from '@/features/printers/hooks/usePrinterDisconnects';
 import type { PrinterTemperatureHistorySample } from '@/features/printers/hooks/usePrinterTemperatureHistory';
+import { useStoredPrinterTemperatureHistory } from '@/features/printers/hooks/useStoredPrinterTemperatureHistory';
+import { buildFocusChart, selectChartSensors } from '@/features/printers/utils/focusTemperatureChart';
 import type { PrinterCardState } from '@/features/printers/utils/printerCardState';
 import {
   formatEta, formatTimeLeft, getBedClearJobProgress, getProgressPercent, getReportedLayers, getSecondsLeft,
@@ -9,7 +13,7 @@ import {
   getOtherNozzleTemperatures, getPrinterTemperatureTelemetry, getTemperaturePlaceholders,
   type TemperatureTelemetry,
 } from '@/features/printers/utils/printerTemperatureTelemetry';
-import { PrinterTemperatureTrend } from './PrinterTemperatureTrend';
+import { FocusTemperatureChart } from './FocusTemperatureChart';
 import { TemperatureArcGauge } from './TemperatureArcGauge';
 
 interface FocusTelemetryProps {
@@ -70,8 +74,22 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
   samples: readonly PrinterTemperatureHistorySample[];
 }) {
   const live = state.kind !== 'offline' && state.kind !== 'out-of-service';
-  const gauges = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
-  const others = live ? getOtherNozzleTemperatures(printer, now) : [];
+  const reported = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
+  const nozzles = live ? getOtherNozzleTemperatures(printer, now) : [];
+  // A tool being heated gets a full gauge beside the active one, even while the active tool is unknown; idle tools stay small.
+  const heating = nozzles.filter(reading => (reading.target ?? 0) > 0);
+  const gauges = heating.length ? [...reported.slice(0, 1), ...heating, ...reported.slice(1)] : reported;
+  const others = nozzles.filter(reading => !heating.includes(reading));
+  const stored = useStoredPrinterTemperatureHistory(printer.id);
+  const disconnectedAt = usePrinterDisconnects(printer.id, printer.lastDisconnectedUtc);
+  const { sensors, idleTools } = useMemo(
+    () => selectChartSensors({ sensors: printer.sensors, activeExtruderId: printer.activeExtruderId }),
+    [printer.sensors, printer.activeExtruderId],
+  );
+  const chart = useMemo(
+    () => buildFocusChart({ sensors, stored: stored.data, live: samples, disconnectedAt }),
+    [sensors, stored.data, samples, disconnectedAt],
+  );
   function gauge(reading: TemperatureTelemetry, size: 'focus' | 'mini') {
     return <TemperatureArcGauge key={reading.id} telemetry={reading}
       precision={1} size={size} now={now} unavailableLabel={state.kind === 'out-of-service' ? 'not monitored' : undefined} />;
@@ -80,7 +98,7 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
     <>
       <section aria-label="Temperatures">
         <h2 className="pf-focus-label">Temperatures</h2>
-        {gauges.length ? <div className="grid auto-cols-fr grid-flow-col gap-1 [&_svg]:max-w-full">
+        {gauges.length ? <div className="pf-focus-gauges">
           {gauges.map(reading => gauge(reading, 'focus'))}
         </div> : <p className="text-sm text-pf-text-secondary">No temperature data reported.</p>}
         {others.length > 0 && <>
@@ -89,10 +107,8 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
         </>}
       </section>
       <section aria-label="Temperature history">
-        <h2 className="pf-focus-label">Last 30 minutes</h2>
         {!live && <p className="mb-1 text-xs text-pf-text-secondary">Historical readings only · no live data</p>}
-        {/* Accepted readings can be newer than the shared 10-second clock tick. */}
-        <PrinterTemperatureTrend samples={samples} now={samples.reduce((latest, s) => Math.max(latest, s.observedAt), now)} />
+        <FocusTemperatureChart model={chart} live={live} idleTools={idleTools} now={now} />
       </section>
     </>
   );

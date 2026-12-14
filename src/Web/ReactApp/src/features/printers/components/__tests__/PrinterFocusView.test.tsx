@@ -9,7 +9,7 @@ import { usePrinterTemperatureHistory } from '../../hooks/usePrinterTemperatureH
 
 const mocks = vi.hoisted(() => ({
   skip: vi.fn(), cancel: vi.fn(), pause: vi.fn(), back: vi.fn(), fileList: vi.fn(), service: vi.fn(),
-  emergencyStop: vi.fn(), resume: vi.fn(), firmwareRestart: vi.fn(), warning: vi.fn(),
+  emergencyStop: vi.fn(), resume: vi.fn(), firmwareRestart: vi.fn(), warning: vi.fn(), storedHistory: vi.fn(),
   permissions: new Set<string>(), mobile: false, dispatch: undefined as AutoDispatchStatus | undefined,
   claim: false, objectsJob: 'parts/case.gcode', objects: ['left', 'right'],
 }));
@@ -17,6 +17,7 @@ vi.mock('sonner', () => ({ toast: { warning: mocks.warning, success: vi.fn(), er
 vi.mock('@/services/api', () => ({ apiClient: {
   excludePrintJobObject: mocks.skip, cancelPrint: mocks.cancel, pausePrint: mocks.pause,
   emergencyStop: mocks.emergencyStop, resumePrint: mocks.resume, firmwareRestart: mocks.firmwareRestart,
+  getPrinterTemperatureHistory: mocks.storedHistory,
 } }));
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: (_: string, operation: string) => mocks.permissions.has(operation) }) }));
 vi.mock('@/common/hooks/useMediaQuery', () => ({ useIsMobileBreakpoint: () => mocks.mobile }));
@@ -84,6 +85,7 @@ beforeEach(() => {
   mocks.resume.mockReset().mockResolvedValue({ success: true });
   mocks.emergencyStop.mockReset().mockResolvedValue({ success: true });
   mocks.permissions = new Set(['start', 'cancel', 'acknowledge-bed-clear', 'admin']);
+  mocks.storedHistory.mockReset().mockResolvedValue({ latestSampleAtUtc: null, sampleIntervalMilliseconds: 0, series: [] });
   mocks.mobile = false;
   mocks.dispatch = undefined;
   mocks.claim = false;
@@ -310,16 +312,18 @@ describe('PrinterFocusView', () => {
       const { rerender, unmount } = render(<LiveFocus p={observed} />, { wrapper: Wrapper });
       const gauge = () => screen.getByTestId('temperature-gauge-nozzle');
       expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
-      expect(screen.getByRole('figure', { name: 'Printer temperature history' })).toBeVisible();
+      expect(screen.getByRole('figure', { name: 'Temperature history in degrees Celsius' })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
       act(() => vi.advanceTimersByTime(40_000));
       expect(gauge()).toHaveAttribute('data-temperature-state', 'stale');
       rerender(<LiveFocus p={{ ...observed, progress: 50, sensors: [{ ...tool }] }} />);
       expect(gauge()).toHaveAttribute('data-temperature-state', 'stale');
       expect(gauge().querySelector('line')).toBeNull();
-      expect(screen.getByRole('img', { name: /Tool temperature history, 1 recorded readings/ })).toBeVisible();
+      expect(screen.getByRole('img', { name: /Hotend: last reported 247\.8 degrees Celsius at .*, no longer current/ })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
       rerender(<LiveFocus p={{ ...observed, sensors: [{ ...tool, lastUpdated: new Date().toISOString() }] }} />);
       expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
-      expect(screen.getByRole('img', { name: /Tool temperature history, 2 recorded readings/ })).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Last 40 seconds' })).toBeVisible();
       unmount();
     } finally { vi.useRealTimers(); }
   });
@@ -348,8 +352,44 @@ describe('PrinterFocusView', () => {
       rerender(<ScalarFocus p={{ ...fresh, hotendObservedAtUtc: new Date().toISOString(), hotendTemp: 248, hotendTarget: 248.2 }} />);
       expect(hotend).toHaveTextContent('248.0 degrees Celsius, target 248.2, at temp');
       expect(screen.getByTestId('temperature-gauge-bed')).toHaveTextContent('stale · 40s ago');
-      expect(screen.getByText('No temperature readings collected in the last 30 minutes.')).toBeVisible();
+      expect(screen.getByText('Waiting for readings')).toBeVisible();
     } finally { vi.useRealTimers(); }
+  });
+
+  it('opens on the printer’s own history, plots only the active and heating tools by T-name, and fetches once', async () => {
+    const latestSampleAtUtc = new Date().toISOString();
+    const ramp = (from: number) => Array.from({ length: 1200 }, (_, i) => from + i / 20);
+    mocks.storedHistory.mockResolvedValue({
+      latestSampleAtUtc, sampleIntervalMilliseconds: 1_000,
+      series: [
+        { sensorId: 'extruder', displayName: 'Extruder', kind: 'Nozzle', temperatures: ramp(200), targets: Array(1200).fill(260) },
+        { sensorId: 'extruder2', displayName: 'Extruder 2', kind: 'Nozzle', temperatures: ramp(50), targets: Array(1200).fill(235) },
+        { sensorId: 'heater_bed', displayName: 'Heater Bed', kind: 'Bed', temperatures: ramp(60), targets: [] },
+      ],
+    });
+    const heater = (id: string, kind: PrinterSensor['kind'], displayName: string, temperature: number, target?: number): PrinterSensor => ({
+      id, kind, displayName, available: true, lastUpdated: latestSampleAtUtc,
+      readings: [{ quantity: 'Temperature', value: temperature, unit: 'Celsius' },
+        ...(target === undefined ? [] : [{ quantity: 'TargetTemperature' as const, value: target, unit: 'Celsius' as const }])],
+    });
+    const u1: PrinterDisplay = { ...printer, activeExtruderId: 'extruder', sensors: [
+      heater('extruder', 'Nozzle', 'Extruder', 259.9, 260), heater('extruder1', 'Nozzle', 'Extruder 1', 53, 0),
+      heater('extruder2', 'Nozzle', 'Extruder 2', 80, 235), heater('extruder3', 'Nozzle', 'Extruder 3', 52, 0),
+      heater('heater_bed', 'Bed', 'Heater Bed', 119, 120),
+    ] };
+    render(page(u1), { wrapper: Wrapper });
+    expect(await screen.findByRole('heading', { name: 'Last 20 minutes' })).toBeVisible();
+    expect(screen.getByRole('img', { name: /T0: .*T2: .*Bed: / })).not.toHaveAccessibleName(/T1|T3/);
+    expect(within(screen.getByRole('region', { name: 'Temperatures' })).getByText(/^T0 · active, 259\.9.*target 260\.0/)).toBeInTheDocument();
+    const readings = within(screen.getByRole('region', { name: 'Temperatures' }));
+    const idleHeading = readings.getByRole('heading', { name: 'Other nozzles' });
+    const isIdle = (reading: HTMLElement) => Boolean(idleHeading.compareDocumentPosition(reading) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(isIdle(readings.getByText(/^T2, 80\.0.*target 235\.0/))).toBe(false);
+    expect(isIdle(readings.getByText(/^T1, 53\.0/))).toBe(true);
+    expect(isIdle(readings.getByText(/^T3, 52\.0/))).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'View recorded readings' }));
+    expect(screen.getByRole('status')).toHaveTextContent('1–9 of 3,600');
+    expect(mocks.storedHistory).toHaveBeenCalledExactlyOnceWith(printer.id);
   });
 
   it('distinguishes the named active tool from the other physical nozzle reports, including an unknown active identity', () => {
@@ -366,6 +406,21 @@ describe('PrinterFocusView', () => {
     expect(readings.getByText('T1, 214.6 degrees Celsius, target unknown')).toBeInTheDocument();
     expect(readings.getByText('T0, 31.2 degrees Celsius, target unknown')).toBeInTheDocument();
     expect(readings.queryByText(/247.8|T[01] · active/)).not.toBeInTheDocument();
+  });
+
+  it('promotes a heating tool to a full gauge even when the active tool is unknown', () => {
+    const at = new Date().toISOString();
+    const tool = (index: number, value: number, target?: number): PrinterSensor => ({
+      id: `tool-${index}`, displayName: `T${index}`, kind: 'Nozzle', available: true, lastUpdated: at,
+      readings: [{ quantity: 'Temperature', value, unit: 'Celsius' },
+        ...(target === undefined ? [] : [{ quantity: 'TargetTemperature' as const, value: target, unit: 'Celsius' as const }])],
+    });
+    render(page({ ...printer, activeExtruderId: null, sensors: [tool(0, 31.2), tool(1, 184.6, 235)] }), { wrapper: Wrapper });
+    const readings = within(screen.getByRole('region', { name: 'Temperatures' }));
+    const idleHeading = readings.getByRole('heading', { name: 'Reported nozzles' });
+    const isIdle = (reading: HTMLElement) => Boolean(idleHeading.compareDocumentPosition(reading) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(isIdle(readings.getByText(/^T1, 184\.6.*target 235\.0/))).toBe(false);
+    expect(isIdle(readings.getByText(/^T0, 31\.2/))).toBe(true);
   });
 
   it('puts a single menu and primary controls in the phone bar; confirmation is job-scoped', () => {

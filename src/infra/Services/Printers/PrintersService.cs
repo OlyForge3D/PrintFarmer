@@ -4297,6 +4297,33 @@ public class PrintersService(
             ct);
 
     /// <inheritdoc />
+    public async Task<PrinterTemperatureHistoryDto?> GetTemperatureHistoryAsync(Guid id, CancellationToken ct)
+    {
+        Printer? printer = await FindByIdAsync(id, ct).ConfigureAwait(false);
+        if (printer is null)
+        {
+            return null;
+        }
+
+        if (GetBackendClient((PrinterBackend)printer.Backend) is not ISupportsTemperatureHistory history)
+        {
+            return PrinterTemperatureHistoryDto.Empty;
+        }
+
+        try
+        {
+            return await history.GetTemperatureHistoryAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // An unreachable or slow printer simply has no stored history to offer (the client's own timeout surfaces as a
+            // cancellation); the chart keeps collecting live readings. Cancellation requested by the caller still propagates.
+            _logger.LogWarning(ex, "Reading stored temperature history failed for printer {PrinterId}", id);
+            return PrinterTemperatureHistoryDto.Empty;
+        }
+    }
+
+    /// <inheritdoc />
     public Task<bool> TurnOffHeatersAsync(Guid id, CancellationToken ct) =>
         ExecuteBackendControlAsync<ISupportsHeaterShutdown>(
             id,
