@@ -1385,9 +1385,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData(BackendControlOperation.Abort, true, false)]
     [InlineData(BackendControlOperation.Cancel, true, true)]
     [InlineData(BackendControlOperation.Abort, true, true)]
+    [InlineData(BackendControlOperation.Cancel, true, true, true)]
     [Trait("Category", "DbHeavy")]
     public async Task OperatorCancel_UnsettledStart_ReconcilesFromExactHistoryWithoutAnotherSend(
-        BackendControlOperation operation, bool accepted, bool settlesDuringControl)
+        BackendControlOperation operation, bool accepted, bool settlesDuringControl, bool startsDuringControl = false)
     {
         await using AppDbContext db = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(db, withAck: true);
@@ -1396,12 +1397,21 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
         claim.Success.Should().BeTrue(claim.ErrorDetail);
         Guid attemptId = claim.Attempt!.Id;
-        (await claims.RecordBackendCallStartedAsync(attemptId)).Should().BeTrue();
+        if (!startsDuringControl)
+        {
+            (await claims.RecordBackendCallStartedAsync(attemptId)).Should().BeTrue();
+        }
+
         var clock = new ManualTimeProvider();
         var printers = new Mock<IPrintersService>();
         printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, operation, It.IsAny<CancellationToken>()))
             .Returns(async () =>
             {
+                if (startsDuringControl)
+                {
+                    (await claims.RecordBackendCallStartedAsync(attemptId)).Should().BeTrue();
+                }
+
                 if (settlesDuringControl)
                 {
                     (await claims.RecordBackendAcceptedAsync(attemptId, "exact-print")).Should().BeTrue();

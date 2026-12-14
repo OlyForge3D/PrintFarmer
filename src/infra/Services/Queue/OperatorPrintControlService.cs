@@ -219,7 +219,8 @@ public sealed class OperatorPrintControlService(
 
             return await printers.ExecuteControlAsync(printerId, operation, deadline.Token).WaitAsync(deadline.Token);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or HttpRequestException
+            or IOException or System.Data.Common.DbException or PrinterControlException or PrinterBackendBusyException)
         {
             logger.LogWarning(ex, "Unknown {Operation} response for printer {PrinterId}", operation, printerId);
             return BackendControlOutcome.Unknown("Backend response lost.");
@@ -230,6 +231,29 @@ public sealed class OperatorPrintControlService(
         state?.ActiveDispatchAttemptId is Guid attemptId &&
         state.PhysicalControlCommandId == attemptId && state.PhysicalControlOperation == "start";
 
+    private static async Task<PrintJob?> FindMatchingJobAsync(
+        AppDbContext db, Target target, PrinterDispatchState? state, Guid printerId, long configuration,
+        BackendControlOperation operation, CancellationToken ct)
+    {
+        if (state?.ActiveDispatchAttemptId != target.AttemptId ||
+            (state?.ActiveJobId is Guid currentId && currentId != target.JobId))
+        {
+            return null;
+        }
+
+        // A terminal command may overtake Pause/Resume, but only on the same known attempt.
+        bool terminal = operation is BackendControlOperation.Cancel or BackendControlOperation.Abort or BackendControlOperation.EmergencyStop;
+        IQueryable<PrintJob> jobs = db.PrintJobs.WhereOccupiesPrinter()
+            .Where(j => j.Id == target.JobId && j.AssignedPrinterId == printerId);
+        if (!terminal || target.AttemptId is null)
+        {
+            jobs = jobs.Where(j => j.Revision == target.Revision);
+        }
+
+        return await jobs.SingleOrDefaultAsync(
+            j => db.Printers.Any(p => p.Id == printerId && p.ConfigurationRevision == configuration), ct);
+    }
+
     private async Task<bool> RecordAsync(
         Guid printerId, long configuration, BackendControlOperation operation, string actor, Guid? requestedJobId,
         Target? target, BackendControlOutcome outcome, bool startInProgress, CancellationToken ct)
@@ -239,18 +263,14 @@ public sealed class OperatorPrintControlService(
         Guid? attemptId = target?.AttemptId;
         string name = operation.ToString().ToLowerInvariant();
         bool accepted = outcome.Status == BackendControlStatus.Accepted;
-        bool terminal = operation is BackendControlOperation.Cancel or BackendControlOperation.Abort or BackendControlOperation.EmergencyStop;
         bool checkStart = operation is BackendControlOperation.Cancel or BackendControlOperation.Abort;
+        bool wasStarting = target is { WasStarting: true, AttemptId: not null };
         PrinterDispatchState? state = jobId is null && !checkStart ? null :
             await db.PrinterDispatchStates.SingleOrDefaultAsync(s => s.PrinterId == printerId, ct);
         startInProgress |= checkStart && IsStarting(state);
-        PrintJob? job = jobId is null ? null : await db.PrintJobs.WhereOccupiesPrinter()
-            .SingleOrDefaultAsync(j => j.Id == jobId && j.AssignedPrinterId == printerId, ct);
-        bool matches = job is not null && (state?.ActiveJobId is null || state.ActiveJobId == job.Id) &&
-            state?.ActiveDispatchAttemptId == attemptId &&
-            (job.Revision == target?.Revision || (terminal && attemptId.HasValue)) &&
-            await db.Printers.AnyAsync(p => p.Id == printerId && p.ConfigurationRevision == configuration, ct);
-        if (!matches || job is null || outcome.Status == BackendControlStatus.Rejected)
+        PrintJob? job = target is null || outcome.Status == BackendControlStatus.Rejected ? null :
+            await FindMatchingJobAsync(db, target, state, printerId, configuration, operation, ct);
+        if (job is null)
         {
             string audit = outcome.Status switch
             {
@@ -273,9 +293,9 @@ public sealed class OperatorPrintControlService(
             db.PrinterDispatchStates.Add(state);
         }
 
-        QueueDispatchAttempt? attempt = attemptId.HasValue
+        QueueDispatchAttempt? attempt = state.ActiveDispatchAttemptId is Guid activeAttemptId
             ? await db.QueueDispatchAttempts.SingleOrDefaultAsync(
-                a => a.Id == attemptId && a.PrinterId == printerId && a.PrintJobId == job.Id, ct)
+                a => a.Id == activeAttemptId && a.PrinterId == printerId && a.PrintJobId == job.Id, ct)
             : await PrinterPhysicalActuationService.CreateLegacyAttemptAsync(db, job, state, actor, now, ct);
         if (attempt is null || attempt.BackendCallPhase == DispatchBackendCallPhase.Terminal)
         {
@@ -284,7 +304,7 @@ public sealed class OperatorPrintControlService(
         }
 
         // A pre-call claim can both start and settle entirely during the control request.
-        startInProgress |= checkStart && target is { WasStarting: true, AttemptId: not null } &&
+        startInProgress |= checkStart && wasStarting &&
             attempt.BackendCallPhase is DispatchBackendCallPhase.Accepted or DispatchBackendCallPhase.PostAccept;
         var payload = new BackendControlPayload(
             job.Id, printerId, attempt.Id, attempt.BackendJobId,
