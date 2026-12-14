@@ -1225,7 +1225,11 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try tapRequired(app.buttons[nextFormat])
         try require(format)
         XCTAssertEqual(format.value as? String, nextFormat)
-        try require(app.staticTexts[description])
+        let formatDescription = app.staticTexts[description]
+        for _ in 0..<4 where !formatDescription.exists {
+            app.swipeUp()
+        }
+        try require(formatDescription)
     }
 
     func testCaptureNotifications() throws {
