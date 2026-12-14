@@ -3,6 +3,7 @@ import SwiftUI
 struct SpoolPickerView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel = SpoolPickerViewModel()
     @State private var activeTasks: [Task<Void, Never>] = []
 
@@ -22,17 +23,6 @@ struct SpoolPickerView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if viewModel.phase == .selectMaterial {
-                        toolbarTextButton("Cancel") { dismiss() }
-                    } else {
-                        toolbarTextButton("Back") {
-                            withAnimation {
-                                viewModel.backToMaterialSelection()
-                            }
-                        }
-                    }
-                }
                 #if os(iOS)
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
@@ -52,6 +42,14 @@ struct SpoolPickerView: View {
                     }
                 }
                 #endif
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    navigationButton
+                    Spacer()
+                }
+                .padding(.horizontal)
+                .background(Color.pfBackground)
             }
             .overlay {
                 if viewModel.isLoading {
@@ -121,6 +119,20 @@ struct SpoolPickerView: View {
         }
     }
 
+    private var navigationButton: some View {
+        Group {
+            if viewModel.phase == .selectMaterial {
+                toolbarTextButton("Cancel") { dismiss() }
+            } else {
+                toolbarTextButton("Back") {
+                    withAnimation {
+                        viewModel.backToMaterialSelection()
+                    }
+                }
+            }
+        }
+    }
+
     private func toolbarTextButton(
         _ title: String,
         action: @escaping () -> Void
@@ -130,6 +142,7 @@ struct SpoolPickerView: View {
                 .font(.body)
                 .foregroundStyle(Color.pfTextPrimary)
                 .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(ActionButtonStyle())
     }
@@ -306,6 +319,7 @@ struct SpoolPickerView: View {
 
 struct SpoolRowView: View {
     let spool: SpoolmanSpool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var weightPercent: Double? {
         guard let remaining = spool.remainingWeightG,
@@ -322,7 +336,13 @@ struct SpoolRowView: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        let rowLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        let textLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 6))
+        return rowLayout {
             // Color swatch
             Circle()
                 .fill(Color(hex: spool.colorHex ?? "#808080"))
@@ -333,10 +353,11 @@ struct SpoolRowView: View {
                 )
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+                textLayout {
                     Text(spool.filamentName ?? spool.name)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Color.pfTextPrimary)
+                        .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
 
                     if spool.inUse {
                         Image(systemName: "printer.fill")
@@ -345,15 +366,17 @@ struct SpoolRowView: View {
                     }
                 }
 
-                HStack(spacing: 6) {
+                textLayout {
                     Text(spool.material)
                         .font(.caption)
                         .foregroundStyle(Color.pfTextSecondary)
 
                     if let vendor = spool.vendor {
-                        Text("•")
-                            .font(.caption)
-                            .foregroundStyle(Color.pfTextSecondary)
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            Text("•")
+                                .font(.caption)
+                                .foregroundStyle(Color.pfTextSecondary)
+                        }
                         Text(vendor)
                             .font(.caption)
                             .foregroundStyle(Color.pfTextSecondary)
@@ -361,9 +384,11 @@ struct SpoolRowView: View {
                 }
             }
 
-            Spacer()
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer()
+            }
 
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 4) {
                 if let remaining = spool.remainingWeightG {
                     Text("\(Int(remaining))g")
                         .font(.caption.weight(.medium))

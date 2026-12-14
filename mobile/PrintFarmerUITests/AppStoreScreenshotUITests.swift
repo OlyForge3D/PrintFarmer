@@ -445,8 +445,24 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             }
             lookup.tap()
             XCTAssertTrue(app.buttons["inventory.partLookup.row.BRKT-01"].waitForExistence(timeout: 10))
+        } else if name == "20-material-picker" {
+            let cancel = app.buttons["Cancel"]
+            guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
+                XCTFail("Material picker must expose Cancel after the accessibility audit.")
+                return
+            }
+            cancel.tap()
+            let change = app.buttons.matching(
+                NSPredicate(format: "identifier CONTAINS %@", "/printer/change")
+            ).firstMatch
+            guard change.waitForExistence(timeout: 10), change.isHittable else {
+                XCTFail("Filament must expose its spool picker after dismissal.")
+                return
+            }
+            change.tap()
+            XCTAssertTrue(app.navigationBars["Select Material"].waitForExistence(timeout: 10))
         } else if name == "39-qr-scanner-unavailable" {
-            let cancel = app.navigationBars["Scan QR Code"].buttons["Cancel"]
+            let cancel = app.buttons["Cancel"]
             guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
                 XCTFail("QR scanner must expose Cancel after the accessibility audit.")
                 return
