@@ -14,8 +14,10 @@ namespace Farm.Web.Api.Tests.Integration;
 [Trait("Category", "Integration")]
 public sealed class PrinterListDisconnectTimeTests
 {
-    [Fact]
-    public async Task GetPrinters_WithPartialConnectionHealth_ReturnsObservedDisconnectOrExplicitNull()
+    [Theory]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(OperationCanceledException))]
+    public async Task GetPrinters_WithPartialConnectionHealth_ReturnsObservedDisconnectOrExplicitNull(Type providerFailure)
     {
         Guid disconnectedId = Guid.NewGuid();
         Guid neverDisconnectedId = Guid.NewGuid();
@@ -40,7 +42,8 @@ public sealed class PrinterListDisconnectTimeTests
             },
         });
         Mock<IPrinterConnectionHealthProvider> unavailable = new();
-        unavailable.Setup(p => p.GetConnectionHealth()).Throws(new InvalidOperationException("Snapshot unavailable"));
+        // A provider failure, including cancellation the request did not request, stays fail-soft.
+        unavailable.Setup(p => p.GetConnectionHealth()).Throws((Exception)Activator.CreateInstance(providerFailure, "Snapshot unavailable")!);
 
         await using var factory = new HealthFactory(unavailable.Object, provider.Object);
         using HttpClient client = await factory.CreateAdminClientAsync();

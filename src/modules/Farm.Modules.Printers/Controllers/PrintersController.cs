@@ -762,7 +762,7 @@ public partial class PrintersController(
                 dto => dto.Id,
                 ct);
 
-            AddLastDisconnectTimes(filtered, healthProviders);
+            AddLastDisconnectTimes(filtered, healthProviders, ct);
             return Ok(filtered);
         }
         catch (Exception ex) when (IsTransientStartupDbException(ex))
@@ -778,7 +778,7 @@ public partial class PrintersController(
     }
 
     // Each provider snapshots its whole fleet, so read it once, not once per card.
-    private void AddLastDisconnectTimes(CompletePrinterDto[] printers, IEnumerable<IPrinterConnectionHealthProvider> providers)
+    private void AddLastDisconnectTimes(CompletePrinterDto[] printers, IEnumerable<IPrinterConnectionHealthProvider> providers, CancellationToken ct)
     {
         if (printers.Length == 0)
         {
@@ -788,11 +788,13 @@ public partial class PrintersController(
         foreach (IPrinterConnectionHealthProvider provider in providers)
         {
             IReadOnlyDictionary<Guid, PrinterConnectionHealth> health;
+
+            // A provider failure, including its own cancellation, must not fail the fleet list.
             try
             {
                 health = provider.GetConnectionHealth();
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Could not read printer connection health from {Provider}", provider.GetType().Name);
                 continue;
