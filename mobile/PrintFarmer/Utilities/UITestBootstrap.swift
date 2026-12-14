@@ -128,6 +128,7 @@ enum UITestBootstrap {
     /// Gives the primary visual-acceptance printer a polled snapshot camera.
     static let issue3496CameraSnapshotLaunchArgument =
         "--uitesting-issue3496-camera-snapshot"
+    static let retryModelPreviewLaunchArgument = "--uitesting-retry-model-preview"
     /// Gives the primary visual-acceptance printer an MJPEG livestream camera.
     static let issue3496CameraMjpegLaunchArgument =
         "--uitesting-issue3496-camera-mjpeg"
@@ -1201,6 +1202,7 @@ enum UITestBootstrap {
     private final class Issue3259VisualAcceptanceURLProtocol: URLProtocol, @unchecked Sendable {
         private struct FixtureState: Sendable {
             var printersData: Data
+            var failNextPrimaryThumbnail: Bool
             var printersByID: [String: Data]
             let currentJobThumbnailUrlsByID: [String: String]
             let currentJobThumbnailDataByID: [String: Data]
@@ -1242,12 +1244,21 @@ enum UITestBootstrap {
                         printerObjects[index]["progress"] = progress * 100
                     }
                 }
-                let printersData = try JSONSerialization.data(withJSONObject: printerObjects)
                 var printersByID: [String: Data] = [:]
                 for printer in printerObjects {
                     guard let id = (printer["id"] as? String)?.lowercased() else { continue }
                     printersByID[id] = try JSONSerialization.data(withJSONObject: printer)
                 }
+                let retryModelPreview = CommandLine.arguments.contains(retryModelPreviewLaunchArgument)
+                if retryModelPreview {
+                    // Advertise the model on detail, not in the farm grid, so the
+                    // grid cannot consume the one intentionally failed request.
+                    for index in printerObjects.indices where
+                        (printerObjects[index]["id"] as? String)?.lowercased() == printerID {
+                        printerObjects[index].removeValue(forKey: "currentJobThumbnailUrl")
+                    }
+                }
+                let printersData = try JSONSerialization.data(withJSONObject: printerObjects)
                 var currentJobThumbnailUrlsByID: [String: String] = [:]
                 for printer in fixture.printers {
                     guard let path = printer.currentJobThumbnailUrl else { continue }
@@ -1654,6 +1665,7 @@ enum UITestBootstrap {
                 lock.lock()
                 fixtureState = FixtureState(
                     printersData: printersData,
+                    failNextPrimaryThumbnail: retryModelPreview,
                     printersByID: printersByID,
                     currentJobThumbnailUrlsByID: currentJobThumbnailUrlsByID,
                     currentJobThumbnailDataByID: fixture.currentJobThumbnailDataByID,
@@ -1855,7 +1867,12 @@ enum UITestBootstrap {
                 if expectedTarget == requestedTarget,
                    let printerKey,
                    let thumbnail = fixture.currentJobThumbnailDataByID[printerKey] {
-                    result = (200, "image/png", thumbnail)
+                    if printerKey == printerID, fixture.failNextPrimaryThumbnail {
+                        fixture.failNextPrimaryThumbnail = false
+                        result = (404, "application/json", Data(#"{"error":"preview-not-ready"}"#.utf8))
+                    } else {
+                        result = (200, "image/png", thumbnail)
+                    }
                 } else {
                     result = (404, "application/json", Data(#"{"error":"not-found"}"#.utf8))
                 }

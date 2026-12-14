@@ -61,6 +61,8 @@ struct PrinterDetailView: View {
     @State private var showsFilamentUnloadConfirmation = false
     @State private var printPreviewImage: UIImage?
     @State private var printPreviewPath: String?
+    @State private var cameraSelectionForPath: String?
+    @State private var previewRetry = 0
     @State private var directSnapshotLoadFailedFor: UUID?
     // Transient UI state only (issue #2522) — never persisted, resets to
     // `.status` whenever this view is (re)constructed for a printer/server,
@@ -220,6 +222,9 @@ struct PrinterDetailView: View {
                 viewModel.stopSnapshotPolling()
                 coverageViewModel.tearDownSignalR()
             }
+            .onChange(of: viewModel.currentJobThumbnailUrl) { _, path in
+                if cameraSelectionForPath != path { cameraSelectionForPath = nil }
+            }
             .onChange(of: scenePhase) { _, newPhase in
                 handleScenePhaseChange(newPhase)
                 synchronizeSafetyObservation()
@@ -333,7 +338,7 @@ struct PrinterDetailView: View {
             } label: {
                 Text("‹ Farm")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color.pfAccent)
+                    .foregroundStyle(Color.pfTextPrimary)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -811,7 +816,6 @@ struct PrinterDetailView: View {
         }
     }
 
-    /// AnyLayout preserves child identity (especially the camera) on reflow.
     private func statusPage(_ printer: Printer) -> some View {
         GeometryReader { geometry in
             let columns = PrinterDetailLayout.usesColumns(
@@ -825,6 +829,12 @@ struct PrinterDetailView: View {
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 8) {
+                        let isLive = printer.isOnline && !viewModel.isShowingCachedPrinter
+                        PrinterDetailTemperatureStrip(
+                            hotend: .init(measured: printer.hotendTemp, target: printer.hotendTarget, isOnline: isLive),
+                            bed: .init(measured: printer.bedTemp, target: printer.bedTarget, isOnline: isLive),
+                            showsBed: viewModel.hasHeatedBed != false
+                        )
                         currentJobBlock(printer)
                     }
                     .accessibilityElement(children: .contain)
@@ -1312,22 +1322,30 @@ struct PrinterDetailView: View {
 
     // MARK: - Camera Snapshot
 
+    private struct PreviewRequest: Equatable {
+        let path: String?
+        let retry: Int
+    }
+
     private func cameraSection(_ printer: Printer, maxMediaHeight: CGFloat) -> some View {
         let hasCamera = hasUsableCamera(for: printer)
         let previewPath = viewModel.currentJobThumbnailUrl
-        let previewRequest = "\(printer.id.uuidString)|\(printer.state ?? "")|\(previewPath ?? "")|\(hasCamera)"
-        let previewImage = !hasCamera && printPreviewPath == previewPath ? printPreviewImage : nil
+        let previewImage = printPreviewPath == previewPath ? printPreviewImage : nil
+        let previewPending = previewPath != nil && printPreviewPath != previewPath
+        let offersPreview = previewPending || previewImage != nil
+        let showsPreview = offersPreview && (!hasCamera || cameraSelectionForPath != previewPath)
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text(previewImage != nil ? "Print preview" : "Camera")
+                Text(showsPreview ? "Print preview" : "Camera")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.pfTextPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("printer.detail.camera.title")
 
                 Spacer(minLength: 0)
 
-                if !hasCamera, previewImage == nil {
+                if !hasCamera, !showsPreview {
                     // Collapsed: no empty media card when there is nothing to show.
                     Text("No camera available")
                         .font(.footnote)
@@ -1336,7 +1354,7 @@ struct PrinterDetailView: View {
                         .accessibilityIdentifier("printer.detail.camera.unavailable")
                 }
 
-                if viewModel.cameraPreviewMode != .unsupported,
+                if !showsPreview, viewModel.cameraPreviewMode != .unsupported,
                    viewModel.snapshotData != nil || printer.cameraSnapshotUrl != nil
                     || viewModel.cameraPreviewMode == .snapshotPolling
                     || (viewModel.showLivestream && viewModel.canShowLivestream) {
@@ -1375,11 +1393,10 @@ struct PrinterDetailView: View {
             .frame(minHeight: 44)
             .padding(.leading, 12)
             .padding(.trailing, 4)
-            .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("printer.detail.camera.header")
 
-            if !hasCamera {
+            if showsPreview {
                 if let previewImage {
                     Image(uiImage: previewImage)
                         .resizable()
@@ -1389,30 +1406,56 @@ struct PrinterDetailView: View {
                             maxHeight: maxMediaHeight
                         ))
                         .frame(maxWidth: .infinity)
+                        .background(PrinterDetailCameraLayout.surfaceColor(of: previewImage).map(Color.init(uiColor:)) ?? .pfCard)
                         .accessibilityLabel("Current print preview")
                         .accessibilityIdentifier("printer.detail.camera.media")
+                } else {
+                    ProgressView("Loading print preview")
+                        .padding()
                 }
-            } else {
+            } else if hasCamera {
                 cameraPreview(printer, maxMediaHeight: maxMediaHeight)
                     .frame(maxWidth: .infinity)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("printer.detail.camera.media")
                     .overlay(alignment: .bottomTrailing) { cameraModeToggle() }
             }
+            if hasCamera, offersPreview {
+                Button {
+                    cameraSelectionForPath = showsPreview ? previewPath : nil
+                } label: {
+                    Label(showsPreview ? "Show camera" : "Show model",
+                          systemImage: showsPreview ? "video" : "cube")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(Color.pfTextPrimary)
+                .accessibilityIdentifier("printer.detail.media.switch")
+            } else if previewPath != nil, !offersPreview {
+                Button {
+                    cameraSelectionForPath = nil
+                    previewRetry += 1
+                } label: {
+                    Label("Retry model preview", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(Color.pfTextPrimary)
+                .accessibilityIdentifier("printer.detail.media.retry")
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .background(
-            previewImage.flatMap(PrinterDetailCameraLayout.surfaceColor(of:)).map(Color.init(uiColor:)) ?? Color.pfCard,
-            in: RoundedRectangle(cornerRadius: 12)
-        )
+        .background(Color.pfCard, in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(Color.pfBorder, lineWidth: 1)
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("printer.detail.hero")
-        .task(id: previewRequest) {
-            await loadPrintPreview(printer: printer, path: previewPath, hasCamera: hasCamera)
+        .task(id: PreviewRequest(path: previewPath, retry: previewRetry)) {
+            await loadPrintPreview(printer: printer, path: previewPath)
         }
         .onDisappear {
             printPreviewImage = nil
@@ -1464,24 +1507,21 @@ struct PrinterDetailView: View {
     }
 
     @MainActor
-    private func loadPrintPreview(printer: Printer, path: String?, hasCamera: Bool) async {
+    private func loadPrintPreview(printer: Printer, path: String?) async {
         printPreviewImage = nil
         printPreviewPath = nil
-        guard !hasCamera,
-              ["printing", "paused"].contains(printer.state?.lowercased() ?? ""),
-              let path else { return }
+        guard let path else { return }
         do {
             let data = try await services.printerService.getCurrentJobThumbnail(id: printer.id, path: path)
             guard !Task.isCancelled,
                   viewModel.printer?.id == printer.id,
-                  viewModel.currentJobThumbnailUrl == path,
-                  let image = UIImage(data: data) else { return }
-            printPreviewImage = image
+                  viewModel.currentJobThumbnailUrl == path else { return }
+            printPreviewImage = UIImage(data: data)
             printPreviewPath = path
+            if printPreviewImage == nil { Self.logger.notice("Current-job preview is not a decodable image") }
         } catch {
-            guard !Task.isCancelled else { return }
-            printPreviewImage = nil
-            printPreviewPath = nil
+            guard !Task.isCancelled, viewModel.currentJobThumbnailUrl == path else { return }
+            printPreviewPath = path
             Self.logger.notice("Current-job preview unavailable")
         }
     }
