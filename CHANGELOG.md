@@ -5,6 +5,9 @@
 - Keep the slicer thumbnail visible in Focus and compact printer cards when
   Moonraker sends progress or duration updates without a print state (#4062).
 
+- Keep steady Moonraker heaters current in printer gauges and Focus history
+  while the live subscription advances. Replayed readings still age out (#4063).
+
 - Let signed-in users operate visible printers without print-start or Submit
   privileges. Read-only API keys, saved settings and print dispatch keep their
   existing restrictions (#4068).
