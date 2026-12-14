@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Shared scanner presented from every farm-floor tab.
 ///
@@ -6,8 +7,8 @@ import SwiftUI
 /// permission is still requested only after the operator taps the primary Scan
 /// control. The mobile app manages spools only, so every scan resolves to a
 /// spool: existing spools dismiss this sheet and open in the Filament tab,
-/// while product barcodes (known or new), NFC new-spool data, and unrecognized
-/// codes remain in-place sheets.
+/// while product barcodes and unrecognized codes remain in-place sheets.
+/// Spool creation is full-screen on iPad and a sheet on iPhone.
 struct ScanFlowView: View {
     let externalScanRequestID: UUID?
 
@@ -33,16 +34,30 @@ struct ScanFlowView: View {
                 if !viewModel.recentScans.isEmpty {
                     recentScansSection
                 }
+                if dynamicTypeSize.isAccessibilitySize {
+                    Section {
+                        Button { dismiss() } label: {
+                            Text("Done")
+                                .font(.body)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(Color.pfTextPrimary)
+                        .accessibilityIdentifier("scan.done")
+                    }
+                }
             }
             .navigationTitle("Scan")
             #if os(iOS)
             .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Text("Done")
-                            .font(.body)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { dismiss() } label: {
+                            Text("Done")
+                                .font(.body)
+                        }
                     }
                 }
             }
@@ -69,48 +84,14 @@ struct ScanFlowView: View {
                 }
             }
             .sheet(
-                item: $viewModel.pendingOutcome,
+                item: outcomeBinding(forSpoolCreation: false),
                 onDismiss: resultPresentationDidDismiss,
-                content: { outcome in
-                    Group {
-                        switch outcome {
-                        case .unknownCode(let code):
-                            UnrecognizedScanView(code: code) {
-                                viewModel.addSpool(fromUnrecognized: code)
-                            }
-                        case .newSpool(let data):
-                            AddSpoolView(scannedData: data)
-                        case .missingSpool(let id, let code):
-                            UnrecognizedScanView(
-                                code: code,
-                                title: "Spool Not Found",
-                                message: "Spool #\(id) isn't on this server. You can add a new spool for this label."
-                            ) {
-                                viewModel.addSpool(fromUnrecognized: code)
-                            }
-                        case .addSpoolManually:
-                            AddSpoolView()
-                        case .unknownNFCTag(let tag, let data):
-                            NFCTagLinkView(
-                                uid: tag.uid,
-                                scannedData: data,
-                                spoolService: services.spoolService
-                            ) { spool in
-                                viewModel.completeNFCTagLink(uid: tag.uid, to: spool)
-                            }
-                        case .staleNFCLink(let tag, let spoolID):
-                            NFCTagLinkView(
-                                uid: tag.uid,
-                                scannedData: nil,
-                                spoolService: services.spoolService,
-                                staleSpoolID: spoolID
-                            ) { spool in
-                                viewModel.completeNFCTagLink(uid: tag.uid, to: spool)
-                            }
-                        }
-                    }
-                    .onAppear { viewModel.resultPresentationDidAppear() }
-                }
+                content: outcomeContent
+            )
+            .iPadFullScreenSheet(
+                item: outcomeBinding(forSpoolCreation: true),
+                onDismiss: resultPresentationDidDismiss,
+                content: outcomeContent
             )
             .sheet(isPresented: Binding(
                 get: { viewModel.pendingSpoolBarcode != nil },
@@ -159,6 +140,62 @@ struct ScanFlowView: View {
             .onAppear { viewModel.isViewActive = true }
             .onDisappear { viewModel.isViewActive = false }
         }
+    }
+
+    private func outcomeBinding(forSpoolCreation spoolCreation: Bool) -> Binding<ScanViewModel.ScanOutcome?> {
+        Binding(
+            get: {
+                guard let outcome = viewModel.pendingOutcome,
+                      outcome.isSpoolCreation == spoolCreation else { return nil }
+                return outcome
+            },
+            set: { outcome in
+                // A retiring presenter must not clear the other presenter's deferred outcome.
+                guard viewModel.pendingOutcome?.isSpoolCreation == spoolCreation else { return }
+                viewModel.pendingOutcome = outcome
+            }
+        )
+    }
+
+    private func outcomeContent(_ outcome: ScanViewModel.ScanOutcome) -> some View {
+        Group {
+            switch outcome {
+            case .unknownCode(let code):
+                UnrecognizedScanView(code: code) {
+                    viewModel.addSpool(fromUnrecognized: code)
+                }
+            case .newSpool(let data):
+                AddSpoolView(scannedData: data)
+            case .missingSpool(let id, let code):
+                UnrecognizedScanView(
+                    code: code,
+                    title: "Spool Not Found",
+                    message: "Spool #\(id) isn't on this server. You can add a new spool for this label."
+                ) {
+                    viewModel.addSpool(fromUnrecognized: code)
+                }
+            case .addSpoolManually:
+                AddSpoolView()
+            case .unknownNFCTag(let tag, let data):
+                NFCTagLinkView(
+                    uid: tag.uid,
+                    scannedData: data,
+                    spoolService: services.spoolService
+                ) { spool in
+                    viewModel.completeNFCTagLink(uid: tag.uid, to: spool)
+                }
+            case .staleNFCLink(let tag, let spoolID):
+                NFCTagLinkView(
+                    uid: tag.uid,
+                    scannedData: nil,
+                    spoolService: services.spoolService,
+                    staleSpoolID: spoolID
+                ) { spool in
+                    viewModel.completeNFCTagLink(uid: tag.uid, to: spool)
+                }
+            }
+        }
+        .onAppear { viewModel.resultPresentationDidAppear() }
     }
 
     private func resultPresentationDidDismiss() {
@@ -231,8 +268,10 @@ struct ScanFlowView: View {
             HStack(alignment: .top) {
                 Image(systemName: "wave.3.right")
                     .accessibilityHidden(true)
-                Text("Read a spool tag to open the spool or add a new one.")
-                    .fixedSize(horizontal: false, vertical: true)
+                DynamicTypeText(
+                    text: "Read a spool tag to open the spool or add a new one.",
+                    textColor: UIColor(Color.pfTextPrimary)
+                )
                     .accessibilityIdentifier("scan.nfc.hint")
             }
             .font(.body)

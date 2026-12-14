@@ -14,6 +14,9 @@ struct ContentView: View {
     @State private var scanSessionActive = false
     @State private var externalScanRequestID: UUID?
     @State private var sidebarCounts: [AppTab: Int] = [:]
+    #if DEBUG
+    @State private var showDiagnosticBin = false
+    #endif
 
     var body: some View {
         @Bindable var router = router
@@ -58,6 +61,8 @@ struct ContentView: View {
                         }
                     }
                     .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
+                    .background(Color.pfBackground)
                     .navigationTitle("PrintFarmer")
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         Button {
@@ -129,7 +134,7 @@ struct ContentView: View {
         .onChange(of: services.capabilitiesService.resolved) { _, capabilities in
             router.reconcileCapabilities(capabilities)
         }
-        .sheet(isPresented: $showScan, onDismiss: {
+        .iPadFullScreenSheet(isPresented: $showScan, onDismiss: {
             scanSessionActive = false
             externalScanRequestID = nil
             router.completeScanFlowDismissal(capabilities: services.capabilitiesService.resolved)
@@ -137,6 +142,22 @@ struct ContentView: View {
         }) {
             ScanFlowView(externalScanRequestID: externalScanRequestID)
         }
+        #if DEBUG
+        .overlay(alignment: .topLeading) {
+            if UITestSheetLifecycleProbe.isEnabled
+                && CommandLine.arguments.contains("--uitesting-sheet-bin-fixture") {
+                Button("Open diagnostic bin") { showDiagnosticBin = true }
+                    .accessibilityIdentifier("diagnostic.bin.open")
+            }
+        }
+        .sheet(isPresented: $showDiagnosticBin) {
+            BinScanResultView(bin: BinResponse(
+                id: UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!,
+                code: "BIN-A1", name: "Shelf A1", location: "Rack A", notes: nil,
+                isActive: true, createdAt: Date(), updatedAt: Date()
+            ))
+        }
+        #endif
     }
 
     private var scanButton: some View {
@@ -153,7 +174,6 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .foregroundStyle(.white)
         .background(Color.pfButtonPrimary, in: Capsule())
-        .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
         .accessibilityLabel("Scan")
         .accessibilityHint("Opens barcode and NFC scanning for spools.")
         .accessibilityIdentifier("navigation.scan")

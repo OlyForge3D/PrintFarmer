@@ -34,7 +34,7 @@ struct ServersView: View {
                 viewModel = ServerManagementViewModel(registry: registry)
             }
         }
-        .sheet(isPresented: $showingAddServer, onDismiss: {
+        .iPadFullScreenSheet(isPresented: $showingAddServer, onDismiss: {
             viewModel?.resetTransientEditorState()
         }) {
             NavigationStack {
@@ -43,7 +43,7 @@ struct ServersView: View {
                 }
             }
         }
-        .sheet(item: $editingServer, onDismiss: {
+        .iPadFullScreenSheet(item: $editingServer, onDismiss: {
             viewModel?.resetTransientEditorState()
         }) { server in
             NavigationStack {
@@ -282,26 +282,39 @@ struct ServerEditorView: View {
 
     var body: some View {
         Form {
+            if showsCancel && dynamicTypeSize.isAccessibilitySize {
+                Section {
+                    Button { dismiss() } label: {
+                        Text("Cancel")
+                            .font(.body)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.pfTextPrimary)
+                    .accessibilityIdentifier("serverEditor.cancel")
+                }
+            }
             if showsIntroduction {
                 Section {
-                    VStack(spacing: 8) {
-                        Image(systemName: "server.rack")
-                            .font(.system(size: 48))
-                            .foregroundStyle(Color.pfAccent)
-                            .accessibilityHidden(true)
-                        Text("Add Your First Server")
-                            .font(.title.bold())
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("Register a PrintFarmer server before signing in. You can add more servers later from Settings.")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
+                    Image(systemName: "server.rack")
+                        .font(.system(size: 48))
+                        .foregroundStyle(Color.pfAccent)
+                        .accessibilityHidden(true)
+                        .frame(maxWidth: .infinity)
+                    Text("Add Your First Server")
+                        .font(.title.bold())
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                    Text("Register a PrintFarmer server before signing in. You can add more servers later from Settings.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
                 }
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
             Section {
                 TextField("Display Name", text: $viewModel.displayName)
@@ -326,8 +339,12 @@ struct ServerEditorView: View {
                 Text("Server")
             } footer: {
                 if let error = viewModel.formValidationError {
-                    Text(error)
-                        .foregroundStyle(Color.pfError)
+                    if showsIntroduction {
+                        DynamicTypeText(text: error, textColor: UIColor(Color.pfError))
+                    } else {
+                        Text(error)
+                            .foregroundStyle(Color.pfError)
+                    }
                 } else {
                     Text("Example: https://print.example.com")
                         .fixedSize(horizontal: false, vertical: true)
@@ -429,7 +446,7 @@ struct ServerEditorView: View {
         .navigationTitle(showsNavigationTitle ? title : "")
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
         .toolbar {
-            if showsCancel {
+            if showsCancel && !dynamicTypeSize.isAccessibilitySize {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
                         Text("Cancel")

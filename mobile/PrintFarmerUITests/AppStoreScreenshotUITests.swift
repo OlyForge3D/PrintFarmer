@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import CryptoKit
+import notify
 
 private struct ScreenshotPixelRect: Equatable {
     let x: Int
@@ -112,6 +113,238 @@ private struct ScreenshotPixelBuffer {
             }
         }
         return false
+    }
+}
+
+@MainActor
+final class SheetLifecycleInteractionUITests: ScreenshotCaptureUITestCase {
+    nonisolated(unsafe) private var probeTokens: [String: Int32] = [:]
+    private let printerID = "10000000-0001-0000-0000-000000000001"
+
+    override var additionalLaunchArguments: [String] {
+        super.additionalLaunchArguments + ["--uitesting-sheet-lifecycle"]
+    }
+
+    override func setUp() {
+        for name in ["printer-active", "picker-active", "qr-callback", "auto-selected",
+                     "printer-deactivations", "picker-deactivations", "qr-callback-active",
+                     "request-count", "active-spool", "bound-spool", "bound-toolhead", "response-status",
+                     "parts-load"] {
+            var token: Int32 = NOTIFY_TOKEN_INVALID
+            XCTAssertEqual(
+                notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.\(name)", &token),
+                UInt32(NOTIFY_STATUS_OK)
+            )
+            probeTokens[name] = token
+            XCTAssertEqual(notify_set_state(token, 0), UInt32(NOTIFY_STATUS_OK))
+        }
+        super.setUp()
+    }
+
+    override func tearDown() {
+        for token in probeTokens.values { notify_cancel(token) }
+        probeTokens.removeAll()
+        super.tearDown()
+    }
+
+    func testManualSpoolSelectionCommitsRequestAndUpdatesPrinter() throws {
+        continueAfterFailure = true
+        try openPicker()
+        recordStage("picker-presented")
+        try tap(app.buttons["spoolPicker.material.PETG"])
+        try tap(app.buttons["spoolPicker.spool.3"])
+        assertCommitted(operation: "active-spool")
+    }
+
+    func testGuidedSwapCommitsToolheadBindAndUpdatesPrinter() throws {
+        continueAfterFailure = true
+        try openPrinter()
+        recordStage("before-guided-swap")
+        try tap(app.buttons["diagnostic.guided.swap"])
+        try require(app.navigationBars["Select Material"])
+        recordStage("guided-picker-presented")
+        XCTAssertEqual(probe("picker-active"), 2)
+        try tap(app.buttons["spoolPicker.material.PETG"])
+        try tap(app.buttons["spoolPicker.spool.3"])
+        assertCommitted(operation: "bound-spool")
+        XCTAssertEqual(probe("bound-toolhead"), 1, "Encoded toolhead index must be zero plus one.")
+    }
+
+    func testQRScanAutoSelectCommitsRequestAndUpdatesPrinter() throws {
+        continueAfterFailure = true
+        try openPicker()
+        try tap(app.buttons["Scan QR code"])
+        try require(app.buttons["diagnostic.qr.spool"])
+        recordStage("qr-presented")
+        try tap(app.buttons["diagnostic.qr.spool"])
+        assertCommitted(operation: "active-spool")
+        XCTAssertEqual(probe("qr-callback"), 3, "The real QR onScan callback must receive spool ID 3.")
+        XCTAssertEqual(probe("auto-selected"), 3, "QR lookup must reach the picker's real onAutoSelect closure.")
+        XCTAssertEqual(probe("qr-callback-active"), 2, "The picker must remain active during the QR callback.")
+    }
+
+    func testCancellingQRAndPickerDoesNotChangePrinter() throws {
+        try openPicker()
+        try tap(app.buttons["Scan QR code"])
+        try require(app.navigationBars["Scan QR Code"])
+        try tap(app.buttons["qrScanner.cancel"])
+        try require(app.navigationBars["Select Material"])
+        XCTAssertEqual(probe("picker-active"), 2)
+        XCTAssertEqual(probe("request-count"), 0)
+        try tap(app.buttons["spoolPicker.navigation"])
+        try require(app.descendants(matching: .any)["printer.detail.panel.filament"])
+        XCTAssertEqual(probe("request-count"), 0)
+        XCTAssertEqual(probe("printer-active"), 2)
+        XCTAssertEqual(probe("printer-deactivations"), 0)
+        XCTAssertEqual(probe("picker-deactivations"), 1)
+    }
+
+    func testSelectedPartCancelAndAdjustmentRefreshesInventory() throws {
+        app.terminate()
+        app.launchArguments.append("--uitesting-sheet-parts-fixture")
+        app.launchForPrintFarmerUITest()
+        try tap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8))
+        try tap(app.buttons["inventory.actions"])
+        try tap(app.buttons["filament.printedParts"])
+        let row = app.buttons["partsInventory.row.BRKT-01"]
+        try tap(row)
+        try require(app.steppers["partScan.deltaStepper"])
+        let initialLoads = probe("parts-load")
+        XCTAssertGreaterThan(initialLoads, 0)
+        try tap(app.navigationBars["Mounting Bracket"].buttons["Done"])
+        try require(row)
+        XCTAssertEqual(probe("parts-load"), initialLoads, "Closing without changes must not refresh inventory.")
+
+        try tap(row)
+        try tap(app.buttons["partScan.applyAdjustment"])
+        try require(app.staticTexts["New balance: 3"])
+        let token = probeTokens["parts-load"]!
+        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            var value: UInt64 = 0
+            return notify_get_state(token, &value) == NOTIFY_STATUS_OK && value > initialLoads
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 10), .completed,
+                       "A successful adjustment must refresh the still-active inventory.")
+        try tap(app.navigationBars["Mounting Bracket"].buttons["Done"])
+        try require(row)
+    }
+
+    func testPartsInventoryDoneAtLargestText() throws {
+        app.launchArguments.removeAll {
+            $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL"
+        }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-sheet-parts-fixture",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        try tap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8))
+        try tap(app.buttons["inventory.actions"])
+        try tap(app.buttons["filament.printedParts"])
+        try tap(app.buttons["partsInventory.done"])
+        try require(app.buttons["inventory.actions"])
+    }
+
+    func testBinHarvestSelectionCancelAndSubmission() throws {
+        app.terminate()
+        app.launchArguments.append("--uitesting-sheet-bin-fixture")
+        app.launchForPrintFarmerUITest()
+        try tap(app.buttons["diagnostic.bin.open"])
+        try require(app.navigationBars["Bin Scanned"])
+
+        for submit in [false, true] {
+            try tap(app.buttons["binScan.harvestShortcut"])
+            try require(app.navigationBars["Select Completed Job"])
+            try tap(app.buttons.containing(.staticText, identifier: "benchy_calibration.gcode").firstMatch)
+            let bin = app.textFields["harvest.binCode"]
+            try require(bin)
+            XCTAssertEqual(bin.value as? String, "BIN-A1")
+            if submit {
+                let button = app.buttons["harvest.submit"]
+                let form = app.collectionViews["harvest.form"]
+                for _ in 0..<4 where !button.isHittable { form.swipeUp() }
+                try tap(button)
+                try tap(app.buttons["harvest.done"])
+            } else {
+                try tap(app.navigationBars["Harvest Plate"].buttons["Cancel"])
+            }
+            try require(app.navigationBars["Bin Scanned"])
+        }
+    }
+
+    private func openPicker() throws {
+        try openPrinter()
+        try tap(app.buttons.matching(
+            NSPredicate(format: "identifier CONTAINS %@", "/printer/change")
+        ).firstMatch)
+        try require(app.navigationBars["Select Material"])
+        XCTAssertEqual(probe("picker-active"), 2)
+    }
+
+    private func openPrinter() throws {
+        try tap(app.buttons["farm-card-\(printerID)"])
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
+        try require(selector)
+        try tap(selector.buttons["Filament"])
+        try require(app.descendants(matching: .any)["printer.detail.panel.filament"])
+        recordStage("printer-before-picker")
+        XCTAssertEqual(probe("printer-active"), 2)
+    }
+
+    private func assertCommitted(operation: String) {
+        let token = probeTokens["response-status"]!
+        let accepted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            var state: UInt64 = 0
+            return notify_get_state(token, &state) == NOTIFY_STATUS_OK && state == 200
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [accepted], timeout: 10)
+        recordStage("after-selection")
+        XCTAssertEqual(result, .completed, "The authenticated API fixture must accept the actual selection request.")
+        XCTAssertEqual(probe("request-count"), 1, "One selection must issue exactly one request.")
+        XCTAssertEqual(probe(operation), 3, "The request must name selected spool 3.")
+        XCTAssertFalse(app.navigationBars["Select Material"].exists)
+        XCTAssertFalse(app.navigationBars["Select Spool"].exists)
+        XCTAssertFalse(app.navigationBars["Scan QR Code"].exists)
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
+        if selector.waitForExistence(timeout: 5), selector.buttons["Filament"].isHittable {
+            selector.buttons["Filament"].tap()
+        }
+        XCTAssertTrue(app.staticTexts["eSun PETG"].waitForExistence(timeout: 5),
+                      "Post-dismissal printer UI must show the spool returned by the updated API fixture.")
+        recordStage("printer-after-dismissal")
+        XCTAssertEqual(probe("printer-active"), 2)
+        XCTAssertEqual(probe("printer-deactivations"), 0)
+        XCTAssertEqual(probe("picker-deactivations"), 1)
+    }
+
+    private func require(_ element: XCUIElement) throws {
+        guard element.waitForExistence(timeout: 10) else {
+            XCTFail("Required lifecycle test element is missing: \(element)")
+            throw NSError(domain: "SheetLifecycle", code: 1)
+        }
+    }
+
+    private func tap(_ element: XCUIElement) throws {
+        try require(element)
+        XCTAssertTrue(element.isHittable)
+        element.tap()
+    }
+
+    private func probe(_ name: String) -> UInt64 {
+        var value: UInt64 = 0
+        XCTAssertEqual(notify_get_state(probeTokens[name]!, &value), UInt32(NOTIFY_STATUS_OK))
+        return value
+    }
+
+    private func recordStage(_ name: String) {
+        let values = probeTokens.keys.sorted().map { "\($0)=\(probe($0))" }.joined(separator: "\n")
+        let trace = XCTAttachment(string: "stage=\(name)\n\(values)")
+        trace.name = "lifecycle-\(name)"
+        trace.lifetime = .keepAlways
+        add(trace)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "lifecycle-\(name)"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
     }
 }
 
@@ -230,6 +463,9 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
         let cameraCard = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
         XCTAssertTrue(cameraCard.waitForExistence(timeout: 10))
         cameraCard.tap()
+        let showCamera = app.buttons["Show camera"]
+        XCTAssertTrue(showCamera.waitForExistence(timeout: 10))
+        showCamera.tap()
         let cameraTitle = app.staticTexts["printer.detail.camera.title"]
         XCTAssertTrue(cameraTitle.waitForExistence(timeout: 10))
         XCTAssertEqual(cameraTitle.label, "Camera")
@@ -381,6 +617,124 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             }
             accountButton.tap()
             XCTAssertTrue(app.navigationBars["Account"].waitForExistence(timeout: 10))
+        } else if name == "05-scan" {
+            let done = app.navigationBars.buttons["Done"]
+            guard done.waitForExistence(timeout: 10), done.isHittable else {
+                XCTFail("\(name) must expose Done after the accessibility audit.")
+                return
+            }
+            done.tap()
+            let scan = app.buttons["navigation.scan"]
+            guard scan.waitForExistence(timeout: 10), scan.isHittable else {
+                XCTFail("The root must expose Scan after dismissing the audited screen.")
+                return
+            }
+            scan.tap()
+            XCTAssertTrue(app.buttons["scan.primary"].waitForExistence(timeout: 10))
+        } else if name == "12-server-editor" {
+            let cancel = app.navigationBars.buttons["Cancel"]
+            guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
+                XCTFail("Server editor must expose Cancel after the accessibility audit.")
+                return
+            }
+            cancel.tap()
+            let add = app.navigationBars["Servers"].buttons["Add Server"]
+            guard add.waitForExistence(timeout: 10), add.isHittable else {
+                XCTFail("Servers must expose Add Server after dismissing the audited editor.")
+                return
+            }
+            add.tap()
+            XCTAssertTrue(app.textFields["serverNameField"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.textFields["serverURLField"].waitForExistence(timeout: 10))
+        } else if name == "32-scan-permission-error" {
+            let alert = app.alerts["Scan Error"]
+            let okay = alert.buttons["OK"]
+            guard okay.waitForExistence(timeout: 10), okay.isHittable else {
+                XCTFail("Scan Error must expose OK after the accessibility audit.")
+                return
+            }
+            okay.tap()
+            let scan = app.buttons["scan.primary"]
+            guard scan.waitForExistence(timeout: 10), scan.isHittable else {
+                XCTFail("The scanner must be available after dismissing the synthetic error.")
+                return
+            }
+            scan.tap()
+            XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        } else if name == "38-part-lookup" {
+            let cancel = app.navigationBars["Printed Parts"].buttons["Cancel"]
+            guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
+                XCTFail("Part lookup must expose Cancel after the accessibility audit.")
+                return
+            }
+            cancel.tap()
+            let scan = app.buttons["inventory.scan"]
+            guard scan.waitForExistence(timeout: 10), scan.isHittable else {
+                XCTFail("Printed Parts must expose Scan after dismissing part lookup.")
+                return
+            }
+            scan.tap()
+            let lookup = app.buttons["inventory.partLookup"]
+            guard lookup.waitForExistence(timeout: 10), lookup.isHittable else {
+                XCTFail("Scan must expose part lookup after the accessibility audit.")
+                return
+            }
+            lookup.tap()
+            XCTAssertTrue(app.buttons["inventory.partLookup.row.BRKT-01"].waitForExistence(timeout: 10))
+        } else if name == "20-material-picker" {
+            let cancel = app.buttons["spoolPicker.navigation"]
+            guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
+                XCTFail("Material picker must expose Cancel after the accessibility audit.")
+                return
+            }
+            cancel.tap()
+            let change = app.buttons.matching(
+                NSPredicate(format: "identifier CONTAINS %@", "/printer/change")
+            ).firstMatch
+            guard change.waitForExistence(timeout: 10), change.isHittable else {
+                XCTFail("Filament must expose its spool picker after dismissal.")
+                return
+            }
+            change.tap()
+            XCTAssertTrue(app.navigationBars["Select Material"].waitForExistence(timeout: 10))
+        } else if name == "39-qr-scanner-unavailable" {
+            let cancel = app.buttons["qrScanner.cancel"]
+            guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
+                XCTFail("QR scanner must expose Cancel after the accessibility audit.")
+                return
+            }
+            cancel.tap()
+            let scan = app.buttons["Scan QR code"]
+            guard scan.waitForExistence(timeout: 10), scan.isHittable else {
+                XCTFail("Spool picker must expose Scan QR code after dismissing the scanner.")
+                return
+            }
+            scan.tap()
+            XCTAssertTrue(app.staticTexts["Scanner Unavailable"].waitForExistence(timeout: 10))
+        } else if name == "14-parts-inventory" || name == "16-barcode-intake" {
+            relaunchAppForTest(additionalArguments: [])
+            let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
+            guard filament.waitForExistence(timeout: 10), filament.isHittable else {
+                XCTFail("\(name) must expose Filament after relaunch.")
+                return
+            }
+            filament.tap()
+            let actions = app.buttons["inventory.actions"]
+            guard actions.waitForExistence(timeout: 10), actions.isHittable else {
+                XCTFail("\(name) must expose inventory actions after relaunch.")
+                return
+            }
+            actions.tap()
+            let destination = app.buttons[
+                name == "14-parts-inventory" ? "filament.printedParts" : "inventory.scan.barcodeIntake"
+            ]
+            guard destination.waitForExistence(timeout: 10), destination.isHittable else {
+                XCTFail("\(name) must expose its destination after relaunch.")
+                return
+            }
+            destination.tap()
+            let title = name == "14-parts-inventory" ? "Printed Parts" : "Barcode Intake"
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
         } else if name == "19-harvest" {
             restoreHarvestSheetAfterAudit()
         } else if ["09-settings", "10-notifications", "28-offline-write-review"].contains(name) {
@@ -703,6 +1057,28 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     }
 
     func testQueueHeadersAtLargestText() throws {
+        func recentFailureHeights() throws -> (CGFloat, CGFloat, CGFloat) {
+            let list = app.descendants(matching: .any)["jobList.root"]
+            try require(list)
+            let header = app.descendants(matching: .any)["jobList.section.recent-failures"]
+            let retry = app.buttons["job.retry.30000000-0003-0000-0000-000000000009"]
+            for _ in 0..<12 where !retry.isHittable { list.swipeUp() }
+            try require(retry)
+            let retryText = retry.staticTexts["Retry"]
+            try require(retryText)
+            let retryHeight = retryText.frame.height
+            for _ in 0..<12 where !header.isHittable { list.swipeDown() }
+            try require(header)
+            let title = header.staticTexts["Recent failures"]
+            let count = header.staticTexts["1"]
+            try require(title)
+            try require(count)
+            return (title.frame.height, count.frame.height, retryHeight)
+        }
+
+        try tapRequired(shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8))
+        let normalHeights = try recentFailureHeights()
+
         try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
         try tapRequired(shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8))
         try require(app.descendants(matching: .any)["jobList.section.printing"])
@@ -724,6 +1100,10 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertTrue(retry.isHittable)
         XCTAssertGreaterThanOrEqual(retry.frame.width, 44)
         XCTAssertGreaterThan(retry.frame.height, 44)
+        let heights = try recentFailureHeights()
+        XCTAssertGreaterThan(heights.0, normalHeights.0)
+        XCTAssertGreaterThan(heights.1, normalHeights.1)
+        XCTAssertGreaterThan(heights.2, normalHeights.2)
         let history = app.buttons["jobList.history.open"]
         for _ in 0..<8 where !history.isHittable {
             list.swipeDown()
@@ -833,6 +1213,86 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try capture("09-settings")
     }
 
+    func testSettingsPickersAtLargestText() throws {
+        try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.settings"])
+        func scrollSettingsRowIntoView(_ row: XCUIElement) throws {
+            try require(row)
+            for _ in 0..<8 {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                if row.frame.minY < app.navigationBars["Settings"].frame.maxY {
+                    start.press(
+                        forDuration: 0.05,
+                        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.66))
+                    )
+                } else if row.frame.maxY > app.frame.maxY - 80 {
+                    start.press(
+                        forDuration: 0.05,
+                        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+                    )
+                } else if row.isHittable {
+                    return
+                } else {
+                    break
+                }
+            }
+            XCTFail("Settings row did not become fully visible and hittable: \(row)\n\(app.debugDescription)")
+            throw CatalogNavigationError.missingElement
+        }
+        let theme = app.buttons["Theme"]
+        try require(theme)
+        XCTAssertEqual(theme.value as? String, "PrintFarmer Dark")
+        XCTAssertGreaterThan(theme.frame.height, 130)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "settings-pickers-largest"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        try scrollSettingsRowIntoView(theme)
+        try tapRequired(theme)
+        try tapRequired(app.buttons["Light"])
+        try require(theme)
+        XCTAssertEqual(theme.value as? String, "Light")
+
+        let format = app.buttons["Write Format"]
+        try scrollSettingsRowIntoView(format)
+        if format.frame.width < 500 {
+            XCTAssertGreaterThan(format.frame.height, 130)
+        }
+        guard let previousFormat = format.value as? String else {
+            XCTFail("Write Format did not expose its selected value")
+            return
+        }
+        let nextFormat = previousFormat == "OpenSpool" ? "OpenPrintTag" : "OpenSpool"
+        let description = nextFormat == "OpenSpool"
+            ? "JSON format used by Bambu Lab and other OpenSpool-compatible printers."
+            : "OpenPrintTag CBOR payload in an application/vnd.openprinttag NDEF record."
+        let formatScreenshot = XCTAttachment(screenshot: app.screenshot())
+        formatScreenshot.name = "settings-format-largest"
+        formatScreenshot.lifetime = .keepAlways
+        add(formatScreenshot)
+        try tapRequired(format)
+        try tapRequired(app.buttons[nextFormat])
+        try require(format)
+        XCTAssertEqual(format.value as? String, nextFormat)
+        let formatDescription = app.staticTexts[description]
+        for _ in 0..<4 where !formatDescription.exists {
+            app.swipeUp()
+        }
+        try require(formatDescription)
+
+        try scrollSettingsRowIntoView(format)
+        try tapRequired(format)
+        try tapRequired(app.buttons[previousFormat])
+        try require(format)
+        XCTAssertEqual(format.value as? String, previousFormat)
+        try scrollSettingsRowIntoView(theme)
+        try tapRequired(theme)
+        try tapRequired(app.buttons["PrintFarmer Dark"])
+        try require(theme)
+        XCTAssertEqual(theme.value as? String, "PrintFarmer Dark")
+    }
+
     func testCaptureNotifications() throws {
         try openAccount()
         try tapRequired(app.buttons["account.destination.notifications"])
@@ -861,11 +1321,112 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try capture("12-server-editor")
     }
 
+    func testServerEditorCancelAtLargestText() throws {
+        app.launchArguments.removeAll {
+            $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL"
+        }
+        relaunchAppForTest(additionalArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.manageServers"])
+        try tapRequired(app.navigationBars["Servers"].buttons["Add Server"])
+        try require(app.textFields["serverURLField"])
+        let cancel = app.buttons["serverEditor.cancel"]
+        try tapRequired(cancel)
+        try require(app.navigationBars["Servers"])
+    }
+
+    func testServerEditorAddEditSaveAndCancel() throws {
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.manageServers"])
+        let add = app.navigationBars["Servers"].buttons["Add Server"]
+        try tapRequired(add)
+        let cancelledName = app.textFields["serverNameField"]
+        try tapRequired(cancelledName)
+        cancelledName.typeText("Cancelled Server")
+        try tapRequired(app.navigationBars["Add Server"].buttons["Cancel"])
+        try require(add)
+        XCTAssertFalse(app.staticTexts["Cancelled Server"].exists)
+
+        try tapRequired(add)
+        let name = app.textFields["serverNameField"]
+        let url = app.textFields["serverURLField"]
+        try tapRequired(name)
+        name.typeText("Fixture Server")
+        try tapRequired(url)
+        url.typeText("http://127.0.0.1:1\n")
+        try tapRequired(app.buttons["saveServerButton"])
+
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.manageServers"])
+        let row = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Fixture Server,")
+        ).firstMatch
+        try require(row)
+        row.press(forDuration: 1)
+        try tapRequired(app.buttons["Edit"])
+        let editName = app.textFields["serverNameField"]
+        try tapRequired(editName)
+        editName.typeText(" Cancelled")
+        try tapRequired(app.navigationBars["Edit Server"].buttons["Cancel"])
+        try require(row)
+
+        row.press(forDuration: 1)
+        try tapRequired(app.buttons["Edit"])
+        try tapRequired(editName)
+        XCTAssertEqual(editName.value as? String, "Fixture Server")
+        editName.typeText(" Updated")
+        try tapRequired(app.buttons["saveServerButton"])
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.manageServers"])
+        let updated = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Fixture Server Updated,")
+        ).firstMatch
+        try require(updated)
+        XCTAssertFalse(row.exists)
+    }
+
     func testCaptureAddSpool() throws {
         try openFilament()
         try tapRequired(app.buttons["inventory.addSpool"])
         try require(app.staticTexts["addSpool.title"])
         try capture("13-add-spool")
+    }
+
+    func testAddSpoolSaveAndCancelLifecycle() throws {
+        relaunchAppForTest(additionalArguments: ["--uitesting-add-spool-lifecycle"])
+        try openFilament()
+        let allFilter = app.buttons["inventory.filter.all"]
+        XCTAssertEqual(allFilter.label, "All 8")
+        try tapRequired(app.buttons["inventory.addSpool"])
+        try tapRequired(app.buttons["addSpool.cancel"])
+        XCTAssertFalse(app.staticTexts["addSpool.title"].waitForExistence(timeout: 2))
+        XCTAssertEqual(allFilter.label, "All 8")
+
+        try tapRequired(app.buttons["inventory.addSpool"])
+        let picker = app.buttons["addSpool.filament"]
+        try tapRequired(picker)
+        let filament = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "#1 · Prusament PLA")
+        ).firstMatch
+        try tapRequired(filament)
+        if filament.waitForExistence(timeout: 2) {
+            XCTAssertTrue(filament.isSelected)
+            app.navigationBars["Existing Filament"].buttons["BackButton"].tap()
+        }
+        try require(picker)
+        XCTAssertTrue((picker.value as? String)?.contains("Prusament PLA") == true)
+        let save = app.buttons["addSpool.save"]
+        try tapRequired(save)
+        XCTAssertFalse(app.staticTexts["addSpool.title"].waitForExistence(timeout: 5))
+        let countUpdated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "All 9"), object: allFilter)
+        XCTAssertEqual(XCTWaiter.wait(for: [countUpdated], timeout: 10), .completed)
+        let created = app.descendants(matching: .any)["inventory.spool.9001"]
+        let inventory = app.collectionViews["inventory.spoolList"]
+        for _ in 0..<8 where !created.exists { inventory.swipeUp() }
+        try require(created)
+        XCTAssertTrue(created.label.contains("Prusament PLA"))
     }
 
     func testAddSpoolAtLargestText() throws {
@@ -894,6 +1455,26 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertLessThan(all.frame.minX, originalX - 16, "Large filters must scroll")
         try tapRequired(app.buttons["inventory.addSpool"])
         try require(app.staticTexts["addSpool.title"])
+        let filamentPicker = app.buttons["addSpool.filament"]
+        for _ in 0..<8 where !filamentPicker.isHittable { app.swipeUp() }
+        XCTAssertTrue(filamentPicker.isHittable)
+        XCTAssertEqual(filamentPicker.value as? String, "Select a filament")
+        let pickerScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        pickerScreenshot.name = "add-spool-largest-filament-picker"
+        pickerScreenshot.lifetime = .keepAlways
+        add(pickerScreenshot)
+        filamentPicker.tap()
+        let filament = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "#1 · Prusament PLA")
+        ).firstMatch
+        guard filament.waitForExistence(timeout: 10) else { XCTFail("Missing filament option"); return }
+        filament.tap()
+        if filament.waitForExistence(timeout: 2) {
+            XCTAssertTrue(filament.isSelected)
+            app.navigationBars["Existing Filament"].buttons["BackButton"].tap()
+        }
+        XCTAssertTrue(filamentPicker.waitForExistence(timeout: 10))
+        XCTAssertTrue((filamentPicker.value as? String)?.contains("Prusament PLA") == true)
         for label in ["Total weight in grams", "Spool weight in grams"] {
             let field = app.textFields[label]
             for _ in 0..<8 where !field.isHittable { app.swipeUp() }
@@ -1242,11 +1823,11 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         ).firstMatch
         try tapRequired(change)
         try require(app.navigationBars["Select Material"])
-        XCTAssertGreaterThanOrEqual(app.buttons["Cancel"].frame.height, 44)
+        XCTAssertGreaterThanOrEqual(app.buttons["spoolPicker.navigation"].frame.height, 44)
         try capture("20-material-picker")
         try tapRequired(app.buttons["spoolPicker.material.PLA"])
         try require(app.navigationBars["Select Spool"])
-        XCTAssertGreaterThanOrEqual(app.buttons["Back"].frame.height, 44)
+        XCTAssertGreaterThanOrEqual(app.buttons["spoolPicker.navigation"].frame.height, 44)
         try require(app.buttons["spoolPicker.spool.2"])
         let allFilter = app.buttons["All"]
         XCTAssertGreaterThanOrEqual(allFilter.frame.width, 44)
@@ -1275,7 +1856,16 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
 
     private func openAccount() throws {
         XCUIDevice.shared.orientation = .portrait
-        try tapRequired(app.buttons["navigation.account"].firstMatch)
+        let account = app.buttons["navigation.account"].firstMatch
+        try require(account)
+        let hittable = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isHittable == true"), object: account
+        )
+        guard XCTWaiter.wait(for: [hittable], timeout: 15) == .completed else {
+            XCTFail("Account did not become hittable.\n\(app.debugDescription)")
+            throw CatalogNavigationError.missingElement
+        }
+        try tapRequired(account)
         try require(app.navigationBars["Account"])
     }
 
@@ -1432,6 +2022,20 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertTrue(app.staticTexts["Add Your First Server"].waitForExistence(timeout: 10))
         let form = app.collectionViews.firstMatch
         XCTAssertTrue(form.waitForExistence(timeout: 10))
+        let introduction = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Register a PrintFarmer server before signing in.")
+        ).firstMatch
+        let save = app.buttons["saveServerButton"]
+        XCTAssertTrue(introduction.waitForExistence(timeout: 10))
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        for _ in 0..<8 where introduction.frame.maxY > save.frame.minY {
+            form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                .press(forDuration: 0.1, thenDragTo: form.coordinate(
+                    withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)
+                ))
+        }
+        XCTAssertGreaterThanOrEqual(introduction.frame.minY, form.frame.minY)
+        XCTAssertLessThanOrEqual(introduction.frame.maxY, save.frame.minY)
         let reachability = app.staticTexts["Reachability"]
         for _ in 0..<5 where !reachability.isHittable {
             form.swipeUp()
@@ -1446,7 +2050,6 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         }
         XCTAssertTrue(reachabilityHelp.isHittable)
         XCTAssertGreaterThan(reachabilityHelp.frame.height, 40)
-        let save = app.buttons["saveServerButton"]
         for _ in 0..<5 where !save.isHittable {
             form.swipeUp()
         }
@@ -1505,12 +2108,14 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let endpoint = app.staticTexts.matching(identifier: "certificateTrustEndpointText")
             .matching(NSPredicate(format: "label CONTAINS %@", "synthetic.printfarmer.invalid")).firstMatch
         XCTAssertTrue(endpoint.exists)
+        try capture("37-certificate-trust")
+        let list = sheet.collectionViews.firstMatch
         let accept = app.buttons["certificateTrustAcceptButton"]
         let cancel = app.buttons["certificateTrustCancelButton"]
-        XCTAssertTrue(accept.exists)
-        XCTAssertTrue(cancel.exists)
-        XCTAssertLessThanOrEqual(sheet.scrollViews.firstMatch.frame.maxY, accept.frame.minY)
-        try capture("37-certificate-trust")
+        for _ in 0..<12 where !accept.isHittable { list.swipeUp() }
+        XCTAssertTrue(accept.isHittable)
+        for _ in 0..<12 where !cancel.isHittable { list.swipeUp() }
+        XCTAssertTrue(cancel.isHittable)
         cancel.tap()
         let dismissed = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"),
@@ -1519,11 +2124,91 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
     }
 
-    private func relaunchCatalogRoot(_ state: String) {
+    func testCertificateActionsAtLargestText() {
+        captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
+        relaunchCatalogRoot("certificate")
+        let sheet = app.descendants(matching: .any)["certificateTrustSheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let close = app.buttons["certificateTrustCancelToolbarButton"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10) && close.isHittable)
+        close.tap()
+        let initialDismissal = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: sheet
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [initialDismissal], timeout: 5), .completed)
+        relaunchCatalogRoot("certificate")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let list = sheet.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        let fingerprint = app.staticTexts["certificateFingerprintText"]
+        for _ in 0..<12 where !fingerprint.isHittable { list.swipeUp() }
+        XCTAssertTrue(fingerprint.isHittable)
+        let metadataHeadings = [
+            "Subject common name — Reported by the server — not verified",
+            "Issuer common name — Reported by the server — not verified",
+            "Valid from — Reported by the server — not verified",
+            "Valid until — Reported by the server — not verified",
+            "Subject alternative names — Reported by the server — not verified",
+        ]
+        for heading in metadataHeadings {
+            let text = app.staticTexts[heading]
+            for _ in 0..<12 where !text.exists { list.swipeUp() }
+            XCTAssertTrue(text.exists, "Missing certificate metadata: \(heading)")
+        }
+        let accept = app.buttons["certificateTrustAcceptButton"]
+        let cancel = app.buttons["certificateTrustCancelButton"]
+        for _ in 0..<20 where !accept.isHittable { list.swipeUp() }
+        XCTAssertTrue(accept.isHittable)
+        for _ in 0..<20 where !cancel.isHittable { list.swipeUp() }
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+    }
+
+    func testCertificateTrustAndCancellationCompleteOnce() {
+        var resultToken: Int32 = NOTIFY_TOKEN_INVALID
+        var countToken: Int32 = NOTIFY_TOKEN_INVALID
+        XCTAssertEqual(notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.certificate-result", &resultToken), UInt32(NOTIFY_STATUS_OK))
+        XCTAssertEqual(notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.certificate-completions", &countToken), UInt32(NOTIFY_STATUS_OK))
+        defer { notify_cancel(resultToken); notify_cancel(countToken) }
+
+        for accepted in [false, true] {
+            XCTAssertEqual(notify_set_state(resultToken, 0), UInt32(NOTIFY_STATUS_OK))
+            XCTAssertEqual(notify_set_state(countToken, 0), UInt32(NOTIFY_STATUS_OK))
+            relaunchCatalogRoot("certificate", extraArguments: ["--uitesting-sheet-lifecycle"])
+            let sheet = app.descendants(matching: .any)["certificateTrustSheet"]
+            XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+            let button = accepted
+                ? app.buttons["certificateTrustAcceptButton"]
+                : app.buttons["certificateTrustCancelToolbarButton"]
+            if accepted {
+                let list = sheet.collectionViews.firstMatch
+                for _ in 0..<12 where !button.isHittable { list.swipeUp() }
+            }
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+            var result: UInt64 = 0
+            var count: UInt64 = 0
+            for _ in 0..<20 {
+                XCTAssertEqual(notify_get_state(countToken, &count), UInt32(NOTIFY_STATUS_OK))
+                if count == 1 { break }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            }
+            XCTAssertEqual(notify_get_state(resultToken, &result), UInt32(NOTIFY_STATUS_OK))
+            XCTAssertEqual(count, 1)
+            XCTAssertEqual(result, accepted ? 2 : 1)
+        }
+    }
+
+    private func relaunchCatalogRoot(_ state: String, extraArguments: [String] = []) {
         app.launchArguments = ["--uitesting", "--uitesting-catalog-root",
                                "--uitesting-catalog-root-\(state)"] + rootArguments(
             onboardingSeen: true, permissionCompleted: true
-        )
+        ) + extraArguments
         relaunchAppForTest(additionalArguments: [])
         XCUIDevice.shared.orientation = .portrait
     }

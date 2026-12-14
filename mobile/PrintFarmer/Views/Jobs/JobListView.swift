@@ -361,9 +361,14 @@ struct JobListView: View {
 
     private func recentFailuresHeader(count: Int) -> some View {
         HStack {
-            Label("Recent failures", systemImage: "exclamationmark.triangle")
-                .font(.subheadline.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Image(systemName: "exclamationmark.triangle")
+                    .accessibilityHidden(true)
+                DynamicTypeText(
+                    text: "Recent failures", weight: .semibold,
+                    textColor: .secondaryLabel, textStyle: .subheadline
+                )
+            }
             Spacer()
             Menu {
                 Button {
@@ -381,9 +386,7 @@ struct JobListView: View {
             .accessibilityLabel("Job history")
             .accessibilityHint("Opens completed and cancelled jobs, including harvest actions.")
             .accessibilityIdentifier("jobList.history.open")
-            Text("\(count)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(Color.pfTextSecondary)
+            DynamicTypeText(text: "\(count)", textColor: UIColor(Color.pfTextSecondary), textStyle: .caption1)
         }
         .accessibilityElement(children: .contain)
     }
@@ -718,9 +721,8 @@ struct JobListView: View {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             Task { await viewModel.rerunFailedJob(id: id) }
         } label: {
-            Text("Retry")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Color.pfTextPrimary)
+            DynamicTypeText(text: "Retry", weight: .semibold, textColor: UIColor(Color.pfTextPrimary))
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .frame(minWidth: 44, minHeight: 44)

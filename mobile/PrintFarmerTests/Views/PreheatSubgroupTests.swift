@@ -827,6 +827,40 @@ final class PreheatSubgroupTests: XCTestCase {
         .ignoresSafeArea()
     }
 
+    func test_segmentedButtonTitleHasRoomAtDynamicTypeSizes() async throws {
+        let controller = UIHostingController(rootView:
+            ControlActionButton(title: "Tune", identifier: "segment", compact: true, segmented: true) {}
+                .frame(width: 150)
+                .fixedSize(horizontal: false, vertical: true)
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 150, height: 300))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            controller.traitOverrides.preferredContentSizeCategory = category
+            try await settle(controller)
+            let button = try XCTUnwrap(try control("segment", in: controller) as? UIButton)
+            button.setNeedsLayout()
+            button.layoutIfNeeded()
+            let label = try XCTUnwrap(button.titleLabel)
+            let textSize = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+            XCTAssertGreaterThan(label.bounds.width, button.bounds.width / 2)
+            XCTAssertLessThanOrEqual(textSize.height, label.bounds.height + 1)
+            XCTAssertTrue(button.bounds.contains(label.convert(label.bounds, to: button)))
+            var ancestor = label.superview
+            while let view = ancestor, view !== button {
+                if view.clipsToBounds {
+                    XCTAssertTrue(view.bounds.contains(label.convert(label.bounds, to: view)))
+                }
+                ancestor = view.superview
+            }
+            XCTAssertTrue(ancestor === button)
+        }
+    }
+
     /// #3496 N09 / R3514-H07: a pending → settled round-trip must keep the same
     /// UIButton (VoiceOver focus stays on the tapped control) and centred content.
     func test_controlActionButton_pendingRoundTripKeepsInstanceAndCentredContent() async throws {

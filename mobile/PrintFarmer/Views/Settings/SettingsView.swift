@@ -33,21 +33,31 @@ struct SettingsView: View {
     private var screenContent: some View {
         @Bindable var themeManager = themeManager
 
+        let themePicker = Picker("Theme", selection: $themeManager.themeMode) {
+            ForEach(ThemeMode.allCases) { mode in
+                Label(mode.displayName, systemImage: mode.icon)
+                    .tag(mode)
+            }
+        }
+        let formatPicker = Picker("Write Format", selection: $nfcTagFormat) {
+            ForEach(NFCTagFormat.allCases) { format in
+                Text(format.rawValue).tag(format)
+            }
+        }
         return List {
                 Section("Appearance") {
-                    Picker("Theme", selection: $themeManager.themeMode) {
-                        ForEach(ThemeMode.allCases) { mode in
-                            Label(mode.displayName, systemImage: mode.icon)
-                                .tag(mode)
-                        }
+                    if dynamicTypeSize.isAccessibilitySize {
+                        themePicker.pickerStyle(.navigationLink)
+                    } else {
+                        themePicker
                     }
                 }
 
                 Section {
-                    Picker("Write Format", selection: $nfcTagFormat) {
-                        ForEach(NFCTagFormat.allCases) { format in
-                            Text(format.rawValue).tag(format)
-                        }
+                    if dynamicTypeSize.isAccessibilitySize {
+                        formatPicker.pickerStyle(.navigationLink)
+                    } else {
+                        formatPicker
                     }
 
                     Text(nfcTagFormat.description)

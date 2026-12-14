@@ -55,6 +55,8 @@ The mobile app is not a second web console.
   existing spool or create one; it never enters Barcode Intake. An existing
   spool ID wins over a GTIN
   mapping with the same digits. A scan never dead-ends.
+  Add Spool opens full-screen on iPad from every entry point and remains a
+  sheet on iPhone. Other scan-result presentations retain their existing sheets.
 - **Account avatar**: notifications, Settings, Servers and offline activity.
 
 iPhone has exactly three tabs: Farm, Queue and Filament. Regular-width iPad

@@ -728,8 +728,7 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             XCTAssertTrue(app.otherElements[expectedLayout].waitForExistence(timeout: 5))
             let job = app.otherElements["printer.detail.job"]
             XCTAssertTrue(job.waitForExistence(timeout: 5))
-            // Temperatures and sensor readouts live on Control, not Status.
-            XCTAssertFalse(app.otherElements["printer.detail.temperatures"].exists)
+            XCTAssertTrue(overview.descendants(matching: .any)["printer.detail.temperatures"].exists)
             XCTAssertFalse(app.descendants(matching: .any)["printer.detail.sensors"].exists)
 
             XCTAssertFalse(app.buttons["printer.detail.control.emergencyStop"].exists)
@@ -1677,6 +1676,59 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         super.additionalLaunchArguments + ["--uitesting-issue3259-control-idle"]
     }
 
+    func testSpoolPickerAtLargestTextSize() {
+        openFarmCard("10000000-0001-0000-0000-000000000001")
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
+        XCTAssertTrue(selector.waitForExistence(timeout: 8))
+        selector.buttons["Filament"].tap()
+        let change = app.buttons.matching(NSPredicate(format: "identifier CONTAINS %@", "/printer/change")).firstMatch
+        let scroll = app.scrollViews.firstMatch
+        for _ in 0..<40 where !change.isHittable {
+            let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(change.isHittable)
+        change.tap()
+        XCTAssertTrue(app.navigationBars["Select Material"].waitForExistence(timeout: 10))
+        let cancel = app.buttons["spoolPicker.navigation"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10) && cancel.isHittable)
+        XCTAssertGreaterThan(cancel.frame.width, 100)
+        XCTAssertGreaterThan(cancel.frame.height, 44)
+        attachScreen("largest-material-picker")
+        let pla = app.buttons["spoolPicker.material.PLA"]
+        XCTAssertTrue(pla.waitForExistence(timeout: 10) && pla.isHittable)
+        pla.tap()
+        XCTAssertTrue(app.navigationBars["Select Spool"].waitForExistence(timeout: 10))
+        let back = app.buttons["spoolPicker.navigation"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable)
+        XCTAssertGreaterThan(back.frame.width, 80)
+        XCTAssertGreaterThan(back.frame.height, 44)
+        let spool = app.buttons["spoolPicker.spool.1"]
+        XCTAssertTrue(spool.waitForExistence(timeout: 10) && spool.isHittable)
+        XCTAssertGreaterThan(spool.frame.width, 200)
+        for value in ["Prusament PLA", "PLA", "Prusa Research", "84g"] {
+            XCTAssertTrue(spool.label.contains(value), "The spool row must expose \(value).")
+        }
+        attachScreen("largest-spool-picker")
+        app.buttons["Scan QR code"].tap()
+        XCTAssertTrue(app.navigationBars["Scan QR Code"].waitForExistence(timeout: 10))
+        let scanCancel = app.buttons["qrScanner.cancel"]
+        XCTAssertTrue(scanCancel.waitForExistence(timeout: 10) && scanCancel.isHittable)
+        XCTAssertGreaterThan(scanCancel.frame.width, 100)
+        XCTAssertGreaterThan(scanCancel.frame.height, 44)
+        let unavailable = app.staticTexts["This device does not support barcode scanning."]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 10) && unavailable.isHittable)
+        XCTAssertFalse(app.staticTexts["Point camera at QR code on spool"].exists)
+        attachScreen("largest-qr-scanner")
+        scanCancel.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable)
+        back.tap()
+        XCTAssertTrue(app.navigationBars["Select Material"].waitForExistence(timeout: 10))
+        cancel.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["printer.detail.panel.filament"].waitForExistence(timeout: 10))
+    }
+
     func testPositionReadoutsAndMotionControlsAtLargestTextSize() {
         openFarmCard("10000000-0001-0000-0000-000000000001")
         let control = app.buttons["printer.detail.panel.select.control"]
@@ -1817,6 +1869,9 @@ final class Issue3496SnapshotCameraLayoutUITests: Issue3496CameraLayoutUITests {
 
     func testSnapshotCameraHeaderSitsAboveFullWidthMedia() {
         openPrimaryPrinterStatus()
+        let showCamera = app.buttons["Show camera"]
+        XCTAssertTrue(showCamera.waitForExistence(timeout: 8))
+        showCamera.tap()
         assertHeaderAboveMedia(
             buttons: ["printer.detail.camera.rotate", "printer.detail.camera.refresh"],
             name: "camera-snapshot"
@@ -1846,6 +1901,9 @@ final class Issue3496MjpegCameraLayoutUITests: Issue3496CameraLayoutUITests {
 
     func testMjpegCameraHeaderSitsAboveFullWidthMedia() {
         openPrimaryPrinterStatus()
+        let showCamera = app.buttons["Show camera"]
+        XCTAssertTrue(showCamera.waitForExistence(timeout: 8))
+        showCamera.tap()
         // Live mode keeps the same header as snapshot mode (#3496 N05).
         assertHeaderAboveMedia(
             buttons: ["printer.detail.camera.rotate", "printer.detail.camera.refresh"],

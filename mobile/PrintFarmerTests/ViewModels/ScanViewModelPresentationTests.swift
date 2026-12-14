@@ -7,6 +7,28 @@ import UIKit
 
 extension ScanViewModelTests {
     @MainActor
+    func testSpoolCreationDismissedWhileInactiveRetainsQueuedExternalScan() async {
+        let (viewModel, scanner) = makeControlledSubject()
+        viewModel.pendingOutcome = .newSpool(ScannedSpoolData(
+            material: "PLA", colorHex: nil, vendor: nil, weight: 1000,
+            diameter: 1.75, temperature: nil, spoolmanId: nil
+        ))
+        viewModel.resultPresentationDidAppear()
+        viewModel.isViewActive = false
+        viewModel.requestExternalScan(UUID())
+        viewModel.pendingOutcome = nil
+        viewModel.resultPresentationDidDismiss()
+        XCTAssertEqual(scanner.callCount, 0)
+        XCTAssertFalse(viewModel.isScanning)
+
+        scanner.scanStarted = expectation(description: "Camera after full-screen spool creation retires")
+        viewModel.isViewActive = true
+        await fulfillment(of: [scanner.scanStarted], timeout: 2)
+        await completeScan(viewModel, scanner, returning: .cancelled)
+        XCTAssertEqual(scanner.callCount, 1)
+    }
+
+    @MainActor
     func testQueuedExternalScanWaitsForBarcodeIntakeDismissal() async {
         let barcodeService = MockBarcodeIntakeService()
         barcodeService.filamentToResolve = makeFilament(id: 9, name: "PLA")

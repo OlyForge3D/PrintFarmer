@@ -101,7 +101,7 @@ struct SpoolInventoryView: View {
                     Text(error)
                 }
             }
-            .sheet(isPresented: $showAddSpool) {
+            .iPadFullScreenSheet(isPresented: $showAddSpool) {
                 AddSpoolView()
                     .onDisappear {
                         let task = Task { await viewModel.loadSpools() }
@@ -123,8 +123,10 @@ struct SpoolInventoryView: View {
                                 destinationView(for: destination)
                             }
                             .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("Done") { showPrintedParts = false }
+                                if !dynamicTypeSize.isAccessibilitySize {
+                                    ToolbarItem(placement: .cancellationAction) {
+                                        Button("Done") { showPrintedParts = false }
+                                    }
                                 }
                             }
                     }
@@ -133,7 +135,7 @@ struct SpoolInventoryView: View {
             .onChange(of: services.capabilitiesService.resolved.printedPartsInventoryEnabled) { _, enabled in
                 if !enabled { showPrintedParts = false }
             }
-            .sheet(isPresented: $viewModel.showScannedDataSheet) {
+            .iPadFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
                 if let data = viewModel.scannedSpoolData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {
@@ -151,7 +153,7 @@ struct SpoolInventoryView: View {
                         viewModel.completeNFCTagLink(to: spool)
                 }
             }
-            .sheet(item: $nfcWriteTarget) { target in
+            .iPadFullScreenSheet(item: $nfcWriteTarget) { target in
                 NFCWriteView(spool: target.spool, filament: target.filament) {
                     await viewModel.writeNFCTag(for: target.spool)
                 }
