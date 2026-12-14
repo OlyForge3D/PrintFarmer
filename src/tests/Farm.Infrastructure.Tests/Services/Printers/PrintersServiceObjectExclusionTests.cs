@@ -113,6 +113,28 @@ public class PrintersServiceObjectExclusionTests
         printer.FrontendUrl.Should().Be("http://moonraker.local");
     }
 
+    [Fact]
+    public async Task GetPrintJobObjectsAsync_AddsTrustedPlateAreaFromPrinterConfiguration()
+    {
+        await using AppDbContext db = CreateDbContext();
+        Printer printer = CreatePrinter();
+        printer.PrintablePolygonJson = """[{"x":0,"y":0},{"x":250,"y":0},{"x":250,"y":210},{"x":0,"y":210}]""";
+        Mock<ISupportsObjectExclusion> objectExclusionClient = CreateObjectExclusionClient(
+            new PrintJobObjectListDto(
+                Guid.Empty,
+                "plate.gcode",
+                new[] { new PrintJobObjectDto("cube", Center: new PrintJobPointDto(10, 10)) }));
+        PrintersService service = CreateService(db, printer, objectExclusionClient);
+
+        PrintJobObjectListDto? result = await service.GetPrintJobObjectsAsync(printer.Id, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.PrinterId.Should().Be(printer.Id);
+        result.PrintableArea.Should().NotBeNull();
+        result.PrintableArea!.Source.Should().Be(PrintJobPlateAreaSource.PrintableArea);
+        result.PrintableArea.Polygon.Should().HaveCount(4);
+    }
+
     private static AppDbContext CreateDbContext()
     {
         DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()

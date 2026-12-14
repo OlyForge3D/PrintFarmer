@@ -50,6 +50,10 @@ public partial class MoonrakerClient(
     ISupportsPerExtruderFilamentUsage,
     ISupportsVerifiedSafetyDiscovery
 {
+    // A plate map is only drawn for a bounded, plausible report; beyond that the list stays usable by name.
+    internal const int MaxGeometryObjects = 1000;
+    internal const int MaxPolygonPoints = 256;
+    internal const double MaxPlateCoordinateMm = 10_000;
     private const int MaxExcludeObjectNameLength = 256;
     private const int MaxCurrentJobThumbnailBytes = 10 * 1024 * 1024;
 
@@ -1330,10 +1334,14 @@ public partial class MoonrakerClient(
             string? currentObject = TryGetNestedString(status, "exclude_object", "current_object");
 
             List<PrintJobObjectDto> objects = GetLiveExcludeObjects(status, excludedObjects, currentObject);
-            if (objects.Count == 0 && !string.IsNullOrWhiteSpace(jobName))
+            bool needsMetadata = objects.Count == 0 ||
+                (objects.Count <= MaxGeometryObjects && objects.Any(o => o.Center is null && o.Polygon is null));
+            if (needsMetadata && !string.IsNullOrWhiteSpace(jobName))
             {
                 GCodeMetadata? metadata = await GetFileMetadataAsync(baseUrl, jobName, cts.Token);
-                objects = GetMetadataObjects(metadata, excludedObjects, currentObject);
+                objects = objects.Count == 0
+                    ? GetMetadataObjects(metadata, excludedObjects, currentObject)
+                    : WithMetadataGeometry(objects, metadata);
             }
 
             return new PrintJobObjectListDto(Guid.Empty, jobName, objects);
@@ -1473,10 +1481,12 @@ public partial class MoonrakerClient(
             objects.Add(new PrintJobObjectDto(
                 name,
                 excludedObjects.Contains(name),
-                string.Equals(name, currentObject, StringComparison.Ordinal)));
+                string.Equals(name, currentObject, StringComparison.Ordinal),
+                objectElement.TryGetProperty("center", out JsonElement center) ? TryReadPlatePoint(center) : null,
+                objectElement.TryGetProperty("polygon", out JsonElement polygon) ? TryReadPlatePolygon(polygon) : null));
         }
 
-        return objects;
+        return WithoutGeometryWhenTooMany(objects);
     }
 
     private static List<PrintJobObjectDto> GetMetadataObjects(GCodeMetadata? metadata, HashSet<string> excludedObjects, string? currentObject)
@@ -1486,15 +1496,121 @@ public partial class MoonrakerClient(
             return [];
         }
 
-        return metadata.ObjectInfo
+        Dictionary<string, GCodeObjectInfo> infoByName = GetMetadataObjectInfoByName(metadata);
+        List<PrintJobObjectDto> objects = metadata.ObjectInfo
             .Select(o => o.Name)
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.Ordinal)
             .Select(name => new PrintJobObjectDto(
                 name!,
                 excludedObjects.Contains(name!),
-                string.Equals(name, currentObject, StringComparison.Ordinal)))
+                string.Equals(name, currentObject, StringComparison.Ordinal),
+                ToPlatePoint(infoByName[name!].Center),
+                ToPlatePolygon(infoByName[name!].Polygon)))
             .ToList();
+        return WithoutGeometryWhenTooMany(objects);
+    }
+
+    /// <summary>Fills geometry the live report lacks from the file's object metadata, per object.</summary>
+    private static List<PrintJobObjectDto> WithMetadataGeometry(List<PrintJobObjectDto> objects, GCodeMetadata? metadata)
+    {
+        if (metadata?.ObjectInfo is not { Length: > 0 })
+        {
+            return objects;
+        }
+
+        Dictionary<string, GCodeObjectInfo> infoByName = GetMetadataObjectInfoByName(metadata);
+        return objects
+            .Select(o => o.Center is null && o.Polygon is null && infoByName.TryGetValue(o.Name, out GCodeObjectInfo? info)
+                ? o with { Center = ToPlatePoint(info.Center), Polygon = ToPlatePolygon(info.Polygon) }
+                : o)
+            .ToList();
+    }
+
+    private static Dictionary<string, GCodeObjectInfo> GetMetadataObjectInfoByName(GCodeMetadata metadata)
+    {
+        Dictionary<string, GCodeObjectInfo> infoByName = new(StringComparer.Ordinal);
+        foreach (GCodeObjectInfo info in metadata.ObjectInfo.Where(info => !string.IsNullOrWhiteSpace(info.Name)))
+        {
+            _ = infoByName.TryAdd(info.Name!, info);
+        }
+
+        return infoByName;
+    }
+
+    private static List<PrintJobObjectDto> WithoutGeometryWhenTooMany(List<PrintJobObjectDto> objects) =>
+        objects.Count <= MaxGeometryObjects
+            ? objects
+            : objects.Select(o => o with { Center = null, Polygon = null }).ToList();
+
+    private static bool IsPlateCoordinate(double value) =>
+        double.IsFinite(value) && Math.Abs(value) <= MaxPlateCoordinateMm;
+
+    internal static PrintJobPointDto? TryReadPlatePoint(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() < 2 ||
+            element[0].ValueKind != JsonValueKind.Number || element[1].ValueKind != JsonValueKind.Number ||
+            !element[0].TryGetDouble(out double x) || !element[1].TryGetDouble(out double y))
+        {
+            return null;
+        }
+
+        return ToPlatePoint([x, y]);
+    }
+
+    internal static IReadOnlyList<PrintJobPointDto>? TryReadPlatePolygon(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        int count = element.GetArrayLength();
+        if (count < 3 || count > MaxPolygonPoints)
+        {
+            return null;
+        }
+
+        List<PrintJobPointDto> points = new(count);
+        foreach (JsonElement pointElement in element.EnumerateArray())
+        {
+            PrintJobPointDto? point = TryReadPlatePoint(pointElement);
+            if (point is null)
+            {
+                return null;
+            }
+
+            points.Add(point);
+        }
+
+        return points;
+    }
+
+    internal static PrintJobPointDto? ToPlatePoint(double[]? values) =>
+        values is { Length: >= 2 } && IsPlateCoordinate(values[0]) && IsPlateCoordinate(values[1])
+            ? new PrintJobPointDto(values[0], values[1])
+            : null;
+
+    internal static IReadOnlyList<PrintJobPointDto>? ToPlatePolygon(double[][]? values)
+    {
+        if (values is null || values.Length < 3 || values.Length > MaxPolygonPoints)
+        {
+            return null;
+        }
+
+        List<PrintJobPointDto> points = new(values.Length);
+        foreach (double[] value in values)
+        {
+            PrintJobPointDto? point = ToPlatePoint(value);
+            if (point is null)
+            {
+                return null;
+            }
+
+            points.Add(point);
+        }
+
+        return points;
     }
 
     // ISupportsFilamentControl implementation

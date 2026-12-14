@@ -62,6 +62,23 @@ internal sealed class PrinterState
 
     public string? JobName { get; set; }
 
+    /// <summary>Whether Klipper has reported <c>exclude_object</c> state on this connection.</summary>
+    public bool HasExcludeObjectState { get; set; }
+
+    /// <summary>Last Klipper <c>exclude_object.current_object</c> (null between objects).</summary>
+    public string? ExcludeObjectCurrent { get; set; }
+
+    /// <summary>Last Klipper <c>exclude_object.excluded_objects</c>.</summary>
+    public IReadOnlyList<string> ExcludeObjectExcluded { get; set; } = [];
+
+    private string? _lastPrintObjectsSignature;
+
+    /// <summary>Records the print-objects state as sent; false when it matches the last one sent.</summary>
+    /// <param name="signature">Signature of the state about to be sent.</param>
+    /// <returns>True when the state changed and should be sent.</returns>
+    public bool TryMarkPrintObjectsSent(string signature) =>
+        !string.Equals(Interlocked.Exchange(ref _lastPrintObjectsSignature, signature), signature, StringComparison.Ordinal);
+
     public string? HomedAxes { get; set; }
 
     public DateTime? HomedAxesObservedAtUtc { get; set; }

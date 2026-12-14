@@ -4405,7 +4405,11 @@ public class PrintersService(
         PrintJobObjectListDto? objects = await objectExclusionClient.GetCurrentJobObjectsAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false);
         return objects is null
             ? new PrintJobObjectListDto(id, null, Array.Empty<PrintJobObjectDto>())
-            : objects with { PrinterId = id };
+            : objects with
+            {
+                PrinterId = id,
+                PrintableArea = objects.Objects.Count == 0 ? null : PrintJobPlateAreaResolver.Resolve(printer, objects.Objects),
+            };
     }
 
     /// <inheritdoc/>

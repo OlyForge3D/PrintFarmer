@@ -1615,6 +1615,12 @@ public sealed class MoonrakerSubscriptionService(
             await HandleStateUpdateAsync(printerId, state, statusObj, serverUrl, credential, ct);
         }
 
+        if (statusObj.TryGetProperty("exclude_object", out JsonElement excludeObject))
+        {
+            HandleExcludeObjectUpdate(state, excludeObject);
+            await EmitPrintObjectsIfChangedAsync(printerId, state, state.JobName, ct);
+        }
+
         _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc);
         if (resolvedReady == false ||
             (_klippyReadyState.TryGetValue(printerId, out bool currentReady) && !currentReady))
@@ -1650,6 +1656,65 @@ public sealed class MoonrakerSubscriptionService(
 
         // Track successful status update time
         _lastStatusUpdateTimes[printerId] = nowUtc;
+    }
+
+    /// <summary>
+    /// Merges an incremental Klipper <c>exclude_object</c> update: only the fields present changed,
+    /// and a JSON null <c>current_object</c> means the head is between objects.
+    /// </summary>
+    internal static void HandleExcludeObjectUpdate(PrinterState state, JsonElement excludeObject)
+    {
+        if (excludeObject.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        state.HasExcludeObjectState = true;
+        if (excludeObject.TryGetProperty("current_object", out JsonElement current))
+        {
+            state.ExcludeObjectCurrent = current.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(current.GetString())
+                ? current.GetString()
+                : null;
+        }
+
+        if (excludeObject.TryGetProperty("excluded_objects", out JsonElement excluded) && excluded.ValueKind == JsonValueKind.Array)
+        {
+            state.ExcludeObjectExcluded = excluded.EnumerateArray()
+                .Where(item => item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                .Select(item => item.GetString()!)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Sends <c>printobjectsupdated</c> when the current or skipped objects changed since the last send,
+    /// so open skip-object dialogs follow the print head without polling.
+    /// </summary>
+    private async Task EmitPrintObjectsIfChangedAsync(Guid printerId, PrinterState state, string? jobName, CancellationToken ct)
+    {
+        if (!state.HasExcludeObjectState)
+        {
+            return;
+        }
+
+        string? currentObject = state.ExcludeObjectCurrent;
+        IReadOnlyList<string> excludedObjects = state.ExcludeObjectExcluded;
+        string signature = string.Join('\u001f', jobName, currentObject, string.Join('\u001e', excludedObjects));
+        if (!state.TryMarkPrintObjectsSent(signature))
+        {
+            return;
+        }
+
+        try
+        {
+            await hub.Clients.Group(Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printerId))
+                .SendAsync("printobjectsupdated", new PrintJobObjectsUpdate(printerId, jobName, currentObject, excludedObjects), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Failed to send print object update for printer {PrinterId}", printerId);
+        }
     }
 
     internal bool TrySampleActiveToolTelemetry(
@@ -4011,6 +4076,8 @@ public sealed class MoonrakerSubscriptionService(
                             Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printer.Id))
                         .SendAsync("printerupdated", statusUpdate, ct);
 
+                    await RefreshPrintObjectsOverHttpAsync(printer, moonrakerClient, observedState, statusUpdate.State, compositeStatus.JobName, ct);
+
                     // Update last poll time and reset parse error count since HTTP polling succeeded
                     _lastHttpPollTimes[printer.Id] = DateTime.UtcNow;
                     _ = _parseErrorCounts.TryRemove(printer.Id, out _);
@@ -4035,6 +4102,36 @@ public sealed class MoonrakerSubscriptionService(
         {
             _logger.LogError(ex, "Error during HTTP polling fallback for printer {PrinterName}", printer.Name);
         }
+    }
+
+    /// <summary>
+    /// While the WebSocket is down and a print is active, reads <c>exclude_object</c> over HTTP so
+    /// open skip-object dialogs still see the current object change.
+    /// </summary>
+    private async Task RefreshPrintObjectsOverHttpAsync(
+        Printer printer,
+        IMoonrakerClient moonrakerClient,
+        PrinterState state,
+        string? normalizedState,
+        string? jobName,
+        CancellationToken ct)
+    {
+        if (!string.Equals(normalizedState, "Printing", StringComparison.Ordinal) &&
+            !string.Equals(normalizedState, "Paused", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        PrintJobObjectListDto? objects = await moonrakerClient.GetCurrentJobObjectsAsync(printer.BackendUrl, printer.Credential, ct);
+        if (objects is null || objects.Objects.Count == 0)
+        {
+            return;
+        }
+
+        state.HasExcludeObjectState = true;
+        state.ExcludeObjectCurrent = objects.Objects.FirstOrDefault(o => o.IsCurrent)?.Name;
+        state.ExcludeObjectExcluded = objects.Objects.Where(o => o.IsExcluded).Select(o => o.Name).ToArray();
+        await EmitPrintObjectsIfChangedAsync(printer.Id, state, objects.JobName ?? jobName, ct);
     }
 
     #region Connection Health

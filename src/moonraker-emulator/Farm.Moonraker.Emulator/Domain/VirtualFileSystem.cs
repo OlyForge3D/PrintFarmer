@@ -1,4 +1,4 @@
-﻿namespace Farm.Moonraker.Emulator.Domain;
+namespace Farm.Moonraker.Emulator.Domain;
 
 /// <summary>
 /// A single virtual G-code file. Content is kept in memory only — the emulator never
@@ -51,7 +51,23 @@ public sealed class VirtualGcodeMetadata
 public sealed record VirtualThumbnail(int Width, int Height, int Size, string RelativePath);
 
 /// <summary>An excludable object parsed out of the (simulated) EXCLUDE_OBJECT header comments.</summary>
-public sealed record VirtualPrintObject(string Name, double[]? Center = null);
+public sealed record VirtualPrintObject(string Name, double[]? Center = null, IReadOnlyList<double[]>? Polygon = null);
+
+/// <summary>
+/// The objects of the seeded <c>benchy.gcode</c>, with Klipper-style centres and outline polygons
+/// (mm). The cabin sits inside the hull outline, like a small part printed on a larger one.
+/// </summary>
+public static class BenchyPrintObjects
+{
+    public static IReadOnlyList<VirtualPrintObject> All { get; } =
+    [
+        new("benchy_hull", [50, 50], [[25, 35], [75, 35], [75, 65], [25, 65]]),
+        new("benchy_cabin", [60, 60], [[54, 54], [66, 54], [66, 66], [54, 66]]),
+    ];
+
+    public static VirtualPrintObject? Find(string name) =>
+        All.FirstOrDefault(o => string.Equals(o.Name, name, StringComparison.Ordinal));
+}
 
 /// <summary>Result of a directory-create operation, used to select the correct Moonraker-shaped error.</summary>
 public enum DirectoryCreateResult

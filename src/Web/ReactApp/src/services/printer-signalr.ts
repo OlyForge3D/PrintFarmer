@@ -63,6 +63,18 @@ export interface CamerasUpdatedEvent {
 }
 type CamerasUpdatedCallback = (event: CamerasUpdatedEvent) => void;
 
+/**
+ * Payload of the lowercase `printobjectsupdated` PrinterHub event, emitted to the
+ * `Printer-{id}` group when the printer's current or skipped objects change.
+ */
+export interface PrintObjectsUpdatedEvent {
+  printerId: string;
+  jobName: string | null;
+  currentObject: string | null;
+  excludedObjects: string[];
+}
+type PrintObjectsUpdatedCallback = (event: PrintObjectsUpdatedEvent) => void;
+
 const AUTO_DISPATCH_STATE_CHANGED_EVENT = "autodispatchstatechanged";
 
 export class PrinterSignalRService {
@@ -270,6 +282,27 @@ export class PrinterSignalRService {
         }
       });
     });
+    // Live current/skipped objects of a subscribed printer's print. Only the
+    // lowercase event name is registered; do NOT add a PascalCase alias.
+    connection.on("printobjectsupdated", (raw: unknown) => {
+      const payload = (raw ?? {}) as Partial<PrintObjectsUpdatedEvent>;
+      if (typeof payload.printerId !== "string" || !payload.printerId) return;
+      const event: PrintObjectsUpdatedEvent = {
+        printerId: payload.printerId,
+        jobName: typeof payload.jobName === "string" ? payload.jobName : null,
+        currentObject: typeof payload.currentObject === "string" && payload.currentObject ? payload.currentObject : null,
+        excludedObjects: Array.isArray(payload.excludedObjects)
+          ? payload.excludedObjects.filter((name): name is string => typeof name === "string")
+          : [],
+      };
+      this.printObjectsUpdatedCallbacks.forEach((callback) => {
+        try {
+          callback(event);
+        } catch (error) {
+          console.error("Print objects updated callback error:", error);
+        }
+      });
+    });
     // Discovery events - register only lowercase names for consistency
     const handleDiscoveryProgress = (progress: DiscoveryProgressDto) => {
       if (typeof window !== 'undefined' && window.PrintFarmerDebug?.printerSignalR) {
@@ -456,6 +489,7 @@ export class PrinterSignalRService {
   private queueResourcesChangedCallbacks: QueueResourcesChangedCallback[] = [];
   private gcodeLibraryUpdatedCallbacks: GcodeLibraryUpdatedCallback[] = [];
   private camerasUpdatedCallbacks: CamerasUpdatedCallback[] = [];
+  private printObjectsUpdatedCallbacks: PrintObjectsUpdatedCallback[] = [];
   private subscribedPrinters = new Set<string>();
   private subscribedQueueJobs = new Set<string>();
   private subscribedProjects = new Set<string>();
@@ -1092,6 +1126,15 @@ export class PrinterSignalRService {
     };
   }
 
+  /** Subscribe to `printobjectsupdated`: the live current and skipped objects of a print. */
+  public onPrintObjectsUpdated(callback: PrintObjectsUpdatedCallback): () => void {
+    this.printObjectsUpdatedCallbacks.push(callback);
+    return () => {
+      const index = this.printObjectsUpdatedCallbacks.indexOf(callback);
+      if (index >= 0) this.printObjectsUpdatedCallbacks.splice(index, 1);
+    };
+  }
+
   public getQueueSubscriptionSnapshot(): {
     printerIds: string[];
     jobIds: string[];
@@ -1555,6 +1598,7 @@ export class PrinterSignalRService {
     this.queueResourcesChangedCallbacks = [];
     this.gcodeLibraryUpdatedCallbacks = [];
     this.camerasUpdatedCallbacks = [];
+    this.printObjectsUpdatedCallbacks = [];
     this.clearQueueSubscriptionState();
     for (const timer of this.offlineGraceTimers.values()) {
       clearTimeout(timer);

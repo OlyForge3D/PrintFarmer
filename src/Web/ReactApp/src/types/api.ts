@@ -2798,16 +2798,35 @@ export interface CommandResult {
   message?: string;
 }
 
+/** A point on the build plate, in printer millimetres. */
+export interface PrintJobPointDto {
+  x: number;
+  y: number;
+}
+
 export interface PrintJobObjectDto {
   name: string;
   isExcluded: boolean;
   isCurrent: boolean;
+  /** Object centre on the plate, when the printer reports it. */
+  center?: PrintJobPointDto | null;
+  /** Object outline (3+ points), when the printer reports it. */
+  polygon?: PrintJobPointDto[] | null;
+}
+
+export type PrintJobPlateAreaSource = 'PrintableArea' | 'BuildVolume';
+
+/** Trusted plate outline; absent when the map must be fitted to the objects. */
+export interface PrintJobPlateAreaDto {
+  source: PrintJobPlateAreaSource;
+  polygon: PrintJobPointDto[];
 }
 
 export interface PrintJobObjectListDto {
   printerId: string;
   jobName?: string | null;
   objects: PrintJobObjectDto[];
+  printableArea?: PrintJobPlateAreaDto | null;
 }
 
 export interface ExcludePrintJobObjectRequest {
