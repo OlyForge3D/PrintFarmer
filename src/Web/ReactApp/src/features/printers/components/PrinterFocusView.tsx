@@ -24,7 +24,7 @@ import { DispatchRecoveryControl } from './DispatchRecoveryBanner';
 import { FailureDetectionMonitoringBadge } from './FailureDetectionMonitoringBadge';
 import { FailureDetectionMonitoringSummary } from './FailureDetectionMonitoringSummary';
 import { FocusMedia } from './FocusMedia';
-import { FocusSkipObject } from './FocusSkipObject';
+import { SkipObjectEntry } from './skip-object/SkipObjectEntry';
 import { FocusJob, FocusTemperatures } from './FocusTelemetry';
 import { MovementControlSection } from './MovementControlSection';
 import { PrinterOverflowMenu } from './PrinterOverflowMenu';
@@ -192,7 +192,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
             {small && menuButton}
           </div>
           {!claim && isActive && <div className="pf-focus-extra">
-            <FocusSkipObject key={jobKey} printer={printer} blockedReason={!canStart ? 'Queue start permission required.'
+            <SkipObjectEntry key={jobKey} printer={printer} blockedReason={!canStart ? 'Queue start permission required.'
               : !skipAllowed ? 'Object exclusion is not supported on this printer.' : undefined} />
           </div>}
           {showMove && <div className="pf-focus-extra">

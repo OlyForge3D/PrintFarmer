@@ -1,0 +1,741 @@
+/*
+ * Skip object dialog (plate map + object list). Visual spec: skip-object concept deck, boards 1-12.
+ * Deck colours are the dark theme's tokens; derived plate tones are mixed from tokens so every theme works.
+ */
+
+.pf-skip-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(4px);
+}
+
+.pf-skip {
+  --pf-skip-footer-bg: color-mix(in srgb, var(--pf-bg-0) 55%, var(--pf-bg-1));
+  --pf-skip-shape: color-mix(in srgb, var(--pf-info) 22%, var(--pf-bg-2));
+  --pf-skip-shape-hover: color-mix(in srgb, var(--pf-info) 34%, var(--pf-bg-2));
+  --pf-skip-outline: color-mix(in srgb, var(--pf-text-secondary) 80%, var(--pf-info));
+  --pf-skip-grid: color-mix(in srgb, var(--pf-border) 65%, var(--pf-bg-1));
+  --pf-skip-skipped: var(--pf-border-strong, var(--pf-border));
+  --pf-skip-skipped-bg: color-mix(in srgb, var(--pf-bg-0) 60%, var(--pf-bg-1));
+  --pf-skip-skipped-text: var(--pf-text-tertiary, var(--pf-text-secondary));
+  --pf-skip-on-mark: var(--pf-bg-0);
+  --pf-skip-plate: 448px;
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(1000px, 100%);
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  border: 1px solid var(--pf-border);
+  border-radius: var(--pf-radius-md);
+  background: var(--pf-bg-1);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.55);
+  color: var(--pf-text-primary);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.pf-skip--names {
+  width: min(560px, 100%);
+}
+
+.pf-skip-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 10px 8px 10px 20px;
+  border-bottom: 1px solid var(--pf-border);
+}
+
+.pf-skip-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pf-skip-header > .pf-skip-icon {
+  width: 24px;
+  height: 24px;
+  color: var(--pf-text-secondary);
+}
+
+.pf-skip-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.pf-skip-title h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.pf-skip-subtitle {
+  overflow: hidden;
+  color: var(--pf-text-secondary);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-skip-subtitle b {
+  color: var(--pf-text-primary);
+  font-weight: 600;
+}
+
+.pf-skip .pf-skip-iconbtn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--pf-radius-sm);
+  background: none;
+  color: var(--pf-text-secondary);
+}
+
+.pf-skip .pf-skip-iconbtn:hover {
+  background: var(--pf-active-overlay, rgb(255 255 255 / 0.09));
+  color: var(--pf-text-primary);
+}
+
+.pf-skip .pf-skip-iconbtn[aria-pressed='true'] {
+  background: var(--pf-info);
+  color: var(--pf-skip-on-mark);
+}
+
+.pf-skip .pf-skip-iconbtn:focus-visible {
+  outline: 2px solid var(--pf-accent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+.pf-skip-body {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  gap: 20px;
+  min-height: 0;
+  padding: 12px 20px 16px;
+  overflow: auto;
+}
+
+.pf-skip-platecol {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  width: var(--pf-skip-plate);
+}
+
+.pf-skip-listcol {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pf-skip-sectionhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.pf-skip-sectionhead h3 {
+  margin: 0;
+  color: var(--pf-text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.pf-skip-meta {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--pf-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-skip-meta .pf-skip-icon {
+  width: 15px;
+  height: 15px;
+  vertical-align: -3px;
+}
+
+.pf-skip-fitted {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: help;
+}
+
+.pf-skip-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+  color: var(--pf-success);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pf-skip-live i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pf-success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pf-success) 25%, transparent);
+}
+
+.pf-skip-live--lost {
+  color: var(--pf-warning);
+}
+
+.pf-skip-live--lost i {
+  border: 2px solid var(--pf-warning);
+  background: transparent;
+  box-shadow: none;
+}
+
+.pf-skip-chipnote {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 10px;
+  border: 1px solid var(--pf-border);
+  border-radius: 999px;
+  background: var(--pf-bg-2);
+  color: var(--pf-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pf-skip-chipnote .pf-skip-icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- plate ---------- */
+
+.pf-skip-platebox {
+  position: relative;
+  width: 100%;
+  max-width: var(--pf-skip-plate);
+}
+
+.pf-skip-plate {
+  display: block;
+  overflow: visible;
+  touch-action: manipulation;
+}
+
+.pf-skip-plate--hit {
+  cursor: pointer;
+}
+
+.pf-skip-plate .pl-bg { fill: var(--pf-bg-0); }
+.pf-skip-plate .pl-bed { fill: var(--pf-skip-footer-bg); }
+.pf-skip-plate .pl-frame { fill: none; stroke: var(--pf-border-strong, var(--pf-border)); stroke-width: 2; }
+.pf-skip-plate .pl-frame--dash { stroke-dasharray: 5 4; stroke-width: 1.5; }
+.pf-skip-plate .pl-grid { stroke: var(--pf-skip-grid); stroke-width: 1; }
+.pf-skip-plate .pl-tick { fill: var(--pf-text-tertiary, var(--pf-text-secondary)); font: 10px var(--pf-font-mono); }
+.pf-skip-plate .pl-axis { fill: none; stroke: var(--pf-skip-outline); stroke-width: 2; }
+.pf-skip-plate .pl-axis-label { fill: var(--pf-skip-outline); font: 700 11px var(--pf-font-sans, inherit); }
+.pf-skip-plate .pl-scale { stroke: var(--pf-text-secondary); stroke-width: 2; }
+.pf-skip-plate .pl-scale-label { fill: var(--pf-text-secondary); font: 11px var(--pf-font-mono); }
+.pf-skip-plate .pl-hatch { stroke: var(--pf-skip-skipped); stroke-width: 2; }
+
+.pf-skip-plate .ob .hit { fill: transparent; stroke: transparent; }
+.pf-skip-plate .ob .focring,
+.pf-skip-plate .ob .selring,
+.pf-skip-plate .ob .tring,
+.pf-skip-plate .ob .tagn { display: none; }
+.pf-skip-plate .ob .shp { fill: var(--pf-skip-shape); stroke: var(--pf-skip-outline); stroke-width: 1.5; stroke-linejoin: round; }
+.pf-skip-plate .ob .bg { fill: var(--pf-skip-footer-bg); stroke: var(--pf-skip-outline); stroke-width: 1.5; }
+.pf-skip-plate .ob .bt {
+  fill: var(--pf-text-primary);
+  font: 700 10.5px var(--pf-font-sans, inherit);
+  font-variant-numeric: tabular-nums;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+.pf-skip-plate .ob.hov .shp { fill: var(--pf-skip-shape-hover); stroke: var(--pf-text-primary); stroke-width: 2; }
+.pf-skip-plate .ob.cur .shp { fill: color-mix(in srgb, var(--pf-success) 34%, transparent); stroke: var(--pf-success); stroke-width: 2.5; }
+.pf-skip-plate .ob.cur .bg { fill: var(--pf-success); stroke: var(--pf-success); }
+.pf-skip-plate .ob.cur .bt { fill: var(--pf-skip-on-mark); }
+.pf-skip-plate .ob.sel .shp { fill: color-mix(in srgb, var(--pf-info) 32%, transparent); stroke: var(--pf-info); stroke-width: 3; }
+.pf-skip-plate .ob.sel.cur .shp { fill: color-mix(in srgb, var(--pf-success) 34%, transparent); }
+.pf-skip-plate .ob.sel .bg { fill: var(--pf-info); stroke: var(--pf-info); }
+.pf-skip-plate .ob.sel .bt { fill: var(--pf-skip-on-mark); }
+.pf-skip-plate .ob.sel .selring { display: block; fill: none; stroke: var(--pf-info); stroke-width: 9; stroke-linejoin: round; opacity: 0.42; }
+.pf-skip-plate .ob.foc .focring { display: block; fill: none; stroke: var(--pf-accent); stroke-width: 15; stroke-linejoin: round; }
+.pf-skip-plate .ob.skp .shp { fill: var(--pf-skip-skipped-bg); stroke: var(--pf-skip-skipped); stroke-dasharray: 4 3; stroke-width: 1.5; }
+.pf-skip-plate .ob.skp .bg { fill: var(--pf-skip-skipped-bg); stroke: var(--pf-skip-skipped); stroke-dasharray: 3 2; }
+.pf-skip-plate .ob.skp .bt { fill: var(--pf-skip-skipped-text); }
+.pf-skip-plate .ob.small.sel .tring,
+.pf-skip-plate .ob.small.foc .tring,
+.pf-skip-plate .ob.small.hov .tring { display: block; fill: none; stroke-width: 2; }
+.pf-skip-plate .ob.small.sel .tring { stroke: var(--pf-info); }
+.pf-skip-plate .ob.small.hov .tring { stroke: var(--pf-text-primary); stroke-dasharray: 3 3; }
+.pf-skip-plate .ob.small.foc .tring { stroke: var(--pf-accent); stroke-width: 3; }
+.pf-skip-plate .ob.sel .tagn,
+.pf-skip-plate .ob.hov .tagn,
+.pf-skip-plate .ob.foc .tagn { display: block; }
+.pf-skip-plate .tagn rect { fill: var(--pf-info); }
+.pf-skip-plate .tagn text { fill: var(--pf-skip-on-mark); font: 700 11px var(--pf-font-sans, inherit); text-anchor: middle; dominant-baseline: central; }
+.pf-skip-plate .ob.hov:not(.sel) .tagn rect { fill: var(--pf-text-primary); }
+.pf-skip-plate .ob.dot.cur .shp { fill: var(--pf-success); stroke: var(--pf-success); }
+.pf-skip-plate .ob.dot.sel .shp { fill: var(--pf-info); stroke: var(--pf-text-primary); stroke-width: 2; }
+.pf-skip-plate .ob.dot.skp .shp { fill: var(--pf-skip-footer-bg); stroke: var(--pf-skip-skipped); }
+.pf-skip-plate .ob.dot.cur .bt,
+.pf-skip-plate .ob.dot.sel .bt { fill: var(--pf-skip-on-mark); }
+
+.pf-skip-plate .pill {
+  pointer-events: none;
+  transition: transform 200ms ease;
+}
+.pf-skip-plate .pill rect { fill: var(--pf-success); }
+.pf-skip-plate .pill text { fill: var(--pf-skip-on-mark); font: 700 11.5px var(--pf-font-sans, inherit); dominant-baseline: central; }
+.pf-skip-plate .pill line { stroke: var(--pf-success); stroke-width: 2; }
+.pf-skip-plate .pill--stale rect { fill: var(--pf-skip-footer-bg); stroke: var(--pf-warning); stroke-dasharray: 3 3; stroke-width: 1.5; }
+.pf-skip-plate .pill--stale text { fill: var(--pf-warning-fg, var(--pf-warning)); }
+.pf-skip-plate .pill--stale line { stroke: var(--pf-warning); stroke-dasharray: 2 2; }
+
+.pf-skip-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  margin-top: 2px;
+  color: var(--pf-text-secondary);
+  font-size: 12px;
+}
+
+.pf-skip-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pf-skip-legend i {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font: 700 9px var(--pf-font-sans, inherit);
+  font-style: normal;
+}
+
+.pf-skip-legend .cur { background: var(--pf-success); color: var(--pf-skip-on-mark); }
+.pf-skip-legend .sel { background: var(--pf-info); color: var(--pf-skip-on-mark); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pf-info) 35%, transparent); }
+.pf-skip-legend .skp { border: 1px dashed var(--pf-skip-skipped); background: var(--pf-skip-skipped-bg); color: var(--pf-skip-skipped-text); }
+
+/* ---------- object list (listbox) ---------- */
+
+.pf-skip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: var(--pf-skip-plate);
+  margin: 0;
+  padding: 5px;
+  overflow: auto;
+  list-style: none;
+}
+
+.pf-skip--names .pf-skip-list {
+  max-height: none;
+}
+
+.pf-skip-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px 26px minmax(0, 1fr) 112px;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 1px solid var(--pf-border);
+  border-radius: var(--pf-radius-md);
+  background: var(--pf-bg-1);
+  cursor: pointer;
+}
+
+.pf-skip--names .pf-skip-row {
+  min-height: 56px;
+}
+
+.pf-skip-row:focus-visible {
+  outline: 2px solid var(--pf-accent);
+  outline-offset: 2px;
+}
+
+.pf-skip-radio {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--pf-skip-outline);
+  border-radius: 50%;
+}
+
+.pf-skip-num {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1.5px solid var(--pf-skip-outline);
+  border-radius: 50%;
+  background: var(--pf-skip-footer-bg);
+  color: var(--pf-text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-skip-name {
+  display: flex;
+  min-width: 0;
+  color: var(--pf-text-primary);
+  font: 600 13px var(--pf-font-mono);
+}
+
+.pf-skip-name-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-skip-name-tail {
+  flex: none;
+  white-space: pre;
+}
+
+.pf-skip-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-self: end;
+  gap: 6px;
+  padding: 1px 10px;
+  border: 1px solid var(--pf-border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pf-skip-chip .pf-skip-icon {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  stroke: none;
+}
+
+.pf-skip-row--hover {
+  border-color: var(--pf-border-strong, var(--pf-border));
+  background: color-mix(in srgb, var(--pf-info) 8%, var(--pf-bg-1));
+}
+
+.pf-skip-row--current .pf-skip-chip {
+  border-color: var(--pf-success);
+  background: color-mix(in srgb, var(--pf-success) 12%, transparent);
+  color: var(--pf-success);
+}
+
+.pf-skip-row--current .pf-skip-num {
+  border-color: var(--pf-success);
+  background: var(--pf-success);
+  color: var(--pf-skip-on-mark);
+}
+
+.pf-skip-list--stale .pf-skip-row--current .pf-skip-chip {
+  border-style: dashed;
+  border-color: var(--pf-warning);
+  background: none;
+  color: var(--pf-warning);
+}
+
+.pf-skip-row--selected {
+  border-color: var(--pf-info);
+  background: color-mix(in srgb, var(--pf-info) 12%, var(--pf-bg-1));
+  box-shadow: inset 0 0 0 1px var(--pf-info);
+}
+
+.pf-skip-row--selected .pf-skip-radio {
+  border-color: var(--pf-info);
+}
+
+.pf-skip-row--selected .pf-skip-radio::after {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pf-info);
+  content: '';
+}
+
+.pf-skip-row--selected .pf-skip-num {
+  border-color: var(--pf-info);
+  background: var(--pf-info);
+  color: var(--pf-skip-on-mark);
+}
+
+.pf-skip-row--skipped {
+  background: var(--pf-skip-footer-bg);
+  color: var(--pf-skip-skipped-text);
+  cursor: not-allowed;
+}
+
+.pf-skip-row--skipped .pf-skip-radio {
+  border: 1.5px dashed var(--pf-skip-skipped);
+}
+
+.pf-skip-row--skipped .pf-skip-num {
+  border: 1.5px dashed var(--pf-skip-skipped);
+  background: var(--pf-skip-skipped-bg);
+  color: var(--pf-skip-skipped-text);
+}
+
+.pf-skip-row--skipped .pf-skip-name,
+.pf-skip-row--skipped .pf-skip-chip {
+  color: var(--pf-skip-skipped-text);
+}
+
+/* ---------- footer ---------- */
+
+.pf-skip-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 20px;
+  min-height: 116px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--pf-border);
+  border-radius: 0 0 var(--pf-radius-md) var(--pf-radius-md);
+  background: var(--pf-skip-footer-bg);
+}
+
+.pf-skip-message {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pf-skip-message--hint {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  color: var(--pf-text-secondary);
+}
+
+.pf-skip-message--notice {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--pf-warning-fg, var(--pf-text-primary));
+}
+
+.pf-skip-message--notice > .pf-skip-icon {
+  margin-top: 2px;
+  color: var(--pf-warning);
+}
+
+.pf-skip-question {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.pf-skip-message--notice .pf-skip-question {
+  font-size: 15px;
+}
+
+.pf-skip-question-name {
+  color: var(--pf-text-primary);
+  font-family: var(--pf-font-mono);
+  font-size: 15px;
+}
+
+.pf-skip-secondary {
+  color: var(--pf-text-secondary);
+  font-size: 13px;
+}
+
+.pf-skip-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 2px 0;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--pf-warning) 55%, transparent);
+  border-radius: var(--pf-radius-sm);
+  background: color-mix(in srgb, var(--pf-warning) 14%, transparent);
+  color: var(--pf-warning-fg, var(--pf-text-primary));
+  font-size: 13px;
+}
+
+.pf-skip-warning > .pf-skip-icon {
+  margin-top: 1px;
+  color: var(--pf-warning);
+}
+
+.pf-skip-warning .pf-skip-chipnote {
+  flex: none;
+  margin-left: auto;
+}
+
+.pf-skip-buttons {
+  display: flex;
+  flex: none;
+  gap: 10px;
+}
+
+.pf-skip-buttons > button {
+  min-height: 44px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+
+.pf-skip-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---------- narrower screens: plate above the list ---------- */
+
+@media (max-width: 899px) {
+  .pf-skip-body {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pf-skip-platecol {
+    width: 100%;
+    align-items: center;
+  }
+
+  .pf-skip-platecol > .pf-skip-sectionhead,
+  .pf-skip-platecol > .pf-skip-legend {
+    align-self: stretch;
+  }
+
+  .pf-skip-list {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+/* ---------- phone: full screen, footer pinned ---------- */
+
+@media (max-width: 639px) {
+  .pf-skip-backdrop {
+    padding: 0;
+  }
+
+  .pf-skip,
+  .pf-skip--names {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .pf-skip-header {
+    min-height: 56px;
+    padding: 6px 4px 6px 16px;
+  }
+
+  .pf-skip-body {
+    gap: 6px;
+    padding: 4px 16px 8px;
+  }
+
+  .pf-skip-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    min-height: 0;
+    padding: 12px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    border-radius: 0;
+    box-shadow: 0 -14px 14px -6px var(--pf-skip-footer-bg);
+  }
+
+  .pf-skip-buttons > button {
+    flex: 1;
+    min-height: 48px;
+  }
+
+  .pf-skip-question {
+    font-size: 16px;
+  }
+
+  .pf-skip-row {
+    grid-template-columns: 20px 26px minmax(0, 1fr) 22px;
+    gap: 8px;
+    padding: 0 10px;
+  }
+
+  .pf-skip-chip {
+    justify-content: center;
+    width: 22px;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  .pf-skip-row--current .pf-skip-chip,
+  .pf-skip-list--stale .pf-skip-row--current .pf-skip-chip {
+    border: 0;
+    background: none;
+  }
+
+  .pf-skip-chip-text {
+    display: none;
+  }
+
+  .pf-skip-row--skipped .pf-skip-chip {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-skip-plate .pill {
+    transition: none;
+  }
+}

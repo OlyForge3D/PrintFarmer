@@ -65,6 +65,9 @@ export function useLivePrintJobObjects(printerId: string, enabled: boolean): boo
     const key = queryKeys.printJobObjects(printerId);
     connectedRef.current = printerSignalRService.isConnected;
     setLive(connectedRef.current);
+    // Events go to the printer's group. The service keeps desired groups across reconnects; like the
+    // runtime-factors hook this never unsubscribes, because the dashboard may share the subscription.
+    printerSignalRService.subscribeToPrinter(printerId).catch(() => undefined);
     const unsubscribeUpdates = printerSignalRService.onPrintObjectsUpdated(event => {
       if (event.printerId !== printerId) {
         return;

@@ -1,26 +1,41 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Modal } from '@/common/components/modals/Modal';
-import { Button, Select } from '@/common/components/ui';
+import { Button } from '@/common/components/ui';
 import { queryKeys, usePrintJobObjects } from '@/common/hooks/useApi';
 import { mutationErrorMessage } from '@/common/utils/mutationError';
 import { apiClient } from '@/services/api';
 import type { Printer, PrintJobObjectListDto } from '@/types/api';
+import { useLivePrintJobObjects } from '../../hooks/useLivePrintJobObjects';
+import { SkipObjectDialog } from './SkipObjectDialog';
 
-/** Mounted for the current printer/job only; losing eligibility discards any unconfirmed choice. */
-export function FocusSkipObject({ printer, blockedReason }: { printer: Printer; blockedReason?: string }) {
+export interface SkipObjectEntryProps {
+  printer: Printer;
+  /** Why skipping is unavailable (permission, support, eligibility). The dialog never opens then. */
+  blockedReason?: string;
+  /** Show "8 objects · 1 skipped" above the button (details sidebar and detailed card). */
+  showCounts?: boolean;
+}
+
+const PRINT_CHANGED = 'The print changed. Nothing was skipped.';
+
+/**
+ * The one "Skip object…" entry point (Focus, details sidebar, detailed card): button, reason when it
+ * is unavailable, and the plate-map dialog. Nothing is sent until the dialog's confirmation, and an
+ * open dialog closes without sending if the job or the printer's eligibility changes.
+ */
+export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: SkipObjectEntryProps) {
   const reasonId = useId();
-  const selectId = useId();
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState('');
+  const [openFor, setOpenFor] = useState<string | null>(null);
   const lock = useRef(false);
   const client = useQueryClient();
+  const enabled = !blockedReason;
   const list = usePrintJobObjects(printer.id, {
-    enabled: !blockedReason,
+    enabled,
     staleTime: 0,
     refetchOnMount: 'always',
   });
+  const live = useLivePrintJobObjects(printer.id, enabled);
   const data = list.data;
   const sameJob = data?.printerId === printer.id && !!data.jobName &&
     (data.jobName === printer.jobName || data.jobName === printer.fileName);
@@ -52,46 +67,53 @@ export function FocusSkipObject({ printer, blockedReason }: { printer: Printer; 
     onSettled: () => { lock.current = false; },
   });
 
-  // Never carry consent past a withdrawn capability, object or job identity.
-  if (open && (blockedReason || !sameJob || (name && !choices.some(obj => obj.name === name)))) {
-    setOpen(false);
-    setName('');
+  const [printChanged, setPrintChanged] = useState(0);
+  // Never carry a choice past a withdrawn capability or a different job.
+  if (openFor === printer.id && (blockedReason || !sameJob)) {
+    setOpenFor(null);
+    setPrintChanged(count => count + 1);
   }
-  const canConfirm = open && !reason && !mutation.isPending && choices.some(obj => obj.name === name);
-  function confirm() {
-    if (!canConfirm || lock.current) return;
+  const open = openFor === printer.id;
+  useEffect(() => {
+    if (printChanged > 0) toast.warning(PRINT_CHANGED, { id: `skip-object-changed-${printer.id}` });
+  }, [printChanged, printer.id]);
+
+  function confirm(name: string) {
+    if (lock.current || mutation.isPending || blockedReason || !sameJob || !choices.some(obj => obj.name === name)) return;
     lock.current = true;
-    setOpen(false);
-    setName('');
+    setOpenFor(null);
     mutation.mutate(name);
   }
 
+  const skippedCount = sameJob ? data.objects.length - choices.length : 0;
+  const counts = sameJob && data.objects.length > 0
+    ? `${data.objects.length} ${data.objects.length === 1 ? 'object' : 'objects'}${skippedCount ? ` · ${skippedCount} skipped` : ''}`
+    : null;
+
   return (
     <div>
+      {showCounts && counts && <p className="mb-2 text-sm text-pf-text-secondary" data-testid="skip-object-counts">{counts}</p>}
       <Button type="button" variant="secondary" className="min-h-11 w-full justify-start"
         aria-haspopup="dialog" disabled={!!reason || mutation.isPending} explainedDisabled
-        aria-describedby={reason ? reasonId : undefined} onClick={() => { setName(''); setOpen(true); }}>
+        aria-describedby={reason ? reasonId : undefined} onClick={() => setOpenFor(printer.id)}>
         Skip object…
       </Button>
       {reason && <p id={reasonId} className="mt-1 text-xs text-pf-text-secondary">{reason}</p>}
       {list.isError && !blockedReason && (
         <Button type="button" size="sm" variant="link" onClick={() => void list.refetch()}>Retry loading objects</Button>
       )}
-      <Modal isOpen={open} onClose={() => setOpen(false)} title="Skip print object?" size="sm" footer={(
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="secondary" className="min-h-11" onClick={() => setOpen(false)}>Keep printing</Button>
-          <Button type="button" variant="danger" className="min-h-11" disabled={!canConfirm} onClick={confirm}>Skip object</Button>
-        </div>
-      )}>
-        <label htmlFor={selectId} className="mb-2 block text-sm">Object to skip on {printer.name}</label>
-        <Select id={selectId} value={name} onChange={event => setName(event.target.value)}>
-          <option value="" disabled>Choose an object</option>
-          {choices.map(obj => <option key={obj.name} value={obj.name}>{obj.name}{obj.isCurrent ? ' (printing)' : ''}</option>)}
-        </Select>
-        <p className="mt-3 break-words text-sm text-pf-text-secondary">
-          {name ? `Skip "${name}" in ${data?.jobName}? ` : ''}The remaining objects will keep printing. This cannot be undone.
-        </p>
-      </Modal>
+      {open && data && (
+        <SkipObjectDialog
+          printerName={printer.name}
+          fileName={data.jobName ?? printer.fileName}
+          objects={data.objects}
+          printableArea={data.printableArea?.polygon}
+          live={live}
+          paused={(printer.state ?? '').toLowerCase() === 'paused'}
+          onClose={() => setOpenFor(null)}
+          onConfirm={confirm}
+        />
+      )}
     </div>
   );
 }
