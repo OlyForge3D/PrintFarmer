@@ -373,8 +373,10 @@ internal static class MoonrakerSensorMapper
 /// </summary>
 internal sealed class MoonrakerSensorTracker
 {
+    private const double TemperatureSampleSeconds = 5;
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private (double EventTime, DateTime Utc, double SampleTime)? _subscription;
     private Dictionary<string, MoonrakerSectionSettings> _settings = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string>? _discovered;
     private string? _activeExtruderId;
@@ -415,6 +417,7 @@ internal sealed class MoonrakerSensorTracker
         lock (_gate)
         {
             _discovered = new HashSet<string>(objectNames, StringComparer.Ordinal);
+            _subscription = null;
             _settings.Clear();
             _activeExtruderId = null;
             _activeExtruderReported = false;
@@ -425,9 +428,24 @@ internal sealed class MoonrakerSensorTracker
         }
     }
 
+    private bool ConfirmTemperatures(DateTime observedAtUtc)
+    {
+        // An advancing delta confirms unchanged fields in this subscription. Sample
+        // the display at a bounded rate; never re-date explicit safety evidence.
+        bool changed = false;
+        foreach (Entry sensor in _entries.Values.Where(static entry =>
+            entry.Available && entry.Values.TryGetValue("temperature", out PrinterSensorValue value) && value.IsNumber))
+        {
+            sensor.LastUpdated = observedAtUtc;
+            changed = true;
+        }
+
+        return changed;
+    }
+
     /// <summary>Merges one Moonraker status payload (full or partial) into the tracked sensors.</summary>
-    /// <returns>True when any sensor-relevant object was present.</returns>
-    public bool Apply(JsonElement status, DateTime nowUtc)
+    /// <returns>True when a sensor was updated or confirmed.</returns>
+    public bool Apply(JsonElement status, DateTime nowUtc, double? eventTime = null, bool subscriptionSnapshot = false)
     {
         if (status.ValueKind != JsonValueKind.Object)
         {
@@ -437,6 +455,37 @@ internal sealed class MoonrakerSensorTracker
         lock (_gate)
         {
             bool changed = false;
+            if (eventTime is double seconds && _discovered is not null && _subscription is { } previous)
+            {
+                if (seconds <= previous.EventTime)
+                {
+                    return false;
+                }
+
+                // Klipper eventtime is monotonic seconds, not Unix time. A queued frame
+                // cannot advance the source clock by more than its elapsed event time.
+                double elapsed = seconds - previous.EventTime;
+                if (elapsed < (nowUtc - previous.Utc).TotalSeconds)
+                {
+                    nowUtc = previous.Utc.AddSeconds(elapsed);
+                }
+
+                double sampleTime = previous.SampleTime;
+                if (seconds - sampleTime >= TemperatureSampleSeconds &&
+                    status.EnumerateObject().Any(p => _discovered.Contains(p.Name) &&
+                        p.Value.ValueKind == JsonValueKind.Object && p.Value.EnumerateObject().Any()))
+                {
+                    changed = ConfirmTemperatures(nowUtc);
+                    sampleTime = seconds;
+                }
+
+                _subscription = (seconds, nowUtc, sampleTime);
+            }
+            else if (subscriptionSnapshot && eventTime.HasValue && _discovered is not null)
+            {
+                _subscription = (eventTime.Value, nowUtc, eventTime.Value);
+            }
+
             if (status.TryGetProperty("toolhead", out JsonElement toolhead) &&
                 toolhead.ValueKind == JsonValueKind.Object &&
                 toolhead.TryGetProperty("extruder", out JsonElement active))
@@ -477,6 +526,13 @@ internal sealed class MoonrakerSensorTracker
                     _entries[property.Name] = entry;
                 }
 
+                if (!entry.Available)
+                {
+                    // Preserve disconnected readings only until this object reappears.
+                    entry.Values.Clear();
+                    entry.ObservedAt.Clear();
+                }
+
                 foreach (MoonrakerSensorMapper.FieldMapping field in MoonrakerSensorMapper.FieldsFor(type))
                 {
                     if (!property.Value.TryGetProperty(field.Field, out JsonElement value))
@@ -502,7 +558,11 @@ internal sealed class MoonrakerSensorTracker
                 }
 
                 entry.Available = true;
-                entry.LastUpdated = nowUtc;
+                if (!entry.Values.ContainsKey("temperature") || property.Value.TryGetProperty("temperature", out _))
+                {
+                    entry.LastUpdated = nowUtc;
+                }
+
                 changed = true;
             }
 
@@ -517,6 +577,7 @@ internal sealed class MoonrakerSensorTracker
         lock (_gate)
         {
             bool changed = _settings.Count > 0;
+            _subscription = null;
             _settings.Clear();
             foreach (Entry entry in _entries.Values.Where(entry => entry.Available))
             {
@@ -665,7 +726,7 @@ internal sealed class MoonrakerSensorTracker
             FanRole = role,
             Readings = readings,
             Available = entry.Available,
-            LastUpdated = entry.ObservedAt.TryGetValue("temperature", out DateTime temperatureAt) ? temperatureAt : entry.LastUpdated,
+            LastUpdated = entry.LastUpdated,
             Writable = MoonrakerSensorMapper.GetWritable(entry.ObjectName, _settings),
         };
     }
