@@ -1426,6 +1426,38 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try capture("34-first-server")
     }
 
+    // Diagnostic only (diag/pr3730-first-server-clipping): native .all audit with no handler.
+    private func runNativeFirstServerAudit(_ size: String) throws {
+        captureContentSize = size
+        relaunchCatalogRoot("first-server")
+        XCTAssertTrue(app.staticTexts["Add Your First Server"].waitForExistence(timeout: 10))
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "diag-hierarchy-\(size)"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "diag-pre-audit-\(size)"
+        shot.lifetime = .keepAlways
+        add(shot)
+        try app.performAccessibilityAudit(for: .all)
+    }
+
+    func testDiagnosticNativeAuditLarge() throws {
+        try runNativeFirstServerAudit("UICTContentSizeCategoryL")
+    }
+
+    func testDiagnosticNativeAuditAccessibilityXL() throws {
+        try runNativeFirstServerAudit("UICTContentSizeCategoryAccessibilityXL")
+    }
+
+    func testDiagnosticNativeAuditAccessibilityXXL() throws {
+        try runNativeFirstServerAudit("UICTContentSizeCategoryAccessibilityXXL")
+    }
+
+    func testDiagnosticNativeAuditAccessibilityXXXL() throws {
+        try runNativeFirstServerAudit("UICTContentSizeCategoryAccessibilityXXXL")
+    }
+
     func testFirstServerAtLargestText() {
         captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
         relaunchCatalogRoot("first-server")

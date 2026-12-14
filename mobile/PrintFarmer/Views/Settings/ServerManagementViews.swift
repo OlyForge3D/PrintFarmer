@@ -325,10 +325,7 @@ struct ServerEditorView: View {
             } header: {
                 Text("Server")
             } footer: {
-                if let error = viewModel.formValidationError {
-                    Text(error)
-                        .foregroundStyle(Color.pfError)
-                } else {
+                if viewModel.formValidationError == nil {
                     Text("Example: https://print.example.com")
                         .fixedSize(horizontal: false, vertical: true)
                     if let normalized = viewModel.normalizedURLString {
@@ -402,27 +399,36 @@ struct ServerEditorView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button {
-                focusedField = nil
-                saveTask?.cancel()
-                saveTask = Task {
-                    if await viewModel.save() {
-                        dismiss()
-                    }
+            VStack(alignment: .leading, spacing: 12) {
+                if let error = viewModel.formValidationError {
+                    Text(error)
+                        .font(.body)
+                        .foregroundStyle(Color.pfError)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("serverValidationError")
                 }
-            } label: {
-                Text("Save")
-                    .font(.body.weight(.semibold))
-                    .fullWidthActionButton(prominence: .prominent)
-                    .foregroundStyle(viewModel.canSave ? Color.white : Color.pfTextSecondary)
-                    .background(
-                        viewModel.canSave ? Color.pfButtonPrimary : Color.pfBackgroundTertiary,
-                        in: RoundedRectangle(cornerRadius: 10)
-                    )
+                Button {
+                    focusedField = nil
+                    saveTask?.cancel()
+                    saveTask = Task {
+                        if await viewModel.save() {
+                            dismiss()
+                        }
+                    }
+                } label: {
+                    Text("Save")
+                        .font(.body.weight(.semibold))
+                        .fullWidthActionButton(prominence: .prominent)
+                        .foregroundStyle(viewModel.canSave ? Color.white : Color.pfTextSecondary)
+                        .background(
+                            viewModel.canSave ? Color.pfButtonPrimary : Color.pfBackgroundTertiary,
+                            in: RoundedRectangle(cornerRadius: 10)
+                        )
+                }
+                .buttonStyle(ServerSaveButtonStyle())
+                .disabled(!viewModel.canSave)
+                .accessibilityIdentifier("saveServerButton")
             }
-            .buttonStyle(ServerSaveButtonStyle())
-            .disabled(!viewModel.canSave)
-            .accessibilityIdentifier("saveServerButton")
             .padding()
             .background(Color.pfBackground)
         }
