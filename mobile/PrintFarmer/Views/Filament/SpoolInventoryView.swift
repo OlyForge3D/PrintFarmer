@@ -101,7 +101,7 @@ struct SpoolInventoryView: View {
                     Text(error)
                 }
             }
-            .sheet(isPresented: $showAddSpool) {
+            .iPadFullScreenSheet(isPresented: $showAddSpool) {
                 AddSpoolView()
                     .onDisappear {
                         let task = Task { await viewModel.loadSpools() }

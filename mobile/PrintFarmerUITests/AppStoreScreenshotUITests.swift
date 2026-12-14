@@ -1288,6 +1288,41 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try capture("13-add-spool")
     }
 
+    func testAddSpoolSaveAndCancelLifecycle() throws {
+        relaunchAppForTest(additionalArguments: ["--uitesting-add-spool-lifecycle"])
+        try openFilament()
+        let allFilter = app.buttons["inventory.filter.all"]
+        XCTAssertEqual(allFilter.label, "All 8")
+        try tapRequired(app.buttons["inventory.addSpool"])
+        try tapRequired(app.buttons["addSpool.cancel"])
+        XCTAssertFalse(app.staticTexts["addSpool.title"].waitForExistence(timeout: 2))
+        XCTAssertEqual(allFilter.label, "All 8")
+
+        try tapRequired(app.buttons["inventory.addSpool"])
+        let picker = app.buttons["addSpool.filament"]
+        try tapRequired(picker)
+        let filament = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "#1 · Prusament PLA")
+        ).firstMatch
+        try tapRequired(filament)
+        if filament.waitForExistence(timeout: 2) {
+            XCTAssertTrue(filament.isSelected)
+            app.navigationBars["Existing Filament"].buttons["BackButton"].tap()
+        }
+        try require(picker)
+        XCTAssertTrue((picker.value as? String)?.contains("Prusament PLA") == true)
+        let save = app.buttons["addSpool.save"]
+        try tapRequired(save)
+        XCTAssertFalse(app.staticTexts["addSpool.title"].waitForExistence(timeout: 5))
+        let countUpdated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "All 9"), object: allFilter)
+        XCTAssertEqual(XCTWaiter.wait(for: [countUpdated], timeout: 10), .completed)
+        let created = app.descendants(matching: .any)["inventory.spool.9001"]
+        let inventory = app.collectionViews["inventory.spoolList"]
+        for _ in 0..<8 where !created.exists { inventory.swipeUp() }
+        try require(created)
+        XCTAssertTrue(created.label.contains("Prusament PLA"))
+    }
+
     func testAddSpoolAtLargestText() throws {
         try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
         try openFilament()

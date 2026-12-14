@@ -572,6 +572,9 @@ enum UITestBootstrap {
             services.spoolService = DemoSpoolService(
                 spoolOverrides: spoolOverrides
             )
+            if arguments.contains("--uitesting-add-spool-lifecycle") {
+                services.spoolService = UITestSpoolCreationService(base: services.spoolService)
+            }
             services.signalRService = DemoSignalRService(simulatesProgress: false)
             services.filamentCoverageService = StubFilamentCoverageService(
                 fleet: Self.issue3259VisualAcceptanceCoverage()
@@ -3040,6 +3043,62 @@ enum UITestBootstrap {
 }
 
 #if DEBUG
+private actor UITestSpoolCreationService: SpoolServiceProtocol {
+    private let base: any SpoolServiceProtocol
+    private var created: [SpoolmanSpool] = []
+
+    init(base: any SpoolServiceProtocol) {
+        self.base = base
+    }
+
+    func listSpools(limit: Int, offset: Int, search: String?, material: String?, vendor: String?) async throws -> SpoolmanPagedResult<SpoolmanSpool> {
+        let initial = try await base.listSpools(limit: 500, offset: 0, search: search, material: material, vendor: vendor)
+        guard initial.totalCount == initial.items.count else {
+            throw ServiceError.notImplemented("UI-test spool fixture exceeded its page")
+        }
+        let added = created.filter { spool in
+            if let search, !search.isEmpty, !spool.name.localizedCaseInsensitiveContains(search) { return false }
+            if let material, !material.isEmpty, spool.material != material { return false }
+            if let vendor, !vendor.isEmpty, spool.vendor != vendor { return false }
+            return true
+        }
+        let items = initial.items + added
+        return SpoolmanPagedResult(items: Array(items.dropFirst(offset).prefix(limit)), totalCount: items.count)
+    }
+
+    func createSpool(_ request: SpoolmanSpoolRequest) async throws -> SpoolmanSpool {
+        guard let id = request.filamentId,
+              let filament = try await base.listFilaments().first(where: { $0.id == id }) else {
+            throw ServiceError.notImplemented("Unknown UI-test filament")
+        }
+        let spool = SpoolmanSpool(
+            id: 9001 + created.count, filamentId: id, name: filament.name ?? "Filament",
+            material: filament.material ?? "", colorHex: filament.colorHex, inUse: false,
+            filamentName: filament.name, vendor: filament.vendor, registeredAt: nil,
+            firstUsedAt: nil, lastUsedAt: nil, remainingWeightG: request.remainingWeight,
+            initialWeightG: request.initialWeight, usedWeightG: nil, spoolWeightG: request.spoolWeight,
+            remainingLengthMm: nil, usedLengthMm: nil, location: request.location,
+            lotNumber: request.lotNumber, archived: request.archived, price: request.price,
+            comment: request.comment, hasNfcTag: request.hasNfcTag, usedPercent: nil, remainingPercent: nil
+        )
+        created.append(spool)
+        return spool
+    }
+
+    func updateSpool(id: Int, _ request: SpoolmanSpoolRequest) async throws -> SpoolmanSpool { try await base.updateSpool(id: id, request) }
+    func deleteSpool(id: Int) async throws { try await base.deleteSpool(id: id) }
+    func listFilaments() async throws -> [SpoolmanFilament] { try await base.listFilaments() }
+    func createFilament(_ request: SpoolmanFilamentRequest) async throws -> SpoolmanFilament { try await base.createFilament(request) }
+    func listVendors() async throws -> [SpoolmanVendor] { try await base.listVendors() }
+    func listMaterials() async throws -> [SpoolmanMaterial] { try await base.listMaterials() }
+    func listAvailableMaterials() async throws -> [String] { try await base.listAvailableMaterials() }
+    func scanTag(uid: String, format: String?, payloadB64: String?) async throws -> SpoolmanTagScanResponse {
+        try await base.scanTag(uid: uid, format: format, payloadB64: payloadB64)
+    }
+    func linkTag(uid: String, toSpoolID spoolID: Int) async throws { try await base.linkTag(uid: uid, toSpoolID: spoolID) }
+    func unlinkTag(uid: String, fromSpoolID spoolID: Int) async throws { try await base.unlinkTag(uid: uid, fromSpoolID: spoolID) }
+}
+
 enum UITestSheetLifecycleProbe {
     nonisolated static var isEnabled: Bool {
         CommandLine.arguments.contains("--uitesting")
