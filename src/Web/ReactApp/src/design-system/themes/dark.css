@@ -215,5 +215,6 @@
 /* Dark body font override */
 body[data-theme="dark"],
 html[data-theme="dark"] body {
+  /* impeccable-disable-next-line overused-font -- Existing default app face since before the design gate; changing the product typeface is out of scope here. */
   font-family: 'Inter', 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
 }

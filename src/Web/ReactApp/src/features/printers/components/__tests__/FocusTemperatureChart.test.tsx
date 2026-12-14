@@ -123,7 +123,7 @@ describe('FocusTemperatureChart', () => {
     rerender(view(model.end + 45_000));
     expect(container.querySelectorAll('[data-end-label]')).toHaveLength(0);
     expect(within(screen.getByRole('img')).queryByText('Now')).not.toBeInTheDocument();
-    expect(screen.getByRole('img')).toHaveAccessibleName(/Hotend: last reported 248 degrees Celsius at .*, no longer current\./);
+    expect(screen.getByRole('img')).toHaveAccessibleName(/Hotend: last reported 248\.0 degrees Celsius at .*, no longer current\./);
   });
 
   it('announces a target of zero as off, and keeps "no target reported" for a heater that reports none', () => {

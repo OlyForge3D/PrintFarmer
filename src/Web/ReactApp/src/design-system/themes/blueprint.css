@@ -267,6 +267,7 @@ html[data-theme="blueprint"] body {
 
 /* Blueprint grid overlay (opt-in via .blueprint-grid on body/container) */
 @media (prefers-reduced-motion: no-preference) {
+  /* impeccable-disable-next-line codex-grid-background -- Existing opt-in drafting-paper grid that defines the Blueprint theme; the rule reserves grids for blueprint surfaces. */
   .blueprint-grid {
     background-image:
       linear-gradient(rgba(56, 189, 248, 0.06) 1px, transparent 1px),

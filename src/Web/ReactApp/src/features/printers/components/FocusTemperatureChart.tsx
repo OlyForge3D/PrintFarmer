@@ -30,7 +30,7 @@ function describe(model: FocusChartModel, reference: number) {
   const gaps = model.gaps.map(gap => `${gap.offline ? 'Printer offline' : 'No data'} between ${clock.format(gap.start)} and ${clock.format(gap.end)}.`);
   const readings = model.series.map(({ label, latest }) => {
     if (reference - latest.at > PRINTER_TEMPERATURE_STALE_AFTER_MS) {
-      return `${label}: last reported ${degreesCelsius(latest.temperature)} at ${clock.format(latest.at)}, no longer current.`;
+      return `${label}: last reported ${latest.temperature.toFixed(1)} degrees Celsius at ${clock.format(latest.at)}, no longer current.`;
     }
     const target = latest.target === null ? 'no target reported'
       : latest.target > 0 ? `target ${degreesCelsius(latest.target)}` : `target 0 degrees Celsius, heater off`;
