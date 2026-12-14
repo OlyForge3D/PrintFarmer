@@ -145,7 +145,7 @@ struct PrinterDetailView: View {
 
     private var finalContent: some View {
         lifecycleContent
-            .sheet(isPresented: $viewModel.showSpoolPicker) {
+            .iPadFullScreenSheet(isPresented: $viewModel.showSpoolPicker) {
                 SpoolPickerView { spool in
                     let task = Task {
                         if let target = guidedSwapTarget {
@@ -343,6 +343,19 @@ struct PrinterDetailView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("printer.detail.farm")
+
+            #if DEBUG
+            if UITestSheetLifecycleProbe.isEnabled {
+                Button("Diagnostic guided swap") {
+                    router.pendingFilamentSwap = .init(
+                        printerId: printerId, toolheadIndex: 0, jobId: nil
+                    )
+                    let task = Task { await consumePendingRouterIntents() }
+                    activeTasks.append(task)
+                }
+                .accessibilityIdentifier("diagnostic.guided.swap")
+            }
+            #endif
 
             if !dynamicTypeSize.isAccessibilitySize {
                 Spacer(minLength: 0)

@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import CryptoKit
+import notify
 
 private struct ScreenshotPixelRect: Equatable {
     let x: Int
@@ -112,6 +113,223 @@ private struct ScreenshotPixelBuffer {
             }
         }
         return false
+    }
+}
+
+@MainActor
+final class SheetLifecycleInteractionUITests: ScreenshotCaptureUITestCase {
+    nonisolated(unsafe) private var probeTokens: [String: Int32] = [:]
+    private let printerID = "10000000-0001-0000-0000-000000000001"
+
+    override var additionalLaunchArguments: [String] {
+        super.additionalLaunchArguments + ["--uitesting-sheet-lifecycle"]
+    }
+
+    override func setUp() {
+        for name in ["printer-active", "picker-active", "qr-callback", "auto-selected",
+                     "printer-deactivations", "picker-deactivations", "qr-callback-active",
+                     "request-count", "active-spool", "bound-spool", "bound-toolhead", "response-status",
+                     "parts-load"] {
+            var token: Int32 = NOTIFY_TOKEN_INVALID
+            XCTAssertEqual(
+                notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.\(name)", &token),
+                UInt32(NOTIFY_STATUS_OK)
+            )
+            probeTokens[name] = token
+            XCTAssertEqual(notify_set_state(token, 0), UInt32(NOTIFY_STATUS_OK))
+        }
+        super.setUp()
+    }
+
+    override func tearDown() {
+        for token in probeTokens.values { notify_cancel(token) }
+        probeTokens.removeAll()
+        super.tearDown()
+    }
+
+    func testManualSpoolSelectionCommitsRequestAndUpdatesPrinter() throws {
+        continueAfterFailure = true
+        try openPicker()
+        recordStage("picker-presented")
+        try tap(app.buttons["spoolPicker.material.PETG"])
+        try tap(app.buttons["spoolPicker.spool.3"])
+        assertCommitted(operation: "active-spool")
+    }
+
+    func testGuidedSwapCommitsToolheadBindAndUpdatesPrinter() throws {
+        continueAfterFailure = true
+        try openPrinter()
+        recordStage("before-guided-swap")
+        try tap(app.buttons["diagnostic.guided.swap"])
+        try require(app.navigationBars["Select Material"])
+        recordStage("guided-picker-presented")
+        XCTAssertEqual(probe("picker-active"), 2)
+        try tap(app.buttons["spoolPicker.material.PETG"])
+        try tap(app.buttons["spoolPicker.spool.3"])
+        assertCommitted(operation: "bound-spool")
+        XCTAssertEqual(probe("bound-toolhead"), 1, "Encoded toolhead index must be zero plus one.")
+    }
+
+    func testQRScanAutoSelectCommitsRequestAndUpdatesPrinter() throws {
+        continueAfterFailure = true
+        try openPicker()
+        try tap(app.buttons["Scan QR code"])
+        try require(app.buttons["diagnostic.qr.spool"])
+        recordStage("qr-presented")
+        try tap(app.buttons["diagnostic.qr.spool"])
+        assertCommitted(operation: "active-spool")
+        XCTAssertEqual(probe("qr-callback"), 3, "The real QR onScan callback must receive spool ID 3.")
+        XCTAssertEqual(probe("auto-selected"), 3, "QR lookup must reach the picker's real onAutoSelect closure.")
+        XCTAssertEqual(probe("qr-callback-active"), 2, "The picker must remain active during the QR callback.")
+    }
+
+    func testCancellingQRAndPickerDoesNotChangePrinter() throws {
+        try openPicker()
+        try tap(app.buttons["Scan QR code"])
+        try require(app.navigationBars["Scan QR Code"])
+        try tap(app.buttons["qrScanner.cancel"])
+        try require(app.navigationBars["Select Material"])
+        XCTAssertEqual(probe("picker-active"), 2)
+        XCTAssertEqual(probe("request-count"), 0)
+        try tap(app.buttons["spoolPicker.navigation"])
+        try require(app.descendants(matching: .any)["printer.detail.panel.filament"])
+        XCTAssertEqual(probe("request-count"), 0)
+        XCTAssertEqual(probe("printer-active"), 2)
+        XCTAssertEqual(probe("printer-deactivations"), 0)
+        XCTAssertEqual(probe("picker-deactivations"), 1)
+    }
+
+    func testSelectedPartCancelAndAdjustmentRefreshesInventory() throws {
+        app.terminate()
+        app.launchArguments.append("--uitesting-sheet-parts-fixture")
+        app.launchForPrintFarmerUITest()
+        try tap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8))
+        try tap(app.buttons["inventory.actions"])
+        try tap(app.buttons["filament.printedParts"])
+        let row = app.buttons["partsInventory.row.BRKT-01"]
+        try tap(row)
+        try require(app.steppers["partScan.deltaStepper"])
+        let initialLoads = probe("parts-load")
+        XCTAssertGreaterThan(initialLoads, 0)
+        try tap(app.navigationBars["Mounting Bracket"].buttons["Done"])
+        try require(row)
+        XCTAssertEqual(probe("parts-load"), initialLoads, "Closing without changes must not refresh inventory.")
+
+        try tap(row)
+        try tap(app.buttons["partScan.applyAdjustment"])
+        try require(app.staticTexts["New balance: 3"])
+        let token = probeTokens["parts-load"]!
+        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            var value: UInt64 = 0
+            return notify_get_state(token, &value) == NOTIFY_STATUS_OK && value > initialLoads
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 10), .completed,
+                       "A successful adjustment must refresh the still-active inventory.")
+        try tap(app.navigationBars["Mounting Bracket"].buttons["Done"])
+        try require(row)
+    }
+
+    func testBinHarvestSelectionCancelAndSubmission() throws {
+        app.terminate()
+        app.launchArguments.append("--uitesting-sheet-bin-fixture")
+        app.launchForPrintFarmerUITest()
+        try tap(app.buttons["diagnostic.bin.open"])
+        try require(app.navigationBars["Bin Scanned"])
+
+        for submit in [false, true] {
+            try tap(app.buttons["binScan.harvestShortcut"])
+            try require(app.navigationBars["Select Completed Job"])
+            try tap(app.buttons.containing(.staticText, identifier: "benchy_calibration.gcode").firstMatch)
+            let bin = app.textFields["harvest.binCode"]
+            try require(bin)
+            XCTAssertEqual(bin.value as? String, "BIN-A1")
+            if submit {
+                let button = app.buttons["harvest.submit"]
+                let form = app.collectionViews["harvest.form"]
+                for _ in 0..<4 where !button.isHittable { form.swipeUp() }
+                try tap(button)
+                try tap(app.buttons["harvest.done"])
+            } else {
+                try tap(app.navigationBars["Harvest Plate"].buttons["Cancel"])
+            }
+            try require(app.navigationBars["Bin Scanned"])
+        }
+    }
+
+    private func openPicker() throws {
+        try openPrinter()
+        try tap(app.buttons.matching(
+            NSPredicate(format: "identifier CONTAINS %@", "/printer/change")
+        ).firstMatch)
+        try require(app.navigationBars["Select Material"])
+        XCTAssertEqual(probe("picker-active"), 2)
+    }
+
+    private func openPrinter() throws {
+        try tap(app.buttons["farm-card-\(printerID)"])
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
+        try require(selector)
+        try tap(selector.buttons["Filament"])
+        try require(app.descendants(matching: .any)["printer.detail.panel.filament"])
+        recordStage("printer-before-picker")
+        XCTAssertEqual(probe("printer-active"), 2)
+    }
+
+    private func assertCommitted(operation: String) {
+        let token = probeTokens["response-status"]!
+        let accepted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            var state: UInt64 = 0
+            return notify_get_state(token, &state) == NOTIFY_STATUS_OK && state == 200
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [accepted], timeout: 10)
+        recordStage("after-selection")
+        XCTAssertEqual(result, .completed, "The authenticated API fixture must accept the actual selection request.")
+        XCTAssertEqual(probe("request-count"), 1, "One selection must issue exactly one request.")
+        XCTAssertEqual(probe(operation), 3, "The request must name selected spool 3.")
+        XCTAssertFalse(app.navigationBars["Select Material"].exists)
+        XCTAssertFalse(app.navigationBars["Select Spool"].exists)
+        XCTAssertFalse(app.navigationBars["Scan QR Code"].exists)
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
+        if selector.waitForExistence(timeout: 5), selector.buttons["Filament"].isHittable {
+            selector.buttons["Filament"].tap()
+        }
+        XCTAssertTrue(app.staticTexts["eSun PETG"].waitForExistence(timeout: 5),
+                      "Post-dismissal printer UI must show the spool returned by the updated API fixture.")
+        recordStage("printer-after-dismissal")
+        XCTAssertEqual(probe("printer-active"), 2)
+        XCTAssertEqual(probe("printer-deactivations"), 0)
+        XCTAssertEqual(probe("picker-deactivations"), 1)
+    }
+
+    private func require(_ element: XCUIElement) throws {
+        guard element.waitForExistence(timeout: 10) else {
+            XCTFail("Required lifecycle test element is missing: \(element)")
+            throw NSError(domain: "SheetLifecycle", code: 1)
+        }
+    }
+
+    private func tap(_ element: XCUIElement) throws {
+        try require(element)
+        XCTAssertTrue(element.isHittable)
+        element.tap()
+    }
+
+    private func probe(_ name: String) -> UInt64 {
+        var value: UInt64 = 0
+        XCTAssertEqual(notify_get_state(probeTokens[name]!, &value), UInt32(NOTIFY_STATUS_OK))
+        return value
+    }
+
+    private func recordStage(_ name: String) {
+        let values = probeTokens.keys.sorted().map { "\($0)=\(probe($0))" }.joined(separator: "\n")
+        let trace = XCTAttachment(string: "stage=\(name)\n\(values)")
+        trace.name = "lifecycle-\(name)"
+        trace.lifetime = .keepAlways
+        add(trace)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "lifecycle-\(name)"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
     }
 }
 
@@ -446,7 +664,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             lookup.tap()
             XCTAssertTrue(app.buttons["inventory.partLookup.row.BRKT-01"].waitForExistence(timeout: 10))
         } else if name == "20-material-picker" {
-            let cancel = app.buttons["Cancel"]
+            let cancel = app.buttons["spoolPicker.navigation"]
             guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
                 XCTFail("Material picker must expose Cancel after the accessibility audit.")
                 return
@@ -462,7 +680,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             change.tap()
             XCTAssertTrue(app.navigationBars["Select Material"].waitForExistence(timeout: 10))
         } else if name == "39-qr-scanner-unavailable" {
-            let cancel = app.buttons["Cancel"]
+            let cancel = app.buttons["qrScanner.cancel"]
             guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
                 XCTFail("QR scanner must expose Cancel after the accessibility audit.")
                 return
@@ -1360,11 +1578,11 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         ).firstMatch
         try tapRequired(change)
         try require(app.navigationBars["Select Material"])
-        XCTAssertGreaterThanOrEqual(app.buttons["Cancel"].frame.height, 44)
+        XCTAssertGreaterThanOrEqual(app.buttons["spoolPicker.navigation"].frame.height, 44)
         try capture("20-material-picker")
         try tapRequired(app.buttons["spoolPicker.material.PLA"])
         try require(app.navigationBars["Select Spool"])
-        XCTAssertGreaterThanOrEqual(app.buttons["Back"].frame.height, 44)
+        XCTAssertGreaterThanOrEqual(app.buttons["spoolPicker.navigation"].frame.height, 44)
         try require(app.buttons["spoolPicker.spool.2"])
         let allFilter = app.buttons["All"]
         XCTAssertGreaterThanOrEqual(allFilter.frame.width, 44)

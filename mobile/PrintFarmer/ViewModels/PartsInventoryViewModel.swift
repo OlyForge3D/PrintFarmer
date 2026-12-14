@@ -61,6 +61,9 @@ final class PartsInventoryViewModel {
             guard isViewActive else { return }
             parts = result
             featureDisabled = false
+            #if DEBUG
+            UITestSheetLifecycleProbe.increment("parts-load")
+            #endif
         } catch NetworkError.featureDisabled {
             guard isViewActive else { return }
             featureDisabled = true

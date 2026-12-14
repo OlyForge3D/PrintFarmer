@@ -83,7 +83,7 @@ struct JobDetailView: View {
             await viewModel.loadJob()
             await services.capabilitiesService.refresh()
         }
-        .sheet(isPresented: $showingHarvestSheet) {
+        .iPadFullScreenSheet(isPresented: $showingHarvestSheet) {
             if let job = viewModel.job {
                 HarvestSheetView(job: job) {
                     let task = Task { await viewModel.loadJob() }

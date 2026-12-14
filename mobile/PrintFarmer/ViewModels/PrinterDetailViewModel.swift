@@ -152,6 +152,10 @@ final class PrinterDetailViewModel {
     }
     var isViewActive = true {
         didSet {
+            #if DEBUG
+            UITestSheetLifecycleProbe.set("printer-active", value: isViewActive ? 2 : 1)
+            if !isViewActive { UITestSheetLifecycleProbe.increment("printer-deactivations") }
+            #endif
             // Monotonic action-lifecycle epoch (issue #2522, Hicks review
             // finding 24): bumped on EVERY activation-state transition, not
             // only deactivation. A boolean-only `isViewActive` check has an

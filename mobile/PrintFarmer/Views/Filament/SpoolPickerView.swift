@@ -69,7 +69,7 @@ struct SpoolPickerView: View {
                 }
             }
             #if os(iOS)
-            .sheet(isPresented: $viewModel.isQRScannerPresented) {
+            .iPadFullScreenSheet(isPresented: $viewModel.isQRScannerPresented) {
                 QRScannerView(
                     onScan: { qrText in
                         viewModel.handleQRScan(qrText: qrText)
@@ -106,6 +106,9 @@ struct SpoolPickerView: View {
                 }
                 #endif
                 viewModel.onAutoSelect = { spool in
+                    #if DEBUG
+                    UITestSheetLifecycleProbe.set("auto-selected", value: UInt64(spool.id))
+                    #endif
                     onSelect(spool)
                     dismiss()
                 }
@@ -145,6 +148,7 @@ struct SpoolPickerView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(ActionButtonStyle())
+        .accessibilityIdentifier("spoolPicker.navigation")
     }
 
     // MARK: - Material Selection View
@@ -245,7 +249,7 @@ struct SpoolPickerView: View {
                 }
             }
         }
-        .searchable(text: $viewModel.searchText, prompt: "Search by name, color, vendor…")
+        .searchable(text: $viewModel.searchText, prompt: "Search spools")
         .refreshable {
             await viewModel.loadSpools()
         }
@@ -369,17 +373,17 @@ struct SpoolRowView: View {
                 textLayout {
                     Text(spool.material)
                         .font(.caption)
-                        .foregroundStyle(Color.pfTextSecondary)
+                        .foregroundStyle(Color.pfTextPrimary)
 
                     if let vendor = spool.vendor {
                         if !dynamicTypeSize.isAccessibilitySize {
                             Text("•")
                                 .font(.caption)
-                                .foregroundStyle(Color.pfTextSecondary)
+                                .foregroundStyle(Color.pfTextPrimary)
                         }
                         Text(vendor)
                             .font(.caption)
-                            .foregroundStyle(Color.pfTextSecondary)
+                            .foregroundStyle(Color.pfTextPrimary)
                     }
                 }
             }
@@ -392,7 +396,7 @@ struct SpoolRowView: View {
                 if let remaining = spool.remainingWeightG {
                     Text("\(Int(remaining))g")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.pfTextSecondary)
+                        .foregroundStyle(Color.pfTextPrimary)
                 }
 
                 if let initial = spool.initialWeightG, spool.remainingWeightG != nil, initial > 0 {

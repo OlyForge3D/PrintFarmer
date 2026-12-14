@@ -155,7 +155,7 @@ struct BinScanResultView: View {
                     showJobPicker = false
                 }
             }
-            .sheet(item: $harvestJob) { job in
+            .iPadFullScreenSheet(item: $harvestJob) { job in
                 HarvestSheetView(job: job, presetBinCode: bin.code)
             }
             .task { await loadParts() }

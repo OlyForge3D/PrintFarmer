@@ -8,6 +8,34 @@ enum RootNavigationChrome {
 }
 
 extension View {
+    @MainActor
+    @ViewBuilder
+    func iPadFullScreenSheet<SheetContent: View>(
+        isPresented: Binding<Bool>,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> SheetContent
+    ) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            fullScreenCover(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        } else {
+            sheet(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        }
+    }
+
+    @MainActor
+    @ViewBuilder
+    func iPadFullScreenSheet<Item: Identifiable, SheetContent: View>(
+        item: Binding<Item?>,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping (Item) -> SheetContent
+    ) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            fullScreenCover(item: item, onDismiss: onDismiss, content: content)
+        } else {
+            sheet(item: item, onDismiss: onDismiss, content: content)
+        }
+    }
+
     func rootNavigationChrome(
         for tab: AppTab
     ) -> some View {

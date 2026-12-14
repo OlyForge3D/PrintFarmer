@@ -472,6 +472,13 @@ enum UITestBootstrap {
                 services.jobAnalyticsService = DemoJobAnalyticsService(fixtureDate: date)
             }
         }
+        if UITestSheetLifecycleProbe.isEnabled && arguments.contains("--uitesting-sheet-parts-fixture") {
+            services.partsInventoryService = DemoPartsInventoryService()
+        }
+        if UITestSheetLifecycleProbe.isEnabled && arguments.contains("--uitesting-sheet-bin-fixture") {
+            services.partsInventoryService = DemoPartsInventoryService()
+            services.jobService = DemoJobService(dispatchEnabled: false)
+        }
         if mode == .authenticatedQueueReorder {
             services.jobService = QueueReorderUITestJobService()
         }
@@ -1299,6 +1306,9 @@ enum UITestBootstrap {
                     if let progress = printerObjects[index]["progress"] as? Double {
                         printerObjects[index]["progress"] = progress * 100
                     }
+                    if UITestSheetLifecycleProbe.isEnabled {
+                        printerObjects[index]["rowVersion"] = "AQIDBA=="
+                    }
                 }
                 let printersData = try JSONSerialization.data(withJSONObject: printerObjects)
                 var printersByID: [String: Data] = [:]
@@ -1925,6 +1935,14 @@ enum UITestBootstrap {
                     ?? (404, "application/json", Data(#"{"error":"not-found"}"#.utf8))
             case ("POST", "/api/printers/\(printerID)/cancel"):
                 result = cancelPrint(&fixture)
+            case ("POST", let path)
+                where path.lowercased() == "/api/printers/\(printerID)/active-spool"
+                    && UITestSheetLifecycleProbe.isEnabled:
+                result = updateDiagnosticSpool(&fixture, request: request, toolheadIndex: nil)
+            case ("PUT", let path)
+                where path.lowercased() == "/api/printers/\(printerID)/toolheads/0/spool"
+                    && UITestSheetLifecycleProbe.isEnabled:
+                result = updateDiagnosticSpool(&fixture, request: request, toolheadIndex: 0)
             case ("POST", "/api/printers/\(printerID)/temps"):
                 result = updateTemperatures(&fixture, request: request)
             case ("POST", "/api/printers/\(printerID)/fan"):
@@ -1958,6 +1976,65 @@ enum UITestBootstrap {
             }
             fixtureState = fixture
             return result
+        }
+
+        private static func updateDiagnosticSpool(
+            _ fixture: inout FixtureState, request: URLRequest, toolheadIndex: Int?
+        ) -> (Int, String, Data) {
+            UITestSheetLifecycleProbe.increment("request-count")
+            do {
+                guard let body = requestBodyData(request),
+                      let object = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let spoolID = object["spoolId"] as? Int,
+                      spoolID == 3,
+                      let printerData = fixture.printersByID[printerID],
+                      let printer = try JSONSerialization.jsonObject(with: printerData) as? [String: Any] else {
+                    return (400, "application/json", Data(#"{"error":"invalid-diagnostic-spool-request"}"#.utf8))
+                }
+                if let toolheadIndex {
+                    guard let key = request.value(forHTTPHeaderField: "Idempotency-Key"),
+                          UUID(uuidString: key) != nil else {
+                        return (400, "application/json", Data(#"{"error":"missing-idempotency-key"}"#.utf8))
+                    }
+                    UITestSheetLifecycleProbe.set("bound-toolhead", value: UInt64(toolheadIndex + 1))
+                    UITestSheetLifecycleProbe.set("bound-spool", value: UInt64(spoolID))
+                } else {
+                    guard let version = printer["rowVersion"] as? String,
+                          request.value(forHTTPHeaderField: "If-Match") == "\"\(version)\"" else {
+                        return (412, "application/json", Data(#"{"error":"invalid-diagnostic-row-version"}"#.utf8))
+                    }
+                    UITestSheetLifecycleProbe.set("active-spool", value: UInt64(spoolID))
+                }
+                let info: [String: Any] = [
+                    "hasActiveSpool": true, "activeSpoolId": spoolID, "spoolName": "eSun PETG",
+                    "material": "PETG", "colorHex": "#FFFFFF", "filamentName": "eSun PETG",
+                    "vendor": "eSun", "remainingWeightG": 620, "spoolInUse": true
+                ]
+                func updated(_ data: Data) throws -> Data {
+                    guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        throw URLError(.cannotParseResponse)
+                    }
+                    object["spoolInfo"] = info
+                    if var heads = object["toolheads"] as? [[String: Any]] {
+                        for index in heads.indices where (heads[index]["index"] as? Int) == 0 {
+                            heads[index]["currentSpoolId"] = spoolID
+                            heads[index]["currentMaterial"] = "PETG"
+                            heads[index]["currentFilamentColor"] = "#FFFFFF"
+                        }
+                        object["toolheads"] = heads
+                    }
+                    return try JSONSerialization.data(withJSONObject: object)
+                }
+                fixture.printersByID[printerID] = try updated(printerData)
+                fixture.statusData = try updated(fixture.statusData)
+                if let details = fixture.detailsDataByID[printerID] {
+                    fixture.detailsDataByID[printerID] = try updated(details)
+                }
+                UITestSheetLifecycleProbe.set("response-status", value: 200)
+                return (200, "application/json", Data(#"{"success":true,"message":"Diagnostic spool assignment accepted."}"#.utf8))
+            } catch {
+                return (500, "application/json", Data(#"{"error":"diagnostic-spool-fixture-failed"}"#.utf8))
+            }
         }
 
         private static func updateTemperatures(
@@ -2944,6 +3021,33 @@ enum UITestBootstrap {
         func purge(serverID: UUID) async -> FarmSnapshotPurgeResult { .purged }
     }
 }
+
+#if DEBUG
+enum UITestSheetLifecycleProbe {
+    nonisolated static var isEnabled: Bool {
+        CommandLine.arguments.contains("--uitesting")
+            && CommandLine.arguments.contains("--uitesting-sheet-lifecycle")
+    }
+
+    nonisolated static func set(_ name: String, value: UInt64) {
+        guard isEnabled else { return }
+        var token: Int32 = NOTIFY_TOKEN_INVALID
+        precondition(notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.\(name)", &token) == NOTIFY_STATUS_OK)
+        defer { notify_cancel(token) }
+        precondition(notify_set_state(token, value) == NOTIFY_STATUS_OK)
+    }
+
+    nonisolated static func increment(_ name: String) {
+        guard isEnabled else { return }
+        var token: Int32 = NOTIFY_TOKEN_INVALID
+        precondition(notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.\(name)", &token) == NOTIFY_STATUS_OK)
+        defer { notify_cancel(token) }
+        var value: UInt64 = 0
+        precondition(notify_get_state(token, &value) == NOTIFY_STATUS_OK)
+        precondition(notify_set_state(token, value + 1) == NOTIFY_STATUS_OK)
+    }
+}
+#endif
 
 /// UI-test-only main-run-loop liveness signal and watchdog (#3013).
 ///

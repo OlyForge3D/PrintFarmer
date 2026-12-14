@@ -1692,7 +1692,7 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         XCTAssertTrue(change.isHittable)
         change.tap()
         XCTAssertTrue(app.navigationBars["Select Material"].waitForExistence(timeout: 10))
-        let cancel = app.buttons["Cancel"]
+        let cancel = app.buttons["spoolPicker.navigation"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 10) && cancel.isHittable)
         XCTAssertGreaterThan(cancel.frame.width, 100)
         XCTAssertGreaterThan(cancel.frame.height, 44)
@@ -1701,7 +1701,7 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         XCTAssertTrue(pla.waitForExistence(timeout: 10) && pla.isHittable)
         pla.tap()
         XCTAssertTrue(app.navigationBars["Select Spool"].waitForExistence(timeout: 10))
-        let back = app.buttons["Back"]
+        let back = app.buttons["spoolPicker.navigation"]
         XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable)
         XCTAssertGreaterThan(back.frame.width, 80)
         XCTAssertGreaterThan(back.frame.height, 44)
@@ -1714,7 +1714,7 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         attachScreen("largest-spool-picker")
         app.buttons["Scan QR code"].tap()
         XCTAssertTrue(app.navigationBars["Scan QR Code"].waitForExistence(timeout: 10))
-        let scanCancel = app.buttons["Cancel"]
+        let scanCancel = app.buttons["qrScanner.cancel"]
         XCTAssertTrue(scanCancel.waitForExistence(timeout: 10) && scanCancel.isHittable)
         XCTAssertGreaterThan(scanCancel.frame.width, 100)
         XCTAssertGreaterThan(scanCancel.frame.height, 44)

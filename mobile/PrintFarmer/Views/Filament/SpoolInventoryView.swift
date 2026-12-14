@@ -151,7 +151,7 @@ struct SpoolInventoryView: View {
                         viewModel.completeNFCTagLink(to: spool)
                 }
             }
-            .sheet(item: $nfcWriteTarget) { target in
+            .iPadFullScreenSheet(item: $nfcWriteTarget) { target in
                 NFCWriteView(spool: target.spool, filament: target.filament) {
                     await viewModel.writeNFCTag(for: target.spool)
                 }

@@ -269,6 +269,7 @@ class EventTests(unittest.TestCase):
             "PrintFarmerUITests/UIWaitBudgetTests",
             "PrintFarmerUITests/PrinterDetailHeaderUITests",
             "PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests",
+            "PrintFarmerUITests/SheetLifecycleInteractionUITests",
         ]
         self.assertEqual(Counter(selectors_by_family["iPhone"]), Counter(shared))
         self.assertEqual(
