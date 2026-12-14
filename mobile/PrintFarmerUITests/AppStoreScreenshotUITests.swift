@@ -448,6 +448,9 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
         let cameraCard = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
         XCTAssertTrue(cameraCard.waitForExistence(timeout: 10))
         cameraCard.tap()
+        let showCamera = app.buttons["Show camera"]
+        XCTAssertTrue(showCamera.waitForExistence(timeout: 10))
+        showCamera.tap()
         let cameraTitle = app.staticTexts["printer.detail.camera.title"]
         XCTAssertTrue(cameraTitle.waitForExistence(timeout: 10))
         XCTAssertEqual(cameraTitle.label, "Camera")

@@ -2757,9 +2757,9 @@ final class PrinterDetailViewModelTests: XCTestCase {
                 x: nil,
                 y: nil,
                 z: nil,
-                hotendTemp: nil,
+                hotendTemp: 207,
                 bedTemp: nil,
-                hotendTarget: nil,
+                hotendTarget: 0,
                 bedTarget: nil,
                 homedAxes: nil,
                 spoolInfo: nil,
@@ -2769,6 +2769,8 @@ final class PrinterDetailViewModelTests: XCTestCase {
         await callbackQueue.waitForCount(1)
         await callbackQueue.runNext()
         XCTAssertEqual(vm.printer?.sensors, liveSensors)
+        XCTAssertNil(vm.printer?.bedTemp)
+        XCTAssertNil(vm.statusDetail?.bedTarget)
 
         await staleStatusGate.succeed(
             PrinterStatusDetail(
@@ -2784,10 +2786,10 @@ final class PrinterDetailViewModelTests: XCTestCase {
                 x: nil,
                 y: nil,
                 z: nil,
-                hotendTemp: nil,
-                bedTemp: nil,
-                hotendTarget: nil,
-                bedTarget: nil,
+                hotendTemp: 190,
+                bedTemp: 62,
+                hotendTarget: 205,
+                bedTarget: 65,
                 spoolInfo: nil,
                 mmuStatus: nil
             )
@@ -2800,13 +2802,76 @@ final class PrinterDetailViewModelTests: XCTestCase {
             "A stale reconnect snapshot must not erase a sensor update received while it loaded."
         )
         XCTAssertEqual(vm.statusDetail?.sensors, liveSensors)
+        XCTAssertEqual(vm.printer?.hotendTemp, 207)
+        XCTAssertEqual(vm.statusDetail?.hotendTarget, 0)
+        XCTAssertNil(vm.printer?.bedTemp, "A REST value must not restore a cleared Moonraker measurement")
+        XCTAssertNil(vm.statusDetail?.bedTarget)
+        vm.stopSnapshotPolling()
+    }
+
+    func testMoonrakerThermalClearBeforeFirstPrinterResponseSurvivesPartialAndFinalLoad() async throws {
+        let queue = ShiftTaskCallbackQueue()
+        let printerStarted = ShiftTaskResultGate<Bool>(), printerResponse = ShiftTaskResultGate<Printer>()
+        let statusStarted = ShiftTaskResultGate<Bool>(), statusResponse = ShiftTaskResultGate<PrinterStatusDetail>()
+        let service = MockPrinterService()
+        service.getHandler = { _ in
+            await printerStarted.succeed(true)
+            return try await printerResponse.wait()
+        }
+        service.statusHandler = { _ in
+            await statusStarted.succeed(true)
+            return try await statusResponse.wait()
+        }
+        let printer = try TestData.decodePrinter()
+        var staleStatus = makeLayerStatusDetail(currentLayer: nil, totalLayers: nil)
+        staleStatus.bedTemp = 62
+        staleStatus.bedTarget = 65
+        let vm = PrinterDetailViewModel(printerId: printer.id, callbackEnqueuer: queue.enqueuer)
+        vm.configure(printerService: service)
+        vm.isViewActive = true
+        let signalR = MockSignalRService()
+        vm.configureSignalR(signalR)
+
+        let load = Task { await vm.loadPrinter() }
+        _ = try await printerStarted.wait()
+        XCTAssertNil(vm.printer)
+        signalR.simulatePrinterUpdate(PrinterStatusUpdate(
+            id: printer.id, isOnline: true, state: "printing", progress: nil, sensors: [],
+            jobName: nil, fileName: nil, thumbnailUrl: nil, cameraStreamUrl: nil, x: nil, y: nil, z: nil,
+            hotendTemp: 209, bedTemp: nil, hotendTarget: 0, bedTarget: nil, homedAxes: nil,
+            spoolInfo: nil, mmuStatus: nil
+        ))
+        await queue.waitForCount(1)
+        await queue.runNext()
+        XCTAssertNotNil(printer.bedTemp)
+        await printerResponse.succeed(printer)
+        _ = try await statusStarted.wait()
+        XCTAssertEqual(vm.printer?.hotendTemp, 209, "The first visible printer must use the live reading")
+        XCTAssertNil(vm.printer?.bedTemp, "A Moonraker clear must apply as soon as the backend is known")
+        await statusResponse.succeed(staleStatus)
+        await load.value
+        XCTAssertEqual(vm.printer?.hotendTarget, 0)
+        XCTAssertNil(vm.printer?.bedTemp)
+        XCTAssertNil(vm.statusDetail?.bedTarget)
         vm.stopSnapshotPolling()
     }
 
     func testInitialCanonicalLoadDoesNotOverwriteNewerLiveSensorSnapshot() async throws {
         let callbackQueue = ShiftTaskCallbackQueue()
         let service = MockPrinterService()
-        service.printerToReturn = try TestData.decodePrinter()
+        service.printerToReturn = try TestData.decodePrinter(from: TestJSON.printer.replacingOccurrences(
+            of: "\"Moonraker\"", with: "\"OctoPrint\""
+        ))
+        service.cameraUrlToReturn = PrinterCameraUrl(
+            streamUrl: nil, snapshotUrl: nil, accessMode: .snapshotOnly,
+            snapshotStrategy: .snapmakerU1MonitorJpeg
+        )
+        let partialStatusPublished = ShiftTaskResultGate<Bool>()
+        let finishSnapshot = ShiftTaskResultGate<Data>()
+        service.snapshotHandler = { _ in
+            await partialStatusPublished.succeed(true)
+            return try await finishSnapshot.wait()
+        }
         let vm = PrinterDetailViewModel(
             printerId: TestData.testUUID,
             callbackEnqueuer: callbackQueue.enqueuer
@@ -2850,10 +2915,10 @@ final class PrinterDetailViewModelTests: XCTestCase {
                 x: nil,
                 y: nil,
                 z: nil,
-                hotendTemp: nil,
+                hotendTemp: 209,
                 bedTemp: nil,
                 hotendTarget: nil,
-                bedTarget: nil,
+                bedTarget: 0,
                 homedAxes: nil,
                 spoolInfo: nil,
                 mmuStatus: nil
@@ -2877,14 +2942,20 @@ final class PrinterDetailViewModelTests: XCTestCase {
                 x: nil,
                 y: nil,
                 z: nil,
-                hotendTemp: nil,
-                bedTemp: nil,
-                hotendTarget: nil,
-                bedTarget: nil,
+                hotendTemp: 180,
+                bedTemp: 59,
+                hotendTarget: 210,
+                bedTarget: 60,
                 spoolInfo: nil,
                 mmuStatus: nil
             )
         )
+        _ = try await partialStatusPublished.wait()
+        XCTAssertEqual(vm.printer?.hotendTemp, 209)
+        XCTAssertEqual(vm.statusDetail?.bedTarget, 0)
+        XCTAssertEqual(vm.printer?.bedTemp, 59, "An omitted sparse field must use the fresh REST reading")
+        XCTAssertEqual(vm.statusDetail?.hotendTarget, 210)
+        await finishSnapshot.succeed(Data([1]))
         await loadTask.value
 
         XCTAssertEqual(
@@ -2893,6 +2964,10 @@ final class PrinterDetailViewModelTests: XCTestCase {
             "A stale initial snapshot must not erase a sensor update received while it loaded."
         )
         XCTAssertEqual(vm.statusDetail?.sensors, liveSensors)
+        XCTAssertEqual(vm.statusDetail?.hotendTemp, 209)
+        XCTAssertEqual(vm.printer?.bedTarget, 0)
+        XCTAssertEqual(vm.statusDetail?.bedTemp, 59)
+        XCTAssertEqual(vm.printer?.hotendTarget, 210)
         vm.stopSnapshotPolling()
     }
 
@@ -3088,6 +3163,21 @@ final class PrinterDetailViewModelTests: XCTestCase {
             printTimeLeftSeconds: nil,
             currentJobThumbnailUrl: nil
         )
+    }
+
+    func testStatusThumbnailIsEligibleWhilePrintingOrPausedButNotIdle() throws {
+        var printer = try TestData.decodePrinter()
+        printer.state = "printing"
+        printer.currentJobThumbnailUrl = "/current-thumbnail"
+        viewModel.printer = printer
+        XCTAssertEqual(viewModel.currentJobThumbnailUrl, "/current-thumbnail")
+
+        viewModel.snapshotData = Data([1])
+        viewModel.printer?.state = "paused"
+        XCTAssertEqual(viewModel.currentJobThumbnailUrl, "/current-thumbnail")
+
+        viewModel.printer?.state = "idle"
+        XCTAssertNil(viewModel.currentJobThumbnailUrl, "An idle printer can retain the previous file")
     }
 
     func testConfigureSignalRAppliesAndClearsCurrentJobThumbnailAcrossJobChanges() async throws {
@@ -3591,7 +3681,9 @@ extension PrinterDetailViewModelTests {
         maintenance.upcomingTasksToReturn = [makeUpcoming(name: "Lube", hoursUntilDue: 10)]
         mockService.detailsToReturn = PrinterDetails(
             id: TestData.testUUID, name: "Prusa MK4", backend: .moonraker,
-            toolheads: [makeToolhead(index: 0, material: "PLA")]
+            toolheads: [makeToolhead(index: 0, material: "PLA")],
+            capabilities: .init(maxBuildVolumeX: nil, maxBuildVolumeY: nil, maxBuildVolumeZ: nil,
+                                maxHotendTemp: nil, maxBedTemp: nil, hasHeatedBed: false)
         )
         mockService.historyToReturn = PrinterHistoryList(count: 1, jobs: [makeHistoryJob(id: "h1", status: "completed", end: 500)])
 
@@ -3599,6 +3691,7 @@ extension PrinterDetailViewModelTests {
         await vm.loadOperatorSections()
 
         XCTAssertEqual(vm.toolheads.count, 1)
+        XCTAssertEqual(vm.hasHeatedBed, false, "Bed visibility uses read-only details, not heater-control permission")
         XCTAssertEqual(vm.assignedQueue.count, 1)
         XCTAssertEqual(vm.printerStatistics?.totalPrintHours, 88)
         XCTAssertEqual(vm.upcomingMaintenance.count, 1)
