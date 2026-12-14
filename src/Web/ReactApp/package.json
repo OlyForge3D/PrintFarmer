@@ -74,7 +74,7 @@
     "prop-types": "^15.8.1",
     "qrcode": "^1.5.4",
     "react": "^19.3.0",
-    "react-colorful": "^5.8.1",
+    "react-colorful": "^5.9.0",
     "react-csv": "^2.2.2",
     "react-dom": "^19.3.0",
     "react-is": "^19.3.1",
