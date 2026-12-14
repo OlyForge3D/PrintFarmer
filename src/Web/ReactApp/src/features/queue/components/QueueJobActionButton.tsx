@@ -11,33 +11,43 @@ const actions = {
   Cancel: { Icon: XCircleIcon, variant: "danger", tooltip: "Cancel job and remove from queue", ariaMode: "describe", text: "Cancel" },
 } as const;
 
+export type QueueJobControl = "pause" | "resume" | "abort" | "cancel";
+export type IsJobControlPending = (jobId: string, action: QueueJobControl) => boolean;
+
 interface QueueJobActionButtonProps {
   action: keyof typeof actions;
   /** Table and card glyphs need context; the list keeps its text controls. */
   jobContext?: string;
   onActivate: () => void;
-  disabled?: boolean;
+  busy?: boolean;
   progressText?: string;
 }
 
-export function QueueJobActionButton({ action, jobContext, onActivate, disabled, progressText }: QueueJobActionButtonProps) {
+export function QueueJobActionButton({ action, jobContext, onActivate, busy, progressText }: QueueJobActionButtonProps) {
   const { Icon, variant, tooltip, ariaMode, text } = actions[action];
+  const pending = busy || Boolean(progressText);
   const button = (
     <Button
       variant={!jobContext && action === "Schedule" ? "subtle" : variant}
       size="sm"
       className={jobContext ? "size-9 pointer-coarse:size-11" : undefined}
       iconCenter={jobContext ? (
-        progressText ? <Spinner size="sm" className="text-current!" /> : <Icon className="size-5 shrink-0" />
+        pending ? <Spinner size="sm" className="text-current!" /> : <Icon className="size-5 shrink-0" />
       ) : undefined}
       aria-label={jobContext ? `${action} ${jobContext}${progressText ? `: ${progressText}` : ""}` : undefined}
-      disabled={disabled || Boolean(progressText)}
+      aria-busy={busy || undefined}
+      disabled={pending}
       onClick={(event) => {
         event.stopPropagation();
         onActivate();
       }}
     >
-      {progressText ? <span className="flex items-center gap-1"><Spinner size="sm" />{progressText}</span> : text}
+      {pending ? (
+        <span className="flex items-center gap-1">
+          <Spinner size="sm" className={busy ? "text-current!" : undefined} />
+          {progressText ?? text}
+        </span>
+      ) : text}
     </Button>
   );
   return jobContext ? <Tooltip content={tooltip} ariaMode={ariaMode}>{button}</Tooltip> : button;

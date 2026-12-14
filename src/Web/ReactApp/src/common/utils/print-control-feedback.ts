@@ -14,10 +14,6 @@ export function controlPrinterName(name?: string, id?: string): string {
   return value && value.toLowerCase() !== id?.toLowerCase() ? value : 'the selected printer';
 }
 
-export function printControlAccepted(action: PrintControl, name: string): string {
-  return `${labels[action]} request accepted for ${name}.`;
-}
-
 // Never echo transport details: these can contain IDs or describe an obsolete queue receipt.
 export function printControlFailure(action: PrintControl, name: string, error: unknown): string {
   const status = mutationErrorStatus(error);

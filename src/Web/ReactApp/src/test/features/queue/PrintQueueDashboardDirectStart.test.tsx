@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
+import type { IsJobControlPending } from '@/features/queue/components/QueueJobActionButton';
 import { toast } from 'sonner';
 
 const {
@@ -96,7 +97,7 @@ vi.mock('@/features/queue/components/QueueJobsTable', () => ({
     onCancel,
     onPause,
     onResume,
-    cancelingJobIds,
+    isJobControlPending,
   }: {
     jobs: Array<{ job: { id: string } }>;
     onDispatch?: (jobId: string) => void;
@@ -104,7 +105,7 @@ vi.mock('@/features/queue/components/QueueJobsTable', () => ({
     onCancel: (jobId: string) => void;
     onPause: (jobId: string) => void;
     onResume: (jobId: string) => void;
-    cancelingJobIds: ReadonlySet<string>;
+    isJobControlPending: IsJobControlPending;
   }) => (
     <div>
       {jobs.map((entry) => (
@@ -112,12 +113,12 @@ vi.mock('@/features/queue/components/QueueJobsTable', () => ({
           <button type="button" onClick={() => onDispatch?.(entry.job.id)}>
             Start {entry.job.id}
           </button>
-          <button type="button" onClick={() => onAbortPrint?.(entry.job.id)}>
+          <button type="button" disabled={isJobControlPending(entry.job.id, 'abort')} onClick={() => onAbortPrint?.(entry.job.id)}>
             Abort {entry.job.id}
           </button>
-          <button type="button" onClick={() => onPause(entry.job.id)}>Pause {entry.job.id}</button>
-          <button type="button" onClick={() => onResume(entry.job.id)}>Resume {entry.job.id}</button>
-          <button type="button" disabled={cancelingJobIds.has(entry.job.id)} onClick={() => onCancel(entry.job.id)}>Cancel {entry.job.id}</button>
+          <button type="button" disabled={isJobControlPending(entry.job.id, 'pause')} onClick={() => onPause(entry.job.id)}>Pause {entry.job.id}</button>
+          <button type="button" disabled={isJobControlPending(entry.job.id, 'resume')} onClick={() => onResume(entry.job.id)}>Resume {entry.job.id}</button>
+          <button type="button" disabled={isJobControlPending(entry.job.id, 'cancel')} onClick={() => onCancel(entry.job.id)}>Cancel {entry.job.id}</button>
         </div>
       ))}
     </div>
@@ -499,9 +500,11 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     pauseJob.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }).then(() => accepted));
     cancelActiveJob.mockRejectedValue({ statusCode: 503, message: 'printer p1 timeout' });
     seed('Printing');
-    click('Pause job-1');
-    click('Pause job-1');
+    const pause = screen.getByRole('button', { name: 'Pause job-1' });
+    act(() => { pause.click(); pause.click(); });
     expect(pauseJob).toHaveBeenCalledExactlyOnceWith('job-1');
+    expect(pause).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Abort job-1' })).toBeEnabled();
     click('Cancel job-1');
     expect(cancelActiveJob).not.toHaveBeenCalled();
     click('Keep Job');
@@ -509,12 +512,40 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     click('Cancel job-1');
     click('Cancel Job');
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Couldn’t confirm cancellation on Workshop. Check the printer before retrying.'));
+    expect(screen.getByRole('button', { name: 'Cancel job-1' })).toBeEnabled();
+    expect(pause).toBeDisabled();
     expect(toast.success).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await act(async () => finish());
-    expect(toast.success).toHaveBeenCalledWith('Pause request accepted for Workshop.');
+    expect(pause).toBeEnabled();
+    expect(toast.success).not.toHaveBeenCalled();
     expect(cancelActiveJob).toHaveBeenCalledExactlyOnceWith('job-1');
     expect(cancelPrintQueueJob).not.toHaveBeenCalled();
+  });
+
+  it('resets concurrent Resume and Abort independently on rejection and acceptance', async () => {
+    let finishResume!: () => void;
+    let rejectAbort!: (error: unknown) => void;
+    resumeJob.mockReturnValueOnce(new Promise<void>(resolve => { finishResume = resolve; }).then(() => accepted));
+    abortPrint.mockReturnValueOnce(new Promise((_, reject) => { rejectAbort = reject; }));
+    seed('Paused');
+    const resume = screen.getByRole('button', { name: 'Resume job-1' });
+    const abort = screen.getByRole('button', { name: 'Abort job-1' });
+    fireEvent.click(resume);
+    expect(resume).toBeDisabled();
+    expect(abort).toBeEnabled();
+    fireEvent.click(abort);
+    expect(abort).toBeDisabled();
+    expect(resume).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel job-1' })).toBeEnabled();
+    await act(async () => rejectAbort({ statusCode: 502 }));
+    expect(abort).toBeEnabled();
+    expect(resume).toBeDisabled();
+    await act(async () => finishResume());
+    expect(resume).toBeEnabled();
+    expect(abortPrint).toHaveBeenCalledExactlyOnceWith('job-1');
+    expect(resumeJob).toHaveBeenCalledExactlyOnceWith('job-1');
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it.each([['Queued', 'p1'], ['Printing', 'p2']])('drops consent if the target changes to %s on %s', (status, assignedPrinterId) => {
@@ -541,16 +572,17 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  it('reports acceptance, not physical completion, for active Cancel and Abort', async () => {
+  it('does not add a success toast for accepted active Cancel and Abort', async () => {
     abortPrint.mockResolvedValue(accepted);
     cancelActiveJob.mockResolvedValue(accepted);
     seed('Paused');
-    click('Abort job-1');
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Abort request accepted for Workshop.'));
+    await act(async () => { click('Abort job-1'); });
+    expect(abortPrint).toHaveBeenCalledExactlyOnceWith('job-1');
     click('Cancel job-1');
-    click('Cancel Job');
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Cancel request accepted for Workshop.'));
-    expect(toast.success).toHaveBeenCalledTimes(2);
+    await act(async () => { click('Cancel Job'); });
+    expect(cancelActiveJob).toHaveBeenCalledExactlyOnceWith('job-1');
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('keeps another cancellation available and leaves its confirmation open when the first settles', async () => {
@@ -570,14 +602,16 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     click('Cancel Job');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Cancel job-Workshop' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Abort job-Workshop' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Pause job-Workshop' })).toBeEnabled();
     click('Cancel job-North');
     expect(screen.getByRole('dialog')).toBeVisible();
     await act(async () => finish());
-    expect(toast.success).toHaveBeenCalledWith('Cancel request accepted for Workshop.');
+    expect(screen.getByRole('button', { name: 'Cancel job-Workshop' })).toBeEnabled();
     expect(screen.getByRole('dialog')).toBeVisible();
     await act(async () => { click('Cancel Job'); });
     expect(cancelActiveJob).toHaveBeenLastCalledWith('job-North');
-    expect(toast.success).toHaveBeenCalledWith('Cancel request accepted for North.');
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('keeps inactive cancellation a reviewed queue edit', async () => {

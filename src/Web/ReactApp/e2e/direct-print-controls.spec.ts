@@ -65,13 +65,18 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       }
       const pause = page.getByRole('button', { name: /^Pause\b/ });
       const cancel = page.getByRole('button', { name: queue ? /^Cancel\b/ : /^Cancel( print…?)?$/ });
+      const failure = queue ? 'Cancel request rejected for Workshop.' : 'Couldn’t confirm cancellation on Workshop.';
+      const failureNotice = page.getByText(`${failure} Check the printer before retrying.`, { exact: true });
       try {
         await pause.click();
         await expect.poll(() => commands).toEqual(['pause']);
+        await expect(pause).toBeDisabled();
         await expect(cancel).toBeEnabled();
         await expect(cancel).toBeInViewport();
-        if (!queue) {
-          await expect(pause).toBeDisabled();
+        if (queue) {
+          await expect(pause).toHaveAttribute('aria-busy', 'true');
+          await expect(page.getByRole('button', { name: /^Abort\b/ })).toBeEnabled();
+        } else {
           await expect(page.getByRole('button', { name: 'Emergency Stop', exact: true })).toBeEnabled();
         }
         await capture('pause-pending');
@@ -81,15 +86,17 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
         expect(commands).toEqual(['pause']);
         if (surface === 'focus') await capture('confirmation');
         await dialog.getByRole('button', { name: queue ? 'Cancel Job' : 'Cancel print', exact: true }).click();
-        const error = queue ? 'Cancel request rejected for Workshop.' : 'Couldn’t confirm cancellation on Workshop.';
-        await expect(page.getByText(`${error} Check the printer before retrying.`, { exact: true })).toBeInViewport();
+        await expect(failureNotice).toBeInViewport();
         await expect(cancel).toBeEnabled();
         await capture(queue ? 'rejected' : 'unknown');
       } finally {
         releasePause();
       }
-      await expect(page.getByText('Pause request accepted for Workshop.', { exact: true })).toBeVisible();
-      if (surface === 'focus') await capture('accepted');
+      await expect(pause).toBeEnabled();
+      if (queue) await expect(pause).not.toHaveAttribute('aria-busy', 'true');
+      await expect(page.getByText('Pause request accepted for Workshop.', { exact: true })).toHaveCount(0);
+      await expect(failureNotice).toBeInViewport();
+      if (surface === 'focus') await capture('pause-settled');
       expect(commands).toEqual(['pause', 'cancel']);
       expect(requests.writes).toEqual([]);
       expect(requests.errors).toEqual([]);

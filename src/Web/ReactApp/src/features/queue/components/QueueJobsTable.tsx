@@ -18,7 +18,7 @@ import { FilamentCoverageBadge } from "@/features/filament-coverage/components/F
 import { hasFilamentCoverageDemand } from "@/features/filament-coverage/utils";
 import type { PrinterFilamentCoverage } from "@/features/filament-coverage/types";
 import { QueueJobReorderControls } from "@/features/queue/components/QueueJobReorderControls";
-import { QueueJobActionButton } from "@/features/queue/components/QueueJobActionButton";
+import { QueueJobActionButton, type IsJobControlPending } from "@/features/queue/components/QueueJobActionButton";
 import type { QueueReorderInteractions } from "@/features/queue/components/QueueJobReorderControls";
 import { getQueueMoveNeighbors } from "@/features/queue/utils/queueReordering";
 import type { QueueMoveNeighbors } from "@/features/queue/utils/queueReordering";
@@ -115,7 +115,7 @@ interface QueueJobRowGroupProps extends QueueReorderInteractions {
   isLastJob: boolean;
   coverageByPrinterId: ReadonlyMap<string, PrinterFilamentCoverage>;
   dispatchingJobId?: string | null;
-  cancelingJobIds?: ReadonlySet<string>;
+  isJobControlPending?: IsJobControlPending;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   printProgressByPrinterId?: Record<string, number>;
   printThumbnailByPrinterId?: Record<string, string>;
@@ -152,7 +152,7 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
       isLastJob,
       coverageByPrinterId,
       dispatchingJobId = null,
-      cancelingJobIds,
+      isJobControlPending,
       dispatchUploadProgressByJobId,
       printProgressByPrinterId,
       printThumbnailByPrinterId,
@@ -493,18 +493,24 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
                 <QueueJobActionButton action="Schedule" jobContext={jobActionContext} onActivate={() => onSchedule(jobId)} />
               )}
               {status === "Printing" && (
-                <QueueJobActionButton action="Pause" jobContext={jobActionContext} onActivate={() => onPause?.(jobId)} />
+                <QueueJobActionButton action="Pause" jobContext={jobActionContext} onActivate={() => onPause?.(jobId)}
+                  busy={isJobControlPending?.(jobId, "pause")}
+                />
               )}
               {status === "Paused" && (
-                <QueueJobActionButton action="Resume" jobContext={jobActionContext} onActivate={() => onResume?.(jobId)} />
+                <QueueJobActionButton action="Resume" jobContext={jobActionContext} onActivate={() => onResume?.(jobId)}
+                  busy={isJobControlPending?.(jobId, "resume")}
+                />
               )}
               {(status === "Printing" || status === "Starting" || status === "Paused") && (
-                <QueueJobActionButton action="Abort" jobContext={jobActionContext} onActivate={() => onAbortPrint?.(jobId)} />
+                <QueueJobActionButton action="Abort" jobContext={jobActionContext} onActivate={() => onAbortPrint?.(jobId)}
+                  busy={isJobControlPending?.(jobId, "abort")}
+                />
               )}
               {status !== "Completed" && status !== "Cancelled" && (
                 <QueueJobActionButton action="Cancel" jobContext={jobActionContext}
                   onActivate={() => onCancel?.(jobId)}
-                  disabled={cancelingJobIds?.has(jobId)}
+                  busy={isJobControlPending?.(jobId, "cancel")}
                 />
               )}
             </div>
@@ -637,7 +643,7 @@ type QueueJobsRowSharedProps = Pick<
   QueueJobRowGroupProps,
   | "coverageByPrinterId"
   | "dispatchingJobId"
-  | "cancelingJobIds"
+  | "isJobControlPending"
   | "dispatchUploadProgressByJobId"
   | "printProgressByPrinterId"
   | "printThumbnailByPrinterId"
@@ -851,7 +857,7 @@ export interface QueueJobsTableProps extends QueueReorderInteractions {
   jobs: QueuedPrintJobWithFileMetaDto[];
   isLoading?: boolean;
   dispatchingJobId?: string | null;
-  cancelingJobIds?: ReadonlySet<string>;
+  isJobControlPending?: IsJobControlPending;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   /** Live print progress (0-100) keyed by assigned printer id, from SignalR printer status. */
   printProgressByPrinterId?: Record<string, number>;
@@ -877,7 +883,7 @@ export function QueueJobsTable({
   jobs,
   isLoading = false,
   dispatchingJobId = null,
-  cancelingJobIds,
+  isJobControlPending,
   dispatchUploadProgressByJobId,
   printProgressByPrinterId,
   printThumbnailByPrinterId,
@@ -939,7 +945,7 @@ export function QueueJobsTable({
   const rowProps: QueueJobsRowSharedProps = {
     coverageByPrinterId,
     dispatchingJobId,
-    cancelingJobIds,
+    isJobControlPending,
     dispatchUploadProgressByJobId,
     printProgressByPrinterId,
     printThumbnailByPrinterId,

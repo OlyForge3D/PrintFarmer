@@ -113,12 +113,15 @@ describe("Queue view mode + collection renderers", () => {
   });
 
   it("shows dispatch feedback instead of the card glyph and disables pending actions", () => {
-    render(<QueueJobsCardView jobs={[createMockJob()]} dispatchingJobId="job-1" cancelingJobIds={new Set(["job-1"])} />);
+    render(<QueueJobsCardView jobs={[createMockJob()]} dispatchingJobId="job-1"
+      isJobControlPending={(id, action) => id === "job-1" && action === "cancel"}
+    />);
     const start = screen.getByRole("button", { name: /^Start print .*Starting\.\.\./ });
     expect(start).toBeDisabled();
     expect(start).toHaveTextContent(/^$/);
     expect(screen.getByText("Starting...")).toBeVisible();
     expect(screen.getByRole("button", { name: /^Cancel benchy/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Cancel benchy/ })).toHaveAttribute("aria-busy", "true");
   });
 
   it("supports both keyboard reorder buttons and restricts pointer drops to the same priority", async () => {

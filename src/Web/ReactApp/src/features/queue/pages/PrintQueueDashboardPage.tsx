@@ -10,6 +10,7 @@ import { Tabs } from "@/common/components/ui/Tabs";
 import { useKeyboardNavigation } from "@/common/hooks/useKeyboardNavigation";
 import { useKeyboardShortcuts } from "@/common/hooks/useKeyboardShortcuts";
 import { TableFiltersBar } from "../components/QueueFiltersBar";
+import type { IsJobControlPending, QueueJobControl } from "../components/QueueJobActionButton";
 import { QueueJobsTable } from "../components/QueueJobsTable";
 import { QueueJobsCardView, QueueJobsListView } from "../components/QueueJobsCollectionViews";
 import { QueueViewModeSelector, type QueueViewMode } from "../components/QueueViewModeSelector";
@@ -39,7 +40,7 @@ import {
   mutationErrorMessage,
   mutationErrorStatus,
 } from "@/common/utils/mutationError";
-import { controlPrinterName, printControlAccepted, printControlFailure } from "@/common/utils/print-control-feedback";
+import { controlPrinterName, printControlFailure } from "@/common/utils/print-control-feedback";
 import { isPrinterOccupyingState } from "@/common/utils/printerStateDisplay";
 import { queueSummariesFleetQueryKey } from "@/features/printers/hooks/useQueueSummariesFleet";
 import { stableBedClearIdempotencyKey } from "@/features/printers/utils/bedClearIdempotencyKey";
@@ -125,8 +126,9 @@ export function PrintQueueDashboardPage() {
     return { from: new Date(now - 12 * 60 * 60 * 1000), to: new Date(now + 12 * 60 * 60 * 1000) };
   });
   const [jobToCancel, setJobToCancel] = useState<CancelTarget | null>(null);
-  const pendingJobControls = useRef(new Set<string>());
-  const [cancelingJobIds, setCancelingJobIds] = useState<ReadonlySet<string>>(() => new Set());
+  const jobControlLocks = useRef(new Set<string>());
+  const [pendingJobControls, setPendingJobControls] = useState<ReadonlySet<string>>(() => new Set());
+  const isJobControlPending: IsJobControlPending = (jobId, action) => pendingJobControls.has(`${jobId}:${action}`);
   const [recoveryTarget, setRecoveryTarget] = useState<{
     printerId: string;
     printerName: string | null;
@@ -429,8 +431,22 @@ export function PrintQueueDashboardPage() {
     }
   ]);
 
+  // Block same-tick repeats before React renders the busy button. Each request
+  // releases only its own action, even when commands settle out of order.
+  const beginJobControl = useCallback((jobId: string, action: QueueJobControl) => {
+    const locks = jobControlLocks.current;
+    const key = `${jobId}:${action}`;
+    if (locks.has(key)) return;
+    locks.add(key);
+    setPendingJobControls(new Set(locks));
+    return () => {
+      locks.delete(key);
+      setPendingJobControls(new Set(locks));
+    };
+  }, []);
+
   const handleCancelJob = useCallback((jobId: string) => {
-    if (pendingJobControls.current.has(`${jobId}:cancel`)) return;
+    if (jobControlLocks.current.has(`${jobId}:cancel`)) return;
     const entry = jobs.find((entry) => entry.job.id === jobId);
     const active = activeJobTarget(entry);
     if (active) {
@@ -446,12 +462,10 @@ export function PrintQueueDashboardPage() {
   }, [confirmRefreshedIntent, jobs]);
 
   const runActiveJobControl = useCallback(async (
-    action: "pause" | "resume" | "abort" | "cancel", { jobId, printerName }: ActiveJobTarget
+    action: QueueJobControl, { jobId, printerName }: ActiveJobTarget
   ) => {
-    // Drop duplicates, but never serialize Cancel or Abort behind another request.
-    const key = `${jobId}:${action}`;
-    if (pendingJobControls.current.has(key)) return;
-    pendingJobControls.current.add(key);
+    const finish = beginJobControl(jobId, action);
+    if (!finish) return;
     try {
       const commands = {
         cancel: () => apiClient.cancelActiveJob(jobId),
@@ -464,43 +478,38 @@ export function PrintQueueDashboardPage() {
         toast.error(printControlFailure(action, printerName, result));
         return;
       }
-      toast.success(printControlAccepted(action, printerName));
       void invalidateQueue();
     } catch (err) {
       if ((action === "cancel" || action === "abort") && openDispatchRecovery(err, jobId)) return;
       toast.error(printControlFailure(action, printerName, err));
     } finally {
-      pendingJobControls.current.delete(key);
+      finish();
     }
-  }, [invalidateQueue, openDispatchRecovery]);
+  }, [beginJobControl, invalidateQueue, openDispatchRecovery]);
 
   const handleConfirmCancel = useCallback(async () => {
     if (!jobToCancel) return;
+    if ("printerName" in jobToCancel) {
+      setJobToCancel(null);
+      await runActiveJobControl("cancel", jobToCancel);
+      return;
+    }
     const { jobId } = jobToCancel;
-    if (pendingJobControls.current.has(`${jobId}:cancel`)) return;
-    setCancelingJobIds(current => new Set(current).add(jobId));
+    const finish = beginJobControl(jobId, "cancel");
+    if (!finish) return;
     try {
-      if ("printerName" in jobToCancel) {
-        setJobToCancel(null);
-        await runActiveJobControl("cancel", jobToCancel);
-      } else {
-        await apiClient.cancelPrintQueueJob(jobId, jobToCancel.rowVersion);
-        setJobToCancel(null);
-        void invalidateQueue();
-      }
+      await apiClient.cancelPrintQueueJob(jobId, jobToCancel.rowVersion);
+      setJobToCancel(null);
+      void invalidateQueue();
     } catch (err) {
       setJobToCancel(null);
       if (!openDispatchRecovery(err, jobId)) {
         await handleReviewedMutationFailure(err, [jobId], "Failed to cancel job");
       }
     } finally {
-      setCancelingJobIds(current => {
-        const next = new Set(current);
-        next.delete(jobId);
-        return next;
-      });
+      finish();
     }
-  }, [jobToCancel, runActiveJobControl, handleReviewedMutationFailure, invalidateQueue, openDispatchRecovery]);
+  }, [jobToCancel, beginJobControl, runActiveJobControl, handleReviewedMutationFailure, invalidateQueue, openDispatchRecovery]);
 
   const handleJobControl = useCallback(async (action: "pause" | "resume" | "abort", jobId: string) => {
     const active = activeJobTarget(jobs.find(entry => entry.job.id === jobId));
@@ -894,7 +903,7 @@ export function PrintQueueDashboardPage() {
                     reorderNeighbors={queueReordering.reorderNeighbors}
                     isLoading={loading}
                     dispatchingJobId={dispatchingJobId}
-                    cancelingJobIds={cancelingJobIds}
+                    isJobControlPending={isJobControlPending}
                     dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
                     printProgressByPrinterId={printProgressByPrinterId}
                     printThumbnailByPrinterId={printThumbnailByPrinterId}
@@ -928,7 +937,7 @@ export function PrintQueueDashboardPage() {
                     canDropOnJob={queueReordering.canDropOnJob}
                     reorderNeighbors={queueReordering.reorderNeighbors}
                     dispatchingJobId={dispatchingJobId}
-                    cancelingJobIds={cancelingJobIds}
+                    isJobControlPending={isJobControlPending}
                     dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
                     printProgressByPrinterId={printProgressByPrinterId}
                     printThumbnailByPrinterId={printThumbnailByPrinterId}
@@ -956,7 +965,7 @@ export function PrintQueueDashboardPage() {
                     canDropOnJob={queueReordering.canDropOnJob}
                     reorderNeighbors={queueReordering.reorderNeighbors}
                     dispatchingJobId={dispatchingJobId}
-                    cancelingJobIds={cancelingJobIds}
+                    isJobControlPending={isJobControlPending}
                     dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
                     printProgressByPrinterId={printProgressByPrinterId}
                     printThumbnailByPrinterId={printThumbnailByPrinterId}
@@ -1020,7 +1029,7 @@ export function PrintQueueDashboardPage() {
         confirmButtonText="Cancel Job"
         cancelButtonText="Keep Job"
         isDangerous={true}
-        isConfirming={!!jobToCancel && cancelingJobIds.has(jobToCancel.jobId)}
+        isConfirming={!!jobToCancel && isJobControlPending(jobToCancel.jobId, "cancel")}
         onConfirm={handleConfirmCancel}
         onCancel={() => setJobToCancel(null)}
       />

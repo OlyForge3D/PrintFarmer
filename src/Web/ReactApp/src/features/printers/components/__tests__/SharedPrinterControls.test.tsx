@@ -179,17 +179,14 @@ describe.each(['card', 'sidebar'] as const)('shared printer controls on %s', sur
     expect(successToast).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(stop); fireEvent.click(stop); });
     expect(commands.emergencyStop).toHaveBeenCalledExactlyOnceWith(printer.id);
-    expect(successToast).toHaveBeenCalledWith('Emergency Stop request accepted for Test printer.');
     expect(stop).toBeEnabled();
     expect(cancelButton()).toBeDisabled();
     await act(async () => finishCancel({ success: true, message: 'queued' }));
-    expect(successToast).toHaveBeenCalledWith('Cancel request accepted for Test printer.');
     expect(cancelButton()).toBeEnabled();
     expect(resume).toBeDisabled();
     await act(async () => finishResume({ success: true }));
-    expect(successToast).toHaveBeenCalledWith('Resume request accepted for Test printer.');
     expect(resume).toBeEnabled();
-    expect(successToast).toHaveBeenCalledTimes(3);
+    expect(successToast).not.toHaveBeenCalled();
   });
 
   it('keeps pause, resume, emergency stop and firmware restart immediate', async () => {
@@ -278,9 +275,10 @@ describe('shared command handlers', () => {
     rerender({ ...printer, id: 'other', name: 'Workshop' });
     expect(result.current.actionBarProps.emergencyStopPending).toBe(false);
     await act(async () => { await result.current.actionBarProps.onControlAction('stop'); });
-    expect(successToast).toHaveBeenCalledWith('Emergency Stop request accepted for Workshop.');
-    await act(async () => finish({ success: true }));
-    expect(successToast).toHaveBeenLastCalledWith('Emergency Stop request accepted for Test printer.');
+    expect(commands.emergencyStop).toHaveBeenLastCalledWith('other');
+    await act(async () => finish({ success: false }));
+    expect(errorToast).toHaveBeenCalledExactlyOnceWith('Emergency Stop request rejected for Test printer. Check the printer before retrying.');
+    expect(successToast).not.toHaveBeenCalled();
   });
 
   it('guards duplicate confirmation callbacks before React publishes pending state', async () => {
