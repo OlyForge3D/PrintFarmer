@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
-import { Ellipsis } from 'lucide-react';
+import { Ellipsis, RefreshCw } from 'lucide-react';
 import { Button } from '@/common/components/ui';
 
 export interface PrinterMenuItem {
@@ -109,9 +109,15 @@ export function PrinterOverflowMenu({ printerId, printerName, items, className }
   };
 
   const itemClassName = 'flex min-h-11 w-full items-center px-3 text-left text-sm text-pf-text-primary transition-colors hover:bg-pf-bg-2 focus-visible:bg-pf-bg-2 focus-visible:outline-none aria-disabled:cursor-not-allowed aria-disabled:text-pf-text-tertiary aria-disabled:hover:bg-transparent';
+  const catalogReview = items.find(item => item.id === 'catalog');
 
   return (
     <>
+      {catalogReview && (
+        <Button type="button" variant="ghost" size="sm" className="size-11 shrink-0 p-0 text-pf-accent"
+          title="Catalog update available" aria-label={`Review catalog update for ${printerName}`} aria-haspopup="dialog"
+          onClick={catalogReview.onSelect} iconCenter={<RefreshCw className="size-4" aria-hidden="true" />} />
+      )}
       <Button
         ref={triggerRef}
         type="button"

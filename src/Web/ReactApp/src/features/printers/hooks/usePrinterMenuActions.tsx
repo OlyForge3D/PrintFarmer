@@ -98,7 +98,7 @@ export function usePrinterMenuActions({
           disabledReason: unavailableReason(isEnabled, isOnline),
         }]
       : []),
-    ...(onEdit ? [{ id: 'edit', label: 'Edit printer', onSelect: () => onEdit(printer) }] : []),
+    ...(onEdit && hasPermission('printers', 'update') ? [{ id: 'edit', label: 'Edit printer', onSelect: () => onEdit(printer) }] : []),
     { id: 'tags', label: 'Tags', onSelect: () => setDialog('tags') },
     {
       id: 'web-ui',
@@ -135,7 +135,7 @@ export function usePrinterMenuActions({
         onClose={closeDialog}
         tagsLoading={printerTagsLoading}
       />
-      {dialog === 'catalog' && (
+      {dialog === 'catalog' && hasPermission('printers', 'admin') && printer.hasCatalogUpdate && (
         <PrinterCatalogUpdateReview
           printerId={printer.id}
           printerName={printer.name}

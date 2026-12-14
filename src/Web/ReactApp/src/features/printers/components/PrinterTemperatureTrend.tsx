@@ -3,9 +3,10 @@ import {
   type PrinterTemperatureHistorySample as Sample,
 } from '@/features/printers/hooks/usePrinterTemperatureHistory';
 import { PRINTER_TEMPERATURE_STALE_AFTER_MS } from '@/features/printers/utils/printerTemperatureTelemetry';
+import { FocusHistoryReadings, type TemperatureHistorySeries } from './FocusHistoryReadings';
 
 const colors = { Nozzle: 'text-pf-warning', Bed: 'text-pf-info', Chamber: 'text-purple-400' };
-const plot = { left: 36, right: 428, top: 10, bottom: 116 };
+const plot = { left: 36, right: 429, top: 6, bottom: 54 };
 
 function segments(samples: readonly Sample[], field: 'temperature' | 'target') {
   const result: { at: number; value: number }[][] = [];
@@ -52,6 +53,16 @@ export function PrinterTemperatureTrend({ samples, now }: {
       </p>
     );
   }
+  // Direct labels work even for identical (overlapping) readings from two nozzles.
+  const nameCounts = new Map<string, number>();
+  for (const [id, readings] of series) {
+    const name = readings[0].sensorName || id;
+    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  }
+  const groups: TemperatureHistorySeries[] = Array.from(series, ([id, readings]) => {
+    const name = readings[0].sensorName || id;
+    return { id, label: nameCounts.get(name)! > 1 ? `${name} (${id})` : name, readings };
+  });
   const yMin = Math.floor(low / 50) * 50;
   const yMax = Math.ceil(high / 50) * 50;
   const x = (at: number) => plot.left + ((at - cutoff) / PRINTER_TEMPERATURE_HISTORY_MS) * (plot.right - plot.left);
@@ -60,47 +71,45 @@ export function PrinterTemperatureTrend({ samples, now }: {
 
   return (
     <figure aria-label="Printer temperature history">
-      <svg viewBox="0 0 440 136" className="w-full" role="img"
-        aria-label={`Measured temperatures in degrees Celsius over the last 30 minutes. Last reading at ${lastTime}.`}>
-        {[0, 1, 2, 3].map(tick => {
-          const value = Math.round(yMin + (yMax - yMin) * tick / 3);
-          return (
-            <g key={tick}>
-              <line x1={plot.left} x2={plot.right} y1={y(value)} y2={y(value)} stroke="currentColor" className="text-pf-border" />
-              <text x={plot.left - 5} y={y(value) + 3} textAnchor="end" className="fill-pf-text-secondary text-[10px]">{value}°</text>
-            </g>
-          );
-        })}
-        <text x={plot.left} y="132" className="fill-pf-text-secondary text-[10px]">−30 min</text>
-        <text x={plot.right} y="132" textAnchor="end" className="fill-pf-text-secondary text-[10px]">now</text>
-        {Array.from(series, ([id, readings]) => (
-          <g key={id} className={colors[readings[0].kind]}>
-            <title>{readings[0].sensorName}</title>
-            {(['target', 'temperature'] as const).map(field => (
-              <g key={field} data-series={field} opacity={field === 'target' ? 0.6 : 1}>
-                {segments(readings, field).map(points => points.length === 1 ? (
-                  <circle key={points[0].at} cx={x(points[0].at)} cy={y(points[0].value)} r="2" fill="currentColor" />
-                ) : (
-                  <polyline key={points[0].at} fill="none" stroke="currentColor" strokeWidth="2"
-                    strokeDasharray={field === 'target' ? '4 4' : undefined}
-                    points={points.map(p => `${x(p.at).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ')} />
-                ))}
+      <figcaption className="mb-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-pf-text-secondary">
+        <span><span aria-hidden="true">● </span>Measured: solid line, filled circle</span>
+        <span><span aria-hidden="true">◇ </span>Target: dashed line, open diamond</span>
+      </figcaption>
+      {groups.map(({ id, label, readings }) => (
+        <div key={id} className="mt-1">
+          <p className="break-words text-xs font-medium">{label}</p>
+          <svg viewBox="0 0 440 62" className={`w-full ${colors[readings[0].kind]}`} role="img"
+            aria-label={`${label} temperature history, ${readings.length} recorded readings. Latest measured ${readings[readings.length - 1].temperature.toFixed(1)} degrees Celsius.`}>
+            {[yMin, (yMin + yMax) / 2, yMax].map(value => (
+              <g key={value}>
+                <line x1={plot.left} x2={plot.right} y1={y(value)} y2={y(value)} stroke="currentColor" className="text-pf-border" />
+                <text x={plot.left - 5} y={y(value) + 3} textAnchor="end" className="fill-pf-text-secondary text-[10px]">{value}°</text>
               </g>
             ))}
-          </g>
-        ))}
-      </svg>
-      <figcaption className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-pf-text-secondary">
-        {Array.from(series, ([id, readings]) => (
-          <span key={id} className="inline-flex items-center gap-1">
-            <span aria-hidden="true" className={`h-0.5 w-3 bg-current ${colors[readings[0].kind]}`} />
-            {readings[0].sensorName}
-            <span className="sr-only">: last reading {readings[readings.length - 1].temperature.toFixed(1)} degrees Celsius</span>
-          </span>
-        ))}
-        <span>Dashed = reported target</span>
-        <span className="w-full">Collected on this fleet page · last reading {lastTime}</span>
-      </figcaption>
+            {(['temperature', 'target'] as const).map(field => (
+              <g key={field} data-series={field}>
+                {segments(readings, field).map(points => {
+                  const end = points[points.length - 1];
+                  const cx = x(end.at), cy = y(end.value);
+                  return (
+                    <g key={points[0].at}>
+                      {points.length > 1 && <polyline fill="none" stroke="currentColor" strokeWidth="1.75"
+                        strokeDasharray={field === 'target' ? '4 4' : undefined}
+                        points={points.map(p => `${x(p.at).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ')} />}
+                      {field === 'target'
+                        ? <path d={`M${cx},${cy - 4} l4,4 -4,4 -4,-4 Z`} stroke="currentColor" fill="none" strokeWidth="1.5" />
+                        : <circle cx={cx} cy={cy} r="2" fill="currentColor" />}
+                    </g>
+                  );
+                })}
+              </g>
+            ))}
+          </svg>
+        </div>
+      ))}
+      <div className="flex justify-between pl-[8%] text-xs text-pf-text-secondary"><span>−30 min</span><span>now</span></div>
+      <p className="mt-1 text-xs text-pf-text-secondary">Collected on this fleet page · last reading {lastTime}</p>
+      <FocusHistoryReadings series={groups} now={now} />
     </figure>
   );
 }
