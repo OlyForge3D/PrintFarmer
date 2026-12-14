@@ -459,6 +459,30 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             }
             scan.tap()
             XCTAssertTrue(app.staticTexts["Scanner Unavailable"].waitForExistence(timeout: 10))
+        } else if name == "14-parts-inventory" || name == "16-barcode-intake" {
+            relaunchAppForTest(additionalArguments: [])
+            let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
+            guard filament.waitForExistence(timeout: 10), filament.isHittable else {
+                XCTFail("\(name) must expose Filament after relaunch.")
+                return
+            }
+            filament.tap()
+            let actions = app.buttons["inventory.actions"]
+            guard actions.waitForExistence(timeout: 10), actions.isHittable else {
+                XCTFail("\(name) must expose inventory actions after relaunch.")
+                return
+            }
+            actions.tap()
+            let destination = app.buttons[
+                name == "14-parts-inventory" ? "filament.printedParts" : "inventory.scan.barcodeIntake"
+            ]
+            guard destination.waitForExistence(timeout: 10), destination.isHittable else {
+                XCTFail("\(name) must expose its destination after relaunch.")
+                return
+            }
+            destination.tap()
+            let title = name == "14-parts-inventory" ? "Printed Parts" : "Barcode Intake"
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
         } else if name == "19-harvest" {
             restoreHarvestSheetAfterAudit()
         } else if ["09-settings", "10-notifications", "28-offline-write-review"].contains(name) {
