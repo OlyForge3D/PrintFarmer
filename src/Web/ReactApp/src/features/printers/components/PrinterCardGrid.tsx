@@ -330,9 +330,13 @@ function VirtualizedPrinterCardGrid({
         if (card?.dataset.printerId) setFocusedPrinterId(card.dataset.printerId);
       }}
       onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setFocusedPrinterId(undefined);
-        }
+        // The window or tab losing focus blurs the element without moving focus; keep the pin until focus really leaves.
+        if (!document.hasFocus()) return;
+        const next = event.relatedTarget;
+        // A maximized camera's overlay is portaled out of this subtree; it carries its own printer id.
+        const staysOnPrinter = next instanceof Element
+          && (event.currentTarget.contains(next) || next.closest('[data-pf-camera-overlay][data-printer-id]') !== null);
+        if (!staysOnPrinter) setFocusedPrinterId(undefined);
       }}
     >
       {renderedItems}

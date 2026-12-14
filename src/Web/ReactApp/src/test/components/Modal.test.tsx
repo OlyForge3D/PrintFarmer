@@ -456,6 +456,26 @@ describe('Modal', () => {
       expect(secondAction).toHaveFocus();
     });
 
+    it('should wrap Shift+Tab to the last control when the dialog container itself has focus', async () => {
+      const user = userEvent.setup();
+      render(
+        <Modal isOpen={true} onClose={vi.fn()} showCloseButton={false}>
+          <button type="button">First action</button>
+          <button type="button">Second action</button>
+        </Modal>
+      );
+
+      const dialog = screen.getByRole('dialog');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'First action' })).toHaveFocus());
+
+      // Clicking the dialog's background focuses the container, which is not part of the tab order.
+      dialog.focus();
+      expect(dialog).toHaveFocus();
+
+      await user.tab({ shift: true });
+      expect(screen.getByRole('button', { name: 'Second action' })).toHaveFocus();
+    });
+
     it('should keep focus on the dialog container when trapping with no focusable children', async () => {
       const user = userEvent.setup();
       render(
