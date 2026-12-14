@@ -522,6 +522,23 @@ describe('Modal', () => {
       });
     });
 
+    it('does not take focus back from a control activated between close and the next frame', async () => {
+      const harness = (open: boolean) => <>
+        <button type="button">Shield</button>
+        <button type="button">More actions</button>
+        <Modal isOpen={open} onClose={vi.fn()}><p>Details</p></Modal>
+      </>;
+      const { rerender } = render(harness(false));
+      screen.getByRole('button', { name: 'Shield' }).focus();
+      rerender(harness(true));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Close modal' })).toHaveFocus());
+      rerender(harness(false));
+      const next = screen.getByRole('button', { name: 'More actions' });
+      next.focus();
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      expect(next).toHaveFocus();
+    });
+
     it('should mark background body siblings inert and aria-hidden while open', () => {
       const background = document.createElement('button');
       background.type = 'button';
