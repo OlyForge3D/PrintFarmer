@@ -163,19 +163,8 @@ struct AddSpoolView: View {
                                 .tag(Optional(filament.id))
                         }
                     } label: {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Existing Filament")
-                                    .font(.body.weight(.medium))
-                                Text(selectedFilamentTitle)
-                                    .font(.body)
-                                    .foregroundStyle(Color.pfTextPrimary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            Text("Existing Filament")
-                        }
+                        Text("Existing Filament")
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .pickerStyle(.navigationLink)
                     .accessibilityValue(selectedFilamentTitle)
@@ -193,7 +182,10 @@ struct AddSpoolView: View {
         } header: {
             Text("Filament")
         } footer: {
-            Text("Choose the exact filament product, not an existing physical spool. Saving adds a new spool.")
+            DynamicTypeText(
+                text: "Choose the exact filament product, not an existing physical spool. Saving adds a new spool.",
+                textColor: .secondaryLabel
+            )
         }
     }
 
@@ -461,7 +453,7 @@ struct AddSpoolView: View {
             : AnyLayout(HStackLayout())
         return Section("Weight") {
             layout {
-                Text("Total Weight")
+                DynamicTypeText(text: "Total Weight")
                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 HStack {
                     TextField("grams", value: $viewModel.totalWeightG, format: .number)
@@ -471,14 +463,14 @@ struct AddSpoolView: View {
                         .multilineTextAlignment(.trailing)
                         .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
                         .accessibilityLabel("Total weight in grams")
-                    Text("g")
-                        .foregroundStyle(Color.pfTextSecondary)
+                    DynamicTypeText(text: "g", textColor: .secondaryLabel)
+                        .fixedSize(horizontal: true, vertical: false)
                         .accessibilityHidden(true)
                 }
             }
 
             layout {
-                Text("Spool Weight")
+                DynamicTypeText(text: "Spool Weight")
                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 HStack {
                     TextField("grams", value: $viewModel.spoolWeightG, format: .number)
@@ -488,8 +480,8 @@ struct AddSpoolView: View {
                         .multilineTextAlignment(.trailing)
                         .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
                         .accessibilityLabel("Spool weight in grams")
-                    Text("g")
-                        .foregroundStyle(Color.pfTextSecondary)
+                    DynamicTypeText(text: "g", textColor: .secondaryLabel)
+                        .fixedSize(horizontal: true, vertical: false)
                         .accessibilityHidden(true)
                 }
             }

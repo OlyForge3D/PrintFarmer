@@ -1314,6 +1314,26 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertLessThan(all.frame.minX, originalX - 16, "Large filters must scroll")
         try tapRequired(app.buttons["inventory.addSpool"])
         try require(app.staticTexts["addSpool.title"])
+        let filamentPicker = app.buttons["addSpool.filament"]
+        for _ in 0..<8 where !filamentPicker.isHittable { app.swipeUp() }
+        XCTAssertTrue(filamentPicker.isHittable)
+        XCTAssertEqual(filamentPicker.value as? String, "Select a filament")
+        let pickerScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        pickerScreenshot.name = "add-spool-largest-filament-picker"
+        pickerScreenshot.lifetime = .keepAlways
+        add(pickerScreenshot)
+        filamentPicker.tap()
+        let filament = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "#1 · Prusament PLA")
+        ).firstMatch
+        guard filament.waitForExistence(timeout: 10) else { XCTFail("Missing filament option"); return }
+        filament.tap()
+        if filament.waitForExistence(timeout: 2) {
+            XCTAssertTrue(filament.isSelected)
+            app.navigationBars["Existing Filament"].buttons["BackButton"].tap()
+        }
+        XCTAssertTrue(filamentPicker.waitForExistence(timeout: 10))
+        XCTAssertTrue((filamentPicker.value as? String)?.contains("Prusament PLA") == true)
         for label in ["Total weight in grams", "Spool weight in grams"] {
             let field = app.textFields[label]
             for _ in 0..<8 where !field.isHittable { app.swipeUp() }
