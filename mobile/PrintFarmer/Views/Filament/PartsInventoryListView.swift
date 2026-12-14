@@ -112,7 +112,7 @@ struct PartsInventoryListView: View {
                 Text(error)
             }
         }
-        .iPadFullScreenSheet(item: $selectedPart) { part in
+        .sheet(item: $selectedPart) { part in
             PartScanResultView(part: part, navigationTitle: part.name) { _ in
                 let task = Task { await viewModel.loadParts() }
                 activeTasks.append(task)
