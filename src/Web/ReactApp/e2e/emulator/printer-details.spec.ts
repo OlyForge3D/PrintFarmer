@@ -122,19 +122,25 @@ test.describe('Printer Details — Moonraker', () => {
 
   test('object exclusion updates the active print through the real backend', async ({ page }) => {
     const details = await getInlinePrinterDetails(page, MOONRAKER_PRINTERS.printing);
-    const skipObject = details.getByRole('button', { name: 'Skip object benchy_hull' });
+    const skipObject = details.getByRole('button', { name: 'Skip object…', exact: true });
     await expect(skipObject).toBeEnabled();
-    await skipObject.focus();
-    await page.keyboard.press('Enter');
+    await skipObject.press('Enter');
 
-    const confirmation = page.getByRole('dialog', { name: 'Skip print object?' });
-    await expect(confirmation).toBeVisible();
-    await confirmation.getByRole('button', { name: 'Skip object', exact: true }).click();
-
-    const objects = details.getByRole('list', { name: 'Current print objects' });
-    await expect(objects.getByText('benchy_hull', { exact: true }).locator('..')).toContainText('Skipped', {
-      timeout: 15_000,
-    });
+    const dialog = page.getByRole('dialog', { name: 'Skip object' });
+    await expect(dialog.getByTestId('skip-object-plate')).toBeVisible();
+    const hull = dialog.getByRole('option', { name: /benchy_hull/ });
+    const confirm = dialog.getByRole('button', { name: 'Skip object', exact: true });
+    await expect(confirm).toBeDisabled();
+    await hull.press('Enter');
+    await expect(hull).toHaveAttribute('aria-selected', 'true');
+    await expect(dialog.getByTestId('skip-object-confirmation')).toContainText('Skip “benchy_hull”?');
+    await confirm.click();
+    await expect(dialog).toBeHidden();
+    await expect(details.getByTestId('skip-object-counts')).toContainText('1 skipped', { timeout: 15_000 });
+    await skipObject.click();
+    await expect(hull).toHaveAttribute('aria-disabled', 'true');
+    await expect(hull).toContainText('Skipped');
+    await page.keyboard.press('Escape');
   });
 
   test('the Edit Printer modal opens pre-filled with the printer\'s real name', async ({ page }) => {

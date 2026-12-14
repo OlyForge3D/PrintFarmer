@@ -348,12 +348,14 @@ describe('PrinterFocusView', () => {
   it('requires an explicit labelled-object choice and confirmation, and sends only the chosen name', async () => {
     render(page(), { wrapper: Wrapper });
     fireEvent.click(screen.getByRole('button', { name: 'Skip object…' }));
-    const dialog = within(screen.getByRole('dialog', { name: 'Skip print object?' }));
-    expect(dialog.getByRole('button', { name: 'Skip object' })).toBeDisabled();
-    fireEvent.change(dialog.getByRole('combobox'), { target: { value: 'right' } });
+    const dialog = within(screen.getByRole('dialog', { name: 'Skip object' }));
+    expect(dialog.getByRole('button', { name: 'Skip object' })).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(dialog.getByRole('button', { name: 'Skip object' }));
+    fireEvent.click(dialog.getByRole('option', { name: /right/ }));
     expect(mocks.skip).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('button', { name: 'Skip object' }));
     await waitFor(() => expect(mocks.skip).toHaveBeenCalledExactlyOnceWith('p', 'right'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('explains unavailable object metadata and enforces capabilities and independent command permissions', () => {

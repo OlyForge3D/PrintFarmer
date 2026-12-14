@@ -170,7 +170,7 @@ vi.mock('@/features/printers/components/FailureDetectionMonitoringBadge', () => 
 vi.mock('@/features/printers/components/FailureDetectionMonitoringSummary', () => ({ FailureDetectionMonitoringSummary: () => null }));
 vi.mock('@/features/printers/components/OfflineTroubleshootingGuide', () => ({ OfflineTroubleshootingGuide: () => null }));
 vi.mock('@/features/printers/components/PrinterCameraPreview', () => ({ PrinterCameraPreview: () => <div data-testid="camera-preview" /> }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
 
 import { DetailedPrinterCard } from '../DetailedPrinterCard';
 
@@ -381,10 +381,11 @@ describe('DetailedPrinterCard inline details (#1584)', () => {
     expect(screen.getByTestId('estimated-completion')).toHaveAttribute('data-reserve-space', 'true');
   });
 
-  it('renders the Print Objects section with a Skip action when object exclusion is supported and a print is active', async () => {
+  it('renders the Objects section as counts and one Skip object entry that opens the plate-map dialog', async () => {
     usePrintJobObjectsMock.mockReturnValue({
       data: {
         printerId: 'printer-1',
+        jobName: 'parts.gcode',
         objects: [makeObject({ name: 'part_1' }), makeObject({ name: 'part_2', isCurrent: true })],
       },
       isLoading: false,
@@ -392,7 +393,7 @@ describe('DetailedPrinterCard inline details (#1584)', () => {
       refetch: vi.fn(),
     });
 
-    const printer = makePrinter({ state: 'Printing' } as Partial<Printer>);
+    const printer = makePrinter({ state: 'Printing', jobName: 'parts.gcode' } as Partial<Printer>);
 
     render(
       <DetailedPrinterCard
@@ -402,19 +403,18 @@ describe('DetailedPrinterCard inline details (#1584)', () => {
     );
 
     expect(screen.getByText('Objects')).toBeInTheDocument();
-    expect(screen.getByText('part_1')).toBeInTheDocument();
-    expect(screen.getByText('part_2')).toBeInTheDocument();
+    expect(screen.getByTestId('skip-object-counts')).toHaveTextContent('2 objects');
+    expect(screen.queryByRole('button', { name: /^Skip object part_/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Refresh print objects' })).not.toBeInTheDocument();
 
-    const skipButtons = screen.getAllByRole('button', { name: /skip object/i });
-    fireEvent.click(skipButtons[0]);
-
-    expect(screen.getByText('Skip print object?')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Skip object' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip object…' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Skip object' }));
+    fireEvent.click(dialog.getByRole('option', { name: /part_1/ }));
+    expect(excludePrintJobObjectMock).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Skip object' }));
 
     await waitFor(() => expect(excludePrintJobObjectMock).toHaveBeenCalledWith('printer-1', 'part_1'));
   });
-
   it('does not render the Print Objects section when the backend does not support object exclusion', () => {
     render(
       <DetailedPrinterCard
@@ -455,7 +455,7 @@ describe('DetailedPrinterCard inline details (#1584)', () => {
 
   it('keeps the Objects section for a paused active print', () => {
     usePrintJobObjectsMock.mockReturnValue({
-      data: { printerId: 'printer-1', objects: [makeObject({ name: 'part_1' })] },
+      data: { printerId: 'printer-1', jobName: 'parts.gcode', objects: [makeObject({ name: 'part_1' })] },
       isLoading: false,
       isFetching: false,
       refetch: vi.fn(),
@@ -463,40 +463,39 @@ describe('DetailedPrinterCard inline details (#1584)', () => {
 
     render(
       <DetailedPrinterCard
-        printer={makePrinter({ state: 'Paused' } as Partial<Printer>)}
+        printer={makePrinter({ state: 'Paused', jobName: 'parts.gcode' } as Partial<Printer>)}
         backendCapabilities={{ supportsObjectExclusion: true } as unknown as Parameters<typeof DetailedPrinterCard>[0]['backendCapabilities']}
       />
     );
 
     expect(screen.getByText('Objects')).toBeInTheDocument();
-    expect(screen.getByText('part_1')).toBeInTheDocument();
+    expect(screen.getByTestId('skip-object-counts')).toHaveTextContent('1 object');
+    expect(screen.getByRole('button', { name: 'Skip object…' })).not.toHaveAttribute('aria-disabled');
   });
 
   it('drops a pending skip confirmation when the active print ends', async () => {
     usePrintJobObjectsMock.mockReturnValue({
-      data: { printerId: 'printer-1', objects: [makeObject({ name: 'part_1' })] },
+      data: { printerId: 'printer-1', jobName: 'parts.gcode', objects: [makeObject({ name: 'part_1' })] },
       isLoading: false,
       isFetching: false,
       refetch: vi.fn(),
     });
     const capabilities = { supportsObjectExclusion: true } as unknown as Parameters<typeof DetailedPrinterCard>[0]['backendCapabilities'];
     const card = (state: string) => (
-      <DetailedPrinterCard printer={makePrinter({ state } as Partial<Printer>)} backendCapabilities={capabilities} />
+      <DetailedPrinterCard printer={makePrinter({ state, jobName: 'parts.gcode' } as Partial<Printer>)} backendCapabilities={capabilities} />
     );
 
     const { rerender } = render(card('Printing'));
-    fireEvent.click(screen.getAllByRole('button', { name: /skip object/i })[0]);
-    expect(screen.getByText('Skip print object?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Skip object…' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Skip object' })).getByRole('option', { name: /part_1/ }));
 
     rerender(card('Complete'));
-    await waitFor(() => expect(screen.queryByText('Skip print object?')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Skip object' })).not.toBeInTheDocument());
 
     rerender(card('Printing'));
-    expect(screen.queryByText('Skip print object?')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Skip object' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Skip object' })).not.toBeInTheDocument();
     expect(excludePrintJobObjectMock).not.toHaveBeenCalled();
   });
-
   // Regression coverage for #1698: the card's shared sections must appear in the same
   // relative order as PrinterDetailsSidebar: Objects, Move, Temperature, Materials.
   // (Statistics and Version are sidebar-only.)
