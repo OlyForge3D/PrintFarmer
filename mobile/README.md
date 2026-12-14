@@ -66,11 +66,9 @@ NDEF payload data.
 
 ## Testing
 
-The iOS CI matrix selects shipping Login, three-tab shell, Scan, harvest,
-printed-parts stock, printer/coverage and cached-Farm suites on both device
-families, with extra regular-width Queue navigation on iPad. Printed-parts
-coverage includes capability gating, reorder warnings/filtering and adjustment
-sheets. Retired Attention/Tasks grouping and Two-modes/promotion screens have
+The iOS CI matrix selects shipping Login, three-tab shell, Scan,
+printer/coverage and cached-Farm suites on both device families, with extra
+regular-width Queue navigation on iPad. Retired Attention/Tasks grouping and Two-modes/promotion screens have
 no shipping entry points, so their selectors (including Attention-only Dynamic
 Type assertions) are intentionally removed rather than mapped to empty suites.
 `scripts/tests/test_run_tests.py` checks every selected class/method against
@@ -321,9 +319,10 @@ Save stays disabled: check Filament inventory before starting again to avoid
 duplicates. This mobile fix uses the existing filament/spool API and needs no
 new server migration; it does not add remembered scan-code aliases.
 
-When the server enables printed-parts inventory, the **Printed parts** toolbar
-button in Filament opens stock browsing and quantity adjustment as a secondary
-sheet. This does not add a tab or restore the old inventory segment picker.
+Printed-parts inventory and harvest are web-only. The app does not show them
+even when the server enables `printedPartsInventoryEnabled`. Part adjustments
+and harvests that an earlier app version queued offline still sync and can be
+reviewed from the offline queue.
 
 Analytics, maintenance planning, reporting, locations and history belong on
 the web. Retired analytical deep links open Farm; native attention
@@ -619,11 +618,12 @@ The in-repository mobile client is licensed under the
 ## Catalog visual and accessibility candidates
 
 `ui-coverage/catalog.json` preserves all 37 iOS row IDs from the shared web
-inventory. This is **not full state coverage**: 49 capture scenarios target 35
+inventory. This is **not full state coverage**: 45 capture scenarios target 31
 broad rows. The server-switcher and bin-scan rows have no adapter; the bin and
 part scan-result scenarios are retained as retired blockers because the scanner
-is spool-only since #3739. Other fixture, reachability and state-inventory blockers
-remain explicit. New adapters are candidates,
+is spool-only since #3739. Printed Parts, part lookup, Selected Part and Harvest
+are retired after their iOS removal in #4056. Other fixture, reachability and
+state-inventory blockers remain explicit. New adapters are candidates,
 not native execution evidence. A captured image and passing audit
 do not promote an entire broad row to covered. See each row's `reason`.
 

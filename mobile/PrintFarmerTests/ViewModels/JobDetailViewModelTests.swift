@@ -249,6 +249,34 @@ final class JobDetailViewModelTests: XCTestCase {
         XCTAssertFalse(viewModel.canAbort)
     }
 
+    func testHasAnyActionFalseForCompletedJob() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob(from: TestJSON.printJobCompleted)
+        await viewModel.loadJob()
+
+        XCTAssertEqual(viewModel.job?.status, .completed)
+        XCTAssertFalse(viewModel.hasAnyAction)
+    }
+
+    func testHasAnyActionMatchesRenderableControlsForEveryStatus() async throws {
+        let expected: [(PrintJobStatus, Bool)] = [
+            (.queued, true), (.assigned, true), (.starting, true), (.printing, true),
+            (.paused, true), (.completed, false), (.failed, false), (.cancelled, false),
+        ]
+        for (status, hasAction) in expected {
+            let json = TestJSON.printJobQueued.replacingOccurrences(
+                of: "\"status\": \"Queued\"", with: "\"status\": \"\(status.rawValue)\"")
+            mockJobService.jobToReturn = try TestData.decodePrintJob(from: json)
+            await viewModel.loadJob()
+
+            XCTAssertEqual(viewModel.job?.status, status)
+            XCTAssertEqual(viewModel.hasAnyAction, hasAction, "\(status.rawValue)")
+        }
+    }
+
+    func testHasAnyActionFalseWhenNoJob() {
+        XCTAssertFalse(viewModel.hasAnyAction)
+    }
+
     func testIsActiveTrueForPrintingJob() async throws {
         let job = try TestData.decodePrintJob(from: TestJSON.printJob)
         mockJobService.jobToReturn = job
@@ -281,28 +309,6 @@ final class JobDetailViewModelTests: XCTestCase {
         let unconfigured = JobDetailViewModel(jobId: testJobId)
         await unconfigured.cancelJob()
         XCTAssertFalse(unconfigured.isPerformingAction)
-    }
-
-    // MARK: - Dispute C (#714): harvest-to-inventory gating
-
-    func testCanHarvestToInventoryTrueForCompletedUnharvestedJobWithFeatureEnabled() throws {
-        let job = try TestData.decodePrintJob(from: TestJSON.printJobCompleted)
-
-        XCTAssertTrue(canHarvestToInventory(job: job, partsInventoryEnabled: true))
-    }
-
-    func testCanHarvestToInventoryFalseWhenAlreadyHarvested() throws {
-        let job = try TestData.decodePrintJob(from: TestJSON.printJobHarvested)
-
-        XCTAssertNotNil(job.harvestedAt)
-        XCTAssertFalse(canHarvestToInventory(job: job, partsInventoryEnabled: true),
-                       "An already-harvested job must not offer Harvest to Inventory again")
-    }
-
-    func testCanHarvestToInventoryFalseWhenFeatureDisabled() throws {
-        let job = try TestData.decodePrintJob(from: TestJSON.printJobHarvested)
-
-        XCTAssertFalse(canHarvestToInventory(job: job, partsInventoryEnabled: false))
     }
 
     private func dispatchResponse(

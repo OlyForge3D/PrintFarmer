@@ -3,6 +3,15 @@ import { createPortal } from 'react-dom';
 import { CloseIcon } from '@/common/components/icons/MdiIcons';
 import { Button, type ButtonVariant } from '@/common/components/ui/Button';
 import { useModalOpenBodyClass } from '@/common/components/modals/modalBodyClass';
+import {
+  getActiveModalRoot,
+  getFocusableElements,
+  lockBodyScroll,
+  registerModalRoot,
+  trapTabWithinModal,
+  unlockBodyScroll,
+  unregisterModalRoot,
+} from '@/common/components/modals/modalStack';
 import clsx from 'clsx';
 
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | 'full';
@@ -15,184 +24,7 @@ const sizeClasses: Record<ModalSize, string> = {
   full: 'max-w-7xl',
 };
 
-const FOCUSABLE_SELECTOR = [
-  'button:not([disabled])',
-  '[href]',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[contenteditable="true"]',
-  'summary',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
 const AUTOFOCUS_SELECTOR = '[data-autofocus], [autofocus]';
-const MODAL_OWNED_SELECTOR = '[data-sonner-toaster], [data-modal-keep-live], [data-modal-portal]';
-
-interface ManagedSiblingState {
-  inert: string | null;
-  ariaHidden: string | null;
-}
-
-const modalStack: HTMLElement[] = [];
-const managedSiblingState = new Map<HTMLElement, ManagedSiblingState>();
-let bodyScrollLockCount = 0;
-let previousBodyOverflow: string | null = null;
-
-function isElementRendered(element: HTMLElement) {
-  const style = window.getComputedStyle(element);
-
-  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
-    return false;
-  }
-
-  const clientRects = Array.from(element.getClientRects());
-  const hasRenderedSize = element.offsetWidth > 0
-    || element.offsetHeight > 0
-    || clientRects.some((rect) => rect.width > 0 || rect.height > 0);
-
-  if (!hasRenderedSize) {
-    return clientRects.length === 0;
-  }
-
-  return style.position === 'fixed' || element.offsetParent !== null;
-}
-
-function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
-  if (!container) {
-    return [];
-  }
-
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((element) => {
-    if (
-      element.hasAttribute('disabled') ||
-      element.getAttribute('aria-hidden') === 'true' ||
-      element.closest('[hidden], [aria-hidden="true"]') ||
-      !isElementRendered(element)
-    ) {
-      return false;
-    }
-
-    return element.tabIndex >= 0;
-  });
-}
-
-function restoreSiblingState(element: HTMLElement) {
-  const previousState = managedSiblingState.get(element);
-  if (!previousState) {
-    return;
-  }
-
-  if (previousState.inert === null) {
-    element.removeAttribute('inert');
-  } else {
-    element.setAttribute('inert', previousState.inert);
-  }
-
-  if (previousState.ariaHidden === null) {
-    element.removeAttribute('aria-hidden');
-  } else {
-    element.setAttribute('aria-hidden', previousState.ariaHidden);
-  }
-
-  managedSiblingState.delete(element);
-}
-
-function hideSiblingFromModal(element: HTMLElement) {
-  if (!managedSiblingState.has(element)) {
-    managedSiblingState.set(element, {
-      inert: element.getAttribute('inert'),
-      ariaHidden: element.getAttribute('aria-hidden'),
-    });
-  }
-
-  element.setAttribute('inert', '');
-  element.setAttribute('aria-hidden', 'true');
-}
-
-function applyBackgroundInertState() {
-  const activeModal = modalStack.at(-1);
-
-  if (!activeModal) {
-    for (const element of Array.from(managedSiblingState.keys())) {
-      restoreSiblingState(element);
-    }
-    return;
-  }
-
-  const hiddenThisPass = new Set<HTMLElement>();
-
-  const applyToChildren = (container: ParentNode) => {
-    for (const child of Array.from(container.children)) {
-      if (!(child instanceof HTMLElement)) {
-        continue;
-      }
-
-      if (child === activeModal || child.matches(MODAL_OWNED_SELECTOR)) {
-        restoreSiblingState(child);
-        continue;
-      }
-
-      if (child.contains(activeModal) || child.querySelector(MODAL_OWNED_SELECTOR)) {
-        restoreSiblingState(child);
-        applyToChildren(child);
-        continue;
-      }
-
-      hideSiblingFromModal(child);
-      hiddenThisPass.add(child);
-    }
-  };
-
-  applyToChildren(document.body);
-
-  for (const element of Array.from(managedSiblingState.keys())) {
-    if (!element.isConnected) {
-      managedSiblingState.delete(element);
-    } else if (!hiddenThisPass.has(element)) {
-      restoreSiblingState(element);
-    }
-  }
-}
-
-function registerModalRoot(element: HTMLElement) {
-  if (!modalStack.includes(element)) {
-    modalStack.push(element);
-  }
-
-  applyBackgroundInertState();
-}
-
-function unregisterModalRoot(element: HTMLElement) {
-  const index = modalStack.lastIndexOf(element);
-  if (index !== -1) {
-    modalStack.splice(index, 1);
-  }
-
-  restoreSiblingState(element);
-  applyBackgroundInertState();
-}
-
-function getActiveModalRoot() {
-  return modalStack.at(-1) ?? null;
-}
-
-function lockBodyScroll() {
-  if (bodyScrollLockCount === 0) {
-    previousBodyOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-  }
-
-  bodyScrollLockCount += 1;
-}
-
-function unlockBodyScroll() {
-  bodyScrollLockCount = Math.max(0, bodyScrollLockCount - 1);
-
-  if (bodyScrollLockCount === 0) {
-    document.body.style.overflow = previousBodyOverflow ?? '';
-    previousBodyOverflow = null;
-  }
-}
 
 export interface ModalProps {
   /** Whether the modal is open */
@@ -336,42 +168,9 @@ export function Modal({
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab') {
-        return;
-      }
-
       const modalRoot = modalRootRef.current;
-      if (!modalRoot || modalRoot !== getActiveModalRoot()) {
-        return;
-      }
-
-      const focusableElements = getFocusableElements(modalRoot);
-      if (focusableElements.length === 0) {
-        e.preventDefault();
-        modalRoot.focus();
-        return;
-      }
-
-      const firstElement = focusableElements[0];
-      const lastElement = focusableElements[focusableElements.length - 1];
-      const activeElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const containsFocus = activeElement ? modalRoot.contains(activeElement) : false;
-      // Body-portaled modal-owned UI (for example dropdowns) manages its own focus movement.
-      if (!containsFocus && activeElement?.closest(MODAL_OWNED_SELECTOR)) {
-        return;
-      }
-
-      if (e.shiftKey) {
-        if (!containsFocus || activeElement === firstElement) {
-          e.preventDefault();
-          lastElement.focus();
-        }
-        return;
-      }
-
-      if (!containsFocus || activeElement === lastElement) {
-        e.preventDefault();
-        firstElement.focus();
+      if (modalRoot) {
+        trapTabWithinModal(e, modalRoot);
       }
     };
 

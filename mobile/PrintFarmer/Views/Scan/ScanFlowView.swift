@@ -93,7 +93,7 @@ struct ScanFlowView: View {
                 onDismiss: resultPresentationDidDismiss,
                 content: outcomeContent
             )
-            .sheet(isPresented: Binding(
+            .iPadFullScreenSheet(isPresented: Binding(
                 get: { viewModel.pendingSpoolBarcode != nil },
                 set: { if !$0 { viewModel.pendingSpoolBarcode = nil } }
             ), onDismiss: resultPresentationDidDismiss, content: {

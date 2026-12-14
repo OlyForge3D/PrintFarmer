@@ -153,6 +153,11 @@ final class JobDetailViewModel {
         job?.status == .paused
     }
 
+    /// Whether the job detail action section has any control to render.
+    var hasAnyAction: Bool {
+        canDispatch || canPause || canResume || canAbort || canCancel
+    }
+
     var isActive: Bool {
         guard let status = job?.status else { return false }
         return [.printing, .starting, .paused, .assigned].contains(status)

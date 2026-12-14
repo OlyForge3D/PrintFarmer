@@ -117,7 +117,7 @@ class CoverageReportTests(unittest.TestCase):
             MODULE.validate_catalog(malformed)
 
     def test_retired_scan_scenarios_remain_explicit_blockers(self):
-        result = MODULE.report(self.catalog, self.candidate("15-selected-part"), "iPhone", "a" * 40)
+        result = MODULE.report(self.catalog, self.candidate("17-job-history"), "iPhone", "a" * 40)
         rows = {row["id"]: row for row in result["entries"]}
         reason = "scanner is spool-only since #3739"
         self.assertEqual(rows["ios.bin-scan-result"]["disposition"], "blocked")
@@ -125,13 +125,26 @@ class CoverageReportTests(unittest.TestCase):
             "29-bin-scan-result": {"status": "blocked", "reason": reason},
             "30-eligible-job-picker": {"status": "blocked", "reason": reason},
         })
-        self.assertEqual(rows["ios.selected-part"]["disposition"], "partial-exercised")
+        self.assertEqual(rows["ios.selected-part"]["disposition"], "blocked")
         self.assertEqual(rows["ios.selected-part"]["retiredScenarios"], {
+            "15-selected-part": {"status": "blocked", "reason": "iOS Selected Part removed in #4056"},
             "31-part-scan-result": {"status": "blocked", "reason": reason},
         })
         self.assertIn(reason, rows["ios.selected-part"]["reason"])
+        for row, scenario, retirement in (
+            ("ios.parts-inventory", "14-parts-inventory", "iOS Printed Parts inventory removed in #4056"),
+            ("ios.part-lookup", "38-part-lookup", "iOS part lookup removed in #4056"),
+            ("ios.harvest-sheet", "19-harvest", "iOS Harvest removed in #4056"),
+        ):
+            self.assertEqual(rows[row]["disposition"], "blocked")
+            self.assertEqual(rows[row]["retiredScenarios"],
+                             {scenario: {"status": "blocked", "reason": retirement}})
+            with self.assertRaisesRegex(ValueError, "Retired scenario"):
+                MODULE.report(self.catalog, self.candidate(scenario), "iPhone", "a" * 40)
         with self.assertRaisesRegex(ValueError, "Retired scenario"):
             MODULE.report(self.catalog, self.candidate("31-part-scan-result"), "iPhone", "a" * 40)
+        with self.assertRaisesRegex(ValueError, "Retired scenario"):
+            MODULE.report(self.catalog, self.candidate("15-selected-part"), "iPhone", "a" * 40)
 
         malformed = copy.deepcopy(self.catalog)
         malformed["entries"][0]["scenarioIds"].append("31-part-scan-result")
@@ -143,7 +156,7 @@ class CoverageReportTests(unittest.TestCase):
         source = (MOBILE / "PrintFarmerUITests/AppStoreScreenshotUITests.swift").read_text(encoding="utf-8")
         captures = re.findall(r'try capture(?:Animated)?\(\s*"([^"]+)"', source)
         self.assertEqual(set(MODULE.validate_catalog(self.catalog)), set(captures))
-        self.assertEqual(len(captures), 49)
+        self.assertEqual(len(captures), 45)
         self.assertIn("try app.performAccessibilityAudit(for: .all)", source)
         self.assertIn('issue.element?.debugDescription ?? "Element unavailable"', source)
         self.assertIn(
@@ -212,7 +225,8 @@ class CoverageReportTests(unittest.TestCase):
         # The iPad toolbar exposes the identifier on both Other and Button nodes.
         source = (MOBILE / "PrintFarmerUITests/AppStoreScreenshotUITests.swift").read_text(encoding="utf-8")
         body = source.split("    private func openAccount() throws {")[1].split("\n    }")[0]
-        self.assertIn('try tapRequired(app.buttons["navigation.account"].firstMatch)', body)
+        self.assertIn('let account = app.buttons["navigation.account"].firstMatch', body)
+        self.assertIn("try tapRequired(account)", body)
         self.assertNotIn("descendants(matching: .any)", body)
 
     def test_cli_reports_explicit_blockers_and_rejects_missing_adapter_images(self):
@@ -378,15 +392,10 @@ class CoverageReportTests(unittest.TestCase):
         self.assertIn("CatalogVisualAccessibilityUITests", default["testTargets"][1]["skippedTests"])
         self.assertIn("CatalogRootVisualAccessibilityUITests", default["testTargets"][1]["skippedTests"])
         source = (MOBILE / "PrintFarmerUITests/AppStoreScreenshotUITests.swift").read_text(encoding="utf-8")
-        # Lexical navigation guard, not native proof of visibility or successful scrolling.
-        history_capture = source.split("    func testCaptureHistoryJobAndHarvest()")[1].split("    func ")[0]
-        self.assertIn('app.scrollViews.containing(.button, identifier: "jobDetail.harvestToInventory")',
-                      history_capture)
-        self.assertIn("for _ in 0..<4 where !harvest.isHittable { detail.swipeUp() }", history_capture)
-        self.assertLess(history_capture.index('capture("18-job-detail")'),
-                        history_capture.index("detail.swipeUp()"))
-        self.assertLess(history_capture.index("detail.swipeUp()"),
-                        history_capture.index("tapRequired(harvest)"))
+        history_capture = source.split("    func testCaptureHistoryAndJobDetail()")[1].split("    func ")[0]
+        self.assertIn('capture("17-job-history")', history_capture)
+        self.assertIn('app.scrollViews["job.detail.scroll"]', history_capture)
+        self.assertIn('capture("18-job-detail")', history_capture)
         store_class = source.split("final class AppStoreScreenshotUITests:")[1].split("@MainActor")[0]
         self.assertNotIn("testCaptureCatalog", store_class)
         self.assertIn("testCaptureStoreScreens", store_class)
