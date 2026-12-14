@@ -85,7 +85,7 @@ export function TemperaturePresetMenu({ disabled, onApplyPreset, onApplySingleHe
   return <>
     <Button ref={trigger} type="button" variant="secondary" size="sm" disabled={disabled}
       aria-label="Apply temperature preset" aria-haspopup="menu" aria-expanded={Boolean(position)}
-      aria-controls={position ? id : undefined} className="h-8! min-h-8! gap-1 py-0! text-xs!"
+      aria-controls={position ? id : undefined} className="h-8! min-h-8! gap-1 py-0! text-xs! max-md:min-h-11!"
       iconRight={<ChevronDownIcon className="size-3.5" />}
       onClick={() => position ? close() : open()}
       onKeyDown={event => {
@@ -119,14 +119,14 @@ export function TemperaturePresetMenu({ disabled, onApplyPreset, onApplySingleHe
             focusPresetItem(panel.current, items[next]);
           }
         }}>
-        {GROUPS.map(group => <div key={group.label} role="group" aria-label={group.label}>
+        {GROUPS.map(group => <div key={group.label} role="group" aria-label={group.label} className="max-md:grid max-md:gap-2">
           <div aria-hidden="true" className="px-3 py-1 text-xs font-normal text-pf-text-secondary">{group.label}</div>
           {materialPresets.map(preset => {
             const value = group.heater ? `${group.heater}:${preset.value}` : preset.value;
             const targets = group.heater ? `${preset[group.heater]}°C` : `${preset.hotend} / ${preset.bed}°C`;
             return <Button key={value} type="button" role="menuitem" tabIndex={-1} variant="ghost" size="sm"
               data-temperature-preset={value} data-material={preset.label} aria-label={`${group.label} ${preset.label}, ${targets}`}
-              className="h-7! min-h-7! w-full rounded-none px-3 py-1.5 text-left text-xs! font-normal [&>span]:flex [&>span]:w-full [&>span]:items-center [&>span]:justify-between [&>span]:gap-2"
+              className="h-7! min-h-7! max-md:min-h-11! w-full rounded-none px-3 py-1.5 text-left text-xs! font-normal [&>span]:flex [&>span]:w-full [&>span]:items-center [&>span]:justify-between [&>span]:gap-2"
               onClick={() => {
                 close();
                 if (disabled) return;

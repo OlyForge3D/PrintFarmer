@@ -47,9 +47,9 @@ export function TemperatureControlSection({
   ];
   return <div className="min-w-0">
     {showHeading && <h4 className="mb-1 text-xs font-medium text-pf-text-secondary">Temperatures</h4>}
-    <div className="mb-1 flex items-center justify-end gap-1" data-temperature-toolbar>
+    <div className="mb-1 flex items-center justify-end gap-1 max-md:mb-2 max-md:gap-2" data-temperature-toolbar>
       <Button type="button" variant="ghost" size="sm" aria-label="Cooldown" title="Cooldown"
-        disabled={busy || !canCooldown} className="h-8! min-h-8! w-8 p-0!"
+        disabled={busy || !canCooldown} className="h-8! min-h-8! w-8 p-0! max-md:min-h-11! max-md:w-11"
         onClick={() => onApplyPreset('cooldown')} iconCenter={<SnowflakeIcon className="h-4 w-4" />} />
       <TemperaturePresetMenu disabled={disabled || presetsDisabled} onApplyPreset={onApplyPreset} onApplySingleHeaterPreset={onApplySingleHeaterPreset} />
     </div>
@@ -77,7 +77,7 @@ export function TemperatureControlSection({
           current={<span>{Number.isFinite(row.current) ? `${row.current!.toFixed(1)}°C` : ''}</span>}
           target={status => <PrinterValueControl label={`${row.name} target temperature`} current={Number.isFinite(row.target) ? row.target : undefined}
               min={Math.ceil(min)} max={max} step={1} allowZero={allowZero}
-              unit="°C" disabled={!canSetTemperatures} pending={busy} status={status}
+              unit="°C" disabled={!canSetTemperatures} pending={busy} status={status} touchTarget
               onSubmit={async value => {
                 setSending(true);
                 try {

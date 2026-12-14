@@ -186,6 +186,7 @@ export function PrinterSensorsPanel({
       current={current} min={descriptor.min} max={descriptor.max} step={descriptor.step}
       allowZero={descriptor.quantity === 'TargetTemperature' && descriptor.allowZero} unit={UNIT_SUFFIX[descriptor.unit]}
       disabled={!canControl || !isOnline} mode={mode} status={status}
+      touchTarget={sensor.kind === 'Fan' || descriptor.quantity === 'FanSpeed' || descriptor.quantity === 'TargetTemperature'}
       onSubmit={value => apiClient.setPrinterSensor(printerId, sensor.id, {
         quantity: descriptor.quantity, value: descriptor.quantity === 'Enabled' ? value === 1 : value,
       })}>

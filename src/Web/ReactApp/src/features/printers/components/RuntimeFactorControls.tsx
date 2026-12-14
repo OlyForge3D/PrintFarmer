@@ -139,7 +139,7 @@ function RuntimeFactorRow({ printerId, kind, observed, blocked, refresh }: {
       disabled={!!blocked || pending} title={blocked || undefined} aria-invalid={error || undefined}
       aria-valuetext={draft !== null ? `${draft}%` : observed === null ? 'Unknown' : `${observed}% observed`}
       aria-describedby={`${id}-status`}
-      className="h-8! min-h-8! w-full min-w-0 cursor-pointer accent-pf-accent border-0! bg-transparent! p-0!"
+      className="h-8! min-h-8! max-md:min-h-11! w-full min-w-0 cursor-pointer accent-pf-accent border-0! bg-transparent! p-0!"
       onPointerDown={event => {
         pointer.current = true;
         event.currentTarget.setPointerCapture?.(event.pointerId);
