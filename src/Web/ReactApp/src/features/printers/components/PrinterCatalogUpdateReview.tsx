@@ -25,12 +25,21 @@ function formatValue(value: unknown): string {
   return String(value);
 }
 
-export function PrinterCatalogUpdateReview({ printerId, printerName }: {
+export function PrinterCatalogUpdateReview({ printerId, printerName, open, onOpenChange }: {
   printerId: string;
   printerName: string;
+  /** Controlled dialog for callers with their own entry point (the ⋯ menu); hides the Update chip. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const { hasPermission } = useAuth();
-  const [isOpen, setIsOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isControlled = open !== undefined;
+  const isOpen = open ?? uncontrolledOpen;
+  const setIsOpen = (next: boolean) => {
+    if (!isControlled) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   const [selection, setSelection] = useState<{
     review: PrinterModelTemplateReview;
     choices: Record<string, ReviewChoice>;
@@ -146,23 +155,25 @@ export function PrinterCatalogUpdateReview({ printerId, printerName }: {
 
   return (
     <>
-      <Tooltip
-        content={reviewExplanation}
-        position="bottom"
-        className="w-64 whitespace-normal!"
-        wrapperClassName="shrink-0"
-      >
-        <Button
-          type="button"
-          variant="unstyled"
-          iconLeft={<RefreshCw className="h-3 w-3" />}
-          onClick={openReview}
-          aria-label={`Review catalog update for ${printerName}`}
-          className="inline-flex min-h-11 min-w-11 items-center gap-1 px-2 py-0.5 rounded-xs text-xs font-medium bg-blue-500/20 border border-blue-400/40 text-blue-300 shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pf-accent"
+      {!isControlled && (
+        <Tooltip
+          content={reviewExplanation}
+          position="bottom"
+          className="w-64 whitespace-normal!"
+          wrapperClassName="shrink-0"
         >
-          Update
-        </Button>
-      </Tooltip>
+          <Button
+            type="button"
+            variant="unstyled"
+            iconLeft={<RefreshCw className="h-3 w-3" />}
+            onClick={openReview}
+            aria-label={`Review catalog update for ${printerName}`}
+            className="inline-flex min-h-11 min-w-11 items-center gap-1 px-2 py-0.5 rounded-xs text-xs font-medium bg-blue-500/20 border border-blue-400/40 text-blue-300 shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pf-accent"
+          >
+            Update
+          </Button>
+        </Tooltip>
+      )}
       <Modal
         isOpen={isOpen}
         onClose={() => setIsOpen(false)}

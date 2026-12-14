@@ -89,7 +89,8 @@ function fromSensor(sensor: PrinterSensor, now: number): TemperatureTelemetry {
     target,
     updatedAt,
     max,
-    state: classify(kind, current, target, updatedAt, now),
+    state: current !== null && sensor.lastUpdated != null && updatedAt === null
+      ? 'stale' : classify(kind, current, target, updatedAt, now),
   };
 }
 

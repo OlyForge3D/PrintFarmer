@@ -55,6 +55,11 @@ describe('printer temperature telemetry', () => {
     expect(hotend).toMatchObject({ current: 247.8, target: 250, state: 'at', updatedAt: null });
   });
 
+  it('does not present an invalid sensor timestamp as a live observation', () => {
+    const [hotend] = getPrinterTemperatureTelemetry({ sensors: [sensor({ lastUpdated: 'not a timestamp' })] });
+    expect(hotend.state).toBe('stale');
+  });
+
   it('selects the active nozzle, bed and chamber, and exposes other nozzles separately', () => {
     const printer = {
       activeExtruderId: 'tool-2',
