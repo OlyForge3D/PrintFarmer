@@ -519,6 +519,29 @@ export interface PrinterSensor {
   writable?: PrinterSensorWritable[];
 }
 
+/** Stored history of one nozzle, bed or chamber sensor (`GET /api/printers/{id}/temperature-history`). */
+export interface PrinterTemperatureHistorySeries {
+  /** Backend key matching the live `PrinterSensor.id`. */
+  sensorId: string;
+  displayName: string;
+  kind: PrinterSensorKind;
+  /** Measured °C, oldest first; null where the printer recorded no value. */
+  temperatures: (number | null)[];
+  /** Target °C aligned with `temperatures`; empty when the sensor has no target. */
+  targets: (number | null)[];
+}
+
+/**
+ * Recent temperature history the printer itself keeps. Series are right-aligned on
+ * `latestSampleAtUtc`; sample `i` of `n` was taken at
+ * `latestSampleAtUtc - (n - 1 - i) * sampleIntervalMilliseconds`.
+ */
+export interface PrinterTemperatureHistory {
+  latestSampleAtUtc: string | null;
+  sampleIntervalMilliseconds: number;
+  series: PrinterTemperatureHistorySeries[];
+}
+
 /** Body of `POST /api/printers/{id}/sensors/{sensorId}`. */
 export interface PrinterSensorSetRequest {
   quantity: PrinterSensorQuantity;

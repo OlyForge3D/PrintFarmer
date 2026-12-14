@@ -4,6 +4,57 @@ import { installPrintersHub } from './fixtures/printers-hub';
 
 const hideDevelopmentChrome = '.tsqd-parent-container { visibility: hidden !important; }';
 
+test('Focus keeps adjacent gauge targets clear of the next reading while resizing', async ({ page }) => {
+  const printer = compactFleet[0];
+  const [nozzle, bed, chamber] = printer.sensors;
+  const heaters = [
+    ['extruder', 259, 260], ['extruder1', 233, 235], ['extruder2', 213, 215], ['extruder3', 198, 200],
+    ['heater_bed', 109.9, 110],
+  ] as const;
+  const sensors = heaters.map(([id, current, target]) => ({
+    ...(id === 'heater_bed' ? bed : nozzle), id, displayName: id,
+    readings: [
+      { quantity: 'Temperature', value: current, unit: 'Celsius' },
+      { quantity: 'TargetTemperature', value: target, unit: 'Celsius' },
+    ],
+  }));
+  let hub!: Awaited<ReturnType<typeof installPrintersHub>>;
+  await mountCompactFleet(page, async () => { hub = await installPrintersHub(page); });
+  await expect.poll(hub.isConnected).toBe(true);
+  await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+  const temperatures = page.getByRole('region', { name: 'Temperatures', exact: true });
+  await expect(temperatures).toBeVisible();
+  hub.emit('printerupdated', {
+    id: printer.id, isOnline: true, state: printer.state, activeExtruderId: 'extruder',
+    sensors: [...sensors, chamber],
+  });
+  const readings = temperatures.locator('[data-temperature-state] > svg + span');
+  await expect(readings).toHaveCount(6);
+  await expect(readings.first()).toHaveText('259.0°/260.0');
+  await expect(readings.nth(1)).toHaveText('233.0°/235.0');
+  await page.evaluate(() => document.fonts.ready);
+
+  for (const [width, columns] of [[390, 2], [320, 2], [1712, 3]]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await temperatures.evaluate(section => section.scrollWidth <= section.clientWidth)).toBe(true);
+    const boxes = await readings.evaluateAll(elements => elements.map(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const { top, left, right } = range.getBoundingClientRect();
+      return { top, left, right };
+    }));
+    for (const [index, box] of boxes.entries()) {
+      const previous = boxes[index - 1];
+      if (index % columns === 0) {
+        if (previous) expect(box.top, `new row at ${width}px`).toBeGreaterThan(previous.top);
+      } else {
+        expect(box.top).toBeCloseTo(previous.top, 0);
+        expect(box.left - previous.right, `gap before gauge ${index + 1} at ${width}px`).toBeGreaterThanOrEqual(8);
+      }
+    }
+  }
+});
+
 test('a same-file rerun stays separate even when its intermediate frames are batched', async ({ page }) => {
   const printer = compactFleet[0];
   let hub!: Awaited<ReturnType<typeof installPrintersHub>>;

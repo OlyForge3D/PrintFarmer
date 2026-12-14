@@ -523,6 +523,61 @@ public class PrintersControllerControlGuardsTests
     }
 
     [Fact]
+    public async Task GetTemperatureHistoryAsync_AccessibleKnownPrinter_ReturnsStoredHistoryWithViewAccessOnly()
+    {
+        Guid id = Guid.NewGuid();
+        var printers = new Mock<IPrintersService>();
+        PrinterTemperatureHistoryDto stored = new(
+            new DateTime(2026, 12, 14, 19, 30, 0, DateTimeKind.Utc), 1_000,
+            [new PrinterTemperatureHistorySeriesDto("extruder", "Extruder", PrinterSensorKind.Nozzle, [210.5, null], [215, 215])]);
+        printers.Setup(service => service.GetTemperatureHistoryAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(stored);
+        var authorization = new Mock<IQueueResourceAuthorizationService>();
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        PrintersController controller = CreateController(
+            printers, new Mock<IPrinterStatusCacheReader>(), out _, resourceAuthorization: authorization);
+
+        ActionResult<PrinterTemperatureHistoryDto> response = await controller.GetTemperatureHistoryAsync(id, CancellationToken.None);
+
+        Assert.Same(stored, Assert.IsType<OkObjectResult>(response.Result).Value);
+    }
+
+    [Fact]
+    public async Task GetTemperatureHistoryAsync_DeniedAccess_Returns404WithoutReadingThePrinter()
+    {
+        Guid id = Guid.NewGuid();
+        var printers = new Mock<IPrintersService>();
+        var authorization = new Mock<IQueueResourceAuthorizationService>();
+        PrintersController controller = CreateController(
+            printers, new Mock<IPrinterStatusCacheReader>(), out _, resourceAuthorization: authorization);
+        // The shared helper allows everything; deny after construction so this setup wins.
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        Assert.IsType<NotFoundResult>((await controller.GetTemperatureHistoryAsync(id, CancellationToken.None)).Result);
+        printers.Verify(service => service.GetTemperatureHistoryAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never());
+    }
+
+    [Fact]
+    public async Task GetTemperatureHistoryAsync_UnknownPrinter_Returns404()
+    {
+        Guid id = Guid.NewGuid();
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(service => service.GetTemperatureHistoryAsync(id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((PrinterTemperatureHistoryDto?)null);
+        var authorization = new Mock<IQueueResourceAuthorizationService>();
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        PrintersController controller = CreateController(
+            printers, new Mock<IPrinterStatusCacheReader>(), out _, resourceAuthorization: authorization);
+
+        Assert.IsType<NotFoundResult>((await controller.GetTemperatureHistoryAsync(id, CancellationToken.None)).Result);
+    }
+
+    [Fact]
     public async Task AdjustZOffsetAsync_WithoutReadback_UsesActiveLeaseWhilePrinting()
     {
         Guid id = Guid.NewGuid();

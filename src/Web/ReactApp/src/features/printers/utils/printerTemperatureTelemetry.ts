@@ -1,4 +1,5 @@
 import type { Printer, PrinterSensor, PrinterSensorReading } from '@/types/api';
+import { getNozzleNames } from './nozzleNames';
 
 export const PRINTER_TEMPERATURE_STALE_AFTER_MS = 30_000;
 // The shared display clock ticks every 10 seconds; a just-received observation may lead it by one tick.
@@ -132,8 +133,7 @@ function byName(left: PrinterSensor, right: PrinterSensor) {
 }
 
 function toolLabel(sensor: PrinterSensor, nozzles: PrinterSensor[]) {
-  return sensor.displayName && !nozzles.some(other => other.id !== sensor.id && other.displayName === sensor.displayName)
-    ? sensor.displayName : sensor.id;
+  return getNozzleNames(nozzles).get(sensor.id) ?? sensor.id;
 }
 
 /**
@@ -158,7 +158,7 @@ export function getPrinterTemperatureTelemetry(
     const reading = fromSensor(activeNozzle, now);
     hotend = nozzles.length > 1 ? { ...reading, label: toolLabel(activeNozzle, nozzles), activeTool: true } : reading;
   } else if (solo) {
-    hotend = { ...fromSensor(solo, now), label: solo.displayName };
+    hotend = { ...fromSensor(solo, now), label: toolLabel(solo, nozzles) };
   } else if (nozzles.length) {
     hotend = { id: 'unidentified-active-tool', label: 'Active tool', sensorName: 'Active tool', kind: 'Nozzle',
       current: null, target: null, updatedAt: null, max: 300, state: 'unknown-tool' };

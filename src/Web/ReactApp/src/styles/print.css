@@ -62,6 +62,10 @@
     --pf-info-bg: #eff6ff;
     --pf-info-border: #1d4ed8;
     --pf-info-fg: #1e3a8a;
+    --pf-series-t1: #be123c;
+    --pf-series-t2: #0f766e;
+    --pf-series-t3: #4d7c0f;
+    --pf-series-chamber: #7e22ce;
 
     --pf-status-online-bg: #f0fdf4;
     --pf-status-online-text: #14532d;
