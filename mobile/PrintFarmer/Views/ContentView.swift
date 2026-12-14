@@ -61,6 +61,8 @@ struct ContentView: View {
                         }
                     }
                     .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
+                    .background(Color.pfBackground)
                     .navigationTitle("PrintFarmer")
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         Button {
