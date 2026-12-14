@@ -13,7 +13,6 @@ using Farm.Infrastructure.Services.ShiftPlan.Sources;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 using TestDbHelpers = Farm.Testing.Shared.AppDbTestHelpers;
 
 namespace Farm.Infrastructure.Tests.Services.ShiftPlan;

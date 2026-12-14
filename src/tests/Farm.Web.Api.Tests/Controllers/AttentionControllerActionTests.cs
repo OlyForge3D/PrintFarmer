@@ -5,12 +5,10 @@ using Farm.Infrastructure.Dtos.PartsInventory;
 using Farm.Infrastructure.Services.Attention;
 using Farm.Infrastructure.Services.OperatorFeatures;
 using Farm.Modules.Observability.Controllers;
-using Farm.Web.Api.Controllers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 

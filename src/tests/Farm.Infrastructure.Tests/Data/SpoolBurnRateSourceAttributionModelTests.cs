@@ -3,8 +3,6 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Spoolman;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Microsoft.EntityFrameworkCore.Migrations;
-using Microsoft.EntityFrameworkCore.Migrations.Operations;
 
 namespace Farm.Infrastructure.Tests.Data;
 

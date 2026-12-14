@@ -1,15 +1,11 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using System.Security.Claims;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.FailureDetection;
-using Farm.Infrastructure.Services.Locations;
 using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Security;
 

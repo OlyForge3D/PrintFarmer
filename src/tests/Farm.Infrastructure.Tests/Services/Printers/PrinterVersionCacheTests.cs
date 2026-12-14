@@ -1,10 +1,8 @@
 ﻿using System.Collections.Concurrent;
 using System.Reflection;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -189,7 +187,6 @@ public sealed class PrinterVersionCacheTests
         // process-wide throttle table — an unbounded memory-growth vector under the same
         // amplification/DoS threat model this throttle exists to close.
         Guid missingPrinterId = Guid.NewGuid();
-        var infoClientMock = new Mock<IBackendClient>();
         var printersService = new Mock<IPrintersService>();
         printersService
             .Setup(s => s.FindByIdAsync(missingPrinterId, It.IsAny<CancellationToken>()))

@@ -1,6 +1,4 @@
-﻿using System.IO;
-
-namespace Farm.Infrastructure.IO;
+﻿namespace Farm.Infrastructure.IO;
 
 public class SystemFileSystem : IFileSystem
 {

@@ -1,10 +1,8 @@
 ﻿using Farm.Infrastructure.Dtos;
 using Farm.Modules.Administration.Controllers.Admin;
 using Farm.Modules.Administration.Services.Admin;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Administration.Tests.Controllers;
 

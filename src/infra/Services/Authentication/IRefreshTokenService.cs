@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-
-namespace Farm.Infrastructure.Services.Authentication;
+﻿namespace Farm.Infrastructure.Services.Authentication;
 
 /// <summary>Creates, rotates, and revokes securely stored refresh tokens.</summary>
 public interface IRefreshTokenService

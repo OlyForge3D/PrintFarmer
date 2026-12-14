@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 using PrinterDiscovery = PrinterDiscoveryRef::PrinterDiscovery;
 
 namespace Farm.Web.Api.Tests.Services.SystemInfo;

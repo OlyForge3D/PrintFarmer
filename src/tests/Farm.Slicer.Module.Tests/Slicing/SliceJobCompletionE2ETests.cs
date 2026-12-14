@@ -1,11 +1,5 @@
-﻿using System;
-using System.IO;
-using System.Text;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
+﻿using System.Text;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Slicing;
 

@@ -1,7 +1,6 @@
 ﻿using System.Net;
 using System.Text;
 using Farm.Infrastructure.Services.FailureDetection;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 

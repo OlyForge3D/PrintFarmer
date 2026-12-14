@@ -3,7 +3,6 @@ using System.Text.Json;
 using Farm.Infrastructure.Settings;
 using Farm.Web.Api.Health;
 using Farm.Web.Api.Startup;
-using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging.Abstractions;

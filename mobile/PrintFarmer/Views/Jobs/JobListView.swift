@@ -352,7 +352,7 @@ struct JobListView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Job history")
-            .accessibilityHint("Opens completed and cancelled jobs, including harvest actions.")
+            .accessibilityHint("Opens completed and cancelled jobs.")
             .accessibilityIdentifier("jobList.history.open")
             Text("\(count)")
                 .font(.caption.monospacedDigit())

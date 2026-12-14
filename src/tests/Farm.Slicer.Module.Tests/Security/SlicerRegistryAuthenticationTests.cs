@@ -1,9 +1,5 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
-using Farm.Slicer.Module.Contracts;
-using Farm.Slicer.Module.Domain;
-using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Farm.Slicer.Module.Tests.Security;

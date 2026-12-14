@@ -2,10 +2,6 @@
 using Farm.Infrastructure.Security;
 using Farm.Slicer.Module.Api.Authorization;
 using Farm.Slicer.Module.Api.Hubs;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;

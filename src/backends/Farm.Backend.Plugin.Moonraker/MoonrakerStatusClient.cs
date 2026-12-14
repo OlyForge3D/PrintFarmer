@@ -1,10 +1,5 @@
-﻿using System;
-using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Backend.Plugin.Core;
+﻿using System.Text.Json;
 using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers.Moonraker;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.Logging;

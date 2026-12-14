@@ -1,6 +1,4 @@
-﻿using System.Linq;
-
-namespace Farm.Infrastructure.Services.FailureDetection;
+﻿namespace Farm.Infrastructure.Services.FailureDetection;
 
 /// <summary>
 /// Provides runtime snapshots of failure-detection monitoring state.

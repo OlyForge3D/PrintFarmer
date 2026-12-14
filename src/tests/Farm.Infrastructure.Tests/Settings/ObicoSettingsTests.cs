@@ -1,6 +1,5 @@
 ﻿using System.ComponentModel.DataAnnotations;
 using Farm.Infrastructure.Settings;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Settings;
 

@@ -1,19 +1,20 @@
 import XCTest
 
-/// Strict iPad navigation and harvest coverage for issue #3259.
+/// Strict iPad navigation coverage for issue #3259.
 ///
 /// Completed jobs live in the explicit Job History sheet, separate from the
 /// failures-only Queue composition. This suite proves that a seeded completed
 /// job is reachable there and that selecting it presents `JobDetailView` in
-/// the foreground navigation context with its harvest action.
+/// the foreground navigation context.
 ///
-/// The equivalent iPhone flow is proven by `HarvestUITests` (6/6) and is
-/// intentionally skipped here: this suite asserts the regular-width shell
-/// specifically, so it no-ops on the compact (iPhone) layout.
+/// This suite asserts the regular-width shell specifically, so it no-ops on
+/// the compact (iPhone) layout.
 @MainActor
 final class JobDetailIPadNavigationUITests: QueueUITestBase {
 
     private let completedJobIdentifier = "job.row.30000000-0003-0000-0000-000000000007"
+    private let completedJobDetailIdentifier =
+        "job.detail.destination.30000000-0003-0000-0000-000000000007"
 
     /// Skips on the compact (iPhone) layout so the strict assertions below
     /// only run against the iPad (regular-width) sidebar shell. Selection is
@@ -23,7 +24,7 @@ final class JobDetailIPadNavigationUITests: QueueUITestBase {
     /// by `openQueueDestination()`, which handles a collapsed iPad sidebar.
     private func requireRegularWidthShell() throws {
         if UIDevice.current.userInterfaceIdiom == .phone || app.tabBars.firstMatch.waitForExistence(timeout: 8) {
-            throw XCTSkip("iPad-only navigation coverage; compact (iPhone) shell is covered by HarvestUITests")
+            throw XCTSkip("iPad-only navigation coverage; skipped on the compact (iPhone) shell")
         }
     }
 
@@ -46,8 +47,8 @@ final class JobDetailIPadNavigationUITests: QueueUITestBase {
     }
 
     /// The completed job must be reachable from the iPad Job History sheet
-    /// and present `JobDetailView` with the harvest action in the foreground.
-    func testIPadJobHistoryCompletedJobPresentsHarvestActionInForeground() throws {
+    /// and present `JobDetailView` in the foreground.
+    func testIPadJobHistoryCompletedJobPresentsJobDetailInForeground() throws {
         try requireRegularWidthShell()
 
         openJobHistoryMenuAndSelect()
@@ -58,34 +59,10 @@ final class JobDetailIPadNavigationUITests: QueueUITestBase {
         )
         jobRow.tap()
 
-        // JobDetailView must resolve in the FOREGROUND (inside the visible
-        // queue), exposing the harvest entry point.
-        let harvestButton = app.buttons["jobDetail.harvestToInventory"]
+        let detail = app.descendants(matching: .any)[completedJobDetailIdentifier]
         XCTAssertTrue(
-            harvestButton.waitForExistence(timeout: 8),
-            "Selecting the completed job on iPad must present JobDetailView in the foreground with the harvest action"
+            detail.waitForExistence(timeout: 8),
+            "Selecting the completed job on iPad must present JobDetailView in the foreground"
         )
-    }
-
-    /// The harvest action reached on iPad must present the real
-    /// `HarvestSheetView`, proving the #714 harvest flow can begin on iPad.
-    func testIPadJobHistoryHarvestActionPresentsHarvestSheet() throws {
-        try requireRegularWidthShell()
-
-        openJobHistoryMenuAndSelect()
-        let jobRow = app.buttons[completedJobIdentifier]
-        XCTAssertTrue(jobRow.waitForExistence(timeout: 8),
-                      "The seeded completed job must be reachable in the iPad Job History sheet")
-        jobRow.tap()
-
-        let harvestButton = app.buttons["jobDetail.harvestToInventory"]
-        XCTAssertTrue(harvestButton.waitForExistence(timeout: 8))
-        harvestButton.tap()
-
-        let sheetTitle = app.navigationBars["Harvest Plate"]
-        XCTAssertTrue(sheetTitle.waitForExistence(timeout: 5),
-                      "The harvest action on iPad must present the Harvest Plate sheet")
-        XCTAssertTrue(app.buttons["harvest.submit"].waitForExistence(timeout: 3),
-                      "The harvest sheet must expose a submit action on iPad")
     }
 }

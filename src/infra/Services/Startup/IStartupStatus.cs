@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Infrastructure.Services.Startup;
+﻿namespace Farm.Infrastructure.Services.Startup;
 
 /// <summary>
 /// Abstraction over application startup readiness/status used by controllers and startup logic.

@@ -1,6 +1,5 @@
 ﻿using System.Data;
 using Farm.Infrastructure.Data;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 

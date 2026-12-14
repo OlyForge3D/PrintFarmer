@@ -1,10 +1,5 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text.Json;
-using System.Text.Json.Serialization;
-using Farm.Infrastructure;
+﻿using System.Text.Json;
 using Farm.Infrastructure.Domain;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Domain;
 

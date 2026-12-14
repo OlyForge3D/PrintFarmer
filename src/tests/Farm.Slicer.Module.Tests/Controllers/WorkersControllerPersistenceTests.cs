@@ -1,13 +1,7 @@
 ﻿using Farm.Slicer.Module.Api.Controllers;
-using Farm.Slicer.Module.Contracts;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Controllers;
 

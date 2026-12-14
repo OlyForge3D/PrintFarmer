@@ -1,6 +1,5 @@
 ﻿using System.Text.Json;
 using Farm.Infrastructure.PrinterCalibration;
-using FluentAssertions;
 
 namespace Farm.Web.Api.Tests.Calibration;
 

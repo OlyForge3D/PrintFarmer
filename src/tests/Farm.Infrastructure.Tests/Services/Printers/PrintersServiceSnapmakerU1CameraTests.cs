@@ -1,6 +1,4 @@
 ﻿using Farm.Backend.Plugin.Moonraker;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Cameras;

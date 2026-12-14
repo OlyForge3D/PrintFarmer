@@ -4,7 +4,6 @@ using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 

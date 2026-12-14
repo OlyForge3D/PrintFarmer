@@ -1,8 +1,5 @@
 ﻿#pragma warning disable CA1851 // Multiple enumeration intentional for distinct operations
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using Farm.Backend.Plugin.Core;
 using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Domain;

@@ -1,6 +1,5 @@
 ﻿using System.Net;
 using System.Text.Json;
-using Farm.Infrastructure.OrcaSlicer;
 using Farm.OrcaSlicer.Worker.Controllers;
 using Farm.OrcaSlicer.Worker.Services;
 using Farm.Slicer.Module.Dtos;

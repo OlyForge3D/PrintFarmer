@@ -1,6 +1,4 @@
 ﻿using Farm.Infrastructure.Services.Idempotency;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Idempotency;
 

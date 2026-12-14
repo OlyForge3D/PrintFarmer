@@ -3,10 +3,8 @@ using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Tasks;
 using Farm.Infrastructure.Services.Mutations;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Infrastructure;
 

@@ -1,7 +1,6 @@
 ﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Gcode;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 
 namespace Farm.Web.Api.Tests.Services.Gcode;

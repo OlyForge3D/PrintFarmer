@@ -258,8 +258,6 @@ class EventTests(unittest.TestCase):
             "PrintFarmerUITests/LoginFlowUITests",
             "PrintFarmerUITests/OperatorShellUITests",
             "PrintFarmerUITests/ScanStationUITests",
-            "PrintFarmerUITests/HarvestUITests",
-            "PrintFarmerUITests/PartsInventoryUITests",
             "PrintFarmerUITests/PrinterListUITests",
             "PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter",
             "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset",

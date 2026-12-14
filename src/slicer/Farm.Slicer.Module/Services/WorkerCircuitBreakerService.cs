@@ -189,7 +189,7 @@ public class WorkerCircuitBreakerService(
     /// <param name="workerId">The unique identifier of the worker to reset.</param>
     public void ResetCircuit(Guid workerId)
     {
-        if (_circuitStates.TryRemove(workerId, out WorkerCircuitRecord? state))
+        if (_circuitStates.TryRemove(workerId, out _))
         {
             _logger.LogInformation("Circuit manually RESET for worker {WorkerId}", workerId);
         }

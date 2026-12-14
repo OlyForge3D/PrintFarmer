@@ -1,10 +1,8 @@
 ﻿using Farm.Infrastructure.Logging;
-using Farm.Infrastructure.Telemetry;
 using Farm.OrcaSlicer.Worker.Services;
 using Farm.Slicer.Module.Dtos;
 using Farm.Slicer.Worker.Core;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.OrcaSlicer.Worker.Controllers;
 

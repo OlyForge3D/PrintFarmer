@@ -1,10 +1,8 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Services.Cost;
+﻿using Farm.Infrastructure.Services.Cost;
 using Farm.Infrastructure.Services.Interfaces;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Cost;
 

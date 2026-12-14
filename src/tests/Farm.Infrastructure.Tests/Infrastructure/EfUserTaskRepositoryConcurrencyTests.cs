@@ -2,11 +2,9 @@
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Tasks;
 using Farm.Infrastructure.Services.ShiftPlan;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Infrastructure;
 

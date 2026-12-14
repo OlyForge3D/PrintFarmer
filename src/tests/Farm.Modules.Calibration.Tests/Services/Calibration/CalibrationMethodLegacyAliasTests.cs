@@ -1,6 +1,4 @@
 ﻿using Farm.Slicer.Module.Models;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Modules.Calibration.Tests.Services.Calibration;
 

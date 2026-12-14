@@ -246,42 +246,42 @@
         "path": "src/tests/Farm.Infrastructure.Tests/Network/EgressGuardTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "f8c7f2987069485166a19282090fd6bfda8b12c5ccf46c99846068ed92369f32",
-        "contentSha256": "5704043e018790d13850cf9c06372f43c0c5775e5bdcb14fea7f837b7df3e123",
+        "contentSha256": "620731c2a6981c2a2b72ce1ac1381e86946b260cd79fece12d0f2cdbb5490e55",
         "reason": "Synthetic user-info preservation fixture for a printer.local URL."
       },
       {
         "path": "src/tests/Farm.Infrastructure.Tests/Services/Notifications/NativePush/DirectApnsNativePushSenderTests.cs",
         "pattern": "-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----",
         "matchSha256": "3021d90eb9437b2d8f30e8363695c4418b5e5f1870801b5c317e9398ee0f572d",
-        "contentSha256": "001de560b75d3ec4f26b1bc0fea46639b1c81958c3cd5d73cf5c52c5d5b65f70",
+        "contentSha256": "ca7ede464196bce80fdfa51ff63e2351059187b13730f00acd4983c562a9ec3c",
         "reason": "Deliberately corrupt PEM with a non-key text fragment tests sanitized APNs diagnostics."
       },
       {
         "path": "src/tests/Farm.Infrastructure.Tests/Services/Notifications/NativePush/NativePushSettingsValidatorTests.cs",
         "pattern": "-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----",
         "matchSha256": "3021d90eb9437b2d8f30e8363695c4418b5e5f1870801b5c317e9398ee0f572d",
-        "contentSha256": "a15ffcdc9046817d39655b49c402b5c0904422bdc7786f43f832bec7d433920e",
+        "contentSha256": "3b53dbdf976d9dea3fe1a44d1929b0c2647ce8d8661e9df917cbf1db2992d816",
         "reason": "Invalid PEM containing only zero-byte base64 tests rejection with sanitized diagnostics."
       },
       {
         "path": "src/tests/Farm.Modules.Calibration.Tests/Calibration/CalibrationProfileResolutionStartupTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "f8c7f2987069485166a19282090fd6bfda8b12c5ccf46c99846068ed92369f32",
-        "contentSha256": "587666c1141b9e288a68d73e396598979fc2caec5a8b91ad0b72336a8fb02a90",
+        "contentSha256": "9a2eeb2a965652ac57680a94114b55f71cc346b59e8019c87b6bb16be824b137",
         "reason": "Synthetic credentialed slicer-host URL tests startup validation rejection."
       },
       {
         "path": "src/tests/Farm.Modules.Printers.Tests/Controllers/PrintersControllerTestConnectionTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "2b37ca011dc0baf5ac3ceff7569d873e97e370f6c6cfa28ebfdc8fba20ed280a",
-        "contentSha256": "caed15fd7f27eda9fa884c0b77e68ec72e743e43235e4775c9c097e8558ebb14",
+        "contentSha256": "c8362150eb5833ded9b814f4b95011aa2f32deffa1781b043b26e25858bb2dc8",
         "reason": "Synthetic credentialed printer.local URL tests rejection before network egress."
       },
       {
         "path": "src/tests/Farm.Modules.PrintQueue.Tests/Services/Queue/PrintJobManagementSecurityTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "22d4b986213abe3277be6d78ad75e989d356b1c7ca6e4f6fcaac7d71a7faf856",
-        "contentSha256": "19edc8301ea0d4fe18c1ef36d1c4b354bc040b6bfbcd2bbbbdf29203972de370",
+        "contentSha256": "a4ebd477260cc43ad4bd7c48628204a2d3e0f33081a22eb60b2a341e6dd159bd",
         "reason": "Synthetic backend exception URL tests result and log redaction."
       },
       {
@@ -295,35 +295,35 @@
         "path": "src/tests/Farm.Web.Api.Tests/Health/PrintGuardHealthCheckTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "7f8183fd094a7b10753ce6a5f1a4388aa1afeda990c4134417045c78fcec9a2d",
-        "contentSha256": "4b6a58374027df44341aa32101218072cd37bccd1a2d6e7dfb157addb8bb980d",
+        "contentSha256": "7ff7e4d90093cb030f5c556464c04f2afc0b8ed0103df70bee75c09870a38b93",
         "reason": "Synthetic credentialed provider.invalid URL tests invalid PrintGuard configuration rejection before network egress."
       },
       {
         "path": "src/tests/Farm.Web.Api.Tests/Integration/PrinterImportFacadeIntegrationTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "a28b8176f57374f4f478f28ad1530d57fff8e37cdb58a74e5146350154124e29",
-        "contentSha256": "8b557adf6abe75ce7e1cff31519ba176162d07aa8687ff56a24d03763829cca6",
+        "contentSha256": "5b9dc1f1a93c82afb6c7388a2d0a58789004de979f2f44cf37b4bae5e0543f2a",
         "reason": "Synthetic printer.local import payload tests credential handling."
       },
       {
         "path": "src/tests/Farm.Web.Api.Tests/Security/PrinterEndpointRedactionTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "2b37ca011dc0baf5ac3ceff7569d873e97e370f6c6cfa28ebfdc8fba20ed280a",
-        "contentSha256": "449456b4fb95ec2af4f1adba175501fe48164cc7b706dcafc524a3f1c5b11b38",
+        "contentSha256": "d61af4dddbd6b19a15749c520f05742195f38eff2bc66f318df28e1681de4f44",
         "reason": "Synthetic printer credentials test endpoint redaction."
       },
       {
         "path": "src/tests/Farm.Web.Api.Tests/Security/SensitiveSerializationTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "2b37ca011dc0baf5ac3ceff7569d873e97e370f6c6cfa28ebfdc8fba20ed280a",
-        "contentSha256": "e42e916c2e6f74b1386ddd3ea1ffb8a4ba839030ab01ac33342b75e7ee6c87d0",
+        "contentSha256": "ca9e16692474a93478a89ec3f66e82aaa7523b36369a34c5b4ea033bbf5612b9",
         "reason": "Synthetic printer URL tests removal of embedded credentials from computed URLs."
       },
       {
         "path": "src/tests/Farm.Web.Api.Tests/Security/SensitiveSerializationTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "d0059160055f82d5aa8ab0f2a5d89dafc805f11758bda3b2c134534b9631c81b",
-        "contentSha256": "e42e916c2e6f74b1386ddd3ea1ffb8a4ba839030ab01ac33342b75e7ee6c87d0",
+        "contentSha256": "ca9e16692474a93478a89ec3f66e82aaa7523b36369a34c5b4ea033bbf5612b9",
         "reason": "Synthetic HTTPS printer URL tests canonical detail serialization strips embedded credentials."
       },
       {

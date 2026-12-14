@@ -1,13 +1,10 @@
-﻿using System.IO;
-using System.Net;
-using System.Net.Http.Json;
+﻿using System.Net;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.StorageManagement;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
