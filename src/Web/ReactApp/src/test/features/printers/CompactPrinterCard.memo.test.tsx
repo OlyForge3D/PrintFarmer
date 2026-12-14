@@ -322,14 +322,16 @@ describe('compact fleet telemetry and layout', () => {
   });
 
   it('identifies the active tool and other nozzles; keeps only primary readings and job data on the same camera frame', () => {
+    const observedAt = new Date().toISOString();
     const sensor = (id: string, kind: PrinterSensor['kind'], current: number): PrinterSensor => ({
-      id, kind, displayName: id, available: true, readings: [{ quantity: 'Temperature', value: current, unit: 'Celsius' }],
+      id, kind, displayName: id, available: true, lastUpdated: observedAt,
+      readings: [{ quantity: 'Temperature', value: current, unit: 'Celsius' }],
     });
     const p = { ...printer({
       state: 'Printing', currentLayer: 18, totalLayers: 90, progress: 20, printTimeLeftSeconds: 30 * 60,
       sensors: [sensor('T0', 'Nozzle', 81), sensor('T1', 'Nozzle', 214), sensor('enclosure', 'Chamber', 39)],
       activeExtruderId: 'T1', bedTemp: 62, hotendTemp: 112, cameraStreamUrl: 'http://camera.invalid/stream',
-    }), sensorSnapshotReceivedAt: Date.now(), bedReceivedAt: Date.now() };
+    }), bedObservedAtUtc: observedAt };
     const { rerender } = rendering(p);
     expect(screen.getByText('Layer 18/90 · 20%')).toBeInTheDocument();
     expect(screen.getByText('30m left')).toBeInTheDocument();
@@ -376,8 +378,9 @@ describe('compact fleet telemetry and layout', () => {
   it('lists every reported nozzle when the active identity is unknown without choosing one for the camera', () => {
     const p = { ...printer({ state: 'Printing', progress: 13, activeExtruderId: null, hotendTemp: 111,
       cameraStreamUrl: 'http://camera.invalid/stream', sensors: [81, 214].map((value, i) => ({
-        id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true, readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }],
-      })) }), sensorSnapshotReceivedAt: Date.now() };
+        id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true, lastUpdated: new Date().toISOString(),
+        readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }],
+      })) }) };
     rendering(p);
     expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('Active tool, unknown');
     const chips = screen.getByRole('list', { name: 'Additional nozzle readings' });
@@ -392,7 +395,7 @@ describe('compact fleet telemetry and layout', () => {
     vi.useFakeTimers();
     try {
       const observed = { ...printer({ hotendTemp: 193, bedTemp: 25, bedTarget: 0, state: 'Printing', progress: 8,
-        cameraStreamUrl: 'http://camera.invalid/stream' }), hotendReceivedAt: Date.now(), bedReceivedAt: Date.now() };
+        cameraStreamUrl: 'http://camera.invalid/stream' }), hotendObservedAtUtc: new Date().toISOString(), bedObservedAtUtc: new Date().toISOString() };
       const { rerender } = rendering(observed);
       expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('193 degrees Celsius, target unknown');
       expect(screen.getByTestId('temperature-gauge-bed')).toHaveTextContent('25 degrees Celsius, target 0, off');
@@ -401,7 +404,7 @@ describe('compact fleet telemetry and layout', () => {
       act(() => vi.advanceTimersByTime(40_000));
       expect(screen.getByText('8%')).toBeVisible();
       expect(screen.getByRole('article')).not.toHaveTextContent(/193°|25°/);
-      const freshBed = { ...observed, bedReceivedAt: Date.now(), bedTemp: 24 };
+      const freshBed = { ...observed, bedObservedAtUtc: new Date().toISOString(), bedTemp: 24 };
       rerender(<CompactPrinterCard printer={freshBed} />);
       expect(screen.getByText('8% · Bed 24°')).toBeVisible();
       fireEvent.click(screen.getByRole('button', { name: 'Hide camera preview' }));
@@ -435,18 +438,23 @@ describe('compact fleet telemetry and layout', () => {
       const card = screen.getByRole('article');
       expect(card).not.toHaveTextContent(/194°|62°/);
       send({ ...cached, isBackendUpdate: true });
+      expect(card).not.toHaveTextContent(/194°|62°/); // even a backend frame isn't evidence that either heater was measured
+      const measured = { ...cached, hotendObservedAtUtc: new Date().toISOString(), bedObservedAtUtc: new Date().toISOString() };
+      send({ ...measured, isBackendUpdate: true });
       expect(card).toHaveTextContent('13% · Hotend 194° · Bed 62°');
       act(() => vi.advanceTimersByTime(40_000));
-      send({ ...cached }, true); // reconnect, same cached measurements in new objects
-      send({ ...cached, id: 'other', isBackendUpdate: true });
-      send({ ...cached }); // single subscribe / RequestPrinterStatus reply
+      send({ ...measured, progress: 14, isBackendUpdate: true }); // new progress, retained measurements
+      expect(card).not.toHaveTextContent(/194°|62°/);
+      send({ ...measured }, true); // reconnect, same cached measurements in new objects
+      send({ ...measured, id: 'other', hotendObservedAtUtc: new Date().toISOString(), isBackendUpdate: true });
+      send({ ...measured }); // single subscribe / RequestPrinterStatus reply
       expect(card).not.toHaveTextContent(/194°|62°/);
       fireEvent.click(screen.getByRole('button', { name: 'Hide camera preview' }));
       expect(nozzle()).toHaveTextContent(/194 degrees Celsius, stale · \d+s ago/);
       expect(bed()).toHaveTextContent(/62 degrees Celsius, stale · \d+s ago/);
       expect(nozzle().querySelector('line')).toBeNull();
       expect(bed().querySelector('line')).toBeNull();
-      const liveBed = { id: p.id, isOnline: true, state: 'Printing', progress: 13, bedTemp: 62, bedTarget: 65, isBackendUpdate: true };
+      const liveBed = { ...measured, bedObservedAtUtc: new Date().toISOString(), isBackendUpdate: true };
       send(liveBed);
       expect(nozzle().querySelector('line')).toBeNull();
       expect(bed().querySelector('line')).not.toBeNull();
@@ -455,8 +463,19 @@ describe('compact fleet telemetry and layout', () => {
       expect(card).not.toHaveTextContent('194°');
       act(() => vi.advanceTimersByTime(40_000));
       expect(card).not.toHaveTextContent('62°');
-      send({ ...liveBed }); // a genuine new measurement need not change its numeric value
+      send({ ...liveBed, bedObservedAtUtc: new Date().toISOString() }); // same-value measurement
       expect(card).toHaveTextContent('13% · Bed 62°');
+
+      const sensor = (id: string, kind: PrinterSensor['kind'], current: number, lastUpdated: string): PrinterSensor => ({
+        id, kind, displayName: id, available: true, lastUpdated, readings: [{ quantity: 'Temperature', value: current, unit: 'Celsius' }],
+      });
+      const old = measured.hotendObservedAtUtc;
+      const sensors = [sensor('T0', 'Nozzle', 194, old), sensor('bed', 'Bed', 62, old)];
+      send({ ...cached, progress: 14, sensors, isBackendUpdate: true }); // retained OctoPrint snapshot on a progress frame
+      expect(card).not.toHaveTextContent(/194°|62°/);
+      send({ ...cached, sensors: [sensors[0], { ...sensors[1], lastUpdated: new Date().toISOString() }] });
+      expect(card).toHaveTextContent('13% · Bed 62°');
+      expect(card).not.toHaveTextContent('194°');
     } finally {
       connect.mockRestore();
       vi.useRealTimers();

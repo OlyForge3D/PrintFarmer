@@ -174,7 +174,7 @@ public sealed class TestEmulatorPollingService(
         double? bedTarget = isHeating ? EmulatedPrinterState.TargetBedTemp : null;
         double hotendTemp = Math.Round(state.GetHotendTemp(), 1);
         double bedTemp = Math.Round(state.GetBedTemp(), 1);
-        IReadOnlyList<PrinterSensorDto> sensors = state.GetSensors(hotendTemp, bedTemp);
+        IReadOnlyList<PrinterSensorDto> sensors = state.GetSensors(hotendTemp, bedTemp, isOnline ? DateTime.UtcNow : null);
 
         var cacheUpdate = new PrinterStatusDto(
             Id: printerId,
@@ -189,6 +189,8 @@ public sealed class TestEmulatorPollingService(
             Y: null,
             Z: null,
             HotendTemp: hotendTemp,
+            HotendObservedAtUtc: PrinterSensorNormalizer.MeasurementTime(sensors, "nozzle", hotendTemp),
+            BedObservedAtUtc: PrinterSensorNormalizer.MeasurementTime(sensors, "bed", bedTemp),
             BedTemp: bedTemp,
             HotendTarget: hotendTarget,
             BedTarget: bedTarget,
@@ -210,6 +212,8 @@ public sealed class TestEmulatorPollingService(
             Y: null,
             Z: null,
             HotendTemp: hotendTemp,
+            HotendObservedAtUtc: cacheUpdate.HotendObservedAtUtc,
+            BedObservedAtUtc: cacheUpdate.BedObservedAtUtc,
             BedTemp: bedTemp,
             HotendTarget: hotendTarget,
             BedTarget: bedTarget,

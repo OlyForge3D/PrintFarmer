@@ -91,8 +91,8 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
       <section aria-label="Temperature history">
         <h2 className="pf-focus-label">Last 30 minutes</h2>
         {!live && <p className="mb-1 text-xs text-pf-text-secondary">Historical readings only · no live data</p>}
-        {/* Actual receipts can be newer than the shared 10-second clock tick. */}
-        <PrinterTemperatureTrend samples={samples} now={Math.max(now, printer.sensorSnapshotReceivedAt ?? now)} />
+        {/* Accepted readings can be newer than the shared 10-second clock tick. */}
+        <PrinterTemperatureTrend samples={samples} now={samples.reduce((latest, s) => Math.max(latest, s.observedAt), now)} />
       </section>
     </>
   );

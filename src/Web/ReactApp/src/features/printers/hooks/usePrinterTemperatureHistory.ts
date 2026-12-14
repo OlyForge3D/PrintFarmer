@@ -3,6 +3,8 @@ import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
 import type { Printer, PrinterSensor } from '@/types/api';
 
 export const PRINTER_TEMPERATURE_HISTORY_MS = 30 * 60_000;
+/** Tolerated server-ahead clock skew; anything further ahead is treated as invalid. */
+const MAX_SOURCE_CLOCK_LEAD_MS = 5_000;
 
 export interface PrinterTemperatureHistorySample {
   sensorId: string;
@@ -24,7 +26,7 @@ interface SensorCursor {
   continuous: Set<string>;
 }
 
-type SensorSource = Pick<PrinterDisplay, 'id' | 'sensors' | 'isOnline' | 'isEnabled' | 'sensorSnapshotReceivedAt'>;
+type SensorSource = Pick<PrinterDisplay, 'id' | 'sensors' | 'isOnline' | 'isEnabled'>;
 
 function readTemperature(sensor: PrinterSensor, quantity: 'Temperature' | 'TargetTemperature') {
   const value = sensor.readings.find(reading => reading.quantity === quantity)?.value;
@@ -45,8 +47,7 @@ function prune(history: PrinterTemperatureHistory, cutoff: number): PrinterTempe
 
 /**
  * Call once with the unfiltered, live fleet (before switching between grid and Focus).
- * A timestamp-less reading is dated on receipt of a new complete sensor array,
- * never on a clock tick, unrelated printer update, or change in scalar temperature.
+ * Only a dated sensor measurement adds a point; a new status array is not a measurement.
  * Without a focused id this is a write-only buffer: no React state updates.
  * With an id, publish only its samples. Changing selection never resets collection.
  */
@@ -86,18 +87,18 @@ export function usePrinterTemperatureHistory(printers: readonly SensorSource[], 
 
       const present = new Set<string>();
       const samples: PrinterTemperatureHistorySample[] = [];
-      // Respect the fleet's first receipt, including null ("first seen unavailable").
-      // Older sources lacking this metadata can still be dated on first array receipt.
-      const snapshotTime = printer.sensorSnapshotReceivedAt === undefined ? receivedAt : printer.sensorSnapshotReceivedAt;
       for (const sensor of sensors ?? []) {
         const { id, kind } = sensor;
         if (!sensor.available || (kind !== 'Nozzle' && kind !== 'Bed' && kind !== 'Chamber')) continue;
         const temperature = readTemperature(sensor, 'Temperature');
-        const observedAt = sensor.lastUpdated == null ? snapshotTime : Date.parse(sensor.lastUpdated);
-        if (temperature === null || observedAt === null || !Number.isFinite(observedAt) || observedAt > receivedAt ||
-            observedAt < receivedAt - PRINTER_TEMPERATURE_HISTORY_MS) continue;
+        const sourceAt = Date.parse(sensor.lastUpdated ?? '');
+        if (temperature === null || !Number.isFinite(sourceAt) || sourceAt > receivedAt + MAX_SOURCE_CLOCK_LEAD_MS ||
+            sourceAt < receivedAt - PRINTER_TEMPERATURE_HISTORY_MS) continue;
+        // A server clock slightly ahead of this browser must not discard every reading.
+        // Deduplicate by source time, but never plot a point in this browser's future.
+        const observedAt = Math.min(sourceAt, receivedAt);
         const previous = cursor.lastObservation.get(id);
-        if (previous !== undefined && observedAt <= previous) {
+        if (previous !== undefined && sourceAt <= previous) {
           // A repeated timestamp preserves continuity only if there was no intervening gap.
           if (cursor.continuous.has(id)) present.add(id);
           continue;
@@ -107,7 +108,7 @@ export function usePrinterTemperatureHistory(printers: readonly SensorSource[], 
           target: readTemperature(sensor, 'TargetTemperature'),
           startsSegment: !cursor.continuous.has(id),
         });
-        cursor.lastObservation.set(id, observedAt);
+        cursor.lastObservation.set(id, sourceAt);
         present.add(id);
       }
       cursor.continuous = present;

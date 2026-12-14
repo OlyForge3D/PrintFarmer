@@ -9,7 +9,7 @@ const start = Date.UTC(2026, 0, 5, 10);
 const stamp = (offset: number) => new Date(start + offset).toISOString();
 function sensor(overrides: Partial<PrinterSensor> = {}): PrinterSensor {
   return {
-    id: 'tool:0', displayName: 'Tool 0', kind: 'Nozzle', available: true,
+    id: 'tool:0', displayName: 'Tool 0', kind: 'Nozzle', available: true, lastUpdated: stamp(0),
     readings: [{ quantity: 'Temperature', value: 210.1, unit: 'Celsius' }], ...overrides,
   };
 }
@@ -22,7 +22,7 @@ describe('in-page fleet temperature history', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(start); });
   afterEach(() => vi.useRealTimers());
 
-  it('dates new timestamp-less sensor arrays, not ticks, Strict Mode replays, legacy fields, or unrelated updates', () => {
+  it('records each sensor observation once, not ticks, replays, legacy fields, or unrelated updates', () => {
     const snapshot = [sensor(), sensor({ id: 'bed', kind: 'Bed', lastUpdated: stamp(-500) })];
     const { result, rerender } = renderHook(({ p }) => usePrinterTemperatureHistory(p, 'p'), {
       initialProps: { p: [printer(snapshot), printer(undefined, { id: 'legacy' })] },
@@ -34,6 +34,8 @@ describe('in-page fleet temperature history', () => {
     rerender({ p: [printer(snapshot, { progress: 50 })] });
     expect(result.current.p).toHaveLength(2);
     rerender({ p: [printer([...snapshot])] });
+    expect(result.current.p).toHaveLength(2);
+    rerender({ p: [printer([sensor({ lastUpdated: stamp(4_000) }), snapshot[1]])] });
     expect(result.current.p.map(s => s.observedAt)).toEqual([start, start - 500, start + 4_000]);
     expect(result.current.p[2].startsSegment).toBe(false);
   });
@@ -45,30 +47,43 @@ describe('in-page fleet temperature history', () => {
     act(() => vi.advanceTimersByTime(1_000));
     rerender({ p: printer(initial) });
     expect(result.current.p).toHaveLength(1);
-    rerender({ p: printer([sensor()]) });
-    const disabledSnapshot = [sensor()];
+    rerender({ p: printer([sensor({ lastUpdated: stamp(500) })]) });
+    const disabledSnapshot = [sensor({ lastUpdated: stamp(1_000) })];
     rerender({ p: printer(disabledSnapshot, { isEnabled: false }) });
     act(() => vi.advanceTimersByTime(1_000));
     rerender({ p: printer(disabledSnapshot) });
     expect(result.current.p).toHaveLength(2);
     rerender({ p: printer([sensor({ available: false })]) });
-    rerender({ p: printer([sensor()]) });
+    rerender({ p: printer([sensor({ lastUpdated: stamp(2_000) })]) });
     rerender({ p: printer([]) });
     act(() => vi.advanceTimersByTime(1_000));
-    rerender({ p: printer([sensor()]) });
+    rerender({ p: printer([sensor({ lastUpdated: stamp(3_000) })]) });
     expect(result.current.p.map(s => [s.temperature, s.startsSegment])).toEqual(Array(4).fill([210.1, true]));
   });
 
-  it('uses the original fleet receipt and skips timestamp-less readings first received while unavailable', () => {
-    const p = printer([sensor()]);
-    const { result, rerender } = renderHook(({ receipt }: { receipt: number | null }) =>
-      usePrinterTemperatureHistory([{ ...p, sensors: [...p.sensors!], sensorSnapshotReceivedAt: receipt }], 'p'),
-    { initialProps: { receipt: null as number | null } });
+  it('keeps readings from a server clock slightly ahead, plots them at receipt, and still ignores replays', () => {
+    const { result, rerender } = renderHook(({ lastUpdated }: { lastUpdated: string }) =>
+      usePrinterTemperatureHistory([printer([sensor({ lastUpdated })])], 'p'),
+    { initialProps: { lastUpdated: stamp(2_000) } });
+    expect(result.current.p.map(sample => sample.observedAt)).toEqual([start]);
+    act(() => vi.advanceTimersByTime(1_000));
+    rerender({ lastUpdated: stamp(2_000) });
+    expect(result.current.p).toHaveLength(1);
+    rerender({ lastUpdated: stamp(3_000) });
+    expect(result.current.p.map(sample => sample.observedAt)).toEqual([start, start + 1_000]);
+    rerender({ lastUpdated: stamp(24 * 60 * 60_000) });
+    expect(result.current.p).toHaveLength(2);
+  });
+
+  it('skips undated readings and uses the sensor’s original observation time on a delayed report', () => {
+    const { result, rerender } = renderHook(({ lastUpdated }: { lastUpdated: string | null }) =>
+      usePrinterTemperatureHistory([printer([sensor({ lastUpdated })])], 'p'),
+    { initialProps: { lastUpdated: null as string | null } });
     expect(result.current).toEqual({});
-    rerender({ receipt: start - 60_000 });
+    rerender({ lastUpdated: stamp(-60_000) });
     expect(result.current.p.map(sample => sample.observedAt)).toEqual([start - 60_000]);
     act(() => vi.advanceTimersByTime(4_000));
-    rerender({ receipt: start - 60_000 });
+    rerender({ lastUpdated: stamp(-60_000) });
     expect(result.current.p).toHaveLength(1);
   });
 

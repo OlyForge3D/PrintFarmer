@@ -2,7 +2,7 @@ import { useState, type PropsWithChildren } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PrinterBackend, type AutoDispatchStatus, type CommandResult, type PrinterBackendCapabilitiesDto } from '@/types/api';
+import { PrinterBackend, type AutoDispatchStatus, type CommandResult, type PrinterBackendCapabilitiesDto, type PrinterSensor } from '@/types/api';
 import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
 import { PrinterFocusView } from '../PrinterFocusView';
 import { usePrinterTemperatureHistory } from '../../hooks/usePrinterTemperatureHistory';
@@ -49,11 +49,12 @@ vi.mock('@/features/printers/components/PrinterCameraPreview', () => ({
 }));
 vi.mock('@/features/printers/components/PrinterJobThumbnail', () => ({ PrinterJobThumbnail: () => <p>Reported model thumbnail</p> }));
 
+const observedAtUtc = new Date().toISOString();
 const printer: PrinterDisplay = {
   id: 'p', name: 'North', modelName: 'MK4', ipAddress: '192.0.2.1', backend: PrinterBackend.Moonraker, backendUrl: 'test',
   state: 'Printing', isOnline: true, isEnabled: true, isRealtimeStatus: true, signalRStatus: undefined,
   fileName: 'case.gcode', jobName: 'parts/case.gcode', progress: 42, currentLayer: 118, totalLayers: 281,
-  printTimeLeftSeconds: 3780, hotendTemp: 247.8, bedTemp: 80.4,
+  printTimeLeftSeconds: 3780, hotendTemp: 247.8, hotendObservedAtUtc: observedAtUtc, bedTemp: 80.4, bedObservedAtUtc: observedAtUtc,
 };
 const capabilities: PrinterBackendCapabilitiesDto = {
   printerId: printer.id, printerName: printer.name, backend: printer.backend, supportsCamera: true,
@@ -259,13 +260,14 @@ describe('PrinterFocusView', () => {
     expect(screen.queryByRole('dialog', { name: 'Troubleshooting' })).not.toBeInTheDocument();
   });
 
-  it('ages timestamp-less receipts on the shared clock, and a real new sensor array restores the live gauge', () => {
+  it('ages a sensor on the shared clock; only a newer measurement restores the live gauge', () => {
     vi.useFakeTimers();
     try {
-      const observed: PrinterDisplay = {
-        ...printer, sensorSnapshotReceivedAt: Date.now(), sensors: [{ id: 'tool', kind: 'Nozzle', displayName: 'Tool', available: true,
-          readings: [{ quantity: 'Temperature', value: 247.8, unit: 'Celsius' }] }],
+      const tool: PrinterSensor = {
+        id: 'tool', kind: 'Nozzle', displayName: 'Tool', available: true, lastUpdated: new Date().toISOString(),
+        readings: [{ quantity: 'Temperature', value: 247.8, unit: 'Celsius' }],
       };
+      const observed = { ...printer, sensors: [tool] };
       function LiveFocus({ p }: { p: PrinterDisplay }) {
         const history = usePrinterTemperatureHistory([p], p.id);
         return <PrinterFocusView printer={p} history={history} backendCapabilities={capabilities} onBack={mocks.back} />;
@@ -276,10 +278,13 @@ describe('PrinterFocusView', () => {
       expect(screen.getByRole('figure', { name: 'Printer temperature history' })).toBeVisible();
       act(() => vi.advanceTimersByTime(40_000));
       expect(gauge()).toHaveAttribute('data-temperature-state', 'stale');
-      rerender(<LiveFocus p={{ ...observed, progress: 50 }} />);
+      rerender(<LiveFocus p={{ ...observed, progress: 50, sensors: [{ ...tool }] }} />);
       expect(gauge()).toHaveAttribute('data-temperature-state', 'stale');
-      rerender(<LiveFocus p={{ ...observed, sensorSnapshotReceivedAt: Date.now(), sensors: [...observed.sensors!] }} />);
+      expect(gauge().querySelector('line')).toBeNull();
+      expect(screen.getByRole('img', { name: /Tool temperature history, 1 recorded readings/ })).toBeVisible();
+      rerender(<LiveFocus p={{ ...observed, sensors: [{ ...tool, lastUpdated: new Date().toISOString() }] }} />);
       expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
+      expect(screen.getByRole('img', { name: /Tool temperature history, 2 recorded readings/ })).toBeVisible();
       unmount();
     } finally { vi.useRealTimers(); }
   });
@@ -291,11 +296,13 @@ describe('PrinterFocusView', () => {
         const history = usePrinterTemperatureHistory([p], p.id);
         return <PrinterFocusView printer={p} history={history} backendCapabilities={capabilities} onBack={mocks.back} />;
       }
-      const { rerender } = render(<ScalarFocus p={printer} />, { wrapper: Wrapper });
+      const undated = { ...printer, hotendObservedAtUtc: undefined, bedObservedAtUtc: undefined };
+      const { rerender } = render(<ScalarFocus p={undated} />, { wrapper: Wrapper });
       const hotend = screen.getByTestId('temperature-gauge-nozzle');
       expect(hotend).toHaveTextContent('247.8 degrees Celsius, age unknown');
       expect(hotend.querySelector('line')).toBeNull();
-      const fresh = { ...printer, hotendReceivedAt: Date.now(), bedReceivedAt: Date.now(), bedTarget: 0 };
+      const measuredAt = new Date().toISOString();
+      const fresh = { ...printer, hotendObservedAtUtc: measuredAt, bedObservedAtUtc: measuredAt, bedTarget: 0 };
       rerender(<ScalarFocus p={fresh} />);
       expect(hotend).toHaveTextContent('247.8 degrees Celsius, target unknown');
       expect(hotend.querySelector('line')).not.toBeNull();
@@ -303,7 +310,7 @@ describe('PrinterFocusView', () => {
       act(() => vi.advanceTimersByTime(40_000));
       expect(hotend).toHaveTextContent('247.8 degrees Celsius, stale · 40s ago');
       expect(hotend.querySelector('line')).toBeNull();
-      rerender(<ScalarFocus p={{ ...fresh, hotendReceivedAt: Date.now(), hotendTemp: 248, hotendTarget: 248.2 }} />);
+      rerender(<ScalarFocus p={{ ...fresh, hotendObservedAtUtc: new Date().toISOString(), hotendTemp: 248, hotendTarget: 248.2 }} />);
       expect(hotend).toHaveTextContent('248.0 degrees Celsius, target 248.2, at temp');
       expect(screen.getByTestId('temperature-gauge-bed')).toHaveTextContent('stale · 40s ago');
       expect(screen.getByText('No temperature readings collected in the last 30 minutes.')).toBeVisible();
@@ -311,9 +318,9 @@ describe('PrinterFocusView', () => {
   });
 
   it('distinguishes the named active tool from the other physical nozzle reports, including an unknown active identity', () => {
-    const p: PrinterDisplay = { ...printer, activeExtruderId: 'tool-1', sensorSnapshotReceivedAt: Date.now(),
+    const p: PrinterDisplay = { ...printer, activeExtruderId: 'tool-1',
       sensors: [31.2, 214.6].map((value, i) => ({ id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true,
-        readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }] })) };
+        lastUpdated: new Date().toISOString(), readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }] })) };
     const { rerender } = render(page(p), { wrapper: Wrapper });
     const readings = within(screen.getByRole('region', { name: 'Temperatures' }));
     expect(readings.getByText('T1 · active, 214.6 degrees Celsius, target unknown')).toBeInTheDocument();

@@ -70,17 +70,16 @@ public class TestEmulatorPollingServiceBroadcastGateTests : IDisposable
     }
 
     [Fact]
-    public async Task TickPrinterAsync_ConsecutiveIdleTicks_SecondIsSuppressed()
+    public async Task TickPrinterAsync_ConsecutiveOfflineTicks_SecondIsSuppressed()
     {
-        // Idle state never advances (no PrintStartedAt), so two consecutive ticks produce a
-        // byte-identical payload — the spike's 100%-idle-suppression case.
+        // Unlike an online poll, an offline tick doesn't supply a fresh temperature measurement.
         Guid printerId = Guid.NewGuid();
-        _stateManager.Register(printerId, IdleState());
+        _stateManager.Register(printerId, new EmulatedPrinterState { State = EmulatorPrinterState.Offline });
 
         await TickAsync(printerId);
         await TickAsync(printerId);
 
-        SendCount().Should().Be(1, "the second idle tick is byte-identical to the first and must be suppressed");
+        SendCount().Should().Be(1, "the second offline tick is byte-identical to the first and must be suppressed");
     }
 
     [Fact]

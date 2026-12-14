@@ -46,7 +46,8 @@ public class SignalRPrinterStatusBroadcaster(
         bool replaceAll,
         CancellationToken cancellationToken = default)
     {
-        PrinterStatusDto? updated = _statusCacheWriter.UpdateSensors(printerId, sensors, replaceAll);
+        var observed = PrinterSensorNormalizer.ObserveTemperatures(sensors, DateTime.UtcNow);
+        PrinterStatusDto? updated = _statusCacheWriter.UpdateSensors(printerId, observed, replaceAll);
         if (updated is null)
         {
             return false;

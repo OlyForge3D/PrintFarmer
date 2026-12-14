@@ -39,8 +39,9 @@ public sealed class PrinterStatusContractTests : IAsyncLifetime
     public async Task SubscribeToPrinters_CachedHeaterReadings_AreNotBackendObservations()
     {
         Guid id = Guid.NewGuid();
+        DateTime measuredAt = DateTime.UtcNow.AddMinutes(-2);
         PrinterStatusUpdate measurement = new(id, true, "idle", null, null, null, null, null, null, null,
-            194, 62, null, 0, null, null);
+            194, 62, null, 0, null, null, HotendObservedAtUtc: measuredAt, BedObservedAtUtc: measuredAt.AddSeconds(-1));
         _factory.Services.GetRequiredService<IPrinterStatusCacheWriter>().UpdateStatus(measurement.ToStatusDto());
         IHubContext<PrinterHub> hub = _factory.Services.GetRequiredService<IHubContext<PrinterHub>>();
         await using HubConnection connection = BuildHubConnection(await CreateFarmAdminTokenAsync());
@@ -56,6 +57,8 @@ public sealed class PrinterStatusContractTests : IAsyncLifetime
         {
             JsonElement replay = await events.Reader.ReadAsync(timeout.Token);
             Assert.Equal(194, replay.GetProperty("hotendTemp").GetDouble());
+            Assert.Equal(measuredAt, replay.GetProperty("hotendObservedAtUtc").GetDateTime());
+            Assert.Equal(measuredAt.AddSeconds(-1), replay.GetProperty("bedObservedAtUtc").GetDateTime());
             Assert.False(replay.TryGetProperty("isBackendUpdate", out _));
         }
 
@@ -63,6 +66,63 @@ public sealed class PrinterStatusContractTests : IAsyncLifetime
         JsonElement live = await events.Reader.ReadAsync(timeout.Token);
         Assert.True(live.GetProperty("isBackendUpdate").GetBoolean());
         Assert.Equal(194, live.GetProperty("hotendTemp").GetDouble());
+    }
+
+    [Fact]
+    public async Task SensorBroadcaster_RefreshesOnlyMeasuredHeaters_NotPartialTargetsOrSubscriptionReplay()
+    {
+        static PrinterSensorDto Sensor(string id, PrinterSensorKind kind, PrinterSensorQuantity quantity, double value, DateTime? time = null) =>
+            new(id, id, kind) { LastUpdated = time, Readings = [new(quantity, PrinterSensorValue.FromNumber(value), PrinterSensorUnit.Celsius)] };
+        static DateTime Time(JsonElement frame, string id) => frame.GetProperty("sensors").EnumerateArray()
+            .Single(s => s.GetProperty("id").GetString() == id).GetProperty("lastUpdated").GetDateTime();
+        Guid id = Guid.NewGuid();
+        DateTime old = DateTime.UtcNow.AddMinutes(-2);
+        var nozzle = Sensor("tool0", PrinterSensorKind.Nozzle, PrinterSensorQuantity.Temperature, 195, old);
+        var bed = Sensor("bed", PrinterSensorKind.Bed, PrinterSensorQuantity.Temperature, 60, old);
+        _factory.Services.GetRequiredService<IPrinterStatusCacheWriter>().UpdateStatus(new PrinterStatusDto(id, true, "printing"));
+        using IServiceScope scope = _factory.Services.CreateScope();
+        IPrinterStatusBroadcaster source = scope.ServiceProvider.GetRequiredService<IPrinterStatusBroadcaster>();
+        await using HubConnection connection = BuildHubConnection(await CreateFarmAdminTokenAsync());
+        Channel<JsonElement> events = Channel.CreateUnbounded<JsonElement>();
+        using IDisposable single = connection.On<JsonElement>("printerupdated", p => events.Writer.TryWrite(p));
+        using IDisposable batch = connection.On<JsonElement>("printerstatusesreplayed", p => events.Writer.TryWrite(p[0]));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        CancellationToken ct = timeout.Token;
+        await connection.StartAsync(ct);
+        await connection.InvokeAsync("SubscribeToPrinterAsync", id.ToString(), ct);
+        _ = await events.Reader.ReadAsync(ct);
+        Assert.True(await source.BroadcastSensorChangeAsync(id, [nozzle, bed], true, ct));
+        JsonElement frame = await events.Reader.ReadAsync(ct);
+        Assert.Equal(old, Time(frame, "bed"));
+        Assert.Equal(old, Time(frame, "tool0"));
+
+        var target = Sensor("tool0", PrinterSensorKind.Nozzle, PrinterSensorQuantity.TargetTemperature, 210, DateTime.UtcNow);
+        Assert.True(await source.BroadcastSensorChangeAsync(id, [target], false, ct));
+        frame = await events.Reader.ReadAsync(ct);
+        Assert.Equal(old, Time(frame, "bed"));
+        Assert.Equal(old, Time(frame, "tool0"));
+        Assert.True(await source.BroadcastSensorChangeAsync(id, [bed with { LastUpdated = null }], false, ct));
+        frame = await events.Reader.ReadAsync(ct);
+        DateTime newBed = Time(frame, "bed");
+        Assert.True(newBed > old.AddMinutes(1));
+        Assert.Equal(old, Time(frame, "tool0"));
+        var changed = Sensor("tool0", PrinterSensorKind.Nozzle, PrinterSensorQuantity.Temperature, 196);
+        Assert.True(await source.BroadcastSensorChangeAsync(id, [changed], false, ct));
+        frame = await events.Reader.ReadAsync(ct);
+        DateTime newNozzle = Time(frame, "tool0");
+        Assert.True(newNozzle > old.AddMinutes(1));
+        Assert.Equal(newBed, Time(frame, "bed"));
+        Assert.False(frame.TryGetProperty("isBackendUpdate", out _));
+        await connection.StopAsync(ct);
+        await connection.StartAsync(ct);
+        await connection.InvokeAsync("SubscribeToPrinterAsync", id.ToString(), ct);
+        await connection.InvokeAsync("SubscribeToPrintersAsync", new[] { id.ToString() }, ct);
+        for (int i = 0; i < 2; i++)
+        {
+            JsonElement replay = await events.Reader.ReadAsync(ct);
+            Assert.Equal(newNozzle, Time(replay, "tool0"));
+            Assert.Equal(newBed, Time(replay, "bed"));
+        }
     }
 
     [Fact]

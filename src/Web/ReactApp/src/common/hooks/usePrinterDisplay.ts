@@ -4,7 +4,6 @@ import { PrinterBackend } from '@/types/api';
 import { usePrinterStatusUpdates } from '@/common/hooks/useSignalR';
 import { isPrinterOccupyingState } from '@/common/utils/printerStateDisplay';
 import { listPredatesPrinterRun } from '@/services/printerJobSnapshots';
-import { getPrinterThermalReceipts } from '@/services/printerThermalReceipts';
 
 /**
  * Consolidated printer display data that merges API printer data with real-time SignalR status.
@@ -18,11 +17,6 @@ import { getPrinterThermalReceipts } from '@/services/printerThermalReceipts';
 export interface PrinterDisplay extends Printer {
   /** Whether this printer's real-time status came from SignalR (vs. stale API data) */
   isRealtimeStatus: boolean;
-  /** Receipt of an observed sensor snapshot; cache/list snapshots alone have no known age. */
-  sensorSnapshotReceivedAt?: number | null;
-  /** Local receipts are independent: observing one heater does not renew the other. */
-  hotendReceivedAt?: number | null;
-  bedReceivedAt?: number | null;
   /** Raw SignalR update if available, for debugging/inspection */
   signalRStatus: PrinterStatusUpdate | undefined;
   /** MMU/ERCF status from real-time updates (only present when an MMU is detected) */
@@ -36,7 +30,6 @@ function mergePrinterDisplay(printer: Printer, signalRStatus: PrinterStatusUpdat
   const sensors = signalRStatus?.sensors ?? printer.sensors;
   // Moonraker publishes complete heater snapshots; WhenWritingNull omits cleared fields.
   const hasMoonrakerSnapshot = printer.backend === PrinterBackend.Moonraker && signalRStatus?.sensors !== undefined;
-  const receipts = getPrinterThermalReceipts(signalRStatus, printer);
   const statusHotend = hasMoonrakerSnapshot || signalRStatus?.hotendTemp !== undefined;
   const statusBed = hasMoonrakerSnapshot || signalRStatus?.bedTemp !== undefined;
   // Nullable job fields are omitted on the wire. Never fill them from a different
@@ -82,17 +75,16 @@ function mergePrinterDisplay(printer: Printer, signalRStatus: PrinterStatusUpdat
     y: signalRStatus?.y !== undefined ? signalRStatus.y : printer.y,
     z: signalRStatus?.z !== undefined ? signalRStatus.z : printer.z,
     hotendTemp: statusHotend ? signalRStatus?.hotendTemp : printer.hotendTemp,
-    hotendReceivedAt: receipts.hotendReceivedAt,
+    hotendObservedAtUtc: statusHotend ? signalRStatus?.hotendObservedAtUtc : printer.hotendObservedAtUtc,
     activeExtruderId: hasMoonrakerSnapshot ? signalRStatus?.activeExtruderId ?? null
       : signalRStatus?.activeExtruderId !== undefined ? signalRStatus.activeExtruderId : printer.activeExtruderId,
     bedTemp: statusBed ? signalRStatus?.bedTemp : printer.bedTemp,
-    bedReceivedAt: receipts.bedReceivedAt,
+    bedObservedAtUtc: statusBed ? signalRStatus?.bedObservedAtUtc : printer.bedObservedAtUtc,
     hotendTarget: statusHotend || signalRStatus?.hotendTarget !== undefined ? signalRStatus?.hotendTarget : printer.hotendTarget,
     bedTarget: statusBed || signalRStatus?.bedTarget !== undefined ? signalRStatus?.bedTarget : printer.bedTarget,
     spoolInfo: signalRStatus?.spoolInfo !== undefined ? signalRStatus.spoolInfo : printer.spoolInfo,
     // Each event carries the complete sensor list, so a reported list replaces the API one
     sensors,
-    sensorSnapshotReceivedAt: receipts.sensorSnapshotReceivedAt,
     // MMU status (only available from SignalR)
     mmuStatus: signalRStatus?.mmuStatus,
     // Pass through printTimeLeftSeconds from SignalR for ETA derivation

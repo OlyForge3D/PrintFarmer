@@ -76,4 +76,6 @@ public record CompletePrinterDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
     bool PrintGuardEnabled = false,
     string? IpAddress = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTime? LastDisconnectedUtc = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTime? LastDisconnectedUtc = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? HotendObservedAtUtc = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? BedObservedAtUtc = null);

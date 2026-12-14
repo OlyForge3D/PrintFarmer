@@ -105,6 +105,10 @@ public sealed class SdcpPollingService(
 
         public double? BedTemp { get; set; }
 
+        public DateTime? HotendObservedAtUtc { get; set; }
+
+        public DateTime? BedObservedAtUtc { get; set; }
+
         public double? HotendTarget { get; set; }
 
         public double? BedTarget { get; set; }
@@ -113,7 +117,7 @@ public sealed class SdcpPollingService(
         /// Holds legacy telemetry across partial SDCP packets while online; offline clears it so a
         /// reconnect that omits a field cannot resurrect a stale value.
         /// </summary>
-        public void ApplyLegacyTelemetry(PrinterCompositeStatus status)
+        public void ApplyLegacyTelemetry(PrinterCompositeStatus status, DateTime observedAtUtc)
         {
             if (!status.IsOnline)
             {
@@ -122,6 +126,16 @@ public sealed class SdcpPollingService(
             }
 
             FanSpeedPercent = status.FanSpeedPercent ?? FanSpeedPercent;
+            if (status.HotendTemp.HasValue)
+            {
+                HotendObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(status.Sensors, "TempOfNozzle", status.HotendTemp) ?? observedAtUtc;
+            }
+
+            if (status.BedTemp.HasValue)
+            {
+                BedObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(status.Sensors, "TempOfHotbed", status.BedTemp) ?? observedAtUtc;
+            }
+
             HotendTemp = status.HotendTemp ?? HotendTemp;
             BedTemp = status.BedTemp ?? BedTemp;
             HotendTarget = status.HotendTarget ?? HotendTarget;
@@ -133,6 +147,8 @@ public sealed class SdcpPollingService(
             FanSpeedPercent = null;
             HotendTemp = null;
             BedTemp = null;
+            HotendObservedAtUtc = null;
+            BedObservedAtUtc = null;
             HotendTarget = null;
             BedTarget = null;
         }
@@ -461,13 +477,15 @@ public sealed class SdcpPollingService(
                             ct);
                     }
 
-                    state.Sensors = PrinterSensorNormalizer.Merge(state.Sensors, status.Sensors ?? []);
+                    state.Sensors = PrinterSensorNormalizer.Merge(
+                        state.Sensors,
+                        PrinterSensorNormalizer.ObserveTemperatures(status.Sensors ?? [], observationStartedAtUtc));
                     if (!status.IsOnline)
                     {
                         state.Sensors = PrinterSensorNormalizer.MarkUnavailable(state.Sensors);
                     }
 
-                    state.ApplyLegacyTelemetry(status);
+                    state.ApplyLegacyTelemetry(status, observationStartedAtUtc);
 
                     // Update cache before broadcasting to clients
                     var cacheUpdate = new PrinterStatusDto(
@@ -490,7 +508,9 @@ public sealed class SdcpPollingService(
                         TotalLayers: status.TotalLayers,
                         SpoolInfo: null,
                         FanSpeedPercent: state.FanSpeedPercent,
-                        LastDisconnectedUtc: lastDisconnectedUtc)
+                        LastDisconnectedUtc: lastDisconnectedUtc,
+                        HotendObservedAtUtc: state.HotendObservedAtUtc,
+                        BedObservedAtUtc: state.BedObservedAtUtc)
                     {
                         Sensors = state.Sensors,
                     };
@@ -517,7 +537,9 @@ public sealed class SdcpPollingService(
                         CurrentLayer: status.CurrentLayer,
                         TotalLayers: status.TotalLayers,
                         FanSpeedPercent: state.FanSpeedPercent,
-                        LastDisconnectedUtc: lastDisconnectedUtc)
+                        LastDisconnectedUtc: lastDisconnectedUtc,
+                        HotendObservedAtUtc: state.HotendObservedAtUtc,
+                        BedObservedAtUtc: state.BedObservedAtUtc)
                     {
                         Sensors = state.Sensors,
                     };

@@ -38,11 +38,13 @@ public record PrinterStatusUpdate(
     string? ActiveExtruderId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? SpeedFactorPercent = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
-    DateTime? LastDisconnectedUtc = null)
+    DateTime? LastDisconnectedUtc = null,
+    DateTime? HotendObservedAtUtc = null,
+    DateTime? BedObservedAtUtc = null)
 {
     /// <summary>
-    /// Distinguishes a backend broadcast from the cached PrinterStatusDto sent on the
-    /// same printerupdated event. A cache replay is not a new heater observation.
+    /// Marks a backend status frame. Cached DTOs (including sensor-change broadcasts) do not set it.
+    /// Neither the marker nor the event identifies which heaters were measured.
     /// </summary>
     public bool IsBackendUpdate { get; } = true;
 
@@ -104,7 +106,9 @@ public record PrinterStatusUpdate(
             ActiveExtruderId: ActiveExtruderId,
             SpeedFactorPercent: SpeedFactorPercent,
             FlowFactorPercent: FlowFactorPercent,
-            LastDisconnectedUtc: LastDisconnectedUtc);
+            LastDisconnectedUtc: LastDisconnectedUtc,
+            HotendObservedAtUtc: HotendObservedAtUtc,
+            BedObservedAtUtc: BedObservedAtUtc);
         return SensorsReported ? status with { Sensors = Sensors } : status;
     }
 }

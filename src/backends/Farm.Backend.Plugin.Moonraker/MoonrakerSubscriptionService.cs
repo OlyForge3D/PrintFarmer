@@ -1103,7 +1103,12 @@ public sealed class MoonrakerSubscriptionService(
         if (composite.Sensors is not null)
         {
             state.LastHttpSensors = composite.Sensors;
-            return update with { Sensors = composite.Sensors };
+            return update with
+            {
+                Sensors = composite.Sensors,
+                HotendObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(composite.Sensors, composite.ActiveExtruderId, composite.HotendTemp),
+                BedObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(composite.Sensors, MoonrakerSensorMapper.HeaterBed, composite.BedTemp),
+            };
         }
 
         IReadOnlyList<PrinterSensorDto> previous = state.Sensors.HasSensors ? state.Sensors.Snapshot() : state.LastHttpSensors;
@@ -1524,6 +1529,8 @@ public sealed class MoonrakerSubscriptionService(
         long? originWatermark,
         CancellationToken ct)
     {
+        DateTime temperatureObservedAtUtc = DateTime.UtcNow;
+
         // Get or create persistent state for this printer
         PrinterState state = _printerStates.GetOrAdd(printerId, _ => new PrinterState());
         state.IncludeOrigin(originWatermark);
@@ -1609,7 +1616,7 @@ public sealed class MoonrakerSubscriptionService(
             await HandleStateUpdateAsync(printerId, state, statusObj, serverUrl, credential, ct);
         }
 
-        _ = state.Sensors.Apply(statusObj, DateTime.UtcNow);
+        _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc);
         if (resolvedReady == false ||
             (_klippyReadyState.TryGetValue(printerId, out bool currentReady) && !currentReady))
         {
@@ -1841,7 +1848,7 @@ public sealed class MoonrakerSubscriptionService(
         state.ActiveExtruderId = state.Sensors.ActiveExtruderId;
         (state.HotendTemp, state.HotendTempObservedAtUtc) = state.Sensors.ReadScalar(state.ActiveExtruderId, "temperature");
         (state.HotendTarget, state.HotendTargetObservedAtUtc) = state.Sensors.ReadScalar(state.ActiveExtruderId, "target");
-        state.BedTemp = state.Sensors.ReadScalar(MoonrakerSensorMapper.HeaterBed, "temperature").Value;
+        (state.BedTemp, state.BedTempObservedAtUtc) = state.Sensors.ReadScalar(MoonrakerSensorMapper.HeaterBed, "temperature");
         state.BedTarget = state.Sensors.ReadScalar(MoonrakerSensorMapper.HeaterBed, "target").Value;
     }
 
@@ -3269,6 +3276,8 @@ public sealed class MoonrakerSubscriptionService(
                 Y: state.Y,
                 Z: state.Z,
                 HotendTemp: state.HotendTemp,
+                HotendObservedAtUtc: state.HotendTempObservedAtUtc,
+                BedObservedAtUtc: state.BedTempObservedAtUtc,
                 BedTemp: state.BedTemp,
                 HotendTarget: state.HotendTarget,
                 BedTarget: state.BedTarget,
@@ -3313,6 +3322,8 @@ public sealed class MoonrakerSubscriptionService(
                 Y: state.Y,
                 Z: state.Z,
                 HotendTemp: state.HotendTemp,
+                HotendObservedAtUtc: state.HotendTempObservedAtUtc,
+                BedObservedAtUtc: state.BedTempObservedAtUtc,
                 BedTemp: state.BedTemp,
                 HotendTarget: state.HotendTarget,
                 BedTarget: state.BedTarget,

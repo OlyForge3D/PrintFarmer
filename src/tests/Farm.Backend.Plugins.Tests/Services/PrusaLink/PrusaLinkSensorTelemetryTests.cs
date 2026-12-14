@@ -150,8 +150,9 @@ public class PrusaLinkSensorTelemetryTests : IDisposable
         Guid printerId = Guid.NewGuid();
         SeedCachedPrinter(printerId);
 
-        await RunOneTickAsync(printerId, OnlineStatus(PrusaLinkSensorMapper.Map(PrinterInfo(fanPrint: 0, fanHotend: 4000))));
-        await RunOneTickAsync(printerId, OnlineStatus(PrusaLinkSensorMapper.Map(PrinterInfo(fanPrint: 0, fanHotend: 4000))));
+        var first = OnlineStatus(PrusaLinkSensorMapper.Map(PrinterInfo(fanPrint: 0, fanHotend: 4000)));
+        await RunOneTickAsync(printerId, first);
+        await RunOneTickAsync(printerId, first);
         await RunOneTickAsync(printerId, OnlineStatus(PrusaLinkSensorMapper.Map(PrinterInfo(fanPrint: 2500, fanHotend: 4000))));
 
         List<PrinterStatusUpdate> updates = SignalRUpdates();

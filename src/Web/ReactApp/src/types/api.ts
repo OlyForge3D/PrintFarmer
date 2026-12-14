@@ -514,6 +514,7 @@ export interface PrinterSensor {
   readings: PrinterSensorReading[];
   /** False when the backend no longer reports the sensor (stale or disconnected). */
   available: boolean;
+  /** Source observation time of Temperature when that reading is present. */
   lastUpdated?: string | null;
   writable?: PrinterSensorWritable[];
 }
@@ -534,6 +535,9 @@ export interface PrinterTemperatures {
   hotendTemp?: number;
   /** Current bed temperature */
   bedTemp?: number;
+  /** Observation times for the corresponding measured value, not the status frame. */
+  hotendObservedAtUtc?: string | null;
+  bedObservedAtUtc?: string | null;
   /** Target hotend temperature */
   hotendTarget?: number;
   /** Target bed temperature */

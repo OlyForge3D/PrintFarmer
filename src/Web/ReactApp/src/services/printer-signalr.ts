@@ -17,7 +17,6 @@ import {
 } from "@/types/api";
 import { fetchSettingsValues } from "@/services/settingsApi";
 import { recordPrinterJobFrame } from "@/services/printerJobSnapshots";
-import { recordPrinterThermalReceipt } from "@/services/printerThermalReceipts";
 import { getQueueChanges, getQueueChangeWatermark } from "@/services/api/queueRealtimeApi";
 import {
   getHubUrl,
@@ -153,7 +152,7 @@ export class PrinterSignalRService {
    * batch subscribe replays cached statuses for multiple printers at once — issue
    * #1764) so both paths apply identical debounce/caching semantics.
    */
-  private handlePrinterStatusPayload(status: PrinterStatusUpdate, replay: boolean): void {
+  private handlePrinterStatusPayload(status: PrinterStatusUpdate): void {
     try {
       const win = window as unknown as {
         PrintFarmerDebug?: Record<string, unknown>;
@@ -177,7 +176,6 @@ export class PrinterSignalRService {
     // If a printer goes offline, we wait OFFLINE_GRACE_MS before telling the UI.
     // If it comes back online within that window, the offline event is silently discarded.
     const previousStatus = this.lastStatuses.get(status.id);
-    recordPrinterThermalReceipt(status, previousStatus, replay);
     const wasOnline = previousStatus?.isOnline !== false; // true or undefined → was online
 
     if (status.isOnline === false && wasOnline) {
@@ -209,7 +207,7 @@ export class PrinterSignalRService {
   private setupEventHandlers(connection: HubConnection): void {
     // Register single lowercase event name
     connection.on("printerupdated", (status: PrinterStatusUpdate) => {
-      this.handlePrinterStatusPayload(status, false);
+      this.handlePrinterStatusPayload(status);
     });
 
     // Batched replay of cached statuses sent once by SubscribeToPrintersAsync
@@ -218,7 +216,7 @@ export class PrinterSignalRService {
       "printerstatusesreplayed",
       (statuses: PrinterStatusUpdate[]) => {
         for (const status of statuses ?? []) {
-          this.handlePrinterStatusPayload(status, true);
+          this.handlePrinterStatusPayload(status);
         }
       }
     );

@@ -77,6 +77,18 @@ public sealed class MoonrakerSensorMapperTests
         sensor.Readings.Select(r => (r.Quantity, r.Value.IsBoolean ? (object?)r.Value.Boolean : r.Value.Number, r.Unit));
 
     [Fact]
+    public void Snapshot_TargetAndHumidityDeltasDoNotRemeasureHeaters()
+    {
+        MoonrakerSensorTracker tracker = DiscoverAndApply();
+        DateTime later = T0.AddMinutes(2);
+        Apply(tracker, """{"extruder":{"target":220},"temperature_sensor chamber":{"humidity":41},"heater_bed":{"temperature":60.2}}""", later);
+        var sensors = ById(tracker);
+        Assert.Equal(T0, sensors["extruder"].LastUpdated);
+        Assert.Equal(T0, sensors["temperature_sensor chamber"].LastUpdated);
+        Assert.Equal(later, sensors["heater_bed"].LastUpdated);
+    }
+
+    [Fact]
     public void Snapshot_FullKlipperStatus_MapsOnlySensorObjectsWithStableIds()
     {
         MoonrakerSensorTracker tracker = DiscoverAndApply();
@@ -359,7 +371,8 @@ public sealed class MoonrakerSensorMapperTests
             (PrinterSensorQuantity.Humidity, 42d, PrinterSensorUnit.Percent),
             (PrinterSensorQuantity.Pressure, 1012.3, PrinterSensorUnit.HectoPascal),
             (PrinterSensorQuantity.Gas, 52000d, PrinterSensorUnit.Ohm));
-        sensors["temperature_sensor chamber"].LastUpdated.Should().Be(t1);
+        sensors["temperature_sensor chamber"].LastUpdated.Should().Be(T0);
+        sensors["fan"].LastUpdated.Should().Be(t1);
         Readings(sensors["fan"]).Should().Equal((PrinterSensorQuantity.FanSpeed, 0d, PrinterSensorUnit.Percent));
         sensors["extruder"].LastUpdated.Should().Be(T0);
         sensors.Should().HaveCount(16);

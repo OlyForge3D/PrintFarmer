@@ -62,11 +62,10 @@ describe('printer temperature telemetry', () => {
     expect(hotend.state).toBe('stale');
   });
 
-  it('ages undated device readings from the snapshot receipt and rejects a snapshot received offline', () => {
-    const snapshot = { sensors: [sensor({ lastUpdated: null })], sensorSnapshotReceivedAt: 1_000_000 };
+  it('ages a device reading from its own measurement, not from snapshot delivery', () => {
+    const snapshot = { sensors: [sensor()] };
     expect(getPrinterTemperatureTelemetry(snapshot, 995_000)[0].state).toBe('at');
     expect(getPrinterTemperatureTelemetry(snapshot, 1_045_000)[0]).toMatchObject({ state: 'stale', updatedAt: 1_000_000 });
-    expect(getPrinterTemperatureTelemetry({ ...snapshot, sensorSnapshotReceivedAt: null }, 1_000_000)[0].state).toBe('stale');
   });
 
   it('selects the active nozzle, bed and chamber, and exposes other nozzles separately', () => {
@@ -101,7 +100,7 @@ describe('printer temperature telemetry', () => {
   });
 
   it.each([24, 200])('does not infer a missing target from a %d degree reading', current => {
-    const source = { hotendTemp: current, hotendReceivedAt: 1_000_000 };
+    const source = { hotendTemp: current, hotendObservedAtUtc: new Date(1_000_000).toISOString() };
     expect(getPrinterTemperatureTelemetry(source, 1_000_000)[0]).toMatchObject({ target: null, state: 'unknown-target' });
     expect(getPrinterTemperatureTelemetry({ ...source, hotendTarget: 0 }, 1_000_000)[0])
       .toMatchObject({ target: 0, state: current === 24 ? 'off' : 'cooling' });

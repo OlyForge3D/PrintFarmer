@@ -201,11 +201,19 @@ public sealed class SdcpPollingServiceSensorTests : IDisposable
 
         PrinterStatusUpdate last = Broadcasts()[^1];
         last.HotendTemp.Should().Be(210);
+        Assert.NotNull(last.HotendObservedAtUtc);
+        Assert.NotNull(last.BedObservedAtUtc);
+        Assert.Equal(Broadcasts()[0].HotendObservedAtUtc, last.HotendObservedAtUtc);
+        Assert.Equal(Broadcasts()[0].BedObservedAtUtc, last.BedObservedAtUtc);
+        Assert.Equal(Broadcasts()[0].Sensors.Single(s => s.Id == "TempOfNozzle").LastUpdated,
+            last.Sensors.Single(s => s.Id == "TempOfNozzle").LastUpdated);
         last.HotendTarget.Should().Be(215);
         last.BedTemp.Should().Be(60);
         last.BedTarget.Should().Be(65);
         PrinterStatusDto cached = CachedStatuses()[^1];
         cached.HotendTemp.Should().Be(210);
+        Assert.Equal(last.HotendObservedAtUtc, cached.HotendObservedAtUtc);
+        Assert.Equal(last.BedObservedAtUtc, cached.BedObservedAtUtc);
         cached.HotendTarget.Should().Be(215);
         cached.BedTemp.Should().Be(60);
         cached.BedTarget.Should().Be(65);
