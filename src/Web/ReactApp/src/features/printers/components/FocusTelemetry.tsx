@@ -98,8 +98,7 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
     <>
       <section aria-label="Temperatures">
         <h2 className="pf-focus-label">Temperatures</h2>
-        {/* Full gauges only fit three abreast in the Focus column, so more wrap rather than overlap. */}
-        {gauges.length ? <div className={`grid gap-1 [&_svg]:max-w-full ${gauges.length > 3 ? 'grid-cols-3 gap-y-3' : 'auto-cols-fr grid-flow-col'}`}>
+        {gauges.length ? <div className="pf-focus-gauges">
           {gauges.map(reading => gauge(reading, 'focus'))}
         </div> : <p className="text-sm text-pf-text-secondary">No temperature data reported.</p>}
         {others.length > 0 && <>

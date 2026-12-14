@@ -53,6 +53,22 @@
 
 .pf-focus-controls-label { margin-bottom: -0.375rem; }
 
+.pf-focus-gauges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 0.5rem;
+}
+
+/* Cap each row at three, but let the full reading and target force an earlier wrap. */
+.pf-focus-gauges > [data-temperature-state] {
+  flex: 1 0 30%;
+  min-width: auto;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+.pf-focus-gauges svg { max-width: 100%; }
+
 .pf-focus-tile {
   min-width: 0;
   padding: 0.75rem;
