@@ -248,6 +248,7 @@ public sealed class MoonrakerSubscriptionService(
                 ThumbnailCacheIdentity: compositeStatus.ThumbnailCacheIdentity,
                 ActiveExtruderId: compositeStatus.ActiveExtruderId);
             statusUpdate = WithHttpSensors(printerId, compositeStatus, statusUpdate, observedState, factorObservation);
+            GetOrCreateHealth(printerId, printer.Name).ObserveOnlineStatus();
             _statusCacheWriter.UpdateStatus(
                 statusUpdate.ToStatusDto(compositeStatus.CameraSnapshotUrl, compositeStatus.PrintTimeLeftSeconds)
                     with
@@ -667,8 +668,7 @@ public sealed class MoonrakerSubscriptionService(
                 RecordHealthTransition(id, printer.Name, PrinterConnectionState.Reconnecting, $"WS error: {ex.GetType().Name}");
                 if (metrics.ConsecutiveFailures >= ConsecutiveFailuresBeforeOffline)
                 {
-                    await SendOfflineStatusAsync(id, ct);
-                    RecordHealthTransition(id, printer.Name, PrinterConnectionState.Offline, $"Failed {metrics.ConsecutiveFailures} consecutive times");
+                    await SendOfflineStatusAsync(id, printer.Name, $"Failed {metrics.ConsecutiveFailures} consecutive times", ct);
                 }
             }
             finally
@@ -716,8 +716,7 @@ public sealed class MoonrakerSubscriptionService(
         if (metrics.ReconnectAttempts >= MaxReconnectAttempts)
         {
             _logger.LogError("Exhausted all reconnection attempts ({MaxReconnectAttempts}) for printer {PrinterName}, giving up", MaxReconnectAttempts, printer.Name);
-            await SendOfflineStatusAsync(id, ct);
-            RecordHealthTransition(id, printer.Name, PrinterConnectionState.Offline, $"Exhausted {MaxReconnectAttempts} reconnection attempts");
+            await SendOfflineStatusAsync(id, printer.Name, $"Exhausted {MaxReconnectAttempts} reconnection attempts", ct);
         }
 
         _logger.LogInformation("Subscription loop ended for printer {PrinterName} ({PrinterId})", printer.Name, id);
@@ -3223,6 +3222,7 @@ public sealed class MoonrakerSubscriptionService(
             // Reaching this path means Moonraker delivered a live object update. Klippy may
             // be shut down or disconnected while the Moonraker host remains reachable.
             const bool isOnline = true;
+            _connectionHealth.GetValueOrDefault(printerId)?.ObserveOnlineStatus();
 
             // Complete sensor snapshot (issue #3407): sensor-only notifications reach clients too.
             IReadOnlyList<PrinterSensorDto> sensors = state.Sensors.Snapshot();
@@ -3454,9 +3454,12 @@ public sealed class MoonrakerSubscriptionService(
     /// Broadcasts via SignalR "printerupdated" event with IsOnline=false.
     /// </summary>
     /// <param name="printerId">The ID of the printer.</param>
+    /// <param name="printerName">The name used for connection diagnostics.</param>
+    /// <param name="reason">Why the backend confirmed the printer offline.</param>
     /// <param name="ct">Cancellation token.</param>
-    private async Task SendOfflineStatusAsync(Guid printerId, CancellationToken ct)
+    internal async Task SendOfflineStatusAsync(Guid printerId, string printerName, string reason, CancellationToken ct)
     {
+        DateTime? lastDisconnectedUtc = GetOrCreateHealth(printerId, printerName).RecordOfflineTransition(reason);
         try
         {
             if (hub == null)
@@ -3473,27 +3476,11 @@ public sealed class MoonrakerSubscriptionService(
                 null, null, null,
                 null, null, null, null,
                 HomedAxes: null,
-                SpoolInfo: null);
+                SpoolInfo: null,
+                LastDisconnectedUtc: lastDisconnectedUtc);
 
             // Update cache before broadcasting to clients
-            PrinterStatusDto offlineCacheUpdate = new PrinterStatusDto(
-                Id: printerId,
-                IsOnline: false,
-                State: PrinterStateNormalizer.NormalizeState("Offline"),
-                Progress: null,
-                JobName: null,
-                ThumbnailUrl: null,
-                CameraStreamUrl: null,
-                CameraSnapshotUrl: null,
-                X: null,
-                Y: null,
-                Z: null,
-                HotendTemp: null,
-                BedTemp: null,
-                HotendTarget: null,
-                BedTarget: null,
-                SpoolInfo: null);
-            _statusCacheWriter.UpdateStatus(offlineCacheUpdate, originWatermark: null);
+            _statusCacheWriter.UpdateStatus(offlineUpdate.ToStatusDto(), originWatermark: null);
 
             IReadOnlyList<PrinterSensorDto>? offlineSensors = TakeUnavailableSensorSnapshot(printerId);
             if (offlineSensors is not null)
@@ -3570,6 +3557,7 @@ public sealed class MoonrakerSubscriptionService(
                 shutdownCacheUpdate = shutdownCacheUpdate with { Sensors = shutdownSensors };
             }
 
+            _connectionHealth.GetValueOrDefault(printerId)?.ObserveOnlineStatus();
             _statusCacheWriter.UpdateStatus(shutdownCacheUpdate, originWatermark: null);
 
             _logger.LogInformation("[MoonrakerSubscriptionService] Broadcasting printerupdated (shutdown) for {PrinterId} via SignalR", printerId);
@@ -3997,6 +3985,7 @@ public sealed class MoonrakerSubscriptionService(
                     PrinterStatusDto cacheUpdate = statusUpdate.ToStatusDto(
                         compositeStatus.CameraSnapshotUrl,
                         compositeStatus.PrintTimeLeftSeconds);
+                    GetOrCreateHealth(printer.Id, printer.Name).ObserveOnlineStatus();
                     _statusCacheWriter.UpdateStatus(
                         cacheUpdate with
                         {
@@ -4104,8 +4093,7 @@ public sealed class MoonrakerSubscriptionService(
 
                 // Grace period expired — printer didn't recover, broadcast offline
                 _logger.LogWarning("Offline grace period expired for printer {PrinterName}, confirming offline", printerName);
-                RecordHealthTransition(printerId, printerName, PrinterConnectionState.Offline, "Grace period expired");
-                await SendOfflineStatusAsync(printerId, ct);
+                await SendOfflineStatusAsync(printerId, printerName, "Grace period expired", ct);
             }
             catch (OperationCanceledException)
             {

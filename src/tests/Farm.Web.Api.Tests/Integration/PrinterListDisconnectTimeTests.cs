@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -26,12 +26,16 @@ public sealed class PrinterListDisconnectTimeTests
         {
             [disconnectedId] = new()
             {
-                PrinterId = disconnectedId, PrinterName = "Disconnected", Backend = PrinterBackend.Moonraker,
+                PrinterId = disconnectedId,
+                PrinterName = "Disconnected",
+                Backend = PrinterBackend.Moonraker,
                 LastDisconnectedUtc = disconnected,
             },
             [neverDisconnectedId] = new()
             {
-                PrinterId = neverDisconnectedId, PrinterName = "Never disconnected", Backend = PrinterBackend.Moonraker,
+                PrinterId = neverDisconnectedId,
+                PrinterName = "Never disconnected",
+                Backend = PrinterBackend.Moonraker,
                 LastConnectedUtc = disconnected.AddDays(1),
             },
         });

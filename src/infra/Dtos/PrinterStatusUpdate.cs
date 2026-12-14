@@ -37,7 +37,8 @@ public record PrinterStatusUpdate(
     double? LiveZOffsetMm = null,
     string? ActiveExtruderId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? SpeedFactorPercent = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
+    DateTime? LastDisconnectedUtc = null)
 {
     /// <summary>
     /// Backend-neutral sensors and fans (issue #3406), bounded and deduplicated by
@@ -96,7 +97,8 @@ public record PrinterStatusUpdate(
             LiveZOffsetMm: LiveZOffsetMm,
             ActiveExtruderId: ActiveExtruderId,
             SpeedFactorPercent: SpeedFactorPercent,
-            FlowFactorPercent: FlowFactorPercent);
+            FlowFactorPercent: FlowFactorPercent,
+            LastDisconnectedUtc: LastDisconnectedUtc);
         return SensorsReported ? status with { Sensors = Sensors } : status;
     }
 }

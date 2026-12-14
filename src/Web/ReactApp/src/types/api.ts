@@ -977,6 +977,8 @@ export interface PrinterStatus extends
   PrinterJobInfo {
   /** Printer ID for correlation */
   id: string;
+  /** Observed disconnect for this offline snapshot; absent if the backend cannot establish it. */
+  lastDisconnectedUtc?: string | null;
   safetyTelemetry?: {
     homedAxes?: {
       value?: string[] | null;

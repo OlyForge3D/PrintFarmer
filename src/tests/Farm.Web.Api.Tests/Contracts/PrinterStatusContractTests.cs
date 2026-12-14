@@ -37,6 +37,34 @@ public sealed class PrinterStatusContractTests : IAsyncLifetime
     public async Task DisposeAsync() => await _factory.DisposeAsync();
 
     [Fact]
+    public async Task SubscribeToPrinter_RecordedDisconnect_ReplaysSameUtcTimeAsLiveWireEvent()
+    {
+        Guid id = Guid.NewGuid();
+        var disconnected = new DateTime(2026, 3, 12, 8, 3, 0, DateTimeKind.Utc);
+        IPrinterStatusCacheWriter cache = _factory.Services.GetRequiredService<IPrinterStatusCacheWriter>();
+        IHubContext<PrinterHub> hub = _factory.Services.GetRequiredService<IHubContext<PrinterHub>>();
+        cache.UpdateStatus(new PrinterStatusDto(id, true, "idle"));
+        await using HubConnection connection = BuildHubConnection(await CreateFarmAdminTokenAsync());
+        Channel<JsonElement> events = Channel.CreateUnbounded<JsonElement>();
+        using IDisposable subscription = connection.On<JsonElement>("printerupdated", payload => events.Writer.TryWrite(payload));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await connection.StartAsync(timeout.Token);
+        await connection.InvokeAsync("SubscribeToPrinterAsync", id.ToString(), timeout.Token);
+        Assert.True((await events.Reader.ReadAsync(timeout.Token)).GetProperty("isOnline").GetBoolean());
+
+        PrinterStatusUpdate offline = new(id, false, "offline", null, null, null, null, null, null, null,
+            null, null, null, null, null, null, LastDisconnectedUtc: disconnected);
+        cache.UpdateStatus(offline.ToStatusDto());
+        await hub.Clients.Group(AuthorizedHubGroups.Printer(id)).SendAsync("printerupdated", offline, timeout.Token);
+        JsonElement live = await events.Reader.ReadAsync(timeout.Token);
+        await connection.InvokeAsync("RequestPrinterStatus", id.ToString(), timeout.Token);
+        JsonElement replay = await events.Reader.ReadAsync(timeout.Token);
+
+        Assert.Equal("2026-03-12T08:03:00Z", live.GetProperty("lastDisconnectedUtc").GetString());
+        Assert.Equal(live.GetProperty("lastDisconnectedUtc").GetString(), replay.GetProperty("lastDisconnectedUtc").GetString());
+    }
+
+    [Fact]
     public async Task SubscribeToPrinter_Reconnect_ReplaysCurrentFactorsAndExplicitUnknowns()
     {
         Guid id = Guid.NewGuid();
