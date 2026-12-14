@@ -1231,6 +1231,56 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try require(app.navigationBars["Servers"])
     }
 
+    func testServerEditorAddEditSaveAndCancel() throws {
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.manageServers"])
+        let add = app.navigationBars["Servers"].buttons["Add Server"]
+        try tapRequired(add)
+        let cancelledName = app.textFields["serverNameField"]
+        try tapRequired(cancelledName)
+        cancelledName.typeText("Cancelled Server")
+        try tapRequired(app.navigationBars["Add Server"].buttons["Cancel"])
+        try require(add)
+        XCTAssertFalse(app.staticTexts["Cancelled Server"].exists)
+
+        try tapRequired(add)
+        let name = app.textFields["serverNameField"]
+        let url = app.textFields["serverURLField"]
+        try tapRequired(name)
+        name.typeText("Fixture Server")
+        try tapRequired(url)
+        url.typeText("http://127.0.0.1:1\n")
+        try tapRequired(app.buttons["saveServerButton"])
+
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.manageServers"])
+        let row = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Fixture Server,")
+        ).firstMatch
+        try require(row)
+        row.press(forDuration: 1)
+        try tapRequired(app.buttons["Edit"])
+        let editName = app.textFields["serverNameField"]
+        try tapRequired(editName)
+        editName.typeText(" Cancelled")
+        try tapRequired(app.navigationBars["Edit Server"].buttons["Cancel"])
+        try require(row)
+
+        row.press(forDuration: 1)
+        try tapRequired(app.buttons["Edit"])
+        try tapRequired(editName)
+        XCTAssertEqual(editName.value as? String, "Fixture Server")
+        editName.typeText(" Updated")
+        try tapRequired(app.buttons["saveServerButton"])
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.manageServers"])
+        let updated = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Fixture Server Updated,")
+        ).firstMatch
+        try require(updated)
+        XCTAssertFalse(row.exists)
+    }
+
     func testCaptureAddSpool() throws {
         try openFilament()
         try tapRequired(app.buttons["inventory.addSpool"])
