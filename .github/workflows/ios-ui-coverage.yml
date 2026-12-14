@@ -114,10 +114,6 @@ jobs:
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          git diff edb16ee99 HEAD -- PrintFarmer/Views/ContentView.swift > build/ui-coverage/candidate.patch
-          test -s build/ui-coverage/candidate.patch
-          (cd .. && git apply --reverse mobile/build/ui-coverage/candidate.patch)
-          git diff > build/ui-coverage/baseline-source.diff
           xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
             -testPlan CatalogVisualAccessibility \
             -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
@@ -139,26 +135,13 @@ jobs:
             -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testCaptureSettings \
             -resultBundlePath build/ui-coverage/Candidates.xcresult \
             2>&1 | tee build/ui-coverage/test.log
-      - name: Build scoped trait-propagation candidate
-        id: build_candidate
-        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
-        timeout-minutes: 20
-        run: |
-          set -euo pipefail
-          (cd .. && git apply mobile/build/ui-coverage/candidate.patch)
-          git diff --exit-code
-          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
-            build-for-testing 2>&1 | tee build/ui-coverage/candidate-build.log
-      - name: Audit candidate and measure Settings geometry and interactions
+      - name: Audit identical Settings without launch-time category override
         id: capture_root
-        if: ${{ !cancelled() && steps.build_candidate.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
         timeout-minutes: 25
         run: |
           set -o pipefail
+          xcrun simctl ui "$SIMULATOR_UDID" content_size large
           python3 scripts/run-tests.py -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
             -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
             -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
@@ -166,9 +149,7 @@ jobs:
             -parallel-testing-enabled NO -disable-concurrent-destination-testing \
             -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testCaptureSettings \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testDiagnosticSettingsGeometry \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testSettingsPickersAtLargestText \
+            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testDiagnosticSettingsSystemCategory \
             -resultBundlePath build/ui-coverage/RootCandidates.xcresult \
             2>&1 | tee build/ui-coverage/root-test.log
       - name: Export native receipts and images

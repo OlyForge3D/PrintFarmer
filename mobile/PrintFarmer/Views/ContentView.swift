@@ -108,7 +108,6 @@ struct ContentView: View {
                 TabView(selection: $router.selectedTab) {
                     ForEach(AppTab.allCases, id: \.self) { tab in
                         tabContentView(for: tab)
-                            .environment(\.dynamicTypeSize, dynamicTypeSize)
                             .tabItem {
                                 Label(tab.title, systemImage: tab.systemImage)
                             }

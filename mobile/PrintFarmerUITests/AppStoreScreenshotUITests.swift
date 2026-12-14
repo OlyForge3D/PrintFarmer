@@ -1247,6 +1247,20 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         }
     }
 
+    func testDiagnosticSettingsSystemCategory() throws {
+        guard let index = app.launchArguments.firstIndex(of: "-UIPreferredContentSizeCategoryName") else {
+            XCTFail("The baseline category override must exist before removing it for this diagnostic.")
+            return
+        }
+        app.launchArguments.removeSubrange(index...(index + 1))
+        relaunchAppForTest(additionalArguments: [])
+        XCUIDevice.shared.orientation = .portrait
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.settings"])
+        try require(app.navigationBars["Settings"])
+        try capture("09-settings")
+    }
+
     func testSettingsPickersAtLargestText() throws {
         try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
         try openAccount()

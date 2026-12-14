@@ -140,6 +140,11 @@ struct SettingsView: View {
         let logger = Logger(subsystem: "com.olyforge3d.printfarmer.settings-diagnostic", category: "Typography")
         logger.notice("stage=\(stage, privacy: .public) swiftUI=\(String(describing: dynamicTypeSize), privacy: .public)")
         func visit(_ view: UIView) {
+            if let parent = view.superview,
+               parent.traitCollection.preferredContentSizeCategory != view.traitCollection.preferredContentSizeCategory {
+                let boundary = "trait-boundary parent=\(type(of: parent)) category=\(parent.traitCollection.preferredContentSizeCategory.rawValue) child=\(type(of: view)) category=\(view.traitCollection.preferredContentSizeCategory.rawValue)"
+                logger.notice("\(boundary, privacy: .public)")
+            }
             if let label = view as? UILabel, let text = label.text {
                 let details = "text=\(text) frame=\(label.convert(label.bounds, to: nil)) font=\(label.font.pointSize) adjusts=\(label.adjustsFontForContentSizeCategory) trait=\(label.traitCollection.preferredContentSizeCategory.rawValue) hidden=\(label.isHidden) alpha=\(label.alpha)"
                 logger.notice("\(details, privacy: .public)")
@@ -148,7 +153,10 @@ struct SettingsView: View {
         }
         for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
             logger.notice("scene-category=\(scene.traitCollection.preferredContentSizeCategory.rawValue, privacy: .public) body-font=\(UIFont.preferredFont(forTextStyle: .body, compatibleWith: scene.traitCollection).pointSize)")
-            for window in scene.windows { visit(window) }
+            for window in scene.windows {
+                logger.notice("window-category=\(window.traitCollection.preferredContentSizeCategory.rawValue, privacy: .public)")
+                visit(window)
+            }
         }
     }
 }
