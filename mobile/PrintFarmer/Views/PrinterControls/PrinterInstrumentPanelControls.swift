@@ -641,7 +641,7 @@ struct PrinterInstrumentPanelControls: View {
             : AnyLayout(HStackLayout(spacing: 2))
         return VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.caption2.weight(.semibold))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(Color.pfTextSecondary)
                 .accessibilityAddTraits(.isHeader)
             layout {

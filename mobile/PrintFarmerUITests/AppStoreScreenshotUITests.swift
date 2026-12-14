@@ -990,14 +990,15 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     }
 
     private func relaunchProfile(
-        theme: String, contentSize: String = "UICTContentSizeCategoryL"
+        theme: String, contentSize: String = "UICTContentSizeCategoryL",
+        restoreFarmPosition: Bool = true, additionalArguments: [String] = []
     ) throws {
         captureThemeMode = theme
         captureContentSize = contentSize
         app.launchArguments = ["--uitesting"] + additionalLaunchArguments
-        relaunchAppForTest(additionalArguments: [])
+        relaunchAppForTest(additionalArguments: additionalArguments)
         XCUIDevice.shared.orientation = .portrait
-        try requireFarmCard(restorePosition: true)
+        try requireFarmCard(restorePosition: restoreFarmPosition)
     }
 
     private func requireFarmCard(restorePosition: Bool = false) throws {
@@ -1059,6 +1060,45 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             try require(readout)
             XCTAssertTrue(readout.label.contains("position"))
         }
+    }
+
+    private func stepLabelHeight(_ title: String, size: String, idle: Bool) throws -> CGFloat {
+        try relaunchProfile(
+            theme: "dark", contentSize: size, restoreFarmPosition: false,
+            additionalArguments: idle ? ["--uitesting-issue3259-control-idle"] : []
+        )
+        let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
+        let printerList = app.scrollViews["farm.printerList"]
+        let list = printerList.exists ? printerList : app.scrollViews["farm.root"]
+        for _ in 0..<12 where !card.isHittable { list.swipeUp() }
+        try tapRequired(card)
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
+        try tapRequired(selector.buttons["Control"])
+        let control = app.descendants(matching: .any)["printer.detail.panel.control"]
+        try require(control)
+        let label = app.staticTexts[title]
+        for _ in 0..<8 where !label.isHittable { control.swipeUp() }
+        try require(label)
+        XCTAssertTrue(label.isHittable)
+        return label.frame.height
+    }
+
+    func testBabystepLabelScalesAtLargestText() throws {
+        let standardHeight = try stepLabelHeight("Babystep (mm)", size: "UICTContentSizeCategoryL", idle: false)
+        let accessibleHeight = try stepLabelHeight(
+            "Babystep (mm)", size: "UICTContentSizeCategoryAccessibilityXXXL", idle: false
+        )
+        XCTAssertGreaterThanOrEqual(standardHeight, 19, "The step heading must use a readable text size.")
+        XCTAssertGreaterThan(accessibleHeight, standardHeight + 10)
+    }
+
+    func testJogLabelScalesAtLargestText() throws {
+        let standardHeight = try stepLabelHeight("Jog distance (mm)", size: "UICTContentSizeCategoryL", idle: true)
+        let accessibleHeight = try stepLabelHeight(
+            "Jog distance (mm)", size: "UICTContentSizeCategoryAccessibilityXXXL", idle: true
+        )
+        XCTAssertGreaterThanOrEqual(standardHeight, 19, "The step heading must use a readable text size.")
+        XCTAssertGreaterThan(accessibleHeight, standardHeight + 10)
     }
 
     func testCaptureIdleSensors() throws {
