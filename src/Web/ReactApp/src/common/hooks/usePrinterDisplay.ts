@@ -3,6 +3,7 @@ import type { Printer, PrinterStatusUpdate, MmuStatus } from '@/types/api';
 import { PrinterBackend } from '@/types/api';
 import { usePrinterStatusUpdates } from '@/common/hooks/useSignalR';
 import { isPrinterOccupyingState } from '@/common/utils/printerStateDisplay';
+import { getPrinterThermalReceipts } from '@/services/printerThermalReceipts';
 
 /**
  * Consolidated printer display data that merges API printer data with real-time SignalR status.
@@ -16,7 +17,7 @@ import { isPrinterOccupyingState } from '@/common/utils/printerStateDisplay';
 export interface PrinterDisplay extends Printer {
   /** Whether this printer's real-time status came from SignalR (vs. stale API data) */
   isRealtimeStatus: boolean;
-  /** First local receipt of this sensor array while online; null if first seen unavailable. */
+  /** Receipt of an observed sensor snapshot; cache/list snapshots alone have no known age. */
   sensorSnapshotReceivedAt?: number | null;
   /** Local receipts are independent: observing one heater does not renew the other. */
   hotendReceivedAt?: number | null;
@@ -27,40 +28,14 @@ export interface PrinterDisplay extends Printer {
   mmuStatus?: MmuStatus;
 }
 
-// A card can unmount during virtualization. Keep the receipt with the snapshot,
-// not the card, so scrolling or an unrelated update cannot renew an old reading.
-const sensorReceipts = new WeakMap<NonNullable<Printer['sensors']>, number | null>();
-
-type ScalarReceipts = Pick<PrinterDisplay, 'hotendReceivedAt' | 'bedReceivedAt'>;
-type ScalarSnapshot = Pick<Printer, 'hotendTemp' | 'bedTemp'> & ScalarReceipts;
-const scalarReceipts = new WeakMap<Printer | PrinterStatusUpdate, ScalarSnapshot>();
-
-function observeScalars(source: Printer | PrinterStatusUpdate, online: boolean, previous?: ScalarSnapshot): ScalarSnapshot {
-  const cached = scalarReceipts.get(source);
-  if (cached) return cached;
-  const { hotendTemp, bedTemp } = source;
-  const now = online ? Date.now() : null;
-  const result = {
-    hotendTemp, bedTemp,
-    hotendReceivedAt: !Number.isFinite(hotendTemp) ? null : previous && previous.hotendTemp === hotendTemp ? previous.hotendReceivedAt : now,
-    bedReceivedAt: !Number.isFinite(bedTemp) ? null : previous && previous.bedTemp === bedTemp ? previous.bedReceivedAt : now,
-  };
-  scalarReceipts.set(source, result);
-  return result;
-}
-
 /** Merge API printer data with a real-time SignalR status, preferring the SignalR values. */
-function mergePrinterDisplay(printer: Printer, signalRStatus: PrinterStatusUpdate | undefined, apiScalars: ScalarReceipts): PrinterDisplay {
+function mergePrinterDisplay(printer: Printer, signalRStatus: PrinterStatusUpdate | undefined): PrinterDisplay {
   const isRealtimeStatus = signalRStatus !== undefined;
   const isOnline = signalRStatus?.isOnline ?? printer.isOnline ?? false;
   const sensors = signalRStatus?.sensors ?? printer.sensors;
-  if (sensors && !sensorReceipts.has(sensors)) {
-    sensorReceipts.set(sensors, isOnline && printer.isEnabled !== false ? Date.now() : null);
-  }
   // Moonraker publishes complete heater snapshots; WhenWritingNull omits cleared fields.
   const hasMoonrakerSnapshot = printer.backend === PrinterBackend.Moonraker && signalRStatus?.sensors !== undefined;
-  // Cached SignalR seeds have no receipt unless this client actually observed the packet.
-  const statusScalars = signalRStatus && scalarReceipts.get(signalRStatus);
+  const receipts = getPrinterThermalReceipts(signalRStatus, printer);
   const statusHotend = hasMoonrakerSnapshot || signalRStatus?.hotendTemp !== undefined;
   const statusBed = hasMoonrakerSnapshot || signalRStatus?.bedTemp !== undefined;
   // Nullable job fields are omitted on the wire. Never fill them from a different
@@ -105,17 +80,17 @@ function mergePrinterDisplay(printer: Printer, signalRStatus: PrinterStatusUpdat
     y: signalRStatus?.y !== undefined ? signalRStatus.y : printer.y,
     z: signalRStatus?.z !== undefined ? signalRStatus.z : printer.z,
     hotendTemp: statusHotend ? signalRStatus?.hotendTemp : printer.hotendTemp,
-    hotendReceivedAt: statusHotend ? statusScalars?.hotendReceivedAt : apiScalars.hotendReceivedAt,
+    hotendReceivedAt: receipts.hotendReceivedAt,
     activeExtruderId: hasMoonrakerSnapshot ? signalRStatus?.activeExtruderId ?? null
       : signalRStatus?.activeExtruderId !== undefined ? signalRStatus.activeExtruderId : printer.activeExtruderId,
     bedTemp: statusBed ? signalRStatus?.bedTemp : printer.bedTemp,
-    bedReceivedAt: statusBed ? statusScalars?.bedReceivedAt : apiScalars.bedReceivedAt,
+    bedReceivedAt: receipts.bedReceivedAt,
     hotendTarget: statusHotend || signalRStatus?.hotendTarget !== undefined ? signalRStatus?.hotendTarget : printer.hotendTarget,
     bedTarget: statusBed || signalRStatus?.bedTarget !== undefined ? signalRStatus?.bedTarget : printer.bedTarget,
     spoolInfo: signalRStatus?.spoolInfo !== undefined ? signalRStatus.spoolInfo : printer.spoolInfo,
     // Each event carries the complete sensor list, so a reported list replaces the API one
     sensors,
-    sensorSnapshotReceivedAt: sensors ? sensorReceipts.get(sensors) : undefined,
+    sensorSnapshotReceivedAt: receipts.sensorSnapshotReceivedAt,
     // MMU status (only available from SignalR)
     mmuStatus: signalRStatus?.mmuStatus,
     // Pass through printTimeLeftSeconds from SignalR for ETA derivation
@@ -136,40 +111,14 @@ function mergePrinterDisplay(printer: Printer, signalRStatus: PrinterStatusUpdat
  */
 const mergeCache = new WeakMap<Printer, { signalRStatus: PrinterStatusUpdate | undefined; result: PrinterDisplay }>();
 
-function mergePrinterDisplayCached(printer: Printer, signalRStatus: PrinterStatusUpdate | undefined, apiScalars: ScalarReceipts): PrinterDisplay {
+function mergePrinterDisplayCached(printer: Printer, signalRStatus: PrinterStatusUpdate | undefined): PrinterDisplay {
   const cached = mergeCache.get(printer);
   if (cached && cached.signalRStatus === signalRStatus) {
     return cached.result;
   }
-  const result = mergePrinterDisplay(printer, signalRStatus, apiScalars);
+  const result = mergePrinterDisplay(printer, signalRStatus);
   mergeCache.set(printer, { signalRStatus, result });
   return result;
-}
-
-// API DTOs can be copied to enrich camera/configuration fields. An unchanged
-// scalar on such a copy retains its receipt, independently for each heater.
-function createDisplaySelector() {
-  let previous = new Map<string, ScalarSnapshot>();
-  return (printers: Printer[], statuses: Map<string, PrinterStatusUpdate>) => {
-    const next = new Map<string, ScalarSnapshot>();
-    const display = printers.map(printer => {
-      const status = statuses.get(printer.id);
-      const available = printer.isOnline && status?.isOnline !== false && printer.isEnabled !== false;
-      const receipts = observeScalars(printer, available, previous.get(printer.id));
-      next.set(printer.id, receipts);
-      return mergePrinterDisplayCached(printer, status, receipts);
-    });
-    previous = next;
-    return display;
-  };
-}
-
-function useDisplaySource(printers: Printer[], printerIds: string[]) {
-  const select = useMemo(() => createDisplaySelector(), []);
-  const enabled = useMemo(() => new Set(printers.filter(p => p.isEnabled !== false).map(p => p.id)), [printers]);
-  const { printerStatuses } = usePrinterStatusUpdates(
-    status => { observeScalars(status, status.isOnline && enabled.has(status.id)); }, printerIds);
-  return { select, printerStatuses };
 }
 
 /**
@@ -186,10 +135,9 @@ function useDisplaySource(printers: Printer[], printerIds: string[]) {
  * @returns PrinterDisplay object with merged state, ready for UI rendering
  */
 export function usePrinterDisplay(printer: Printer): PrinterDisplay {
-  const printers = useMemo(() => [printer], [printer]);
   const printerIds = useMemo(() => [printer.id], [printer.id]);
-  const { select, printerStatuses } = useDisplaySource(printers, printerIds);
-  return select(printers, printerStatuses)[0];
+  const { printerStatuses } = usePrinterStatusUpdates(undefined, printerIds);
+  return mergePrinterDisplayCached(printer, printerStatuses.get(printer.id));
 }
 
 /**
@@ -204,6 +152,6 @@ export function usePrinterDisplay(printer: Printer): PrinterDisplay {
  */
 export function usePrinterDisplays(printers: Printer[]): PrinterDisplay[] {
   const printerIds = useMemo(() => printers.map((printer) => printer.id), [printers]);
-  const { select, printerStatuses } = useDisplaySource(printers, printerIds);
-  return useMemo(() => select(printers, printerStatuses), [printers, printerStatuses, select]);
+  const { printerStatuses } = usePrinterStatusUpdates(undefined, printerIds);
+  return useMemo(() => printers.map(p => mergePrinterDisplayCached(p, printerStatuses.get(p.id))), [printers, printerStatuses]);
 }

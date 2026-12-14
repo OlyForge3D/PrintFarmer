@@ -2,16 +2,18 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
+import { usePrinterDisplays, type PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
 import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
+import { printerSignalRService } from '@/services/printer-signalr';
 import { areCompactPrinterCardPropsEqual, type CompactPrinterCardMemoProps } from '@/features/printers/utils/compactPrinterCardMemo';
 import type { TagDto } from '@/services/tagService';
 import {
   MmuGateStatus, PrinterBackend, type AutoDispatchStatus, type Printer, type PrinterBackendCapabilitiesDto,
-  type PrinterQueueSummaryDto, type PrinterSensor,
+  type PrinterQueueSummaryDto, type PrinterSensor, type PrinterStatusUpdate,
 } from '@/types/api';
 
 const mocks = vi.hoisted(() => ({
+  statusFrame: new Map<string, (payload: PrinterStatusUpdate | PrinterStatusUpdate[]) => void>(),
   hasPermission: vi.fn<(resource: string, action: string) => boolean>(),
   queue: vi.fn((): { data?: PrinterQueueSummaryDto } => ({})),
   tags: vi.fn((): { data: TagDto[]; isPending: boolean } => ({ data: [], isPending: false })),
@@ -30,6 +32,18 @@ const mocks = vi.hoisted(() => ({
     ],
   },
 }));
+vi.mock('@microsoft/signalr', async importOriginal => {
+  const signalr = await importOriginal<typeof import('@microsoft/signalr')>();
+  return { ...signalr, HubConnectionBuilder: class extends signalr.HubConnectionBuilder {
+    override build() {
+      this.withUrl('http://localhost/hubs/printers');
+      const connection = super.build();
+      vi.spyOn(connection, 'on').mockImplementation((name, handler) => { mocks.statusFrame.set(name, handler); });
+      vi.spyOn(connection, 'start').mockResolvedValue();
+      return connection;
+    }
+  } };
+});
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: mocks.hasPermission }) }));
 vi.mock('@/features/printers/hooks/usePrinterTagsFleet', () => ({ usePrinterTagsFromFleet: mocks.tags }));
 vi.mock('@/features/printers/hooks/useQueueSummariesFleet', () => ({ useQueueSummaryFromFleet: mocks.queue }));
@@ -393,6 +407,60 @@ describe('compact fleet telemetry and layout', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Hide camera preview' }));
       expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('193 degrees Celsius, stale · 40s ago');
     } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps hub subscription replays out of the live gauges and camera until their actual heaters report', () => {
+    vi.useFakeTimers();
+    const connect = vi.spyOn(printerSignalRService, 'connect').mockResolvedValue();
+    try {
+      const p = printer({ id: 'replay-card', backend: PrinterBackend.PrusaLink,
+        hotendTemp: 194, bedTemp: 62, bedTarget: 65, state: 'Printing', progress: 13,
+        cameraStreamUrl: 'http://camera.invalid/stream' });
+      const fleet = [p, printer({ id: 'other' })];
+      function FleetCard() { return <CompactPrinterCard printer={usePrinterDisplays(fleet)[0]} />; }
+      render(<FleetCard />, { wrapper: MemoryRouter });
+      const send = (payload: PrinterStatusUpdate, batch = false) => act(() => {
+        const event = batch ? 'printerstatusesreplayed' : 'printerupdated';
+        mocks.statusFrame.get(event)!(batch ? [payload] : payload);
+        vi.advanceTimersByTime(1000); // fleet batching
+      });
+      const cached = { id: p.id, isOnline: true, state: 'Printing', progress: 13, hotendTemp: 194, bedTemp: 62, bedTarget: 65 };
+      send(cached, true);
+      const nozzle = () => screen.getByTestId('temperature-gauge-nozzle');
+      const bed = () => screen.getByTestId('temperature-gauge-bed');
+      expect(nozzle()).toHaveTextContent('194 degrees Celsius, age unknown');
+      expect(nozzle().querySelector('line')).toBeNull();
+      expect(bed().querySelector('line')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+      const card = screen.getByRole('article');
+      expect(card).not.toHaveTextContent(/194°|62°/);
+      send({ ...cached, isBackendUpdate: true });
+      expect(card).toHaveTextContent('13% · Hotend 194° · Bed 62°');
+      act(() => vi.advanceTimersByTime(40_000));
+      send({ ...cached }, true); // reconnect, same cached measurements in new objects
+      send({ ...cached, id: 'other', isBackendUpdate: true });
+      send({ ...cached }); // single subscribe / RequestPrinterStatus reply
+      expect(card).not.toHaveTextContent(/194°|62°/);
+      fireEvent.click(screen.getByRole('button', { name: 'Hide camera preview' }));
+      expect(nozzle()).toHaveTextContent(/194 degrees Celsius, stale · \d+s ago/);
+      expect(bed()).toHaveTextContent(/62 degrees Celsius, stale · \d+s ago/);
+      expect(nozzle().querySelector('line')).toBeNull();
+      expect(bed().querySelector('line')).toBeNull();
+      const liveBed = { id: p.id, isOnline: true, state: 'Printing', progress: 13, bedTemp: 62, bedTarget: 65, isBackendUpdate: true };
+      send(liveBed);
+      expect(nozzle().querySelector('line')).toBeNull();
+      expect(bed().querySelector('line')).not.toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+      expect(card).toHaveTextContent('13% · Bed 62°');
+      expect(card).not.toHaveTextContent('194°');
+      act(() => vi.advanceTimersByTime(40_000));
+      expect(card).not.toHaveTextContent('62°');
+      send({ ...liveBed }); // a genuine new measurement need not change its numeric value
+      expect(card).toHaveTextContent('13% · Bed 62°');
+    } finally {
+      connect.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('reports the disconnect time only when supplied; never shows stale job progress or temperatures as live', () => {

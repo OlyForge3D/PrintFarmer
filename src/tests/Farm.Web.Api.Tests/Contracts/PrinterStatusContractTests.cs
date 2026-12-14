@@ -24,9 +24,8 @@ namespace Farm.Web.Api.Tests.Contracts;
 /// <see cref="PrinterStatusDto"/> serialized locally. The hub's wire method name
 /// (<c>"RequestPrinterStatus"</c>, via <c>[HubMethodName]</c>) and its lowercase
 /// <c>"printerupdated"</c> event are exercised exactly as a real client would invoke/subscribe
-/// to them. (<c>PrinterHub</c> also broadcasts a <c>"printerstatusesreplayed"</c> event on
-/// bulk resync, which is NOT covered by this file — that is a candidate gap for a future
-/// corpus addition, not claimed here.)
+/// to them. The replay-source test also checks the bulk <c>"printerstatusesreplayed"</c>
+/// event; it is not a stored corpus fixture.
 /// </summary>
 public sealed class PrinterStatusContractTests : IAsyncLifetime
 {
@@ -35,6 +34,36 @@ public sealed class PrinterStatusContractTests : IAsyncLifetime
     public Task InitializeAsync() => Task.CompletedTask;
 
     public async Task DisposeAsync() => await _factory.DisposeAsync();
+
+    [Fact]
+    public async Task SubscribeToPrinters_CachedHeaterReadings_AreNotBackendObservations()
+    {
+        Guid id = Guid.NewGuid();
+        PrinterStatusUpdate measurement = new(id, true, "idle", null, null, null, null, null, null, null,
+            194, 62, null, 0, null, null);
+        _factory.Services.GetRequiredService<IPrinterStatusCacheWriter>().UpdateStatus(measurement.ToStatusDto());
+        IHubContext<PrinterHub> hub = _factory.Services.GetRequiredService<IHubContext<PrinterHub>>();
+        await using HubConnection connection = BuildHubConnection(await CreateFarmAdminTokenAsync());
+        Channel<JsonElement> events = Channel.CreateUnbounded<JsonElement>();
+        using IDisposable batch = connection.On<JsonElement>("printerstatusesreplayed", payload => events.Writer.TryWrite(payload[0]));
+        using IDisposable single = connection.On<JsonElement>("printerupdated", payload => events.Writer.TryWrite(payload));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await connection.StartAsync(timeout.Token);
+        await connection.InvokeAsync("SubscribeToPrintersAsync", new[] { id.ToString() }, timeout.Token);
+        await connection.InvokeAsync("RequestPrinterStatus", id.ToString(), timeout.Token);
+        await connection.InvokeAsync("SubscribeToPrinterAsync", id.ToString(), timeout.Token);
+        for (int i = 0; i < 3; i++)
+        {
+            JsonElement replay = await events.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(194, replay.GetProperty("hotendTemp").GetDouble());
+            Assert.False(replay.TryGetProperty("isBackendUpdate", out _));
+        }
+
+        await hub.Clients.Group(AuthorizedHubGroups.Printer(id)).SendAsync("printerupdated", measurement, timeout.Token);
+        JsonElement live = await events.Reader.ReadAsync(timeout.Token);
+        Assert.True(live.GetProperty("isBackendUpdate").GetBoolean());
+        Assert.Equal(194, live.GetProperty("hotendTemp").GetDouble());
+    }
 
     [Fact]
     public async Task SubscribeToPrinter_RecordedDisconnect_ReplaysSameUtcTimeAsLiveWireEvent()

@@ -994,6 +994,8 @@ export interface PrinterStatus extends
  * Extends PrinterStatus with additional fields sent during live updates.
  */
 export interface PrinterStatusUpdate extends PrinterStatus {
+  /** Only a backend broadcast sets this. Cache replies may use the same event name. */
+  isBackendUpdate?: boolean;
   /** Axes that have been homed (e.g., "xyz") */
   homedAxes?: string;
   /** MMU/ERCF status if detected */

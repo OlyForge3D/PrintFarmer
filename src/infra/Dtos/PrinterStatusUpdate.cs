@@ -41,6 +41,12 @@ public record PrinterStatusUpdate(
     DateTime? LastDisconnectedUtc = null)
 {
     /// <summary>
+    /// Distinguishes a backend broadcast from the cached PrinterStatusDto sent on the
+    /// same printerupdated event. A cache replay is not a new heater observation.
+    /// </summary>
+    public bool IsBackendUpdate { get; } = true;
+
+    /// <summary>
     /// Backend-neutral sensors and fans (issue #3406), bounded and deduplicated by
     /// <see cref="Services.Printers.PrinterSensorNormalizer"/> on assignment. A backend that
     /// reports sensors assigns its complete current snapshot on every update, never a delta.

@@ -2376,11 +2376,20 @@ printer's audience. These queues remain in-memory and are lost on server restart
 ### Event Formats
 
 #### printerupdated
+
+Backend observation broadcasts include `isBackendUpdate: true`. A single-printer
+subscription or `RequestPrinterStatus` uses the same event for a **cached** DTO,
+without that marker. Bulk subscriptions deliver cached DTOs in
+`printerstatusesreplayed`. Neither replay is a new heater observation. Clients
+can use a sensor's `lastUpdated` or a previously known receipt for that reading;
+without either, its age is unknown.
+
 ```json
 {
   "id": "printer-uuid",
   "name": "Printer 1",
   "isOnline": true,
+  "isBackendUpdate": true,
   "state": "Printing",
   "hotendTemp": 210.5,
   "hotendTarget": 210,

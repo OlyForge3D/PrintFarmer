@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { HubConnectionState } from '@microsoft/signalr';
 import { printerSignalRService } from '@/services/printer-signalr';
+import { samePrinterThermalReceipts } from '@/services/printerThermalReceipts';
 import { PrinterStatusUpdate } from '@/types/api';
 
 // ============ Connection Hook ============
@@ -154,7 +155,7 @@ export function usePrinterStatusUpdates(
       // Drop no-op updates so unchanged printers keep their object identity —
       // downstream memoization (usePrinterDisplays, memoized cards) relies on it.
       const existing = pendingRef.current.get(status.id);
-      if (existing && JSON.stringify(existing) === JSON.stringify(status)) {
+      if (existing && samePrinterThermalReceipts(existing, status) && JSON.stringify(existing) === JSON.stringify(status)) {
         onUpdateRef.current?.(status);
         return;
       }
