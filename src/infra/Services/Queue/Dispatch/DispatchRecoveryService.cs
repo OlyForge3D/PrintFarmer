@@ -708,12 +708,12 @@ public sealed class DispatchRecoveryService(
     {
         // Pending cancel/abort intents are superseded, never honored: recovery is not a cancel.
         List<QueueDispatchOutbox> commands = await db.QueueDispatchOutbox
+            .Where(command => command.AttemptId == attempt.Id)
             .Where(command =>
-                command.AttemptId == attempt.Id &&
-                ((command.EventType == BackendControlCommandConsumerService.EventType &&
-                  command.Status == QueueOutboxEventStatus.Pending) ||
-                 (command.EventType == BackendControlCommandConsumerService.ObservationEventType &&
-                  PendingOutboxStatuses.Contains(command.Status))))
+                (command.EventType == BackendControlCommandConsumerService.EventType &&
+                 command.Status == QueueOutboxEventStatus.Pending) ||
+                (command.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+                 PendingOutboxStatuses.Contains(command.Status)))
             .ToListAsync(ct);
         foreach (QueueDispatchOutbox command in commands)
         {
