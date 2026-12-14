@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 struct SettingsView: View {
     @Environment(AuthViewModel.self) private var authViewModel
@@ -127,5 +128,27 @@ struct SettingsView: View {
             Text("You will need to sign in again to access your print farm.")
         }
         .onDisappear { logoutTask?.cancel() }
+        .onAppear { traceSettingsTypography("appear") }
+        .onChange(of: dynamicTypeSize) { _, _ in traceSettingsTypography("environment-change") }
+        .onReceive(NotificationCenter.default.publisher(for: UIContentSizeCategory.didChangeNotification)) { event in
+            traceSettingsTypography("notification \(String(describing: event.userInfo))")
+        }
+    }
+
+    private func traceSettingsTypography(_ stage: String) {
+        guard ProcessInfo.processInfo.arguments.contains("--uitesting-settings-diagnostic") else { return }
+        let logger = Logger(subsystem: "com.olyforge3d.printfarmer.settings-diagnostic", category: "Typography")
+        logger.notice("stage=\(stage, privacy: .public) swiftUI=\(String(describing: dynamicTypeSize), privacy: .public)")
+        func visit(_ view: UIView) {
+            if let label = view as? UILabel, let text = label.text {
+                let details = "text=\(text) frame=\(label.convert(label.bounds, to: nil)) font=\(label.font.pointSize) adjusts=\(label.adjustsFontForContentSizeCategory) trait=\(label.traitCollection.preferredContentSizeCategory.rawValue) hidden=\(label.isHidden) alpha=\(label.alpha)"
+                logger.notice("\(details, privacy: .public)")
+            }
+            for child in view.subviews { visit(child) }
+        }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            logger.notice("scene-category=\(scene.traitCollection.preferredContentSizeCategory.rawValue, privacy: .public) body-font=\(UIFont.preferredFont(forTextStyle: .body, compatibleWith: scene.traitCollection).pointSize)")
+            for window in scene.windows { visit(window) }
+        }
     }
 }

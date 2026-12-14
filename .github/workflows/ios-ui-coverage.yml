@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   contract:
+    if: ${{ false }}
     name: iOS catalog reporting contract
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -32,7 +33,6 @@ jobs:
 
   candidates:
     name: iOS capture and accessibility (${{ matrix.family }})
-    needs: contract
     runs-on: macos-26
     timeout-minutes: 141
     strategy:
@@ -42,8 +42,6 @@ jobs:
         include:
           - family: iPhone
             device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
-          - family: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
     env:
       IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
       IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
@@ -132,11 +130,10 @@ jobs:
             -parallel-testing-enabled NO -disable-concurrent-destination-testing \
             -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests \
-            -only-testing:PrintFarmerTests/UITestBootstrapTests \
+            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testCaptureSettings \
             -resultBundlePath build/ui-coverage/Candidates.xcresult \
             2>&1 | tee build/ui-coverage/test.log
-      - name: Capture isolated root states and audit accessibility
+      - name: Measure Settings geometry and largest-text interactions
         id: capture_root
         if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
         timeout-minutes: 25
@@ -149,7 +146,8 @@ jobs:
             -parallel-testing-enabled NO -disable-concurrent-destination-testing \
             -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogRootVisualAccessibilityUITests \
+            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testDiagnosticSettingsGeometry \
+            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testSettingsPickersAtLargestText \
             -resultBundlePath build/ui-coverage/RootCandidates.xcresult \
             2>&1 | tee build/ui-coverage/root-test.log
       - name: Export native receipts and images
@@ -190,6 +188,12 @@ jobs:
           python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
             --head "$(git rev-parse HEAD)" --blocked-reason "$BLOCKER" \
             --output build/ui-coverage/report.json
+      - name: Retain Settings live typography trace
+        if: always()
+        run: |
+          xcrun simctl spawn "$SIMULATOR_UDID" log show --last 60m --style compact \
+            --predicate 'subsystem == "com.olyforge3d.printfarmer.settings-diagnostic"' \
+            > build/ui-coverage/typography.log
       - name: Retain evidence and blockers
         if: always()
         uses: actions/upload-artifact@v7

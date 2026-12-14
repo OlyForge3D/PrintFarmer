@@ -966,6 +966,9 @@ final class AppStoreScreenshotUITests: ScreenshotCaptureUITestCase {
 @MainActor
 final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     override var capturesCatalog: Bool { true }
+    override var additionalLaunchArguments: [String] {
+        super.additionalLaunchArguments + ["--uitesting-settings-diagnostic"]
+    }
 
     func testAnimatedCaptureContractMasksOnlySpinnerBounds() {
         let baseline = ScreenshotPixelBuffer(
@@ -1211,6 +1214,37 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try tapRequired(app.buttons["account.destination.settings"])
         try require(app.navigationBars["Settings"])
         try capture("09-settings")
+    }
+
+    func testDiagnosticSettingsGeometry() throws {
+        let labels = [
+            "Write Format", "Username", "Active", "OpenPrintTag", "Settings", "API URL",
+            "Roles", "Theme", "NFC Tags", "PrintFarmer Dark", "Email", "Account",
+        ]
+        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryXXXL",
+                     "UICTContentSizeCategoryAccessibilityM", "UICTContentSizeCategoryAccessibilityXXXL"] {
+            try relaunchProfile(theme: "dark", contentSize: size)
+            try openAccount()
+            try tapRequired(app.buttons["account.destination.settings"])
+            try require(app.navigationBars["Settings"])
+            for position in 0..<4 {
+                let rows = labels.map { label in
+                    let matches = app.staticTexts.matching(NSPredicate(format: "label == %@", label))
+                    return "\(label): " + matches.allElementsBoundByIndex.map {
+                        "frame=\($0.frame) hittable=\($0.isHittable)"
+                    }.joined(separator: "; ")
+                }
+                let details = XCTAttachment(string: rows.joined(separator: "\n") + "\n" + app.debugDescription)
+                details.name = "settings-geometry-\(size)-\(position)"
+                details.lifetime = .keepAlways
+                add(details)
+                let screenshot = XCTAttachment(screenshot: app.screenshot())
+                screenshot.name = "settings-geometry-\(size)-\(position)"
+                screenshot.lifetime = .keepAlways
+                add(screenshot)
+                app.swipeUp()
+            }
+        }
     }
 
     func testSettingsPickersAtLargestText() throws {
