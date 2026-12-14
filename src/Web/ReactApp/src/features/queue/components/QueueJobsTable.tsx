@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import { Button, ProgressBar, Select } from "@/common/components/ui";
+import { ProgressBar, Select } from "@/common/components/ui";
 import { QueuedPrintJobWithFileMetaDto } from "@/services/printQueueService";
 import { PrintJobPriority, type DispatchUploadProgressDto } from "@/types/api";
 import { Download, Clock, Layers, DollarSign, Box, Palette, Timer, FolderOpen, AlertTriangle } from "lucide-react";
@@ -204,11 +204,10 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
       Boolean(moveNeighbors?.previous || moveNeighbors?.next);
     const priority = job.priority;
     const projectName = job.projectName;
-    // Row action buttons share visible labels (e.g. "Abort", "Cancel") across
-    // every row, so a keyboard/screen-reader user tabbing through controls
-    // out of table context can't tell which job or printer an action affects
-    // (see #2302). Qualify each action's accessible name with the job/printer
-    // context while keeping the on-screen label concise.
+    // Row action glyphs (e.g. Abort, Cancel) look identical across every row,
+    // so a keyboard/screen-reader user tabbing through controls out of table
+    // context can't tell which job or printer an action affects (see #2302).
+    // Qualify each action's accessible name with the job/printer context.
     const jobActionContext = `${fileName} on ${printerName} ${status}`;
 
     const livePrinterId = jobWrapper.assignedPrinter?.id;
@@ -494,44 +493,13 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
                 <QueueJobActionButton action="Schedule" jobContext={jobActionContext} onActivate={() => onSchedule(jobId)} />
               )}
               {status === "Printing" && (
-                <Button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPause?.(jobId);
-                  }}
-                  variant="subtle"
-                  size="sm"
-                  aria-label={`Pause ${jobActionContext}`}
-                >
-                  Pause
-                </Button>
+                <QueueJobActionButton action="Pause" jobContext={jobActionContext} onActivate={() => onPause?.(jobId)} />
               )}
               {status === "Paused" && (
-                <Button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onResume?.(jobId);
-                  }}
-                  variant="subtle"
-                  size="sm"
-                  aria-label={`Resume ${jobActionContext}`}
-                >
-                  Resume
-                </Button>
+                <QueueJobActionButton action="Resume" jobContext={jobActionContext} onActivate={() => onResume?.(jobId)} />
               )}
               {(status === "Printing" || status === "Starting" || status === "Paused") && (
-                <Button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onAbortPrint?.(jobId);
-                  }}
-                  variant="subtle"
-                  size="sm"
-                  title="Abort current print attempt, keep job in queue"
-                  aria-label={`Abort ${jobActionContext}`}
-                >
-                  Abort
-                </Button>
+                <QueueJobActionButton action="Abort" jobContext={jobActionContext} onActivate={() => onAbortPrint?.(jobId)} />
               )}
               {status !== "Completed" && status !== "Cancelled" && (
                 <QueueJobActionButton action="Cancel" jobContext={jobActionContext}
