@@ -135,7 +135,7 @@ struct SpoolInventoryView: View {
             .onChange(of: services.capabilitiesService.resolved.printedPartsInventoryEnabled) { _, enabled in
                 if !enabled { showPrintedParts = false }
             }
-            .sheet(isPresented: $viewModel.showScannedDataSheet) {
+            .iPadFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
                 if let data = viewModel.scannedSpoolData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {

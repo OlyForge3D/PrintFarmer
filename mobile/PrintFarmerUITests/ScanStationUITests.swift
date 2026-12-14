@@ -1,8 +1,256 @@
 import XCTest
+import UIKit
+import notify
 
 @MainActor
 final class ScanStationUITests: PrintFarmerUITestCase {
     override var waitsForNavigationReadiness: Bool { true }
+    nonisolated(unsafe) private var spoolProbeTokens: [String: Int32] = [:]
+
+    override func tearDown() {
+        for token in spoolProbeTokens.values { notify_cancel(token) }
+        spoolProbeTokens.removeAll()
+        super.tearDown()
+    }
+
+    func testInventoryScannedAddSpoolSaveCancelAndFilamentSelection() throws {
+        try exerciseAddSpool(from: .inventory)
+    }
+
+    func testPickerScannedAddSpoolSaveCancelAndFilamentSelection() throws {
+        try exerciseAddSpool(from: .picker)
+    }
+
+    func testPrinterScannedAddSpoolSaveCancelAndFilamentSelection() throws {
+        try exerciseAddSpool(from: .printer)
+    }
+
+    func testSharedNFCAddSpoolSaveCancelAndScannerReturn() throws {
+        try exerciseAddSpool(from: .scanner)
+    }
+
+    func testSharedMissingSpoolSaveCancelAndDeferredScannerReturn() throws {
+        try exerciseAddSpool(from: .missingSpool)
+    }
+
+    func testInventoryNFCTagCreationSaveCancelAndLink() throws {
+        try exerciseNFCTagCreation(fromSharedScanner: false)
+    }
+
+    func testSharedNFCTagCreationSaveCancelAndNavigation() throws {
+        try exerciseNFCTagCreation(fromSharedScanner: true)
+    }
+
+    private enum AddSpoolEntry {
+        case inventory, picker, printer, scanner, missingSpool
+    }
+
+    private func prepareAddSpoolFixture(extraArguments: [String] = []) {
+        for name in ["spool-created-count", "spool-created-id", "spool-created-filament",
+                     "nfc-link-count", "nfc-link-spool", "nfc-scan-count"] {
+            var token: Int32 = NOTIFY_TOKEN_INVALID
+            XCTAssertEqual(
+                notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.\(name)", &token),
+                UInt32(NOTIFY_STATUS_OK)
+            )
+            spoolProbeTokens[name] = token
+            XCTAssertEqual(notify_set_state(token, 0), UInt32(NOTIFY_STATUS_OK))
+        }
+        XCUIDevice.shared.orientation = .portrait
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle",
+            "-pf_theme_mode", "dark",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ] + extraArguments)
+    }
+
+    private func exerciseAddSpool(from entry: AddSpoolEntry) throws {
+        prepareAddSpoolFixture(extraArguments: [
+            "--uitesting-scan-code", "printfarmer://spool/987654"
+        ])
+        switch entry {
+        case .inventory:
+            try spoolTap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 10))
+        case .picker, .printer:
+            try openSpoolTestPrinter()
+            if entry == .picker {
+                try spoolTap(app.buttons.matching(
+                    NSPredicate(format: "identifier CONTAINS %@", "/printer/change")
+                ).firstMatch)
+                try spoolRequire(app.buttons["spoolPicker.material.PLA"])
+            }
+        case .scanner, .missingSpool:
+            try spoolTap(app.buttons["navigation.scan"])
+        }
+
+        for saves in [false, true] {
+            switch entry {
+            case .inventory:
+                try spoolTap(app.buttons["inventory.actions"])
+                try spoolTap(app.buttons["inventory.scan.nfc"])
+            case .picker:
+                try spoolTap(app.buttons["Scan NFC tag"])
+            case .printer:
+                try spoolTap(printerNFCAction)
+            case .scanner:
+                try spoolTap(app.buttons["scan.nfc"])
+            case .missingSpool:
+                try spoolTap(app.buttons["scan.primary"])
+                try spoolRequire(app.staticTexts["Spool Not Found"])
+                XCTAssertFalse(app.staticTexts["addSpool.title"].exists)
+                try spoolTap(app.buttons["scan.unrecognized.addSpool"])
+            }
+            try assertAdaptiveAddSpool()
+            XCTAssertEqual(
+                app.staticTexts["Pre-filled from NFC tag scan"].exists,
+                entry != .missingSpool
+            )
+            if saves {
+                try selectExistingSpoolFilament()
+                XCTAssertEqual(spoolProbe("spool-created-count"), 0, "Selection alone must not create a spool.")
+                try spoolTap(app.buttons["addSpool.save"])
+            } else {
+                try spoolTap(app.buttons["addSpool.cancel"])
+            }
+            XCTAssertTrue(app.staticTexts["addSpool.title"].waitForNonExistence(timeout: 10))
+            switch entry {
+            case .inventory: try spoolRequire(app.buttons["inventory.actions"])
+            case .picker: try spoolRequire(app.buttons["spoolPicker.material.PLA"])
+            case .printer: try spoolRequire(printerNFCAction)
+            case .scanner, .missingSpool: try spoolRequire(app.buttons["scan.primary"])
+            }
+            XCTAssertEqual(spoolProbe("spool-created-count"), saves ? 1 : 0)
+            XCTAssertEqual(spoolProbe("nfc-link-count"), 0)
+        }
+        assertCreatedSpool()
+        if entry == .scanner || entry == .missingSpool {
+            // A new request must work after both the cancel and save transitions.
+            if entry == .scanner {
+                try spoolTap(app.buttons["scan.nfc"])
+                try assertAdaptiveAddSpool()
+                XCTAssertEqual(spoolProbe("nfc-scan-count"), 3)
+                try spoolTap(app.buttons["addSpool.cancel"])
+            } else {
+                try spoolTap(app.buttons["scan.primary"])
+                try spoolRequire(app.staticTexts["Spool Not Found"])
+                try spoolTap(app.navigationBars["Not Found"].buttons["Done"])
+            }
+            try spoolRequire(app.buttons["scan.primary"])
+            try spoolTap(app.buttons["Done"])
+            try spoolRequire(app.buttons["navigation.scan"])
+        } else {
+            XCTAssertEqual(spoolProbe("nfc-scan-count"), 2)
+        }
+    }
+
+    private func exerciseNFCTagCreation(fromSharedScanner: Bool) throws {
+        prepareAddSpoolFixture(extraArguments: ["--uitesting-add-spool-unlinked-nfc"])
+        if fromSharedScanner {
+            try spoolTap(app.buttons["navigation.scan"])
+            try spoolTap(app.buttons["scan.nfc"])
+        } else {
+            try spoolTap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 10))
+            try spoolTap(app.buttons["inventory.actions"])
+            try spoolTap(app.buttons["inventory.scan.nfc"])
+        }
+        try spoolRequire(app.navigationBars["Link NFC Tag"])
+        try spoolTap(app.buttons["Create spool"])
+        try assertAdaptiveAddSpool()
+        try spoolTap(app.buttons["addSpool.cancel"])
+        try spoolRequire(app.buttons["Create spool"])
+        XCTAssertEqual(spoolProbe("spool-created-count"), 0)
+        XCTAssertEqual(spoolProbe("nfc-link-count"), 0)
+
+        try spoolTap(app.buttons["Create spool"])
+        try assertAdaptiveAddSpool()
+        try selectExistingSpoolFilament()
+        try spoolTap(app.buttons["addSpool.save"])
+        XCTAssertTrue(app.staticTexts["addSpool.title"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Link NFC Tag"].waitForNonExistence(timeout: 10))
+        try spoolRequire(app.buttons["inventory.actions"])
+        assertCreatedSpool()
+        XCTAssertEqual(spoolProbe("nfc-link-count"), 1)
+        XCTAssertEqual(spoolProbe("nfc-link-spool"), 9001)
+        XCTAssertEqual(spoolProbe("nfc-scan-count"), 1)
+        XCTAssertFalse(app.buttons["scan.primary"].exists)
+        let updated = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "All 9"),
+            object: app.buttons["inventory.filter.all"]
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 10), .completed)
+    }
+
+    private func openSpoolTestPrinter() throws {
+        try spoolTap(app.buttons["farm-card-10000000-0001-0000-0000-000000000001"])
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
+        try spoolRequire(selector)
+        try spoolTap(selector.buttons["Filament"])
+    }
+
+    private var printerNFCAction: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier CONTAINS %@", "/printer/scanNFC")).firstMatch
+    }
+
+    private func assertAdaptiveAddSpool() throws {
+        try spoolRequire(app.staticTexts["addSpool.title"])
+        let cancel = app.buttons["addSpool.cancel"]
+        let save = app.buttons["addSpool.save"]
+        try spoolRequire(cancel)
+        let window = app.windows.firstMatch.frame
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertLessThan(cancel.frame.minX - window.minX, 64, "iPad Add Spool must fill the screen.")
+            XCTAssertLessThan(window.maxX - save.frame.maxX, 64, "iPad must not retain a centered sheet.")
+        } else {
+            XCTAssertGreaterThan(cancel.frame.minY - window.minY, 70, "iPhone must retain its inset sheet.")
+        }
+        attachScreenshot(named: "add-spool-adaptive-presentation")
+    }
+
+    private func selectExistingSpoolFilament() throws {
+        let toggle = app.switches["addSpool.createFilament"]
+        try spoolRequire(toggle)
+        if toggle.value as? String == "1" { try spoolTap(toggle) }
+        let picker = app.buttons["addSpool.filament"]
+        try spoolTap(picker)
+        let option = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "#1 · Prusament PLA")
+        ).firstMatch
+        try spoolTap(option)
+        if option.waitForExistence(timeout: 2) {
+            XCTAssertTrue(option.isSelected)
+            try spoolTap(app.navigationBars["Existing Filament"].buttons["BackButton"])
+        }
+        try spoolRequire(picker)
+        XCTAssertTrue((picker.value as? String)?.contains("Prusament PLA") == true)
+        XCTAssertTrue(app.buttons["addSpool.save"].isEnabled)
+    }
+
+    private func assertCreatedSpool() {
+        XCTAssertEqual(spoolProbe("spool-created-count"), 1)
+        XCTAssertEqual(spoolProbe("spool-created-id"), 9001)
+        XCTAssertEqual(spoolProbe("spool-created-filament"), 1)
+    }
+
+    private func spoolProbe(_ name: String) -> UInt64 {
+        var value: UInt64 = 0
+        XCTAssertEqual(notify_get_state(spoolProbeTokens[name]!, &value), UInt32(NOTIFY_STATUS_OK))
+        return value
+    }
+
+    private func spoolRequire(_ element: XCUIElement) throws {
+        guard element.waitForExistence(timeout: 10) else {
+            XCTFail("Missing Add Spool lifecycle element: \(element)")
+            throw NSError(domain: "AddSpoolLifecycle", code: 1)
+        }
+        XCTAssertTrue(element.isHittable)
+    }
+
+    private func spoolTap(_ element: XCUIElement) throws {
+        try spoolRequire(element)
+        XCTAssertTrue(element.isEnabled)
+        element.tap()
+    }
 
     func testFloatingScanOpensBarcodeAndNFCFromEveryTab() {
         for id in ["tab.farm", "tab.queue", "tab.filament"] {

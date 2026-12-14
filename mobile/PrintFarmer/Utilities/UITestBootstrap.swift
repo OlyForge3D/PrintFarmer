@@ -574,6 +574,17 @@ enum UITestBootstrap {
             )
             if arguments.contains("--uitesting-add-spool-lifecycle") {
                 services.spoolService = UITestSpoolCreationService(base: services.spoolService)
+                let data = ScannedSpoolData(
+                    material: "PLA", colorHex: "FF6600", vendor: "Prusa Research",
+                    weight: 1000, diameter: 1.75, temperature: 210, spoolmanId: nil
+                )
+                let result: SpoolScanResult = arguments.contains("--uitesting-add-spool-unlinked-nfc")
+                    ? .nfcTag(ScannedNFCTag(
+                        uid: UITestSpoolCreationService.tagUID, technology: .iso14443,
+                        openPrintTagPayload: nil, legacyContent: .newSpoolData(data)
+                    ))
+                    : .newSpoolData(data)
+                services.nfcService = NFCService(uiTestScanResult: result)
             }
             services.signalRService = DemoSignalRService(simulatesProgress: false)
             services.filamentCoverageService = StubFilamentCoverageService(
@@ -3044,6 +3055,7 @@ enum UITestBootstrap {
 
 #if DEBUG
 private actor UITestSpoolCreationService: SpoolServiceProtocol {
+    static let tagUID = "04AABBCCDDEEFF"
     private let base: any SpoolServiceProtocol
     private var created: [SpoolmanSpool] = []
 
@@ -3082,6 +3094,9 @@ private actor UITestSpoolCreationService: SpoolServiceProtocol {
             comment: request.comment, hasNfcTag: request.hasNfcTag, usedPercent: nil, remainingPercent: nil
         )
         created.append(spool)
+        UITestSheetLifecycleProbe.set("spool-created-count", value: UInt64(created.count))
+        UITestSheetLifecycleProbe.set("spool-created-id", value: UInt64(spool.id))
+        UITestSheetLifecycleProbe.set("spool-created-filament", value: UInt64(id))
         return spool
     }
 
@@ -3093,9 +3108,23 @@ private actor UITestSpoolCreationService: SpoolServiceProtocol {
     func listMaterials() async throws -> [SpoolmanMaterial] { try await base.listMaterials() }
     func listAvailableMaterials() async throws -> [String] { try await base.listAvailableMaterials() }
     func scanTag(uid: String, format: String?, payloadB64: String?) async throws -> SpoolmanTagScanResponse {
-        try await base.scanTag(uid: uid, format: format, payloadB64: payloadB64)
+        if uid == Self.tagUID {
+            return SpoolmanTagScanResponse(
+                matchedSpoolId: nil, matchedFilamentId: nil, spool: nil, filament: nil, created: false
+            )
+        }
+        return try await base.scanTag(uid: uid, format: format, payloadB64: payloadB64)
     }
-    func linkTag(uid: String, toSpoolID spoolID: Int) async throws { try await base.linkTag(uid: uid, toSpoolID: spoolID) }
+    func linkTag(uid: String, toSpoolID spoolID: Int) async throws {
+        guard uid == Self.tagUID else {
+            return try await base.linkTag(uid: uid, toSpoolID: spoolID)
+        }
+        guard created.contains(where: { $0.id == spoolID }) else {
+            throw ServiceError.notImplemented("UI-test tag must link to the created spool")
+        }
+        UITestSheetLifecycleProbe.increment("nfc-link-count")
+        UITestSheetLifecycleProbe.set("nfc-link-spool", value: UInt64(spoolID))
+    }
     func unlinkTag(uid: String, fromSpoolID spoolID: Int) async throws { try await base.unlinkTag(uid: uid, fromSpoolID: spoolID) }
 }
 

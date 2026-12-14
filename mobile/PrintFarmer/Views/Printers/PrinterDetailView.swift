@@ -160,7 +160,7 @@ struct PrinterDetailView: View {
                     activeTasks.append(task)
                 }
             }
-            .sheet(isPresented: $viewModel.showScannedDataSheet) {
+            .iPadFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
                 if let data = viewModel.nfcScannedData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {

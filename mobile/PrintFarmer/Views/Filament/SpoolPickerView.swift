@@ -80,7 +80,7 @@ struct SpoolPickerView: View {
                 )
             }
             #endif
-            .sheet(isPresented: $viewModel.showScannedDataSheet) {
+            .iPadFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
                 if let data = viewModel.scannedSpoolData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {

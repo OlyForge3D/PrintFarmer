@@ -7,13 +7,30 @@ import Foundation
 /// Reads NFC UIDs and legacy NDEF data, and writes spool identification records.
 final class NFCService: SpoolScannerProtocol, @unchecked Sendable {
 
+    #if DEBUG
+    private let uiTestScanResult: SpoolScanResult?
+
+    init(uiTestScanResult: SpoolScanResult? = nil) {
+        self.uiTestScanResult = uiTestScanResult
+    }
+    #endif
+
     // MARK: - SpoolScannerProtocol
 
     var isAvailable: Bool {
-        NFCNDEFReaderSession.readingAvailable
+        #if DEBUG
+        if uiTestScanResult != nil { return true }
+        #endif
+        return NFCNDEFReaderSession.readingAvailable
     }
 
     func scan() async -> SpoolScanResult {
+        #if DEBUG
+        if let uiTestScanResult {
+            UITestSheetLifecycleProbe.increment("nfc-scan-count")
+            return uiTestScanResult
+        }
+        #endif
         guard isAvailable else {
             return .error(.notSupported)
         }
