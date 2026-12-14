@@ -82,7 +82,7 @@ describe('printer temperature telemetry', () => {
     expect(getPrinterTemperatureTelemetry(printer, 1_000_000).map(({ id }) => id))
       .toEqual(['tool-2', 'bed', 'chamber']);
     expect(getOtherNozzleTemperatures(printer, 1_000_000).map(({ id, label }) => [id, label]))
-      .toEqual([['tool-1', 'Tool 1']]);
+      .toEqual([['tool-1', 'T1']]);
   });
 
   it.each([undefined, null, 'unmatched'])('does not substitute any nozzle for an unknown active identity (%s)', activeExtruderId => {
