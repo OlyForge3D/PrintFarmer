@@ -60,6 +60,13 @@ describe('printer temperature telemetry', () => {
     expect(hotend.state).toBe('stale');
   });
 
+  it('ages undated device readings from the snapshot receipt and rejects a snapshot received offline', () => {
+    const snapshot = { sensors: [sensor({ lastUpdated: null })], sensorSnapshotReceivedAt: 1_000_000 };
+    expect(getPrinterTemperatureTelemetry(snapshot, 995_000)[0].state).toBe('at');
+    expect(getPrinterTemperatureTelemetry(snapshot, 1_045_000)[0]).toMatchObject({ state: 'stale', updatedAt: 1_000_000 });
+    expect(getPrinterTemperatureTelemetry({ ...snapshot, sensorSnapshotReceivedAt: null }, 1_000_000)[0].state).toBe('stale');
+  });
+
   it('selects the active nozzle, bed and chamber, and exposes other nozzles separately', () => {
     const printer = {
       activeExtruderId: 'tool-2',

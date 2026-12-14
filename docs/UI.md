@@ -48,8 +48,10 @@ fix does not delete history or silently dismiss old duplicates.
 
 ### Catalog update review
 
-The compact card, detailed card, and printer table show **Update** only when template-managed
+The detailed card and printer table show **Update** only when template-managed
 values differ from the printer's stored values, excluding saved keep decisions.
+A compact card or Focus page offers **More actions → Review catalog update**
+only to printer administrators when there is such an update.
 A model timestamp change alone does not flag a printer; manually matching the
 template clears the difference.
 
@@ -94,29 +96,48 @@ Upgrade all AppDbContext providers with `PersistCatalogUpdateKeptValues`.
 Rolling back that migration deletes saved keep decisions; it does not restore
 previously accepted printer values.
 
+### Compact fleet and Focus
+
+The compact fleet keeps every card 292 px tall. Select a printer's name and
+status to open **Focus**. **Fleet** or browser Back restores the filters, sort,
+scroll position and keyboard focus. A link opened in a new tab returns to the
+default fleet. The table still opens the details sidebar.
+
+The shield opens advisory failure detection. **More actions** holds files,
+history (when supported), edit, tags, printer web UI and service status.
+The footer keeps the camera and auto-dispatch controls separate from the
+current action: resolve an unconfirmed start, return to service, troubleshoot,
+review detection, or mark the bed clear. Check the physical bed before marking
+it clear: a queued job can start. A command under the pointer or keyboard
+focus is disabled rather than replaced while the operator is using it.
+
+When a job is active, the card shows its authenticated model preview if
+available, reported layers and progress, remaining time and ETA. The camera
+replaces the body, not the card, and can be maximized and restored. Temperature
+gauges show the active hotend, bed and any reported chamber. Offline and
+out-of-service cards never present last-known temperatures as live. The fleet
+API's nullable `lastDisconnectedUtc` appears as **Offline since** only when
+the backend has recorded a disconnect.
+
+Focus shows the camera, job, filament, precise temperatures and up to 30 minutes
+of readings observed while the fleet page was open. Gaps are not measurements.
+Available controls depend on state, permissions and backend capabilities.
+
 ### Printer service status
 
-Administrators use the **In Service / Out of Service** control in the action area
-of compact cards, detailed cards and the table, or beside identity in the details sidebar.
+Administrators can change service status from **More actions** on compact cards
+and in Focus, from the action area of detailed cards and the table, or beside
+identity in the details sidebar.
 Other users see a read-only status. It is the existing `IsEnabled` setting,
 not a second monitoring flag.
-Cards and table actions show a green filled power plug for In Service and a neutral
+Detailed cards and table actions show a green filled power plug for In Service and a neutral
 outline plug for Out of Service. The plug is first in the table's **Actions** column;
 there is no separate Service column. Authorized users can toggle the glyph; other users see status only.
 The operational **Status** column is unchanged; the former **Last Updated**
 column has been removed.
 
-Both card styles place **Open in Browser** at the far right of the header and
-the remaining actions in a two-column right-hand grid, without an overflow menu.
-Compact cards place **Open details sidebar** immediately before the browser action.
-Their single-row header matches the detailed header height while retaining 44px
-header controls. Both main action grids use uniform 44px square controls in
-row-major order: service status, camera, auto-dispatch, files, history and edit.
-History remains capability-gated; Tags remains compact-only after the shared actions.
-Auto-dispatch shares the other actions' ghost hover treatment in both states,
-while its enabled state retains the accent-colored, filled bolt.
-Unavailable browser actions retain their explanatory tooltip. Both card styles show
-the printer's configured IP address beneath its manufacturer when available.
+Detailed cards keep **Open in Browser** in the header and service status,
+camera, auto-dispatch, files, history and edit in the action grid.
 Out of Service preserves the existing disabled-printer behavior: the printer is
 excluded from monitoring and dispatch, and is not commanded to power off.
 Offline Out of Service printers do not show the yellow troubleshooting action;

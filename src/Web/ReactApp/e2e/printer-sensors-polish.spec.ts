@@ -119,7 +119,7 @@ test('Materials and Tuning disclosures work independently on both printer surfac
   }
 });
 
-test('heater glyphs match the actual compact card paths, colors and temperature-driven brightness', async ({ page }) => {
+test('detailed and sidebar heater glyphs share the reference paths, colors and temperature-driven brightness', async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 1200 });
   await page.route(url => /^https?:$/.test(url.protocol) && (url.pathname.startsWith('/api/') || !['localhost', '127.0.0.1'].includes(url.hostname)),
     route => route.fulfill({ status: 503, json: { message: 'Isolated fixture: hardware access blocked' } }));
@@ -131,27 +131,23 @@ test('heater glyphs match the actual compact card paths, colors and temperature-
   ];
   const cold: Record<string, { path: string | null; color: string; opacity: string }> = {};
   for (const state of states) {
-    await page.goto(`/src/test/fixtures/printer-sensors.html?sidebar-online&glyph-parity${state.query}`);
-    const compact = page.getByRole('region', { name: 'compact', exact: true });
-    for (const [kind, title] of [['Nozzle', 'Extruder temperature'], ['Bed', 'Heater Bed temperature']]) {
-      const expected = await compact.getByRole('img', { name: title, exact: true }).evaluate(node => ({
+    await page.goto(`/src/test/fixtures/printer-sensors.html?sidebar-online${state.query}`);
+    for (const kind of ['Nozzle', 'Bed']) {
+      const selector = `[data-printer-sensor-section="Temperatures"] [data-sensor-glyph="${kind}"] svg`;
+      const expected = await page.getByRole('region', { name: 'card', exact: true }).locator(selector).first().evaluate(node => ({
         path: node.querySelector('path')!.getAttribute('d'), color: getComputedStyle(node).color, opacity: getComputedStyle(node).opacity,
       }));
       expect(expected.opacity).toBe(state.opacity);
       if (state.name === 'cold') cold[kind] = expected;
-      for (const surface of ['card', 'sidebar']) {
-        const root = page.getByRole('region', { name: surface, exact: true });
-        const actual = await root.locator(`[data-printer-sensor-section="Temperatures"] [data-sensor-glyph="${kind}"] svg`).first().evaluate(node => ({
-          path: node.querySelector('path')!.getAttribute('d'), color: getComputedStyle(node).color, opacity: getComputedStyle(node).opacity,
-        }));
-        expect(actual).toEqual(expected);
-      }
+      const actual = await page.getByRole('region', { name: 'sidebar', exact: true }).locator(selector).first().evaluate(node => ({
+        path: node.querySelector('path')!.getAttribute('d'), color: getComputedStyle(node).color, opacity: getComputedStyle(node).opacity,
+      }));
+      expect(actual).toEqual(expected);
     }
     for (const surface of ['card', 'sidebar']) {
       const root = page.getByRole('region', { name: surface, exact: true });
       await root.locator('[data-printer-sensor-section="Temperatures"]').screenshot({ path: test.info().outputPath(`${surface}-glyphs-${state.name}.png`) });
     }
-    await compact.screenshot({ path: test.info().outputPath(`compact-glyphs-${state.name}.png`) });
     await expect(page.locator('[data-fixture-command]')).toHaveCount(0);
   }
   await page.goto(pathToFileURL(resolve(process.cwd(), '..', '..', '..', 'docs', 'design', 'printer-sensors-options.html')).href);

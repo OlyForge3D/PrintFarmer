@@ -1,0 +1,219 @@
+import { useState, type PropsWithChildren } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PrinterBackend, type AutoDispatchStatus, type PrinterBackendCapabilitiesDto } from '@/types/api';
+import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
+import { PrinterFocusView } from '../PrinterFocusView';
+import { usePrinterTemperatureHistory } from '../../hooks/usePrinterTemperatureHistory';
+
+const mocks = vi.hoisted(() => ({
+  skip: vi.fn(), cancel: vi.fn(), pause: vi.fn(), back: vi.fn(), fileList: vi.fn(), service: vi.fn(),
+  permissions: new Set<string>(), mobile: false, dispatch: undefined as AutoDispatchStatus | undefined,
+  claim: false, objectsJob: 'parts/case.gcode', objects: ['left', 'right'],
+}));
+vi.mock('@/services/api', () => ({ apiClient: { excludePrintJobObject: mocks.skip, cancelPrint: mocks.cancel, pausePrint: mocks.pause } }));
+vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: (_: string, operation: string) => mocks.permissions.has(operation) }) }));
+vi.mock('@/common/hooks/useMediaQuery', () => ({ useIsMobileBreakpoint: () => mocks.mobile }));
+vi.mock('@/common/hooks/useApi', () => ({
+  queryKeys: { printJobObjects: (id: string) => ['objects', id] },
+  usePrintJobObjects: () => ({ data: { printerId: 'p', jobName: mocks.objectsJob, objects: mocks.objects.map(name => ({ name })) } }),
+}));
+vi.mock('@/features/printers/hooks/usePrinterMenuActions', () => ({
+  usePrinterMenuActions: () => ({ items: [{ id: 'files', label: 'Files', onSelect: mocks.fileList }], toggleService: mocks.service }),
+}));
+vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
+  useAutoDispatchStatus: () => ({ data: mocks.dispatch }), useSkipNextJob: () => ({}), useCancelAutoDispatch: () => ({}),
+}));
+vi.mock('@/features/printers/hooks/useBedClearReadyFlow', () => ({
+  useBedClearReadyFlow: () => ({ confirmation: {}, markBedClear: {}, challenge: null }),
+}));
+vi.mock('@/features/queue/hooks/useDispatchReconciliation', () => ({
+  useStuckDispatchClaim: () => mocks.claim ? { printerName: 'North', dispatchAttemptId: 'attempt' } : undefined,
+}));
+vi.mock('@/features/queue/components/DispatchRecoveryDialog', () => ({
+  DispatchRecoveryDialog: ({ isOpen }: { isOpen: boolean }) => isOpen ? <div role="dialog">Review the unconfirmed start</div> : null,
+}));
+vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({ useFailureDetectionAlert: () => ({ recentEvents: [] }) }));
+vi.mock('@/features/printers/hooks/useFailureDetectionPolling', () => ({ useFailureDetectionPollingEnabled: () => false }));
+vi.mock('@/features/printers/hooks/usePrinterFailureDetectionStatus', () => ({ usePrinterFailureDetectionStatus: () => ({}) }));
+vi.mock('@/features/printers/components/FailureDetectionStatusModal', () => ({
+  FailureDetectionStatusModal: ({ isOpen }: { isOpen: boolean }) => isOpen ? <div role="dialog">Detection details</div> : null,
+}));
+vi.mock('@/features/printers/components/PrinterCameraPreview', () => ({
+  PrinterCameraPreview: ({ density = 'default' }: { density?: string }) => <p>Camera density: {density}</p>,
+}));
+vi.mock('@/features/printers/components/PrinterJobThumbnail', () => ({ PrinterJobThumbnail: () => <p>Reported model thumbnail</p> }));
+
+const printer: PrinterDisplay = {
+  id: 'p', name: 'North', modelName: 'MK4', ipAddress: '192.0.2.1', backend: PrinterBackend.Moonraker, backendUrl: 'test',
+  state: 'Printing', isOnline: true, isEnabled: true, isRealtimeStatus: true, signalRStatus: undefined,
+  fileName: 'case.gcode', jobName: 'parts/case.gcode', progress: 42, currentLayer: 118, totalLayers: 281,
+  printTimeLeftSeconds: 3780, hotendTemp: 247.8, bedTemp: 80.4,
+};
+const capabilities: PrinterBackendCapabilitiesDto = {
+  printerId: printer.id, printerName: printer.name, backend: printer.backend, supportsCamera: true,
+  supportsFileDownload: true, supportsFileList: true, supportsFileUpload: false, supportsStartPrint: true,
+  supportsControlOperations: true, supportsFileMetadata: true, supportsMovement: true,
+  supportsTemperatureControl: false, supportsPrinterInformation: true, supportsHistory: false,
+  supportsFilamentControl: false, supportsObjectExclusion: true,
+};
+function page(p = printer, caps = capabilities) {
+  return <PrinterFocusView printer={p} backendCapabilities={caps} onBack={mocks.back} history={{}} />;
+}
+function Wrapper({ children }: PropsWithChildren) {
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.skip.mockResolvedValue({ success: true });
+  mocks.cancel.mockResolvedValue({ success: true });
+  mocks.permissions = new Set(['start', 'cancel', 'acknowledge-bed-clear', 'admin']);
+  mocks.mobile = false;
+  mocks.dispatch = undefined;
+  mocks.claim = false;
+  mocks.objectsJob = printer.jobName!;
+  mocks.objects = ['left', 'right'];
+});
+
+describe('PrinterFocusView', () => {
+  it('opens on identity and camera, uses reported job values and independent controls', () => {
+    render(page(), { wrapper: Wrapper });
+    expect(screen.getByRole('heading', { level: 1, name: 'North' })).toHaveFocus();
+    expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('Printers / North');
+    expect(screen.getByText('Camera density: default')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42');
+    expect(screen.getByText('Layer 118/281')).toBeInTheDocument();
+    expect(screen.getByText('1h 3m left')).toBeInTheDocument();
+    expect(screen.getByText(/^ETA - /)).toBeInTheDocument();
+    expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('247.8°');
+    expect(screen.getByRole('button', { name: 'Move axes' })).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'Open details' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Detection details');
+    expect(mocks.pause).not.toHaveBeenCalled();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.back).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Fleet' }));
+    expect(mocks.back).toHaveBeenCalledOnce();
+  });
+
+  it('keeps offline/out-of-service distinct and never presents the last camera, temperatures, or progress as live', () => {
+    const offline = { ...printer, isOnline: false };
+    const { rerender } = render(page(offline), { wrapper: Wrapper });
+    expect(screen.getByText('No live feed')).toBeVisible();
+    expect(screen.getByText('Last known file: case.gcode')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Troubleshoot' })).toBeVisible();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    rerender(page({ ...offline, isEnabled: false }));
+    expect(screen.getByText('Camera not monitored')).toBeVisible();
+    expect(screen.getByTestId('temperature-gauge-nozzle')).not.toHaveTextContent('247.8');
+    expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('not monitored');
+    expect(screen.queryByText('Camera density: default')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Return to service' })).toBeVisible();
+  });
+
+  it.each([
+    ['reconnect', { isOnline: true }],
+    ['removal from service', { isEnabled: false }],
+    ['dispatch recovery', {}],
+  ] as const)('dismisses troubleshooting on %s and does not reopen it when the action returns', (change, props) => {
+    const offline = { ...printer, isOnline: false };
+    const { rerender } = render(page(offline), { wrapper: Wrapper });
+    const trigger = screen.getByRole('button', { name: 'Troubleshoot' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('dialog', { name: 'Troubleshooting' })).toBeVisible();
+    mocks.claim = change === 'dispatch recovery';
+    rerender(page({ ...offline, ...props }));
+    expect(screen.queryByRole('dialog', { name: 'Troubleshooting' })).not.toBeInTheDocument();
+    mocks.claim = false;
+    rerender(page(offline));
+    expect(screen.getByRole('button', { name: 'Troubleshoot' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('dialog', { name: 'Troubleshooting' })).not.toBeInTheDocument();
+  });
+
+  it('ages timestamp-less receipts on the shared clock, and a real new sensor array restores the live gauge', () => {
+    vi.useFakeTimers();
+    try {
+      const observed: PrinterDisplay = {
+        ...printer, sensorSnapshotReceivedAt: Date.now(), sensors: [{ id: 'tool', kind: 'Nozzle', displayName: 'Tool', available: true,
+          readings: [{ quantity: 'Temperature', value: 247.8, unit: 'Celsius' }] }],
+      };
+      function LiveFocus({ p }: { p: PrinterDisplay }) {
+        const history = usePrinterTemperatureHistory([p], p.id);
+        return <PrinterFocusView printer={p} history={history} backendCapabilities={capabilities} onBack={mocks.back} />;
+      }
+      const { rerender, unmount } = render(<LiveFocus p={observed} />, { wrapper: Wrapper });
+      const gauge = () => screen.getByTestId('temperature-gauge-nozzle');
+      expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
+      expect(screen.getByRole('figure', { name: 'Printer temperature history' })).toBeVisible();
+      act(() => vi.advanceTimersByTime(40_000));
+      expect(gauge()).toHaveAttribute('data-temperature-state', 'stale');
+      rerender(<LiveFocus p={{ ...observed, progress: 50 }} />);
+      expect(gauge()).toHaveAttribute('data-temperature-state', 'stale');
+      rerender(<LiveFocus p={{ ...observed, sensorSnapshotReceivedAt: Date.now(), sensors: [...observed.sensors!] }} />);
+      expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
+      unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('puts a single menu and primary controls in the phone bar; confirmation is job-scoped', () => {
+    mocks.mobile = true;
+    const { rerender } = render(page(), { wrapper: Wrapper });
+    const bar = within(screen.getByRole('group', { name: 'Primary printer controls' }));
+    expect(bar.getByRole('button', { name: 'More actions for North' })).toBeVisible();
+    fireEvent.click(bar.getByRole('button', { name: 'Cancel print…' }));
+    expect(screen.getByRole('dialog', { name: 'Cancel print?' })).toHaveTextContent('case.gcode');
+    rerender(page({ ...printer, jobName: 'different/case.gcode' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit labelled-object choice and confirmation, and sends only the chosen name', async () => {
+    render(page(), { wrapper: Wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'Skip object…' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Skip print object?' }));
+    expect(dialog.getByRole('button', { name: 'Skip object' })).toBeDisabled();
+    fireEvent.change(dialog.getByRole('combobox'), { target: { value: 'right' } });
+    expect(mocks.skip).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Skip object' }));
+    await waitFor(() => expect(mocks.skip).toHaveBeenCalledExactlyOnceWith('p', 'right'));
+  });
+
+  it('explains unavailable object metadata and enforces capabilities and independent command permissions', () => {
+    mocks.objects = [];
+    const { rerender } = render(page(), { wrapper: Wrapper });
+    expect(screen.getByRole('button', { name: 'Skip object…' })).toHaveAccessibleDescription('This file has no labelled objects.');
+    mocks.objects = ['right'];
+    mocks.objectsJob = 'old-job.gcode';
+    rerender(page());
+    expect(screen.getByRole('button', { name: 'Skip object…' })).toHaveAccessibleDescription('Object metadata does not match the current job.');
+    mocks.permissions.delete('start');
+    rerender(page());
+    expect(screen.getByRole('button', { name: 'Pause print' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel print…' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Skip object…' })).toHaveAttribute('aria-disabled', 'true');
+    rerender(page(printer, { ...capabilities, supportsControlOperations: false }));
+    expect(screen.getByRole('button', { name: 'Cancel print…' })).toBeDisabled();
+    expect(mocks.skip).not.toHaveBeenCalled();
+  });
+
+  it('keeps full bed-clear actions and their separate permissions; recovery replaces new-start controls', () => {
+    mocks.dispatch = { printerId: 'p', enabled: true, state: 'PendingReady', queueDepth: 2 };
+    mocks.permissions.delete('cancel');
+    const idle = { ...printer, state: 'Idle' };
+    const { rerender } = render(page(idle), { wrapper: Wrapper });
+    const banner = within(screen.getByRole('alert', { name: 'Bed clear confirmation required' }));
+    expect(banner.getByRole('button', { name: 'Confirm bed clear for North' })).toBeEnabled();
+    expect(banner.getByRole('button', { name: 'Skip next queued job' })).toBeDisabled();
+    expect(banner.getByRole('button', { name: 'Cancel auto-dispatch' })).toBeDisabled();
+    mocks.dispatch = { ...mocks.dispatch, state: 'Starting' };
+    mocks.claim = true;
+    rerender(page(idle));
+    expect(screen.queryByRole('button', { name: 'Print a file…' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve North' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Review the unconfirmed start');
+  });
+});

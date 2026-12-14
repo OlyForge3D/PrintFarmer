@@ -22,13 +22,14 @@ export interface TemperatureTelemetry {
   kind: 'Nozzle' | 'Bed' | 'Chamber';
   current: number | null;
   target: number | null;
-  /** Backend report time, when the backend supplies one. */
+  /** Backend report time, or first local receipt of an undated sensor snapshot. */
   updatedAt: number | null;
   max: number;
   state: TemperatureState;
 }
 
-type TemperatureSource = Pick<Printer, 'sensors' | 'activeExtruderId' | 'hotendTemp' | 'hotendTarget' | 'bedTemp' | 'bedTarget'>;
+type TemperatureSource = Pick<Printer, 'sensors' | 'activeExtruderId' | 'hotendTemp' | 'hotendTarget' | 'bedTemp' | 'bedTarget'>
+  & { sensorSnapshotReceivedAt?: number | null };
 
 function findReading(sensor: PrinterSensor, quantity: PrinterSensorReading['quantity']): number | null {
   const value = sensor.readings.find((reading) => reading.quantity === quantity)?.value;
@@ -65,10 +66,10 @@ function roleLabel(kind: TemperatureTelemetry['kind']): string {
   return kind === 'Nozzle' ? 'Hotend' : kind;
 }
 
-function fromSensor(sensor: PrinterSensor, now: number): TemperatureTelemetry {
+function fromSensor(sensor: PrinterSensor, now: number, receipt: number | null | undefined): TemperatureTelemetry {
   const kind = sensor.kind as TemperatureTelemetry['kind'];
   const parsedUpdatedAt = sensor.lastUpdated ? Date.parse(sensor.lastUpdated) : Number.NaN;
-  const updatedAt = Number.isFinite(parsedUpdatedAt) ? parsedUpdatedAt : null;
+  const updatedAt = sensor.lastUpdated == null ? receipt ?? null : Number.isFinite(parsedUpdatedAt) ? parsedUpdatedAt : null;
   // An unavailable sensor is no longer reported, so its last values are never shown.
   const current = sensor.available ? findReading(sensor, 'Temperature') : null;
   const target = sensor.available ? findReading(sensor, 'TargetTemperature') : null;
@@ -89,8 +90,8 @@ function fromSensor(sensor: PrinterSensor, now: number): TemperatureTelemetry {
     target,
     updatedAt,
     max,
-    state: current !== null && sensor.lastUpdated != null && updatedAt === null
-      ? 'stale' : classify(kind, current, target, updatedAt, now),
+    state: current !== null && updatedAt === null && (sensor.lastUpdated != null || receipt === null)
+      ? 'stale' : classify(kind, current, target, updatedAt, sensor.lastUpdated == null ? Math.max(now, receipt ?? now) : now),
   };
 }
 
@@ -143,16 +144,16 @@ export function getPrinterTemperatureTelemetry(
   const chamber = sensors.find((sensor) => sensor.kind === 'Chamber');
 
   const hotend = activeNozzle
-    ? fromSensor(activeNozzle, now)
+    ? fromSensor(activeNozzle, now, printer.sensorSnapshotReceivedAt)
     : fromLegacyField('Nozzle', printer.hotendTemp, printer.hotendTarget, now);
   const bedTelemetry = bed
-    ? fromSensor(bed, now)
+    ? fromSensor(bed, now, printer.sensorSnapshotReceivedAt)
     : fromLegacyField('Bed', printer.bedTemp, printer.bedTarget, now);
 
   return [
     ...(hotend ? [hotend] : []),
     ...(bedTelemetry ? [bedTelemetry] : []),
-    ...(chamber ? [fromSensor(chamber, now)] : []),
+    ...(chamber ? [fromSensor(chamber, now, printer.sensorSnapshotReceivedAt)] : []),
   ];
 }
 
@@ -170,7 +171,7 @@ export function getOtherNozzleTemperatures(
   return nozzles
     .filter((sensor) => sensor.id !== activeId)
     .slice(0, MAX_EXTRA_NOZZLES)
-    .map((sensor) => ({ ...fromSensor(sensor, now), label: sensor.displayName }));
+    .map((sensor) => ({ ...fromSensor(sensor, now, printer.sensorSnapshotReceivedAt), label: sensor.displayName }));
 }
 
 /** Gauge placeholders for printers whose readings must not be shown (offline or out of service). */

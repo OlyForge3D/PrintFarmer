@@ -269,6 +269,7 @@ function AuthenticatedAppRoutes() {
         <Route path="dashboard" element={lazyRoute(<LazyPrinterDashboard />)} />
         <Route path="printers" element={lazyRoute(<LazyPrintersPage />)} />
         <Route path="printers/:printerId" element={lazyRoute(<LazyPrintersPage />)} />
+        <Route path="printers/:printerId/focus" element={lazyRoute(<LazyPrintersPage />)} />
         <Route path="cameras" element={lazyRoute(<LazyCamerasPage />)} />
         <Route path="printers/:printerId/maintenance" element={lazyRoute(<LazyPrinterMaintenancePage />)} />
         <Route path="printer-groups" element={<ProtectedRoute requiredPermission={{ resource: 'printers', action: 'admin' }}>{lazyRoute(<LazyPrinterGroupsPage />)}</ProtectedRoute>} />

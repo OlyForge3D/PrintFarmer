@@ -8,7 +8,7 @@ interface TemperatureArcGaugeProps {
   size?: 'card' | 'focus' | 'mini';
   /** Wording when no value may be shown, e.g. "not monitored" for an out-of-service printer. */
   unavailableLabel?: string;
-  now?: number;
+  now: number;
 }
 
 const STATE_LABELS: Record<TemperatureState, string> = {
@@ -65,7 +65,7 @@ function polar(angle: number, radius: number) {
   return { x: 50 + Math.cos(angle) * radius, y: 50 + Math.sin(angle) * radius };
 }
 
-export function formatReadingAge(updatedAt: number | null, now: number): string | null {
+function formatReadingAge(updatedAt: number | null, now: number): string | null {
   if (updatedAt === null) return null;
   const seconds = Math.max(0, Math.floor((now - updatedAt) / 1_000));
   if (seconds < 60) return `${seconds}s ago`;
@@ -78,7 +78,7 @@ export function TemperatureArcGauge({
   precision = 0,
   size = 'card',
   unavailableLabel,
-  now = Date.now(),
+  now,
 }: TemperatureArcGaugeProps) {
   const max = telemetry.max > 0 ? telemetry.max : 300;
   const isLive = telemetry.current !== null && telemetry.state !== 'stale' && telemetry.state !== 'missing';

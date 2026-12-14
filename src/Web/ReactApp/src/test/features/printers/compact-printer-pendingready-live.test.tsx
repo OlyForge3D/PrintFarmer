@@ -1,501 +1,266 @@
-import '@testing-library/jest-dom';
-import React from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router';
+import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AutoDispatchStatus, Printer } from '@/types/api';
-
-vi.mock('@/features/auth/hooks/useAuth', () => ({
-  useAuth: () => ({ hasPermission: () => true }),
-}));
-
-const {
-  autoDispatchStateListeners,
-  connectSignalR,
-  subscribeToAutoDispatchStateChanged,
-} = vi.hoisted(() => ({
-  autoDispatchStateListeners: [] as Array<(status: AutoDispatchStatus) => void>,
-  connectSignalR: vi.fn().mockResolvedValue(undefined),
-  subscribeToAutoDispatchStateChanged: vi.fn((callback: (status: AutoDispatchStatus) => void) => {
-    autoDispatchStateListeners.push(callback);
-    return () => {
-      const index = autoDispatchStateListeners.indexOf(callback);
-      if (index >= 0) {
-        autoDispatchStateListeners.splice(index, 1);
-      }
-    };
-  }),
-}));
-
-vi.mock('@/common/hooks/useApi', () => ({
-  queryKeys: {
-    printers: ['printers'] as const,
-    printer: (id: string) => ['printers', id] as const,
-  },
-  useFailureDetectionHistory: () => ({ data: [], isLoading: false, isError: false }),
-  usePrintSessionTimeline: () => ({ data: undefined, isLoading: false, isError: false }),
-}));
-
-vi.mock('@/services/printer-signalr', () => ({
-  printerSignalRService: {
-    connect: connectSignalR,
-    onAutoDispatchStateChanged: subscribeToAutoDispatchStateChanged,
-    onFilamentCoverageChanged: vi.fn(() => () => {}),
-  },
-}));
-
-vi.mock('@/services/api', () => ({
-  apiClient: {
-    get: vi.fn(),
-    getObjectTags: vi.fn().mockResolvedValue([]),
-    getObjectsTags: vi.fn().mockResolvedValue([]),
-    post: vi.fn().mockResolvedValue({ data: {} }),
-  },
-}));
-
-vi.mock('@/services/api/queueSummariesApi', () => ({
-  getPrinterQueueSummaries: vi.fn().mockResolvedValue([]),
-}));
-
-vi.mock('@/services/api/autoDispatchApi', () => ({
-  getAutoDispatchStatus: vi.fn().mockResolvedValue({ globalEnabled: false, printers: [] }),
-  setAutoDispatchEnabled: vi.fn().mockResolvedValue(undefined),
-  skipAutoDispatchJob: vi.fn().mockResolvedValue(undefined),
-  cancelAutoDispatch: vi.fn().mockResolvedValue(undefined),
-}));
-
-vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({
-  useFailureDetectionAlert: () => ({ event: undefined }),
-}));
-
-vi.mock('@/features/printers/hooks/usePrinterFailureDetectionStatus', () => ({
-  usePrinterFailureDetectionStatus: () => ({
-    printerStatus: undefined,
-    data: undefined,
-    isLoading: false,
-  }),
-}));
-
-vi.mock('@/features/printers/components/PrinterHistoryModal', () => ({
-  PrinterHistoryModal: () => null,
-}));
-
-vi.mock('@/features/printers/components/PrinterFilesModal', () => ({
-  PrinterFilesModal: () => null,
-}));
-
-vi.mock('@/features/printers/components/PrintProgressBar', () => ({
-  PrintProgressBar: () => <div data-testid="print-progress" />,
-}));
-
-vi.mock('@/features/printers/components/FailureDetectionBadge', () => ({
-  FailureDetectionBadge: () => null,
-}));
-
-vi.mock('@/features/printers/components/FailureDetectionMonitoringBadge', () => ({
-  FailureDetectionMonitoringBadge: () => null,
-}));
-
-vi.mock('@/features/printers/components/PrinterCameraPreview', () => ({
-  PrinterCameraPreview: () => <div data-testid="camera-preview" />,
-}));
-
-vi.mock('@/components/TaggingModal', () => ({
-  TaggingModal: () => null,
-}));
-
-vi.mock('sonner', () => ({
-  toast: {
-    success: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warning: vi.fn(),
-  },
-}));
-
-import { getAutoDispatchStatus } from '@/services/api/autoDispatchApi';
 import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
+import { dispatchReconciliationQueryKey } from '@/features/queue/hooks/useDispatchReconciliation';
+import { apiClient } from '@/services/api';
+import { confirmAutoDispatchReady, getAutoDispatchStatus, markPrinterBedClear, setAutoDispatchEnabled } from '@/services/api/autoDispatchApi';
+import type { AutoDispatchDetailedStatus, AutoDispatchStatus, DispatchReconciliationSnapshot, Printer } from '@/types/api';
 
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  });
+const mocks = vi.hoisted(() => ({
+  hasPermission: vi.fn<(resource: string, action: string) => boolean>(),
+  connect: vi.fn().mockResolvedValue(undefined),
+  listeners: new Set<(status: AutoDispatchStatus) => void>(),
+  subscribe: vi.fn((cb: (status: AutoDispatchStatus) => void) => {
+    mocks.listeners.add(cb);
+    return () => mocks.listeners.delete(cb);
+  }),
+}));
+vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: mocks.hasPermission }) }));
+vi.mock('@/services/printer-signalr', () => ({ printerSignalRService: {
+  connect: mocks.connect, onAutoDispatchStateChanged: mocks.subscribe,
+} }));
+vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({ useFailureDetectionAlert: () => ({ recentEvents: [] }) }));
+vi.mock('@/features/printers/hooks/usePrinterFailureDetectionStatus', () => ({ usePrinterFailureDetectionStatus: () => ({}) }));
+vi.mock('@/features/printers/hooks/usePrinterTagsFleet', () => ({ usePrinterTagsFromFleet: () => ({ data: [] }) }));
+vi.mock('@/features/printers/hooks/useQueueSummariesFleet', () => ({
+  useQueueSummaryFromFleet: () => ({}), queueSummariesFleetQueryKey: ['printer-queue-summaries'],
+}));
+vi.mock('@/common/hooks/useApi', () => ({
+  queryKeys: { printers: ['printers'], printer: (id: string) => ['printers', id] },
+  useFailureDetectionHistory: () => ({ data: [] }),
+}));
+vi.mock('@/services/api', () => ({ apiClient: { getDispatchReconciliation: vi.fn(), recoverDispatchClaim: vi.fn() } }));
+vi.mock('@/services/api/autoDispatchApi', () => ({
+  getAutoDispatchStatus: vi.fn(), confirmAutoDispatchReady: vi.fn(),
+  setAutoDispatchEnabled: vi.fn().mockResolvedValue(undefined), markPrinterBedClear: vi.fn().mockResolvedValue({}),
+}));
+vi.mock('@/features/printers/components/PrinterHistoryModal', () => ({ PrinterHistoryModal: () => null }));
+vi.mock('@/features/printers/components/PrinterFilesModal', () => ({ PrinterFilesModal: () => null }));
+vi.mock('@/components/TaggingModal', () => ({ TaggingModal: () => null }));
 
-  return ({ children }: { children: React.ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  );
-}
-
-function makePrinter(overrides: Partial<Printer> = {}): Printer {
+const p = { id: 'printer-1', name: 'Test Printer', isOnline: true, isEnabled: true, state: 'Idle' } as Printer;
+function status(overrides: Partial<AutoDispatchDetailedStatus> = {}): AutoDispatchDetailedStatus {
   return {
-    id: 'test-printer-1',
-    name: 'Test Printer',
-    serverUrl: 'http://test.local',
-    backendPort: 7125,
-    backend: 'Moonraker',
-    isOnline: true,
-    isEnabled: true,
-    state: 'Idle',
-    hotendTemp: 25,
-    hotendTarget: 0,
-    bedTemp: 25,
-    bedTarget: 0,
-    progress: 0,
-    fileName: null,
-    cameraStreamUrl: null,
-    cameraSnapshotUrl: null,
-    obicoEnabled: false,
-    obicoServerId: null,
-    ...overrides,
-  } as Printer;
+    printerId: p.id, printerName: p.name, enabled: true, isReady: false, state: 'PendingReady',
+    queueDepth: 2, readyGateChecks: [], dispatchStateETag: 'dispatch-1', printerETag: 'printer-1', ...overrides,
+  };
 }
-
-function emitAutoDispatchStateChanged(status: AutoDispatchStatus) {
-  act(() => {
-    autoDispatchStateListeners.forEach((listener) => listener(status));
-  });
+const redGate = (message: string) => [{ name: 'Bed Clear Confirmed', passed: false, message, checkedAt: '2026-03-25T00:00:00Z' }];
+function bulk(...printers: AutoDispatchDetailedStatus[]) {
+  vi.mocked(getAutoDispatchStatus).mockResolvedValue({ globalEnabled: true, printers });
 }
-
-describe('CompactPrinterCard PendingReady live updates', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    autoDispatchStateListeners.splice(0, autoDispatchStateListeners.length);
-    vi.mocked(getAutoDispatchStatus).mockResolvedValue({ globalEnabled: false, printers: [] });
-  });
-
-  it('uses the auto-dispatch hook path to fetch bulk status and subscribe to live updates', async () => {
-    const printer = makePrinter();
-
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />,
-      { wrapper: createWrapper() },
-    );
-
-    expect(await screen.findByText('Idle')).toBeInTheDocument();
-
-    await waitFor(() => {
-      expect(getAutoDispatchStatus).toHaveBeenCalledTimes(1);
-      expect(connectSignalR).toHaveBeenCalled();
-      expect(subscribeToAutoDispatchStateChanged).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it('shows Pending Ready status and bed-clear banner from the initial bulk status snapshot when the bed-clear gate is red', async () => {
-    const printer = makePrinter();
-    vi.mocked(getAutoDispatchStatus).mockResolvedValueOnce({
-      globalEnabled: true,
-      printers: [
-        {
-          printerId: printer.id,
-          printerName: printer.name,
-          enabled: true,
-          isReady: false,
-          queueDepth: 1,
-          state: 'None',
-          bedPreConfirmed: false,
-          readyGateChecks: [
-            {
-              name: 'Bed Clear Confirmed',
-              passed: false,
-              message: 'Waiting for operator to confirm bed is clear',
-              checkedAt: '2026-03-25T00:00:00Z',
-            },
-          ],
-          attentionMessage: 'Print completed. 1 queued job is blocked until you clear the bed and confirm ready.',
-        },
-      ],
-    });
-
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />,
-      { wrapper: createWrapper() },
-    );
-
-    expect(await screen.findByText('Pending Ready')).toBeInTheDocument();
-    expect(screen.getByRole('alert', { name: 'Bed clear confirmation required' })).toBeInTheDocument();
-    expect(screen.getByText('Print complete — confirm bed is clear')).toBeInTheDocument();
-    expect(screen.getByText('1 job queued')).toBeInTheDocument();
-  });
-
-  it.each(['Starting', 'Printing', 'Paused'] as const)(
-    'shows live %s without a bed-clear banner when auto-dispatch is stale PendingReady',
-    async (state) => {
-      const printer = makePrinter({ state });
-      vi.mocked(getAutoDispatchStatus).mockResolvedValueOnce({
-        globalEnabled: true,
-        printers: [
-          {
-            printerId: printer.id,
-            printerName: printer.name,
-            enabled: true,
-            isReady: false,
-            queueDepth: 1,
-            state: 'PendingReady',
-            bedPreConfirmed: false,
-            readyGateChecks: [
-              {
-                name: 'Bed Clear Confirmed',
-                passed: false,
-                message: 'Waiting for operator to confirm bed is clear',
-                checkedAt: '2026-03-25T00:00:00Z',
-              },
-            ],
-            attentionMessage: 'Print completed. 1 queued job is blocked until you clear the bed and confirm ready.',
-          },
-        ],
-      });
-
-      render(
-        <CompactPrinterCard
-          printer={printer}
-          onExpand={vi.fn()}
-        />,
-        { wrapper: createWrapper() },
-      );
-
-      expect(await screen.findByText(state)).toBeInTheDocument();
-      expect(screen.queryByRole('alert', { name: 'Bed clear confirmation required' })).not.toBeInTheDocument();
-      expect(screen.queryByText('Print complete — confirm bed is clear')).not.toBeInTheDocument();
-    },
+function emit(update: AutoDispatchStatus) {
+  act(() => mocks.listeners.forEach(cb => cb(update)));
+}
+function renderCard(printer = p, onToggleEnabled?: (printer: Printer) => Promise<void>) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter><QueryClientProvider client={client}>{children}</QueryClientProvider></MemoryRouter>
   );
+  return { client, ...render(<CompactPrinterCard printer={printer} onToggleEnabled={onToggleEnabled} />, { wrapper }) };
+}
+const bedAction = () => screen.getByRole('button', { name: 'Mark bed clear' });
+const toggle = () => screen.getByRole('button', { name: /toggle auto-dispatch/i });
+const header = (label: string) => screen.getByRole('link', { name: `${p.name}, ${label}. Open printer` });
 
-  it('shows Pending Ready status and bed-clear banner after an auto-dispatch SignalR update', async () => {
-    const printer = makePrinter();
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.hasPermission.mockReturnValue(true);
+  bulk();
+});
 
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />,
-      { wrapper: createWrapper() },
-    );
-
-    expect(await screen.findByText('Idle')).toBeInTheDocument();
-
-    emitAutoDispatchStateChanged({
-      printerId: printer.id,
-      printerName: printer.name,
-      enabled: true,
-      isReady: false,
-      queueDepth: 2,
-      state: 'PendingReady',
-      bedPreConfirmed: false,
-      readyGateChecks: [
-        {
-          name: 'Bed Clear Confirmed',
-          passed: false,
-          message: 'Waiting for operator to confirm bed is clear',
-          checkedAt: '2026-03-25T00:00:00Z',
-        },
-      ],
-      attentionMessage: 'Print completed. 2 queued jobs are blocked until you clear the bed and confirm ready.',
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText('Pending Ready')).toBeInTheDocument();
-    });
-    expect(screen.getByRole('alert', { name: 'Bed clear confirmation required' })).toBeInTheDocument();
-    expect(screen.getByText('Print complete — confirm bed is clear')).toBeInTheDocument();
-    expect(screen.getByText('2 jobs queued')).toBeInTheDocument();
+describe('CompactPrinterCard live ready state', () => {
+  it('fetches bulk state once and subscribes to dispatch changes; unregisters when the card leaves', async () => {
+    const { unmount } = renderCard();
+    expect(header('Idle')).toBeInTheDocument();
+    await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledTimes(1));
+    expect(getAutoDispatchStatus).toHaveBeenCalledTimes(1);
+    expect(mocks.connect).toHaveBeenCalled();
+    expect(mocks.listeners.size).toBe(1);
+    unmount();
+    expect(mocks.listeners.size).toBe(0);
   });
 
-  it('keeps the Pending Ready banner when a partial live update omits ready-gate details', async () => {
-    const printer = makePrinter();
-    vi.mocked(getAutoDispatchStatus).mockResolvedValueOnce({
-      globalEnabled: true,
-      printers: [
-        {
-          printerId: printer.id,
-          printerName: printer.name,
-          enabled: true,
-          isReady: false,
-          queueDepth: 1,
-          state: 'None',
-          bedPreConfirmed: false,
-          readyGateChecks: [
-            {
-              name: 'Bed Clear Confirmed',
-              passed: false,
-              message: 'Waiting for operator to confirm bed is clear',
-              checkedAt: '2026-03-25T00:00:00Z',
-            },
-          ],
-          attentionMessage: 'Print completed. 1 queued job is blocked until you clear the bed and confirm ready.',
-        },
-      ],
-    });
-
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />,
-      { wrapper: createWrapper() },
-    );
-
-    expect(await screen.findByText('Pending Ready')).toBeInTheDocument();
-    expect(screen.getByRole('alert', { name: 'Bed clear confirmation required' })).toBeInTheDocument();
-
-    emitAutoDispatchStateChanged({
-      printerId: printer.id,
-      printerName: printer.name,
-      enabled: true,
-      isReady: false,
-      queueDepth: 1,
-      state: 'None',
-      bedPreConfirmed: false,
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText('Pending Ready')).toBeInTheDocument();
-    });
-    expect(screen.getByRole('alert', { name: 'Bed clear confirmation required' })).toBeInTheDocument();
-    expect(screen.getByText('1 job queued')).toBeInTheDocument();
+  it.each(['Waiting for operator to confirm bed is clear', ''])('uses a failed bed gate and queue depth even with stale None state (%s)', async message => {
+    bulk(status({ state: 'None', readyGateChecks: redGate(message) }));
+    renderCard({ ...p, fileName: 'gear.gcode' });
+    await screen.findByRole('button', { name: 'Mark bed clear' });
+    expect(header('Pending ready')).toBeInTheDocument();
+    expect(screen.getByText('Bed not cleared · 2 queued')).toBeInTheDocument();
+    expect(screen.getByText('gear.gcode')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+    expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
   });
 
-  it('clears the Pending Ready overlay when the backend returns None with no confirmation needed', async () => {
-    const printer = makePrinter();
-
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />,
-      { wrapper: createWrapper() },
-    );
-
-    expect(await screen.findByText('Idle')).toBeInTheDocument();
-
-    emitAutoDispatchStateChanged({
-      printerId: printer.id,
-      printerName: printer.name,
-      enabled: true,
-      isReady: false,
-      queueDepth: 2,
-      state: 'PendingReady',
-      bedPreConfirmed: false,
-      readyGateChecks: [
-        {
-          name: 'Bed Clear Confirmed',
-          passed: false,
-          message: 'Waiting for operator to confirm bed is clear',
-          checkedAt: '2026-03-25T00:00:00Z',
-        },
-      ],
-      attentionMessage: 'Print completed. 2 queued jobs are blocked until you clear the bed and confirm ready.',
-    });
-
-    expect(await screen.findByText('Pending Ready')).toBeInTheDocument();
-    expect(screen.getByRole('alert', { name: 'Bed clear confirmation required' })).toBeInTheDocument();
-
-    emitAutoDispatchStateChanged({
-      printerId: printer.id,
-      printerName: printer.name,
-      enabled: true,
-      isReady: false,
-      queueDepth: 0,
-      state: 'None',
-      bedPreConfirmed: false,
-      readyGateChecks: [
-        {
-          name: 'Bed Clear Confirmed',
-          passed: false,
-          message: 'No confirmation needed yet',
-          checkedAt: '2026-03-25T00:00:05Z',
-        },
-      ],
-    });
-
-    await waitFor(() => {
-      expect(screen.queryByText('Pending Ready')).not.toBeInTheDocument();
-    });
-    expect(screen.queryByRole('alert', { name: 'Bed clear confirmation required' })).not.toBeInTheDocument();
-    expect(screen.getByText('Idle')).toBeInTheDocument();
+  it.each(['Starting', 'Printing', 'Paused'])('shows live %s and does not offer a stale bed-clear action', async state => {
+    bulk(status());
+    renderCard({ ...p, state });
+    // Both ETags come from the snapshot; wait until it has actually rendered.
+    await waitFor(() => expect(toggle()).toHaveAttribute('aria-pressed', 'true'));
+    expect(header(state)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Mark bed clear' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/bed not cleared/i)).not.toBeInTheDocument();
   });
 
-  it('shows Pending Ready status and bed-clear banner when a stale summary row still says the operator is waiting for confirmation', async () => {
-    const printer = makePrinter();
-
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />,
-      { wrapper: createWrapper() },
-    );
-
-    expect(await screen.findByText('Idle')).toBeInTheDocument();
-
-    emitAutoDispatchStateChanged({
-      printerId: printer.id,
-      printerName: printer.name,
-      enabled: true,
-      isReady: false,
-      queueDepth: 2,
-      state: 'None',
-      bedPreConfirmed: false,
-      readyGateChecks: [
-        {
-          name: 'Bed Clear Confirmed',
-          passed: false,
-          message: 'Waiting for operator to confirm bed is clear',
-          checkedAt: '2026-03-25T00:00:00Z',
-        },
-      ],
-      attentionMessage: 'Print completed. 2 queued jobs are blocked until you clear the bed and confirm ready.',
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText('Pending Ready')).toBeInTheDocument();
-    });
-    expect(screen.getByRole('alert', { name: 'Bed clear confirmation required' })).toBeInTheDocument();
-    expect(screen.getByText('2 jobs queued')).toBeInTheDocument();
+  it('preserves pending-ready detail through partial live updates, and clears it on a definitive None', async () => {
+    bulk(status({ state: 'None', queueDepth: 0 }));
+    renderCard();
+    await waitFor(() => expect(toggle()).toHaveAttribute('aria-pressed', 'true'));
+    expect(header('Idle')).toBeInTheDocument();
+    emit(status({ state: 'None', readyGateChecks: redGate('Waiting for operator to confirm bed is clear') }));
+    await screen.findByRole('button', { name: 'Mark bed clear' });
+    emit({ printerId: p.id, state: 'None', queueDepth: 3, enabled: true });
+    await screen.findByText('Bed not cleared · 3 queued');
+    expect(header('Pending ready')).toBeInTheDocument();
+    expect(bedAction()).toBeInTheDocument();
+    emit(status({ state: 'None', readyGateChecks: redGate('No confirmation needed yet'), queueDepth: 0 }));
+    await waitFor(() => expect(header('Idle')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Mark bed clear' })).not.toBeInTheDocument();
   });
 
-  it('shows Pending Ready status and bed-clear banner when the live row only reports a failed red bed-clear gate with queued work', async () => {
-    const printer = makePrinter();
+  it.each(['pointer', 'focus'] as const)('freezes the held action even when %s leaves first and releases after both leave', async first => {
+    bulk(status());
+    const service = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = renderCard(p, service);
+    const bed = await screen.findByRole('button', { name: 'Mark bed clear' });
+    fireEvent.pointerEnter(bed);
+    act(() => bed.focus());
+    rerender(<CompactPrinterCard printer={{ ...p, isEnabled: false }} onToggleEnabled={service} />);
+    expect(header('Out of service')).toBeInTheDocument();
+    const leavePointer = () => fireEvent.pointerLeave(bed);
+    const leaveFocus = () => act(() => header('Out of service').focus());
+    if (first === 'pointer') leavePointer(); else leaveFocus();
+    expect(bedAction()).toBe(bed);
+    expect(bed).toHaveAttribute('aria-disabled', 'true');
+    expect(bed).toHaveAccessibleDescription(/status changed/i);
+    fireEvent.click(bed);
+    expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
+    expect(service).not.toHaveBeenCalled();
+    if (first === 'pointer') leaveFocus(); else leavePointer();
+    expect(screen.queryByRole('button', { name: 'Mark bed clear' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Return to service' }));
+    expect(service).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: p.id, isEnabled: false }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
 
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />,
-      { wrapper: createWrapper() },
-    );
+describe('compact dispatch safety', () => {
+  it.each(['dispatchStateETag', 'printerETag'] as const)('does not toggle without %s; sends both reviewed revisions once status is ready', async missing => {
+    bulk(status({ [missing]: undefined }));
+    renderCard();
+    await screen.findByRole('button', { name: 'Mark bed clear' });
+    expect(toggle()).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(toggle());
+    expect(setAutoDispatchEnabled).not.toHaveBeenCalled();
+    emit(status({ dispatchStateETag: 'dispatch-2', printerETag: 'printer-2' }));
+    await waitFor(() => expect(toggle()).not.toHaveAttribute('aria-disabled', 'true'));
+    await userEvent.click(toggle());
+    expect(setAutoDispatchEnabled).toHaveBeenCalledExactlyOnceWith(p.id, false, 'dispatch-2', 'printer-2');
+  });
 
-    expect(await screen.findByText('Idle')).toBeInTheDocument();
+  it.each(['start', 'acknowledge-bed-clear'])('does not acknowledge or dispatch when the operator lacks queue:%s', async missing => {
+    mocks.hasPermission.mockImplementation((resource, action) => !(resource === 'queue' && action === missing));
+    bulk(status());
+    renderCard();
+    await waitFor(() => expect(header('Pending ready')).toBeInTheDocument());
+    const action = screen.queryByRole('button', { name: 'Mark bed clear' });
+    if (action) {
+      expect(action.matches(':disabled,[aria-disabled="true"]')).toBe(true);
+      fireEvent.click(action);
+    }
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
+    expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
+  });
 
-    emitAutoDispatchStateChanged({
-      printerId: printer.id,
-      printerName: printer.name,
-      enabled: true,
-      isReady: false,
-      queueDepth: 1,
-      state: 'None',
-      bedPreConfirmed: false,
-      readyGateChecks: [
-        {
-          name: 'Bed Clear Confirmed',
-          passed: false,
-          message: '',
-          checkedAt: '2026-03-25T00:00:00Z',
-        },
-      ],
+  it('does not submit auto-dispatch settings without dispatch-settings:manage, even with both revisions', async () => {
+    mocks.hasPermission.mockImplementation((resource, action) => !(resource === 'dispatch-settings' && action === 'manage'));
+    bulk(status());
+    renderCard();
+    await screen.findByRole('button', { name: 'Mark bed clear' });
+    const action = screen.queryByRole('button', { name: /toggle auto-dispatch/i });
+    if (action) {
+      expect(action.matches(':disabled,[aria-disabled="true"]')).toBe(true);
+      fireEvent.click(action);
+    }
+    expect(setAutoDispatchEnabled).not.toHaveBeenCalled();
+  });
+
+  it('only records a clear bed when auto-dispatch is disabled', async () => {
+    bulk(status({ enabled: false }));
+    renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    expect(markPrinterBedClear).toHaveBeenCalledExactlyOnceWith(p.id);
+    expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
+  });
+
+  it('requires explicit consent to a versioned filament override before reporting a start', async () => {
+    const reviewed = status();
+    const nextJob = { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' as const, jobETag: 'job-revision' };
+    const challenge = {
+      status: { ...reviewed, dispatchStateETag: 'challenge-revision' }, nextJob, requiresFilamentOverride: true,
+      filamentCheckETag: 'material-revision', filamentCheck: {
+        outcome: 'Incompatible' as const, sufficient: true, materialMismatch: true, loadedMaterial: 'PLA', requiredMaterial: 'PETG',
+      },
+    };
+    bulk(reviewed);
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge)
+      .mockResolvedValueOnce({ status: reviewed, nextJob, dispatchInitiated: true, filamentOverrideApplied: true });
+    const { client } = renderCard();
+    client.setQueryData(['printers'], [p]);
+    client.setQueryData(['printers', p.id], p);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    expect(within(dialog).getByText('PETG')).toBeInTheDocument();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledExactlyOnceWith(p.id, 'dispatch-1');
+    expect(client.getQueryData<Printer>(['printers', p.id])?.state).toBe('Idle');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(2, p.id, 'challenge-revision', true, 'job-revision', 'material-revision');
+    await waitFor(() => expect(client.getQueryData(['printers', p.id])).toMatchObject({ state: 'Starting...', jobName: 'gear.gcode' }));
+    expect(client.getQueryData(['printers'])).toEqual([expect.objectContaining({ id: p.id, state: 'Starting...' })]);
+  });
+
+  it('does not optimistically claim a job started while the backend is reconciling it', async () => {
+    const reviewed = status();
+    bulk(reviewed);
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce({
+      status: reviewed, nextJob: { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' },
+      dispatchInitiated: true, dispatchReconciliationPending: true,
     });
+    const { client } = renderCard();
+    client.setQueryData(['printers'], [p]);
+    client.setQueryData(['printers', p.id], p);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    expect(confirmAutoDispatchReady).toHaveBeenCalledExactlyOnceWith(p.id, 'dispatch-1');
+    expect(client.getQueryData(['printers', p.id])).toEqual(p);
+    expect(client.getQueryData(['printers'])).toEqual([p]);
+  });
 
-    await waitFor(() => {
-      expect(screen.getByText('Pending Ready')).toBeInTheDocument();
+  it('keeps recovery bound to the reviewed claim when fleet updates replace it while the dialog is open', async () => {
+    bulk(status({ state: 'Starting' }));
+    const snapshot: DispatchReconciliationSnapshot = {
+      reconciliation: { printerId: p.id, printerName: p.name, hasIndeterminateClaim: true, recoveryPermission: true,
+        dispatchAttemptId: 'original', claimRevision: 1, senderSettled: true }, etag: 'original-etag',
+    };
+    vi.mocked(apiClient.getDispatchReconciliation).mockResolvedValue(snapshot);
+    const { client } = renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: /Resolve Test Printer/ }));
+    const dialog = await screen.findByRole('dialog', { name: /can.t confirm whether Test Printer started this print/i });
+    const release = await within(dialog).findByRole('button', { name: 'Release printer' });
+    expect(release).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /I checked Test Printer/ }));
+    expect(release).toBeEnabled();
+    vi.mocked(apiClient.getDispatchReconciliation).mockResolvedValue({
+      etag: 'replacement-etag', reconciliation: { ...snapshot.reconciliation, dispatchAttemptId: 'replacement', claimRevision: 2 },
     });
-    expect(screen.getByRole('alert', { name: 'Bed clear confirmation required' })).toBeInTheDocument();
-    expect(screen.getByText('1 job queued')).toBeInTheDocument();
+    await act(() => client.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(p.id) }));
+    expect(await within(dialog).findByText(/is no longer waiting on this print/i)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Release printer' })).not.toBeInTheDocument();
+    expect(apiClient.recoverDispatchClaim).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep waiting' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });

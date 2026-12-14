@@ -4,7 +4,6 @@ import { MemoryRouter } from 'react-router';
 import { Toaster } from 'sonner';
 import { AuthContext } from '@/common/contexts/auth-context';
 import { DetailedPrinterCard } from '@/features/printers/components/DetailedPrinterCard';
-import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
 import { PrinterDetailsSidebar } from '@/features/printers/components/PrinterDetailsSidebar';
 import { client } from '@/services/api/httpClient';
 import { apiClient } from '@/services/api';
@@ -141,9 +140,6 @@ export function mountSensors(element: HTMLElement) {
                 backendCapabilities={{ ...capabilities, printerId: 'sensor-poc-sidebar' }} layout="content" onClose={() => {}} />}
           </section>
         ))}
-        {fixtureOptions.has('glyph-parity') && <section aria-label="compact" className="w-80">
-          <CompactPrinterCard printer={printer} backendCapabilities={capabilities} onExpand={() => {}} />
-        </section>}
         <div id="fixture-commands" className="basis-full flex flex-col text-xs" aria-label="Fixture commands" />
       </main>
       <Toaster theme="dark" />

@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import { toast } from 'sonner';
 import { PrinterImage } from '@/common/components/PrinterImage';
 import { Button } from '@/common/components/ui';
+import { useAuth } from '@/features/auth/hooks/useAuth';
 import { useStuckDispatchClaim } from '@/features/queue/hooks/useDispatchReconciliation';
 import { useAutoDispatchStatus, useSetAutoDispatchEnabled } from '../hooks/useAutoDispatch';
 import { useBedClearReadyFlow } from '../hooks/useBedClearReadyFlow';
@@ -34,6 +35,9 @@ const actionLabels = { service: 'Return to service', troubleshoot: 'Troubleshoot
 export const CompactPrinterCard = memo(function CompactPrinterCard({
   printer, backendCapabilities, onOpenFocus, onEdit, onToggleEnabled,
 }: CompactPrinterCardMemoProps) {
+  const { hasPermission } = useAuth();
+  const canConfirmBed = hasPermission('queue', 'acknowledge-bed-clear') && hasPermission('queue', 'start');
+  const canChangeDispatch = hasPermission('dispatch-settings', 'manage');
   const { data: dispatch } = useAutoDispatchStatus(printer.id);
   const setDispatch = useSetAutoDispatchEnabled();
   const ready = useBedClearReadyFlow(printer.id);
@@ -52,6 +56,8 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const live = !offline && !disabled;
   const printing = state.kind === 'printing';
   const complete = state.kind === 'pending-ready';
+  const activelyPrinting = live && printer.state?.toLowerCase() === 'printing';
+  const effectiveMonitoring = !activelyPrinting && monitoring?.state === 'monitoring' ? undefined : monitoring;
   const now = useClock(live);
   const gauges = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
   const progress = complete ? 100 : printing ? getProgressPercent(printer.progress) : null;
@@ -73,6 +79,7 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const cameraAvailable = live && !!(printer.cameraStreamUrl || printer.cameraSnapshotUrl);
   const slot: Slot = claim ? 'resolve' : disabled ? 'service' : offline || state.isFault ? 'troubleshoot'
     : event || monitoring?.state === 'misconfigured' ? 'review' : complete ? 'bed' : 'filament';
+  if (troubleshoot && slot !== 'troubleshoot') setTroubleshoot(false);
   const [held, setHeld] = useState<Slot | null>(null);
   const dwell = useRef({ pointer: false, focus: false });
   const shown = held ?? slot;
@@ -83,7 +90,7 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
     else if (!dwell.current.pointer && !dwell.current.focus) setHeld(null);
   }
   async function toggleDispatch() {
-    if (!dispatch?.dispatchStateETag || !dispatch.printerETag) return;
+    if (!canChangeDispatch || setDispatch.isPending || !dispatch?.dispatchStateETag || !dispatch.printerETag) return;
     try {
       await setDispatch.mutateAsync({ printerId: printer.id, enabled: !dispatch.enabled,
         dispatchStateETag: dispatch.dispatchStateETag, printerETag: dispatch.printerETag });
@@ -95,7 +102,7 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
     if (shown === 'service') void menu.toggleService?.();
     if (shown === 'troubleshoot') setTroubleshoot(true);
     if (shown === 'review') setReview(true);
-    if (shown === 'bed' && dispatch) void ready.confirmReady(dispatch, printer.name).catch(() => { /* Mutation reports the typed error. */ });
+    if (shown === 'bed' && canConfirmBed && dispatch) void ready.confirmReady(dispatch, printer.name).catch(() => { /* Mutation reports the typed error. */ });
   }
   const cameraReadout = live ? [
     position, left, ...gauges.filter(g => g.kind !== 'Chamber' && g.current !== null && g.state !== 'stale')
@@ -116,7 +123,7 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
             <span aria-hidden="true">{state.glyph} </span>{state.label}
           </span>
         </Link>
-        <FailureDetectionMonitoringBadge enabled={!!printer.obicoEnabled} status={monitoring} isPrinting={live && printer.state?.toLowerCase() === 'printing'}
+        <FailureDetectionMonitoringBadge enabled={!!(printer.obicoEnabled || printer.printGuardEnabled)} status={effectiveMonitoring} isPrinting={activelyPrinting}
           printerId={printer.id} printerName={printer.name} recentEvents={recentEvents} alwaysVisible size="touch" detailsOpen={review} onDetailsOpenChange={setReview} />
         <PrinterOverflowMenu printerId={printer.id} printerName={printer.name} items={menu.items} />
       </header>
@@ -139,7 +146,7 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
               {eta && <span className="inline-block text-xs text-pf-text-secondary">{eta}</span>}
               {detail && <p className="truncate text-xs text-pf-text-secondary" title={detail}>{detail}</p>}
               {queueCount > 1 && !complete && <p className="text-xs text-pf-text-secondary">{queue?.printingPosition ?? 1} of {queueCount}</p>}
-              <div className="mt-1 h-1 overflow-hidden rounded-full bg-pf-bg-2">
+              <div data-pf-progress-track className="mt-1 h-1 overflow-hidden rounded-full bg-pf-bg-2">
                 {progress !== null && <div role="progressbar" aria-label="Print progress" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}
                   className="h-full bg-pf-accent" style={{ width: `${progress}%` }} />}
               </div>
@@ -158,8 +165,11 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
           {shown === 'filament' ? <PrinterFilamentSummary printer={printer} /> : shown !== 'resolve' && (
             <Button size="sm" variant={shown === 'bed' ? 'success' : 'secondary'} className="min-h-11 max-w-full" explainedDisabled
               disabled={!!frozen || (shown === 'service' && (!menu.toggleService || menu.servicePending)) ||
-                (shown === 'bed' && (!dispatch || ready.confirmation.isPending || ready.markBedClear.isPending))}
-              title={frozen ?? (shown === 'service' && !menu.toggleService ? 'Printer administrator permission required' : undefined)}
+                (shown === 'bed' && (!canConfirmBed || !dispatch || ready.confirmation.isPending || ready.markBedClear.isPending))}
+              title={frozen ?? (shown === 'service' && !menu.toggleService ? 'Printer administrator permission required'
+                : shown === 'bed' && !canConfirmBed ? 'Bed-clear acknowledgement and start permissions required' : undefined)}
+              aria-haspopup={shown === 'troubleshoot' || shown === 'review' ? 'dialog' : undefined}
+              aria-expanded={shown === 'troubleshoot' ? troubleshoot : shown === 'review' ? review : undefined}
               aria-describedby={frozen ? `${printer.id}-slot-status` : undefined} onClick={invokeAction}>{actionLabels[shown]}</Button>
           )}
           <span className="sr-only" role="status" id={`${printer.id}-slot-status`}>{frozen}</span>
@@ -169,15 +179,15 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
           onClick={() => setCamera(v => !v)} aria-label={camera ? 'Hide camera preview' : 'Show camera preview'} aria-pressed={camera}
           iconCenter={<Camera className="size-4" />} />
         <Button size="sm" variant="ghost" className={clsx('size-11 shrink-0 p-0', dispatch?.enabled && 'text-pf-accent')}
-          onClick={toggleDispatch} disabled={setDispatch.isPending || !dispatch?.dispatchStateETag || !dispatch.printerETag} explainedDisabled
-          title={!dispatch?.dispatchStateETag || !dispatch.printerETag ? 'Waiting for auto-dispatch status' : undefined}
+          onClick={toggleDispatch} disabled={!canChangeDispatch || setDispatch.isPending || !dispatch?.dispatchStateETag || !dispatch.printerETag} explainedDisabled
+          title={!canChangeDispatch ? 'Dispatch settings permission required' : !dispatch?.dispatchStateETag || !dispatch.printerETag ? 'Waiting for auto-dispatch status' : undefined}
           aria-label={`Toggle auto-dispatch for ${printer.name}`} aria-pressed={dispatch?.enabled ?? false} iconCenter={<Zap className="size-4" fill={dispatch?.enabled ? 'currentColor' : 'none'} />} />
       </footer>
       {menu.dialogs}
       <PrinterTroubleshootingModal printer={printer} isOpen={troubleshoot} onClose={() => setTroubleshoot(false)} />
-      <FilamentOverrideModal isOpen={!!ready.challenge} filamentCheck={ready.challenge?.result.filamentCheck ?? null}
+      <FilamentOverrideModal isOpen={canConfirmBed && !!ready.challenge} filamentCheck={ready.challenge?.result.filamentCheck ?? null}
         isPending={ready.confirmation.isPending} onCancel={ready.cancelFilamentOverride}
-        onConfirm={() => ready.confirmFilamentOverride().catch(() => { /* Mutation reports the typed error. */ })} />
+        onConfirm={() => { if (canConfirmBed) void ready.confirmFilamentOverride().catch(() => { /* Mutation reports the typed error. */ }); }} />
     </article>
   );
 }, areCompactPrinterCardPropsEqual);
