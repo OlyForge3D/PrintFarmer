@@ -75,6 +75,33 @@ public sealed class MoonrakerSensorMapperTests
         sensor.Readings.Select(r => (r.Quantity, r.Value.IsBoolean ? (object?)r.Value.Boolean : r.Value.Number, r.Unit));
 
     [Fact]
+    public void Apply_SixMinutesOfPositionDeltas_SamplesSteadyHeatersWithoutRefreshingSafetyOrReplays()
+    {
+        var tracker = new MoonrakerSensorTracker();
+        tracker.Discover(AllObjects);
+        using JsonDocument snapshot = JsonDocument.Parse(FullStatus);
+        using JsonDocument delta = JsonDocument.Parse("""{"toolhead":{"position":[1,2,3,0]}}""");
+        tracker.Apply(snapshot.RootElement, T0, 100, subscriptionSnapshot: true);
+
+        for (int tick = 1; tick <= 1440; tick++)
+        {
+            double elapsed = tick * 0.25;
+            tracker.Apply(delta.RootElement, T0.AddSeconds(elapsed), 100 + elapsed);
+            if (tick % 20 is 0 or 19)
+            {
+                Assert.Equal(T0.AddSeconds(tick / 20 * 5), ById(tracker)["heater_bed"].LastUpdated);
+            }
+        }
+
+        Assert.Equal(T0, tracker.ReadScalar("heater_bed", "temperature").ObservedAtUtc);
+        Apply(tracker, """{"configfile":{"settings":{}}}""", T0.AddMinutes(8));
+        tracker.Apply(snapshot.RootElement, T0.AddMinutes(8), 100, subscriptionSnapshot: true);
+        Assert.Equal(T0.AddMinutes(6), ById(tracker)["heater_bed"].LastUpdated);
+        tracker.Apply(delta.RootElement, T0.AddMinutes(8), 465);
+        Assert.Equal(T0.AddSeconds(365), ById(tracker)["heater_bed"].LastUpdated);
+    }
+
+    [Fact]
     public void Snapshot_TargetAndHumidityDeltasDoNotRemeasureHeaters()
     {
         MoonrakerSensorTracker tracker = DiscoverAndApply();

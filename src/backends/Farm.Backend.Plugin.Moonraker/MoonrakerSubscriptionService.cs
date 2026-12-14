@@ -1409,7 +1409,9 @@ public sealed class MoonrakerSubscriptionService(
                     null,
                     null,
                     originWatermark,
-                    ct);
+                    ct,
+                    res.TryGetProperty("eventtime", out JsonElement time) ? ReadEventTime(time) : null,
+                    subscriptionSnapshot: true);
             }
 
             // Reset parse error count on successful (non-error) JSON-RPC response
@@ -1468,7 +1470,8 @@ public sealed class MoonrakerSubscriptionService(
                         null,
                         null,
                         originWatermark,
-                        ct);
+                        ct,
+                        p.GetArrayLength() > 1 ? ReadEventTime(p[1]) : null);
                 }
 
                 break;
@@ -1506,6 +1509,10 @@ public sealed class MoonrakerSubscriptionService(
         }
     }
 
+    private static double? ReadEventTime(JsonElement element) =>
+        element.ValueKind == JsonValueKind.Number && element.TryGetDouble(out double time) && double.IsFinite(time) && time >= 0
+            ? time : null;
+
     /// <summary>
     /// Processes a status update from Moonraker containing incremental printer state changes.
     /// Dispatches to specific handlers for toolhead, extruder, bed, and state updates.
@@ -1519,6 +1526,8 @@ public sealed class MoonrakerSubscriptionService(
     /// <param name="thumbnailUrl">The thumbnail URL from printer configuration.</param>
     /// <param name="originWatermark">Watermark captured before receiving the status.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <param name="eventTime">Monotonic Klipper subscription time, if reported.</param>
+    /// <param name="subscriptionSnapshot">Whether this is the initial subscription acknowledgement.</param>
     internal async Task ProcessStatusUpdateAsync(
         JsonElement statusObj,
         Guid printerId,
@@ -1527,7 +1536,9 @@ public sealed class MoonrakerSubscriptionService(
         string? cameraStreamUrl,
         string? thumbnailUrl,
         long? originWatermark,
-        CancellationToken ct)
+        CancellationToken ct,
+        double? eventTime = null,
+        bool subscriptionSnapshot = false)
     {
         DateTime temperatureObservedAtUtc = DateTime.UtcNow;
 
@@ -1622,11 +1633,15 @@ public sealed class MoonrakerSubscriptionService(
             await EmitPrintObjectsIfChangedAsync(printerId, state, state.JobName, ct);
         }
 
-        _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc);
         if (resolvedReady == false ||
             (_klippyReadyState.TryGetValue(printerId, out bool currentReady) && !currentReady))
         {
+            _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc);
             _ = state.Sensors.MarkAllUnavailable();
+        }
+        else
+        {
+            _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc, eventTime, subscriptionSnapshot);
         }
 
         SyncPrimaryHeaterReadings(state);
@@ -1914,7 +1929,7 @@ public sealed class MoonrakerSubscriptionService(
         state.ActiveExtruderId = state.Sensors.ActiveExtruderId;
         (state.HotendTemp, state.HotendTempObservedAtUtc) = state.Sensors.ReadScalar(state.ActiveExtruderId, "temperature");
         (state.HotendTarget, state.HotendTargetObservedAtUtc) = state.Sensors.ReadScalar(state.ActiveExtruderId, "target");
-        (state.BedTemp, state.BedTempObservedAtUtc) = state.Sensors.ReadScalar(MoonrakerSensorMapper.HeaterBed, "temperature");
+        state.BedTemp = state.Sensors.ReadScalar(MoonrakerSensorMapper.HeaterBed, "temperature").Value;
         state.BedTarget = state.Sensors.ReadScalar(MoonrakerSensorMapper.HeaterBed, "target").Value;
     }
 
@@ -3315,6 +3330,8 @@ public sealed class MoonrakerSubscriptionService(
 
             // Complete sensor snapshot (issue #3407): sensor-only notifications reach clients too.
             IReadOnlyList<PrinterSensorDto> sensors = state.Sensors.Snapshot();
+            DateTime? hotendObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(sensors, state.ActiveExtruderId, state.HotendTemp);
+            DateTime? bedObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(sensors, MoonrakerSensorMapper.HeaterBed, state.BedTemp);
             (double? speedFactor, double? flowFactor) = state.ReadRuntimeFactors();
 
             // Build MMU status if detected
@@ -3358,8 +3375,8 @@ public sealed class MoonrakerSubscriptionService(
                 Y: state.Y,
                 Z: state.Z,
                 HotendTemp: state.HotendTemp,
-                HotendObservedAtUtc: state.HotendTempObservedAtUtc,
-                BedObservedAtUtc: state.BedTempObservedAtUtc,
+                HotendObservedAtUtc: hotendObservedAtUtc,
+                BedObservedAtUtc: bedObservedAtUtc,
                 BedTemp: state.BedTemp,
                 HotendTarget: state.HotendTarget,
                 BedTarget: state.BedTarget,
@@ -3404,8 +3421,8 @@ public sealed class MoonrakerSubscriptionService(
                 Y: state.Y,
                 Z: state.Z,
                 HotendTemp: state.HotendTemp,
-                HotendObservedAtUtc: state.HotendTempObservedAtUtc,
-                BedObservedAtUtc: state.BedTempObservedAtUtc,
+                HotendObservedAtUtc: hotendObservedAtUtc,
+                BedObservedAtUtc: bedObservedAtUtc,
                 BedTemp: state.BedTemp,
                 HotendTarget: state.HotendTarget,
                 BedTarget: state.BedTarget,
