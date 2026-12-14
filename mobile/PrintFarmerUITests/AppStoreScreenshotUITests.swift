@@ -1200,6 +1200,22 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try capture("12-server-editor")
     }
 
+    func testServerEditorCancelAtLargestText() throws {
+        app.launchArguments.removeAll {
+            $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL"
+        }
+        relaunchAppForTest(additionalArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.manageServers"])
+        try tapRequired(app.navigationBars["Servers"].buttons["Add Server"])
+        try require(app.textFields["serverURLField"])
+        let cancel = app.buttons["serverEditor.cancel"]
+        try tapRequired(cancel)
+        try require(app.navigationBars["Servers"])
+    }
+
     func testCaptureAddSpool() throws {
         try openFilament()
         try tapRequired(app.buttons["inventory.addSpool"])

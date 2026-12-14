@@ -282,6 +282,18 @@ struct ServerEditorView: View {
 
     var body: some View {
         Form {
+            if showsCancel && dynamicTypeSize.isAccessibilitySize {
+                Section {
+                    Button { dismiss() } label: {
+                        Text("Cancel")
+                            .font(.body)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.pfTextPrimary)
+                    .accessibilityIdentifier("serverEditor.cancel")
+                }
+            }
             if showsIntroduction {
                 Section {
                     VStack(spacing: 8) {
@@ -429,7 +441,7 @@ struct ServerEditorView: View {
         .navigationTitle(showsNavigationTitle ? title : "")
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
         .toolbar {
-            if showsCancel {
+            if showsCancel && !dynamicTypeSize.isAccessibilitySize {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
                         Text("Cancel")
