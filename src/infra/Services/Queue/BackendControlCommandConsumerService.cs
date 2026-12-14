@@ -26,6 +26,9 @@ public sealed class BackendControlCommandConsumerService(
 
     public const string EventType = "PrintFarmer.Queue.BackendControlCommand.v1";
 
+    // Receipts can only be observed. They cannot be picked up by the hardware sender.
+    public const string ObservationEventType = "PrintFarmer.Queue.OperatorControlObservation.v1";
+
     /// <summary>
     /// Dead-letter code for a lifecycle command that timed out waiting for another command's
     /// printer barrier. It never reached hardware, so it does not block reissue.
@@ -72,7 +75,7 @@ public sealed class BackendControlCommandConsumerService(
         List<Guid> stale = await db.QueueDispatchOutbox
             .AsNoTracking()
             .Where(command =>
-                command.EventType == EventType &&
+                (command.EventType == EventType || command.EventType == ObservationEventType) &&
                 command.Status == QueueOutboxEventStatus.Processing &&
                 command.LastAttemptedAtUtc < cutoff)
             .Select(command => command.Id)
@@ -352,9 +355,16 @@ public sealed class BackendControlCommandConsumerService(
         if (!payload.AttemptId.HasValue ||
             dispatchState.ActiveJobId != payload.JobId ||
             dispatchState.ActiveDispatchAttemptId != payload.AttemptId ||
-            dispatchState.PhysicalControlCommandId != commandId ||
-            dispatchState.PhysicalControlAttemptId != payload.AttemptId)
+            !MatchesControlOwner(dispatchState, command, payload) ||
+            job.AssignedPrinterId != payload.PrinterId ||
+            !job.Status.OccupiesPrinter())
         {
+            if (dispatchState.PhysicalControlCommandId == command.Id &&
+                dispatchState.PhysicalControlAttemptId == payload.AttemptId)
+            {
+                ClearPhysicalBarrier(dispatchState);
+            }
+
             command.Status = QueueOutboxEventStatus.DeadLettered;
             command.FailureCode = "control_attempt_fence_conflict";
             command.LastError = "The active dispatch attempt changed before control completion.";
@@ -365,7 +375,22 @@ public sealed class BackendControlCommandConsumerService(
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
-        DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+        await ApplyTransitionAsync(db, allocator, command, job, dispatchState, payload, _timeProvider, ct);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+    }
+
+    internal static async Task ApplyTransitionAsync(
+        AppDbContext db,
+        IDbOutboxSequenceAllocator allocator,
+        QueueDispatchOutbox command,
+        PrintJob job,
+        PrinterDispatchState dispatchState,
+        BackendControlPayload payload,
+        TimeProvider clock,
+        CancellationToken ct)
+    {
+        DateTime now = clock.GetUtcNow().UtcDateTime;
         PrintJobStatus fromStatus = job.Status;
         bool pause = string.Equals(payload.Operation, "pause", StringComparison.Ordinal);
         bool resume = string.Equals(payload.Operation, "resume", StringComparison.Ordinal);
@@ -390,12 +415,17 @@ public sealed class BackendControlCommandConsumerService(
             ClearAcknowledgement(dispatchState);
         }
 
-        ClearPhysicalBarrier(dispatchState);
+        // Interactive controls don't own a physical barrier. Never release another sender's lease.
+        if (dispatchState.PhysicalControlCommandId == command.Id)
+        {
+            ClearPhysicalBarrier(dispatchState);
+        }
+
+        dispatchState.Revision++;
 
         if (payload.AttemptId.HasValue)
         {
-            QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts
-                .FirstOrDefaultAsync(candidate => candidate.Id == payload.AttemptId.Value, ct);
+            QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct);
             if (attempt is not null)
             {
                 if (terminalControl)
@@ -422,7 +452,7 @@ public sealed class BackendControlCommandConsumerService(
             ToState = job.Status.ToString(),
             TransitionedAtUtc = now,
             CreatedAt = now,
-            Notes = $"Durable hardware {payload.Operation} accepted",
+            Notes = $"Hardware {payload.Operation} accepted",
         });
         string auditOperation = payload.Operation switch
         {
@@ -443,7 +473,8 @@ public sealed class BackendControlCommandConsumerService(
             dispatchAttemptId: payload.AttemptId,
             jobRowVersion: job.RowVersion,
             dispatchStateRowVersion: dispatchState.RowVersion,
-            detail: new { commandId });
+            detail: new { commandId = command.Id, payload.RequestedJobId, payload.Operation },
+            timeProvider: clock);
         string lifecycleEventType = payload.Operation switch
         {
             "pause" => QueueLifecycleEventWriter.EventTypeJobPaused,
@@ -467,9 +498,8 @@ public sealed class BackendControlCommandConsumerService(
                 job.Status.ToString(),
                 job.JobKind?.ToString() ?? nameof(JobKind.Standard),
                 payload.Operation == "cancel" ? "job_cancelled" : null),
-            ct);
-        await db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+            timeProvider: clock,
+            ct: ct);
     }
 
     private async Task ApplyRejectedAsync(
@@ -493,7 +523,7 @@ public sealed class BackendControlCommandConsumerService(
         PrinterDispatchState? dispatchState = await db.PrinterDispatchStates
             .FirstOrDefaultAsync(candidate => candidate.PrinterId == payload.PrinterId, ct);
         if (dispatchState?.PhysicalControlCommandId == commandId &&
-            dispatchState.ActiveDispatchAttemptId == payload.AttemptId)
+            dispatchState.PhysicalControlAttemptId == payload.AttemptId)
         {
             ClearPhysicalBarrier(dispatchState);
         }
@@ -669,8 +699,7 @@ public sealed class BackendControlCommandConsumerService(
                     ct);
             if (state?.ActiveJobId != payload.JobId ||
                 state.ActiveDispatchAttemptId != payload.AttemptId ||
-                state.PhysicalControlCommandId != commandId ||
-                state.PhysicalControlAttemptId != payload.AttemptId)
+                !MatchesControlOwner(state, command, payload))
             {
                 await ApplyRejectedAsync(
                     commandId,
@@ -679,6 +708,27 @@ public sealed class BackendControlCommandConsumerService(
                     "The active dispatch ownership changed before reconciliation.",
                     ct);
                 return;
+            }
+
+            if (command.EventType == ObservationEventType)
+            {
+                if (state.PhysicalControlCommandId == payload.AttemptId && state.PhysicalControlOperation == "start")
+                {
+                    // A still-live sender could start the print after an idle observation.
+                    return;
+                }
+
+                // A concurrent start can learn the exact backend identity after the operator clicked.
+                QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.AsNoTracking()
+                    .SingleOrDefaultAsync(a => a.Id == payload.AttemptId, ct);
+                if (attempt is not null)
+                {
+                    payload = payload with
+                    {
+                        BackendJobId = payload.BackendJobId ?? attempt.BackendJobId,
+                        BackendFileIdentity = payload.BackendFileIdentity ?? attempt.BackendFileIdentity ?? attempt.BackendFileName,
+                    };
+                }
             }
         }
 
@@ -853,7 +903,11 @@ public sealed class BackendControlCommandConsumerService(
         state.AcknowledgedPrinterConfigRevision = null;
     }
 
-    private sealed record BackendControlPayload(
+    private static bool MatchesControlOwner(PrinterDispatchState state, QueueDispatchOutbox command, BackendControlPayload payload) =>
+        command.EventType == ObservationEventType ||
+        (state.PhysicalControlCommandId == command.Id && state.PhysicalControlAttemptId == payload.AttemptId);
+
+    internal sealed record BackendControlPayload(
         Guid JobId,
         Guid PrinterId,
         Guid? AttemptId,
@@ -861,5 +915,6 @@ public sealed class BackendControlCommandConsumerService(
         string? BackendFileIdentity,
         string? BackendIdentity,
         string Operation,
-        string ActorSubject);
+        string ActorSubject,
+        Guid? RequestedJobId = null);
 }

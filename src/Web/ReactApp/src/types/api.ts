@@ -2798,6 +2798,11 @@ export interface CommandResult {
   message?: string;
 }
 
+export interface ActiveJobCommandResult extends CommandResult {
+  jobId: string;
+  status: 'accepted';
+}
+
 export interface PrintJobObjectDto {
   name: string;
   isExcluded: boolean;

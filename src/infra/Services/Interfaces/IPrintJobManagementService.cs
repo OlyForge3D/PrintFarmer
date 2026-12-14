@@ -268,6 +268,13 @@ public interface IPrintJobManagementService
         string? ifMatchJobRowVersion,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Cancel a queue entry only. Never enqueue a hardware command if it started concurrently.</summary>
+    Task CancelWaitingJobAsync(
+        string jobId,
+        string userId,
+        string? ifMatchJobRowVersion,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Abort the current print attempt but keep the job in the queue.
     /// </summary>

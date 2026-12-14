@@ -2548,11 +2548,26 @@ public class PrintJobManagementService(
         await CancelJobAsync(jobId, userId, ifMatchJobRowVersion: null, cancellationToken);
 
     /// <inheritdoc />
-    public async Task CancelJobAsync(
+    public Task CancelJobAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        CancelJobCoreAsync(jobId, userId, ifMatchJobRowVersion, queueOnly: false, cancellationToken);
+
+    public Task CancelWaitingJobAsync(
+        string jobId,
+        string userId,
+        string? ifMatchJobRowVersion,
+        CancellationToken cancellationToken = default) =>
+        CancelJobCoreAsync(jobId, userId, ifMatchJobRowVersion, queueOnly: true, cancellationToken);
+
+    private async Task CancelJobCoreAsync(
+        string jobId,
+        string userId,
+        string? ifMatchJobRowVersion,
+        bool queueOnly,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -2576,6 +2591,11 @@ public class PrintJobManagementService(
             if ((job.Status == PrintJobStatus.Printing || job.Status == PrintJobStatus.Paused || job.Status == PrintJobStatus.Starting)
                 && job.AssignedPrinterId.HasValue)
             {
+                if (queueOnly)
+                {
+                    throw new QueueSemanticConflictException("The job started. Refresh the queue before cancelling the print.");
+                }
+
                 if (_appDbContext is null)
                 {
                     throw new InvalidOperationException(
@@ -2847,7 +2867,7 @@ public class PrintJobManagementService(
                 {
                     string? etag = null;
                     _ = jobEtags?.TryGetValue(jobId, out etag);
-                    await CancelJobAsync(jobId, userId, etag, cancellationToken);
+                    await CancelWaitingJobAsync(jobId, userId, etag, cancellationToken);
                     result.SuccessfulCount++;
                 }
                 catch (Exception ex) when (ex is not QueuePreconditionRequiredException and

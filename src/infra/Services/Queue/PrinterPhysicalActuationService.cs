@@ -41,8 +41,7 @@ public sealed record PrinterActuationResult(
 
 /// <summary>
 /// Enforces the physical-actuation resource/attempt matrix and owns the durable physical-I/O
-/// barrier. Direct idle-only controls acquire a barrier before network I/O. Active lifecycle
-/// controls are queued with the exact active attempt and executed by the durable consumer.
+/// barrier. Operator print controls use <see cref="OperatorPrintControlService"/> instead.
 /// </summary>
 public interface IPrinterPhysicalActuationService
 {
@@ -71,12 +70,6 @@ public interface IPrinterPhysicalActuationService
     Task MarkDirectUnknownAsync(
         PrinterActuationLease lease,
         string failureCode,
-        CancellationToken ct = default);
-
-    Task<PrinterActuationResult> QueueLifecycleAsync(
-        Guid printerId,
-        string actorSubject,
-        string operation,
         CancellationToken ct = default);
 }
 
@@ -315,7 +308,7 @@ public sealed class PrinterPhysicalActuationService(
             : null;
         if (attempt is null)
         {
-            attempt = await CreateLegacyAttemptAsync(activeJob, state, actorSubject, ct);
+            attempt = await CreateLegacyAttemptAsync(_db, activeJob, state, actorSubject, _timeProvider.GetUtcNow().UtcDateTime, ct);
         }
 
         Guid attemptId = attempt.Id;
@@ -451,186 +444,6 @@ public sealed class PrinterPhysicalActuationService(
             retainBarrier: lease.AttemptId.HasValue || !PrinterDirectControl.IsInteractive(lease.Operation),
             ct);
 
-    /// <inheritdoc />
-    public async Task<PrinterActuationResult> QueueLifecycleAsync(
-        Guid printerId,
-        string actorSubject,
-        string operation,
-        CancellationToken ct = default)
-    {
-        if (operation is not ("pause" or "resume" or "cancel" or "abort" or "emergencystop"))
-        {
-            throw new ArgumentOutOfRangeException(nameof(operation), operation, "Unsupported lifecycle control.");
-        }
-
-        if (!await _resourceAuthorization.CanActorAccessPrinterAsync(
-                actorSubject,
-                printerId,
-                PrinterGroupAccessLevel.Submit,
-                ct))
-        {
-            await WriteDeniedAsync(
-                printerId,
-                actorSubject,
-                operation,
-                "printer_not_found",
-                ct);
-            return Denied(PrinterActuationResultCode.PrinterNotFound, "The printer was not found.");
-        }
-
-        PrinterDispatchState? state = await _db.PrinterDispatchStates
-            .SingleOrDefaultAsync(candidate => candidate.PrinterId == printerId, ct);
-        bool canQueueBehindStart =
-            state?.PhysicalControlCommandId.HasValue == true &&
-            string.Equals(
-                state.PhysicalControlOperation,
-                "start",
-                StringComparison.Ordinal) &&
-            operation is "cancel" or "abort" or "emergencystop";
-        if (state is null ||
-            (state.PhysicalControlCommandId.HasValue && !canQueueBehindStart))
-        {
-            PrinterActuationResultCode code = state is null
-                ? PrinterActuationResultCode.PrinterNotFound
-                : PrinterActuationResultCode.FenceConflict;
-            string detail = state is null
-                ? "The printer dispatch state was not found."
-                : "Another physical operation owns the printer barrier.";
-            return Denied(code, detail);
-        }
-
-        PrintJob? activeJob = state.ActiveJobId.HasValue
-            ? await _db.PrintJobs.SingleOrDefaultAsync(
-                candidate => candidate.Id == state.ActiveJobId.Value,
-                ct)
-            : await _db.PrintJobs
-                .WhereOccupiesPrinter()
-                .Where(job => job.AssignedPrinterId == printerId)
-                .OrderBy(job => job.ActualStartTime)
-                .ThenBy(job => job.Id)
-                .FirstOrDefaultAsync(ct);
-        if (activeJob is null)
-        {
-            await WriteDeniedAsync(
-                printerId,
-                actorSubject,
-                operation,
-                "no_active_dispatch",
-                ct,
-                state);
-            return Denied(
-                PrinterActuationResultCode.PrinterBusy,
-                "No active print is available for this lifecycle operation.");
-        }
-
-        QueueDispatchAttempt? attempt = state.ActiveDispatchAttemptId.HasValue
-            ? await _db.QueueDispatchAttempts.SingleOrDefaultAsync(
-                candidate =>
-                    candidate.Id == state.ActiveDispatchAttemptId.Value &&
-                    candidate.PrintJobId == activeJob.Id,
-                ct)
-            : null;
-        if (attempt is null)
-        {
-            attempt = await CreateLegacyAttemptAsync(activeJob, state, actorSubject, ct);
-        }
-
-        bool outstanding = await _db.QueueDispatchOutbox
-            .AsNoTracking()
-            .AnyAsync(
-                command =>
-                    command.EventType == BackendControlCommandConsumerService.EventType &&
-                    command.AttemptId == attempt.Id &&
-                    (command.Status == QueueOutboxEventStatus.Pending ||
-                     command.Status == QueueOutboxEventStatus.Processing ||
-                     (command.Status == QueueOutboxEventStatus.DeadLettered &&
-                      command.FailureCode == "manual_control_reconciliation_required")),
-                ct);
-        if (outstanding)
-        {
-            return Denied(
-                PrinterActuationResultCode.FenceConflict,
-                "A lifecycle command already owns this dispatch attempt.");
-        }
-
-        Guid commandId = Guid.NewGuid();
-        DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
-        await using QueueOutboxTransactionScope transaction =
-            await QueueOutboxTransactionScope.BeginAsync(_db, ct);
-        var command = new QueueDispatchOutbox
-        {
-            Id = commandId,
-            Sequence = await _sequenceAllocator.AllocateAsync(_db, ct),
-            AggregateType = nameof(PrintJob),
-            AggregateId = activeJob.Id,
-            AggregateRowVersion = activeJob.RowVersion,
-            PrinterId = printerId,
-            ProjectId = activeJob.CalibrationProjectId ?? activeJob.ProjectId,
-            CalibrationAttemptId = activeJob.CalibrationAttemptId,
-            JobStatus = activeJob.Status.ToString(),
-            JobKind = activeJob.JobKind?.ToString() ?? nameof(JobKind.Standard),
-            DispatchStateRowVersion = state.RowVersion,
-            AttemptId = attempt.Id,
-            AttemptNumber = attempt.AttemptNumber,
-            AttemptOutcome = attempt.Outcome.ToString(),
-            EventType = BackendControlCommandConsumerService.EventType,
-            SchemaVersion = QueueEventSchemaVersions.Current,
-            PayloadJson = JsonSerializer.Serialize(new
-            {
-                jobId = activeJob.Id,
-                printerId,
-                attemptId = attempt.Id,
-                backendJobId = attempt.BackendJobId,
-                backendFileIdentity = attempt.BackendFileIdentity ?? attempt.BackendFileName,
-                operation,
-                actorSubject,
-            }),
-            Status = QueueOutboxEventStatus.Pending,
-            CreatedAtUtc = now,
-        };
-        _db.QueueDispatchOutbox.Add(command);
-        if (!state.PhysicalControlCommandId.HasValue)
-        {
-            state.PhysicalControlCommandId = commandId;
-            state.PhysicalControlAttemptId = attempt.Id;
-            state.PhysicalControlOperation = operation;
-            state.PhysicalControlActorSubject = actorSubject;
-            state.PhysicalControlStartedAtUtc = null;
-            state.PhysicalControlRequiresReconciliation = false;
-        }
-
-        _ = QueueAuditWriter.Add(
-            _db,
-            actorSubject,
-            AuditOperation(operation),
-            QueueAuditOutcomes.Success,
-            nameof(PrintJob),
-            resourceId: activeJob.Id,
-            printerId: printerId,
-            printJobId: activeJob.Id,
-            dispatchAttemptId: attempt.Id,
-            jobRowVersion: activeJob.RowVersion,
-            dispatchStateRowVersion: state.RowVersion,
-            detail: new { commandId, operation, commandQueued = true },
-            timeProvider: _timeProvider);
-
-        try
-        {
-            await _db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return Denied(
-                PrinterActuationResultCode.ConcurrencyConflict,
-                "The active dispatch changed concurrently.");
-        }
-
-        return new PrinterActuationResult(
-            PrinterActuationResultCode.Accepted,
-            CommandId: commandId);
-    }
-
     private async Task CompleteDirectCoreAsync(
         PrinterActuationLease lease,
         string outcome,
@@ -699,22 +512,23 @@ public sealed class PrinterPhysicalActuationService(
         await transaction.CommitAsync(ct);
     }
 
-    private async Task<QueueDispatchAttempt> CreateLegacyAttemptAsync(
+    internal static async Task<QueueDispatchAttempt> CreateLegacyAttemptAsync(
+        AppDbContext db,
         PrintJob job,
         PrinterDispatchState state,
         string actorSubject,
+        DateTime now,
         CancellationToken ct)
     {
-        int attemptNumber = await _db.QueueDispatchAttempts
+        int attemptNumber = await db.QueueDispatchAttempts
             .CountAsync(candidate => candidate.PrintJobId == job.Id, ct) + 1;
         Guid attemptId = Guid.NewGuid();
-        DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         var attempt = new QueueDispatchAttempt
         {
             Id = attemptId,
             PrintJobId = job.Id,
             PrinterId = state.PrinterId,
-            PrinterConfigRevision = await _db.Printers
+            PrinterConfigRevision = await db.Printers
                 .Where(printer => printer.Id == state.PrinterId)
                 .Select(printer => printer.ConfigurationRevision)
                 .SingleAsync(ct),
@@ -733,7 +547,7 @@ public sealed class PrinterPhysicalActuationService(
             DispatchStateRowVersionAtClaim = state.RowVersion,
             UpdatedAtUtc = now,
         };
-        _db.QueueDispatchAttempts.Add(attempt);
+        db.QueueDispatchAttempts.Add(attempt);
         state.ActiveJobId = job.Id;
         state.ActiveDispatchAttemptId = attempt.Id;
         return attempt;

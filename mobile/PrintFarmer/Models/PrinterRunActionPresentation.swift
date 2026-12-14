@@ -17,6 +17,62 @@ public enum PrinterRunActionKind: String, CaseIterable, Sendable, Equatable, Has
     case emergencyStop
 }
 
+/// Keep overlapping replies separate. A later tap must not consume another
+/// command's pending state or replace its still-relevant outcome.
+struct PrintControlState {
+    private(set) var pendingKinds: Set<PrinterRunActionKind> = []
+    private(set) var feedback: [PrintControlFeedback] = []
+
+    mutating func begin(_ kind: PrinterRunActionKind) -> Bool {
+        guard !pendingKinds.contains(kind) else { return false }
+        if pendingKinds.isEmpty && kind != .emergencyStop {
+            feedback.removeAll()
+        } else {
+            feedback.removeAll { $0.kind == kind }
+        }
+        pendingKinds.insert(kind)
+        return true
+    }
+
+    mutating func finish(_ kind: PrinterRunActionKind, feedback response: PrintControlFeedback? = nil) {
+        pendingKinds.remove(kind)
+        if let response { feedback.append(response) }
+    }
+}
+
+struct PrintControlFeedback {
+    let kind: PrinterRunActionKind
+    let accepted: Bool
+    let message: String
+
+    init(_ kind: PrinterRunActionKind, printerName: String?, result: Result<CommandResult, Error>) {
+        self.kind = kind
+        let name = printerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let printer = name.isEmpty || UUID(uuidString: name) != nil ? "the printer" : name
+        let action = kind == .cancel ? "cancellation" : kind.rawValue
+        let rejected = "The \(action) request was rejected on \(printer). Check the printer before retrying."
+        switch result {
+        case .success(let response):
+            accepted = response.success
+            message = response.success
+                ? "\(PrinterRunActionLabels.title(for: kind)) request accepted for \(printer). Check the printer to confirm."
+                : rejected
+        case .failure(let error):
+            accepted = false
+            switch error as? NetworkError {
+            case .serverError(502), .serverErrorMessage(502, _):
+                message = rejected
+            case .notFound, .forbidden, .unauthorized:
+                message = "Couldn’t send the \(action) request to \(printer). Refresh and check printer access."
+            case .preconditionRequired, .preconditionFailed, .conflict:
+                message = "Couldn’t send the \(action) request to \(printer). Refresh and review the current print."
+            default:
+                message = "Couldn’t confirm \(action) on \(printer). Check the printer before retrying."
+            }
+        }
+    }
+}
+
 // MARK: - Descriptor
 
 /// Immutable per-action presentation the host supplies to `PrinterRunActionBar`.

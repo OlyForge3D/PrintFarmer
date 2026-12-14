@@ -371,9 +371,20 @@ A full-width, solid red **Emergency Stop** with a white icon and label stays
 above the selector on both pages,
 with confirmation, its own pending guard, and an offline explanation. It never
 requires a timed hold and is not disabled by an unrelated pending command.
-Pause/Resume/Cancel/Stop stay with **Current Job** on Status. Camera/live view,
-queue, history, maintenance, Mainsail, auto-dispatch, failure detection,
-NFC and spool assignment/Eject utilities remain available under their existing gates.
+On Status, **Pause**, **Resume** and confirmed **Cancel** control a running
+print even when the printer is Out of Service. Active job details offer
+**Pause**, **Resume** and **Abort**. Each command waits only for its own
+response, so another pending request does not block cancellation. The app
+sends these controls directly for signed-in users on visible printers,
+without checking queue permissions or replaying a request. Acceptance
+does not confirm physical completion. If the result is unknown, check the
+printer before retrying. Waiting-job cancellation sends the reviewed
+revision in `If-Match` and `X-Queue-Only: true` so it cannot stop a print
+that started after review.
+
+Camera/live view, queue, history, maintenance, Mainsail, auto-dispatch,
+failure detection, NFC and spool assignment/Eject utilities remain available
+under their existing gates.
 
 ### Native control transport contract
 

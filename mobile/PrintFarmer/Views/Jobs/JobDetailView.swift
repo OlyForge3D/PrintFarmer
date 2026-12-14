@@ -96,6 +96,7 @@ struct JobDetailView: View {
                 if viewModel.hasAnyAction {
                     actionSection(job)
                 }
+                PrintControlFeedbackView(feedback: viewModel.printControls.feedback)
             }
             .padding()
         }
@@ -288,6 +289,7 @@ struct JobDetailView: View {
                         .fontWeight(.semibold)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(viewModel.isPerformingAction)
             }
 
             // Printing: Pause + Abort side-by-side
@@ -303,6 +305,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfWarningFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.pause))
 
                     Button(role: .destructive) {
                         let task = Task { await viewModel.abortJob() }
@@ -313,6 +316,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.cancel))
                 }
             } else {
                 if viewModel.canPause {
@@ -326,6 +330,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfWarningFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.pause))
                 }
             }
 
@@ -341,6 +346,7 @@ struct JobDetailView: View {
                             .fontWeight(.semibold)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.resume))
 
                     Button(role: .destructive) {
                         let task = Task { await viewModel.abortJob() }
@@ -351,6 +357,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.cancel))
                 }
             } else {
                 if viewModel.canResume {
@@ -363,6 +370,7 @@ struct JobDetailView: View {
                             .fontWeight(.semibold)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.resume))
                 }
 
                 if viewModel.canAbort {
@@ -375,6 +383,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.cancel))
                 }
             }
 
@@ -386,9 +395,9 @@ struct JobDetailView: View {
                         .fullWidthActionButton()
                 }
                 .buttonStyle(.bordered)
+                .disabled(viewModel.isPerformingAction)
             }
         }
-        .disabled(viewModel.isPerformingAction)
     }
 
     // MARK: - Helpers

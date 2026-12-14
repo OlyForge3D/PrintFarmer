@@ -365,17 +365,21 @@ final class JobListViewModel {
     }
 
     func abortJob(id: UUID) async {
-        guard let jobService, isViewActive else { return }
-        guard let rowVersion = reviewedRowVersion(for: id) else {
-            errorMessage = "Refresh and review this job before aborting it."
-            return
-        }
+        guard let jobService, isViewActive,
+              let job = activeJobs.first(where: { $0.job.jobUUID == id })?.job else { return }
+        let result: Result<CommandResult, Error>
         do {
-            try await jobService.abort(id: id, reviewedRowVersion: rowVersion)
-            await loadJobs()
+            result = .success(try await jobService.abort(id: id))
         } catch {
-            guard isViewActive else { return }
-            await handleActionError(error)
+            result = .failure(error)
+        }
+        guard isViewActive, let current = self.jobService,
+              (current as AnyObject) === (jobService as AnyObject) else { return }
+        let feedback = PrintControlFeedback(.cancel, printerName: job.printerName, result: result)
+        if feedback.accepted {
+            await loadJobs()
+        } else {
+            errorMessage = feedback.message
         }
     }
 

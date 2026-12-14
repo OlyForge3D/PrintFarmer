@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { useSearchParams, useParams, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { PageTemplate } from "@/common/components/PageTemplate";
 import { Alert } from "@/common/components/ui/Alert";
 import { ConfirmationModal } from "@/common/components/modals/ConfirmationModal";
@@ -38,6 +39,8 @@ import {
   mutationErrorMessage,
   mutationErrorStatus,
 } from "@/common/utils/mutationError";
+import { controlPrinterName, printControlAccepted, printControlFailure } from "@/common/utils/print-control-feedback";
+import { isPrinterOccupyingState } from "@/common/utils/printerStateDisplay";
 import { queueSummariesFleetQueryKey } from "@/features/printers/hooks/useQueueSummariesFleet";
 import { stableBedClearIdempotencyKey } from "@/features/printers/utils/bedClearIdempotencyKey";
 import { acknowledgeBedClearAndStart } from "@/services/api/autoDispatchApi";
@@ -59,6 +62,20 @@ interface DispatchTarget {
   jobName?: string;
   printerId?: string;
   printerName?: string;
+}
+
+interface ActiveJobTarget {
+  jobId: string;
+  printerName: string;
+  printerId?: string;
+}
+
+type CancelTarget = ActiveJobTarget | { jobId: string; rowVersion: string };
+
+function activeJobTarget(entry?: QueuedPrintJobWithFileMetaDto): ActiveJobTarget | undefined {
+  if (!entry || !isPrinterOccupyingState(entry.job.status)) return undefined;
+  const printerId = entry.job.assignedPrinterId ?? entry.assignedPrinter?.id;
+  return { jobId: entry.job.id, printerId, printerName: controlPrinterName(entry.assignedPrinter?.name, printerId) };
 }
 
 interface BedClearPrompt {
@@ -107,12 +124,9 @@ export function PrintQueueDashboardPage() {
     const now = Date.now();
     return { from: new Date(now - 12 * 60 * 60 * 1000), to: new Date(now + 12 * 60 * 60 * 1000) };
   });
-  const [showCancelConfirmation, setShowCancelConfirmation] = useState(false);
-  const [jobToCancel, setJobToCancel] = useState<{
-    jobId: string;
-    rowVersion: string;
-  } | null>(null);
-  const [cancelingJobId, setCancelingJobId] = useState<string | null>(null);
+  const [jobToCancel, setJobToCancel] = useState<CancelTarget | null>(null);
+  const pendingJobControls = useRef(new Set<string>());
+  const [cancelingJobIds, setCancelingJobIds] = useState<ReadonlySet<string>>(() => new Set());
   const [recoveryTarget, setRecoveryTarget] = useState<{
     printerId: string;
     printerName: string | null;
@@ -235,6 +249,13 @@ export function PrintQueueDashboardPage() {
   });
   const displayedJobs = queueReordering.jobs;
 
+  // Live commands have no ETag. Never carry consent over to a waiting job or
+  // a different printer if the queue refreshes while confirmation is open.
+  if (jobToCancel && "printerName" in jobToCancel) {
+    const current = activeJobTarget(jobs.find(entry => entry.job.id === jobToCancel.jobId));
+    if (!current || current.printerId !== jobToCancel.printerId) setJobToCancel(null);
+  }
+
   const requireFreshReview = useCallback(async (
     jobIds: string[],
     message?: QueueError
@@ -243,8 +264,7 @@ export function PrintQueueDashboardPage() {
       reviewRequiredJobIds.current.add(jobId);
       delete uploadAttemptFenceByJobId.current[jobId];
     });
-    setJobToCancel(null);
-    setShowCancelConfirmation(false);
+    setJobToCancel(current => current && jobIds.includes(current.jobId) ? null : current);
     setDispatchUploadProgressByJobId((previous) => {
       const next = { ...previous };
       jobIds.forEach((jobId) => delete next[jobId]);
@@ -410,103 +430,86 @@ export function PrintQueueDashboardPage() {
   ]);
 
   const handleCancelJob = useCallback((jobId: string) => {
-    if (!confirmRefreshedIntent([jobId], "cancellation")) {
+    if (pendingJobControls.current.has(`${jobId}:cancel`)) return;
+    const entry = jobs.find((entry) => entry.job.id === jobId);
+    const active = activeJobTarget(entry);
+    if (active) {
+      setJobToCancel(active);
       return;
     }
-    const reviewed = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-    if (!reviewed) {
+    if (!confirmRefreshedIntent([jobId], "cancellation")) return;
+    if (!entry?.job.rowVersion) {
       setError("This job has no reviewed revision. Refresh and review it again.");
       return;
     }
-    setJobToCancel({ jobId, rowVersion: reviewed });
-    setShowCancelConfirmation(true);
+    setJobToCancel({ jobId, rowVersion: entry.job.rowVersion });
   }, [confirmRefreshedIntent, jobs]);
+
+  const runActiveJobControl = useCallback(async (
+    action: "pause" | "resume" | "abort" | "cancel", { jobId, printerName }: ActiveJobTarget
+  ) => {
+    // Drop duplicates, but never serialize Cancel or Abort behind another request.
+    const key = `${jobId}:${action}`;
+    if (pendingJobControls.current.has(key)) return;
+    pendingJobControls.current.add(key);
+    try {
+      const commands = {
+        cancel: () => apiClient.cancelActiveJob(jobId),
+        abort: () => apiClient.abortPrint(jobId),
+        pause: () => apiClient.pauseJob(jobId),
+        resume: () => apiClient.resumeJob(jobId),
+      };
+      const result = await commands[action]();
+      if (!result.success) {
+        toast.error(printControlFailure(action, printerName, result));
+        return;
+      }
+      toast.success(printControlAccepted(action, printerName));
+      void invalidateQueue();
+    } catch (err) {
+      if ((action === "cancel" || action === "abort") && openDispatchRecovery(err, jobId)) return;
+      toast.error(printControlFailure(action, printerName, err));
+    } finally {
+      pendingJobControls.current.delete(key);
+    }
+  }, [invalidateQueue, openDispatchRecovery]);
 
   const handleConfirmCancel = useCallback(async () => {
     if (!jobToCancel) return;
-
+    const { jobId } = jobToCancel;
+    if (pendingJobControls.current.has(`${jobId}:cancel`)) return;
+    setCancelingJobIds(current => new Set(current).add(jobId));
     try {
-      setCancelingJobId(jobToCancel.jobId);
-      await apiClient.cancelPrintQueueJob(
-        jobToCancel.jobId,
-        jobToCancel.rowVersion
-      );
-      setShowCancelConfirmation(false);
-      setJobToCancel(null);
-      invalidateQueue();
+      if ("printerName" in jobToCancel) {
+        setJobToCancel(null);
+        await runActiveJobControl("cancel", jobToCancel);
+      } else {
+        await apiClient.cancelPrintQueueJob(jobId, jobToCancel.rowVersion);
+        setJobToCancel(null);
+        void invalidateQueue();
+      }
     } catch (err) {
-      setShowCancelConfirmation(false);
       setJobToCancel(null);
-      if (openDispatchRecovery(err, jobToCancel.jobId)) return;
-      await handleReviewedMutationFailure(
-        err,
-        [jobToCancel.jobId],
-        "Failed to cancel job"
-      );
+      if (!openDispatchRecovery(err, jobId)) {
+        await handleReviewedMutationFailure(err, [jobId], "Failed to cancel job");
+      }
     } finally {
-      setCancelingJobId(null);
+      setCancelingJobIds(current => {
+        const next = new Set(current);
+        next.delete(jobId);
+        return next;
+      });
     }
-  }, [jobToCancel, handleReviewedMutationFailure, invalidateQueue, openDispatchRecovery]);
+  }, [jobToCancel, runActiveJobControl, handleReviewedMutationFailure, invalidateQueue, openDispatchRecovery]);
 
-  const handlePauseJob = async (jobId: string) => {
-    if (!confirmRefreshedIntent([jobId], "pause")) return;
-    try {
-      const rowVersion = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-      if (!rowVersion) throw new Error("Refresh and review this job before pausing it.");
-      await apiClient.pauseJob(jobId, rowVersion);
-      invalidateQueue();
-    } catch (err) {
-      await handleReviewedMutationFailure(
-        err,
-        [jobId],
-        "Failed to pause job"
-      );
-    }
-  };
+  const handleJobControl = useCallback(async (action: "pause" | "resume" | "abort", jobId: string) => {
+    const active = activeJobTarget(jobs.find(entry => entry.job.id === jobId));
+    if (active) await runActiveJobControl(action, active);
+  }, [jobs, runActiveJobControl]);
 
-  const handleResumeJob = useCallback(async (jobId: string) => {
-    if (!confirmRefreshedIntent([jobId], "resume")) return;
-    try {
-      const rowVersion = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-      if (!rowVersion) throw new Error("Refresh and review this job before resuming it.");
-      await apiClient.resumeJob(jobId, rowVersion);
-      invalidateQueue();
-    } catch (err) {
-      await handleReviewedMutationFailure(
-        err,
-        [jobId],
-        "Failed to resume job"
-      );
-    }
-  }, [
-    confirmRefreshedIntent,
-    handleReviewedMutationFailure,
-    invalidateQueue,
-    jobs,
-  ]);
-
-  const handleAbortPrint = useCallback(async (jobId: string) => {
-    if (!confirmRefreshedIntent([jobId], "abort")) return;
-    try {
-      const rowVersion = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-      if (!rowVersion) throw new Error("Refresh and review this job before aborting it.");
-      await apiClient.abortPrint(jobId, rowVersion);
-      invalidateQueue();
-    } catch (err) {
-      if (openDispatchRecovery(err, jobId)) return;
-      await handleReviewedMutationFailure(
-        err,
-        [jobId],
-        "Failed to abort print"
-      );
-    }
-  }, [
-    confirmRefreshedIntent,
-    handleReviewedMutationFailure,
-    invalidateQueue,
-    jobs,
-    openDispatchRecovery,
-  ]);
+  const handlePauseJob = (jobId: string) => handleJobControl("pause", jobId);
+  const handleResumeJob = (jobId: string) => handleJobControl("resume", jobId);
+  const handleAbortPrint = (jobId: string) => handleJobControl("abort", jobId);
 
   /** Actually send the dispatch request for a job (no spool check). */
   const executeDispatch = useCallback(async (
@@ -891,7 +894,7 @@ export function PrintQueueDashboardPage() {
                     reorderNeighbors={queueReordering.reorderNeighbors}
                     isLoading={loading}
                     dispatchingJobId={dispatchingJobId}
-                    cancelingJobId={cancelingJobId}
+                    cancelingJobIds={cancelingJobIds}
                     dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
                     printProgressByPrinterId={printProgressByPrinterId}
                     printThumbnailByPrinterId={printThumbnailByPrinterId}
@@ -925,7 +928,7 @@ export function PrintQueueDashboardPage() {
                     canDropOnJob={queueReordering.canDropOnJob}
                     reorderNeighbors={queueReordering.reorderNeighbors}
                     dispatchingJobId={dispatchingJobId}
-                    cancelingJobId={cancelingJobId}
+                    cancelingJobIds={cancelingJobIds}
                     dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
                     printProgressByPrinterId={printProgressByPrinterId}
                     printThumbnailByPrinterId={printThumbnailByPrinterId}
@@ -953,7 +956,7 @@ export function PrintQueueDashboardPage() {
                     canDropOnJob={queueReordering.canDropOnJob}
                     reorderNeighbors={queueReordering.reorderNeighbors}
                     dispatchingJobId={dispatchingJobId}
-                    cancelingJobId={cancelingJobId}
+                    cancelingJobIds={cancelingJobIds}
                     dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
                     printProgressByPrinterId={printProgressByPrinterId}
                     printThumbnailByPrinterId={printThumbnailByPrinterId}
@@ -1011,18 +1014,15 @@ export function PrintQueueDashboardPage() {
 
       {/* Cancel Confirmation Modal */}
       <ConfirmationModal
-        isOpen={showCancelConfirmation}
+        isOpen={jobToCancel !== null}
         title="Cancel Print Job"
         message="Are you sure you want to cancel this print job?"
         confirmButtonText="Cancel Job"
         cancelButtonText="Keep Job"
         isDangerous={true}
-        isConfirming={cancelingJobId !== null}
+        isConfirming={!!jobToCancel && cancelingJobIds.has(jobToCancel.jobId)}
         onConfirm={handleConfirmCancel}
-        onCancel={() => {
-          setShowCancelConfirmation(false);
-          setJobToCancel(null);
-        }}
+        onCancel={() => setJobToCancel(null)}
       />
 
       {recoveryTarget && (

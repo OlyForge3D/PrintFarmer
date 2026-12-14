@@ -54,7 +54,8 @@ public class JobQueueController(
     IOperatorFeatureGate operatorFeatureGate,
     ILogger<JobQueueController> logger,
     AppDbContext? db = null,
-    IQueueResourceAuthorizationService? resourceAuthorization = null) : ControllerBase
+    IQueueResourceAuthorizationService? resourceAuthorization = null,
+    OperatorPrintControlService? operatorControls = null) : ControllerBase
 {
     /// <summary>
     /// Get queue overview with optional compatibility filtering.
@@ -342,7 +343,8 @@ public class JobQueueController(
 
         List<QueueDispatchOutbox> candidates = rawCandidates.Where(evt =>
             evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
-            evt.EventType != BackendControlCommandConsumerService.EventType).ToList();
+            evt.EventType != BackendControlCommandConsumerService.EventType &&
+            evt.EventType != BackendControlCommandConsumerService.ObservationEventType).ToList();
 
         Guid[] candidatePrinterIds = candidates
             .Where(evt =>
@@ -450,7 +452,8 @@ public class JobQueueController(
                 evt =>
                 evt.Sequence > nextSequence &&
                 evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
-                evt.EventType != BackendControlCommandConsumerService.EventType,
+                evt.EventType != BackendControlCommandConsumerService.EventType &&
+                evt.EventType != BackendControlCommandConsumerService.ObservationEventType,
                 ct);
         return Ok(new
         {
@@ -803,24 +806,55 @@ public class JobQueueController(
     /// If the job is currently printing on a printer, this will send a cancel command to stop the print.
     /// </summary>
     /// <param name="id">The unique identifier of the job to cancel.</param>
+    /// <param name="queueOnly">Set X-Queue-Only to true to prohibit hardware I/O for a reviewed waiting-job edit.</param>
     [HttpPost("{id:guid}/cancel")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
+    [ProducesResponseType(200)]
+    [ProducesResponseType(502)]
+    [ProducesResponseType(503)]
     [ProducesResponseType(204)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
-    public async Task<IActionResult> CancelJobAsync(Guid id)
+    public async Task<IActionResult> CancelJobAsync(Guid id, [FromHeader(Name = "X-Queue-Only")] bool queueOnly = false)
     {
         try
         {
+            if (operatorControls is null)
+            {
+                return Problem("Printer controls are unavailable.", statusCode: 503);
+            }
+
+            if (queueOnly)
+            {
+                if (!PrintFarmerPermissions.HasPermission(User, PrintFarmerPermissions.Queue.Cancel))
+                {
+                    return StatusCode(403, new { code = "permission_denied" });
+                }
+            }
+            else
+            {
+                OperatorControlResult? result = await operatorControls.TryExecuteJobAsync(
+                    User, id, BackendControlOperation.Cancel, PrintFarmerPermissions.Queue.Cancel, HttpContext.RequestAborted);
+                if (result is not null)
+                {
+                    telemetryService.RecordPrinterOperation("cancel_job", id.ToString(), result.Accepted);
+                    return result.ToJobResponse(id);
+                }
+            }
+
             string userId = GetActorSubject();
-            await printJobManagementService.CancelJobAsync(
+            await printJobManagementService.CancelWaitingJobAsync(
                 id.ToString(),
                 userId,
                 ReadIfMatch() ?? string.Empty,
                 CancellationToken.None);
             telemetryService.RecordPrinterOperation("cancel_job", id.ToString(), true);
-            return Accepted(new { jobId = id, status = "control_command_queued" });
+            return NoContent();
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound(new { error = "job_not_found" });
         }
         catch (Exception ex) when (ex is QueuePreconditionRequiredException or
                                          QueueRevisionConflictException or
@@ -850,8 +884,10 @@ public class JobQueueController(
     /// </summary>
     /// <param name="id">The unique identifier of the job whose current print to abort.</param>
     [HttpPost("{id:guid}/abort-print")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
-    [ProducesResponseType(204)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
+    [ProducesResponseType(200)]
+    [ProducesResponseType(502)]
+    [ProducesResponseType(503)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
@@ -859,28 +895,16 @@ public class JobQueueController(
     {
         try
         {
-            string userId = GetActorSubject();
-            await printJobManagementService.AbortPrintAsync(
-                id.ToString(),
-                userId,
-                ReadIfMatch() ?? string.Empty,
-                CancellationToken.None);
-            telemetryService.RecordPrinterOperation("abort", id.ToString(), true);
-            return Accepted(new { jobId = id, status = "control_command_queued" });
-        }
-        catch (Exception ex) when (ex is QueuePreconditionRequiredException or
-                                         QueueRevisionConflictException or
-                                         QueueSemanticConflictException or
-                                         Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
-        {
-            telemetryService.RecordPrinterOperation("abort", id.ToString(), false);
-            return MapRevisionException(ex);
-        }
-        catch (InvalidOperationException ex)
-        {
-            telemetryService.RecordPrinterOperation("abort", id.ToString(), false);
-            logger.LogWarning("Cannot abort print for job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            if (operatorControls is null)
+            {
+                return Problem("Printer controls are unavailable.", statusCode: 503);
+            }
+
+            OperatorControlResult result = await operatorControls.TryExecuteJobAsync(
+                User, id, BackendControlOperation.Abort, PrintFarmerPermissions.Queue.Cancel, HttpContext.RequestAborted)
+                ?? throw new InvalidOperationException("Abort requires an active print.");
+            telemetryService.RecordPrinterOperation("abort", id.ToString(), result.Accepted);
+            return result.ToJobResponse(id);
         }
         catch (Exception ex)
         {

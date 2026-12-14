@@ -55,19 +55,19 @@ actor PrinterService: PrinterServiceProtocol {
     // MARK: - Printer Commands
 
     func pause(id: UUID) async throws -> CommandResult {
-        try await apiClient.post("/api/printers/\(id)/pause")
+        try await apiClient.directPrintCommand("/api/printers/\(id)/pause")
     }
 
     func resume(id: UUID) async throws -> CommandResult {
-        try await apiClient.post("/api/printers/\(id)/resume")
+        try await apiClient.directPrintCommand("/api/printers/\(id)/resume")
     }
 
     func cancel(id: UUID) async throws -> CommandResult {
-        try await apiClient.post("/api/printers/\(id)/cancel")
+        try await apiClient.directPrintCommand("/api/printers/\(id)/cancel")
     }
 
     func stop(id: UUID) async throws -> CommandResult {
-        try await apiClient.post("/api/printers/\(id)/stop")
+        try await apiClient.directPrintCommand("/api/printers/\(id)/stop")
     }
 
     func emergencyStop(id: UUID) async throws -> CommandResult {

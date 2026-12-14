@@ -13,7 +13,7 @@ const DUE_SOON_HOURS = 24;
 interface QueueJobsCollectionViewProps extends QueueReorderInteractions {
   jobs: QueuedPrintJobWithFileMetaDto[];
   dispatchingJobId?: string | null;
-  cancelingJobId?: string | null;
+  cancelingJobIds?: ReadonlySet<string>;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   /** Live print progress (0-100) keyed by assigned printer id, from SignalR printer status. */
   printProgressByPrinterId?: Record<string, number>;
@@ -83,7 +83,7 @@ function QueueJobActions({
   status,
   hasAssignedPrinter,
   dispatchingJobId,
-  cancelingJobId,
+  cancelPending,
   dispatchUploadProgressByJobId,
   onPause,
   onResume,
@@ -97,7 +97,7 @@ function QueueJobActions({
   status: string;
   hasAssignedPrinter: boolean;
   dispatchingJobId: string | null;
-  cancelingJobId: string | null;
+  cancelPending?: boolean;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   onPause?: (jobId: string) => void;
   onResume?: (jobId: string) => void;
@@ -169,7 +169,7 @@ function QueueJobActions({
       {status !== "Completed" && status !== "Cancelled" && (
         <QueueJobActionButton action="Cancel" jobContext={jobContext}
           onActivate={() => onCancel?.(jobId)}
-          disabled={cancelingJobId === jobId}
+          disabled={cancelPending}
         />
       )}
     </div>
@@ -187,7 +187,7 @@ function QueueJobActions({
 function QueueJobCommon({
   jobWrapper,
   dispatchingJobId = null,
-  cancelingJobId = null,
+  cancelingJobIds,
   dispatchUploadProgressByJobId,
   printProgressByPrinterId,
   printThumbnailByPrinterId,
@@ -391,7 +391,7 @@ function QueueJobCommon({
               status={status}
               hasAssignedPrinter={Boolean(jobWrapper.assignedPrinter)}
               dispatchingJobId={dispatchingJobId}
-              cancelingJobId={cancelingJobId}
+              cancelPending={cancelingJobIds?.has(jobId)}
               dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
               onPause={onPause}
               onResume={onResume}

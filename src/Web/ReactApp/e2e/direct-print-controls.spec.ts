@@ -1,0 +1,99 @@
+import { expect, test } from '@playwright/test';
+import { compactFleet } from './fixtures/compact-fleet';
+import { mountRoutedToolbarPage, toolbarRouteUser } from './fixtures/toolbar-routed';
+
+test.use({ serviceWorkers: 'block' });
+
+const printer = {
+  ...compactFleet[0], name: 'Workshop', isEnabled: false, hasCatalogUpdate: false,
+  cameraSnapshotUrl: undefined, currentJobThumbnailUrl: undefined,
+};
+const time = '2026-10-30T14:00:00Z';
+const job = {
+  id: 'sample', name: printer.fileName, fileName: printer.fileName, status: 'Printing',
+  assignedPrinterId: printer.id, priority: 'Normal', queuePosition: 1,
+  copies: 1, completedCopies: 0, remainingCopies: 1, createdAtUtc: time, updatedAtUtc: time, queuedAtUtc: time,
+};
+const routes = {
+  focus: `/printers/${printer.id}/focus`,
+  sidebar: `/printers/${printer.id}?view=collapsed`,
+  card: '/printers?view=detailed',
+  queue: '/printQueue/print-queue',
+};
+const seeds = {
+  '/api/auth/me': { ...toolbarRouteUser, roles: [], permissions: ['printers:read'] },
+  '/api/printers': [printer], '/api/printers/summary': [printer], '/api/printers/camera-urls': [],
+  '/api/printers/backend-capabilities': [{ printerId: printer.id, supportsControlOperations: true }],
+  [`/api/printers/${printer.id}`]: printer, [`/api/printers/${printer.id}/details`]: printer,
+  '/api/locations': [], '/api/tags': [], '/api/settings/OperatorFeatures': { enabled: false },
+  '/api/job-queue-analytics': [{ job, assignedPrinter: { ...printer, status: 'Printing' } }],
+  '/api/job-queue-analytics/stats': { totalQueued: 0, totalPrinting: 1, totalPaused: 0, averageWaitTimeMinutes: 0 },
+};
+
+for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+  for (const surface of ['focus', 'sidebar', 'card', 'queue'] as const) {
+    test(`${surface} signed-in controls at ${viewport.width}px`, async ({ page }, info) => {
+      await page.setViewportSize(viewport);
+      const requests = await mountRoutedToolbarPage(page, routes[surface], seeds);
+      const capture = async (state: string) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await page.screenshot({
+          path: info.outputPath(`${surface}-${viewport.width}-${state}.png`),
+          animations: 'disabled', style: '.tsqd-parent-container { visibility: hidden !important; }',
+        });
+      };
+      const queue = surface === 'queue';
+      const commands: string[] = [];
+      let releasePause!: () => void;
+      const pending = new Promise<void>(resolve => { releasePause = resolve; });
+      for (const action of ['pause', 'cancel'] as const) {
+        const path = queue
+          ? action === 'pause' ? `job-queue-analytics/jobs/${job.id}/pause` : `job-queue/${job.id}/cancel`
+          : `printers/${printer.id}/${action}`;
+        await page.route(`**/api/${path}`, async route => {
+          expect(route.request().method()).toBe('POST');
+          expect(route.request().headers()['if-match']).toBeUndefined();
+          commands.push(action);
+          if (action === 'pause') {
+            await pending;
+            const json = queue ? { success: true, message: 'Accepted', jobId: job.id, status: 'accepted' } : { success: true };
+            await route.fulfill({ status: 200, json });
+          } else {
+            await route.fulfill({ status: queue ? 502 : 503, json: { message: `Backend error for ${printer.id}` } });
+          }
+        });
+      }
+      const pause = page.getByRole('button', { name: /^Pause\b/ });
+      const cancel = page.getByRole('button', { name: queue ? /^Cancel\b/ : /^Cancel( print…?)?$/ });
+      try {
+        await pause.click();
+        await expect.poll(() => commands).toEqual(['pause']);
+        await expect(cancel).toBeEnabled();
+        await expect(cancel).toBeInViewport();
+        if (!queue) {
+          await expect(pause).toBeDisabled();
+          await expect(page.getByRole('button', { name: 'Emergency Stop', exact: true })).toBeEnabled();
+        }
+        await capture('pause-pending');
+        await cancel.click();
+        const dialog = page.getByRole('dialog', { name: queue ? 'Cancel Print Job' : 'Cancel print?' });
+        await expect(dialog).toBeVisible();
+        expect(commands).toEqual(['pause']);
+        if (surface === 'focus') await capture('confirmation');
+        await dialog.getByRole('button', { name: queue ? 'Cancel Job' : 'Cancel print', exact: true }).click();
+        const error = queue ? 'Cancel request rejected for Workshop.' : 'Couldn’t confirm cancellation on Workshop.';
+        await expect(page.getByText(`${error} Check the printer before retrying.`, { exact: true })).toBeInViewport();
+        await expect(cancel).toBeEnabled();
+        await capture(queue ? 'rejected' : 'unknown');
+      } finally {
+        releasePause();
+      }
+      await expect(page.getByText('Pause request accepted for Workshop.', { exact: true })).toBeVisible();
+      if (surface === 'focus') await capture('accepted');
+      expect(commands).toEqual(['pause', 'cancel']);
+      expect(requests.writes).toEqual([]);
+      expect(requests.errors).toEqual([]);
+      expect(requests.external).toEqual([]);
+    });
+  }
+}

@@ -51,17 +51,7 @@ final class PrinterDetailViewModel {
     /// (`hasActionAuthority`) still holds — removing your own token can
     /// never affect a sibling operation's separate token.
     private var activeActionTokens: Set<UUID> = []
-    /// Which run-action kinds (pause/resume/cancel/stop/emergencyStop) are
-    /// CURRENTLY dispatched and awaiting a result (issue #2522, Vasquez
-    /// review finding: `PrinterDetailRunActionMapping.presentation` never
-    /// populated `isPending` on any descriptor, so `PrinterRunActionBar`'s
-    /// own re-entrant-tap guard — which keys off `isPending`, not
-    /// `isEnabled` — never actually engaged, and VoiceOver never announced
-    /// a "Pending" value/hint on the button genuinely in flight). Threaded
-    /// into `PrinterDetailView.runActionPresentation(for:)` so the mapping
-    /// can mark exactly the in-flight kind(s) as pending, not merely
-    /// disabled.
-    var pendingRunActionKinds: Set<PrinterRunActionKind> = []
+    private(set) var printControls = PrintControlState()
     var showConfirmation = false
     var pendingAction: DestructiveAction?
     /// Combined, user-facing error text (issue #2522, Hicks review finding:
@@ -183,6 +173,7 @@ final class PrinterDetailViewModel {
             guard oldValue != isViewActive else { return }
             actionLifecycleEpoch &+= 1
             if oldValue && !isViewActive {
+                printControls = PrintControlState()
                 invalidateCanonicalLoad()
                 tearDownSignalR()
                 invalidateSnapshotLifecycle()
@@ -344,6 +335,11 @@ final class PrinterDetailViewModel {
         spoolService: (any SpoolServiceProtocol)? = nil
     ) {
         if !Self.identical(self.printerService, printerService) {
+            printControls = PrintControlState()
+            if pendingAction == .cancelPrint {
+                pendingAction = nil
+                showConfirmation = false
+            }
             invalidateCanonicalLoad()
             invalidateSnapshotLifecycle()
             filamentCommandCapabilities = nil
@@ -2437,15 +2433,15 @@ final class PrinterDetailViewModel {
     // MARK: - Actions
 
     func pausePrinter() async {
-        await performAction(.pause) { _ = try await $0.pause(id: self.printerId) }
+        await performAction(.pause) { try await $0.pause(id: self.printerId) }
     }
 
     func resumePrinter() async {
-        await performAction(.resume) { _ = try await $0.resume(id: self.printerId) }
+        await performAction(.resume) { try await $0.resume(id: self.printerId) }
     }
 
     func stopPrinter() async {
-        await performAction(.stop) { _ = try await $0.stop(id: self.printerId) }
+        await performAction(.stop) { try await $0.stop(id: self.printerId) }
     }
 
     func requestCancel() {
@@ -2471,7 +2467,7 @@ final class PrinterDetailViewModel {
 
         switch action {
         case .cancelPrint:
-            await performAction(.cancel) { _ = try await $0.cancel(id: self.printerId) }
+            await performAction(.cancel) { try await $0.cancel(id: self.printerId) }
             guard isViewActive else { return }
             #if os(iOS)
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
@@ -2483,7 +2479,7 @@ final class PrinterDetailViewModel {
             // `ejectFilament`) observes it as early as possible and does
             // not proceed to its next physical step.
             engageEmergencyStopSafetyOverride()
-            await performAction(.emergencyStop) { _ = try await $0.emergencyStop(id: self.printerId) }
+            await performAction(.emergencyStop) { try await $0.emergencyStop(id: self.printerId) }
             guard isViewActive else { return }
             #if os(iOS)
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -3068,34 +3064,35 @@ final class PrinterDetailViewModel {
 
     // MARK: - Private
 
-    /// Shared dispatch for pause/resume/cancel/stop/emergencyStop (issue
-    /// #2522, Hicks/Bishop review findings 24/25 — see `ActionAuthority`
-    /// above; Vasquez review finding — threads `kind` into
-    /// `pendingRunActionKinds` so `PrinterDetailRunActionMapping.presentation`
-    /// can mark exactly the in-flight kind as `isPending`, not merely
-    /// disabled).
     private func performAction(
         _ kind: PrinterRunActionKind,
-        _ action: @escaping (any PrinterServiceProtocol) async throws -> Void
+        _ action: (any PrinterServiceProtocol) async throws -> CommandResult
     ) async {
         guard kind == .emergencyStop || !isShowingCachedPrinter else { return }
-        guard isViewActive else { return }
-        guard let printerService else { return }
+        guard isViewActive, let printerService, printControls.begin(kind) else { return }
+        let printerName = printer?.name
         let authority = beginActionAuthority(for: printerService)
         clearOperationError(source: .runAction(kind))
-        pendingRunActionKinds.insert(kind)
-        defer {
-            endBusyToken(authority.busyToken)
-            pendingRunActionKinds.remove(kind)
+        defer { endBusyToken(authority.busyToken) }
+
+        let result: Result<CommandResult, Error>
+        do {
+            result = .success(try await action(printerService))
+        } catch {
+            result = .failure(error)
+        }
+        guard hasActionAuthority(authority) else { return }
+        if kind == .emergencyStop {
+            switch result {
+            case .success: await loadPrinter()
+            case .failure(let error): setOperationError(error.localizedDescription, source: .runAction(kind))
+            }
+            if hasActionAuthority(authority) { printControls.finish(kind) }
+            return
         }
 
-        do {
-            try await action(printerService)
-            guard hasActionAuthority(authority) else { return }
-            await loadPrinter()
-        } catch {
-            guard hasActionAuthority(authority) else { return }
-            setOperationError(error.localizedDescription, source: .runAction(kind))
-        }
+        let feedback = PrintControlFeedback(kind, printerName: printerName, result: result)
+        printControls.finish(kind, feedback: feedback)
+        if feedback.accepted { await loadPrinter() }
     }
 }

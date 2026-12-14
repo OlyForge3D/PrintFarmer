@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { mutationErrorMessage } from '@/common/utils/mutationError';
+import { controlPrinterName, printControlAccepted, printControlFailure } from '@/common/utils/print-control-feedback';
 import { apiClient } from '@/services/api';
 import { PrinterBackend, type CommandResult, type MoveRequest, type Printer, type PrinterBackendCapabilitiesDto, type PrinterDetails } from '@/types/api';
 import type { FilamentMacroControl } from '@/features/printers/components/MaterialLoadout';
@@ -54,14 +55,17 @@ export function usePrinterControls(
   // Clear during render so eligibility restoring cannot resurrect an old consent.
   if (cancelTarget && !canConfirmCancel) setCancelTarget(null);
 
-  const [ordinaryControlPending, setOrdinaryControlPending] = useState(false);
-  const [emergencyStopPending, setEmergencyStopPending] = useState(false);
-  const controlActionPending = ordinaryControlPending || emergencyStopPending;
+  // The sidebar may switch printers while a previous request is still in flight.
+  const ordinaryKey = `${printerId}:ordinary`;
+  const cancelKey = `${printerId}:cancel`;
+  const stopKey = `${printerId}:stop`;
+  const controlLocks = useRef(new Set<string>());
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  const emergencyStopPending = pending.has(stopKey);
+  const controlActionPending = pending.has(ordinaryKey) || pending.has(cancelKey) || emergencyStopPending;
   const [temperatureActionPending, setTemperatureActionPending] = useState(false);
   const [localMovementPending, setMovementPending] = useState(false);
   const [filamentActionPending, setFilamentActionPending] = useState(false);
-  const ordinaryControlLock = useRef(false);
-  const emergencyStopLock = useRef(false);
   const temperatureLock = useRef(false);
   const movementLock = useRef(false);
   const filamentLock = useRef(false);
@@ -78,16 +82,17 @@ export function usePrinterControls(
   const canDisableMotorsNow = !motion.blocked && backendCapabilities?.supportsDisableMotors !== false && canDisableMotors(eligibility);
   const canExtrudeNow = isOnline && isEnabled && !isPrinting && !isShutdown && backendCapabilities?.supportsExtrusion === true;
 
-  // Only Stop can overlap an ordinary print control. Drop blocked clicks; never
-  // queue them to run after Stop. Each response releases only its own lock.
-  const controlBlocked = (action: ControlAction) =>
-    emergencyStopLock.current || (action !== 'stop' && ordinaryControlLock.current);
+  // Lock synchronously for same-tick clicks. Cancel and Stop only block their
+  // own duplicates. Dropped actions are never replayed on settlement.
   const runControlAction = async (action: ControlAction) => {
-    if (!printerId || controlBlocked(action)) return;
-    const lock = action === 'stop' ? emergencyStopLock : ordinaryControlLock;
-    const setPending = action === 'stop' ? setEmergencyStopPending : setOrdinaryControlPending;
-    lock.current = true;
-    setPending(true);
+    if (!printerId) return;
+    const key = action === 'stop' ? stopKey : action === 'cancel' ? cancelKey : ordinaryKey;
+    const locks = controlLocks.current;
+    if (locks.has(key) || (key === ordinaryKey && (locks.has(stopKey) || locks.has(cancelKey)))) return;
+    locks.add(key);
+    setPending(new Set(locks));
+    const name = controlPrinterName(printer?.name, printerId);
+    const direct = action !== 'firmware-restart' && action !== 'disable-motors';
     try {
       const commands = {
         pause: () => apiClient.pausePrint(printerId),
@@ -98,24 +103,29 @@ export function usePrinterControls(
         'disable-motors': () => apiClient.disableMotors(printerId),
       };
       const result = await commands[action]();
-      if (!result.success) toast.error(result.error || result.message || `Failed to ${action === 'cancel' ? 'cancel print' : action}`);
+      if (direct) {
+        if (result.success) toast.success(printControlAccepted(action, name));
+        else toast.error(printControlFailure(action, name, result));
+      } else if (!result.success) {
+        toast.error(result.error || result.message || `Failed to ${action}`);
+      }
     } catch (error) {
-      toast.error(mutationErrorMessage(error, `Failed to ${action === 'cancel' ? 'cancel print' : action}`));
+      toast.error(direct ? printControlFailure(action, name, error) : mutationErrorMessage(error, `Failed to ${action}`));
     } finally {
-      lock.current = false;
-      setPending(false);
+      locks.delete(key);
+      setPending(new Set(locks));
     }
   };
 
   const handleControlAction = async (action: ControlAction) => {
     if (action === 'cancel') {
-      if (canCancelNow && printerId && !controlBlocked('cancel')) setCancelTarget({ printerId, jobKey });
+      if (canCancelNow && printerId && !controlLocks.current.has(cancelKey)) setCancelTarget({ printerId, jobKey });
       return;
     }
     await runControlAction(action);
   };
   const confirmCancel = () => {
-    if (!canConfirmCancel || controlBlocked('cancel')) return;
+    if (!canConfirmCancel || controlLocks.current.has(cancelKey)) return;
     setCancelTarget(null);
     void runControlAction('cancel');
   };
@@ -226,7 +236,7 @@ export function usePrinterControls(
     actionBarProps: {
       isPaused, isShutdown, controlActionPending, emergencyStopPending,
       canPauseOrResume: canPauseOrResume(eligibility),
-      canCancel: canCancelNow,
+      canCancel: canCancelNow && !pending.has(cancelKey),
       canEmergencyStop: canEmergencyStop(eligibility) && (!isShutdown || isEnabled),
       onControlAction: handleControlAction,
     },

@@ -353,6 +353,25 @@ public class DesktopScopeRouteMatrixIntegrationTests : IClassFixture<DesktopScop
 
     #region Queue cancel boundary
 
+    [Theory]
+    [InlineData("printers/{0}/pause")]
+    [InlineData("printers/{0}/resume")]
+    [InlineData("printers/{0}/cancel")]
+    [InlineData("printers/{0}/stop")]
+    [InlineData("printers/{0}/emergency-stop")]
+    [InlineData("job-queue/{0}/cancel")]
+    [InlineData("job-queue/{0}/abort-print")]
+    [InlineData("job-queue-analytics/jobs/{0}/pause")]
+    [InlineData("job-queue-analytics/jobs/{0}/resume")]
+    [InlineData("job-queue-analytics/bulk/cancel")]
+    public async Task QueueReadOnlyKey_CannotControlRunningPrint(string route)
+    {
+        using HttpClient client = await ScopedClientAsync(ApiKeyScope.QueueRead);
+        using HttpResponseMessage response = await client.PostAsJsonAsync(
+            "/api/" + string.Format(System.Globalization.CultureInfo.InvariantCulture, route, Guid.NewGuid()), new { });
+        ShouldBeDenied(response, "interactive control does not expand API key scopes");
+    }
+
     [Fact]
     public async Task QueueCancelScope_ClearsCancelButIsDeniedStartAndWrite()
     {

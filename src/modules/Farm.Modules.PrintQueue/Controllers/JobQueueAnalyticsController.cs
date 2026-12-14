@@ -7,6 +7,7 @@ using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Cost;
 using Farm.Infrastructure.Services.Interfaces;
+using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Microsoft.AspNetCore.Authorization;
@@ -35,7 +36,8 @@ public class JobQueueAnalyticsController(
     ILogger<JobQueueAnalyticsController> logger,
     AppDbContext? db = null,
     IQueueResourceAuthorizationService? resourceAuthorization = null,
-    IJobCompatibilitySummarizer? compatibilitySummarizer = null) : ControllerBase
+    IJobCompatibilitySummarizer? compatibilitySummarizer = null,
+    OperatorPrintControlService? operatorControls = null) : ControllerBase
 {
     private readonly IPrintJobManagementService _printJobManagementService = printJobManagementService ?? throw new ArgumentNullException(nameof(printJobManagementService));
     private readonly IJobCostCalculationService _jobCostCalculationService = jobCostCalculationService ?? throw new ArgumentNullException(nameof(jobCostCalculationService));
@@ -471,54 +473,18 @@ public class JobQueueAnalyticsController(
     /// <param name="jobId">The unique identifier of the job to pause</param>
     /// <param name="cancellationToken">Cancellation token for async operation</param>
     [HttpPost("jobs/{jobId}/pause")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Write)]
-    [ProducesResponseType(typeof(QueuedPrintJobDto), StatusCodes.Status200OK)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Write)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> PauseJobAsync(
         [FromRoute] string jobId,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            if (string.IsNullOrEmpty(jobId))
-            {
-                return BadRequest(new { error = "Job ID is required" });
-            }
-
-            if (await CheckJobPreconditionAsync(jobId, cancellationToken) is { } precondition)
-            {
-                return precondition;
-            }
-
-            string userId = QueueActorIdentity.Resolve(User);
-            QueuedPrintJobDto job = await _printJobManagementService.PauseJobAsync(
-                jobId,
-                userId,
-                ReadIfMatch(),
-                cancellationToken);
-
-            return Accepted(job);
-        }
-        catch (Exception ex) when (ex is QueuePreconditionRequiredException or
-                                       QueueRevisionConflictException or
-                                       QueueSemanticConflictException or
-                                       DbUpdateConcurrencyException)
-        {
-            return MapRevisionException(ex);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { error = ex.Message });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error pausing job {JobId}", LogSanitizer.Sanitize(jobId));
-            return StatusCode(StatusCodes.Status500InternalServerError, new { error = "Failed to pause job" });
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        await ControlJobAsync(jobId, BackendControlOperation.Pause, PrintFarmerPermissions.Queue.Write, cancellationToken);
 
     /// <summary>
     /// Resume a paused job
@@ -526,54 +492,18 @@ public class JobQueueAnalyticsController(
     /// <param name="jobId">The unique identifier of the job to resume</param>
     /// <param name="cancellationToken">Cancellation token for async operation</param>
     [HttpPost("jobs/{jobId}/resume")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
-    [ProducesResponseType(typeof(QueuedPrintJobDto), StatusCodes.Status200OK)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Start)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> ResumeJobAsync(
         [FromRoute] string jobId,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            if (string.IsNullOrEmpty(jobId))
-            {
-                return BadRequest(new { error = "Job ID is required" });
-            }
-
-            if (await CheckJobPreconditionAsync(jobId, cancellationToken) is { } precondition)
-            {
-                return precondition;
-            }
-
-            string userId = QueueActorIdentity.Resolve(User);
-            QueuedPrintJobDto job = await _printJobManagementService.ResumeJobAsync(
-                jobId,
-                userId,
-                ReadIfMatch(),
-                cancellationToken);
-
-            return Accepted(job);
-        }
-        catch (Exception ex) when (ex is QueuePreconditionRequiredException or
-                                       QueueRevisionConflictException or
-                                       QueueSemanticConflictException or
-                                       DbUpdateConcurrencyException)
-        {
-            return MapRevisionException(ex);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { error = ex.Message });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error resuming job {JobId}", LogSanitizer.Sanitize(jobId));
-            return StatusCode(StatusCodes.Status500InternalServerError, new { error = "Failed to resume job" });
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        await ControlJobAsync(jobId, BackendControlOperation.Resume, PrintFarmerPermissions.Queue.Start, cancellationToken);
 
     /// <summary>
     /// Cancel a print job
@@ -581,7 +511,10 @@ public class JobQueueAnalyticsController(
     /// <param name="jobId">The unique identifier of the job to cancel</param>
     /// <param name="cancellationToken">Cancellation token for async operation</param>
     [HttpDelete("jobs/{jobId}")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -589,13 +522,29 @@ public class JobQueueAnalyticsController(
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public async Task<IActionResult> CancelJobAsync(
         [FromRoute] string jobId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await ControlJobAsync(jobId, BackendControlOperation.Cancel, PrintFarmerPermissions.Queue.Cancel, cancellationToken);
+
+    private async Task<IActionResult> ControlJobAsync(
+        string jobId, BackendControlOperation operation, string permission, CancellationToken cancellationToken)
     {
         try
         {
-            if (string.IsNullOrEmpty(jobId))
+            if (!Guid.TryParse(jobId, out Guid id))
             {
-                return BadRequest(new { error = "Job ID is required" });
+                return BadRequest(new { error = "Invalid job ID." });
+            }
+
+            if (operatorControls is null)
+            {
+                return Problem("Printer controls are unavailable.", statusCode: 503);
+            }
+
+            OperatorControlResult? result = await operatorControls.TryExecuteJobAsync(
+                User, id, operation, permission, cancellationToken);
+            if (result is not null)
+            {
+                return result.ToJobResponse(id);
             }
 
             if (await CheckJobPreconditionAsync(jobId, cancellationToken) is { } precondition)
@@ -604,7 +553,7 @@ public class JobQueueAnalyticsController(
             }
 
             string userId = QueueActorIdentity.Resolve(User);
-            await _printJobManagementService.CancelJobAsync(
+            await _printJobManagementService.CancelWaitingJobAsync(
                 jobId,
                 userId,
                 ReadIfMatch(),
@@ -625,8 +574,8 @@ public class JobQueueAnalyticsController(
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error cancelling job {JobId}", LogSanitizer.Sanitize(jobId));
-            return StatusCode(StatusCodes.Status500InternalServerError, new { error = "Failed to cancel job" });
+            _logger.LogError(ex, "Error performing {Operation} on job {JobId}", operation, LogSanitizer.Sanitize(jobId));
+            return Problem("Couldn't confirm the action. Check the printer before retrying.", statusCode: 500);
         }
     }
 
@@ -693,7 +642,7 @@ public class JobQueueAnalyticsController(
     /// <param name="request">The bulk cancel request containing job IDs to cancel</param>
     /// <param name="cancellationToken">Cancellation token for async operation</param>
     [HttpPost("bulk/cancel")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
     [ProducesResponseType(typeof(QueueBulkOperationResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -709,8 +658,42 @@ public class JobQueueAnalyticsController(
                 return BadRequest(new { error = "Job IDs list is required and cannot be empty" });
             }
 
+            if (operatorControls is null || resourceAuthorization is null)
+            {
+                return Problem("Printer controls are unavailable.", statusCode: 503);
+            }
+
+            // Validate every local mutation and visibility boundary before the first irreversible send.
+            List<string> waiting = [];
+            Dictionary<Guid, Guid> active = [];
             foreach (string jobId in request.JobIds)
             {
+                if (!Guid.TryParse(jobId, out Guid id))
+                {
+                    return BadRequest(new { error = "Invalid job ID." });
+                }
+
+                if (await operatorControls.ResolveJobPrinterAsync(id, cancellationToken) is Guid printerId)
+                {
+                    if (!await resourceAuthorization.CanAccessPrinterAsync(User, printerId, PrinterGroupAccessLevel.View, cancellationToken))
+                    {
+                        return NotFound(new { error = "printer_not_found" });
+                    }
+
+                    if (!active.TryAdd(printerId, id))
+                    {
+                        return BadRequest(new { error = "Only one active cancellation per printer is allowed." });
+                    }
+
+                    continue;
+                }
+
+                if (!PrintFarmerPermissions.HasPermission(User, PrintFarmerPermissions.Queue.Cancel))
+                {
+                    return StatusCode(403, new { code = "permission_denied" });
+                }
+
+                waiting.Add(jobId);
                 request.JobETags.TryGetValue(jobId, out string? etag);
                 if (await CheckJobPreconditionAsync(
                         jobId,
@@ -721,14 +704,32 @@ public class JobQueueAnalyticsController(
                 }
             }
 
-            string userId = QueueActorIdentity.Resolve(User);
-            QueueBulkOperationResultDto result =
-                await _printJobManagementService.BulkCancelJobsAsync(
-                    request.JobIds,
-                    userId,
-                    request.JobETags,
-                    cancellationToken);
+            QueueBulkOperationResultDto result = waiting.Count == 0
+                ? new QueueBulkOperationResultDto()
+                : await _printJobManagementService.BulkCancelJobsAsync(
+                    waiting, QueueActorIdentity.Resolve(User), request.JobETags, cancellationToken);
+            foreach ((Guid printerId, Guid jobId) in active)
+            {
+                OperatorControlResult control = await operatorControls.ExecuteAsync(
+                    User, printerId, BackendControlOperation.Cancel, cancellationToken, jobId);
+                result.TotalRequested++;
+                if (control.Accepted)
+                {
+                    result.SuccessfulCount++;
+                }
+                else
+                {
+                    result.FailedCount++;
+                    result.Failures.Add(new QueueOperationFailureDto
+                    {
+                        ItemId = jobId.ToString(),
+                        ErrorCode = control.StatusCode == 503 ? "CANCEL_UNKNOWN" : "CANCEL_FAILED",
+                        ErrorMessage = control.Message,
+                    });
+                }
+            }
 
+            result.CompletedAtUtc = DateTime.UtcNow;
             return Ok(result);
         }
         catch (Exception ex) when (ex is QueuePreconditionRequiredException or

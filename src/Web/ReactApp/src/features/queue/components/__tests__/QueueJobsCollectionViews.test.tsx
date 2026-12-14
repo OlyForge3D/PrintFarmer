@@ -113,7 +113,7 @@ describe("Queue view mode + collection renderers", () => {
   });
 
   it("shows dispatch feedback instead of the card glyph and disables pending actions", () => {
-    render(<QueueJobsCardView jobs={[createMockJob()]} dispatchingJobId="job-1" cancelingJobId="job-1" />);
+    render(<QueueJobsCardView jobs={[createMockJob()]} dispatchingJobId="job-1" cancelingJobIds={new Set(["job-1"])} />);
     const start = screen.getByRole("button", { name: /^Start print .*Starting\.\.\./ });
     expect(start).toBeDisabled();
     expect(start).toHaveTextContent(/^$/);

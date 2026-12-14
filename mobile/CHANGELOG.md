@@ -16,6 +16,10 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Active print controls (#4065)** — An unrelated request no longer blocks
+  cancellation. Printer and job details distinguish backend acceptance,
+  rejection and unknown outcomes without replaying commands.
+
 - **Unknown scan filament selection (#3783)** — Choose an existing filament
   through alphabetically sorted material, matching vendor, and matching
   filament name, rather than a flat list. Changing an earlier selection clears

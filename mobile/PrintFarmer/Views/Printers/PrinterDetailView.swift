@@ -966,10 +966,8 @@ struct PrinterDetailView: View {
             isOnline: printer.isOnline,
             isPrinting: viewModel.isPrinting,
             isPaused: viewModel.isPaused,
-            // #3507: run actions wait for canonical data; Emergency Stop
-            // ignores this input and stays available.
-            isPerformingAction: viewModel.isPerformingAction || viewModel.isShowingCachedPrinter,
-            pendingKinds: viewModel.pendingRunActionKinds
+            isShowingCachedPrinter: viewModel.isShowingCachedPrinter,
+            pendingKinds: viewModel.printControls.pendingKinds
         )
     }
 
@@ -1052,6 +1050,7 @@ struct PrinterDetailView: View {
             )
             // Labels never outgrow the job headline, which caps at xxxLarge.
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            PrintControlFeedbackView(feedback: viewModel.printControls.feedback)
         }
         .accessibilityIdentifier("printer.detail.job")
     }

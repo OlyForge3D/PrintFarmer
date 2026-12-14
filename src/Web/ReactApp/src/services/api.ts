@@ -13,6 +13,7 @@ import {
   PrintJobStatusDto,
   BedType,
   CatalogContext,
+  ActiveJobCommandResult,
   CommandResult,
   CreateBedTypeRequest,
   CreateExtruderModelDto,
@@ -1267,32 +1268,29 @@ export class ApiClient {
     return response.data;
   }
 
-  async pausePrint(printerId: string): Promise<CommandResult> {
-    const response = await this.client.post<CommandResult>(
-      `/printers/${printerId}/pause`
-    );
+  private async sendPrintControl<T extends CommandResult>(path: string): Promise<T> {
+    const response = await this.client.post<T>(path, undefined, { allowAuthReplay: false });
+    // A legacy 202 queue receipt is not a reply from the printer backend.
+    if (response.status !== 200 || typeof response.data?.success !== "boolean") {
+      throw new Error("Missing printer command result");
+    }
     return response.data;
+  }
+
+  async pausePrint(printerId: string): Promise<CommandResult> {
+    return this.sendPrintControl(`/printers/${printerId}/pause`);
   }
 
   async resumePrint(printerId: string): Promise<CommandResult> {
-    const response = await this.client.post<CommandResult>(
-      `/printers/${printerId}/resume`
-    );
-    return response.data;
+    return this.sendPrintControl(`/printers/${printerId}/resume`);
   }
 
   async cancelPrint(printerId: string): Promise<CommandResult> {
-    const response = await this.client.post<CommandResult>(
-      `/printers/${printerId}/cancel`
-    );
-    return response.data;
+    return this.sendPrintControl(`/printers/${printerId}/cancel`);
   }
 
   async emergencyStop(printerId: string): Promise<CommandResult> {
-    const response = await this.client.post<CommandResult>(
-      `/printers/${printerId}/emergency-stop`
-    );
-    return response.data;
+    return this.sendPrintControl(`/printers/${printerId}/emergency-stop`);
   }
 
   async firmwareRestart(printerId: string): Promise<CommandResult> {
@@ -4454,36 +4452,37 @@ export class ApiClient {
     return response.data;
   }
 
-  /**
-   * Pause a print job
-   */
-  async pauseJob(jobId: string, reviewedRowVersion: string): Promise<unknown> {
-    const etag = this.queueJobIfMatch(reviewedRowVersion);
-    const response = await this.client.post(
-      `/job-queue-analytics/jobs/${jobId}/pause`,
-      undefined,
-      { headers: { "If-Match": etag } }
-    );
-    return response.data;
+  private async sendActiveJobControl(
+    jobId: string,
+    action: "pause" | "resume" | "cancel" | "abort-print"
+  ): Promise<ActiveJobCommandResult> {
+    const path = action === "pause" || action === "resume"
+      ? `/job-queue-analytics/jobs/${jobId}/${action}`
+      : `/job-queue/${jobId}/${action}`;
+    const result = await this.sendPrintControl<ActiveJobCommandResult>(path);
+    if (result.success && (result.status !== "accepted" || result.jobId !== jobId)) {
+      throw new Error("Missing active job command acknowledgement");
+    }
+    return result;
   }
 
-  /**
-   * Resume a print job
-   */
-  async resumeJob(jobId: string, reviewedRowVersion: string): Promise<unknown> {
-    const etag = this.queueJobIfMatch(reviewedRowVersion);
-    const response = await this.client.post(
-      `/job-queue-analytics/jobs/${jobId}/resume`,
-      undefined,
-      { headers: { "If-Match": etag } }
-    );
-    return response.data;
+  async pauseJob(jobId: string): Promise<ActiveJobCommandResult> {
+    return this.sendActiveJobControl(jobId, "pause");
   }
 
-  /**
-   * Cancel a print job - stops the print if currently printing.
-   * Sends a cancel command to the printer if the job is actively printing.
-   */
+  async resumeJob(jobId: string): Promise<ActiveJobCommandResult> {
+    return this.sendActiveJobControl(jobId, "resume");
+  }
+
+  async cancelActiveJob(jobId: string): Promise<ActiveJobCommandResult> {
+    return this.sendActiveJobControl(jobId, "cancel");
+  }
+
+  async abortPrint(jobId: string): Promise<ActiveJobCommandResult> {
+    return this.sendActiveJobControl(jobId, "abort-print");
+  }
+
+  /** Waiting job edit only. A missing revision must not switch this to a physical command. */
   async cancelPrintQueueJob(
     jobId: string,
     reviewedRowVersion: string
@@ -4492,20 +4491,7 @@ export class ApiClient {
     await this.client.post(
       `/job-queue/${jobId}/cancel`,
       undefined,
-      { headers: { "If-Match": etag } }
-    );
-  }
-
-  /**
-   * Abort the current print attempt but keep the job in the queue.
-   * Only works when the job is actively printing (Printing, Starting, or Paused).
-   */
-  async abortPrint(jobId: string, reviewedRowVersion: string): Promise<void> {
-    const etag = this.queueJobIfMatch(reviewedRowVersion);
-    await this.client.post(
-      `/job-queue/${jobId}/abort-print`,
-      undefined,
-      { headers: { "If-Match": etag } }
+      { headers: { "If-Match": etag, "X-Queue-Only": "true" } }
     );
   }
 

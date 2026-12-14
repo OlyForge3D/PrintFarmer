@@ -115,7 +115,7 @@ interface QueueJobRowGroupProps extends QueueReorderInteractions {
   isLastJob: boolean;
   coverageByPrinterId: ReadonlyMap<string, PrinterFilamentCoverage>;
   dispatchingJobId?: string | null;
-  cancelingJobId?: string | null;
+  cancelingJobIds?: ReadonlySet<string>;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   printProgressByPrinterId?: Record<string, number>;
   printThumbnailByPrinterId?: Record<string, string>;
@@ -152,7 +152,7 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
       isLastJob,
       coverageByPrinterId,
       dispatchingJobId = null,
-      cancelingJobId = null,
+      cancelingJobIds,
       dispatchUploadProgressByJobId,
       printProgressByPrinterId,
       printThumbnailByPrinterId,
@@ -504,7 +504,7 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
               {status !== "Completed" && status !== "Cancelled" && (
                 <QueueJobActionButton action="Cancel" jobContext={jobActionContext}
                   onActivate={() => onCancel?.(jobId)}
-                  disabled={cancelingJobId === jobId}
+                  disabled={cancelingJobIds?.has(jobId)}
                 />
               )}
             </div>
@@ -637,7 +637,7 @@ type QueueJobsRowSharedProps = Pick<
   QueueJobRowGroupProps,
   | "coverageByPrinterId"
   | "dispatchingJobId"
-  | "cancelingJobId"
+  | "cancelingJobIds"
   | "dispatchUploadProgressByJobId"
   | "printProgressByPrinterId"
   | "printThumbnailByPrinterId"
@@ -851,7 +851,7 @@ export interface QueueJobsTableProps extends QueueReorderInteractions {
   jobs: QueuedPrintJobWithFileMetaDto[];
   isLoading?: boolean;
   dispatchingJobId?: string | null;
-  cancelingJobId?: string | null;
+  cancelingJobIds?: ReadonlySet<string>;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   /** Live print progress (0-100) keyed by assigned printer id, from SignalR printer status. */
   printProgressByPrinterId?: Record<string, number>;
@@ -877,7 +877,7 @@ export function QueueJobsTable({
   jobs,
   isLoading = false,
   dispatchingJobId = null,
-  cancelingJobId = null,
+  cancelingJobIds,
   dispatchUploadProgressByJobId,
   printProgressByPrinterId,
   printThumbnailByPrinterId,
@@ -939,7 +939,7 @@ export function QueueJobsTable({
   const rowProps: QueueJobsRowSharedProps = {
     coverageByPrinterId,
     dispatchingJobId,
-    cancelingJobId,
+    cancelingJobIds,
     dispatchUploadProgressByJobId,
     printProgressByPrinterId,
     printThumbnailByPrinterId,

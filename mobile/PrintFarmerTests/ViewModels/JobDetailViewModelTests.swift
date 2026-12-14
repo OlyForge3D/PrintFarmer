@@ -181,14 +181,79 @@ final class JobDetailViewModelTests: XCTestCase {
         XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
     }
 
-    func testAbortJobSetsActionError() async {
-        mockJobService.jobToReturn = try? TestData.decodePrintJob()
+    func testAbortDistinguishesRejectionFromUnknownAndHiddenWithoutReplay() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(jobService: JobService(apiClient: api.apiClient))
+        viewModel.job = try TestData.decodePrintJob()
+        for (code, message) in [
+            (502, "The cancellation request was rejected on Prusa MK4. Check the printer before retrying."),
+            (503, "Couldn’t confirm cancellation on Prusa MK4. Check the printer before retrying."),
+            (404, "Couldn’t send the cancellation request to Prusa MK4. Refresh and check printer access.")
+        ] {
+            api.reset()
+            api.stubResponse(json: #"{"success":false,"message":"Internal lease detail"}"#, statusCode: code)
+            await viewModel.abortJob()
+            XCTAssertEqual(viewModel.printControls.feedback.map(\.message), [message])
+            XCTAssertEqual(api.capturedRequests.count, 1)
+        }
+    }
+
+    func testActiveResumeDoesNotRequireAQueueRevision() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob(from: TestJSON.printJob
+            .replacingOccurrences(of: "\"Printing\"", with: "\"Paused\"")
+            .replacingOccurrences(of: "\"rowVersion\": \"AQIDBQ==\"", with: "\"rowVersion\": null"))
         await viewModel.loadJob()
-        mockJobService.actionErrorToThrow = NetworkError.serverError(500)
+        XCTAssertNil(viewModel.job?.rowVersion)
+        XCTAssertTrue(viewModel.canResume)
+        await viewModel.resumeJob()
+        XCTAssertEqual(mockJobService.resumeCalledWith, testJobId)
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "Resume request accepted for Prusa MK4. Check the printer to confirm.")
+    }
 
+    func testActiveAbortDoesNotWaitForPause() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob()
+        await viewModel.loadJob()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockJobService.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await viewModel.pauseJob() }
+        await barrier.waitUntilArrived()
+
+        mockJobService.actionErrorToThrow = NetworkError.serverError(502)
         await viewModel.abortJob()
+        XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
+        XCTAssertNil(mockJobService.cancelCalledWith)
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+        XCTAssertTrue(viewModel.isPerformingAction)
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "The cancellation request was rejected on Prusa MK4. Check the printer before retrying.")
 
-        XCTAssertNotNil(viewModel.actionError)
+        mockJobService.actionErrorToThrow = nil
+        barrier.release()
+        await pause.value
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.cancel, .pause])
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.accepted), [false, true])
+        XCTAssertTrue(viewModel.printControls.pendingKinds.isEmpty)
+        XCTAssertFalse(viewModel.isPerformingAction)
+    }
+
+    func testControlReplyDoesNotRefreshJobOnReplacementServer() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob()
+        await viewModel.loadJob()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockJobService.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await viewModel.pauseJob() }
+        await barrier.waitUntilArrived()
+        let replacement = MockJobService()
+        viewModel.configure(jobService: replacement)
+        barrier.release()
+        await pause.value
+
+        XCTAssertNil(replacement.getJobCalledWith)
+        XCTAssertNil(viewModel.job)
+        XCTAssertTrue(viewModel.printControls.feedback.isEmpty)
     }
 
     // MARK: - Computed Properties

@@ -1,10 +1,15 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
+import { toast } from 'sonner';
 
 const {
   abortPrint,
+  cancelActiveJob,
+  cancelPrintQueueJob,
+  pauseJob,
+  resumeJob,
   acknowledgeBedClearAndStart,
   dispatchPrintQueueJob,
   getPrinter,
@@ -13,6 +18,10 @@ const {
   queuedJobs,
 } = vi.hoisted(() => ({
   abortPrint: vi.fn(),
+  cancelActiveJob: vi.fn(),
+  cancelPrintQueueJob: vi.fn(),
+  pauseJob: vi.fn(),
+  resumeJob: vi.fn(),
   acknowledgeBedClearAndStart: vi.fn(),
   dispatchPrintQueueJob: vi.fn(),
   getPrinter: vi.fn(),
@@ -20,6 +29,8 @@ const {
   getQueueJob: vi.fn(),
   queuedJobs: [] as unknown[],
 }));
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
@@ -82,10 +93,18 @@ vi.mock('@/features/queue/components/QueueJobsTable', () => ({
     jobs,
     onDispatch,
     onAbortPrint,
+    onCancel,
+    onPause,
+    onResume,
+    cancelingJobIds,
   }: {
     jobs: Array<{ job: { id: string } }>;
     onDispatch?: (jobId: string) => void;
     onAbortPrint?: (jobId: string) => void;
+    onCancel: (jobId: string) => void;
+    onPause: (jobId: string) => void;
+    onResume: (jobId: string) => void;
+    cancelingJobIds: ReadonlySet<string>;
   }) => (
     <div>
       {jobs.map((entry) => (
@@ -96,6 +115,9 @@ vi.mock('@/features/queue/components/QueueJobsTable', () => ({
           <button type="button" onClick={() => onAbortPrint?.(entry.job.id)}>
             Abort {entry.job.id}
           </button>
+          <button type="button" onClick={() => onPause(entry.job.id)}>Pause {entry.job.id}</button>
+          <button type="button" onClick={() => onResume(entry.job.id)}>Resume {entry.job.id}</button>
+          <button type="button" disabled={cancelingJobIds.has(entry.job.id)} onClick={() => onCancel(entry.job.id)}>Cancel {entry.job.id}</button>
         </div>
       ))}
     </div>
@@ -135,7 +157,7 @@ vi.mock('@/features/queue/components/AutoDispatchGlobalToggle', () => ({
 }));
 vi.mock('@/features/scheduling/components/ScheduleModal', () => ({ ScheduleModal: () => null }));
 vi.mock('@/services/api', () => ({
-  apiClient: { abortPrint, dispatchPrintQueueJob, getPrinter, getPrinterStatus, getQueueJob },
+  apiClient: { abortPrint, cancelActiveJob, cancelPrintQueueJob, pauseJob, resumeJob, dispatchPrintQueueJob, getPrinter, getPrinterStatus, getQueueJob },
 }));
 vi.mock('@/services/api/autoDispatchApi', () => ({ acknowledgeBedClearAndStart }));
 vi.mock('@/services/printer-signalr', () => ({
@@ -163,16 +185,20 @@ vi.mock('@/features/queue/hooks/useQueueReordering', () => ({
   }),
 }));
 
-function renderDashboard(preference?: string) {
-  localStorage.clear();
-  if (preference) localStorage.setItem('printfarmer-queue-view-mode', preference);
-  return render(
+function dashboard() {
+  return (
     <MemoryRouter initialEntries={['/printQueue/print-queue']}>
       <Routes>
         <Route path="/printQueue/:tabId" element={<PrintQueueDashboardPage />} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+function renderDashboard(preference?: string) {
+  localStorage.clear();
+  if (preference) localStorage.setItem('printfarmer-queue-view-mode', preference);
+  return render(dashboard());
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -451,6 +477,131 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
   });
 });
 
+describe('PrintQueueDashboardPage direct controls without queue permissions', () => {
+  const accepted = { success: true, message: 'Accepted', status: 'accepted', jobId: 'job-1' };
+  function seed(status: string, rowVersion?: string) {
+    queuedJobs.length = 0;
+    queuedJobs.push({
+      job: { id: 'job-1', name: 'Sample', status, assignedPrinterId: 'p1', rowVersion },
+      assignedPrinter: { id: 'p1', name: 'Workshop' },
+    });
+    return renderDashboard('table');
+  }
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    for (const command of [abortPrint, pauseJob, resumeJob, cancelActiveJob, cancelPrintQueueJob]) command.mockReset();
+  });
+
+  it('sends one confirmed cancellation while Pause is pending and preserves the reviewed target', async () => {
+    let finish!: () => void;
+    pauseJob.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }).then(() => accepted));
+    cancelActiveJob.mockRejectedValue({ statusCode: 503, message: 'printer p1 timeout' });
+    seed('Printing');
+    click('Pause job-1');
+    click('Pause job-1');
+    expect(pauseJob).toHaveBeenCalledExactlyOnceWith('job-1');
+    click('Cancel job-1');
+    expect(cancelActiveJob).not.toHaveBeenCalled();
+    click('Keep Job');
+    expect(cancelActiveJob).not.toHaveBeenCalled();
+    click('Cancel job-1');
+    click('Cancel Job');
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Couldn’t confirm cancellation on Workshop. Check the printer before retrying.'));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await act(async () => finish());
+    expect(toast.success).toHaveBeenCalledWith('Pause request accepted for Workshop.');
+    expect(cancelActiveJob).toHaveBeenCalledExactlyOnceWith('job-1');
+    expect(cancelPrintQueueJob).not.toHaveBeenCalled();
+  });
+
+  it.each([['Queued', 'p1'], ['Printing', 'p2']])('drops consent if the target changes to %s on %s', (status, assignedPrinterId) => {
+    const { rerender } = seed('Printing');
+    click('Cancel job-1');
+    expect(screen.getByRole('dialog')).toBeVisible();
+    queuedJobs[0] = { job: { id: 'job-1', status, assignedPrinterId, rowVersion: 'rv-2' } };
+    rerender(dashboard());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(cancelActiveJob).not.toHaveBeenCalled();
+    expect(cancelPrintQueueJob).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Printing', 'Pause', pauseJob],
+    ['Paused', 'Resume', resumeJob],
+    ['Starting', 'Abort', abortPrint],
+  ] as const)('reports %s job %s rejection without backend IDs or automatic replay', async (status, action, command) => {
+    command.mockRejectedValue({ statusCode: 502, message: 'p1 refused job-1' });
+    seed(status);
+    click(`${action} job-1`);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`${action} request rejected for Workshop. Check the printer before retrying.`));
+    expect(command).toHaveBeenCalledExactlyOnceWith('job-1');
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('reports acceptance, not physical completion, for active Cancel and Abort', async () => {
+    abortPrint.mockResolvedValue(accepted);
+    cancelActiveJob.mockResolvedValue(accepted);
+    seed('Paused');
+    click('Abort job-1');
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Abort request accepted for Workshop.'));
+    click('Cancel job-1');
+    click('Cancel Job');
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Cancel request accepted for Workshop.'));
+    expect(toast.success).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps another cancellation available and leaves its confirmation open when the first settles', async () => {
+    let finish!: () => void;
+    cancelActiveJob.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; })
+      .then(() => ({ ...accepted, jobId: 'job-Workshop' })))
+      .mockResolvedValueOnce({ ...accepted, jobId: 'job-North' });
+    queuedJobs.length = 0;
+    for (const name of ['Workshop', 'North']) {
+      queuedJobs.push({
+        job: { id: `job-${name}`, status: 'Printing', rowVersion: `rv-${name}` },
+        assignedPrinter: { name },
+      });
+    }
+    renderDashboard('table');
+    click('Cancel job-Workshop');
+    click('Cancel Job');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel job-Workshop' })).toBeDisabled();
+    click('Cancel job-North');
+    expect(screen.getByRole('dialog')).toBeVisible();
+    await act(async () => finish());
+    expect(toast.success).toHaveBeenCalledWith('Cancel request accepted for Workshop.');
+    expect(screen.getByRole('dialog')).toBeVisible();
+    await act(async () => { click('Cancel Job'); });
+    expect(cancelActiveJob).toHaveBeenLastCalledWith('job-North');
+    expect(toast.success).toHaveBeenCalledWith('Cancel request accepted for North.');
+  });
+
+  it('keeps inactive cancellation a reviewed queue edit', async () => {
+    cancelPrintQueueJob.mockRejectedValue({ statusCode: 400, message: 'Queue edit failed' });
+    seed('Assigned', 'rv-1');
+    click('Cancel job-1');
+    click('Cancel Job');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Queue edit failed');
+    expect(cancelPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'rv-1');
+    expect(cancelActiveJob).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('does not send a waiting cancellation without a reviewed revision', () => {
+    seed('Queued');
+    click('Cancel job-1');
+    expect(screen.getByRole('alert')).toHaveTextContent('This job has no reviewed revision');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(cancelPrintQueueJob).not.toHaveBeenCalled();
+    expect(cancelActiveJob).not.toHaveBeenCalled();
+  });
+});
+
 describe('PrintQueueDashboardPage unconfirmed start recovery', () => {
   const printerId = '3f2a1c9e-1111-4222-8333-444455556666';
 
@@ -481,7 +632,7 @@ describe('PrintQueueDashboardPage unconfirmed start recovery', () => {
     expect(dialog).toHaveTextContent('Voron 2.4');
     expect(dialog).toHaveAttribute('data-printer-id', printerId);
     expect(dialog).toHaveAttribute('data-job-id', 'job-1');
-    expect(abortPrint).toHaveBeenCalledWith('job-1', 'rv-1');
+    expect(abortPrint).toHaveBeenCalledExactlyOnceWith('job-1');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 

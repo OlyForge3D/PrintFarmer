@@ -396,6 +396,97 @@ public sealed class PrinterReadAuthorizationTests : IAsyncLifetime, IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("printers/{0}/cancel", BackendControlOperation.Cancel, PrintJobStatus.Cancelled)]
+    [InlineData("job-queue/{1}/cancel", BackendControlOperation.Cancel, PrintJobStatus.Cancelled)]
+    [InlineData("job-queue/{1}/abort-print", BackendControlOperation.Abort, PrintJobStatus.Queued)]
+    [InlineData("job-queue-analytics/jobs/{1}/pause", BackendControlOperation.Pause, PrintJobStatus.Paused)]
+    [InlineData("job-queue-analytics/jobs/{1}/resume", BackendControlOperation.Resume, PrintJobStatus.Printing)]
+    [InlineData("job-queue-analytics/bulk/cancel", BackendControlOperation.Cancel, PrintJobStatus.Cancelled)]
+    public async Task ActivePrint_RequiresVisibilityButNotSubmitOrQueueGrants(
+        string route, BackendControlOperation operation, PrintJobStatus expected)
+    {
+        (Guid printerId, Guid roleId) = await SeedRestrictedPrinterWithRoleAsync();
+        Guid jobId = Guid.NewGuid();
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        (await db.Printers.SingleAsync(p => p.Id == printerId)).IsEnabled = false;
+        await db.SaveChangesAsync();
+        db.PrintJobs.Add(new PrintJob
+        {
+            Id = jobId,
+            Name = "Calibration cube",
+            AssignedPrinterId = printerId,
+            IsExternalPrint = true,
+            ActualStartTime = DateTime.UtcNow,
+            ExternalJobId = "observed-cube",
+            Status = operation == BackendControlOperation.Resume ? PrintJobStatus.Paused : PrintJobStatus.Printing,
+        });
+        await db.SaveChangesAsync();
+        string path = "/api/" + string.Format(System.Globalization.CultureInfo.InvariantCulture, route, printerId, jobId);
+        var request = new { jobIds = new[] { jobId } };
+        using HttpClient hidden = CreateForeignRoleClient(Guid.NewGuid(), PrintFarmerPermissions.Queue.Cancel);
+        using HttpResponseMessage denial = await hidden.PostAsJsonAsync(path, request);
+        denial.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        _printers.Verify(p => p.ExecuteControlAsync(It.IsAny<Guid>(), It.IsAny<BackendControlOperation>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+
+        _printers.Setup(p => p.ExecuteControlAsync(printerId, operation, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+        using HttpClient visible = await CreateClientWithRoleAsync(Guid.NewGuid(), roleId, "viewer");
+        using HttpResponseMessage response = await visible.PostAsJsonAsync(path, request);
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        _printers.Verify(p => p.ExecuteControlAsync(printerId, operation, It.IsAny<CancellationToken>()), Times.Once);
+        (await db.PrintJobs.AsNoTracking().SingleAsync(job => job.Id == jobId)).Status.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task WaitingCancellation_JobAlreadyStarted_DoesNotSendHardwareCommand()
+    {
+        (Guid printerId, Guid roleId) = await SeedRestrictedPrinterWithRoleAsync();
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        (await db.PrinterGroupAccesses.SingleAsync(rule => rule.RoleId == roleId)).AccessLevel = PrinterGroupAccessLevel.Submit;
+        var job = new PrintJob { Id = Guid.NewGuid(), AssignedPrinterId = printerId, Name = "Already started", Status = PrintJobStatus.Printing };
+        db.PrintJobs.Add(job);
+        await db.SaveChangesAsync();
+        using HttpClient client = await CreateClientWithRoleAsync(Guid.NewGuid(), roleId, "submitter");
+        client.DefaultRequestHeaders.Add("X-Test-Permissions", PrintFarmerPermissions.Queue.Cancel);
+        client.DefaultRequestHeaders.Add("X-Queue-Only", "true");
+        client.DefaultRequestHeaders.Add("If-Match", $"\"{Convert.ToBase64String(job.RowVersion!)}\"");
+        using HttpResponseMessage response = await client.PostAsJsonAsync($"/api/job-queue/{job.Id}/cancel", new { });
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict, await response.Content.ReadAsStringAsync());
+        _printers.Verify(p => p.ExecuteControlAsync(It.IsAny<Guid>(), It.IsAny<BackendControlOperation>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == job.Id)).Status.Should().Be(PrintJobStatus.Printing);
+    }
+
+    [Fact]
+    public async Task WaitingJob_CannotBypassQueuePermissionOrSubmitWithActivePrinter()
+    {
+        (Guid printerId, Guid roleId) = await SeedRestrictedPrinterWithRoleAsync();
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var waiting = new PrintJob { Id = Guid.NewGuid(), AssignedPrinterId = printerId, Name = "Waiting", Status = PrintJobStatus.Assigned };
+        var printing = new PrintJob { Id = Guid.NewGuid(), AssignedPrinterId = printerId, Name = "Live", Status = PrintJobStatus.Printing };
+        db.PrintJobs.AddRange(waiting, printing);
+        await db.SaveChangesAsync();
+        using HttpClient viewer = await CreateClientWithRoleAsync(Guid.NewGuid(), roleId, "viewer");
+        string path = $"/api/job-queue/{waiting.Id}/cancel";
+        using HttpResponseMessage denial = await viewer.PostAsJsonAsync(path, new { });
+        denial.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using HttpResponseMessage mixed = await viewer.PostAsJsonAsync(
+            "/api/job-queue-analytics/bulk/cancel", new { jobIds = new[] { printing.Id, waiting.Id } });
+        mixed.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        viewer.DefaultRequestHeaders.Add("X-Test-Permissions", PrintFarmerPermissions.Queue.Cancel);
+        viewer.DefaultRequestHeaders.Add("If-Match", $"\"{Convert.ToBase64String(waiting.RowVersion!)}\"");
+        using HttpResponseMessage noSubmit = await viewer.DeleteAsync($"/api/job-queue-analytics/jobs/{waiting.Id}");
+        noSubmit.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == waiting.Id)).Status.Should().Be(PrintJobStatus.Assigned);
+        _printers.Verify(p => p.ExecuteControlAsync(It.IsAny<Guid>(), It.IsAny<BackendControlOperation>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     private static string BuildUrl(Guid printerId, string suffix) =>
         string.IsNullOrEmpty(suffix)
             ? $"/api/printers/{printerId}"

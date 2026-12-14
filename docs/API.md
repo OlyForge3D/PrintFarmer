@@ -150,6 +150,34 @@ web client claims before auto-opening a tour in Guided mode and opens it only on
 only the user and tour identifiers, without timestamps, and deletes them with
 the account.
 
+## Active print controls
+
+`POST /api/printers/{id}/pause`, `/resume`, `/cancel`, `/emergency-stop`
+and its alias `/stop` target the selected printer directly. Sign-in and
+printer visibility are required, including for Out of Service printers.
+Interactive users need no additional role, queue grant or Submit access.
+API keys retain their route scopes. A hidden or missing printer returns `404`.
+
+The backend gets one request with a 20-second deadline. A `200` command
+result such as `{ "success": true, "message": "Workshop: cancellation accepted; physical completion is not confirmed." }`
+reports acceptance, not a physical observation. `502` indicates rejection;
+`503`, a timeout or a lost response means the action may have happened.
+Check the printer before retrying. Never replay on reconnect.
+
+The same delivery rules apply to active `POST /api/job-queue/{id}/cancel`
+and `/abort-print`, `POST /api/job-queue-analytics/jobs/{id}/pause` and
+`/resume`, and `DELETE /api/job-queue-analytics/jobs/{id}`. A fresh action
+from an old print page can affect the **current print on that printer**.
+Single job results include `jobId`, `success`, `message`, `status` and `code`
+(`accepted`, `rejected` or `unknown` for a backend response). Bulk cancel
+reports per-item failures. Abort returns the matching job to the queue;
+Cancel does not.
+
+For a waiting job, send `X-Queue-Only: true` and the reviewed `If-Match`
+with `POST /api/job-queue/{id}/cancel`. This edit cannot send a hardware
+command even if the job starts in the meantime. Queue permission, resource
+access and revision checks still apply.
+
 ## Direct Manual Motion
 
 Use `POST /api/printers/{id}/home`, `/homexy`, `/homez`, `/move`, or `/moveto`
@@ -194,12 +222,9 @@ command also disable entry. Escape and mode changes discard drafts.
 Enter followed by blur never repeats a move. Submitted fields clear, so another
 relative move requires a deliberate new edit; commands are never replayed.
 
-Emergency Stop targets the selected printer even if manual motion has finished
-and new work has started. Existing active-print lifecycle handling remains.
-The direct-fence fallback authenticates printer access, sends once with a
-20-second bound, and leaves every owner's fence unchanged without tracking.
-Acceptance does not prove stationarity; failure or timeout means an unknown
-physical outcome. Inspect the printer; never automatically retry.
+[Emergency Stop](#active-print-controls) targets the selected printer even
+if manual motion has finished and new work has started. It does not release
+the manual motion owner's fence.
 
 **Removed contract:** every `/api/printers/{id}/control-operations` admission,
 receipt, current-state, and recovery route returns `404`. Printer DTOs no longer

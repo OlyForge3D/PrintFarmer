@@ -539,9 +539,13 @@ final class PrinterDetailViewModelTests: XCTestCase {
         viewModel.seedCachedPrinter(cached)
 
         await viewModel.pausePrinter()
+        await viewModel.resumePrinter()
+        await viewModel.stopPrinter()
         viewModel.requestCancel()
         await viewModel.toggleMaintenance()
         XCTAssertNil(mockService.pauseCalledWith, "Pause must not dispatch from cached state")
+        XCTAssertNil(mockService.resumeCalledWith)
+        XCTAssertNil(mockService.stopCalledWith)
         XCTAssertNil(viewModel.pendingAction, "Cancel must not be requested from cached state")
         XCTAssertEqual(
             viewModel.physicalFilamentCommandBlockedReason(for: .load), "Confirming printer status."
@@ -1432,6 +1436,64 @@ final class PrinterDetailViewModelTests: XCTestCase {
         await viewModel.stopPrinter()
 
         XCTAssertEqual(mockService.stopCalledWith, TestData.testUUID)
+    }
+
+    func testConfirmedCancelAndStopReachOutOfServicePrinterDuringPauseWithoutLosingFeedback() async throws {
+        mockService.printerToReturn = try TestData.decodePrinter(from: TestJSON.printer
+            .replacingOccurrences(of: "\"isEnabled\": true", with: "\"isEnabled\": false")
+            .replacingOccurrences(of: "Prusa MK4", with: "Workshop"))
+        await viewModel.loadPrinter()
+        XCTAssertEqual(viewModel.printer?.isEnabled, false)
+        XCTAssertTrue(viewModel.isPrinting)
+
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockService.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await viewModel.pausePrinter() }
+        await barrier.waitUntilArrived()
+
+        viewModel.requestCancel()
+        XCTAssertTrue(viewModel.showConfirmation)
+        XCTAssertNil(mockService.cancelCalledWith)
+        mockService.errorToThrow = NetworkError.serverErrorMessage(503, "Internal lease detail")
+        await viewModel.confirmAction()
+        XCTAssertEqual(mockService.cancelCalledWith, TestData.testUUID)
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "Couldn’t confirm cancellation on Workshop. Check the printer before retrying.")
+        mockService.errorToThrow = NetworkError.serverError(502)
+        await viewModel.stopPrinter()
+        XCTAssertEqual(mockService.stopCalledWith, TestData.testUUID)
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+
+        mockService.errorToThrow = nil
+        barrier.release()
+        await pause.value
+        let responses = viewModel.printControls.feedback
+        XCTAssertEqual(responses.map(\.kind), [.cancel, .stop, .pause])
+        XCTAssertEqual(responses.map(\.accepted), [false, false, true])
+        XCTAssertTrue(responses.first(where: { $0.kind == .stop })?.message.contains("rejected on Workshop") == true)
+        XCTAssertEqual(responses.last?.message, "Pause request accepted for Workshop. Check the printer to confirm.")
+        XCTAssertTrue(viewModel.printControls.pendingKinds.isEmpty)
+    }
+
+    func testCancelConfirmationAndInFlightResponseDoNotMoveToAnotherServer() async throws {
+        mockService.printerToReturn = try TestData.decodePrinter()
+        await viewModel.loadPrinter()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockService.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await viewModel.pausePrinter() }
+        await barrier.waitUntilArrived()
+        viewModel.requestCancel()
+        let replacement = MockPrinterService()
+        viewModel.configure(printerService: replacement)
+        await viewModel.confirmAction()
+        barrier.release()
+        await pause.value
+
+        XCTAssertNil(replacement.cancelCalledWith)
+        XCTAssertNil(replacement.getPrinterCalledWith)
+        XCTAssertTrue(viewModel.printControls.feedback.isEmpty)
     }
 
     // MARK: - Filament Assignment (issue #2522, Vasquez review finding 7)
@@ -2597,7 +2659,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
 
     // MARK: - Command Error Handling
 
-    func testCommandErrorSetsActionError() async throws {
+    func testCommandFailureDoesNotClaimPhysicalCompletionOrExposeBackendDetails() async throws {
         let printer = try TestData.decodePrinter()
         mockService.printerToReturn = printer
         await viewModel.loadPrinter()
@@ -2605,8 +2667,14 @@ final class PrinterDetailViewModelTests: XCTestCase {
         mockService.errorToThrow = NetworkError.serverError(500)
         await viewModel.pausePrinter()
 
-        XCTAssertNotNil(viewModel.actionError)
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "Couldn’t confirm pause on Prusa MK4. Check the printer before retrying.")
         XCTAssertFalse(viewModel.isPerformingAction)
+        mockService.errorToThrow = nil
+        mockService.commandResultToReturn = CommandResult(success: false, message: "Internal lease detail")
+        await viewModel.resumePrinter()
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "The resume request was rejected on Prusa MK4. Check the printer before retrying.")
     }
 
     // MARK: - Not Configured
