@@ -149,6 +149,7 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
       await capture(page, info, 'resized');
       hub.emit('printobjectsupdated', { printerId: printer.id, jobName: plate.jobName, runId: 'restarted', jobStartTime: 100, excludedObjects: [] });
       await expect(dialog).toBeHidden();
+      await expect(page.getByText('The print changed. Nothing was skipped.', { exact: true })).toBeVisible();
       expect(requests.writes).toEqual([]);
     });
 
@@ -165,6 +166,9 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
       await hub.disconnect();
       const retry = page.getByRole('button', { name: 'Retry loading objects' });
       await expect(retry).toBeVisible({ timeout: 15_000 });
+      const notice = page.getByText('Could not load the current print objects. Nothing was skipped.', { exact: true });
+      await expect(notice).toBeVisible();
+      await expect(page.getByText('The print changed. Nothing was skipped.', { exact: true })).toHaveCount(0);
       await expect(page.getByRole('dialog', { name: 'Skip object' })).toBeHidden();
       await expect(counts).toHaveCount(0);
       await expect.poll(hub.isConnected).toBe(true);
@@ -183,6 +187,7 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
       await retry.click();
       await expect(counts).toHaveText('8 objects · 1 skipped');
       await open.click();
+      await expect(notice).toHaveCount(0, { timeout: 2_000 });
       await expect(page.getByText('Live', { exact: true })).toBeVisible();
       await expect(page.getByRole('option', { selected: true })).toHaveCount(0);
       await capture(page, info, 'recovered');

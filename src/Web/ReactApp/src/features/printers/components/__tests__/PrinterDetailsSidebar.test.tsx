@@ -82,6 +82,7 @@ let mockVersionData: Record<string, unknown> | undefined;
 vi.mock("sonner", () => ({
   toast: {
     error: (...args: unknown[]) => mockToastError(...args),
+    dismiss: vi.fn(),
     success: vi.fn(),
     warning: vi.fn(),
   },

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/common/components/ui';
@@ -18,6 +18,7 @@ export interface SkipObjectEntryProps {
 }
 
 const PRINT_CHANGED = 'The print changed. Nothing was skipped.';
+const READ_FAILED = 'Could not load the current print objects.';
 
 /**
  * The one "Skip object…" entry point (Focus, details sidebar, detailed card): button, reason when it
@@ -38,11 +39,12 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
     refetchOnMount: 'always',
   });
   const live = useLivePrintJobObjects(printer.id, enabled);
-  const data = blockedReason || lostPrintObjectAccess(list.error) ? undefined : list.data;
+  const lostAccess = lostPrintObjectAccess(list.error);
+  const data = blockedReason || lostAccess ? undefined : list.data;
   const sameJob = data?.printerId === printer.id && !!data.jobName &&
     (data.jobName === printer.jobName || data.jobName === printer.fileName);
   const choices = sameJob ? data.objects.filter(object => !object.isExcluded) : [];
-  const reason = blockedReason || (list.isError ? 'Could not load the current print objects.'
+  const reason = blockedReason || (list.isError ? READ_FAILED
     : list.isFetching ? 'Checking the current print objects…'
     : data?.objects.length && !sameJob ? 'Object metadata does not match the current job.'
     : !choices.length ? data?.objects.length ? 'All reported objects have been skipped.' : 'This file has no labelled objects.'
@@ -73,14 +75,18 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
 
   if (open && (blockedReason || !sameJob || !samePrintRun(openRun, data))) setOpenRun(null);
 
+  const dismissalId = `skip-object-changed-${printer.id}`;
+  const notifyDismissal = useEffectEvent((id: string) => {
+    if (dismissed.current) return;
+    toast.warning(lostAccess ? `${READ_FAILED} Nothing was skipped.` : PRINT_CHANGED, { id });
+  });
+
   // A parent can remove the entire entry when the active print or capability changes.
   useEffect(() => {
     if (!open) return;
     dismissed.current = false;
-    return () => {
-      if (!dismissed.current) toast.warning(PRINT_CHANGED, { id: `skip-object-changed-${printer.id}` });
-    };
-  }, [open, printer.id]);
+    return () => notifyDismissal(dismissalId);
+  }, [open, dismissalId]);
 
   function close() {
     dismissed.current = true;
@@ -105,7 +111,9 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
       <Button type="button" variant="secondary" className="min-h-11 w-full justify-start"
         aria-haspopup="dialog" disabled={!!reason || mutation.isPending} explainedDisabled
         aria-describedby={reason ? reasonId : undefined} onClick={() => {
-          if (sameJob && data.jobName) setOpenRun({ jobName: data.jobName, runId: data.runId, jobStartTime: data.jobStartTime });
+          if (!sameJob || !data.jobName) return;
+          toast.dismiss(dismissalId);
+          setOpenRun({ jobName: data.jobName, runId: data.runId, jobStartTime: data.jobStartTime });
         }}>
         Skip object…
       </Button>
