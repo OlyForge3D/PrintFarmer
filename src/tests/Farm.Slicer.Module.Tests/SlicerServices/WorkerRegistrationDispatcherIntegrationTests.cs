@@ -1,14 +1,4 @@
-﻿using System;
-using System.Linq;
-using System.Net.Http;
-using System.Text;
-using System.Text.Json;
-using System.Threading.Tasks;
-using FluentAssertions;
-using Microsoft.Extensions.DependencyInjection;
-using Xunit;
-
-namespace Farm.Slicer.Module.Tests.SlicerServices;
+﻿namespace Farm.Slicer.Module.Tests.SlicerServices;
 
 /// <summary>
 /// Integration tests covering Phase 3 worker registration → dispatcher visibility flow.

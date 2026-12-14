@@ -1,17 +1,13 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain.Notifications;
 using Farm.Infrastructure.Repositories.Settings;
 using Farm.Infrastructure.Services.Notifications.NativePush;
-using Farm.Infrastructure.Services.OperatorFeatures;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 

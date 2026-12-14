@@ -1,5 +1,4 @@
 ﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Services.Catalog;
 using Farm.Slicer.Module.Services;

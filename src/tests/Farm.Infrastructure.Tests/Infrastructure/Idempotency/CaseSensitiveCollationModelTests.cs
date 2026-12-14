@@ -1,11 +1,8 @@
-﻿using System;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Infrastructure.Idempotency;
 

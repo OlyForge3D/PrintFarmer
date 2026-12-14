@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Infrastructure.Domain;
+﻿namespace Farm.Infrastructure.Domain;
 
 public class PrintApproval
 {

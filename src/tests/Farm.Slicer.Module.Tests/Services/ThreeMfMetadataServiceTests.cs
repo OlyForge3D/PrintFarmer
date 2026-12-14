@@ -1,6 +1,4 @@
 ﻿using System.IO.Compression;
-using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Farm.Slicer.Module.Tests.Services;

@@ -3,7 +3,6 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Farm.Infrastructure.PrinterCalibration;
-using FluentAssertions;
 
 namespace Farm.Slicer.Module.Tests.Integration;
 

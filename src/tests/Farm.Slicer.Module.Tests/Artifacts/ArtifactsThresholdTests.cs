@@ -1,13 +1,5 @@
-﻿using System;
-using System.Diagnostics.Metrics;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Services;
+﻿using System.Diagnostics.Metrics;
 using Farm.Slicer.Module.Services.Metrics;
-using Farm.Slicer.Module.Tests.TestInfrastructure;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Artifacts;
 

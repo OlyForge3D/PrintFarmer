@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Settings;
+﻿namespace Farm.Settings;
 
 /// <summary>
 /// Attribute for defining settings group metadata. Apply to any settings class to define

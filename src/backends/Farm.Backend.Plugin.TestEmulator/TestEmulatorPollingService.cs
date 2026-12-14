@@ -1,6 +1,5 @@
 ﻿using System.Collections.Concurrent;
 using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Mutations;
 using Farm.Infrastructure.Services.Printers;

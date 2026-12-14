@@ -1,6 +1,4 @@
-﻿using System.Text.Json.Serialization;
-
-namespace Farm.Slicer.Module.Models;
+﻿namespace Farm.Slicer.Module.Models;
 
 /// <summary>
 /// Preview of an imported OrcaSlicer config bundle containing printer, filament, and process presets.

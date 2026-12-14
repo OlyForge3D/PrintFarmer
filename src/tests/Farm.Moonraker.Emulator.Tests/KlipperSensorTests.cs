@@ -10,7 +10,6 @@ using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Settings;
 using Farm.Moonraker.Emulator.Domain;
 using FluentAssertions;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;

@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Dtos.Attention;
+﻿using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Attention;
 using Farm.Infrastructure.Services.Diagnostics;
 using Microsoft.Extensions.Logging;

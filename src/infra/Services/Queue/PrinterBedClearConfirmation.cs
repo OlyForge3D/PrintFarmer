@@ -4,7 +4,6 @@
 
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.EntityFrameworkCore;
 

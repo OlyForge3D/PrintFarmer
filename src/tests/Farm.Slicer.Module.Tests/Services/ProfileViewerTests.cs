@@ -1,7 +1,4 @@
-﻿using System;
-using Xunit;
-
-namespace Farm.Slicer.Module.Tests.Services;
+﻿namespace Farm.Slicer.Module.Tests.Services;
 
 /// <summary>Unit tests for the single profile visibility rule introduced for issue #3174.</summary>
 public class ProfileViewerTests

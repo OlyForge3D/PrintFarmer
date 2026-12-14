@@ -11,12 +11,10 @@ using Farm.Slicer.Module.Domain;
 using Farm.Slicer.Module.Models;
 using Farm.Slicer.Module.Services;
 using Farm.Slicer.Module.Services.Metrics;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Calibration.Tests.Services.Calibration;
 

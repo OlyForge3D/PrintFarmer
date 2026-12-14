@@ -4,7 +4,6 @@ using System.Text;
 using System.Text.Json;
 using Farm.Infrastructure.PrinterCalibration;
 using Farm.Modules.Calibration.Services.Calibration;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 

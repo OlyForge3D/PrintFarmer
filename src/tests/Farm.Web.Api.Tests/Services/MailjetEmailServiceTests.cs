@@ -1,10 +1,8 @@
 ﻿using System.Net;
 using System.Text.Json;
 using Farm.Infrastructure.Services.Email;
-using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 

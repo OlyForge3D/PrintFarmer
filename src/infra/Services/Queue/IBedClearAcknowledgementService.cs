@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Domain;
-
-namespace Farm.Infrastructure.Services.Queue;
+﻿namespace Farm.Infrastructure.Services.Queue;
 
 /// <summary>
 /// Result of a bed-clear acknowledgement request.

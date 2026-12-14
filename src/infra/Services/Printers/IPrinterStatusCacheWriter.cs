@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using Farm.Infrastructure;
-
-namespace Farm.Infrastructure.Services.Printers;
+﻿namespace Farm.Infrastructure.Services.Printers;
 
 /// <summary>
 /// Shared interface for updating printer status cache.

@@ -1,6 +1,5 @@
 ﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 

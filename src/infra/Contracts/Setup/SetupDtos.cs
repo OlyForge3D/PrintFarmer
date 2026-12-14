@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Infrastructure.Contracts.Setup;
+﻿namespace Farm.Infrastructure.Contracts.Setup;
 
 public class CreateInitialAdminRequest
 {

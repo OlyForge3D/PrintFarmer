@@ -1,10 +1,7 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using Farm.Infrastructure.Settings;
 using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
 using Farm.Slicer.Module.Services.Metrics;
-using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;

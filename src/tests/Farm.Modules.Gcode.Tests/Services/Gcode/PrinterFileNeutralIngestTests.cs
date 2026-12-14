@@ -12,7 +12,6 @@ using Farm.Infrastructure.Telemetry;
 using Farm.Modules.Gcode.Services.Gcode;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Gcode.Tests.Services.Gcode;
 

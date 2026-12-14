@@ -3,8 +3,6 @@
 using System.Reflection;
 using Farm.Backend.Plugin.Core;
 using Farm.Infrastructure.Services.Printers;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Farm.Web.Api.Extensions;
 

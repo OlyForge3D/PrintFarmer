@@ -1,10 +1,7 @@
-﻿using System;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Api.Hubs;
+﻿using Farm.Slicer.Module.Api.Hubs;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Hubs;
 

@@ -8,12 +8,10 @@ using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Settings;
 using Farm.Modules.Administration.Services.Workers;
 using Farm.Settings;
-using Farm.Web.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 

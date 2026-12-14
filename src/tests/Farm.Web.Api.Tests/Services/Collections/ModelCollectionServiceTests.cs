@@ -4,9 +4,7 @@ using Farm.Infrastructure.Exceptions;
 using Farm.Infrastructure.Repositories.Collections;
 using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.Collections;
-using Farm.Web.Api.Tests.TestInfrastructure;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Collections;
 

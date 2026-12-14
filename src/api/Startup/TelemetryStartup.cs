@@ -1,5 +1,4 @@
-﻿using System;
-using Farm.Infrastructure.Services.Printers;
+﻿using Farm.Infrastructure.Services.Printers;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;

@@ -1,6 +1,5 @@
 ﻿using Farm.Infrastructure.Security;
 using Farm.Slicer.Module.Api.Hubs;
-using Farm.Slicer.Module.Dtos;
 using Farm.Slicer.Module.Models;
 using Farm.Slicer.Module.Services;
 using Microsoft.AspNetCore.SignalR;

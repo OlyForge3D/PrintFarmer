@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Services.Tasks;
-
-namespace Farm.Infrastructure.Services.Tasks;
+﻿namespace Farm.Infrastructure.Services.Tasks;
 
 /// <summary>
 /// Interface for broadcasting task events to connected clients.

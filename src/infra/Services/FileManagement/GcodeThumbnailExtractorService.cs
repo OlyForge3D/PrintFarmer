@@ -1,5 +1,4 @@
-﻿using System.IO;
-using Farm.Infrastructure.Services.Gcode;
+﻿using Farm.Infrastructure.Services.Gcode;
 using Farm.Infrastructure.Services.StorageManagement;
 using Microsoft.Extensions.Logging;
 

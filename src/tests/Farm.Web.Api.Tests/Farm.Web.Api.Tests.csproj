@@ -83,9 +83,6 @@
 
   <!-- Exclude Docker integration tests moved to Farm.Web.IntegrationTests -->
   <ItemGroup>
-    <Compile Remove="SlicerServices\OrcaSlicerDockerIntegrationTests.cs" />
-    <Compile Remove="SlicerServices\PrusaSlicerDockerIntegrationTests.cs" />
-    <Compile Remove="SlicerServices\SlicerWorkerDockerCommonTests.cs" />
     <Compile Remove="Util\DockerTestHelpers.cs" />
   </ItemGroup>
 </Project>
