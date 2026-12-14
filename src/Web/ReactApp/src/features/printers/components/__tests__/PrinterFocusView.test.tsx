@@ -346,6 +346,12 @@ describe('PrinterFocusView', () => {
     expect(await screen.findByRole('heading', { name: 'Last 20 minutes' })).toBeVisible();
     expect(screen.getByRole('img', { name: /T0: .*T2: .*Bed: / })).not.toHaveAccessibleName(/T1|T3/);
     expect(within(screen.getByRole('region', { name: 'Temperatures' })).getByText(/^T0 · active, 259\.9.*target 260\.0/)).toBeInTheDocument();
+    const readings = within(screen.getByRole('region', { name: 'Temperatures' }));
+    const idleHeading = readings.getByRole('heading', { name: 'Other nozzles' });
+    const isIdle = (reading: HTMLElement) => Boolean(idleHeading.compareDocumentPosition(reading) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(isIdle(readings.getByText(/^T2, 80\.0.*target 235\.0/))).toBe(false);
+    expect(isIdle(readings.getByText(/^T1, 53\.0/))).toBe(true);
+    expect(isIdle(readings.getByText(/^T3, 52\.0/))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'View recorded readings' }));
     expect(screen.getByRole('status')).toHaveTextContent('1–9 of 3,600');
     expect(mocks.storedHistory).toHaveBeenCalledExactlyOnceWith(printer.id);

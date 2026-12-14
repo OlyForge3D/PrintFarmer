@@ -134,14 +134,15 @@ function Plot({ model, live, width }: { model: FocusChartModel; live: boolean; w
     const name = gap.offline ? 'Offline' : 'No data';
     const primary = narrow && gap.offline ? formatGapDuration(gap.end - gap.start) : name;
     const secondary = !narrow || !gap.offline ? (gap.offline ? formatGapDuration(gap.end - gap.start) : null) : null;
-    const boxWidth = Math.max(narrow ? 42 : 62, primary.length * 8 + 16);
+    const boxWidth = narrow ? Math.max(42, primary.length * 7 + 8) : 62;
     return (
       <g key={index} data-testid="chart-gap">
         <rect x={left} y={top} width={right - left} height={bottom - top} fill={PANEL_FILL} />
         <rect x={left} y={top} width={right - left} height={bottom - top} fill={`url(#${hatch})`} />
         <line x1={left} x2={left} y1={top} y2={bottom} stroke="currentColor" strokeDasharray="3 4" className="text-pf-text-tertiary" />
         <line x1={right} x2={right} y1={top} y2={bottom} stroke="currentColor" strokeDasharray="3 4" className="text-pf-text-tertiary" />
-        {right - left > boxWidth && <>
+        {/* The label may overhang a narrow band slightly, as in the design, but never swallow the readings beside a sliver. */}
+        {right - left >= boxWidth - 16 && <>
           <rect x={mid - boxWidth / 2} y={74} width={boxWidth} height={secondary ? 42 : 24} rx="5" fill={PANEL_FILL} />
           <text x={mid} y={90} textAnchor="middle" className="fill-pf-text-primary text-[13px] font-semibold">{primary}</text>
           {secondary && <text x={mid} y={107} textAnchor="middle" className="fill-pf-text-secondary font-mono text-xs">{secondary}</text>}

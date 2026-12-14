@@ -97,6 +97,17 @@ describe('FocusTemperatureChart', () => {
     expect(screen.getByRole('img')).toHaveAccessibleName(/^Printer offline between /);
   });
 
+  it('still names an unexplained gap on a phone-width plot', () => {
+    vi.stubGlobal('ResizeObserver', class { constructor(private callback: () => void) {} observe() { this.callback(); } disconnect() {} });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ width: 390 } as DOMRect);
+    const live = [
+      ...run([hotend], { extruder: [250, 250] }, 36),
+      ...run([hotend], { extruder: [246, 250] }, 36, 36 * 5_000 + 120_000),
+    ];
+    chart(buildFocusChart({ sensors: [hotend], live }));
+    expect(within(screen.getByTestId('chart-gap')).getByText('No data')).toBeVisible();
+  });
+
   it('does not claim "Now" when the printer is not live', () => {
     chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [30, 0] }) }), false);
     expect(within(screen.getByRole('img')).queryByText('Now')).not.toBeInTheDocument();

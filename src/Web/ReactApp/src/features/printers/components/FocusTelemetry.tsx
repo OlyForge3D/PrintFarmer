@@ -74,8 +74,12 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
   samples: readonly PrinterTemperatureHistorySample[];
 }) {
   const live = state.kind !== 'offline' && state.kind !== 'out-of-service';
-  const gauges = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
-  const others = live ? getOtherNozzleTemperatures(printer, now) : [];
+  const reported = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
+  const nozzles = live ? getOtherNozzleTemperatures(printer, now) : [];
+  // A tool being heated gets a full gauge beside the active one; idle tools stay small.
+  const heating = reported[0]?.activeTool ? nozzles.filter(reading => (reading.target ?? 0) > 0) : [];
+  const gauges = heating.length ? [reported[0], ...heating, ...reported.slice(1)] : reported;
+  const others = nozzles.filter(reading => !heating.includes(reading));
   const stored = useStoredPrinterTemperatureHistory(printer.id);
   const disconnectedAt = usePrinterDisconnects(printer.lastDisconnectedUtc);
   const { sensors, idleTools } = useMemo(
