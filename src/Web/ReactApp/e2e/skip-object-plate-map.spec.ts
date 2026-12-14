@@ -40,6 +40,29 @@ async function capture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(`${name}-${page.viewportSize()?.width}.png`), animations: 'disabled' });
 }
 
+test('confirmed skip posts the full name once and reflects the accepted skip on reopen', async ({ page }) => {
+  const data = { ...plate, objects: objects.map(object => ({ ...object })) };
+  await mount(page, data);
+  const target = data.objects[7];
+  const writes: unknown[] = [];
+  await page.route(`**/api/printers/${printer.id}/printjob/objects/exclude`, async route => {
+    writes.push(route.request().postDataJSON());
+    target.isExcluded = true;
+    await route.fulfill({ json: { success: true } });
+  });
+  await page.goto('/printers?view=detailed');
+  const open = page.getByRole('button', entry);
+  await open.click();
+  const row = page.getByRole('option', { name: new RegExp(target.name) });
+  await row.press('Enter');
+  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: 'Skip object', exact: true }).click();
+  await expect(page.getByTestId('skip-object-counts')).toHaveText('8 objects · 2 skipped');
+  await open.click();
+  await expect(row).toHaveAttribute('aria-disabled', 'true');
+  expect(writes).toEqual([{ name: target.name }]);
+});
+
 for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 }]) {
   test.describe(`Skip object at ${viewport.width}px`, () => {
     test.use({ viewport });

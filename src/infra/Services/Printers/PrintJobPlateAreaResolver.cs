@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Services.Printers;

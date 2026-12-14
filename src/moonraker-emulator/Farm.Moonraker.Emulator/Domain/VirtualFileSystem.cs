@@ -1,4 +1,4 @@
-namespace Farm.Moonraker.Emulator.Domain;
+﻿namespace Farm.Moonraker.Emulator.Domain;
 
 /// <summary>
 /// A single virtual G-code file. Content is kept in memory only — the emulator never

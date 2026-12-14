@@ -17,6 +17,10 @@
 
 ### Features
 
+- Choose a labelled part on a Moonraker plate map or by name before confirming
+  a skip. Focus, detailed cards and the sidebar show the same live current
+  object, paused state and already-skipped parts (#4070).
+
 - Scan fixed-height compact printer cards with model previews, temperature
   gauges and contextual actions. Select a printer's name for a full-page Focus
   view; return to the same filtered fleet position on desktop or phone (#4059).

@@ -356,6 +356,42 @@ and [Klipper status reference](https://www.klipper3d.org/Status_Reference.html#g
 Mocked transport/SignalR regression coverage does not replace real-printer
 verification; no hardware verification is claimed.
 
+## Print job objects
+
+`GET /api/printers/{id}/printjob/objects` returns the active print's labelled
+parts in report order. It requires printer view access. A missing or inaccessible
+printer returns `404`; unavailable metadata yields an empty `objects` list.
+
+```json
+{
+  "printerId": "6b68328f-6495-4d32-8a2d-784119e59a02",
+  "jobName": "benchy.gcode",
+  "printableArea": {
+    "source": "BuildVolume",
+    "polygon": [{"x":0,"y":0},{"x":300,"y":0},{"x":300,"y":300},{"x":0,"y":300}]
+  },
+  "objects": [
+    {
+      "name": "benchy_hull", "isCurrent": true, "isExcluded": false,
+      "center": {"x":50,"y":50},
+      "polygon": [{"x":25,"y":35},{"x":75,"y":35},{"x":75,"y":65},{"x":25,"y":65}]
+    }
+  ]
+}
+```
+
+`center` and `polygon` are optional XY coordinates in printer millimetres.
+Moonraker reports them via `exclude_object` or file metadata. Use a dot if
+only the centre is known and keep unpositioned objects in the list.
+`printableArea.source` is `PrintableArea` for a configured outline or
+`BuildVolume` for a rectangle with a known origin and positive dimensions.
+The rectangle is omitted if a point is more than 2 mm outside it. Without
+`printableArea`, fit the objects without implying a plate boundary.
+
+The map and list select only. Confirmation uses the unchanged
+`POST /api/printers/{id}/printjob/objects/exclude` with `{"name":"benchy_hull"}`.
+Use the full reported name, not the map number or truncated label.
+
 ## Printer Sensors and Fans
 
 Status DTOs (`GET /api/printers/{id}/status`) and every `printerupdated`
@@ -2374,6 +2410,26 @@ Reassigning a reader or tag before replay never reroutes an old scan into its ne
 printer's audience. These queues remain in-memory and are lost on server restart.
 
 ### Event Formats
+
+#### printobjectsupdated
+
+The printers hub sends changes to subscribed clients for that printer.
+Moonraker WebSocket updates and HTTP fallback use the same payload:
+
+```json
+{
+  "printerId": "6b68328f-6495-4d32-8a2d-784119e59a02",
+  "jobName": "benchy.gcode",
+  "currentObject": null,
+  "excludedObjects": ["benchy_hull"]
+}
+```
+
+`currentObject` can be `null` between objects. The event does not include
+geometry. Merge by name for the same printer and job; refetch the
+[object list](#print-job-objects) on reconnect, job changes or unknown names.
+Do not move the operator's selection with the head or silently substitute a
+different part when the selected one has already been skipped.
 
 #### printerupdated
 
