@@ -4460,16 +4460,15 @@ public class PrintersService(
             string url = printer.BackendUrl;
 
             PrintJobObjectListDto? currentObjects = await objectExclusionClient.GetJobObjectsForValidationAsync(url, printer.Credential, ct).ConfigureAwait(false);
-            if (request.JobName is not null || request.RunId.HasValue || request.JobStartTime.HasValue)
+            bool hasRunIdentity = request.JobName is not null || request.RunId.HasValue || request.JobStartTime.HasValue;
+            if (hasRunIdentity &&
+                (currentObjects is null || string.IsNullOrWhiteSpace(request.JobName) ||
+                 !string.Equals(request.JobName, currentObjects.JobName, StringComparison.Ordinal) ||
+                 !Nullable.Equals(request.JobStartTime, currentObjects.JobStartTime) ||
+                 (!request.RunId.HasValue && !request.JobStartTime.HasValue) ||
+                 request.RunId != await GetActivePrintRunIdAsync(id, ct).ConfigureAwait(false)))
             {
-                if (currentObjects is null || string.IsNullOrWhiteSpace(request.JobName) ||
-                    !string.Equals(request.JobName, currentObjects.JobName, StringComparison.Ordinal) ||
-                    !Nullable.Equals(request.JobStartTime, currentObjects.JobStartTime) ||
-                    (!request.RunId.HasValue && !request.JobStartTime.HasValue) ||
-                    request.RunId != await GetActivePrintRunIdAsync(id, ct).ConfigureAwait(false))
-                {
-                    return new PrintJobRunChangedResult();
-                }
+                return new PrintJobRunChangedResult();
             }
 
             if (currentObjects is null || string.IsNullOrWhiteSpace(currentObjects.JobName))

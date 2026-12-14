@@ -1601,25 +1601,7 @@ public partial class MoonrakerClient(
             return null;
         }
 
-        int count = element.GetArrayLength();
-        if (count < 3 || count > MaxPolygonPoints)
-        {
-            return null;
-        }
-
-        List<PrintJobPointDto> points = new(count);
-        foreach (JsonElement pointElement in element.EnumerateArray())
-        {
-            PrintJobPointDto? point = TryReadPlatePoint(pointElement);
-            if (point is null)
-            {
-                return null;
-            }
-
-            points.Add(point);
-        }
-
-        return points;
+        return ReadPlatePolygon(element.GetArrayLength(), element.EnumerateArray().Select(TryReadPlatePoint));
     }
 
     internal static PrintJobPointDto? ToPlatePoint(double[]? values) =>
@@ -1627,17 +1609,19 @@ public partial class MoonrakerClient(
             ? new PrintJobPointDto(values[0], values[1])
             : null;
 
-    internal static IReadOnlyList<PrintJobPointDto>? ToPlatePolygon(double[][]? values)
+    internal static IReadOnlyList<PrintJobPointDto>? ToPlatePolygon(double[][]? values) =>
+        values is null ? null : ReadPlatePolygon(values.Length, values.Select(ToPlatePoint));
+
+    private static List<PrintJobPointDto>? ReadPlatePolygon(int count, IEnumerable<PrintJobPointDto?> vertices)
     {
-        if (values is null || values.Length < 3 || values.Length > MaxPolygonPoints)
+        if (count < 3 || count > MaxPolygonPoints)
         {
             return null;
         }
 
-        List<PrintJobPointDto> points = new(values.Length);
-        foreach (double[] value in values)
+        List<PrintJobPointDto> points = new(count);
+        foreach (PrintJobPointDto? point in vertices)
         {
-            PrintJobPointDto? point = ToPlatePoint(value);
             if (point is null)
             {
                 return null;
