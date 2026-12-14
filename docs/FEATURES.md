@@ -423,8 +423,15 @@ camera connection. It does not use the browser's full-screen mode.
 - The card's rotation and Live/Snapshot mode carry over. The rotate, mode, and
   open-in-new-tab controls stay available in the expanded view, next to the
   printer's name.
+- While expanded it behaves like any other dialog: the rest of the page is
+  hidden from screen readers and cannot be reached with the keyboard or mouse,
+  Tab stays inside the camera, and the page behind it cannot scroll, so it is
+  exactly where you left it, on the same printer, when you return.
 - Press **Esc** or **Restore camera** to return to the card; keyboard focus goes
   back to the button.
+- If the camera is unlinked or loses its media while expanded, the view closes
+  by itself and keyboard focus moves to the status message that replaces the
+  camera in the card instead of falling back to the top of the page.
 - The button only appears when the printer has a camera stream or snapshot the
   preview can show. A printer with no camera, or only a stream format that
   cannot be embedded, does not show it.

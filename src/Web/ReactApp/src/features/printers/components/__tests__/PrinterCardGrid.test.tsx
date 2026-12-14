@@ -253,51 +253,67 @@ describe('PrinterCardGrid', () => {
 
   it('keeps a card pinned while focus moves inside its maximized camera overlay', () => {
     const printers = createPrinters(PRINTER_GRID_VIRTUALIZATION_THRESHOLD);
-    render(
-      <>
-        <button type="button">Outside the grid</button>
-        <PrinterCardGrid
-          printers={printers}
-          mode="compact"
-          renderPrinter={(printer) => (
-            <PrinterCameraPreview
-              printerId={printer.id}
-              printerName={printer.name}
-              cameraStreamUrl="http://printer.local/webcam/?action=stream"
-            />
-          )}
-        />
-      </>,
-    );
-    // Rows rendered when the viewport sits far below the printer's row (row 1 at three columns).
-    const renderedRows = () => virtualizerOptions.at(-1)?.rangeExtractor({ startIndex: 10, endIndex: 12 });
-    const pinned = [0, 1, 10, 11, 12];
-    const unpinned = [0, 10, 11, 12];
-    // A real focus change dispatches focusout before focusin, and React flushes between the two.
-    const moveFocus = (from: HTMLElement, to: HTMLElement, rowsBetween: number[]) => {
-      fireEvent.focusOut(from, { relatedTarget: to });
-      expect(renderedRows()).toEqual(rowsBetween);
-      fireEvent.focusIn(to, { relatedTarget: from });
-    };
-    const toggleButton = within(screen.getAllByRole('listitem')[4])
-      .getByRole('button', { name: 'Maximize camera' });
+    // The focus changes below are synthetic events in a window that has focus.
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      render(
+        <>
+          <button type="button">Outside the grid</button>
+          {/* Carries a printer id like the camera overlay does, but is not one. */}
+          <div data-printer-id="printer-4"><button type="button">Unrelated panel</button></div>
+          <PrinterCardGrid
+            printers={printers}
+            mode="compact"
+            renderPrinter={(printer) => (
+              <PrinterCameraPreview
+                printerId={printer.id}
+                printerName={printer.name}
+                cameraStreamUrl="http://printer.local/webcam/?action=stream"
+              />
+            )}
+          />
+        </>,
+      );
+      // The page behind a maximized camera is hidden from assistive technology, so look these up first.
+      const outside = screen.getByRole('button', { name: 'Outside the grid' });
+      const unrelated = screen.getByRole('button', { name: 'Unrelated panel' });
+      // Rows rendered when the viewport sits far below the printer's row (row 1 at three columns).
+      const renderedRows = () => virtualizerOptions.at(-1)?.rangeExtractor({ startIndex: 10, endIndex: 12 });
+      const pinned = [0, 1, 10, 11, 12];
+      const unpinned = [0, 10, 11, 12];
+      // A real focus change dispatches focusout before focusin, and React flushes between the two.
+      const moveFocus = (from: HTMLElement, to: HTMLElement, rowsBetween: number[]) => {
+        fireEvent.focusOut(from, { relatedTarget: to });
+        expect(renderedRows()).toEqual(rowsBetween);
+        fireEvent.focusIn(to, { relatedTarget: from });
+      };
+      const toggleButton = within(screen.getAllByRole('listitem')[4])
+        .getByRole('button', { name: 'Maximize camera' });
 
-    act(() => toggleButton.focus());
-    fireEvent.click(toggleButton);
-    // The same button now reads Restore and lives in the overlay.
-    const overlay = screen.getByRole('dialog', { name: 'Printer 4 camera' });
-    const rotateButton = within(overlay).getByRole('button', { name: 'Rotate camera clockwise' });
-    expect(renderedRows()).toEqual(pinned);
+      act(() => toggleButton.focus());
+      fireEvent.click(toggleButton);
+      // The same button now reads Restore and lives in the overlay.
+      const overlay = screen.getByRole('dialog', { name: 'Printer 4 camera' });
+      const rotateButton = within(overlay).getByRole('button', { name: 'Rotate camera clockwise' });
+      expect(renderedRows()).toEqual(pinned);
 
-    // The overlay is portaled to <body>, outside the grid's DOM, so moving focus within it must not unpin the card.
-    moveFocus(toggleButton, rotateButton, pinned);
-    expect(renderedRows()).toEqual(pinned);
-    moveFocus(rotateButton, overlay, pinned);
-    expect(renderedRows()).toEqual(pinned);
+      // The overlay is portaled to <body>, outside the grid's DOM, so moving focus within it must not unpin the card.
+      moveFocus(toggleButton, rotateButton, pinned);
+      expect(renderedRows()).toEqual(pinned);
+      moveFocus(rotateButton, overlay, pinned);
+      expect(renderedRows()).toEqual(pinned);
 
-    const outside = screen.getByRole('button', { name: 'Outside the grid' });
-    moveFocus(overlay, outside, unpinned);
-    expect(renderedRows()).toEqual(unpinned);
+      // Only the overlay itself counts as the printer: another element with a printer id does not keep the pin.
+      moveFocus(overlay, unrelated, unpinned);
+      expect(renderedRows()).toEqual(unpinned);
+      moveFocus(unrelated, overlay, unpinned);
+      expect(renderedRows()).toEqual(pinned);
+
+      moveFocus(overlay, outside, unpinned);
+      expect(renderedRows()).toEqual(unpinned);
+    } finally {
+      hasFocus.mockRestore();
+    }
   });
 
   it('keeps a focused card pinned while the window loses focus', () => {

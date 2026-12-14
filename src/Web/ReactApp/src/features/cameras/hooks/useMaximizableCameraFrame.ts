@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { useModalOpenBodyClass } from '@/common/components/modals/modalBodyClass';
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
+import {
+  lockBodyScroll,
+  registerModalRoot,
+  trapTabWithinModal,
+  unlockBodyScroll,
+  unregisterModalRoot,
+} from '@/common/components/modals/modalStack';
 
 export interface MaximizableCameraFrame {
   isMaximized: boolean;
@@ -25,6 +23,11 @@ export interface MaximizableCameraFrame {
   overlayRef: RefObject<HTMLDivElement | null>;
   /** The maximize/restore button; refocused after every toggle because moving it drops focus. */
   toggleRef: RefObject<HTMLButtonElement | null>;
+  /**
+   * Where focus goes when the frame loses its media while maximized. The toggle disappears with the
+   * media, so attach this to the (programmatically focusable) element that replaces it.
+   */
+  fallbackFocusRef: RefObject<HTMLDivElement | null>;
   /** Height to keep reserved in the card while the frame is away, so the page does not shift. */
   slotMinHeight: number | undefined;
   toggleMaximized: () => void;
@@ -37,38 +40,6 @@ function hasDialogAbove(overlay: HTMLElement): boolean {
   return index !== -1 && index < dialogs.length - 1;
 }
 
-function keepTabWithin(event: KeyboardEvent, overlay: HTMLElement) {
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  // Toasts are portaled above the overlay and manage their own focus.
-  if (active && !overlay.contains(active) && active.closest('[data-sonner-toaster]')) {
-    return;
-  }
-
-  const focusable = Array.from(overlay.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-  if (focusable.length === 0) {
-    event.preventDefault();
-    overlay.focus();
-    return;
-  }
-
-  const first = focusable[0];
-  const last = focusable[focusable.length - 1];
-  const containsFocus = active ? overlay.contains(active) : false;
-
-  if (event.shiftKey) {
-    if (!containsFocus || active === first || active === overlay) {
-      event.preventDefault();
-      last.focus();
-    }
-    return;
-  }
-
-  if (!containsFocus || active === last) {
-    event.preventDefault();
-    first.focus();
-  }
-}
-
 /**
  * Maximizes a camera frame to fill the browser tab without restarting its media.
  *
@@ -79,11 +50,14 @@ function keepTabWithin(event: KeyboardEvent, overlay: HTMLElement) {
  * Hook-owned state (rotation, mode, snapshot polling, visibility observers) stays attached
  * to the same nodes throughout.
  *
- * While maximized: Escape restores, Tab stays inside the overlay, and the tour overlay is
- * hidden like it is for modals. After every toggle, focus is placed back on the toggle button:
- * the browser blurs a focused element when its ancestor is moved, and landing on the control the
- * user just activated (now "Restore") keeps keyboard and screen reader users oriented instead of
- * dropping them on the document or the dialog container.
+ * While maximized the overlay is a real modal: it joins the shared modal stack, so the rest of the
+ * page is inert and hidden from assistive technology and body scroll is locked, exactly as for
+ * `Modal`; Tab stays inside it; Escape restores; and the tour overlay is hidden like it is for
+ * modals. After every toggle, focus is placed back on the toggle button: the browser blurs a
+ * focused element when its ancestor is moved, and landing on the control the user just activated
+ * (now "Restore") keeps keyboard and screen reader users oriented instead of dropping them on the
+ * document or the dialog container. If the media disappears while maximized, the toggle is gone too, so
+ * focus goes to `fallbackFocusRef` instead of falling back to the document.
  *
  * @param canMaximize - Whether the frame has media to show; it is restored if this turns false.
  */
@@ -98,7 +72,9 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
   const slotRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const fallbackFocusRef = useRef<HTMLDivElement | null>(null);
   const focusToggleRef = useRef(false);
+  const wasMaximizedRef = useRef(false);
 
   if (maximizedSlotHeight !== null && !canMaximize) {
     setMaximizedSlotHeight(null);
@@ -125,7 +101,31 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
       focusToggleRef.current = false;
       toggleRef.current?.focus({ preventScroll: true });
     }
+
+    // Focus on the document after leaving the dialog was lost with it. The toggle took it back above unless it
+    // vanished along with the media, in which case it goes to what replaces the media. Focus anywhere else (a
+    // toast, say) stays put.
+    const focusWasLost = document.activeElement === null || document.activeElement === document.body;
+    if (wasMaximizedRef.current && !isMaximized && focusWasLost) {
+      fallbackFocusRef.current?.focus({ preventScroll: true });
+    }
+    wasMaximizedRef.current = isMaximized;
   }, [isMaximized, frameHost]);
+
+  // Declared after the effect above on purpose. Maximizing: the toggle takes focus in the overlay first, then
+  // the page behind goes inert. Restoring: this cleanup runs before that effect, so the page is interactive
+  // again by the time focus returns to it. A passive effect would make that order depend on paint timing.
+  useLayoutEffect(() => {
+    const overlay = overlayRef.current;
+    if (!isMaximized || !overlay) return;
+
+    registerModalRoot(overlay);
+    lockBodyScroll();
+    return () => {
+      unregisterModalRoot(overlay);
+      unlockBodyScroll();
+    };
+  }, [isMaximized]);
 
   useEffect(() => {
     if (!isMaximized) return;
@@ -138,8 +138,8 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
         event.preventDefault();
         event.stopPropagation();
         restore();
-      } else if (event.key === 'Tab') {
-        keepTabWithin(event, overlay);
+      } else {
+        trapTabWithinModal(event, overlay);
       }
     };
 
@@ -156,6 +156,7 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
     slotRef,
     overlayRef,
     toggleRef,
+    fallbackFocusRef,
     slotMinHeight: isMaximized && maximizedSlotHeight ? maximizedSlotHeight : undefined,
     toggleMaximized: isMaximized ? restore : maximize,
   };

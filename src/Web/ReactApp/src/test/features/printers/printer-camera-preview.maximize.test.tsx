@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { mdiArrowCollapse, mdiArrowExpand } from '@mdi/js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Modal } from '@/common/components/modals/Modal';
 import { PrinterCameraPreview } from '@/features/printers/components/PrinterCameraPreview';
 import { apiClient } from '@/services/api';
 import {
@@ -276,9 +277,92 @@ describe('PrinterCameraPreview maximize and restore', () => {
     expect(overlayDialog()).toBeNull();
   });
 
+  it('makes the page behind the maximized camera inert and locks scrolling until it is restored', () => {
+    const { container } = renderPreview();
+    expect(container).not.toHaveAttribute('inert');
+    expect(document.body.style.overflow).toBe('');
+
+    maximize();
+
+    // aria-modal only holds if everything else is hidden from assistive technology and cannot take focus.
+    expect(container).toHaveAttribute('inert');
+    expect(container).toHaveAttribute('aria-hidden', 'true');
+    expect(overlayDialog()).not.toHaveAttribute('inert');
+    expect(overlayDialog()).not.toHaveAttribute('aria-hidden');
+    expect(document.body.style.overflow).toBe('hidden');
+
+    restore();
+
+    expect(container).not.toHaveAttribute('inert');
+    expect(container).not.toHaveAttribute('aria-hidden');
+    expect(document.body.style.overflow).toBe('');
+    expect(maximizeButton()).toHaveFocus();
+  });
+
+  it('shares the modal stack: a modal opened above the maximized camera takes the page over and hands it back', () => {
+    const onModalClose = vi.fn();
+    const page = (isModalOpen: boolean) => (
+      <>
+        <PrinterCameraPreview
+          printerId="printer-1"
+          printerName="Printer One"
+          cameraStreamUrl={STREAM_URL}
+          cameraSnapshotUrl={SNAPSHOT_URL}
+        />
+        <Modal isOpen={isModalOpen} onClose={onModalClose} title="Session expiring">
+          <p>Sign in again</p>
+        </Modal>
+      </>
+    );
+    const { rerender } = render(page(false));
+    maximize();
+    const camera = document.querySelector<HTMLElement>('[data-pf-camera-overlay]') as HTMLElement;
+    expect(camera).not.toHaveAttribute('inert');
+
+    rerender(page(true));
+
+    expect(camera).toHaveAttribute('inert');
+    expect(camera).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByRole('dialog', { name: 'Session expiring' })).not.toHaveAttribute('inert');
+    expect(document.body.style.overflow).toBe('hidden');
+
+    // Escape belongs to the topmost dialog only.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onModalClose).toHaveBeenCalledTimes(1);
+    expect(camera).toBeInTheDocument();
+
+    rerender(page(false));
+
+    expect(screen.queryByRole('dialog', { name: 'Session expiring' })).toBeNull();
+    expect(camera).not.toHaveAttribute('inert');
+    expect(camera).not.toHaveAttribute('aria-hidden');
+    expect(document.body.style.overflow).toBe('hidden');
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+
+    expect(overlayDialog()).toBeNull();
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  it('wraps Shift+Tab from the dialog itself to the last control instead of leaving the dialog', async () => {
+    const user = userEvent.setup();
+    renderPreview();
+    maximize();
+    const dialog = overlayDialog() as HTMLElement;
+
+    // Clicking the dialog's background focuses the dialog itself.
+    act(() => dialog.focus());
+    expect(dialog).toHaveFocus();
+
+    await user.tab({ shift: true });
+
+    expect(restoreButton()).toHaveFocus();
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  });
+
   it('removes the dialog, body class and key handling when unmounted while maximized', () => {
     const pageKeyDown = vi.fn();
-    const { unmount } = renderPreview();
+    const { container, unmount } = renderPreview();
     maximize();
     expect(document.body).toHaveClass(BODY_MODAL_CLASS);
 
@@ -286,6 +370,9 @@ describe('PrinterCameraPreview maximize and restore', () => {
 
     expect(document.querySelector('[data-pf-camera-overlay]')).toBeNull();
     expect(document.body).not.toHaveClass(BODY_MODAL_CLASS);
+    expect(document.body.style.overflow).toBe('');
+    expect(container).not.toHaveAttribute('inert');
+    expect(container).not.toHaveAttribute('aria-hidden');
     document.addEventListener('keydown', pageKeyDown);
     try {
       fireEvent.keyDown(document.body, { key: 'Escape' });
@@ -312,6 +399,72 @@ describe('PrinterCameraPreview maximize and restore', () => {
     expect(overlayDialog()).toBeNull();
     expect(screen.getByText('No linked camera configured')).toBeInTheDocument();
     expect(document.body).not.toHaveClass(BODY_MODAL_CLASS);
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  describe('when the camera loses its media', () => {
+    const withoutMedia = (
+      <PrinterCameraPreview
+        printerId="printer-1"
+        printerName="Printer One"
+        cameraStreamUrl={null}
+        cameraSnapshotUrl={null}
+      />
+    );
+
+    it('moves focus from the removed dialog to the message that replaces the camera', () => {
+      const { rerender } = renderPreview();
+      maximize();
+      expect(restoreButton()).toHaveFocus();
+
+      rerender(withoutMedia);
+
+      // The toggle went with the media, so without this focus would fall back to the document.
+      const message = screen.getByText('No linked camera configured').closest<HTMLElement>('[role="status"]');
+      expect(message).not.toBeNull();
+      expect(message).toHaveFocus();
+      expect(message).toHaveAttribute('tabindex', '-1');
+    });
+
+    it('leaves focus where it is when it is already somewhere other than the document', () => {
+      const toaster = document.createElement('div');
+      toaster.setAttribute('data-sonner-toaster', '');
+      const toastAction = document.createElement('button');
+      toaster.append(toastAction);
+      document.body.append(toaster);
+      try {
+        const { rerender } = renderPreview();
+        maximize();
+        act(() => toastAction.focus());
+
+        rerender(withoutMedia);
+
+        expect(overlayDialog()).toBeNull();
+        expect(toastAction).toHaveFocus();
+      } finally {
+        toaster.remove();
+      }
+    });
+
+    it('never takes focus on a camera that was not maximized, such as every card mounted without one', () => {
+      const { rerender } = renderPreview({ cameraStreamUrl: null, cameraSnapshotUrl: null });
+
+      expect(screen.getByText('No linked camera configured')).toBeInTheDocument();
+      expect(document.body).toHaveFocus();
+
+      rerender(
+        <PrinterCameraPreview
+          printerId="printer-1"
+          printerName="Printer One"
+          cameraStreamUrl={STREAM_URL}
+          cameraSnapshotUrl={SNAPSHOT_URL}
+        />
+      );
+      rerender(withoutMedia);
+
+      expect(screen.getByText('No linked camera configured')).toBeInTheDocument();
+      expect(document.body).toHaveFocus();
+    });
   });
 
   it('fits rotated frames to the whole tab while maximized and rescales them in the card', () => {

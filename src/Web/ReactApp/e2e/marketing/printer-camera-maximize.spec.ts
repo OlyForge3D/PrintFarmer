@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mdiArrowCollapse, mdiArrowExpand } from '@mdi/js';
 import { expect, test } from '@playwright/test';
-import type { Browser, BrowserContext, Locator, Page } from '@playwright/test';
+import type { Browser, BrowserContext, Locator, Page, WebSocketRoute } from '@playwright/test';
 import { isolateCapture, printers } from './fixtures';
 
 /**
@@ -136,21 +136,28 @@ async function startCameraMock(browser: Browser) {
 }
 type CameraMock = Awaited<ReturnType<typeof startCameraMock>>;
 
-async function installCameras(context: BrowserContext, mock: CameraMock) {
+async function installCameras(context: BrowserContext, mock: CameraMock, { groveSnapshot = false } = {}) {
+  let atlasLinked = true;
   await context.route(`${mock.origin}/**`, route => route.continue());
   await context.route(/\/api\/printers\/camera-urls(?:\?.*)?$/, route => route.fulfill({
     json: [
-      {
+      ...(atlasLinked ? [{
         id: 'demo-1', name: 'Atlas',
         cameraStreamUrl: `${mock.origin}/stream.mjpg`,
         cameraSnapshotUrl: `${mock.origin}/snapshot.jpg`,
         cameraAccessMode: 'StreamAndSnapshot', cameraStreamFormat: 'Mjpeg', cameraSnapshotStrategy: 'DirectUrl',
-      },
+      }] : []),
       {
         id: 'demo-2', name: 'Birch',
         cameraSnapshotUrl: '/api/printers/demo-2/snapshot',
         cameraAccessMode: 'SnapshotOnly', cameraStreamFormat: 'Unknown', cameraSnapshotStrategy: 'SnapmakerU1MonitorJpeg',
       },
+      // A printer far down the list, so the page has to be scrolled to reach its camera.
+      ...(groveSnapshot ? [{
+        id: 'demo-7', name: 'Grove',
+        cameraSnapshotUrl: '/api/printers/demo-7/snapshot',
+        cameraAccessMode: 'SnapshotOnly', cameraStreamFormat: 'Unknown', cameraSnapshotStrategy: 'SnapmakerU1MonitorJpeg',
+      }] : []),
     ],
   }));
   await context.route(/\/api\/printers\/demo-\d\/snapshot(?:\?.*)?$/, route => route.fulfill({
@@ -164,6 +171,32 @@ async function installCameras(context: BrowserContext, mock: CameraMock) {
       json: { id: printer?.id, name: printer?.name, modelName: printer?.modelName, backend: printer?.backend, toolheads: [], supportsPerToolAttribution: false },
     });
   });
+  return {
+    /** Camera sync unlinking Atlas's camera: the next camera-urls fetch no longer lists it. */
+    unlinkAtlas: () => { atlasLinked = false; },
+  };
+}
+
+/** Replaces the fixture's printers-hub socket so a test can push server events such as `camerasupdated`. */
+async function installPrintersHub(context: BrowserContext) {
+  let socket: WebSocketRoute | undefined;
+  await context.routeWebSocket(/\/hubs\/printers(?:\?|$)/, route => {
+    socket = route;
+    route.onMessage(message => {
+      for (const record of String(message).split('\u001e').filter(Boolean)) {
+        const frame = JSON.parse(record);
+        if (frame.protocol === 'json') route.send('{}\u001e');
+        else if (frame.type === 1 && frame.invocationId) route.send(`${JSON.stringify({ type: 3, invocationId: frame.invocationId })}\u001e`);
+      }
+    });
+  });
+  return {
+    isConnected: () => socket !== undefined,
+    emit(target: string, payload: unknown) {
+      if (!socket) throw new Error('The printers hub has not connected yet.');
+      socket.send(`${JSON.stringify({ type: 1, target, arguments: [payload] })}\u001e`);
+    },
+  };
 }
 
 async function distinctRenderedFrames(image: Locator, durationMs: number) {
@@ -426,5 +459,146 @@ for (const viewport of viewports) {
         }
       });
     }
+  });
+}
+
+/** Scroll offsets of the page's real scroll container (the main region) and of the window. */
+const scrollOffsets = (page: Page) => page.evaluate(() => ({
+  main: document.getElementById('main-content')?.scrollTop ?? -1,
+  window: window.scrollY,
+}));
+
+/** Whether the app shell is currently hidden from assistive technology and unreachable, and whether body scroll is locked. */
+const shellIsolation = (page: Page) => page.evaluate(() => {
+  const shell = document.getElementById('main-content');
+  return {
+    inert: !!shell?.closest('[inert]'),
+    hidden: !!shell?.closest('[aria-hidden="true"]'),
+    bodyOverflow: document.body.style.overflow,
+  };
+});
+
+const openShell = { inert: false, hidden: false, bodyOverflow: '' };
+const isolatedShell = { inert: true, hidden: true, bodyOverflow: 'hidden' };
+
+for (const viewport of viewports.filter(candidate => !candidate.only)) {
+  test.describe(`printer camera maximize as a modal at ${viewport.width}px`, () => {
+    test.use({
+      viewport: { width: viewport.width, height: viewport.height },
+      hasTouch: viewport.touch,
+      deviceScaleFactor: viewport.pixelRatio,
+    });
+
+    test('keeps the page behind it inert and where it was, then gives it back', async ({ page, context, browser }, testInfo) => {
+      test.setTimeout(90_000);
+      const isolation = await isolateCapture(context);
+      const mock = await startCameraMock(browser);
+      try {
+        await installCameras(context, mock, { groveSnapshot: true });
+        await context.addInitScript(() => localStorage.setItem('printerViewMode', 'detailed'));
+        await page.goto('/printers');
+        await page.addStyleTag({ content: '.tsqd-open-btn-container { display: none !important; }' });
+
+        const card = page.locator('article[data-pf-card]').filter({ hasText: 'Grove' }).first();
+        await card.getByRole('button', { name: 'Show camera preview' }).click();
+        const maximize = card.getByRole('button', { name: 'Maximize camera' });
+        // Snapshots are only polled while the preview is on screen, so bring it into view before waiting for a frame.
+        await maximize.scrollIntoViewIfNeeded();
+        const image = page.getByAltText('Grove camera preview');
+        await expect.poll(() => image.evaluate(element => (element as HTMLImageElement).naturalWidth), { message: 'first frame decoded', timeout: 15_000 }).toBeGreaterThan(0);
+        await maximize.scrollIntoViewIfNeeded();
+        const before = await scrollOffsets(page);
+        expect(before.main, 'the printer list has to be scrolled to reach Grove for this check to mean anything').toBeGreaterThan(0);
+        const cardBefore = await boxOf(card);
+        expect(await shellIsolation(page)).toEqual(openShell);
+        await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-scroll-1-before.png`) });
+
+        if (viewport.touch) await maximize.tap(); else await maximize.click();
+        const overlay = page.getByRole('dialog', { name: 'Grove camera' });
+        const restore = overlay.getByRole('button', { name: 'Restore camera' });
+        await expect(restore).toBeFocused();
+
+        // Wheel and key scrolling must not move the page away from the printer behind the dialog.
+        await page.mouse.move(viewport.width / 2, viewport.height / 2);
+        await page.mouse.wheel(0, 900);
+        await page.keyboard.press('PageDown');
+        await page.keyboard.press('End');
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-scroll-2-maximized.png`) });
+        expect.soft(await scrollOffsets(page), 'wheel and keys do not scroll the page behind the dialog').toEqual(before);
+
+        // aria-modal is only true if the rest of the page is hidden from assistive technology and cannot take focus.
+        expect.soft(await shellIsolation(page), 'the page behind the dialog is inert and body scroll is locked').toEqual(isolatedShell);
+        const backgroundTookFocus = await page.evaluate(() => {
+          const control = document.querySelector<HTMLElement>('#main-content button:not([disabled])');
+          control?.focus();
+          return control !== null && document.activeElement === control;
+        });
+        expect.soft(backgroundTookFocus, 'a control behind the dialog must not take focus').toBe(false);
+        expect.soft(await scrollOffsets(page), 'focusing into the page behind the dialog does not scroll it away from the printer').toEqual(before);
+        await restore.focus();
+
+        await page.keyboard.press('Escape');
+        await expect(overlay).toHaveCount(0);
+        await expect(maximize, 'focus is back on the button once the page is interactive again').toBeFocused();
+        expect(await shellIsolation(page)).toEqual(openShell);
+        expect(await scrollOffsets(page)).toEqual(before);
+        const cardAfter = await boxOf(card);
+        expect(Math.abs(cardAfter.y - cardBefore.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(cardAfter.height - cardBefore.height)).toBeLessThanOrEqual(1);
+        await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-scroll-3-restored.png`) });
+        expect(isolation.violations).toEqual([]);
+      } finally {
+        await mock.close();
+      }
+    });
+
+    test('puts focus back on the printer when the camera loses its media while maximized', async ({ page, context, browser }, testInfo) => {
+      test.setTimeout(90_000);
+      const isolation = await isolateCapture(context);
+      const mock = await startCameraMock(browser);
+      try {
+        const cameras = await installCameras(context, mock);
+        const hub = await installPrintersHub(context);
+        await context.addInitScript(() => localStorage.setItem('printerViewMode', 'detailed'));
+        await page.goto('/printers');
+        await page.addStyleTag({ content: '.tsqd-open-btn-container { display: none !important; }' });
+
+        const card = page.locator('article[data-pf-card]').filter({ hasText: 'Atlas' }).first();
+        await card.getByRole('button', { name: 'Show camera preview' }).click();
+        const image = page.getByAltText('Atlas live camera feed');
+        await expect.poll(() => image.evaluate(element => (element as HTMLImageElement).naturalWidth), { message: 'first frame decoded' }).toBeGreaterThan(0);
+        const maximize = card.getByRole('button', { name: 'Maximize camera' });
+        await maximize.scrollIntoViewIfNeeded();
+        // Keyboard users are the ones who need to be told where focus went.
+        await maximize.focus();
+        await page.keyboard.press('Enter');
+        const overlay = page.getByRole('dialog', { name: 'Atlas camera' });
+        await expect(overlay.getByRole('button', { name: 'Restore camera' })).toBeFocused();
+        expect(mock.streamConnections()).toBe(1);
+        const before = await scrollOffsets(page);
+        await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-media-loss-1-maximized.png`) });
+
+        // Camera sync unlinks the camera: the hub event makes the app refetch camera-urls, which no longer lists it.
+        await expect.poll(() => hub.isConnected(), { message: 'printers hub connected' }).toBe(true);
+        cameras.unlinkAtlas();
+        hub.emit('camerasupdated', { printerId: 'demo-1', cameraIds: [] });
+
+        await expect(overlay).toHaveCount(0);
+        const unavailable = card.getByRole('status').filter({ hasText: 'No linked camera configured' });
+        await expect(unavailable, 'focus lands on the printer, not on the document').toBeFocused();
+        // The message clips overflow, so its focus indicator has to be drawn inside it to be seen.
+        await expect(unavailable).toHaveCSS('outline-style', 'solid');
+        await expect(unavailable).toHaveCSS('outline-width', '2px');
+        await expect(unavailable).toHaveCSS('outline-offset', '-2px');
+        await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-media-loss-2-message-focused.png`) });
+        expect(await shellIsolation(page)).toEqual(openShell);
+        expect(await scrollOffsets(page)).toEqual(before);
+        expect(mock.streamConnections(), 'losing the camera never opens another connection').toBe(1);
+        expect(isolation.violations).toEqual([]);
+      } finally {
+        await mock.close();
+      }
+    });
   });
 }

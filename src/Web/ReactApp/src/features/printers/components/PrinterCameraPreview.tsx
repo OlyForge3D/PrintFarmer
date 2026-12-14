@@ -34,6 +34,9 @@ import type {
 
 const ACTIVE_PREVIEW_REFRESH_MS = 4_000;
 const IDLE_PREVIEW_REFRESH_MS = 12_000;
+// Programmatically focusable (see useMaximizableCameraFrame.fallbackFocusRef), with an inset indicator because
+// the preview clips overflow and would cut off the default outline.
+const PLACEHOLDER_CLASS_NAME = 'absolute inset-0 flex flex-col items-center justify-center px-4 text-center text-pf-text-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-pf-accent';
 
 interface PrinterCameraPreviewProps {
   printerId: string;
@@ -107,6 +110,7 @@ export function PrinterCameraPreview({
     slotRef,
     overlayRef,
     toggleRef,
+    fallbackFocusRef,
     slotMinHeight,
     toggleMaximized,
   } = useMaximizableCameraFrame(hasMedia);
@@ -186,7 +190,7 @@ export function PrinterCameraPreview({
             }}
           />
         ) : unsupportedPreview ? (
-          <div role="status" aria-live="polite" className="absolute inset-0 flex flex-col items-center justify-center px-4 text-center text-pf-text-secondary">
+          <div ref={fallbackFocusRef} tabIndex={-1} role="status" aria-live="polite" className={PLACEHOLDER_CLASS_NAME}>
             <CameraIcon className="mb-2 h-8 w-8 opacity-45" />
             <p className="text-sm font-medium">{placeholderTitle}</p>
             <p className="sr-only">
@@ -194,7 +198,7 @@ export function PrinterCameraPreview({
             </p>
           </div>
         ) : (
-          <div role="status" aria-live="polite" className="absolute inset-0 flex flex-col items-center justify-center px-4 text-center text-pf-text-secondary">
+          <div ref={fallbackFocusRef} tabIndex={-1} role="status" aria-live="polite" className={PLACEHOLDER_CLASS_NAME}>
             <CameraIcon className="mb-2 h-8 w-8 opacity-45" />
             <p className="text-sm font-medium">
               {hasCameraSource
@@ -318,7 +322,7 @@ export function PrinterCameraPreview({
           data-pf-camera-overlay
           data-printer-id={printerId}
           tabIndex={-1}
-          className="fixed inset-0 z-50 flex flex-col overscroll-contain bg-pf-bg-0 focus:outline-hidden"
+          className="fixed inset-0 z-50 flex flex-col bg-pf-bg-0 focus:outline-hidden"
         />,
         document.body
       )}
