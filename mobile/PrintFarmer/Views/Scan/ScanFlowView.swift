@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Shared scanner presented from every farm-floor tab.
 ///
@@ -245,8 +246,10 @@ struct ScanFlowView: View {
             HStack(alignment: .top) {
                 Image(systemName: "wave.3.right")
                     .accessibilityHidden(true)
-                Text("Read a spool tag to open the spool or add a new one.")
-                    .fixedSize(horizontal: false, vertical: true)
+                DynamicTypeText(
+                    text: "Read a spool tag to open the spool or add a new one.",
+                    textColor: UIColor(Color.pfTextPrimary)
+                )
                     .accessibilityIdentifier("scan.nfc.hint")
             }
             .font(.body)

@@ -1,0 +1,33 @@
+import SwiftUI
+import UIKit
+
+struct DynamicTypeText: UIViewRepresentable {
+    let text: String
+    var weight: UIFont.Weight = .regular
+    var textColor: UIColor = .label
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        label.textColor = textColor
+        label.isAccessibilityElement = true
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        label.text = text
+        label.accessibilityLabel = text
+        label.textColor = textColor
+        label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: UIFont.systemFont(ofSize: 17, weight: weight),
+            compatibleWith: label.traitCollection
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        uiView.preferredMaxLayoutWidth = width
+        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+}
