@@ -73,6 +73,17 @@ internal sealed class PrinterState
 
     private string? _lastPrintObjectsSignature;
 
+    public void ResetPrintObjects()
+    {
+        HasExcludeObjectState = false;
+        ExcludeObjectCurrent = null;
+        ExcludeObjectExcluded = [];
+        Interlocked.Exchange(ref _lastPrintObjectsSignature, null);
+    }
+
+    public void ForgetFailedPrintObjectsSend(string signature) =>
+        Interlocked.CompareExchange(ref _lastPrintObjectsSignature, null, signature);
+
     /// <summary>Records the print-objects state as sent; false when it matches the last one sent.</summary>
     /// <param name="signature">Signature of the state about to be sent.</param>
     /// <returns>True when the state changed and should be sent.</returns>

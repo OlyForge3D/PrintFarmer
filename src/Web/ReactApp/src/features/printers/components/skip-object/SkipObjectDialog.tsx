@@ -18,6 +18,7 @@ import {
   formatAreaSize,
   hasPlatePositions,
   hitTestPlate,
+  isOnPlate,
   PILL_HEIGHT,
   PILL_WIDTH,
   PLATE_SIZE,
@@ -35,7 +36,9 @@ import {
 import './SkipObjectDialog.css';
 
 export interface SkipObjectDialogProps {
+  printerId: string;
   printerName: string;
+  confirmationBlocked?: string;
   fileName?: string | null;
   /** Objects of the current print, in the order the printer reports them. */
   objects: readonly PrintJobObjectDto[];
@@ -88,7 +91,6 @@ interface PlateProps {
   uid: string;
   layout: PlateLayout;
   shapes: readonly PlateShape[];
-  area: readonly { x: number; y: number }[] | null;
   selected: string | null;
   hovered: number | null;
   focused: number | null;
@@ -98,17 +100,17 @@ interface PlateProps {
   onChoose: (n: number) => void;
 }
 
-function PlateMap({ uid, layout, shapes, area, selected, hovered, focused, pillLabel, stale, onHover, onChoose }: PlateProps) {
+function PlateMap({ uid, layout, shapes, selected, hovered, focused, pillLabel, stale, onHover, onChoose }: PlateProps) {
   const { ml, mt, iw, ih, width, height } = layout;
   const clip = `url(#${uid}-clip)`;
   const grid = plateGridLines(layout);
   const ticks = plateTicks(layout);
   const bar = plateScaleBar(layout);
-  const areaPath = area
-    ? `${area.map((p, i) => `${i ? 'L' : 'M'}${layout.toX(p.x).toFixed(1)} ${layout.toY(p.y).toFixed(1)}`).join(' ')} Z`
+  const areaPath = layout.outline
+    ? `${layout.outline.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ')} Z`
     : null;
   const current = shapes.find(shape => shape.object.state === 'current');
-  const pill = current ? pillPlacement(current, layout) : null;
+  const pill = current && isOnPlate(layout, current.center.x, current.center.y) ? pillPlacement(current, layout) : null;
   const ox = ml + 12;
   const oy = mt + ih - 12;
   const axis = 44;
@@ -143,6 +145,7 @@ function PlateMap({ uid, layout, shapes, area, selected, hovered, focused, pillL
     >
       <defs>
         <clipPath id={`${uid}-clip`}><rect x={ml} y={mt} width={iw} height={ih} rx={2} /></clipPath>
+        {areaPath && <clipPath id={`${uid}-outline`}><path d={areaPath} clipRule="evenodd" /></clipPath>}
         <pattern id={`${uid}-hatch`} width={7} height={7} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
           <line className="pl-hatch" x1={0} y1={0} x2={0} y2={7} />
         </pattern>
@@ -181,6 +184,7 @@ function PlateMap({ uid, layout, shapes, area, selected, hovered, focused, pillL
         );
       })()}
       <g clipPath={clip}>
+        <g clipPath={areaPath ? `url(#${uid}-outline)` : undefined}>
         {shapes.map(shape => {
           const { object, center } = shape;
           const skipped = object.state === 'skipped';
@@ -235,6 +239,7 @@ function PlateMap({ uid, layout, shapes, area, selected, hovered, focused, pillL
             </g>
           );
         })}
+        </g>
       </g>
       {pill && (
         <g
@@ -257,7 +262,9 @@ function PlateMap({ uid, layout, shapes, area, selected, hovered, focused, pillL
  * Mount it only while open — every open starts with nothing chosen.
  */
 export function SkipObjectDialog({
+  printerId,
   printerName,
+  confirmationBlocked,
   fileName,
   objects,
   printableArea,
@@ -425,7 +432,8 @@ export function SkipObjectDialog({
     : <span className="pf-skip-live pf-skip-live--lost" title={LOST_TIP}><i aria-hidden="true" />Reconnecting…</span>;
 
   return createPortal(
-    <div ref={rootRef} className="pf-skip-backdrop" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
+    <div ref={rootRef} className="pf-skip-backdrop" role="dialog" aria-modal="true" aria-labelledby={titleId}
+      data-pf-card-overlay="" data-printer-id={printerId} tabIndex={-1}>
       <div
         className={clsx('pf-skip', namesOnly && 'pf-skip--names')}
         data-testid="skip-object-dialog"
@@ -470,7 +478,6 @@ export function SkipObjectDialog({
                   uid={uid}
                   layout={layout}
                   shapes={shapes}
-                  area={area}
                   selected={selected}
                   hovered={hovered}
                   focused={focusedObject}
@@ -577,10 +584,10 @@ export function SkipObjectDialog({
               <div className="pf-skip-question">
                 Skip “<span className="pf-skip-question-name">{withBreaks(selectedObject.name)}</span>”?
               </div>
-              {!selectedIsCurrent && !live && (
+              {!live && (
                 <div className="pf-skip-warning"><WarnIcon /><span>{LOST_LINE}</span></div>
               )}
-              {selectedIsCurrent && (
+              {selectedIsCurrent && live && (
                 <div className="pf-skip-warning">
                   <WarnIcon />
                   <span>{paused ? PAUSED_LINE : CURRENT_LINE}</span>
@@ -593,6 +600,7 @@ export function SkipObjectDialog({
                   : remaining === 1 ? 'The remaining object keeps printing.' : `The remaining ${remaining} objects keep printing.`}
                 {' '}This cannot be undone from PrintFarmer.
               </div>
+              {confirmationBlocked && <div className="pf-skip-warning" role="alert">{confirmationBlocked}</div>}
             </div>
           )}
           <div className="pf-skip-buttons">
@@ -600,9 +608,9 @@ export function SkipObjectDialog({
             <Button
               type="button"
               variant="danger"
-              disabled={!selectedObject}
+              disabled={!selectedObject || !!confirmationBlocked}
               explainedDisabled
-              title={selectedObject ? undefined : 'Select an object first'}
+              title={selectedObject ? confirmationBlocked : 'Select an object first'}
               onClick={() => {
                 if (selectedObject) onConfirm(selectedObject.name);
               }}

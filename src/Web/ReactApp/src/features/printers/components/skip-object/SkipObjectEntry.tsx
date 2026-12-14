@@ -26,7 +26,8 @@ const PRINT_CHANGED = 'The print changed. Nothing was skipped.';
  */
 export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: SkipObjectEntryProps) {
   const reasonId = useId();
-  const [openFor, setOpenFor] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const dismissed = useRef(false);
   const lock = useRef(false);
   const client = useQueryClient();
   const enabled = !blockedReason;
@@ -67,21 +68,26 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
     onSettled: () => { lock.current = false; },
   });
 
-  const [printChanged, setPrintChanged] = useState(0);
-  // Never carry a choice past a withdrawn capability or a different job.
-  if (openFor === printer.id && (blockedReason || !sameJob)) {
-    setOpenFor(null);
-    setPrintChanged(count => count + 1);
-  }
-  const open = openFor === printer.id;
+  if (open && (blockedReason || !sameJob)) setOpen(false);
+
+  // A parent can remove the entire entry when the active print or capability changes.
   useEffect(() => {
-    if (printChanged > 0) toast.warning(PRINT_CHANGED, { id: `skip-object-changed-${printer.id}` });
-  }, [printChanged, printer.id]);
+    if (!open) return;
+    dismissed.current = false;
+    return () => {
+      if (!dismissed.current) toast.warning(PRINT_CHANGED, { id: `skip-object-changed-${printer.id}` });
+    };
+  }, [open, printer.id]);
+
+  function close() {
+    dismissed.current = true;
+    setOpen(false);
+  }
 
   function confirm(name: string) {
-    if (lock.current || mutation.isPending || blockedReason || !sameJob || !choices.some(obj => obj.name === name)) return;
+    if (!open || lock.current || mutation.isPending || reason || !choices.some(obj => obj.name === name)) return;
     lock.current = true;
-    setOpenFor(null);
+    close();
     mutation.mutate(name);
   }
 
@@ -95,7 +101,7 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
       {showCounts && counts && <p className="mb-2 text-sm text-pf-text-secondary" data-testid="skip-object-counts">{counts}</p>}
       <Button type="button" variant="secondary" className="min-h-11 w-full justify-start"
         aria-haspopup="dialog" disabled={!!reason || mutation.isPending} explainedDisabled
-        aria-describedby={reason ? reasonId : undefined} onClick={() => setOpenFor(printer.id)}>
+        aria-describedby={reason ? reasonId : undefined} onClick={() => setOpen(true)}>
         Skip object…
       </Button>
       {reason && <p id={reasonId} className="mt-1 text-xs text-pf-text-secondary">{reason}</p>}
@@ -104,13 +110,15 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
       )}
       {open && data && (
         <SkipObjectDialog
+          printerId={printer.id}
           printerName={printer.name}
           fileName={data.jobName ?? printer.fileName}
           objects={data.objects}
           printableArea={data.printableArea?.polygon}
           live={live}
           paused={(printer.state ?? '').toLowerCase() === 'paused'}
-          onClose={() => setOpenFor(null)}
+          confirmationBlocked={list.isError || list.isFetching ? reason : undefined}
+          onClose={close}
           onConfirm={confirm}
         />
       )}

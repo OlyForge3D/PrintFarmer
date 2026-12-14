@@ -896,6 +896,7 @@ public sealed class MoonrakerSubscriptionService(
         await MarkSensorsUnavailableAsync(printer.Id, ct);
         PrinterState state = _printerStates.GetOrAdd(printer.Id, _ => new PrinterState());
         state.ClearRuntimeFactors();
+        state.ResetPrintObjects();
         state.Sensors.Discover(objectNames);
         await LoadSensorConfigurationAsync(printer, state, ct);
         ct.ThrowIfCancellationRequested();
@@ -1713,6 +1714,7 @@ public sealed class MoonrakerSubscriptionService(
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
+            state.ForgetFailedPrintObjectsSend(signature);
             _logger.LogWarning(ex, "Failed to send print object update for printer {PrinterId}", printerId);
         }
     }
@@ -3478,6 +3480,7 @@ public sealed class MoonrakerSubscriptionService(
 
         if (jobNameChanged || jobStartChanged || (isActiveJob && !wasActiveJob))
         {
+            state.ResetPrintObjects();
             state.CurrentLayer = null;
             state.TotalLayers = null;
         }

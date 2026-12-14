@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/common/hooks/useApi';
 import { printerSignalRService, type PrintObjectsUpdatedEvent } from '@/services/printer-signalr';
@@ -54,8 +54,7 @@ export function mergePrintObjectsUpdate(
  */
 export function useLivePrintJobObjects(printerId: string, enabled: boolean): boolean {
   const queryClient = useQueryClient();
-  const [live, setLive] = useState(() => printerSignalRService.isConnected);
-  const connectedRef = useRef(live);
+  const [live, setLive] = useState(false);
 
   useEffect(() => {
     if (!enabled) {
@@ -63,21 +62,29 @@ export function useLivePrintJobObjects(printerId: string, enabled: boolean): boo
     }
 
     const key = queryKeys.printJobObjects(printerId);
-    connectedRef.current = printerSignalRService.isConnected;
-    setLive(connectedRef.current);
+    let connected = printerSignalRService.isConnected;
+    let generation = 0;
     // Events go to the printer's group. The service keeps desired groups across reconnects; like the
     // runtime-factors hook this never unsubscribes, because the dashboard may share the subscription.
-    printerSignalRService.subscribeToPrinter(printerId).catch(() => undefined);
+    function subscribe() {
+      const attempt = ++generation;
+      setLive(false);
+      if (!connected) return;
+      void printerSignalRService.subscribeToPrinter(printerId).then(() => {
+        if (generation === attempt) setLive(true);
+      }, error => {
+        if (generation === attempt) console.warn('Could not subscribe to live print objects', error);
+      });
+    }
+    subscribe();
     const unsubscribeUpdates = printerSignalRService.onPrintObjectsUpdated(event => {
       if (event.printerId !== printerId) {
         return;
       }
 
-      const { next, needsRefetch } = mergePrintObjectsUpdate(
-        queryClient.getQueryData<PrintJobObjectListDto>(key),
-        event,
-      );
-      if (next) {
+      const previous = queryClient.getQueryData<PrintJobObjectListDto>(key);
+      const { next, needsRefetch } = mergePrintObjectsUpdate(previous, event);
+      if (next && next !== previous) {
         queryClient.setQueryData(key, next);
       }
 
@@ -85,21 +92,23 @@ export function useLivePrintJobObjects(printerId: string, enabled: boolean): boo
         void queryClient.invalidateQueries({ queryKey: key });
       }
     });
-    const unsubscribeConnection = printerSignalRService.onConnectionStateChange(connected => {
-      if (connected && !connectedRef.current) {
+    const unsubscribeConnection = printerSignalRService.onConnectionStateChange(next => {
+      if (connected === next) return;
+      connected = next;
+      subscribe();
+      if (connected) {
         // Events missed while disconnected are not replayed; resync from the printer.
         void queryClient.invalidateQueries({ queryKey: key });
       }
 
-      connectedRef.current = connected;
-      setLive(connected);
     });
 
     return () => {
+      generation++;
       unsubscribeUpdates();
       unsubscribeConnection();
     };
   }, [enabled, printerId, queryClient]);
 
-  return live;
+  return enabled && live;
 }

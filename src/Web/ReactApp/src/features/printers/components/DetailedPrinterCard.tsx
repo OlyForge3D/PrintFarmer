@@ -476,7 +476,7 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
         <div className="mb-3">
           <CollapsibleSection title="Objects" expanded={true}>
             <SkipObjectEntry
-              key={printer.id}
+              key={JSON.stringify([printer.id, printer.fileName, printer.jobName])}
               printer={printer}
               showCounts
               blockedReason={canExcludeObjectNow ? undefined : 'Printer is disabled.'}

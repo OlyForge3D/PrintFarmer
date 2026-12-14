@@ -137,6 +137,14 @@ describe('toPlateShapes and hitTestPlate', () => {
     expect(hitTestPlate(shapes, layout, layout.toX(280) + 30, layout.toY(20))).toBeNull();
   });
 
+  it.each([false, true])('never picks parts clipped by a non-rectangular bed (zoomed: %s)', zoomed => {
+    const area = [{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 0, y: 300 }];
+    const view = computePlateLayout({ objects, area, zoomed });
+    const parts = toPlateShapes(objects, view);
+    expect(hitTestPlate(parts, view, view.toX(200), view.toY(200))).toBeNull();
+    expect(hitTestPlate(parts, view, view.toX(80), view.toY(80))).toBe(1);
+  });
+
   it('places the pill above the shape, or below when it would leave the plate', () => {
     const big = shapes[0];
     const above = pillPlacement(big, layout);

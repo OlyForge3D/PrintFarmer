@@ -105,7 +105,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
   const showMove = !claim && !starting && (ready || isActive);
   const canTroubleshoot = !claim && !outOfService && (offline || state.isFault);
   if (troubleshoot && !canTroubleshoot) setTroubleshoot(false);
-  const jobKey = JSON.stringify([printer.fileName, printer.jobName]);
+  const jobKey = JSON.stringify([printer.id, printer.fileName, printer.jobName]);
   // The shared hook already invalidates consent on printer/job/capability changes.
   // Focus also gates on permission and an indeterminate dispatch claim.
   if ((!canCancel || !supportsCommands || claim) && controls.cancelConfirmation.isOpen) {

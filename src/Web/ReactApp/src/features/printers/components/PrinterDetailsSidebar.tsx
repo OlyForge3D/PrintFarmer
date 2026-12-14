@@ -561,7 +561,7 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
         {support.supportsObjectExclusion && isActivePrintForObjectQuery && (
           <CollapsibleSection title="Objects" expanded={true}>
             <SkipObjectEntry
-              key={printer.id}
+              key={JSON.stringify([printer.id, printer.fileName, printer.jobName])}
               printer={printer}
               showCounts
               blockedReason={canExcludeObjectNow ? undefined : 'Printer is disabled.'}

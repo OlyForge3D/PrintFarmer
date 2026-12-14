@@ -48,6 +48,7 @@ export interface PlateLayout {
   window: PlateBounds;
   /** Millimetres covered by the whole inner rectangle (wider than `window` on one axis). */
   visible: PlateBounds;
+  outline: PlatePoint[] | null;
   toX: (mm: number) => number;
   toY: (mm: number) => number;
 }
@@ -215,6 +216,8 @@ export function computePlateLayout({ objects, area, zoomed = false, size = PLATE
 
   const offx = (iw - ww * scale) / 2;
   const offy = (ih - wh * scale) / 2;
+  const toX = (mm: number) => ml + offx + (mm - window.x0) * scale;
+  const toY = (mm: number) => mt + ih - offy - (mm - window.y0) * scale;
   return {
     width: size,
     height: size,
@@ -233,8 +236,9 @@ export function computePlateLayout({ objects, area, zoomed = false, size = PLATE
       x1: window.x0 + (iw - offx) / scale,
       y1: window.y0 + (ih - offy) / scale,
     },
-    toX: mm => ml + offx + (mm - window.x0) * scale,
-    toY: mm => mt + ih - offy - (mm - window.y0) * scale,
+    outline: area ? area.map(p => ({ x: toX(p.x), y: toY(p.y) })) : null,
+    toX,
+    toY,
   };
 }
 
@@ -336,13 +340,28 @@ export function toPlateShapes(objects: readonly PlateObject[], layout: PlateLayo
   return shapes.sort((a, b) => b.area - a.area);
 }
 
+function contains(points: readonly PlatePoint[], x: number, y: number): boolean {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const a = points[i];
+    const b = points[j];
+    if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+export function isOnPlate(layout: PlateLayout, x: number, y: number): boolean {
+  return x >= layout.ml && x <= layout.ml + layout.iw && y >= layout.mt && y <= layout.mt + layout.ih
+    && (!layout.outline || contains(layout.outline, x, y));
+}
+
 /**
  * Pointer rule (P6): a target under 44 px is inflated to 44 px, skipped objects and points outside
  * the drawing area never match, the smallest object under the pointer wins and ties go to the
  * nearest centre. Returns the object's 1-based number.
  */
 export function hitTestPlate(shapes: readonly PlateShape[], layout: PlateLayout, px: number, py: number): number | null {
-  if (px < layout.ml || px > layout.ml + layout.iw || py < layout.mt || py > layout.mt + layout.ih) {
+  if (!isOnPlate(layout, px, py)) {
     return null;
   }
 
@@ -359,23 +378,22 @@ export function hitTestPlate(shapes: readonly PlateShape[], layout: PlateLayout,
     }
 
     const pts = shape.points;
-    let inside = false;
+    if (contains(pts, px, py)) {
+      candidates.push({ n: shape.object.n, area: shape.area, dist });
+      return;
+    }
+    if (!shape.tiny) return;
     let edge = Infinity;
     for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
       const a = pts[i];
       const b = pts[j];
-      if ((a.y > py) !== (b.y > py) && px < ((b.x - a.x) * (py - a.y)) / (b.y - a.y) + a.x) {
-        inside = !inside;
-      }
-
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / (dx * dx + dy * dy || 1)));
       edge = Math.min(edge, Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy)));
     }
 
-    const inflated = shape.tiny && edge <= (MIN_TARGET_PX - shape.minSide) / 2;
-    if (inside || inflated) {
+    if (edge <= (MIN_TARGET_PX - shape.minSide) / 2) {
       candidates.push({ n: shape.object.n, area: shape.area, dist });
     }
   });

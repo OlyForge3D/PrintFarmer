@@ -79,5 +79,11 @@ public sealed class MoonrakerPrintObjectsLiveUpdateTests
         updates.Should().OnlyContain(u => u.PrinterId == printerId);
         sent.Where(s => s.Method == "printobjectsupdated").Should().OnlyContain(
             s => s.Group == Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printerId));
+
+        await SendFrameAsync("""{"print_stats":{"state":"printing","filename":"next.gcode"},"exclude_object":{"current_object":"a"}}""");
+        var nextJob = sent.Last(s => s.Method == "printobjectsupdated").Payload.Should().BeOfType<PrintJobObjectsUpdate>().Subject;
+        nextJob.JobName.Should().Be("next.gcode");
+        nextJob.CurrentObject.Should().Be("a");
+        nextJob.ExcludedObjects.Should().BeEmpty();
     }
 }
