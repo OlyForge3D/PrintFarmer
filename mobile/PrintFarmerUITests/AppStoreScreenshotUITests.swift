@@ -1212,7 +1212,10 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         if format.frame.width < 500 {
             XCTAssertGreaterThan(format.frame.height, 130)
         }
-        let previousFormat = format.value as? String
+        guard let previousFormat = format.value as? String else {
+            XCTFail("Write Format did not expose its selected value")
+            return
+        }
         let nextFormat = previousFormat == "OpenSpool" ? "OpenPrintTag" : "OpenSpool"
         let description = nextFormat == "OpenSpool"
             ? "JSON format used by Bambu Lab and other OpenSpool-compatible printers."
@@ -1230,6 +1233,21 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             app.swipeUp()
         }
         try require(formatDescription)
+
+        for _ in 0..<4 where !format.isHittable || format.frame.minY < 130 {
+            app.swipeDown()
+        }
+        try tapRequired(format)
+        try tapRequired(app.buttons[previousFormat])
+        try require(format)
+        XCTAssertEqual(format.value as? String, previousFormat)
+        for _ in 0..<4 where !theme.isHittable {
+            app.swipeDown()
+        }
+        try tapRequired(theme)
+        try tapRequired(app.buttons["PrintFarmer Dark"])
+        try require(theme)
+        XCTAssertEqual(theme.value as? String, "PrintFarmer Dark")
     }
 
     func testCaptureNotifications() throws {
