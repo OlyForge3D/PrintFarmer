@@ -1217,6 +1217,29 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
         try openAccount()
         try tapRequired(app.buttons["account.destination.settings"])
+        func scrollSettingsRowIntoView(_ row: XCUIElement) throws {
+            try require(row)
+            for _ in 0..<8 {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                if row.frame.minY < app.navigationBars["Settings"].frame.maxY {
+                    start.press(
+                        forDuration: 0.05,
+                        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.66))
+                    )
+                } else if row.frame.maxY > app.frame.maxY - 80 {
+                    start.press(
+                        forDuration: 0.05,
+                        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+                    )
+                } else if row.isHittable {
+                    return
+                } else {
+                    break
+                }
+            }
+            XCTFail("Settings row did not become fully visible and hittable: \(row)\n\(app.debugDescription)")
+            throw CatalogNavigationError.missingElement
+        }
         let theme = app.buttons["Theme"]
         try require(theme)
         XCTAssertEqual(theme.value as? String, "PrintFarmer Dark")
@@ -1225,16 +1248,14 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         screenshot.name = "settings-pickers-largest"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        try scrollSettingsRowIntoView(theme)
         try tapRequired(theme)
         try tapRequired(app.buttons["Light"])
         try require(theme)
         XCTAssertEqual(theme.value as? String, "Light")
 
         let format = app.buttons["Write Format"]
-        try require(format)
-        for _ in 0..<4 where !format.isHittable || format.frame.maxY > app.frame.maxY - 80 {
-            app.swipeUp()
-        }
+        try scrollSettingsRowIntoView(format)
         if format.frame.width < 500 {
             XCTAssertGreaterThan(format.frame.height, 130)
         }
@@ -1260,16 +1281,12 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         }
         try require(formatDescription)
 
-        for _ in 0..<4 where !format.isHittable || format.frame.minY < 130 {
-            app.swipeDown()
-        }
+        try scrollSettingsRowIntoView(format)
         try tapRequired(format)
         try tapRequired(app.buttons[previousFormat])
         try require(format)
         XCTAssertEqual(format.value as? String, previousFormat)
-        for _ in 0..<4 where !theme.isHittable {
-            app.swipeDown()
-        }
+        try scrollSettingsRowIntoView(theme)
         try tapRequired(theme)
         try tapRequired(app.buttons["PrintFarmer Dark"])
         try require(theme)
@@ -1839,7 +1856,16 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
 
     private func openAccount() throws {
         XCUIDevice.shared.orientation = .portrait
-        try tapRequired(app.buttons["navigation.account"].firstMatch)
+        let account = app.buttons["navigation.account"].firstMatch
+        try require(account)
+        let hittable = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isHittable == true"), object: account
+        )
+        guard XCTWaiter.wait(for: [hittable], timeout: 15) == .completed else {
+            XCTFail("Account did not become hittable.\n\(app.debugDescription)")
+            throw CatalogNavigationError.missingElement
+        }
+        try tapRequired(account)
         try require(app.navigationBars["Account"])
     }
 
