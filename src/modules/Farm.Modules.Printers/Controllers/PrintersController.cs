@@ -3629,12 +3629,15 @@ public partial class PrintersController(
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> FirmwareRestartAsync(Guid id, CancellationToken ct)
     {
-        _printerBackendCapabilitiesService.InvalidateVerifiedSafety(id);
         return await ExecuteDirectBooleanControlAsync(
             id,
             "firmware_restart",
             "firmware_restart",
-            token => _printersService.FirmwareRestartAsync(id, token),
+            token =>
+            {
+                _printerBackendCapabilitiesService.InvalidateVerifiedSafety(id);
+                return _printersService.FirmwareRestartAsync(id, token);
+            },
             ct);
     }
 
