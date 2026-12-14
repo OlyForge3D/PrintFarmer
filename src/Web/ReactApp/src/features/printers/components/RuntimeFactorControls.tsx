@@ -6,7 +6,6 @@ import { getAuthEpoch } from '@/common/auth/authEpoch';
 import { getApiBaseUrl } from '@/common/utils/apiUrlHelpers';
 import { mutationErrorMessage } from '@/common/utils/mutationError';
 import { queryKeys } from '@/common/hooks/queryKeys';
-import { useAuth } from '@/features/auth/hooks/useAuth';
 import { useRuntimeFactors } from '@/features/printers/hooks/use-runtime-factors';
 import { apiClient } from '@/services/api';
 import type { Printer, PrinterBackendCapabilitiesDto } from '@/types/api';
@@ -32,9 +31,7 @@ export function RuntimeFactorControls({ printer, backendCapabilities }: RuntimeF
 
 function RuntimeFactors({ printer, speed, flow }: { printer: Printer; speed: boolean; flow: boolean }) {
   const telemetry = useRuntimeFactors(printer.id);
-  const { hasPermission } = useAuth();
-  const blocked = !hasPermission('queue', 'start') ? 'Queue.Start permission required'
-    : !printer.isOnline || telemetry.status?.isOnline === false ? 'Printer is offline'
+  const blocked = !printer.isOnline || telemetry.status?.isOnline === false ? 'Printer is offline'
     : printer.isEnabled === false ? 'Printer is disabled'
     : printer.inMaintenance ? 'Printer is in maintenance'
     : printer.state?.toLowerCase() === 'shutdown'

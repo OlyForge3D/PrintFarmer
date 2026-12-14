@@ -1,6 +1,5 @@
 import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
 import { apiClient } from '@/services/api';
-import { useAuth } from '@/features/auth/hooks/useAuth';
 import { additionalPrinterSensors } from '@/features/printers/utils/additionalPrinterSensors';
 import { formatPrinterSensorName, isHiddenPrinterSensorId, isPrinterHeaterHot } from '@/features/printers/utils/printerSensorDisplay';
 import { CollapsibleSection } from '@/common/components/ui';
@@ -76,12 +75,10 @@ function formatSensorReading(reading: PrinterSensorReading): string {
 export function PrinterSensorsSection({
   temperatures, children, ...props
 }: PrinterSensorsPanelProps & { temperatures: PrinterTemperatures; supportsTelemetry?: boolean; children?: (additionalRows: ReactNode) => ReactNode }) {
-  const { hasPermission } = useAuth();
   const sensors = additionalPrinterSensors(props.sensors, temperatures).filter(isVisibleSensor);
   const thermals = sensors.filter(isThermalSensor);
   const remaining = sensors.filter(sensor => !isThermalSensor(sensor));
-  const authorized = { ...props, canControl: props.canControl && hasPermission('queue', 'start') };
-  const thermalRows = thermals.length > 0 ? <PrinterSensorsPanel {...authorized} sensors={thermals} layout="thermal-rows" /> : null;
+  const thermalRows = thermals.length > 0 ? <PrinterSensorsPanel {...props} sensors={thermals} layout="thermal-rows" /> : null;
   if (!children && !sensors.length) return null;
   return <div className="space-y-4">
     {(children || thermals.length > 0) && <SensorSection title="Temperatures">
@@ -90,7 +87,7 @@ export function PrinterSensorsSection({
     {GROUP_ORDER.slice(1).map(group => {
       const items = remaining.filter(sensor => getSensorGroup(sensor) === group);
       return items.length > 0 && <SensorSection key={group} title={group}>
-        <PrinterSensorsPanel {...authorized} sensors={items} layout="plain" />
+        <PrinterSensorsPanel {...props} sensors={items} layout="plain" />
       </SensorSection>;
     })}
   </div>;

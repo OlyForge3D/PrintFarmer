@@ -1,7 +1,6 @@
-﻿using Farm.Infrastructure.Authorization;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Security;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Farm.Modules.Printers.Controllers;
@@ -10,7 +9,7 @@ public partial class PrintersController
 {
     /// <summary>Turns off every heater through an explicit backend capability; automatic cooling fans are unchanged.</summary>
     [HttpPost("{id:guid}/heaters/off")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(409)]
@@ -18,7 +17,7 @@ public partial class PrintersController
     [ProducesResponseType(503)]
     public async Task<ActionResult<CommandResult>> TurnOffHeatersAsync(Guid id, CancellationToken ct)
     {
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Submit, ct))
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
         {
             return NotFound();
         }
@@ -55,7 +54,7 @@ public partial class PrintersController
     /// <response code="409">The sensor is unknown, unavailable, read-only, does not accept the quantity, or the printer state does not allow control.</response>
     /// <response code="501">The printer backend does not support targeted sensor control.</response>
     [HttpPost("{id:guid}/sensors/{sensorId}")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(ProblemDetails), 400)]
     [ProducesResponseType(404)]
@@ -77,7 +76,7 @@ public partial class PrintersController
                 "quantity and value are required.");
         }
 
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Submit, ct))
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
         {
             return NotFound();
         }

@@ -212,9 +212,9 @@ Every physical start uses the database dispatch claim. Fresh explicit-idle
 telemetry, database busy state, exact stored-byte SHA-256, compatibility,
 filament sufficiency, current revisions, and exact urgent-first bed-clear
 acknowledgement are fail-closed gates. Unknown backend outcomes retain the
-exclusive lease until reconciliation. Every physical control, raw G-code, MMU,
-upload, and cancel route has an explicit queue permission and printer-resource
-check before backend I/O. Idle controls acquire a database physical-I/O barrier;
+exclusive lease until reconciliation. [Live controls](PERMISSION_MODEL.md#live-printer-controls)
+require printer visibility rather than print-start privileges. Raw G-code
+and file uploads retain their separate checks. Idle controls acquire a database physical-I/O barrier;
 active lifecycle controls carry the exact job and attempt. No later dispatch may
 claim the printer while that barrier is held. Direct manual-motion uncertainty
 uses the release rules below, not print-start reconciliation.
@@ -287,8 +287,8 @@ offline bookkeeping; errors leave assignment information visible with Retry.
 After a divider, **Load**, **Unload**, and **Eject** appear only where
 supported: Eject is QidiBox-only, Happy Hare unload needs a loaded gate, and
 macro-driven U1/AD5X buttons act only on the active slot, otherwise disabled
-with a tooltip reason. Physical commands require an online printer and
-`queue:start`, and keep existing confirmations and heat-then-unload.
+with a tooltip reason. Physical filament commands require an online, visible
+printer and keep existing confirmations and heat-then-unload.
 
 The slot panel replaces the generic Load/Unload macro group. There is no
 separate printer-level Change Filament (M600) button; all filament and spool

@@ -279,14 +279,38 @@ public sealed class PrinterReadAuthorizationTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
-    public async Task UnloadFilament_CrossGroupCallerDenied_Returns404()
+    public async Task UnloadFilament_ViewOnlyWithoutQueueStart_CanOperateButCannotSaveSettings()
+    {
+        (Guid printerId, Guid roleId) = await SeedRestrictedPrinterWithRoleAsync();
+        using HttpClient client = await CreateClientWithRoleAsync(Guid.NewGuid(), roleId, "viewer");
+
+        using HttpResponseMessage response = await client.PostAsync(BuildUrl(printerId, "filament-unload"), content: null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _printers.Verify(s => s.UnloadFilamentAsync(printerId, null, It.IsAny<CancellationToken>()), Times.Once);
+        foreach (bool saveToFirmware in new[] { false, true })
+        {
+            using HttpResponseMessage save = await client.PostAsJsonAsync(
+                BuildUrl(printerId, "z-offset"), new { offsetMm = 0.1, saveToFirmware });
+            save.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        }
+
+        _printers.Verify(s => s.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("filament-unload")]
+    [InlineData("home")]
+    public async Task LiveControl_CrossGroupCallerDenied_Returns404(string route)
     {
         Guid printerId = await SeedRestrictedPrinterAsync();
-        using HttpClient client = CreateForeignRoleClient(Guid.NewGuid(), PrintFarmerPermissions.Queue.Start);
+        using HttpClient client = CreateForeignRoleClient(Guid.NewGuid());
 
-        HttpResponseMessage response = await client.PostAsync(BuildUrl(printerId, "filament-unload"), content: null);
+        using HttpResponseMessage response = await client.PostAsync(BuildUrl(printerId, route), content: null);
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        _printers.Verify(s => s.UnloadFilamentAsync(printerId, It.IsAny<int?>(), It.IsAny<CancellationToken>()), Times.Never);
+        _printers.Verify(s => s.SendHomeAsync(printerId, It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

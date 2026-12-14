@@ -1138,10 +1138,14 @@ describe('MaterialLoadout independent material facts', () => {
     await waitFor(() => expect(setSpool).toHaveBeenCalledWith(expect.objectContaining({ toolheadIndex: 0 })));
   });
 
-  it('blocks inventory writes without permission while slots remain inspectable', () => {
-    permissions.assign = false;
-    renderLoadout();
+  it('allows physical filament commands without queue:start but still requires queue:write to assign', () => {
+    permissions.assign = permissions.operate = false;
+    const onAction = vi.fn();
+    renderLoadout({ mmuStatus: undefined, toolheads: persistedQidiBox.slice(0, 1), filamentControl: { onAction } });
     fireEvent.click(screen.getByTestId('loadout-slot-0'));
+    fireEvent.click(screen.getByTestId('slot-action-load'));
+    fireEvent.click(screen.getByTestId('slot-action-unload'));
+    expect(onAction.mock.calls).toEqual([['load'], ['unload']]);
     fireEvent.click(screen.getByTestId('slot-action-assign'));
     expect(screen.getByTestId('slot-action-assign')).toHaveAttribute('aria-disabled', 'true');
     expect(screen.queryByTestId('spool-picker')).not.toBeInTheDocument();

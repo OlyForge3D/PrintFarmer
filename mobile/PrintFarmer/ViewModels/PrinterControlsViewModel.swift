@@ -366,6 +366,7 @@ final class PrinterControlsViewModel: ObservableObject {
 
     private let composition: PrinterControlsComposition?
     private var accessCheck: @MainActor () -> String? = { nil }
+    private var canSaveCalibration: @MainActor () -> Bool = { false }
     private var hasConfiguredAccess = false
     private let commandLeases = PrinterControlsLeases.shared
     private var commandLease: (id: UUID, lifetime: AnyCancellable)?
@@ -596,6 +597,7 @@ final class PrinterControlsViewModel: ObservableObject {
 
     func configureAccess(
         serverID: UUID?,
+        canSaveCalibration: @escaping @MainActor () -> Bool = { false },
         _ check: @escaping @MainActor () -> String?
     ) {
         guard let serverID, composition != nil, registeredServerID == serverID else {
@@ -606,6 +608,7 @@ final class PrinterControlsViewModel: ObservableObject {
         }
         if !hasConfiguredAccess {
             accessCheck = check
+            self.canSaveCalibration = canSaveCalibration
             hasConfiguredAccess = true
         }
         isActive = true
@@ -623,6 +626,8 @@ final class PrinterControlsViewModel: ObservableObject {
             invalidateSafety()
             cancelCalibration()
             cancelPendingCommand()
+        } else if calibrationStep != nil && !canSaveCalibration() {
+            cancelCalibration()
         }
     }
 
@@ -741,6 +746,7 @@ final class PrinterControlsViewModel: ObservableObject {
 
     var calibrationBlockedReason: String? {
         if let reason = blockedReason { return reason }
+        guard canSaveCalibration() else { return "Saving calibration requires Queue.Start permission." }
         if calibrationInterrupted { return calibrationMessage ?? "Calibration interrupted. Cancel and start again." }
         guard capabilities?.supportsZOffset == true,
               capabilities?.supportsZOffsetFirmwareSave == true else {
@@ -845,7 +851,7 @@ final class PrinterControlsViewModel: ObservableObject {
     }
 
     func startCalibration() async {
-        guard !isExecuting, canControl, !isReviewingCalibration, calibrationStep == nil else { return }
+        guard !isExecuting, canControl, canSaveCalibration(), !isReviewingCalibration, calibrationStep == nil else { return }
         calibrationSession = UUID()
         guard let identity = commandIdentity,
               let lifetime = commandLeases.acquireWorkflow(identity, token: calibrationSession) else { return }
@@ -866,7 +872,8 @@ final class PrinterControlsViewModel: ObservableObject {
         do {
             let details = try await printerService.getDetails(id: printer.id)
             try Task.checkCancellation()
-            guard session == calibrationSession, canPublishRead(generation), details.id == printer.id else { return }
+            guard session == calibrationSession, canPublishRead(generation),
+                  canSaveCalibration(), details.id == printer.id else { return }
             guard let offset = details.zOffsetMm, offset.isFinite, (-5...5).contains(offset) else {
                 calibrationMessage = "Existing Z-offset is unknown or out of range. No zero baseline is assumed. Use the printer's calibration procedure."
                 return
@@ -1037,7 +1044,8 @@ final class PrinterControlsViewModel: ObservableObject {
         do {
             let details = try await printerService.getDetails(id: printer.id)
             try Task.checkCancellation()
-            guard session == calibrationSession, canPublishRead(generation), details.id == printer.id else { return }
+            guard session == calibrationSession, canPublishRead(generation),
+                  canSaveCalibration(), details.id == printer.id else { return }
             guard let revision = details.rowVersion, !revision.isEmpty else {
                 calibrationMessage = "Printer revision unavailable. Refresh and review again."
                 return
@@ -1819,6 +1827,9 @@ final class PrinterControlsViewModel: ObservableObject {
         switch command.kind {
         case .transientZOffset, .sensorControl, .runtimeFactor:
             permitsActivePrint = true
+        case .calibrationHome, .calibrationPosition, .calibrationAdjust, .calibrationSave:
+            guard canSaveCalibration() else { return false }
+            permitsActivePrint = false
         case .preheat:
             permitsActivePrint = false
         case .heater:

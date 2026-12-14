@@ -6,7 +6,6 @@ import {
   useSlotSpoolAssignment,
   DISABLED_SLOT_REASON,
 } from '@/features/printers/hooks/useSlotSpoolAssignment';
-import { useAuth } from '@/features/auth/hooks/useAuth';
 import { usePrinterCoverageFromFleet } from '@/features/filament-coverage/hooks';
 import {
   FilamentCoverageBadge,
@@ -73,8 +72,6 @@ export interface MaterialLoadoutProps {
   className?: string;
 }
 
-const NO_PERMISSION_REASON = 'You do not have permission to operate filament controls';
-
 /**
  * Materials module for single-toolhead, toolchanger (U1) and gate (AD5X)
  * printers, rendered through the shared Option 4 filament slots: one resting
@@ -95,8 +92,6 @@ export function MaterialLoadout({
   className,
 }: MaterialLoadoutProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const { hasPermission } = useAuth();
-  const canOperate = hasPermission('queue', 'start');
   const { data: rawCoverage } = usePrinterCoverageFromFleet(printerId);
   const coverage = useMemo(
     () => withOfflineOverride(rawCoverage, isOnline),
@@ -199,7 +194,6 @@ export function MaterialLoadout({
   };
 
   const macroReason = (slot: LoadoutSlot): string | undefined => {
-    if (!canOperate) return NO_PERMISSION_REASON;
     if (filamentControl?.blockedReason) return filamentControl.blockedReason;
     if (filamentControl?.pending) return 'Another filament command is running';
     // The generic macros act on whatever feed the printer has selected, so a

@@ -557,11 +557,11 @@ describe("PrinterDetailsSidebar", () => {
 
     for (const role of ['spinbutton', 'slider'] as const) {
       const input = screen.getByRole(role, { name: /^Set Part Fan/ });
-      if (allowed && enabled && online && control) expect(input).toBeEnabled();
+      if (enabled && online && control) expect(input).toBeEnabled();
       else expect(input).toBeDisabled();
     }
     expect(screen.getByRole('spinbutton', { name: 'Set Heater Box1 Target' })).toHaveProperty(
-      'disabled', !(allowed && enabled && online && control),
+      'disabled', !(enabled && online && control),
     );
   });
 

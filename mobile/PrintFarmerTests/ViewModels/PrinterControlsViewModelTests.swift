@@ -10,6 +10,7 @@ extension PrinterControlsViewModel {
         printer: Printer,
         clock: @escaping @Sendable () -> Date = Date.init,
         serverID: UUID = UUID(),
+        canSaveCalibration: @escaping @MainActor () -> Bool = { true },
         accessCheck: @escaping @MainActor () -> String? = { nil }
     ) -> PrinterControlsViewModel {
         let composition = PrinterControlsComposition(
@@ -17,7 +18,7 @@ extension PrinterControlsViewModel {
             printerService: printerService
         )
         let model = PrinterControlsViewModel(composition: composition, printer: printer, clock: clock)
-        model.configureAccess(serverID: serverID, accessCheck)
+        model.configureAccess(serverID: serverID, canSaveCalibration: canSaveCalibration, accessCheck)
         return model
     }
 }
@@ -3890,6 +3891,7 @@ final class GuardedMaterialControlsTests: XCTestCase {
     private func fixture(
         caps: PrinterBackendCapabilities? = nil,
         access: @escaping @MainActor () -> String? = { nil },
+        canSaveCalibration: @escaping @MainActor () -> Bool = { true },
         beforeCapabilities: (@Sendable () async -> Void)? = nil,
         beforeStatus: (@Sendable () async -> Void)? = nil
     ) async throws -> (PrinterControlsViewModel, MockPrinterService) {
@@ -3924,7 +3926,8 @@ final class GuardedMaterialControlsTests: XCTestCase {
                 beforeStatus: beforeStatus ?? {}
             )
         let model = PrinterControlsViewModel.configuredForTests(
-            printerService: printerService, printer: printer, accessCheck: access
+            printerService: printerService, printer: printer,
+            canSaveCalibration: canSaveCalibration, accessCheck: access
         )
         await model.loadCapabilities()
         return (model, service)
@@ -4214,6 +4217,59 @@ final class GuardedMaterialControlsTests: XCTestCase {
         service.statusToReturn = VerifiedSafetyFixtures.status(id: model.printer.id, position: .init(x: 40, y: 30, z: 10))
         await model.refreshSafetyEvidence()
         XCTAssertEqual(model.calibrationStep, .adjust)
+    }
+
+    func test_liveZAndFilamentRemainAvailableWithoutCalibrationPermission() async throws {
+        let (model, service) = try await fixture(canSaveCalibration: { false })
+        service.capabilitiesToReturn?.supportsZOffsetAdjustment = true
+        service.capabilitiesToReturn?.supportsZOffsetReadback = false
+        await model.refreshSafetyEvidence()
+
+        XCTAssertNotNil(model.calibrationBlockedReason)
+        await model.startCalibration()
+        XCTAssertNil(model.calibrationStep)
+        await model.adjustLiveZOffset(by: 0.01)
+        XCTAssertEqual(service.adjustZOffsetCalledWith?.offsetMm, 0.01)
+        await model.performFilament(.load)
+        XCTAssertEqual(service.physicalFilamentCalls, ["load"])
+        XCTAssertNil(service.saveZOffsetCalledWith)
+    }
+
+    private final class CalibrationPermission { var granted = true }
+
+    func test_calibrationRevocationBlocksReviewAndSaveBeforeLifecycleRefresh() async throws {
+        for revokeAfterReview in [false, true] {
+            let permission = CalibrationPermission()
+            let (model, service) = try await fixture(canSaveCalibration: { permission.granted })
+            try await reachAdjustment(model, service)
+            permission.granted = revokeAfterReview
+            await model.reviewCalibration()
+            XCTAssertEqual(model.calibrationReview != nil, revokeAfterReview)
+            permission.granted = false
+            XCTAssertNotNil(model.calibrationPositionBlockedReason)
+            await model.saveCalibration()
+            XCTAssertEqual(service.saveZOffsetCallCount, 0)
+            model.refreshAccess()
+            XCTAssertNil(model.calibrationStep)
+            XCTAssertNil(model.calibrationReview)
+            XCTAssertTrue(model.canControl)
+        }
+    }
+
+    func test_calibrationPermissionRecheckedBetweenConfirmationAndDispatch() async throws {
+        let permission = CalibrationPermission()
+        let (model, service) = try await fixture(canSaveCalibration: { permission.granted })
+        try await reachAdjustment(model, service)
+        await model.reviewCalibration()
+        let observation = model.$pendingCommand.sink { command in
+            if case .calibrationSave? = command?.kind { permission.granted = false }
+        }
+        defer { observation.cancel() }
+        await model.saveCalibration()
+        XCTAssertFalse(permission.granted)
+        XCTAssertEqual(service.saveZOffsetCallCount, 0)
+        XCTAssertNil(model.calibrationReview)
+        XCTAssertNotEqual(model.calibrationStep, .done)
     }
 
     func test_verifiedCalibrationCompletesAllStepsWithExactSignedIncrementsAndReviewedRevision() async throws {
@@ -4665,7 +4721,7 @@ final class GuardedMaterialControlsTests: XCTestCase {
             XCTAssertNil(service.extrudeCalledWith)
             XCTAssertNil(model.calibrationStep)
         }
-        for reason in ["Queue.Start permission required.", "Advanced controls disabled.", "Server changed."] {
+        for reason in ["Sign in and wait for this server to be ready.", "Server changed."] {
             let (model, service) = try await fixture(access: { reason })
             await model.performFilament(.load)
             await model.startCalibration()

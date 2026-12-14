@@ -25,20 +25,25 @@ public sealed class RuntimeFactorHttpTests : IAsyncLifetime, IDisposable
     public void Dispose() => _factory.Dispose();
 
     [Theory]
-    [InlineData("speed-factor")]
-    [InlineData("flow-factor")]
-    public async Task SetFactor_AuthenticatedWithoutQueueStart_RejectsBeforeService(string route)
+    [InlineData("speed-factor", "idle")]
+    [InlineData("flow-factor", "printing")]
+    public async Task SetFactor_ViewOnlyWithoutQueueStart_SendsOnce(string route, string state)
     {
+        _factory.ConfigurePrinter(state);
+        _factory.Printers.Setup(s => s.SetSpeedFactorAsync(_factory.PrinterId, 125, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        _factory.Printers.Setup(s => s.SetFlowFactorAsync(_factory.PrinterId, 125, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         using HttpClient client = _factory.CreateClient();
         client.DefaultRequestHeaders.Add("X-Test-User-Id", Guid.NewGuid().ToString());
-        client.DefaultRequestHeaders.Add("X-Test-Roles", "operator");
-        using var body = new StringContent("""{"percent":125}""", Encoding.UTF8, "application/json");
+        client.DefaultRequestHeaders.Add("X-Test-Roles", "viewer");
 
-        using HttpResponseMessage response = await client.PostAsync($"/api/printers/{Guid.NewGuid()}/{route}", body);
+        using HttpResponseMessage response = await client.PostAsJsonAsync(
+            $"/api/printers/{_factory.PrinterId}/{route}", new { percent = 125 });
 
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        _factory.Printers.Verify(s => s.SetSpeedFactorAsync(It.IsAny<Guid>(), It.IsAny<double>(), It.IsAny<CancellationToken>()), Times.Never);
-        _factory.Printers.Verify(s => s.SetFlowFactorAsync(It.IsAny<Guid>(), It.IsAny<double>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        _factory.Printers.Verify(s => s.SetSpeedFactorAsync(_factory.PrinterId, 125, It.IsAny<CancellationToken>()),
+            route == "speed-factor" ? Times.Once() : Times.Never());
+        _factory.Printers.Verify(s => s.SetFlowFactorAsync(_factory.PrinterId, 125, It.IsAny<CancellationToken>()),
+            route == "flow-factor" ? Times.Once() : Times.Never());
     }
 
     [Theory]
@@ -182,7 +187,7 @@ public sealed class RuntimeFactorHttpTests : IAsyncLifetime, IDisposable
                 });
             _authorization.Setup(service => service.CanAccessPrinterAsync(
                     It.IsAny<System.Security.Claims.ClaimsPrincipal>(), PrinterId,
-                    PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+                    PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(true);
             Actuation.Setup(service => service.AcquireDirectAsync(
                     PrinterId, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))

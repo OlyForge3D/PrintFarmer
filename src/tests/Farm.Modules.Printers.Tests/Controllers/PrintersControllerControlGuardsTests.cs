@@ -142,7 +142,7 @@ public class PrintersControllerControlGuardsTests
     }
 
     [Fact]
-    public async Task SetFanSpeedAsync_WithoutReadback_DispatchesButStillRequiresSubmitAccess()
+    public async Task SetFanSpeedAsync_WithoutReadback_DispatchesButStillRequiresViewAccess()
     {
         Guid id = Guid.NewGuid();
         var printers = new Mock<IPrintersService>();
@@ -182,7 +182,7 @@ public class PrintersControllerControlGuardsTests
         deniedAuthorization.Setup(service => service.CanAccessPrinterAsync(
                 It.IsAny<ClaimsPrincipal>(),
                 id,
-                PrinterGroupAccessLevel.Submit,
+                PrinterGroupAccessLevel.View,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         controller = CreateController(
@@ -195,7 +195,7 @@ public class PrintersControllerControlGuardsTests
         deniedAuthorization.Setup(service => service.CanAccessPrinterAsync(
                 It.IsAny<ClaimsPrincipal>(),
                 id,
-                PrinterGroupAccessLevel.Submit,
+                PrinterGroupAccessLevel.View,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
 
@@ -457,13 +457,13 @@ public class PrintersControllerControlGuardsTests
     }
 
     [Fact]
-    public async Task SetSensorValueAsync_DeniedSubmitAccess_Returns404WithoutDispatch()
+    public async Task SetSensorValueAsync_DeniedViewAccess_Returns404WithoutDispatch()
     {
         Guid id = Guid.NewGuid();
         var printers = new Mock<IPrintersService>();
         var denied = new Mock<IQueueResourceAuthorizationService>();
         denied.Setup(service => service.CanAccessPrinterAsync(
-                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         PrintersController controller = CreateController(
             printers,

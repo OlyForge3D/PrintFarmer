@@ -1038,7 +1038,7 @@ public partial class PrintersController(
     /// <param name="ct">Cancellation token for the operation.</param>
     /// <returns>Command execution result.</returns>
     [HttpPost("{id:guid}/printjob/objects/exclude")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -1059,7 +1059,7 @@ public partial class PrintersController(
 
     /// <summary>Sets the part-cooling fan speed for an online idle or active printer.</summary>
     [HttpPost("{id:guid}/fan")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(typeof(CommandResult), 404)]
@@ -1075,7 +1075,7 @@ public partial class PrintersController(
             return BadRequest(new CommandResult(false, "speedPercent must be between 0 and 100."));
         }
 
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Submit, ct))
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
         {
             return NotFound();
         }
@@ -2683,7 +2683,7 @@ public partial class PrintersController(
     /// <response code="502">If the backend explicitly rejects unsupported homing.</response>
     /// <response code="500">If there was an error executing the homing command.</response>
     [HttpPost("{id:guid}/home")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(409)]
@@ -2711,7 +2711,7 @@ public partial class PrintersController(
     /// <response code="502">If the backend explicitly rejects unsupported homing.</response>
     /// <response code="500">If there was an error executing the homing command.</response>
     [HttpPost("{id:guid}/homexy")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(409)]
@@ -2739,7 +2739,7 @@ public partial class PrintersController(
     /// <response code="502">If the backend explicitly rejects unsupported homing.</response>
     /// <response code="500">If there was an error executing the homing command.</response>
     [HttpPost("{id:guid}/homez")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(409)]
@@ -2756,7 +2756,7 @@ public partial class PrintersController(
     }
 
     [HttpPost("{id:guid}/temps")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
@@ -2777,6 +2777,11 @@ public partial class PrintersController(
             return BadRequest(new CommandResult(false, "Temperature targets must be finite and nonnegative."));
         }
 
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
+        {
+            return NotFound();
+        }
+
         PrinterBackendCapabilitiesDto? capabilities = await _printerBackendCapabilitiesService.GetControlCapabilitiesAsync(id, ct);
         return await ExecuteDirectOutcomeControlAsync(
             id,
@@ -2788,7 +2793,7 @@ public partial class PrintersController(
     }
 
     [HttpPost("{id:guid}/move")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
@@ -2816,7 +2821,7 @@ public partial class PrintersController(
     }
 
     [HttpPost("{id:guid}/moveto")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
@@ -3618,7 +3623,7 @@ public partial class PrintersController(
     /// This operation is typically used to recover from firmware issues.
     /// </remarks>
     [HttpPost("{id:guid}/firmware-restart")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
@@ -3647,7 +3652,7 @@ public partial class PrintersController(
     /// Motors will remain disabled until explicitly re-enabled via homing or other operations.
     /// </remarks>
     [HttpPost("{id:guid}/disable-motors")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
@@ -3665,7 +3670,7 @@ public partial class PrintersController(
 
     /// <summary>Applies a transient relative Z-offset adjustment during an active print.</summary>
     [HttpPost("{id:guid}/z-offset/adjust")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(typeof(CommandResult), 404)]
@@ -3682,7 +3687,7 @@ public partial class PrintersController(
             return BadRequest(new CommandResult(false, "offsetMm must be non-zero and between -0.2 and 0.2 mm."));
         }
 
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Submit, ct))
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
         {
             return NotFound();
         }
@@ -3859,7 +3864,7 @@ public partial class PrintersController(
     /// <response code="400">If the command failed (backend error, unsupported capability).</response>
     /// <response code="404">If the printer with the specified ID was not found.</response>
     [HttpPost("{id:guid}/filament-load")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -3891,7 +3896,7 @@ public partial class PrintersController(
     /// <response code="400">If the command failed (backend error, unsupported capability, unknown toolhead index).</response>
     /// <response code="404">If the printer with the specified ID was not found.</response>
     [HttpPost("{id:guid}/filament-unload")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(FilamentUnloadResult), 200)]
     [ProducesResponseType(typeof(FilamentUnloadResult), 400)]
     [ProducesResponseType(typeof(FilamentUnloadResult), 404)]
@@ -3900,7 +3905,7 @@ public partial class PrintersController(
         [FromQuery] int? toolheadIndex,
         CancellationToken ct)
     {
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Submit, ct))
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
         {
             return NotFound();
         }
@@ -3972,7 +3977,7 @@ public partial class PrintersController(
     /// <response code="400">If the command failed (backend error, unsupported capability).</response>
     /// <response code="404">If the printer with the specified ID was not found.</response>
     [HttpPost("{id:guid}/filament-change")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -3988,7 +3993,7 @@ public partial class PrintersController(
 
     /// <summary>Performs a bounded relative extrusion or retraction for maintenance.</summary>
     [HttpPost("{id:guid}/extrude")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(CommandResult), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<CommandResult>> ExtrudeFilamentAsync(
@@ -4033,7 +4038,7 @@ public partial class PrintersController(
     /// <response code="400">If the command failed.</response>
     /// <response code="404">If the printer was not found.</response>
     [HttpPost("{id:guid}/mmu/change-tool/{tool:int}")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4059,7 +4064,7 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/eject")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4080,7 +4085,7 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/load")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4101,7 +4106,7 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/home")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4123,7 +4128,7 @@ public partial class PrintersController(
     /// <param name="tool">The tool/gate index to pre-select (0-based).</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/select-tool/{tool:int}")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4149,7 +4154,7 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/recover")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4168,7 +4173,7 @@ public partial class PrintersController(
     /// server-generated allowlisted macros can reach the backend.
     /// </summary>
     [HttpPost("{id:guid}/mmu/gate-action")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(CommandResult), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<CommandResult>> MmuGateActionAsync(
