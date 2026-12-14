@@ -113,7 +113,6 @@ export function Modal({
   className,
 }: ModalProps) {
   const modalRootRef = useRef<HTMLDivElement>(null);
-  const previouslyFocusedElementRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
 
   // Compute width class - explicit width takes precedence, then size, then default
@@ -135,7 +134,7 @@ export function Modal({
     const modalRoot = modalRootRef.current;
     if (!modalRoot) return;
 
-    previouslyFocusedElementRef.current = document.activeElement instanceof HTMLElement
+    const previouslyFocusedElement = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
 
@@ -157,9 +156,17 @@ export function Modal({
       window.cancelAnimationFrame(frame);
       unregisterModalRoot(modalRoot);
 
-      const previouslyFocusedElement = previouslyFocusedElementRef.current;
       if (previouslyFocusedElement?.isConnected && previouslyFocusedElement !== document.body) {
-        window.requestAnimationFrame(() => previouslyFocusedElement.focus());
+        window.requestAnimationFrame(() => {
+          // A new control or dialog may already own focus by the time this frame runs.
+          const current = document.activeElement;
+          const activeModal = getActiveModalRoot();
+          if ((!current || current === document.body || modalRoot.contains(current))
+            && (!activeModal || activeModal.contains(previouslyFocusedElement))
+            && previouslyFocusedElement.isConnected) {
+            previouslyFocusedElement.focus();
+          }
+        });
       }
     };
   }, [isOpen]);

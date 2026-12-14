@@ -634,6 +634,9 @@ internal sealed class MoonrakerSensorTracker
                 HashSet<PrinterSensorQuantity> quantities = owner.Readings.Select(reading => reading.Quantity).ToHashSet();
                 sensors[owners[0]] = owner with
                 {
+                    LastUpdated = !quantities.Contains(PrinterSensorQuantity.Temperature) && driver.Available && owner.Available &&
+                        sensors[driver.ObjectName].Readings.Any(r => r.Quantity == PrinterSensorQuantity.Temperature)
+                        ? sensors[driver.ObjectName].LastUpdated : owner.LastUpdated,
                     Readings = [.. owner.Readings, .. sensors[driver.ObjectName].Readings.Where(reading =>
                         driver.Available && owner.Available && !quantities.Contains(reading.Quantity))],
                 };
@@ -662,7 +665,7 @@ internal sealed class MoonrakerSensorTracker
             FanRole = role,
             Readings = readings,
             Available = entry.Available,
-            LastUpdated = entry.LastUpdated,
+            LastUpdated = entry.ObservedAt.TryGetValue("temperature", out DateTime temperatureAt) ? temperatureAt : entry.LastUpdated,
             Writable = MoonrakerSensorMapper.GetWritable(entry.ObjectName, _settings),
         };
     }

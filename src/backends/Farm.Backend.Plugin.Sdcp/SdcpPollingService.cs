@@ -104,6 +104,10 @@ public sealed class SdcpPollingService(
 
         public double? BedTemp { get; set; }
 
+        public DateTime? HotendObservedAtUtc { get; set; }
+
+        public DateTime? BedObservedAtUtc { get; set; }
+
         public double? HotendTarget { get; set; }
 
         public double? BedTarget { get; set; }
@@ -112,7 +116,7 @@ public sealed class SdcpPollingService(
         /// Holds legacy telemetry across partial SDCP packets while online; offline clears it so a
         /// reconnect that omits a field cannot resurrect a stale value.
         /// </summary>
-        public void ApplyLegacyTelemetry(PrinterCompositeStatus status)
+        public void ApplyLegacyTelemetry(PrinterCompositeStatus status, DateTime observedAtUtc)
         {
             if (!status.IsOnline)
             {
@@ -121,6 +125,16 @@ public sealed class SdcpPollingService(
             }
 
             FanSpeedPercent = status.FanSpeedPercent ?? FanSpeedPercent;
+            if (status.HotendTemp.HasValue)
+            {
+                HotendObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(status.Sensors, "TempOfNozzle", status.HotendTemp) ?? observedAtUtc;
+            }
+
+            if (status.BedTemp.HasValue)
+            {
+                BedObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(status.Sensors, "TempOfHotbed", status.BedTemp) ?? observedAtUtc;
+            }
+
             HotendTemp = status.HotendTemp ?? HotendTemp;
             BedTemp = status.BedTemp ?? BedTemp;
             HotendTarget = status.HotendTarget ?? HotendTarget;
@@ -132,6 +146,8 @@ public sealed class SdcpPollingService(
             FanSpeedPercent = null;
             HotendTemp = null;
             BedTemp = null;
+            HotendObservedAtUtc = null;
+            BedObservedAtUtc = null;
             HotendTarget = null;
             BedTarget = null;
         }
@@ -376,6 +392,7 @@ public sealed class SdcpPollingService(
                 }
 
                 // Poll the printer
+                string healthName = printer.Name ?? printerId.ToString();
                 try
                 {
                     bool wasOnline = state.LastKnownIsOnline;
@@ -437,9 +454,16 @@ public sealed class SdcpPollingService(
                     state.ConsecutiveFailures = 0;
 
                     // Track connection health
-                    if (status.IsOnline && (!wasOnline || previousFailures > 0))
+                    DateTime? lastDisconnectedUtc = null;
+                    if (!status.IsOnline)
                     {
-                        RecordHealthTransition(printerId, printer.Name ?? printerId.ToString(), PrinterConnectionState.Connected, "Poll successful");
+                        lastDisconnectedUtc = GetOrCreateHealth(printerId, printer.Name ?? printerId.ToString())
+                            .RecordOfflineTransition("Poll reported offline");
+                    }
+                    else if (!wasOnline || previousFailures > 0)
+                    {
+                        GetOrCreateHealth(printerId, printer.Name ?? printerId.ToString())
+                            .RecordTransition(PrinterConnectionState.Connected, "Poll successful");
                     }
 
                     // Check for print completion/failure transitions
@@ -453,13 +477,15 @@ public sealed class SdcpPollingService(
                             ct);
                     }
 
-                    state.Sensors = PrinterSensorNormalizer.Merge(state.Sensors, status.Sensors ?? []);
+                    state.Sensors = PrinterSensorNormalizer.Merge(
+                        state.Sensors,
+                        PrinterSensorNormalizer.ObserveTemperatures(status.Sensors ?? [], observationStartedAtUtc));
                     if (!status.IsOnline)
                     {
                         state.Sensors = PrinterSensorNormalizer.MarkUnavailable(state.Sensors);
                     }
 
-                    state.ApplyLegacyTelemetry(status);
+                    state.ApplyLegacyTelemetry(status, observationStartedAtUtc);
 
                     // Update cache before broadcasting to clients
                     var cacheUpdate = new PrinterStatusDto(
@@ -481,7 +507,10 @@ public sealed class SdcpPollingService(
                         CurrentLayer: status.CurrentLayer,
                         TotalLayers: status.TotalLayers,
                         SpoolInfo: null,
-                        FanSpeedPercent: state.FanSpeedPercent)
+                        FanSpeedPercent: state.FanSpeedPercent,
+                        LastDisconnectedUtc: lastDisconnectedUtc,
+                        HotendObservedAtUtc: state.HotendObservedAtUtc,
+                        BedObservedAtUtc: state.BedObservedAtUtc)
                     {
                         Sensors = state.Sensors,
                     };
@@ -507,7 +536,10 @@ public sealed class SdcpPollingService(
                         FileName: PrinterStatusDto.ExtractFileName(status.JobName),
                         CurrentLayer: status.CurrentLayer,
                         TotalLayers: status.TotalLayers,
-                        FanSpeedPercent: state.FanSpeedPercent)
+                        FanSpeedPercent: state.FanSpeedPercent,
+                        LastDisconnectedUtc: lastDisconnectedUtc,
+                        HotendObservedAtUtc: state.HotendObservedAtUtc,
+                        BedObservedAtUtc: state.BedObservedAtUtc)
                     {
                         Sensors = state.Sensors,
                     };
@@ -537,7 +569,8 @@ public sealed class SdcpPollingService(
                     // Track reconnecting state on first failure
                     if (state.ConsecutiveFailures == 1)
                     {
-                        RecordHealthTransition(printerId, printer?.Name ?? printerId.ToString(), PrinterConnectionState.Reconnecting, $"Poll failed: {ex.GetType().Name}");
+                        GetOrCreateHealth(printerId, healthName)
+                            .RecordTransition(PrinterConnectionState.Reconnecting, $"Poll failed: {ex.GetType().Name}");
                     }
 
                     // After 3 consecutive failures, mark as offline
@@ -552,7 +585,8 @@ public sealed class SdcpPollingService(
                             "SDCP printer marked Offline after consecutive failures. PrinterId={PrinterId}, BackendUrl={BackendUrl}, Failures={Failures}",
                             printerId, printer?.BackendUrl, state.ConsecutiveFailures);
 
-                        RecordHealthTransition(printerId, printer?.Name ?? printerId.ToString(), PrinterConnectionState.Offline, $"Failed {state.ConsecutiveFailures} consecutive times");
+                        DateTime? lastDisconnectedUtc = GetOrCreateHealth(printerId, healthName)
+                            .RecordOfflineTransition($"Failed {state.ConsecutiveFailures} consecutive times");
 
                         var offlineCacheUpdate = new PrinterStatusDto(
                             Id: printerId,
@@ -570,7 +604,8 @@ public sealed class SdcpPollingService(
                             BedTemp: null,
                             HotendTarget: null,
                             BedTarget: null,
-                            SpoolInfo: null)
+                            SpoolInfo: null,
+                            LastDisconnectedUtc: lastDisconnectedUtc)
                         {
                             Sensors = state.Sensors,
                         };
@@ -593,7 +628,8 @@ public sealed class SdcpPollingService(
                             BedTarget: null,
                             HomedAxes: null,
                             SpoolInfo: null,
-                            FileName: null)
+                            FileName: null,
+                            LastDisconnectedUtc: lastDisconnectedUtc)
                         {
                             Sensors = state.Sensors,
                         };
@@ -718,16 +754,14 @@ public sealed class SdcpPollingService(
         });
     }
 
-    private void RecordHealthTransition(Guid printerId, string printerName, PrinterConnectionState newState, string? reason)
+    private PrinterConnectionHealth GetOrCreateHealth(Guid printerId, string printerName)
     {
-        var health = _connectionHealth.GetOrAdd(printerId, id => new PrinterConnectionHealth
+        return _connectionHealth.GetOrAdd(printerId, id => new PrinterConnectionHealth
         {
             PrinterId = id,
             PrinterName = printerName,
             Backend = PrinterBackend.SDCP
         });
-
-        health.RecordTransition(newState, reason);
     }
 
     #endregion

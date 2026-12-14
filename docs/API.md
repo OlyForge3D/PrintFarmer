@@ -2376,15 +2376,30 @@ printer's audience. These queues remain in-memory and are lost on server restart
 ### Event Formats
 
 #### printerupdated
+
+Backend status broadcasts include `isBackendUpdate: true`. A single-printer
+subscription or `RequestPrinterStatus` uses the same event for a **cached** DTO,
+without that marker. Bulk subscriptions deliver cached DTOs in
+`printerstatusesreplayed`. Sensor-change broadcasts can also send the updated cached
+DTO without that marker. Neither the event name nor the marker establishes that a
+heater was measured. For a sensor with a `Temperature` reading, `lastUpdated` is
+the measurement time; legacy scalars use `hotendObservedAtUtc` and `bedObservedAtUtc`.
+Progress, setpoint changes, other heaters, and replay do not refresh these times.
+A new measurement can have the same value as the previous one. An absent time
+means unknown age, not “just received.”
+
 ```json
 {
   "id": "printer-uuid",
   "name": "Printer 1",
   "isOnline": true,
+  "isBackendUpdate": true,
   "state": "Printing",
   "hotendTemp": 210.5,
+  "hotendObservedAtUtc": "2026-01-05T10:00:00Z",
   "hotendTarget": 210,
   "bedTemp": 60,
+  "bedObservedAtUtc": "2026-01-05T09:59:58Z",
   "bedTarget": 60,
   "progress": 45.5,
   "timeRemaining": 1800,

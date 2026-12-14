@@ -173,7 +173,7 @@ public sealed record PrinterSensorDto(
     /// <summary>Whether the backend currently reports this sensor. False means stale or disconnected.</summary>
     public bool Available { get; init; } = true;
 
-    /// <summary>UTC time the backend last reported this sensor, when known.</summary>
+    /// <summary>UTC observation time of the measured temperature when present; otherwise the last sensor report.</summary>
     public DateTime? LastUpdated { get; init; }
 
     /// <summary>Settable quantities. Empty means read-only.</summary>

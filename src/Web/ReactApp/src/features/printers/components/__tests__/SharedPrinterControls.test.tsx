@@ -200,6 +200,32 @@ describe.each(['card', 'sidebar'] as const)('shared printer controls on %s', sur
 });
 
 describe('shared command handlers', () => {
+  it('discards same-tick ordinary commands during Stop without replaying them when the request settles', async () => {
+    let finish!: (value: CommandResult) => void;
+    commands.emergencyStop.mockReturnValueOnce(new Promise<CommandResult>(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => usePrinterControls(printer, capabilities), { wrapper: Wrapper });
+    const send = result.current.actionBarProps.onControlAction;
+    act(() => {
+      void send('stop');
+      void send('stop');
+      void send('pause');
+      void send('resume');
+      void send('cancel');
+      void send('firmware-restart');
+      result.current.movementProps.onDisableMotors();
+    });
+    expect(result.current.actionBarProps.controlActionPending).toBe(true);
+    expect(result.current.cancelConfirmation.isOpen).toBe(false);
+    await act(async () => finish({ success: false, error: 'Stop request refused' }));
+    expect(errorToast).toHaveBeenCalledWith('Stop request refused');
+    expect(result.current.actionBarProps.controlActionPending).toBe(false);
+    expect(commands.emergencyStop).toHaveBeenCalledExactlyOnceWith(printer.id);
+    for (const command of [commands.pausePrint, commands.resumePrint, commands.cancelPrint, commands.firmwareRestart, commands.disableMotors]) {
+      expect(command).not.toHaveBeenCalled();
+    }
+    expect(result.current.cancelConfirmation.isOpen).toBe(false);
+  });
+
   it('guards duplicate confirmation callbacks before React publishes pending state', async () => {
     let finish!: (value: CommandResult) => void;
     commands.cancelPrint.mockImplementation(() => new Promise<CommandResult>(resolve => { finish = resolve; }));

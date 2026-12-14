@@ -59,11 +59,13 @@ Below the `640px` breakpoint they use one full-width column. A narrower content
 area can also shrink a single column without horizontal overflow.
 The virtualized grid (60 or more printers) uses the same sizing rules.
 
-Model and manufacturer labels truncate visually while retaining their full text
+On detailed cards, model and manufacturer labels truncate visually while retaining their full text
 and hover titles. The progress area reserves an ETA row in both idle and active
 states without stacking large margins.
-Compact cards keep temperature placeholders while offline rather than hiding
-the row or showing stale readings.
+Compact cards are 292 px tall in all states, including camera mode. Unavailable
+printers keep temperature placeholders rather than showing stale readings.
+See [Compact fleet and Focus](UI.md#compact-fleet-and-focus) for navigation and
+contextual actions.
 
 The isolated browser fixture in `e2e/printer-card-density.spec.ts` checks column
 counts with navigation-width space reserved, narrow screens, control overflow,
@@ -98,7 +100,7 @@ header, without a separate border, background or inset. Expansion uses the same
 in-memory disclosure state as neighboring groups; collapsed sensor bodies stay
 mounted but hidden to retain in-flight request locks and deduplication.
 Row glyphs remain visible.
-Nozzle and bed glyphs use the compact card's existing icon variants and colors:
+Detailed-card and sidebar nozzle and bed glyphs use the same icon variants and colors:
 red nozzle, teal bed, full opacity above 50°C/35°C respectively and muted off
 variants otherwise. Offline, unavailable or missing readings remain muted.
 Glyph state uses current telemetry, even when the sidebar retains the last

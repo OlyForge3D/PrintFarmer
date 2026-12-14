@@ -1,4 +1,5 @@
 import { apiClient } from '@/services/api';
+import { getPrinterJobReadRevision, readPrinterFleet } from '@/services/printerJobSnapshots';
 import {
   ApiError,
   BedType,
@@ -95,7 +96,7 @@ export { queryKeys } from './queryKeys';
 export function usePrinters(options?: QueryOptions<Printer[]>) {
   return useQuery({
     queryKey: queryKeys.printers,
-    queryFn: () => apiClient.getPrinters(),
+    queryFn: () => readPrinterFleet(() => apiClient.getPrinters()),
     staleTime: 30000, // 30 seconds
     ...options,
   });
@@ -227,7 +228,10 @@ export function usePrintersWithCameraUrls(includeDisabled = false) {
 export function usePrinter(id: string, options?: QueryOptions<Printer>) {
   return useQuery({
     queryKey: queryKeys.printer(id),
-    queryFn: () => apiClient.getPrinter(id),
+    queryFn: async () => {
+      const clientJobReadRevision = getPrinterJobReadRevision();
+      return { ...await apiClient.getPrinter(id), clientJobReadRevision };
+    },
     enabled: !!id,
     staleTime: 30000,
     ...options,

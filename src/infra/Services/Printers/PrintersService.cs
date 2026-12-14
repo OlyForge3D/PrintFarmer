@@ -2177,6 +2177,8 @@ public class PrintersService(
                     Z: status.Z,
                     HotendTemp: status.HotendTemp,
                     BedTemp: status.BedTemp,
+                    HotendObservedAtUtc: status.HotendObservedAtUtc,
+                    BedObservedAtUtc: status.BedObservedAtUtc,
                     HotendTarget: status.HotendTarget,
                     BedTarget: status.BedTarget,
                     HomedAxes: null, // Will be filled by PrinterStatusUpdate via SignalR

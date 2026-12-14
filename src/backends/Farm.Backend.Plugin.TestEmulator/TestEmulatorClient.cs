@@ -238,7 +238,7 @@ public class TestEmulatorClient(TestEmulatorStateManager stateManager)
             HotendTarget: hotendTarget,
             BedTarget: bedTarget)
         {
-            Sensors = state.GetSensors(Math.Round(hotendTemp, 1), Math.Round(bedTemp, 1)),
+            Sensors = state.GetSensors(Math.Round(hotendTemp, 1), Math.Round(bedTemp, 1), isOnline ? DateTime.UtcNow : null),
         };
     }
 

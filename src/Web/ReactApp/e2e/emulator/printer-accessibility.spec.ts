@@ -4,7 +4,7 @@ import {
   expect,
   MOONRAKER_PRINTERS,
   getPrinterCardByName,
-  openCollapsedPrinterDetailsSidebar,
+  openTablePrinterDetailsSidebar,
   openPrinterFiles,
   createMoonrakerControl,
   setPrinterViewMode,
@@ -49,15 +49,15 @@ test.describe('Printer Accessibility — Moonraker', () => {
     await expect(card.getByText('Paused', { exact: true }).first()).toBeVisible({ timeout: 10_000 });
   });
 
-  test('the collapsed-card details action is keyboard-reachable and opens the sidebar via Enter', async ({ page }) => {
+  test('the compact header is keyboard-reachable and opens Focus via Enter', async ({ page }) => {
     await setPrinterViewMode(page, 'collapsed');
     const card = getPrinterCardByName(page, MOONRAKER_PRINTERS.ready);
-    const openButton = card.getByRole('button', { name: 'Open details sidebar' });
+    const openButton = card.getByRole('link', { name: /Open printer$/ });
     await openButton.focus();
     await expect(openButton).toBeFocused();
     await page.keyboard.press('Enter');
 
-    await expect(page.getByRole('complementary', { name: `${MOONRAKER_PRINTERS.ready} details` })).toBeVisible();
+    await expect(page.getByRole('heading', { name: MOONRAKER_PRINTERS.ready, exact: true })).toBeVisible();
   });
 
   test('the printer files dialog traps focus, closes on Escape, and restores its trigger', async ({ page }) => {
@@ -80,12 +80,12 @@ test.describe('Printer Accessibility — Moonraker', () => {
   });
 
   test('the detail sidebar landmark has a name distinguishing it from other printers', async ({ page }) => {
-    const readySidebar = await openCollapsedPrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
+    const readySidebar = await openTablePrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
     await expect(readySidebar).toBeVisible();
     await readySidebar.getByRole('button', { name: 'Close sidebar' }).click();
     await expect(readySidebar).toHaveCount(0);
 
-    const pausedSidebar = await openCollapsedPrinterDetailsSidebar(page, MOONRAKER_PRINTERS.paused);
+    const pausedSidebar = await openTablePrinterDetailsSidebar(page, MOONRAKER_PRINTERS.paused);
     await expect(pausedSidebar).toBeVisible();
     await expect(pausedSidebar).toContainText(MOONRAKER_PRINTERS.paused);
     await expect(pausedSidebar).not.toContainText(MOONRAKER_PRINTERS.ready);

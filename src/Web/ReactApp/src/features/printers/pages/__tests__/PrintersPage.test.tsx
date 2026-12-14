@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockUseAdminHubParent = vi.fn();
@@ -89,11 +89,16 @@ vi.mock('@/common/components/PageTemplate', () => ({
   PageTemplate: ({
     children,
     parent,
+    title,
+    headingRef,
   }: {
     children: React.ReactNode;
     parent?: { label: string };
+    title: string;
+    headingRef?: React.Ref<HTMLHeadingElement>;
   }) => (
     <div>
+      <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
       {parent && <div data-testid="page-parent">{parent.label}</div>}
       {children}
     </div>
@@ -111,17 +116,24 @@ vi.mock('@/common/components/ViewModeToggle', () => ({
 }));
 
 vi.mock('@/features/printers/components/CompactPrinterCard', () => ({
-  CompactPrinterCard: ({ printer, onExpand }: { printer: Printer; onExpand: (printerId: string) => void }) => (
-    <button
-      type="button"
-      onClick={() => onExpand(printer.id)}
+  CompactPrinterCard: ({ printer, onOpenFocus }: { printer: Printer; onOpenFocus: (printerId: string) => void }) => (
+    <Link
+      to={`/printers/${printer.id}/focus`} state={{ fromFleet: true }}
+      data-focus-link-for={printer.id}
+      onClick={() => onOpenFocus(printer.id)}
       data-testid={`compact-card-${printer.id}`}
       data-camera-stream={printer.cameraStreamUrl ?? ''}
       data-camera-snapshot={printer.cameraSnapshotUrl ?? ''}
       data-camera-access-mode={printer.cameraAccessMode ?? ''}
     >
       Open {printer.name}
-    </button>
+    </Link>
+  ),
+}));
+
+vi.mock('@/features/printers/components/PrinterFocusView', () => ({
+  PrinterFocusView: ({ printer, onBack }: { printer: Printer; onBack: () => void }) => (
+    <><h1>{printer.name}</h1><button onClick={onBack}>Back to Fleet</button></>
   ),
 }));
 
@@ -245,16 +257,23 @@ function LocationDisplay() {
   return <div data-testid="location-display">{location.pathname}</div>;
 }
 
-function renderPage(initialEntry: string) {
-  return render(
+function pageTree(initialEntry: string) {
+  return (
     <MemoryRouter initialEntries={[initialEntry]}>
+      <main data-main-content>
       <Routes>
         <Route path="/printers" element={<PrintersPage />} />
         <Route path="/printers/:printerId" element={<PrintersPage />} />
+        <Route path="/printers/:printerId/focus" element={<PrintersPage />} />
       </Routes>
       <LocationDisplay />
+      </main>
     </MemoryRouter>
   );
+}
+
+function renderPage(initialEntry: string) {
+  return render(pageTree(initialEntry));
 }
 
 /**
@@ -432,18 +451,43 @@ describe('PrintersPage', () => {
     expect(screen.queryByTestId('printer-details-sidebar')).not.toBeInTheDocument();
   });
 
-  it('updates the URL when opening printer details from the list', async () => {
+  it('restores fleet filters, sort, scroll and header focus after opening Focus', async () => {
     const user = userEvent.setup();
     renderPage('/printers');
+    await user.click(screen.getByRole('button', { name: /^Filters/ }));
+    await user.selectOptions(screen.getByLabelText('Filter by backend'), 'PrusaLink');
+    await user.selectOptions(screen.getByLabelText('Sort by'), 'name');
+    screen.getByRole('main').scrollTop = 240;
+    await user.click(screen.getByRole('link', { name: 'Open Printer Alpha' }));
+    expect(await screen.findByRole('heading', { name: 'Printer Alpha' })).toBeVisible();
+    expect(screen.getByTestId('location-display')).toHaveTextContent('/printers/printer-1/focus');
+    expect(screen.queryByTestId('printer-details-sidebar')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Back to Fleet' }));
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open Printer Alpha' })).toHaveFocus());
+    expect(screen.getByRole('main').scrollTop).toBe(240);
+    expect(screen.getByLabelText('Filter by backend')).toHaveValue('PrusaLink');
+    expect(screen.getByLabelText('Sort by')).toHaveValue('name');
+    expect(screen.queryByText('Open Printer Beta')).not.toBeInTheDocument();
+  });
 
-    await user.click(screen.getByRole('button', { name: 'Open Printer Alpha' }));
+  it('focuses the fleet heading and explains when the origin no longer matches filters', async () => {
+    const user = userEvent.setup();
+    renderPage('/printers');
+    await user.click(screen.getByRole('button', { name: /^Filters/ }));
+    await user.selectOptions(screen.getByLabelText('Filter by printer state'), 'printing');
+    await user.click(screen.getByRole('link', { name: 'Open Printer Beta' }));
+    const back = await screen.findByRole('button', { name: 'Back to Fleet' });
+    mockUsePrinters.mockReturnValue({ data: mockPrinters.map(p => ({ ...p, state: 'Idle' })), isLoading: false, refetch: mockRefetchPrinters });
+    await user.click(back);
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Printers' })).toHaveFocus());
+    expect(screen.getByRole('status')).toHaveTextContent('no longer visible');
+  });
 
-    await waitFor(() => {
-      expect(screen.getByTestId('location-display')).toHaveTextContent('/printers/printer-1');
-    });
-
-    const sidebar = screen.getByTestId('printer-details-sidebar');
-    expect(sidebar).toHaveTextContent('printer-1');
+  it('returns a directly opened Focus page to the default fleet', async () => {
+    renderPage('/printers/printer-1/focus');
+    await userEvent.click(await screen.findByRole('button', { name: 'Back to Fleet' }));
+    expect(await screen.findByText('Open Printer Beta')).toBeVisible();
+    expect(screen.getByTestId('location-display')).toHaveTextContent(/^\/printers$/);
   });
 
   it('navigates back to /printers when the sidebar closes', async () => {
@@ -830,13 +874,7 @@ describe('PrintersPage', () => {
       error: null,
       refetch: mockRefetchPrinters,
     });
-    rerender(
-      <MemoryRouter initialEntries={['/printers']}>
-        <Routes>
-          <Route path="/printers" element={<PrintersPage />} />
-        </Routes>
-      </MemoryRouter>
-    );
+    rerender(pageTree('/printers'));
 
     expect(screen.getByRole('alert')).toHaveTextContent('Unable to Load Printers');
     expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible();
@@ -850,13 +888,7 @@ describe('PrintersPage', () => {
       error: null,
       refetch: mockRefetchPrinters,
     });
-    rerender(
-      <MemoryRouter initialEntries={['/printers']}>
-        <Routes>
-          <Route path="/printers" element={<PrintersPage />} />
-        </Routes>
-      </MemoryRouter>
-    );
+    rerender(pageTree('/printers'));
 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });

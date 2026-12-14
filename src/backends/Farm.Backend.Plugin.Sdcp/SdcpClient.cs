@@ -1028,6 +1028,8 @@ public sealed class SdcpClient(HttpClient httpClient, ILogger<SdcpClient> logger
                 if (statusResponse?.Status != null)
                 {
                     SdcpStatus status = statusResponse.Status;
+                    var sensors = PrinterSensorNormalizer.Normalize(
+                        PrinterSensorNormalizer.ObserveTemperatures(SdcpSensorMapper.Map(status), DateTime.UtcNow));
                     SdcpPrintInfo? printInfo = status.PrintInfo;
 
                     string state = ResolveMachineState(status);
@@ -1092,7 +1094,7 @@ public sealed class SdcpClient(HttpClient httpClient, ILogger<SdcpClient> logger
                         TotalLayers: GetKnownTotalLayers(printInfo?.CurrentLayer, printInfo?.TotalLayer),
                         FanSpeedPercent: SdcpSensorMapper.GetPartCoolingPercent(status))
                     {
-                        Sensors = SdcpSensorMapper.Map(status),
+                        Sensors = sensors,
                     };
                 }
 

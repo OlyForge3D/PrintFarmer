@@ -25,6 +25,7 @@ using FluentValidation.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using IPrinterConnectionHealthProvider = Farm.Infrastructure.Services.Printers.IPrinterConnectionHealthProvider;
 using IPrinterMonitoringReader = Farm.Infrastructure.Services.Printers.IPrinterMonitoringReader;
 using IPrinterVersionCache = Farm.Infrastructure.Services.Printers.IPrinterVersionCache;
 using MmuControlAction = Farm.Infrastructure.Services.Printers.MmuControlAction;
@@ -701,6 +702,7 @@ public partial class PrintersController(
     /// Retrieves a lightweight list of all printers with minimal data for quick loading.
     /// This is the default GET endpoint for the printers resource.
     /// </summary>
+    /// <param name="healthProviders">Backend snapshots of observed printer connection transitions.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     /// <param name="includeDisabled">Return disabled printers as well (admin-only).</param>
     /// <param name="doneWithinMinutes">Only return printers estimated to finish within this many minutes.</param>
@@ -712,6 +714,7 @@ public partial class PrintersController(
     [ProducesResponseType(typeof(IEnumerable<CompletePrinterDto>), 200)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<IEnumerable<CompletePrinterDto>>> GetAsync(
+        [FromServices] IEnumerable<IPrinterConnectionHealthProvider> healthProviders,
         CancellationToken ct,
         [FromQuery] bool includeDisabled = false,
         [FromQuery] int? doneWithinMinutes = null,
@@ -759,7 +762,8 @@ public partial class PrintersController(
                 dto => dto.Id,
                 ct);
 
-            return Ok(filtered.ToList());
+            AddLastDisconnectTimes(filtered, healthProviders, ct);
+            return Ok(filtered);
         }
         catch (Exception ex) when (IsTransientStartupDbException(ex))
         {
@@ -770,6 +774,43 @@ public partial class PrintersController(
         {
             _logger.LogError(ex, "[FATAL] Unhandled exception in /api/printers. TraceId={HttpContextTraceIdentifier}, User={Name}, Exception={Message}\n{StackTrace}", HttpContext.TraceIdentifier, User?.Identity?.Name ?? "anonymous", ex.Message, ex.StackTrace);
             return StatusCode(StatusCodes.Status500InternalServerError, $"Internal Server Error: {ex.Message}");
+        }
+    }
+
+    // Each provider snapshots its whole fleet, so read it once, not once per card.
+    private void AddLastDisconnectTimes(CompletePrinterDto[] printers, IEnumerable<IPrinterConnectionHealthProvider> providers, CancellationToken ct)
+    {
+        if (printers.Length == 0)
+        {
+            return;
+        }
+
+        foreach (IPrinterConnectionHealthProvider provider in providers)
+        {
+            IReadOnlyDictionary<Guid, PrinterConnectionHealth> health;
+
+            // A provider failure, including its own cancellation, must not fail the fleet list.
+            try
+            {
+                health = provider.GetConnectionHealth();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Could not read printer connection health from {Provider}", provider.GetType().Name);
+                continue;
+            }
+
+            for (int i = 0; i < printers.Length; i++)
+            {
+                CompletePrinterDto printer = printers[i];
+                if (health.TryGetValue(printer.Id, out PrinterConnectionHealth? snapshot)
+                    && snapshot.Backend == printer.Backend
+                    && snapshot.LastDisconnectedUtc is DateTime disconnected
+                    && (printer.LastDisconnectedUtc is null || disconnected > printer.LastDisconnectedUtc))
+                {
+                    printers[i] = printer with { LastDisconnectedUtc = disconnected };
+                }
+            }
         }
     }
 

@@ -120,7 +120,8 @@ public class FlashForgeSensorTelemetryTests : IDisposable
 
         await RunOneTickAsync(printerId, status);
 
-        IReadOnlyList<PrinterSensorDto> expected = FlashForgeSensorMapper.Map(status)!;
+        DateTime measured = Assert.IsType<DateTime>(_cacheWrites[0].BedObservedAtUtc);
+        IReadOnlyList<PrinterSensorDto> expected = FlashForgeSensorMapper.Map(status, measured)!;
         _cacheWrites.Should().ContainSingle().Which.Sensors.Should().Equal(expected);
         SignalRUpdates().Should().ContainSingle().Which.Sensors.Should().Equal(expected);
     }
@@ -145,8 +146,10 @@ public class FlashForgeSensorTelemetryTests : IDisposable
         Guid printerId = Guid.NewGuid();
         SeedCachedPrinter(printerId);
 
-        await RunOneTickAsync(printerId, Status(t0: 210, t1: 180, bed: 60));
-        await RunOneTickAsync(printerId, Status(t0: 210, t1: 180, bed: 60));
+        var first = Status(t0: 210, t1: 180, bed: 60);
+        first = first with { Sensors = FlashForgeSensorMapper.Map(first) };
+        await RunOneTickAsync(printerId, first);
+        await RunOneTickAsync(printerId, first);
         await RunOneTickAsync(printerId, Status(t0: 210, t1: 182, bed: 60));
 
         List<PrinterStatusUpdate> updates = SignalRUpdates();
@@ -161,6 +164,7 @@ public class FlashForgeSensorTelemetryTests : IDisposable
         SeedCachedPrinter(printerId);
         PrinterCompositeStatus online = Status(t0: 210, t1: 180, bed: 60);
         IReadOnlyList<PrinterSensorDto> expected = FlashForgeSensorMapper.Map(online)!;
+        online = online with { Sensors = expected };
 
         await RunOneTickAsync(printerId, online);
         await RunOneTickAsync(printerId, new PrinterCompositeStatus(false, null, null, null, null, null, null));

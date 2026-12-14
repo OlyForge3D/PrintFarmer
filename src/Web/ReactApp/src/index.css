@@ -214,6 +214,15 @@
   border-radius: 0.375rem;
 }
 
+/* Out-of-service printer surfaces: a deliberate state, drawn distinct from Offline. */
+@utility pf-card-hatched {
+  background-image: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--pf-text-secondary) 14%, transparent) 0 6px,
+    transparent 6px 12px
+  );
+}
+
 @utility pf-skeleton-alt {
   background: var(--pf-skeleton-bg-alt);
 }

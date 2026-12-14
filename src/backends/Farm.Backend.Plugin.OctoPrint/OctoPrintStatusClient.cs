@@ -51,6 +51,7 @@ public class OctoPrintStatusClient : IPrinterStatusClient, IManagedSpoolProvider
                 async ct => await _client.GetPrinterStateAsync(printer.BackendUrl, printer.Credential),
                 ct);
 
+            DateTime temperatureObservedAtUtc = DateTime.UtcNow;
             OctoPrintJobStatus? jobStatus = await breaker.ExecuteAsync(
                 async ct => await _client.GetJobStatusAsync(printer.BackendUrl, printer.Credential),
                 ct);
@@ -68,7 +69,7 @@ public class OctoPrintStatusClient : IPrinterStatusClient, IManagedSpoolProvider
                     CameraStreamUrl: null,
                     CameraSnapshotUrl: null)
                 {
-                    Sensors = OctoPrintSensorMapper.Map(printerState.Temperatures),
+                    Sensors = OctoPrintSensorMapper.Map(printerState.Temperatures, temperatureObservedAtUtc),
                 };
             }
             else if (printerState != null)
@@ -83,7 +84,7 @@ public class OctoPrintStatusClient : IPrinterStatusClient, IManagedSpoolProvider
                     CameraStreamUrl: null,
                     CameraSnapshotUrl: null)
                 {
-                    Sensors = OctoPrintSensorMapper.Map(printerState.Temperatures),
+                    Sensors = OctoPrintSensorMapper.Map(printerState.Temperatures, temperatureObservedAtUtc),
                 };
             }
             else

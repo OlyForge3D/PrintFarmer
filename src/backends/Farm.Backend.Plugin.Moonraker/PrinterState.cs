@@ -31,6 +31,8 @@ internal sealed class PrinterState
 
     public DateTime? HotendTempObservedAtUtc { get; set; }
 
+    public DateTime? BedTempObservedAtUtc { get; set; }
+
     public double? BedTemp { get; set; }
 
     public double? HotendTarget { get; set; }

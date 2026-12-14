@@ -8,7 +8,6 @@ import {
   MOONRAKER_PRINTERS,
   getPrinterCardByName,
   getInlinePrinterDetails,
-  openCollapsedPrinterDetailsSidebar,
   openTablePrinterDetailsSidebar,
 } from '../fixtures/moonraker';
 
@@ -41,7 +40,7 @@ test.describe('Printer Details — Moonraker', () => {
   });
 
   test('the sidebar Version section reports real Moonraker metadata, not the unavailable fallback', async ({ page }) => {
-    const details = await openCollapsedPrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
+    const details = await openTablePrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
 
     await expect(details.getByRole('button', { name: 'Collapse Version', exact: true })).toHaveAttribute('aria-expanded', 'true');
     await expect(details.getByText('Firmware', { exact: true }).locator('..')).toContainText('v0.9.2-emulator');
@@ -52,7 +51,7 @@ test.describe('Printer Details — Moonraker', () => {
   });
 
   test('expanding Statistics shows real print totals, not the unavailable fallback', async ({ page }) => {
-    const details = await openCollapsedPrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
+    const details = await openTablePrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
 
     await details.getByRole('button', { name: /^Expand Statistics/ }).click();
     const statistics = details.locator('dl').filter({ hasText: 'Print time' });
@@ -156,7 +155,7 @@ test.describe('Printer Details — Moonraker', () => {
   });
 
   test('closing the collapsed-card sidebar removes its landmark from the page', async ({ page }) => {
-    const sidebar = await openCollapsedPrinterDetailsSidebar(page, MOONRAKER_PRINTERS.shutdown);
+    const sidebar = await openTablePrinterDetailsSidebar(page, MOONRAKER_PRINTERS.shutdown);
     await sidebar.getByRole('button', { name: 'Close sidebar' }).click();
     await expect(page.getByRole('complementary', { name: `${MOONRAKER_PRINTERS.shutdown} details` })).toHaveCount(0);
   });

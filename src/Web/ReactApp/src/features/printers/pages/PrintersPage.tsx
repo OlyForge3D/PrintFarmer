@@ -1,5 +1,5 @@
-import React, { Suspense, useCallback, useDeferredValue, useMemo, useState, useOptimistic, useTransition, useEffect } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router';
+import React, { Suspense, useCallback, useDeferredValue, useMemo, useState, useOptimistic, useTransition, useEffect, useRef, useLayoutEffect } from 'react';
+import { useLocation, useMatch, useNavigate, useParams, useSearchParams } from 'react-router';
 import { usePrinters, useDeletePrinter, usePrinterBackendCapabilities, usePrinterCameraUrls } from '@/common/hooks/useApi';
 import { usePrinterDisplays } from '@/common/hooks/usePrinterDisplay';
 import { useQueryClient } from '@tanstack/react-query';
@@ -14,7 +14,8 @@ import {
 } from '@/common/utils/mutationError';
 import { toast } from 'sonner';
 import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
-import { PrinterCardGrid } from '@/features/printers/components/PrinterCardGrid';
+import { PrinterCardGrid, type FleetReturnPoint } from '@/features/printers/components/PrinterCardGrid';
+import { usePrinterTemperatureHistory } from '@/features/printers/hooks/usePrinterTemperatureHistory';
 import { PrinterDetailsSidebar } from '@/features/printers/components/PrinterDetailsSidebar';
 import { PrinterTableView } from '@/features/printers/components/PrinterTableView';
 import { AddPrinterButton } from '@/features/printers/components/AddPrinterButton';
@@ -60,6 +61,7 @@ const DetailedPrinterCard = lazyWithPreload<DetailedPrinterCardProps, React.FC<D
 const EditPrinterModal = lazyWithPreload<EditPrinterModalProps, React.FC<EditPrinterModalProps>>(
   () => import('@/features/printers/components/EditPrinterModal').then(m => ({ default: m.EditPrinterModal }))
 );
+const PrinterFocusView = React.lazy(() => import('@/features/printers/components/PrinterFocusView').then(m => ({ default: m.PrinterFocusView })));
 const PrinterDiscoveryModal = lazyWithPreload<PrinterDiscoveryModalProps, React.FC<PrinterDiscoveryModalProps>>(
   () => import('@/features/printers/components/PrinterDiscoveryModal').then(m => ({ default: m.PrinterDiscoveryModal }))
 );
@@ -288,6 +290,29 @@ export function PrintersPage() {
   // Tabs removed — admin controls are now inline and permission-gated
   const [selectedPrinterIds, setSelectedPrinterIds] = useState<string[]>([]);
   const { printerId: routePrinterId } = useParams<{ printerId?: string }>();
+  const inFocus = !!useMatch('/printers/:printerId/focus');
+  const location = useLocation();
+  const history = usePrinterTemperatureHistory(displayPrinters, inFocus ? routePrinterId : undefined);
+  const focusPrinter = inFocus ? displayPrinters.find(p => p.id === routePrinterId) : undefined;
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const origin = useRef<FleetReturnPoint | null>(null);
+  const [returnPoint, setReturnPoint] = useState<FleetReturnPoint | null>(null);
+  const [announcement, setAnnouncement] = useState('');
+  const saveFleetOrigin = useCallback((printerId: string) => {
+    origin.current = { printerId, scrollTop: document.querySelector<HTMLElement>('[data-main-content]')?.scrollTop ?? 0 };
+    setAnnouncement('');
+  }, []);
+  const restored = useCallback(() => setReturnPoint(null), []);
+  const backToFleet = useCallback(() => {
+    if (location.state?.fromFleet) void navigate(-1);
+    else void navigate('/printers', { replace: true });
+  }, [location.state, navigate]);
+  useLayoutEffect(() => {
+    if (!inFocus) return;
+    setReturnPoint(origin.current);
+    const main = document.querySelector<HTMLElement>('[data-main-content]');
+    if (main) main.scrollTop = 0;
+  }, [inFocus]);
   const printersById = useMemo(() => {
     const map: Record<string, Printer> = {};
     (printers || []).forEach(p => { map[p.id] = p; });
@@ -343,6 +368,13 @@ export function PrintersPage() {
   }, [optimisticPrinters, stateFilter, backendFilter, availabilityHours, filterNow, sortMode, sortDirection, pendingPrinterIds]);
 
   const deferredUserPrinters = useDeferredValue(userPrinters);
+  useLayoutEffect(() => {
+    if (inFocus || !returnPoint || isLoading || showPrintersError ||
+        (viewMode === 'collapsed' && userPrinters.some(p => p.id === returnPoint.printerId))) return;
+    headingRef.current?.focus();
+    setAnnouncement(printersById[returnPoint.printerId] ? 'The printer is no longer visible in this fleet view.' : 'The printer is no longer in the fleet.');
+    restored();
+  }, [inFocus, returnPoint, isLoading, showPrintersError, viewMode, userPrinters, printersById, restored]);
 
   // Whether any filter is narrowing the printer list. Used to distinguish the
   // genuine "no printers in the farm" onboarding state from a "filters matched
@@ -385,7 +417,7 @@ export function PrintersPage() {
       },
       description: 'Cycle view mode'
     }
-  ]);
+  ], { enabled: !inFocus });
 
 
 
@@ -441,10 +473,11 @@ export function PrintersPage() {
   }, [navigate]);
 
   useEffect(() => {
-    if (!isLoading && routePrinterId && !printersById[routePrinterId]) {
-      navigate('/printers', { replace: true });
+    if (!isLoading && !showPrintersError && routePrinterId && !printersById[routePrinterId]) {
+      if (inFocus) backToFleet();
+      else navigate('/printers', { replace: true });
     }
-  }, [isLoading, navigate, printersById, routePrinterId]);
+  }, [isLoading, showPrintersError, navigate, printersById, routePrinterId, inFocus, backToFleet]);
 
   // #1702: the detailed grid already includes MaterialLoadout and controls inline,
   // so keep the details sidebar closed in that view. Statistics and Version
@@ -457,11 +490,11 @@ export function PrintersPage() {
   // existing query string (e.g. `?view=detailed`) so this redirect only drops
   // the printer id, not the user's view-mode choice.
   useEffect(() => {
-    if (viewMode === 'detailed' && expandedPrinterId) {
+    if (!inFocus && viewMode === 'detailed' && expandedPrinterId) {
       const search = searchParams.toString();
       navigate({ pathname: '/printers', search: search ? `?${search}` : undefined }, { replace: true });
     }
-  }, [viewMode, expandedPrinterId, navigate, searchParams]);
+  }, [inFocus, viewMode, expandedPrinterId, navigate, searchParams]);
 
   const handleBulkSetMaintenance = async (printers: Printer[], inMaintenance: boolean) => {
     try {
@@ -570,10 +603,26 @@ export function PrintersPage() {
   // synchronously on a deep link). See computeIsSidebarOpen for why this is
   // a pure, directly-unit-tested function rather than an inline expression.
   const isSidebarOpen = computeIsSidebarOpen(expandedPrinterId, viewMode);
+  const editModal = showEditModal && (
+    <Suspense fallback={null}>
+      <EditPrinterModal printerId={editPrinterId} isOpen onClose={() => setShowEditModal(false)}
+        onSuccess={() => { setShowEditModal(false); refetchPrinters(); }} />
+    </Suspense>
+  );
+  if (inFocus) return focusPrinter ? (
+    <FailureDetectionPollingProvider value={anyFailureDetectionEnabled}>
+      <Suspense fallback={<div role="status">Loading printer…</div>}>
+        <PrinterFocusView printer={focusPrinter} history={history} backendCapabilities={backendCapabilitiesByPrinterId[focusPrinter.id]}
+          onBack={backToFleet} onEdit={handleEditPrinter} onToggleEnabled={onToggleEnabled} />
+      </Suspense>
+      {editModal}
+    </FailureDetectionPollingProvider>
+  ) : null;
 
   return (
     <PageTemplate
       title="Printers"
+      headingRef={headingRef}
       subtitle="Monitor and manage your 3D printer farm"
       icon={PrinterIcon}
       titleActions={<HelpButton onClick={startTour} />}
@@ -595,6 +644,7 @@ export function PrintersPage() {
       }
     >
       <FailureDetectionPollingProvider value={anyFailureDetectionEnabled}>
+      <span className="sr-only" role="status">{announcement}</span>
       <div className={isSidebarOpen ? 'min-w-0 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start lg:gap-6' : 'min-w-0'}>
         <div className="min-w-0">
           {/* Actions, sort and view remain available while filters are collapsed.
@@ -604,6 +654,7 @@ export function PrintersPage() {
               <Toolbar aria-label="Printer controls" data-tour={filtersExpanded ? undefined : 'printers-filters'}>
                 <FiltersDisclosure
                 activeCount={activeFilterCount}
+                expanded={filtersExpanded}
                 onReset={handleClearFilters}
                 onExpandedChange={setFiltersExpanded}
                   controls={trigger => (
@@ -752,11 +803,13 @@ export function PrintersPage() {
                   printers={deferredUserPrinters}
                   mode="compact"
                   activePrinterId={expandedPrinterId}
+                  returnPoint={returnPoint}
+                  onRestored={restored}
                   renderPrinter={(printer) => (
                     <CompactPrinterCard
                       printer={printer}
                       backendCapabilities={backendCapabilitiesByPrinterId[printer.id]}
-                      onExpand={handleOpenPrinterDetails}
+                      onOpenFocus={saveFleetOrigin}
                       onToggleEnabled={onToggleEnabled}
                       onEdit={handleEditPrinter}
                     />
@@ -844,16 +897,7 @@ export function PrintersPage() {
           onCancel={handleDeleteCancel}
         />
 
-        {showEditModal && (
-          <Suspense fallback={null}>
-            <EditPrinterModal
-              printerId={editPrinterId}
-              isOpen={showEditModal}
-              onClose={() => setShowEditModal(false)}
-              onSuccess={() => { setShowEditModal(false); refetchPrinters(); }}
-            />
-          </Suspense>
-        )}
+        {editModal}
 
         {/* Page-level discovery modal: header button opens this and we refetch on success */}
         {showDiscovery && (

@@ -39,7 +39,10 @@ public record PrinterStatusDto(
     double? LiveZOffsetMm = null,
     string? ActiveExtruderId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? SpeedFactorPercent = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
+    DateTime? LastDisconnectedUtc = null,
+    DateTime? HotendObservedAtUtc = null,
+    DateTime? BedObservedAtUtc = null)
 {
     /// <summary>Unnormalized backend activity evidence for metadata-scan gating.</summary>
     [JsonIgnore]

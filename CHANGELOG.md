@@ -14,6 +14,10 @@
 
 ### Features
 
+- Scan fixed-height compact printer cards with model previews, temperature
+  gauges and contextual actions. Select a printer's name for a full-page Focus
+  view; return to the same filtered fleet position on desktop or phone (#4059).
+
 - Review catalog differences per printer with **Use template** / **Keep current**
   choices. Flags compare stored values and respect persisted keeps; background
   AutoApply fills only missing values and leaves existing settings for explicit

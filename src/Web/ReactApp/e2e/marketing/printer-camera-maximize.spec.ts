@@ -3,7 +3,8 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mdiArrowCollapse, mdiArrowExpand } from '@mdi/js';
 import { expect, test } from '@playwright/test';
-import type { Browser, BrowserContext, Locator, Page, WebSocketRoute } from '@playwright/test';
+import type { Browser, BrowserContext, Locator, Page } from '@playwright/test';
+import { installPrintersHub } from '../fixtures/printers-hub';
 import { isolateCapture, printers } from './fixtures';
 
 /**
@@ -176,28 +177,6 @@ async function installCameras(context: BrowserContext, mock: CameraMock, { grove
     unlinkAtlas: () => { atlasLinked = false; },
     /** Camera sync linking it again: the next camera-urls fetch lists it once more. */
     relinkAtlas: () => { atlasLinked = true; },
-  };
-}
-
-/** Replaces the fixture's printers-hub socket so a test can push server events such as `camerasupdated`. */
-async function installPrintersHub(context: BrowserContext) {
-  let socket: WebSocketRoute | undefined;
-  await context.routeWebSocket(/\/hubs\/printers(?:\?|$)/, route => {
-    socket = route;
-    route.onMessage(message => {
-      for (const record of String(message).split('\u001e').filter(Boolean)) {
-        const frame = JSON.parse(record);
-        if (frame.protocol === 'json') route.send('{}\u001e');
-        else if (frame.type === 1 && frame.invocationId) route.send(`${JSON.stringify({ type: 3, invocationId: frame.invocationId })}\u001e`);
-      }
-    });
-  });
-  return {
-    isConnected: () => socket !== undefined,
-    emit(target: string, payload: unknown) {
-      if (!socket) throw new Error('The printers hub has not connected yet.');
-      socket.send(`${JSON.stringify({ type: 1, target, arguments: [payload] })}\u001e`);
-    },
   };
 }
 

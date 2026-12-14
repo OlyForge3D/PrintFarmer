@@ -33,8 +33,17 @@ public record PrinterStatusUpdate(
     double? LiveZOffsetMm = null,
     string? ActiveExtruderId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? SpeedFactorPercent = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
+    DateTime? LastDisconnectedUtc = null,
+    DateTime? HotendObservedAtUtc = null,
+    DateTime? BedObservedAtUtc = null)
 {
+    /// <summary>
+    /// Marks a backend status frame. Cached DTOs (including sensor-change broadcasts) do not set it.
+    /// Neither the marker nor the event identifies which heaters were measured.
+    /// </summary>
+    public bool IsBackendUpdate { get; } = true;
+
     /// <summary>
     /// Backend-neutral sensors and fans (issue #3406), bounded and deduplicated by
     /// <see cref="Services.Printers.PrinterSensorNormalizer"/> on assignment. A backend that
@@ -92,7 +101,10 @@ public record PrinterStatusUpdate(
             LiveZOffsetMm: LiveZOffsetMm,
             ActiveExtruderId: ActiveExtruderId,
             SpeedFactorPercent: SpeedFactorPercent,
-            FlowFactorPercent: FlowFactorPercent);
+            FlowFactorPercent: FlowFactorPercent,
+            LastDisconnectedUtc: LastDisconnectedUtc,
+            HotendObservedAtUtc: HotendObservedAtUtc,
+            BedObservedAtUtc: BedObservedAtUtc);
         return SensorsReported ? status with { Sensors = Sensors } : status;
     }
 }

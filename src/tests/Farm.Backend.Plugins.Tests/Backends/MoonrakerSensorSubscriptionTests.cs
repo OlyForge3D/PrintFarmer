@@ -110,6 +110,24 @@ public sealed class MoonrakerSensorSubscriptionTests : IAsyncDisposable
     private Task ProcessMessageAsync(string message) =>
         _service.ProcessJsonRpcMessageAsync(message, Printer, null, _cts.Token);
 
+    [Fact]
+    public async Task SendOfflineStatusAsync_AfterObservedOnline_PublishesSameOutageAsReplayAndFleet()
+    {
+        await _service.SendOfflineStatusAsync(_printerId, Printer.Name, "Initially offline", _cts.Token);
+        Assert.Null(Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]).LastDisconnectedUtc);
+        Assert.Null(_cached[^1].LastDisconnectedUtc);
+
+        await ProcessStatusAsync("""{"webhooks":{"state":"ready"},"print_stats":{"state":"standby"}}""");
+        Assert.True(_cached[^1].IsOnline);
+        await _service.SendOfflineStatusAsync(_printerId, Printer.Name, "Connection lost", _cts.Token);
+
+        DateTime disconnected = Assert.IsType<DateTime>(_service.GetConnectionHealth()[_printerId].LastDisconnectedUtc);
+        Assert.Equal(disconnected, Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]).LastDisconnectedUtc);
+        Assert.Equal(disconnected, _cached[^1].LastDisconnectedUtc);
+        await _service.SendOfflineStatusAsync(_printerId, Printer.Name, "Still offline", _cts.Token);
+        Assert.Equal(disconnected, Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]).LastDisconnectedUtc);
+    }
+
     private static Dictionary<string, PrinterSensorDto> ById(IReadOnlyList<PrinterSensorDto> sensors) =>
         sensors.ToDictionary(s => s.Id, StringComparer.Ordinal);
 
