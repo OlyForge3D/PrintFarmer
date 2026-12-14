@@ -189,7 +189,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
               ) : <p className="text-sm text-pf-text-secondary">{canStart ? 'Waiting for printer capabilities.' : 'Queue start permission required.'}</p>)}
             </div>
           </div>}
-          <section aria-label="Failure detection advisory" className="pf-focus-advisory rounded-lg border border-pf-border border-l-4 bg-pf-bg-1 p-3">
+          <section aria-label="Failure detection advisory" className="pf-focus-advisory rounded-lg border border-pf-border bg-pf-bg-1 p-3">
             <h2 className="mb-1 text-sm font-semibold">Failure detection (advisory)</h2>
             {!live ? <p className="text-sm">No live monitoring status while {offline ? 'offline' : 'out of service'}.</p>
               : !detectionEnabled && !monitoring && !recentEvents.length ? <p className="text-sm">Failure detection is off.</p>
