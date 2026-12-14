@@ -1687,8 +1687,8 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             try tapRequired(scan)
             try require(title)
             XCTAssertEqual(scanCount(), 2, "A new explicit scan must still reach the service.")
-            if category == "UICTContentSizeCategoryL" {
-                app.open(try XCTUnwrap(URL(string: "printfarmer://scan")))
+            if category == "UICTContentSizeCategoryAccessibilityXXXL" {
+                XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "printfarmer://scan")))
                 XCTAssertTrue(title.exists)
                 XCTAssertEqual(scanCount(), 2, "An external scan must wait for error acknowledgment.")
                 try tapRequired(okay)
@@ -1714,7 +1714,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             try tapRequired(done)
             try require(app.buttons["navigation.scan"])
             XCTAssertFalse(title.exists)
-            XCTAssertEqual(scanCount(), category == "UICTContentSizeCategoryL" ? 3 : 2)
+            XCTAssertEqual(scanCount(), category == "UICTContentSizeCategoryAccessibilityXXXL" ? 3 : 2)
         }
     }
 
