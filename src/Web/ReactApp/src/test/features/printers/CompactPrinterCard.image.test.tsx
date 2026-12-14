@@ -6,6 +6,7 @@ import { CompactPrinterCard } from '@/features/printers/components/CompactPrinte
 import { client } from '@/services/api/httpClient';
 import type { Printer } from '@/types/api';
 
+vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: () => false }) }));
 vi.mock('@/features/printers/hooks/usePrinterMenuActions', () => ({ usePrinterMenuActions: () => ({ items: [] }) }));
 vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchStatus: () => ({}), useSetAutoDispatchEnabled: () => ({}),

@@ -92,8 +92,39 @@ describe('CompactPrinterCard live ready state', () => {
     expect(header('Pending ready')).toBeInTheDocument();
     expect(screen.getByText('Bed not cleared · 2 queued')).toBeInTheDocument();
     expect(screen.getByText('gear.gcode')).toBeInTheDocument();
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByRole('article')).not.toHaveTextContent(/print complete|100%/i);
     expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Cancelled', 37, 37],
+    ['Unknown', 0, 0],
+    ['Cancelled', undefined, null],
+    ['Unknown', undefined, null],
+    ['Complete', undefined, 100],
+    ['Completed', undefined, 100],
+    ['Completed', 94, 94],
+  ] as const)('uses the print outcome, not the bed gate, for %s progress=%s in both body and camera', async (state, progress, expected) => {
+    bulk(status());
+    renderCard({ ...p, state, progress, fileName: 'gear.gcode', cameraStreamUrl: 'http://camera.invalid/stream' });
+    await screen.findByRole('button', { name: 'Mark bed clear' });
+    const card = screen.getByRole('article');
+    expect(header('Pending ready')).toBeInTheDocument();
+    expect(card).toHaveTextContent(/bed not cleared/i);
+    if (expected === null) {
+      expect(within(card).queryByRole('progressbar')).not.toBeInTheDocument();
+      expect(card).not.toHaveTextContent(/\d+%/);
+    } else {
+      expect(within(card).getByRole('progressbar')).toHaveAttribute('aria-valuenow', String(expected));
+      expect(within(card).getByText(new RegExp(`\\b${expected}%`))).toBeVisible();
+    }
+    if (state === 'Cancelled' || state === 'Unknown') expect(card).not.toHaveTextContent(/print complete/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+    expect(within(card).getByRole('img', { name: /live camera feed/i })).toBeVisible();
+    if (expected === null) expect(card).not.toHaveTextContent(/\d+%/);
+    else expect(within(card).getByText(new RegExp(`\\b${expected}%`))).toBeVisible();
+    if (state === 'Cancelled' || state === 'Unknown') expect(card).not.toHaveTextContent(/print complete|100%/i);
   });
 
   it.each(['Starting', 'Printing', 'Paused'])('shows live %s and does not offer a stale bed-clear action', async state => {
@@ -149,6 +180,28 @@ describe('CompactPrinterCard live ready state', () => {
 });
 
 describe('compact dispatch safety', () => {
+  it.each([
+    [{ isOnline: false }, true, /offline/i],
+    [{ isEnabled: false }, true, /out of service/i],
+    [{ isEnabled: false }, false, /out of service/i],
+  ] as const)('preserves the saved preference but prevents dispatch changes when %j', async (unavailable, saved, reason) => {
+    bulk(status({ enabled: saved, state: 'None', queueDepth: 0 }));
+    const { rerender } = renderCard();
+    await waitFor(() => expect(toggle()).not.toHaveAttribute('aria-disabled', 'true'));
+    const control = toggle();
+    expect(control).toHaveAttribute('aria-pressed', String(saved));
+    rerender(<CompactPrinterCard printer={{ ...p, ...unavailable }} />);
+    expect(toggle()).toBe(control);
+    expect(control).toHaveAttribute('aria-pressed', String(saved));
+    expect(control.matches(':disabled,[aria-disabled="true"]')).toBe(true);
+    expect(control).toHaveAccessibleDescription(reason);
+    await userEvent.click(control);
+    expect(setAutoDispatchEnabled).not.toHaveBeenCalled();
+    rerender(<CompactPrinterCard printer={p} />);
+    await userEvent.click(toggle());
+    expect(setAutoDispatchEnabled).toHaveBeenCalledExactlyOnceWith(p.id, !saved, 'dispatch-1', 'printer-1');
+  });
+
   it.each(['dispatchStateETag', 'printerETag'] as const)('does not toggle without %s; sends both reviewed revisions once status is ready', async missing => {
     bulk(status({ [missing]: undefined }));
     renderCard();

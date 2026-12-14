@@ -1,13 +1,13 @@
 import type { Page } from '@playwright/test';
 import { mountRoutedToolbarPage } from './toolbar-routed';
 
-const states = ['Printing', 'Idle', 'Complete', 'Offline', 'Offline', 'Printing', 'Paused', 'Idle'];
+const states = ['Printing', 'Idle', 'Complete', 'Offline', 'Offline', 'Starting', 'Paused', 'Idle'];
 export const compactFleet = states.map((state, index) => {
   const active = ['Printing', 'Paused'].includes(state);
   const id = `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
   const current = active ? 209.6 : 25.1;
   return {
-    id, name: `Rack A-${String(index + 1).padStart(2, '0')}`, backend: 'Moonraker', isEnabled: index !== 4,
+    id, name: `Rack A-${String(index + 1).padStart(2, '0')}`, backend: 'Moonraker', isEnabled: index !== 4, hasCatalogUpdate: index === 0,
     isOnline: state !== 'Offline', state, modelName: 'Prusa CORE One', manufacturerName: 'Prusa', ipAddress: `192.0.2.${index + 10}`,
     fileName: state === 'Idle' ? undefined : 'calibration-cube.gcode', currentLayer: active ? 118 : undefined, totalLayers: active ? 281 : undefined,
     progress: active ? 42 : undefined, printTimeLeftSeconds: active ? 4980 : undefined,
@@ -15,10 +15,13 @@ export const compactFleet = states.map((state, index) => {
     lastDisconnectedUtc: state === 'Offline' ? '2026-10-30T12:31:00Z' : undefined,
     cameraSnapshotUrl: '/compact-fixture-camera.svg', cameraAccessMode: 'SnapshotOnly', cameraSnapshotStrategy: 'DirectUrl',
     hotendTemp: current, hotendTarget: active ? 210 : 0, bedTemp: active ? 59.8 : 24.7, bedTarget: active ? 60 : 0,
+    activeExtruderId: 'Nozzle',
     sensors: [
       ['Nozzle', current, active ? 210 : 0], ['Bed', active ? 59.8 : 24.7, active ? 60 : 0], ...(!index ? [['Chamber', 38.2, 0]] : []),
     ].map(([kind, value, target]) => ({ id: kind, displayName: kind, kind, available: true, lastUpdated: '2026-10-30T14:00:00Z',
-      readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }, { quantity: 'TargetTemperature', value: target, unit: 'Celsius' }] })),
+      readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }, { quantity: 'TargetTemperature', value: target, unit: 'Celsius' }] })).concat(
+        index === 0 ? [{ id: 'tool-1', displayName: 'Tool 1', kind: 'Nozzle', available: true, lastUpdated: '2026-10-30T14:00:00Z',
+          readings: [{ quantity: 'Temperature', value: 31.7, unit: 'Celsius' }, { quantity: 'TargetTemperature', value: 0, unit: 'Celsius' }] }] : []),
     spoolInfo: { hasActiveSpool: true, material: 'PLA', colorHex: '#fb923c', remainingWeightG: 781, initialWeightG: 1000 },
     rowVersion: 'Zml4dHVyZQ==',
   };
@@ -33,10 +36,14 @@ export async function mountCompactFleet(page: Page) {
     '/api/printers': compactFleet, '/api/printers/summary': compactFleet, '/api/printers/camera-urls': [],
     '/api/printers/backend-capabilities': compactFleet.map(p => ({ printerId: p.id, supportsControlOperations: true, supportsHistory: true, supportsFileList: true })),
     '/api/auto-dispatch/status': { globalEnabled: true, printers: compactFleet.map((p, i) => ({
-      printerId: p.id, printerName: p.name, enabled: true, state: i === 2 ? 'PendingReady' : 'Idle', queueDepth: i === 2 ? 2 : 0,
+      printerId: p.id, printerName: p.name, enabled: true, state: i === 2 ? 'PendingReady' : i === 5 ? 'Starting' : 'Idle', queueDepth: i === 2 ? 2 : 0,
       isReady: i !== 2, readyGateChecks: [], dispatchStateETag: 'fixture-dispatch', printerETag: p.rowVersion,
     })) },
     '/api/locations': [], '/api/tags': [], '/api/settings/OperatorFeatures': { enabled: false },
+    [`/api/printers/${compactFleet[0].id}/template-differences`]: { canManage: true, rowVersion: 'Zml4dHVyZQ==',
+      differences: [{ field: 'maxBedTemp', label: 'Maximum bed temperature', currentValue: 110, templateValue: 120 }] },
+    [`/api/dispatch/${compactFleet[5].id}/reconciliation`]: { printerId: compactFleet[5].id, printerName: compactFleet[5].name,
+      hasIndeterminateClaim: true, recoveryPermission: true, dispatchAttemptId: 'fixture-start', claimRevision: 1, senderSettled: true },
     ...Object.fromEntries(compactFleet.flatMap(p => [[`/api/printers/${p.id}`, p], [`/api/printers/${p.id}/details`, p]])),
   }, async () => {
     await page.route('**/current-job/thumbnail?*', route => route.fulfill({ contentType: 'image/svg+xml', body: model }));

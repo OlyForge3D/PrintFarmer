@@ -16,9 +16,9 @@ import { usePrinterFailureDetectionStatus } from '../hooks/usePrinterFailureDete
 import { usePrinterMenuActions } from '../hooks/usePrinterMenuActions';
 import { useQueueSummaryFromFleet } from '../hooks/useQueueSummariesFleet';
 import { areCompactPrinterCardPropsEqual, type CompactPrinterCardMemoProps } from '../utils/compactPrinterCardMemo';
-import { formatClockTime, formatEta, formatTimeLeft, getProgressPercent, getReportedLayers, getSecondsLeft } from '../utils/printJobFormat';
+import { formatClockTime, formatEta, formatTimeLeft, getBedClearJobProgress, getProgressPercent, getReportedLayers, getSecondsLeft } from '../utils/printJobFormat';
 import { getPrinterCardState } from '../utils/printerCardState';
-import { getPrinterTemperatureTelemetry, getTemperaturePlaceholders } from '../utils/printerTemperatureTelemetry';
+import { getOtherNozzleTemperatures, getPrinterTemperatureTelemetry, getTemperaturePlaceholders } from '../utils/printerTemperatureTelemetry';
 import { DispatchRecoveryControl } from './DispatchRecoveryBanner';
 import { FailureDetectionMonitoringBadge } from './FailureDetectionMonitoringBadge';
 import { FilamentOverrideModal } from './FilamentOverrideModal';
@@ -60,7 +60,8 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const effectiveMonitoring = !activelyPrinting && monitoring?.state === 'monitoring' ? undefined : monitoring;
   const now = useClock(live);
   const gauges = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
-  const progress = complete ? 100 : printing ? getProgressPercent(printer.progress) : null;
+  const otherNozzles = live && !camera ? getOtherNozzleTemperatures(printer, now) : [];
+  const progress = complete ? getBedClearJobProgress(printer.state, printer.progress) : printing ? getProgressPercent(printer.progress) : null;
   const layers = printing ? getReportedLayers(printer.currentLayer, printer.totalLayers) : null;
   const position = [layers && `Layer ${layers.current}/${layers.total}`, progress !== null && `${Math.round(progress)}%`].filter(Boolean).join(' · ');
   const seconds = printing ? getSecondsLeft(printer.printTimeLeftSeconds, printer.estimatedCompletionTimeUtc, now) : null;
@@ -71,7 +72,8 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const queueCount = (queue?.printingCount ?? 0) + (queue?.queuedCount ?? 0);
   const title = printing || complete ? file || 'File name unavailable'
     : disabled ? 'Out of service' : offline ? 'Live status unavailable' : state.isFault ? state.label : 'No active print';
-  const subtitle = printing ? position : complete ? 'Print complete · 100%'
+  const ended = /^completed?$/i.test(printer.state ?? '') ? 'Print complete' : /^cancell?ed$/i.test(printer.state ?? '') ? 'Print cancelled' : null;
+  const subtitle = printing ? position : complete ? [ended, position].filter(Boolean).join(' · ')
     : disabled ? 'Deliberately removed from fleet work' : offline ? file && `Last known: ${file}`
     : state.isFault ? 'Printer needs attention' : state.label === 'Idle' || state.label === 'Ready' ? 'Ready for the next job' : state.label;
   const detail = disabled ? 'Not monitored' : offline ? disconnected && `Offline since ${disconnected}`
@@ -90,7 +92,7 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
     else if (!dwell.current.pointer && !dwell.current.focus) setHeld(null);
   }
   async function toggleDispatch() {
-    if (!canChangeDispatch || setDispatch.isPending || !dispatch?.dispatchStateETag || !dispatch.printerETag) return;
+    if (!live || !canChangeDispatch || setDispatch.isPending || !dispatch?.dispatchStateETag || !dispatch.printerETag) return;
     try {
       await setDispatch.mutateAsync({ printerId: printer.id, enabled: !dispatch.enabled,
         dispatchStateETag: dispatch.dispatchStateETag, printerETag: dispatch.printerETag });
@@ -117,8 +119,8 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
         <Link to={`/printers/${printer.id}/focus`} state={{ fromFleet: true }}
           data-focus-link-for={printer.id} aria-label={`${printer.name}, ${state.label}. Open printer`}
           onClick={e => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) onOpenFocus?.(printer.id); }}
-          className="group flex h-full min-w-0 flex-1 items-center gap-2 rounded-tl-lg px-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-pf-accent">
-          <span className="truncate font-bebas text-lg font-bold uppercase tracking-wide group-hover:underline">{printer.name}</span>
+          className="group flex h-full min-w-0 flex-1 items-center gap-1 rounded-tl-lg pl-3 pr-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-pf-accent">
+          <span title={printer.name} className="truncate font-bebas text-lg font-bold uppercase tracking-wide group-hover:underline">{printer.name}</span>
           <span className="shrink-0 rounded-sm border border-current/20 bg-pf-bg-1/65 px-1.5 py-0.5 text-xs font-medium">
             <span aria-hidden="true">{state.glyph} </span>{state.label}
           </span>
@@ -152,9 +154,16 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
               </div>
             </div>
           </div>
-          <div className="grid auto-cols-fr grid-flow-col items-center border-t border-pf-border">
-            {gauges.map(g => <TemperatureArcGauge key={g.id} telemetry={g} now={now} unavailableLabel={disabled ? 'not monitored' : undefined} />)}
-            {!gauges.length && <span className="text-center text-xs text-pf-text-secondary">No temperature data reported</span>}
+          <div className="flex min-w-0 flex-col justify-center border-t border-pf-border">
+            <div className="grid auto-cols-fr grid-flow-col items-center">
+              {gauges.map(g => <TemperatureArcGauge key={g.id} telemetry={g} now={now} size={otherNozzles.length ? 'dense' : 'card'} unavailableLabel={disabled ? 'not monitored' : undefined} />)}
+              {!gauges.length && <span className="text-center text-xs text-pf-text-secondary">No temperature data reported</span>}
+            </div>
+            {otherNozzles.length > 0 && (
+              <ul aria-label="Additional nozzle readings" className="mt-0.5 flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:thin]">
+                {otherNozzles.map(g => <TemperatureArcGauge key={g.id} telemetry={g} now={now} size="chip" />)}
+              </ul>
+            )}
           </div>
         </div>
       )}
@@ -178,10 +187,10 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
           title={camera || cameraAvailable ? undefined : !live ? 'No live camera while printer is unavailable' : 'No linked camera configured'}
           onClick={() => setCamera(v => !v)} aria-label={camera ? 'Hide camera preview' : 'Show camera preview'} aria-pressed={camera}
           iconCenter={<Camera className="size-4" />} />
-        <Button size="sm" variant="ghost" className={clsx('size-11 shrink-0 p-0', dispatch?.enabled && 'text-pf-accent')}
-          onClick={toggleDispatch} disabled={!canChangeDispatch || setDispatch.isPending || !dispatch?.dispatchStateETag || !dispatch.printerETag} explainedDisabled
-          title={!canChangeDispatch ? 'Dispatch settings permission required' : !dispatch?.dispatchStateETag || !dispatch.printerETag ? 'Waiting for auto-dispatch status' : undefined}
-          aria-label={`Toggle auto-dispatch for ${printer.name}`} aria-pressed={dispatch?.enabled ?? false} iconCenter={<Zap className="size-4" fill={dispatch?.enabled ? 'currentColor' : 'none'} />} />
+        <Button size="sm" variant="ghost" className={clsx('size-11 shrink-0 p-0', live && dispatch?.enabled && 'text-pf-accent')}
+          onClick={toggleDispatch} disabled={!live || !canChangeDispatch || setDispatch.isPending || !dispatch?.dispatchStateETag || !dispatch.printerETag} explainedDisabled
+          title={!live ? `Auto-dispatch unavailable while ${offline ? 'offline' : 'out of service'}` : !canChangeDispatch ? 'Dispatch settings permission required' : !dispatch?.dispatchStateETag || !dispatch.printerETag ? 'Waiting for auto-dispatch status' : undefined}
+          aria-label={`Toggle auto-dispatch for ${printer.name}`} aria-pressed={dispatch?.enabled ?? false} iconCenter={<Zap className="size-4" fill={live && dispatch?.enabled ? 'currentColor' : 'none'} />} />
       </footer>
       {menu.dialogs}
       <PrinterTroubleshootingModal printer={printer} isOpen={troubleshoot} onClose={() => setTroubleshoot(false)} />

@@ -50,8 +50,9 @@ fix does not delete history or silently dismiss old duplicates.
 
 The detailed card and printer table show **Update** only when template-managed
 values differ from the printer's stored values, excluding saved keep decisions.
-A compact card or Focus page offers **More actions → Review catalog update**
-only to printer administrators when there is such an update.
+A compact card or Focus page shows a **Catalog update available** icon beside
+**More actions** only to printer administrators when an update is pending. The
+icon and **More actions → Review catalog update** open the same per-field review.
 A model timestamp change alone does not flag a printer; manually matching the
 template clears the difference.
 
@@ -110,18 +111,25 @@ current action: resolve an unconfirmed start, return to service, troubleshoot,
 review detection, or mark the bed clear. Check the physical bed before marking
 it clear: a queued job can start. A command under the pointer or keyboard
 focus is disabled rather than replaced while the operator is using it.
+Offline and out-of-service printers retain their auto-dispatch setting, but
+the toggle is unavailable. A bed-clear request does not imply a successful
+print: a cancelled job keeps its reported progress.
 
 When a job is active, the card shows its authenticated model preview if
 available, reported layers and progress, remaining time and ETA. The camera
-replaces the body, not the card, and can be maximized and restored. Temperature
-gauges show the active hotend, bed and any reported chamber. Offline and
-out-of-service cards never present last-known temperatures as live. The fleet
-API's nullable `lastDisconnectedUtc` appears as **Offline since** only when
-the backend has recorded a disconnect.
+replaces the body, not the card, and can be maximized and restored. Gauges show
+the bed, any reported chamber, and the active nozzle when identified. Other
+reported nozzles appear below the gauges, not over the camera. An unknown
+setpoint is not zero; stale measurements are not live temperatures. Offline
+and out-of-service cards do not show live gauges. **Offline since** appears
+only when the backend reports a timestamp for the current outage.
 
 Focus shows the camera, job, filament, precise temperatures and up to 30 minutes
 of readings observed while the fleet page was open. Gaps are not measurements.
-Available controls depend on state, permissions and backend capabilities.
+**View recorded readings** lists the observations and reported targets by
+sensor and time. **Emergency Stop** is separate from **Cancel print** and
+remains available for eligible online out-of-service printers. Controls depend
+on state, permissions and backend capabilities.
 
 ### Printer service status
 

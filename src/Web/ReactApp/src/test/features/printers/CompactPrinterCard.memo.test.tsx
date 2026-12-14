@@ -1,17 +1,18 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
 import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
 import { areCompactPrinterCardPropsEqual, type CompactPrinterCardMemoProps } from '@/features/printers/utils/compactPrinterCardMemo';
 import type { TagDto } from '@/services/tagService';
 import {
-  PrinterBackend, type AutoDispatchStatus, type Printer, type PrinterBackendCapabilitiesDto,
+  MmuGateStatus, PrinterBackend, type AutoDispatchStatus, type Printer, type PrinterBackendCapabilitiesDto,
   type PrinterQueueSummaryDto, type PrinterSensor,
 } from '@/types/api';
 
 const mocks = vi.hoisted(() => ({
-  hasPermission: vi.fn(() => false),
+  hasPermission: vi.fn<(resource: string, action: string) => boolean>(),
   queue: vi.fn((): { data?: PrinterQueueSummaryDto } => ({})),
   tags: vi.fn((): { data: TagDto[]; isPending: boolean } => ({ data: [], isPending: false })),
   polling: vi.fn(() => false),
@@ -21,6 +22,13 @@ const mocks = vi.hoisted(() => ({
   ready: vi.fn().mockResolvedValue(undefined),
   coverage: vi.fn(),
   tagDialog: vi.fn(),
+  catalogReview: {
+    canManage: true,
+    differences: [
+      { field: 'maxBuildVolumeX', label: 'Build volume X', currentValue: 250, templateValue: 300 },
+      { field: 'hasEnclosure', label: 'Enclosure', currentValue: false, templateValue: true },
+    ],
+  },
 }));
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: mocks.hasPermission }) }));
 vi.mock('@/features/printers/hooks/usePrinterTagsFleet', () => ({ usePrinterTagsFromFleet: mocks.tags }));
@@ -35,7 +43,11 @@ vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchReadyFlow: () => ({ confirmReady: mocks.ready, confirmation: {}, markBedClear: {} }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined }),
+  useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
+    data: queryKey[0] === 'printers' && queryKey[1] === 'printer-1' && queryKey[2] === 'template-differences'
+      ? mocks.catalogReview : undefined,
+  }),
+  useMutation: () => ({ isPending: false }),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
 vi.mock('@/features/printers/components/PrinterHistoryModal', () => ({
@@ -141,6 +153,7 @@ describe('compact fleet controls', () => {
   });
 
   it('exposes files, history, editing and tagging only from the menu, using the current callback and fleet tags', () => {
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'update');
     const p = printer();
     const oldEdit = vi.fn();
     const newEdit = vi.fn();
@@ -165,6 +178,14 @@ describe('compact fleet controls', () => {
     fireEvent.click(openMenu().getByRole('menuitem', { name: 'Edit printer' }));
     expect(newEdit).toHaveBeenCalledExactlyOnceWith(p);
     expect(oldEdit).not.toHaveBeenCalled();
+  });
+
+  it('does not expose Edit to a read-only operator even when the fleet supplies an edit callback', () => {
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'read');
+    rendering(printer(), { onEdit: vi.fn() });
+    const menu = openMenu();
+    expect(menu.getByRole('menuitem', { name: 'Files' })).toBeInTheDocument();
+    expect(menu.queryByRole('menuitem', { name: 'Edit printer' })).not.toBeInTheDocument();
   });
 
   it.each([
@@ -204,20 +225,60 @@ describe('compact fleet controls', () => {
     expect(!!menu.queryByRole('menuitem', { name: 'History' })).toBe(!expected);
   });
 
-  it('offers catalog review only for an admin with a pending update; service/edit without callbacks are unavailable', async () => {
+  it('keeps both catalog entry points hidden unless the operator is an admin and an update is pending', () => {
+    const catalogIcon = () => screen.queryByRole('button', { name: 'Review catalog update for Printer 1' });
+    const p = printer({ hasCatalogUpdate: true });
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'update');
+    const { rerender } = rendering(p);
+    const menu = openMenu();
+    expect(catalogIcon()).not.toBeInTheDocument();
+    expect(menu.queryByRole('menuitem', { name: 'Review catalog update' })).not.toBeInTheDocument();
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'admin');
+    rerender(<CompactPrinterCard printer={{ ...p, hasCatalogUpdate: false }} />);
+    expect(catalogIcon()).not.toBeInTheDocument();
+    expect(menu.queryByRole('menuitem', { name: 'Review catalog update' })).not.toBeInTheDocument();
+  });
+
+  it('puts a separate catalog icon beside More and opens the same per-field review from either entry', async () => {
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'admin');
+    const user = userEvent.setup();
+    const onOpenFocus = vi.fn();
+    rendering(printer({ hasCatalogUpdate: true }), { onOpenFocus });
+    const icon = screen.getByRole('button', { name: 'Review catalog update for Printer 1' });
+    const more = screen.getByRole('button', { name: 'More actions for Printer 1' });
+    expect(icon).toHaveAttribute('title', 'Catalog update available');
+    expect(more.closest('header')).toContainElement(icon);
+    expect(screen.getByRole('link', { name: /Printer 1, Idle/ })).not.toContainElement(icon);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await user.click(icon);
+    let dialog = within(screen.getByRole('dialog', { name: 'Review catalog update' }));
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Save choices' })).toBeDisabled();
+    await user.click(within(dialog.getByRole('group', { name: 'Choose Build volume X' })).getByRole('button', { name: 'Use template' }));
+    expect(dialog.getByRole('button', { name: 'Save choices' })).toBeDisabled();
+    await user.click(within(dialog.getByRole('group', { name: 'Choose Enclosure' })).getByRole('button', { name: 'Keep current' }));
+    expect(dialog.getByRole('button', { name: 'Save choices' })).toBeEnabled();
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await user.click(openMenu().getByRole('menuitem', { name: 'Review catalog update' }));
+    dialog = within(screen.getByRole('dialog', { name: 'Review catalog update' }));
+    expect(dialog.getByRole('group', { name: 'Choose Build volume X' })).toBeInTheDocument();
+    expect(dialog.getByRole('group', { name: 'Choose Enclosure' })).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Save choices' })).toBeDisabled();
+    expect(onOpenFocus).not.toHaveBeenCalled();
+  });
+
+  it('does not offer service/edit without callbacks and returns to service directly when permitted', async () => {
     const p = printer({ hasCatalogUpdate: true, isEnabled: false });
     const { rerender } = rendering(p);
     const service = screen.getByRole('button', { name: 'Return to service' });
     expect(service).toHaveAttribute('aria-disabled', 'true');
     expect(service).toHaveAttribute('title', expect.stringMatching(/permission/i));
     const menu = openMenu();
-    expect(menu.queryByRole('menuitem', { name: /edit printer|return to service|review catalog update/i })).not.toBeInTheDocument();
+    expect(menu.queryByRole('menuitem', { name: /edit printer|return to service/i })).not.toBeInTheDocument();
     mocks.hasPermission.mockReturnValue(true);
     const toggle = vi.fn();
     rerender(<CompactPrinterCard printer={p} onToggleEnabled={toggle} />);
-    expect(menu.getByRole('menuitem', { name: 'Review catalog update' })).toBeInTheDocument();
-    rerender(<CompactPrinterCard printer={{ ...p, hasCatalogUpdate: false }} onToggleEnabled={toggle} />);
-    expect(menu.queryByRole('menuitem', { name: 'Review catalog update' })).not.toBeInTheDocument();
     await userEvent.click(menu.getByRole('menuitem', { name: 'Return to service' }));
     expect(toggle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: p.id }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -246,26 +307,28 @@ describe('compact fleet telemetry and layout', () => {
     }
   });
 
-  it('uses the active tool and reported chamber only; keeps real layers, percent and time on the same camera frame', () => {
+  it('identifies the active tool and other nozzles; keeps only primary readings and job data on the same camera frame', () => {
     const sensor = (id: string, kind: PrinterSensor['kind'], current: number): PrinterSensor => ({
       id, kind, displayName: id, available: true, readings: [{ quantity: 'Temperature', value: current, unit: 'Celsius' }],
     });
-    const p = printer({
+    const p = { ...printer({
       state: 'Printing', currentLayer: 18, totalLayers: 90, progress: 20, printTimeLeftSeconds: 30 * 60,
       sensors: [sensor('T0', 'Nozzle', 81), sensor('T1', 'Nozzle', 214), sensor('enclosure', 'Chamber', 39)],
       activeExtruderId: 'T1', bedTemp: 62, hotendTemp: 112, cameraStreamUrl: 'http://camera.invalid/stream',
-    });
+    }), sensorSnapshotReceivedAt: Date.now(), bedReceivedAt: Date.now() };
     const { rerender } = rendering(p);
     expect(screen.getByText('Layer 18/90 · 20%')).toBeInTheDocument();
     expect(screen.getByText('30m left')).toBeInTheDocument();
     expect(screen.getByText(/^ETA - /)).toBeInTheDocument();
-    expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('214 degrees Celsius');
+    expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('T1 · active, 214 degrees Celsius, target unknown');
+    expect(screen.getByRole('list', { name: 'Additional nozzle readings' })).toHaveTextContent('T0 81°');
     expect(screen.getByTestId('temperature-gauge-chamber')).toHaveTextContent('39 degrees Celsius');
     fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
     expect(screen.queryByTestId('compact-printer-image')).not.toBeInTheDocument();
     expect(screen.getByRole('article')).toHaveClass('h-[292px]');
     const media = screen.getByRole('img', { name: /live camera feed/i });
-    expect(screen.getByText('Layer 18/90 · 20% · 30m left · Hotend 214° · Bed 62°')).toBeInTheDocument();
+    expect(screen.getByText('Layer 18/90 · 20% · 30m left · T1 214° · Bed 62°')).toBeInTheDocument();
+    expect(screen.getByRole('article')).not.toHaveTextContent(/T0|81°|39°/);
     fireEvent.click(screen.getByRole('button', { name: 'Maximize camera' }));
     const full = screen.getByRole('dialog', { name: 'Printer 1 camera' });
     expect(within(full).getByRole('img', { name: /live camera feed/i })).toBe(media);
@@ -294,6 +357,42 @@ describe('compact fleet telemetry and layout', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
     expect(screen.getByText('13%')).toBeInTheDocument();
     expect(screen.getByRole('article')).not.toHaveTextContent(/191|Hotend|Layer/);
+  });
+
+  it('lists every reported nozzle when the active identity is unknown without choosing one for the camera', () => {
+    const p = { ...printer({ state: 'Printing', progress: 13, activeExtruderId: null, hotendTemp: 111,
+      cameraStreamUrl: 'http://camera.invalid/stream', sensors: [81, 214].map((value, i) => ({
+        id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true, readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }],
+      })) }), sensorSnapshotReceivedAt: Date.now() };
+    rendering(p);
+    expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('Active tool, unknown');
+    const chips = screen.getByRole('list', { name: 'Additional nozzle readings' });
+    expect(chips).toHaveTextContent('T0 81°');
+    expect(chips).toHaveTextContent('T1 214°');
+    fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+    expect(screen.getByText('13%')).toBeVisible();
+    expect(screen.getByRole('article')).not.toHaveTextContent(/81°|214°|111°|T0|T1/);
+  });
+
+  it('ages scalar readings out of the camera chip without a new render and restores only a newly observed heater', () => {
+    vi.useFakeTimers();
+    try {
+      const observed = { ...printer({ hotendTemp: 193, bedTemp: 25, bedTarget: 0, state: 'Printing', progress: 8,
+        cameraStreamUrl: 'http://camera.invalid/stream' }), hotendReceivedAt: Date.now(), bedReceivedAt: Date.now() };
+      const { rerender } = rendering(observed);
+      expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('193 degrees Celsius, target unknown');
+      expect(screen.getByTestId('temperature-gauge-bed')).toHaveTextContent('25 degrees Celsius, target 0, off');
+      fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+      expect(screen.getByText('8% · Hotend 193° · Bed 25°')).toBeVisible();
+      act(() => vi.advanceTimersByTime(40_000));
+      expect(screen.getByText('8%')).toBeVisible();
+      expect(screen.getByRole('article')).not.toHaveTextContent(/193°|25°/);
+      const freshBed = { ...observed, bedReceivedAt: Date.now(), bedTemp: 24 };
+      rerender(<CompactPrinterCard printer={freshBed} />);
+      expect(screen.getByText('8% · Bed 24°')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Hide camera preview' }));
+      expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('193 degrees Celsius, stale · 40s ago');
+    } finally { vi.useRealTimers(); }
   });
 
   it('reports the disconnect time only when supplied; never shows stale job progress or temperatures as live', () => {
@@ -331,12 +430,38 @@ describe('compact fleet telemetry and layout', () => {
     expect(mocks.monitoring).toHaveBeenCalledWith('printer-1', enabled);
   });
 
-  it('shows the reported spool rather than fetching a filament-coverage verdict', () => {
+  it('distinguishes an active spool, confirmed empty and unreported filament without fetching a coverage verdict', () => {
     const { rerender } = rendering(printer({ spoolInfo: { hasActiveSpool: true, material: 'PETG', remainingWeightG: 265 } }));
     expect(screen.getByText('PETG')).toBeInTheDocument();
     expect(screen.getByText('265g')).toBeInTheDocument();
-    rerender(<CompactPrinterCard printer={printer({ state: 'Printing' })} />);
+    rerender(<CompactPrinterCard printer={printer({ spoolInfo: { hasActiveSpool: false } })} />);
     expect(screen.getByText('No spool loaded')).toBeInTheDocument();
+    for (const spoolInfo of [undefined, {}]) {
+      rerender(<CompactPrinterCard printer={printer({ state: 'Printing', spoolInfo })} />);
+      expect(screen.getByText(/no filament data reported/i)).toBeVisible();
+      expect(screen.queryByText('No spool loaded')).not.toBeInTheDocument();
+    }
     expect(mocks.coverage).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes unknown, disabled, empty, and available MMU gates, ignoring old material for absent filament', () => {
+    const gates = [
+      { index: 0, status: MmuGateStatus.Unknown, spoolId: -1, material: 'ABS' },
+      { index: 1, status: MmuGateStatus.Disabled, spoolId: -1, material: 'Nylon' },
+      { index: 2, status: MmuGateStatus.Empty, spoolId: -1, material: 'PLA' },
+      { index: 3, status: MmuGateStatus.Available, spoolId: 7, material: 'PETG' },
+    ];
+    const mmu = { mmuType: 'HappyHare', enabled: true, gates, numGates: gates.length, activeGate: 3, activeTool: 3,
+      isHomed: true, hasBypass: false, endlessSpool: false, clogDetection: false };
+    const display: PrinterDisplay = { ...printer(), isRealtimeStatus: true, signalRStatus: undefined, mmuStatus: mmu };
+    const { rerender } = rendering(display);
+    for (const [gate, label] of [['G1', 'Unknown'], ['G2', 'Disabled'], ['G3', 'Empty'], ['G4', 'PETG']]) {
+      expect(screen.getByRole('img', { name: `${gate}: ${label}` })).toBeInTheDocument();
+      expect(screen.getByText(new RegExp(label))).toBeVisible();
+    }
+    expect(screen.queryByText(/ABS|Nylon|PLA/)).not.toBeInTheDocument();
+    rerender(<CompactPrinterCard printer={{ ...display, mmuStatus: { ...mmu, gates: gates.slice(0, 3), numGates: 3, activeGate: -1, activeTool: -1 } }} />);
+    expect(screen.queryByText(/no spools? loaded/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'G1: Unknown' })).toBeInTheDocument();
   });
 });

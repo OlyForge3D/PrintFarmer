@@ -7,11 +7,15 @@ import { PrinterBackend, type Printer, type PrinterStatusUpdate } from '@/types/
 
 const state = vi.hoisted(() => ({
   statuses: new Map<string, PrinterStatusUpdate>(),
+  onStatus: undefined as ((status: PrinterStatusUpdate) => void) | undefined,
   setPrinterSensor: vi.fn(),
   setTemperatures: vi.fn(),
 }));
 vi.mock('@/common/hooks/useSignalR', () => ({
-  usePrinterStatusUpdates: () => ({ printerStatuses: state.statuses }),
+  usePrinterStatusUpdates: (onStatus: (status: PrinterStatusUpdate) => void) => {
+    state.onStatus = onStatus;
+    return { printerStatuses: state.statuses };
+  },
 }));
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: () => true }) }));
 vi.mock('@/services/api', () => ({
@@ -113,5 +117,41 @@ describe('Moonraker authoritative status snapshots', () => {
     expect(result.current.hotendTarget).toBe(220);
     expect(result.current.bedTemp).toBe(60);
     expect(result.current.bedTarget).toBe(65);
+  });
+
+  it('dates each scalar measurement, not unrelated DTO copies, cached events or another printer’s update', () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const printer: Printer = { id: 'legacy', backend: PrinterBackend.PrusaLink, name: 'Legacy printer', isOnline: true,
+        hotendTemp: 190, hotendTarget: 200, bedTemp: 60, bedTarget: 0 };
+      const other = { ...printer, id: 'other' };
+      const { result, rerender } = renderHook(({ p, b }) => ({
+        single: usePrinterDisplay(p), bulk: usePrinterDisplays([p, b])[0],
+      }), { initialProps: { p: printer, b: other } });
+      for (const display of Object.values(result.current)) {
+        expect(display).toMatchObject({ hotendReceivedAt: start, bedReceivedAt: start });
+      }
+      vi.advanceTimersByTime(40_000);
+      state.statuses = new Map([[printer.id, { id: printer.id, isOnline: true, progress: 10 }]]);
+      rerender({ p: { ...printer, cameraStreamUrl: 'fixture' }, b: { ...other, hotendTemp: 210 } });
+      for (const display of Object.values(result.current)) {
+        expect(display).toMatchObject({ hotendReceivedAt: start, bedReceivedAt: start });
+      }
+      const cached = { id: printer.id, isOnline: true, hotendTemp: 195 };
+      state.statuses = new Map([[printer.id, cached]]);
+      rerender({ p: printer, b: other });
+      for (const display of Object.values(result.current)) {
+        expect(display.hotendReceivedAt).toBeUndefined();
+        expect(display.hotendTarget).toBeUndefined(); // the old API setpoint isn't part of this reading
+      }
+      const next = { ...cached, hotendTemp: 196 };
+      state.onStatus!(next);
+      state.statuses = new Map([[printer.id, next]]);
+      rerender({ p: printer, b: other });
+      for (const display of Object.values(result.current)) {
+        expect(display).toMatchObject({ hotendTemp: 196, hotendReceivedAt: start + 40_000, bedReceivedAt: start });
+      }
+    } finally { vi.useRealTimers(); }
   });
 });

@@ -1,6 +1,6 @@
 import { SpoolIcon } from '@/common/components/icons/SpoolIcon';
 import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
-import { resolveActiveSlot, resolveMaterialLoadout } from '@/features/printers/utils/materialLoadout';
+import { getSlotFilamentLabel, resolveActiveSlot, resolveMaterialLoadout } from '@/features/printers/utils/materialLoadout';
 import type { PrinterCardState } from '@/features/printers/utils/printerCardState';
 import { PrinterCameraPreview } from './PrinterCameraPreview';
 import { PrinterFilamentSummary } from './PrinterFilamentSummary';
@@ -9,8 +9,7 @@ import { PrinterJobThumbnail } from './PrinterJobThumbnail';
 function FocusFilament({ printer }: { printer: PrinterDisplay }) {
   const mmu = printer.mmuStatus;
   const unit = mmu?.gates.length ? resolveMaterialLoadout(mmu, undefined) : null;
-  if (!unit) return printer.spoolInfo ? <PrinterFilamentSummary printer={printer} />
-    : <p className="text-sm text-pf-text-secondary">No filament data reported.</p>;
+  if (!unit) return <PrinterFilamentSummary printer={printer} />;
   const active = resolveActiveSlot(mmu, unit.kind);
   return (
     <ul className="grid gap-1 text-xs" aria-label={`${unit.unitLabel} filament slots`}>
@@ -18,8 +17,7 @@ function FocusFilament({ printer }: { printer: PrinterDisplay }) {
         <li key={slot.key} className="flex flex-wrap items-center gap-x-1.5 rounded-sm border border-pf-border px-2 py-1.5">
           <SpoolIcon decorative size={14} frameColor="currentColor" fillColor={slot.color} />
           <b>{slot.label}</b>
-          <span className="break-words text-pf-text-secondary">{slot.disabled ? 'Disabled' : slot.filamentPresence === 'absent'
-            ? 'Empty' : slot.material || (slot.filamentPresence === 'available' ? 'Filament present' : 'Unknown')}</span>
+          <span className="break-words text-pf-text-secondary">{getSlotFilamentLabel(slot)}</span>
           {active && active.gcodeIndex === slot.gcodeIndex && <span className="text-pf-accent">
             {active.state === 'loaded' ? 'In use' : 'Selected'}
           </span>}

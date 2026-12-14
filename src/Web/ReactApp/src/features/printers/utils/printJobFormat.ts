@@ -19,6 +19,10 @@ export function getProgressPercent(progress: number | null | undefined): number 
   return Math.max(0, Math.min(100, progress));
 }
 
+export function getBedClearJobProgress(state: string | null | undefined, progress: number | null | undefined): number | null {
+  return getProgressPercent(progress) ?? (/^completed?$/i.test(state ?? '') ? 100 : null);
+}
+
 /** Remaining seconds from the backend, else from the reported completion time. */
 export function getSecondsLeft(
   printTimeLeftSeconds: number | null | undefined,

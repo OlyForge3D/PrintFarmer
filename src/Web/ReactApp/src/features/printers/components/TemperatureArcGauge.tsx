@@ -5,7 +5,7 @@ interface TemperatureArcGaugeProps {
   telemetry: TemperatureTelemetry;
   /** Decimal places for the reading: whole degrees on cards, tenths in Focus. */
   precision?: 0 | 1;
-  size?: 'card' | 'focus' | 'mini';
+  size?: 'card' | 'dense' | 'chip' | 'focus' | 'mini';
   /** Wording when no value may be shown, e.g. "not monitored" for an out-of-service printer. */
   unavailableLabel?: string;
   now: number;
@@ -18,6 +18,8 @@ const STATE_LABELS: Record<TemperatureState, string> = {
   over: 'over target',
   off: 'off',
   passive: 'passive',
+  'unknown-target': 'target unknown',
+  'unknown-tool': 'unknown',
   stale: 'stale',
   missing: 'no live data',
 };
@@ -29,6 +31,8 @@ const STATE_GLYPHS: Record<TemperatureState, string> = {
   over: '!',
   off: '○',
   passive: '○',
+  'unknown-target': '',
+  'unknown-tool': '',
   stale: '◌',
   missing: '',
 };
@@ -40,6 +44,8 @@ const ARC_COLORS: Record<TemperatureState, string> = {
   over: 'text-pf-error',
   off: 'text-pf-text-tertiary',
   passive: 'text-pf-text-tertiary',
+  'unknown-target': 'text-pf-text-secondary',
+  'unknown-tool': 'text-pf-text-tertiary',
   stale: 'text-pf-text-tertiary',
   missing: 'text-pf-text-tertiary',
 };
@@ -51,6 +57,8 @@ const STATE_TEXT: Record<TemperatureState, string> = {
   over: 'text-pf-error-text',
   off: 'text-pf-text-secondary',
   passive: 'text-pf-text-secondary',
+  'unknown-target': 'text-pf-text-secondary',
+  'unknown-tool': 'text-pf-text-secondary',
   stale: 'text-pf-text-secondary',
   missing: 'text-pf-text-secondary',
 };
@@ -66,7 +74,7 @@ function polar(angle: number, radius: number) {
 }
 
 function formatReadingAge(updatedAt: number | null, now: number): string | null {
-  if (updatedAt === null) return null;
+  if (updatedAt === null || updatedAt > now) return null;
   const seconds = Math.max(0, Math.floor((now - updatedAt) / 1_000));
   if (seconds < 60) return `${seconds}s ago`;
   const minutes = Math.floor(seconds / 60);
@@ -84,35 +92,46 @@ export function TemperatureArcGauge({
   const isLive = telemetry.current !== null && telemetry.state !== 'stale' && telemetry.state !== 'missing';
   const showValue = telemetry.current !== null && telemetry.state !== 'missing';
   const value = showValue ? telemetry.current!.toFixed(precision) : null;
-  const showTarget = isLive && telemetry.target !== null && telemetry.target > 0;
+  const showTarget = isLive && telemetry.target !== null;
   const needle = isLive ? polar(angleFor(telemetry.current!, max), 27) : null;
-  const targetAngle = showTarget ? angleFor(telemetry.target!, max) : null;
+  const targetAngle = showTarget && telemetry.target! > 0 ? angleFor(telemetry.target!, max) : null;
   const age = telemetry.state === 'stale' ? formatReadingAge(telemetry.updatedAt, now) : null;
+  const label = telemetry.activeTool ? `${telemetry.label} · active` : telemetry.label;
   const stateLabel = telemetry.state === 'missing' && unavailableLabel
     ? unavailableLabel
-    : telemetry.state === 'stale' && age
-      ? `stale · ${age}`
+    : telemetry.state === 'stale'
+      ? age ? `stale · ${age}` : 'age unknown'
       : STATE_LABELS[telemetry.state];
   const description = [
-    telemetry.label,
+    label,
     value === null ? stateLabel : `${value} degrees Celsius`,
     showTarget ? `target ${telemetry.target!.toFixed(precision)}` : null,
     value === null ? null : stateLabel,
   ].filter(Boolean).join(', ');
 
-  const svgClass = size === 'focus' ? 'h-16 w-[7.5rem]' : size === 'mini' ? 'h-7 w-12' : 'h-9 w-16';
-  const valueClass = size === 'focus' ? 'text-2xl' : size === 'mini' ? 'text-xs' : 'text-base';
+  if (size === 'chip') {
+    return (
+      <li className="shrink-0 rounded-sm bg-pf-bg-2 px-1.5 text-[11px] leading-4 text-pf-text-secondary" title={description}>
+        <span className="sr-only">{description}</span>
+        <span aria-hidden="true">{telemetry.label} <strong className="font-medium tabular-nums">{value === null ? '—' : `${value}°`}</strong>
+          {telemetry.state === 'stale' && ` · ${stateLabel}`}
+        </span>
+      </li>
+    );
+  }
+  const svgClass = size === 'focus' ? 'h-16 w-[7.5rem]' : size === 'mini' ? 'h-7 w-12' : size === 'dense' ? 'h-5 w-12' : 'h-9 w-16';
+  const valueClass = size === 'focus' ? 'text-2xl' : size === 'mini' ? 'text-xs' : size === 'dense' ? 'text-sm' : 'text-base';
 
   return (
     <div
       className="flex min-w-0 flex-col items-center leading-tight"
       data-temperature-state={telemetry.state}
       data-testid={`temperature-gauge-${telemetry.kind.toLowerCase()}`}
-      title={telemetry.sensorName !== telemetry.label ? telemetry.sensorName : undefined}
+      title={telemetry.sensorName === telemetry.label ? description : `${telemetry.sensorName} · ${description}`}
     >
       <span className="sr-only">{description}</span>
       <span aria-hidden="true" className="max-w-full truncate text-[11px] font-medium uppercase tracking-wide text-pf-text-secondary">
-        {telemetry.label}
+        {label}
       </span>
       <svg viewBox="0 0 100 56" className={clsx(svgClass, 'shrink-0')} aria-hidden="true" focusable="false">
         <path
@@ -163,7 +182,7 @@ export function TemperatureArcGauge({
       >
         {value === null ? '—' : `${value}°`}
         {showTarget && (
-          <span className="ml-0.5 text-[0.7em] font-normal text-pf-text-secondary">/{telemetry.target!.toFixed(0)}</span>
+          <span className="ml-0.5 text-[0.7em] font-normal text-pf-text-secondary">/{telemetry.target!.toFixed(precision)}</span>
         )}
       </span>
       <span aria-hidden="true" className={clsx('inline-flex max-w-full items-center gap-1 truncate text-[11px]', STATE_TEXT[telemetry.state])}>

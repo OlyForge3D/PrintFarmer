@@ -9,10 +9,14 @@ import { usePrinterTemperatureHistory } from '../../hooks/usePrinterTemperatureH
 
 const mocks = vi.hoisted(() => ({
   skip: vi.fn(), cancel: vi.fn(), pause: vi.fn(), back: vi.fn(), fileList: vi.fn(), service: vi.fn(),
+  emergencyStop: vi.fn(), firmwareRestart: vi.fn(),
   permissions: new Set<string>(), mobile: false, dispatch: undefined as AutoDispatchStatus | undefined,
   claim: false, objectsJob: 'parts/case.gcode', objects: ['left', 'right'],
 }));
-vi.mock('@/services/api', () => ({ apiClient: { excludePrintJobObject: mocks.skip, cancelPrint: mocks.cancel, pausePrint: mocks.pause } }));
+vi.mock('@/services/api', () => ({ apiClient: {
+  excludePrintJobObject: mocks.skip, cancelPrint: mocks.cancel, pausePrint: mocks.pause,
+  emergencyStop: mocks.emergencyStop, firmwareRestart: mocks.firmwareRestart,
+} }));
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: (_: string, operation: string) => mocks.permissions.has(operation) }) }));
 vi.mock('@/common/hooks/useMediaQuery', () => ({ useIsMobileBreakpoint: () => mocks.mobile }));
 vi.mock('@/common/hooks/useApi', () => ({
@@ -69,6 +73,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.skip.mockResolvedValue({ success: true });
   mocks.cancel.mockResolvedValue({ success: true });
+  mocks.emergencyStop.mockResolvedValue({ success: true });
   mocks.permissions = new Set(['start', 'cancel', 'acknowledge-bed-clear', 'admin']);
   mocks.mobile = false;
   mocks.dispatch = undefined;
@@ -78,6 +83,68 @@ beforeEach(() => {
 });
 
 describe('PrinterFocusView', () => {
+  it.each([false, true])('exposes an independent immediate stop in the primary controls (mobile=%s)', async mobile => {
+    mocks.mobile = mobile;
+    render(page(), { wrapper: Wrapper });
+    const bar = within(screen.getByRole('group', { name: 'Primary printer controls' }));
+    expect(bar.getByRole('button', { name: 'Cancel print…' })).toBeVisible();
+    const stop = bar.getByRole('button', { name: 'Emergency Stop' });
+    expect(stop).toBeVisible();
+    expect(stop).not.toHaveAttribute('aria-disabled', 'true');
+    await act(async () => { fireEvent.click(stop); fireEvent.click(stop); });
+    expect(mocks.emergencyStop).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.firmwareRestart).not.toHaveBeenCalled();
+  });
+
+  it('allows only stop through the online out-of-service exception; offline, permissions and capabilities still block it', async () => {
+    const unavailable = { ...printer, isEnabled: false, state: 'Shutdown' };
+    const { rerender } = render(page(unavailable), { wrapper: Wrapper });
+    const stop = () => screen.getByRole('button', { name: 'Emergency Stop' });
+    expect(screen.queryByRole('button', { name: /firmware restart|cancel print/i })).not.toBeInTheDocument();
+    mocks.permissions.delete('cancel');
+    rerender(page(unavailable));
+    expect(stop()).toHaveAccessibleDescription('Queue cancel permission required.');
+    fireEvent.click(stop());
+    mocks.permissions.add('cancel');
+    rerender(page({ ...unavailable, isOnline: false }));
+    expect(stop()).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(stop());
+    rerender(page(unavailable, { ...capabilities, supportsControlOperations: false }));
+    expect(stop()).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(stop());
+    expect(mocks.emergencyStop).not.toHaveBeenCalled();
+    mocks.permissions.delete('start');
+    mocks.claim = true;
+    rerender(page(unavailable));
+    await act(async () => { fireEvent.click(stop()); });
+    expect(mocks.emergencyStop).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.firmwareRestart).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Cancelled', undefined, null, 'Print cancelled · bed not cleared'],
+    ['Cancelled', 26, 26, 'Print cancelled · bed not cleared'],
+    ['Idle', undefined, null, 'Bed not cleared'],
+    ['Complete', undefined, 100, 'Print complete · bed not cleared'],
+    ['Completed', 99.3, 99.3, 'Print complete · bed not cleared'],
+  ] as const)('reports job evidence independently of the bed-clear gate: %s, %s', (state, progress, percent, outcome) => {
+    mocks.dispatch = { printerId: printer.id, enabled: true, state: 'PendingReady', queueDepth: 1 };
+    render(page({ ...printer, state, progress }), { wrapper: Wrapper });
+    const job = within(screen.getByRole('region', { name: 'Job' }));
+    expect(job.getByText(outcome)).toBeVisible();
+    if (percent === null) {
+      expect(job.queryByRole('progressbar')).not.toBeInTheDocument();
+      expect(job.getByText('Progress not reported')).toBeVisible();
+    } else {
+      expect(job.getByRole('progressbar')).toHaveAttribute('aria-valuenow', String(percent));
+    }
+    const banner = screen.getByRole('alert', { name: 'Bed clear confirmation required' });
+    expect(banner).toHaveTextContent('Confirm bed is clear before the next print');
+    expect(banner).not.toHaveTextContent(/print complete/i);
+  });
+
   it('opens on identity and camera, uses reported job values and independent controls', () => {
     render(page(), { wrapper: Wrapper });
     expect(screen.getByRole('heading', { level: 1, name: 'North' })).toHaveFocus();
@@ -157,6 +224,48 @@ describe('PrinterFocusView', () => {
       expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
       unmount();
     } finally { vi.useRealTimers(); }
+  });
+
+  it('distinguishes undated, old and freshly reported scalars without adding them to history', () => {
+    vi.useFakeTimers();
+    try {
+      function ScalarFocus({ p }: { p: PrinterDisplay }) {
+        const history = usePrinterTemperatureHistory([p], p.id);
+        return <PrinterFocusView printer={p} history={history} backendCapabilities={capabilities} onBack={mocks.back} />;
+      }
+      const { rerender } = render(<ScalarFocus p={printer} />, { wrapper: Wrapper });
+      const hotend = screen.getByTestId('temperature-gauge-nozzle');
+      expect(hotend).toHaveTextContent('247.8 degrees Celsius, age unknown');
+      expect(hotend.querySelector('line')).toBeNull();
+      const fresh = { ...printer, hotendReceivedAt: Date.now(), bedReceivedAt: Date.now(), bedTarget: 0 };
+      rerender(<ScalarFocus p={fresh} />);
+      expect(hotend).toHaveTextContent('247.8 degrees Celsius, target unknown');
+      expect(hotend.querySelector('line')).not.toBeNull();
+      expect(screen.getByTestId('temperature-gauge-bed')).toHaveTextContent('80.4 degrees Celsius, target 0.0, cooling');
+      act(() => vi.advanceTimersByTime(40_000));
+      expect(hotend).toHaveTextContent('247.8 degrees Celsius, stale · 40s ago');
+      expect(hotend.querySelector('line')).toBeNull();
+      rerender(<ScalarFocus p={{ ...fresh, hotendReceivedAt: Date.now(), hotendTemp: 248, hotendTarget: 248.2 }} />);
+      expect(hotend).toHaveTextContent('248.0 degrees Celsius, target 248.2, at temp');
+      expect(screen.getByTestId('temperature-gauge-bed')).toHaveTextContent('stale · 40s ago');
+      expect(screen.getByText('No temperature readings collected in the last 30 minutes.')).toBeVisible();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('distinguishes the named active tool from the other physical nozzle reports, including an unknown active identity', () => {
+    const p: PrinterDisplay = { ...printer, activeExtruderId: 'tool-1', sensorSnapshotReceivedAt: Date.now(),
+      sensors: [31.2, 214.6].map((value, i) => ({ id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true,
+        readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }] })) };
+    const { rerender } = render(page(p), { wrapper: Wrapper });
+    const readings = within(screen.getByRole('region', { name: 'Temperatures' }));
+    expect(readings.getByText('T1 · active, 214.6 degrees Celsius, target unknown')).toBeInTheDocument();
+    expect(readings.getByText('T0, 31.2 degrees Celsius, target unknown')).toBeInTheDocument();
+    rerender(page({ ...p, activeExtruderId: null }));
+    expect(readings.getByText('Active tool, unknown')).toBeInTheDocument();
+    expect(readings.getByRole('heading', { name: 'Reported nozzles' })).toBeVisible();
+    expect(readings.getByText('T1, 214.6 degrees Celsius, target unknown')).toBeInTheDocument();
+    expect(readings.getByText('T0, 31.2 degrees Celsius, target unknown')).toBeInTheDocument();
+    expect(readings.queryByText(/247.8|T[01] · active/)).not.toBeInTheDocument();
   });
 
   it('puts a single menu and primary controls in the phone bar; confirmation is job-scoped', () => {

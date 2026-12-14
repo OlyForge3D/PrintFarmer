@@ -82,7 +82,7 @@ export function BedClearBanner({
         aria-label="Bed clear confirmation required"
       >
         <p className="text-xs font-medium text-pf-warning mb-0.5">
-          Print complete — confirm bed is clear
+          Confirm bed is clear before the next print
         </p>
         {autoDispatchStatus.queueDepth > 0 && (
           <p className="text-[10px] text-pf-text-secondary mb-2">

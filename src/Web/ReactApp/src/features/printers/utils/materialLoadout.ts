@@ -61,6 +61,13 @@ export interface LoadoutSlot {
   disabled?: boolean;
 }
 
+export function getSlotFilamentLabel(slot: LoadoutSlot): string {
+  if (slot.disabled) return 'Disabled';
+  if (slot.filamentPresence === 'absent') return 'Empty';
+  if (slot.filamentPresence === 'available') return slot.material || slot.filamentName || 'Filament present';
+  return 'Unknown';
+}
+
 export interface MaterialLoadout {
   kind: LoadoutKind;
   /** Header label for the whole unit, e.g. `QidiBox` or `Toolheads`. */

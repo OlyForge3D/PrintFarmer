@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronDown } from 'lucide-react';
+import { EmergencyStopIcon } from '@/common/components/icons/MdiIcons';
 import { Button } from '@/common/components/ui';
 import { useIsMobileBreakpoint } from '@/common/hooks/useMediaQuery';
 import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
@@ -15,7 +16,7 @@ import { usePrinterMenuActions } from '@/features/printers/hooks/usePrinterMenuA
 import type { PrinterTemperatureHistory } from '@/features/printers/hooks/usePrinterTemperatureHistory';
 import { formatClockTime } from '@/features/printers/utils/printJobFormat';
 import { getPrinterCardState } from '@/features/printers/utils/printerCardState';
-import { canExcludeObject, getPrinterSupport } from '@/features/printers/utils/printerSupport';
+import { canEmergencyStop, canExcludeObject, getPrinterSupport } from '@/features/printers/utils/printerSupport';
 import type { Printer, PrinterBackendCapabilitiesDto } from '@/types/api';
 import { BedClearBanner } from './BedClearBanner';
 import { CancelPrintConfirmation } from './CancelPrintConfirmation';
@@ -79,6 +80,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
     : !backendCapabilities.supportsStartPrint || !files || files.disabled ? 'File printing is not available on this printer.' : undefined;
   const controls = usePrinterControls(printer, backendCapabilities);
   const actions = controls.actionBarProps;
+  const pauseOrResume = actions.isPaused ? 'Resume' : 'Pause';
   const supportsCommands = backendCapabilities?.supportsControlOperations === true;
   const [moveOpen, setMoveOpen] = useState(false);
   const [troubleshoot, setTroubleshoot] = useState(false);
@@ -89,10 +91,17 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
   // A lagging "monitoring" poll must not claim an idle/disconnected printer is guarded.
   const monitoring = !isPrinting && printerStatus?.state === 'monitoring' ? undefined : printerStatus;
   const detectionEnabled = !!(printer.obicoEnabled || printer.printGuardEnabled);
+  const support = getPrinterSupport(backendCapabilities, { supportsControlOperations: false });
   const skipAllowed = canExcludeObject({
     isOnline: printer.isOnline, isEnabled: printer.isEnabled, isPrinting, isPaused: state.isPaused,
-    support: getPrinterSupport(backendCapabilities),
+    support,
   });
+  // Service status is not a physical interlock. Unlike the combined sidebar
+  // stop/restart pad, this control has exactly one meaning in every state.
+  const stopAllowed = canCancel && canEmergencyStop({ isOnline: printer.isOnline, support }) && !actions.controlActionPending;
+  const stopReason = !canCancel ? 'Queue cancel permission required.' : !printer.isOnline ? 'Printer is offline.'
+    : !backendCapabilities ? 'Waiting for printer capabilities.' : !support.supportsControlOperations ? 'Printer does not support control operations.'
+    : actions.controlActionPending ? 'Another printer control is pending.' : undefined;
   const showMove = !claim && !starting && (ready || isActive);
   const canTroubleshoot = !claim && !outOfService && (offline || state.isFault);
   if (troubleshoot && !canTroubleshoot) setTroubleshoot(false);
@@ -161,18 +170,25 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
                 <Button type="button" variant="secondary"
                   disabled={!canStart || !supportsCommands || !actions.canPauseOrResume || actions.controlActionPending}
                   title={!canStart ? 'Queue start permission required.' : undefined}
-                  onClick={() => void actions.onControlAction(actions.isPaused ? 'resume' : 'pause')}>
-                  {actions.isPaused ? 'Resume print' : 'Pause print'}
+                  onClick={() => void actions.onControlAction(actions.isPaused ? 'resume' : 'pause')}
+                  aria-label={`${pauseOrResume} print`}>
+                  {small ? pauseOrResume : `${pauseOrResume} print`}
                 </Button>
                 <Button type="button" variant="secondary" className="border-pf-error text-pf-error-text" aria-haspopup="dialog"
                   disabled={!canCancel || !supportsCommands || !actions.canCancel || actions.controlActionPending}
                   title={!canCancel ? 'Queue cancel permission required.' : undefined}
-                  onClick={() => void actions.onControlAction('cancel')}>Cancel print…</Button>
+                  aria-label="Cancel print…" onClick={() => void actions.onControlAction('cancel')}>{small ? 'Cancel…' : 'Cancel print…'}</Button>
               </> : ready ? (
                 <Button type="button" variant="primary" aria-haspopup="dialog" disabled={!!fileReason} title={fileReason}
                   explainedDisabled onClick={files?.onSelect}>Print a file…</Button>
               ) : <p className="text-sm text-pf-text-secondary">{starting ? 'Waiting for start confirmation.' : 'No print controls available.'}</p>
             )}
+            <Button type="button" variant="danger" className="pf-focus-stop" disabled={!stopAllowed} explainedDisabled
+              aria-label="Emergency Stop" title={stopReason ?? 'Emergency Stop'} aria-description={stopReason}
+              iconLeft={small ? undefined : <EmergencyStopIcon className="size-4" />}
+              onClick={() => { if (stopAllowed) void actions.onControlAction('stop'); }}>
+              Emergency Stop
+            </Button>
             {small && menuButton}
           </div>
           {!claim && isActive && <div className="pf-focus-extra">

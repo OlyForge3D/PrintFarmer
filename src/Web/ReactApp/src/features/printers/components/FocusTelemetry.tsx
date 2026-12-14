@@ -1,8 +1,9 @@
 import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
+import { formatPrinterState } from '@/common/utils/printerStateDisplay';
 import type { PrinterTemperatureHistorySample } from '@/features/printers/hooks/usePrinterTemperatureHistory';
 import type { PrinterCardState } from '@/features/printers/utils/printerCardState';
 import {
-  formatEta, formatTimeLeft, getProgressPercent, getReportedLayers, getSecondsLeft,
+  formatEta, formatTimeLeft, getBedClearJobProgress, getProgressPercent, getReportedLayers, getSecondsLeft,
 } from '@/features/printers/utils/printJobFormat';
 import {
   getOtherNozzleTemperatures, getPrinterTemperatureTelemetry, getTemperaturePlaceholders,
@@ -35,9 +36,12 @@ export function FocusJob({ printer, state, now }: FocusTelemetryProps) {
       </section>
     );
   }
-  const complete = state.kind === 'pending-ready';
-  const percent = getProgressPercent(printer.progress);
-  const layers = !complete && getReportedLayers(printer.currentLayer, printer.totalLayers);
+  const pendingBedClear = state.kind === 'pending-ready';
+  const reportedState = formatPrinterState(printer.state);
+  const outcome = ['Complete', 'Completed'].includes(reportedState) ? 'Print complete'
+    : ['Cancelled', 'Canceled'].includes(reportedState) ? 'Print cancelled' : null;
+  const percent = pendingBedClear ? getBedClearJobProgress(printer.state, printer.progress) : getProgressPercent(printer.progress);
+  const layers = !pendingBedClear && getReportedLayers(printer.currentLayer, printer.totalLayers);
   const seconds = getSecondsLeft(printer.printTimeLeftSeconds, printer.estimatedCompletionTimeUtc, now);
   const eta = formatEta(printer.estimatedCompletionTimeUtc, seconds, now);
   return (
@@ -45,7 +49,7 @@ export function FocusJob({ printer, state, now }: FocusTelemetryProps) {
       <h2 className="pf-focus-label">Job</h2>
       {percent !== null && <p className="text-4xl font-semibold tabular-nums">{Math.round(percent)}<small className="text-xl">%</small></p>}
       <div className="my-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-pf-text-secondary">
-        {complete ? <span>Bed not cleared</span> : <>
+        {pendingBedClear ? <span>{outcome ? `${outcome} · bed not cleared` : 'Bed not cleared'}</span> : <>
           {seconds !== null && <strong className="text-[13px] font-semibold text-pf-text-primary">{formatTimeLeft(seconds)}</strong>}
           {eta && <span>{eta}</span>}
           {layers && <span>Layer {layers.current}/{layers.total}</span>}
@@ -55,7 +59,7 @@ export function FocusJob({ printer, state, now }: FocusTelemetryProps) {
       {percent === null ? <p className="text-sm text-pf-text-secondary">Progress not reported</p> : (
         <div data-pf-progress-track className="mt-2 h-2 overflow-hidden rounded-full bg-pf-bg-2" role="progressbar"
           aria-label="Print progress" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
-          <div data-pf-progress-fill className={`h-full rounded-full ${complete ? 'bg-pf-warning' : 'bg-pf-success'}`} style={{ width: `${percent}%` }} />
+          <div data-pf-progress-fill className={`h-full rounded-full ${pendingBedClear ? 'bg-pf-warning' : 'bg-pf-success'}`} style={{ width: `${percent}%` }} />
         </div>
       )}
     </section>
@@ -80,7 +84,7 @@ export function FocusTemperatures({ printer, state, now, samples }: FocusTelemet
           {gauges.map(reading => gauge(reading, 'focus'))}
         </div> : <p className="text-sm text-pf-text-secondary">No temperature data reported.</p>}
         {others.length > 0 && <>
-          <h3 className="mt-3 mb-2 text-xs font-medium text-pf-text-secondary">Other nozzles</h3>
+          <h3 className="mt-3 mb-2 text-xs font-medium text-pf-text-secondary">{gauges.some(g => g.state === 'unknown-tool') ? 'Reported nozzles' : 'Other nozzles'}</h3>
           <div className="flex flex-wrap gap-3">{others.map(reading => gauge(reading, 'mini'))}</div>
         </>}
       </section>

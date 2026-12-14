@@ -49,10 +49,12 @@ describe('printer temperature telemetry', () => {
     ]);
   });
 
-  it('treats available sensors without a backend timestamp as current readings', () => {
+  it('does not present undated sensors or bare scalar DTOs as live without an observation receipt', () => {
     const [hotend] = getPrinterTemperatureTelemetry({ sensors: [sensor({ lastUpdated: null })] }, 1_000_000);
 
-    expect(hotend).toMatchObject({ current: 247.8, target: 250, state: 'at', updatedAt: null });
+    expect(hotend).toMatchObject({ current: 247.8, target: 250, state: 'stale', updatedAt: null });
+    expect(getPrinterTemperatureTelemetry({ bedTemp: 60, bedTarget: 60 }, 1_000_000)[0])
+      .toMatchObject({ current: 60, state: 'stale', updatedAt: null });
   });
 
   it('does not present an invalid sensor timestamp as a live observation', () => {
@@ -82,6 +84,27 @@ describe('printer temperature telemetry', () => {
       .toEqual(['tool-2', 'bed', 'chamber']);
     expect(getOtherNozzleTemperatures(printer, 1_000_000).map(({ id, label }) => [id, label]))
       .toEqual([['tool-1', 'Tool 1']]);
+  });
+
+  it.each([undefined, null, 'unmatched'])('does not substitute any nozzle for an unknown active identity (%s)', activeExtruderId => {
+    const printer = { activeExtruderId, hotendTemp: 250, sensors: [
+      sensor({ id: 'tool-1', displayName: 'Tool 1' }), sensor({ id: 'tool-0', displayName: 'Tool 0' }),
+    ] };
+    expect(getPrinterTemperatureTelemetry(printer, 1_000_000)[0]).toMatchObject({ state: 'unknown-tool', current: null, target: null });
+    expect(getOtherNozzleTemperatures(printer, 1_000_000).map(({ id }) => id)).toEqual(['tool-0', 'tool-1']);
+  });
+
+  it('disambiguates identical nozzle names using the reported ids', () => {
+    const printer = { activeExtruderId: 'T1', sensors: [sensor({ id: 'T0' }), sensor({ id: 'T1' })] };
+    expect(getPrinterTemperatureTelemetry(printer, 1_000_000)[0]).toMatchObject({ label: 'T1', activeTool: true });
+    expect(getOtherNozzleTemperatures(printer, 1_000_000)[0]).toMatchObject({ label: 'T0' });
+  });
+
+  it.each([24, 200])('does not infer a missing target from a %d degree reading', current => {
+    const source = { hotendTemp: current, hotendReceivedAt: 1_000_000 };
+    expect(getPrinterTemperatureTelemetry(source, 1_000_000)[0]).toMatchObject({ target: null, state: 'unknown-target' });
+    expect(getPrinterTemperatureTelemetry({ ...source, hotendTarget: 0 }, 1_000_000)[0])
+      .toMatchObject({ target: 0, state: current === 24 ? 'off' : 'cooling' });
   });
 
   it('shows a chamber only when the printer reports a chamber sensor', () => {

@@ -1,8 +1,8 @@
 import type { Printer, PrinterSensor, PrinterSensorReading } from '@/types/api';
 
 export const PRINTER_TEMPERATURE_STALE_AFTER_MS = 30_000;
-const MAX_EXTRA_NOZZLES = 5;
-
+// The shared display clock ticks every 10 seconds; a just-received observation may lead it by one tick.
+const CLOCK_TICK_MS = 10_000;
 export type TemperatureState =
   | 'heating'
   | 'at'
@@ -10,6 +10,8 @@ export type TemperatureState =
   | 'over'
   | 'off'
   | 'passive'
+  | 'unknown-target'
+  | 'unknown-tool'
   | 'stale'
   | 'missing';
 
@@ -19,17 +21,18 @@ export interface TemperatureTelemetry {
   label: string;
   /** Name reported by the backend, kept for tooltips and accessible descriptions. */
   sensorName: string;
+  activeTool?: boolean;
   kind: 'Nozzle' | 'Bed' | 'Chamber';
   current: number | null;
   target: number | null;
-  /** Backend report time, or first local receipt of an undated sensor snapshot. */
+  /** Backend report time, or the immutable local receipt of the reading. */
   updatedAt: number | null;
   max: number;
   state: TemperatureState;
 }
 
 type TemperatureSource = Pick<Printer, 'sensors' | 'activeExtruderId' | 'hotendTemp' | 'hotendTarget' | 'bedTemp' | 'bedTarget'>
-  & { sensorSnapshotReceivedAt?: number | null };
+  & { sensorSnapshotReceivedAt?: number | null; hotendReceivedAt?: number | null; bedReceivedAt?: number | null };
 
 function findReading(sensor: PrinterSensor, quantity: PrinterSensorReading['quantity']): number | null {
   const value = sensor.readings.find((reading) => reading.quantity === quantity)?.value;
@@ -48,12 +51,12 @@ function classify(
   now: number,
 ): TemperatureState {
   if (current === null) return 'missing';
-  // A timestamp is optional; when present it must be recent for the value to read as live.
-  if (updatedAt !== null && (updatedAt > now + 5_000 || now - updatedAt > PRINTER_TEMPERATURE_STALE_AFTER_MS)) {
+  if (updatedAt === null || !Number.isFinite(updatedAt) || updatedAt > now + CLOCK_TICK_MS || now - updatedAt > PRINTER_TEMPERATURE_STALE_AFTER_MS) {
     return 'stale';
   }
-  if (kind === 'Chamber' && (target === null || target <= 0)) return 'passive';
-  if (target !== null && target > 0) {
+  if (target === null) return 'unknown-target';
+  if (kind === 'Chamber' && target === 0) return 'passive';
+  if (target > 0) {
     if (current > target + 10) return 'over';
     if (Math.abs(current - target) <= 3) return 'at';
     if (current < target) return 'heating';
@@ -90,8 +93,7 @@ function fromSensor(sensor: PrinterSensor, now: number, receipt: number | null |
     target,
     updatedAt,
     max,
-    state: current !== null && updatedAt === null && (sensor.lastUpdated != null || receipt === null)
-      ? 'stale' : classify(kind, current, target, updatedAt, sensor.lastUpdated == null ? Math.max(now, receipt ?? now) : now),
+    state: classify(kind, current, target, updatedAt, now),
   };
 }
 
@@ -99,6 +101,7 @@ function fromLegacyField(
   kind: 'Nozzle' | 'Bed',
   current: number | null | undefined,
   target: number | null | undefined,
+  receipt: number | null | undefined,
   now: number,
 ): TemperatureTelemetry | null {
   const reading = finiteOrNull(current);
@@ -112,9 +115,9 @@ function fromLegacyField(
     kind,
     current: reading,
     target: setpoint,
-    updatedAt: null,
+    updatedAt: receipt ?? null,
     max: Math.max(fallbackMax, reading, setpoint ?? 0),
-    state: classify(kind, reading, setpoint, null, now),
+    state: classify(kind, reading, setpoint, receipt ?? null, now),
   };
 }
 
@@ -128,6 +131,11 @@ function byName(left: PrinterSensor, right: PrinterSensor) {
   return left.displayName.localeCompare(right.displayName, undefined, { numeric: true });
 }
 
+function toolLabel(sensor: PrinterSensor, nozzles: PrinterSensor[]) {
+  return sensor.displayName && !nozzles.some(other => other.id !== sensor.id && other.displayName === sensor.displayName)
+    ? sensor.displayName : sensor.id;
+}
+
 /**
  * Primary gauges for a printer: the active hotend, the bed and, only when the
  * printer reports one, the chamber. Values come only from what the backend
@@ -138,17 +146,28 @@ export function getPrinterTemperatureTelemetry(
   now = Date.now(),
 ): TemperatureTelemetry[] {
   const sensors = temperatureSensors(printer.sensors);
-  const nozzles = sensors.filter((sensor) => sensor.kind === 'Nozzle').sort(byName);
-  const activeNozzle = nozzles.find((sensor) => sensor.id === printer.activeExtruderId) ?? nozzles[0];
+  const nozzles = sensors.filter((sensor) => sensor.kind === 'Nozzle');
+  const activeNozzle = nozzles.find((sensor) => sensor.id === printer.activeExtruderId);
+  // A lone sensor can be displayed as a measurement without claiming it's active.
+  const solo = nozzles.length === 1 && printer.activeExtruderId === undefined ? nozzles[0] : undefined;
   const bed = sensors.find((sensor) => sensor.kind === 'Bed');
   const chamber = sensors.find((sensor) => sensor.kind === 'Chamber');
 
-  const hotend = activeNozzle
-    ? fromSensor(activeNozzle, now, printer.sensorSnapshotReceivedAt)
-    : fromLegacyField('Nozzle', printer.hotendTemp, printer.hotendTarget, now);
+  let hotend: TemperatureTelemetry | null;
+  if (activeNozzle) {
+    const reading = fromSensor(activeNozzle, now, printer.sensorSnapshotReceivedAt);
+    hotend = nozzles.length > 1 ? { ...reading, label: toolLabel(activeNozzle, nozzles), activeTool: true } : reading;
+  } else if (solo) {
+    hotend = { ...fromSensor(solo, now, printer.sensorSnapshotReceivedAt), label: solo.displayName };
+  } else if (nozzles.length) {
+    hotend = { id: 'unidentified-active-tool', label: 'Active tool', sensorName: 'Active tool', kind: 'Nozzle',
+      current: null, target: null, updatedAt: null, max: 300, state: 'unknown-tool' };
+  } else {
+    hotend = fromLegacyField('Nozzle', printer.hotendTemp, printer.hotendTarget, printer.hotendReceivedAt, now);
+  }
   const bedTelemetry = bed
     ? fromSensor(bed, now, printer.sensorSnapshotReceivedAt)
-    : fromLegacyField('Bed', printer.bedTemp, printer.bedTarget, now);
+    : fromLegacyField('Bed', printer.bedTemp, printer.bedTarget, printer.bedReceivedAt, now);
 
   return [
     ...(hotend ? [hotend] : []),
@@ -157,21 +176,17 @@ export function getPrinterTemperatureTelemetry(
   ];
 }
 
-/** Inactive tools on a multi-head printer, capped at five. */
+/** All remaining nozzle reports, including every nozzle when the active identity is unknown. */
 export function getOtherNozzleTemperatures(
   printer: TemperatureSource,
   now = Date.now(),
 ): TemperatureTelemetry[] {
   const nozzles = temperatureSensors(printer.sensors).filter((sensor) => sensor.kind === 'Nozzle').sort(byName);
-  if (nozzles.length < 2) return [];
-  const activeId = nozzles.some((sensor) => sensor.id === printer.activeExtruderId)
-    ? printer.activeExtruderId
-    : nozzles[0].id;
+  if (nozzles.length === 1 && printer.activeExtruderId === undefined) return [];
 
   return nozzles
-    .filter((sensor) => sensor.id !== activeId)
-    .slice(0, MAX_EXTRA_NOZZLES)
-    .map((sensor) => ({ ...fromSensor(sensor, now, printer.sensorSnapshotReceivedAt), label: sensor.displayName }));
+    .filter((sensor) => sensor.id !== printer.activeExtruderId)
+    .map((sensor) => ({ ...fromSensor(sensor, now, printer.sensorSnapshotReceivedAt), label: toolLabel(sensor, nozzles) }));
 }
 
 /** Gauge placeholders for printers whose readings must not be shown (offline or out of service). */
