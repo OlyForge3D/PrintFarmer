@@ -296,24 +296,25 @@ struct ServerEditorView: View {
             }
             if showsIntroduction {
                 Section {
-                    VStack(spacing: 8) {
-                        Image(systemName: "server.rack")
-                            .font(.system(size: 48))
-                            .foregroundStyle(Color.pfAccent)
-                            .accessibilityHidden(true)
-                        Text("Add Your First Server")
-                            .font(.title.bold())
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("Register a PrintFarmer server before signing in. You can add more servers later from Settings.")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
+                    Image(systemName: "server.rack")
+                        .font(.system(size: 48))
+                        .foregroundStyle(Color.pfAccent)
+                        .accessibilityHidden(true)
+                        .frame(maxWidth: .infinity)
+                    Text("Add Your First Server")
+                        .font(.title.bold())
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                    Text("Register a PrintFarmer server before signing in. You can add more servers later from Settings.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
                 }
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
             Section {
                 TextField("Display Name", text: $viewModel.displayName)
@@ -338,8 +339,12 @@ struct ServerEditorView: View {
                 Text("Server")
             } footer: {
                 if let error = viewModel.formValidationError {
-                    Text(error)
-                        .foregroundStyle(Color.pfError)
+                    if showsIntroduction {
+                        DynamicTypeText(text: error, textColor: UIColor(Color.pfError))
+                    } else {
+                        Text(error)
+                            .foregroundStyle(Color.pfError)
+                    }
                 } else {
                     Text("Example: https://print.example.com")
                         .fixedSize(horizontal: false, vertical: true)

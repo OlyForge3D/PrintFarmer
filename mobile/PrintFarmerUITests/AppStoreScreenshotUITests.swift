@@ -1872,6 +1872,20 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertTrue(app.staticTexts["Add Your First Server"].waitForExistence(timeout: 10))
         let form = app.collectionViews.firstMatch
         XCTAssertTrue(form.waitForExistence(timeout: 10))
+        let introduction = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Register a PrintFarmer server before signing in.")
+        ).firstMatch
+        let save = app.buttons["saveServerButton"]
+        XCTAssertTrue(introduction.waitForExistence(timeout: 10))
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        for _ in 0..<8 where introduction.frame.maxY > save.frame.minY {
+            form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                .press(forDuration: 0.1, thenDragTo: form.coordinate(
+                    withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)
+                ))
+        }
+        XCTAssertGreaterThanOrEqual(introduction.frame.minY, form.frame.minY)
+        XCTAssertLessThanOrEqual(introduction.frame.maxY, save.frame.minY)
         let reachability = app.staticTexts["Reachability"]
         for _ in 0..<5 where !reachability.isHittable {
             form.swipeUp()
@@ -1886,7 +1900,6 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         }
         XCTAssertTrue(reachabilityHelp.isHittable)
         XCTAssertGreaterThan(reachabilityHelp.frame.height, 40)
-        let save = app.buttons["saveServerButton"]
         for _ in 0..<5 where !save.isHittable {
             form.swipeUp()
         }
