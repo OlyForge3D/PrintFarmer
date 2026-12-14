@@ -696,12 +696,17 @@ for (const viewport of viewports.filter(candidate => !candidate.only)) {
         const cameraOverlay = page.locator('[data-pf-camera-overlay]');
         const shot = (step: string) => testInfo.outputPath(`${viewport.name}-palette-over-camera-${step}.png`);
 
-        // Ctrl/Cmd+K opens the command palette from anywhere in the app.
+        // Ctrl/Cmd+K opens the command palette from anywhere in the app. The pointer is parked first, so that no result
+        // row sits under it taking the hover highlight and scrolling the list to itself.
+        await page.mouse.move(0, 0);
         await page.keyboard.press('Control+k');
         const palette = page.getByRole('dialog', { name: 'Command palette' });
         const search = palette.getByRole('combobox', { name: 'Search settings command palette' });
         await expect(search).toBeFocused();
         await expect(cameraOverlay, 'the palette on top takes the page over').toHaveAttribute('inert', '');
+        // The palette fades in and its search box draws its focus ring with a transition: capture them finished.
+        await settled(palette);
+        await settled(search);
         await page.screenshot({ path: shot('1-open') });
 
         await unlinkAtlasCamera(maximized);
@@ -721,6 +726,77 @@ for (const viewport of viewports.filter(candidate => !candidate.only)) {
         await expect.poll(() => shellIsolation(page), { message: 'the page is interactive again' }).toEqual(openShell);
         expect(await scrollOffsets(page)).toEqual(before);
         await page.screenshot({ path: shot('3-closed') });
+        expect(isolation.violations).toEqual([]);
+      } finally {
+        await mock.close();
+      }
+    });
+
+    test('returns focus to Restore after a command palette action that runs in place, then lets Escape restore the camera', async ({ page, context, browser }) => {
+      test.setTimeout(90_000);
+      const isolation = await isolateCapture(context);
+      const mock = await startCameraMock(browser);
+      try {
+        await installSettingsIndex(context);
+        const { card, overlay } = await maximizeAtlasCamera(page, context, mock, viewport.touch);
+        const restore = overlay.getByRole('button', { name: 'Restore camera' });
+
+        await page.keyboard.press('Control+k');
+        const palette = page.getByRole('dialog', { name: 'Command palette' });
+        await expect(palette.getByRole('combobox', { name: 'Search settings command palette' })).toBeFocused();
+
+        // Switching the theme runs where the user is: there is no page to open and nothing to confirm.
+        await palette.getByRole('option', { name: /Switch to (?:light|dark) theme/ }).click();
+
+        await expect(restore, 'focus goes back to where the palette was opened, not to the document').toBeFocused();
+
+        // The palette is still fading out, or has only just gone, and Escape belongs to the camera again either way.
+        await page.keyboard.press('Escape');
+        await expect(overlay).toHaveCount(0);
+        await expect(card.getByRole('button', { name: 'Maximize camera' })).toBeFocused();
+        await expect(palette).toHaveCount(0);
+        expect(isolation.violations).toEqual([]);
+      } finally {
+        await mock.close();
+      }
+    });
+
+    test('takes the layers off one Escape at a time: the command palette, then the dialog under it, then the camera', async ({ page, context, browser }) => {
+      test.setTimeout(90_000);
+      const isolation = await isolateCapture(context);
+      const mock = await startCameraMock(browser);
+      try {
+        await installSettingsIndex(context);
+        const { card, overlay } = await maximizeAtlasCamera(page, context, mock, viewport.touch);
+        const restore = overlay.getByRole('button', { name: 'Restore camera' });
+        const cameraOverlay = page.locator('[data-pf-camera-overlay]');
+
+        await page.keyboard.press('Control+d');
+        const discovery = page.getByRole('dialog', { name: 'Discover Printers' });
+        await expect(discovery).toBeVisible();
+        const focusIsInDiscovery = () => discovery.evaluate(root => root.contains(document.activeElement));
+        await expect.poll(focusIsInDiscovery, { message: 'the discovery modal takes focus' }).toBe(true);
+
+        await page.keyboard.press('Control+k');
+        const palette = page.getByRole('dialog', { name: 'Command palette' });
+        await expect(palette.getByRole('combobox', { name: 'Search settings command palette' })).toBeFocused();
+
+        // A browser renders the closing palette before the same keypress reaches the document listeners of the dialogs
+        // under it, so those only stay open if the palette consumes the press.
+        await page.keyboard.press('Escape');
+        await expect(palette).toHaveCount(0);
+        await expect(discovery, 'the first Escape closes the palette and nothing else').toBeVisible();
+        await expect(cameraOverlay).toHaveCount(1);
+        await expect.poll(focusIsInDiscovery, { message: 'focus goes back into the dialog the palette was opened over' }).toBe(true);
+
+        await page.keyboard.press('Escape');
+        await expect(discovery, 'the second Escape closes the discovery modal and not the camera').toHaveCount(0);
+        await expect(cameraOverlay).toHaveCount(1);
+        await expect(restore).toBeFocused();
+
+        await page.keyboard.press('Escape');
+        await expect(overlay).toHaveCount(0);
+        await expect(card.getByRole('button', { name: 'Maximize camera' })).toBeFocused();
         expect(isolation.violations).toEqual([]);
       } finally {
         await mock.close();

@@ -9,6 +9,7 @@ import { HighlightedFuzzyText } from '@/features/settings/components/Highlighted
 import {
   getSettingsCategoryIcon,
   groupRankedResults,
+  isInPlaceAction,
   rankSettingsCommandItems,
   type FuzzyGroup,
   type SettingsCommandItem,
@@ -171,7 +172,9 @@ export function CommandPalette({ isOpen, items, onClose, onSelect }: CommandPale
   }, [onClose]);
 
   const handleSelect = useCallback((item: SettingsCommandItem) => {
-    shouldRestoreFocusRef.current = false;
+    // Opening a page, or asking for confirmation first, hands focus on to what comes next. An action that runs in
+    // place has nothing to hand it to, so it goes back to where the palette was opened, as it does on Escape.
+    shouldRestoreFocusRef.current = isInPlaceAction(item);
     onSelect(item);
   }, [onSelect]);
 
@@ -203,6 +206,9 @@ export function CommandPalette({ isOpen, items, onClose, onSelect }: CommandPale
 
     if (event.key === 'Escape') {
       event.preventDefault();
+      // Closing leaves the modal stack straight away, so a Modal or drawer listening on the document would find
+      // itself on top when this same keypress reaches it, and close along with the palette.
+      event.stopPropagation();
       handleDismiss();
     }
   }, [handleDismiss]);

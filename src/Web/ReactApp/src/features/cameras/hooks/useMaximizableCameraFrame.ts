@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { RefObject } from 'react';
+import type { RefCallback, RefObject } from 'react';
 import { useModalOpenBodyClass } from '@/common/components/modals/modalBodyClass';
 import {
   getActiveModalRoot,
@@ -27,22 +27,27 @@ export interface MaximizableCameraFrame {
   toggleRef: RefObject<HTMLButtonElement | null>;
   /**
    * Where focus goes when the frame loses its media while maximized. The toggle disappears with the
-   * media, so attach this to the (programmatically focusable) element that replaces it.
+   * media, so attach this to the (programmatically focusable) element that replaces it. It is a callback
+   * ref because it also has to notice when that element goes away holding focus, which happens when the
+   * media comes back and the toggle takes its place.
    */
-  fallbackFocusRef: RefObject<HTMLDivElement | null>;
+  fallbackFocusRef: RefCallback<HTMLDivElement>;
   /** Height to keep reserved in the card while the frame is away, so the page does not shift. */
   slotMinHeight: number | undefined;
   toggleMaximized: () => void;
 }
 
 /**
- * True when a dialog was mounted after (and therefore stacks above) the given overlay. Every `aria-modal` dialog
- * counts, in the modal stack or not, because key handling has to yield to any of them.
+ * True when a dialog was mounted after (and therefore stacks above) the given overlay and can still be reached. Every
+ * `aria-modal` dialog counts, in the modal stack or not, because key handling has to yield to any of them. One that is
+ * hidden from assistive technology or inert does not, because nothing can be typed into it: the command palette hides
+ * itself as it starts to close, and it stays mounted for the length of its fade, when Escape and Tab belong to the
+ * dialog beneath it again.
  */
 function hasDialogAbove(overlay: HTMLElement): boolean {
   const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"]'));
   const index = dialogs.indexOf(overlay);
-  return index !== -1 && index < dialogs.length - 1;
+  return index !== -1 && dialogs.slice(index + 1).some((dialog) => dialog.closest('[aria-hidden="true"], [inert]') === null);
 }
 
 /**
@@ -109,7 +114,8 @@ function afterUnblocked(isBlocked: () => boolean, callback: () => void): () => v
  * document or the dialog container. If the media disappears while maximized, the toggle is gone too, so
  * focus goes to what replaces it (`fallbackFocusRef`, or the toggle if the media is back by then) instead of
  * falling back to the document: at once, or, when a modal opened above the dialog (a `Modal`, or the command
- * palette) still holds the page, as soon as that modal has closed and the page is interactive again.
+ * palette) still holds the page, as soon as that modal has closed and the page is interactive again. When the
+ * media comes back, focus on that message goes to the toggle that replaces it, for the same reason.
  *
  * @param canMaximize - Whether the frame has media to show; it is restored if this turns false.
  */
@@ -124,9 +130,23 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
   const slotRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
-  const fallbackFocusRef = useRef<HTMLDivElement | null>(null);
+  const fallbackElementRef = useRef<HTMLDivElement | null>(null);
+  const fallbackHadFocusRef = useRef(false);
   const focusToggleRef = useRef(false);
   const wasMaximizedRef = useRef(false);
+
+  // A callback ref, not an object ref, because the one moment to tell that the element goes away holding focus is
+  // just before it leaves the page: afterwards the browser has moved focus to the document and nothing says where
+  // it was.
+  const fallbackFocusRef = useCallback((element: HTMLDivElement | null) => {
+    fallbackElementRef.current = element;
+    if (!element) return undefined;
+
+    return () => {
+      fallbackElementRef.current = null;
+      fallbackHadFocusRef.current = document.activeElement === element;
+    };
+  }, []);
 
   if (maximizedSlotHeight !== null && !canMaximize) {
     setMaximizedSlotHeight(null);
@@ -157,7 +177,7 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
     // The toggle took focus back above unless it vanished along with the media, which loses focus to the document.
     // Focus then goes to what replaces the media. It is looked up when needed, not now, because the replacement
     // can change while a modal keeps the page. Focus anywhere else (a toast, say) stays put.
-    const resolveFocusTarget = () => fallbackFocusRef.current ?? toggleRef.current;
+    const resolveFocusTarget = () => fallbackElementRef.current ?? toggleRef.current;
     const focusReplacementIfLost = () => {
       if (isFocusLost()) {
         resolveFocusTarget()?.focus({ preventScroll: true });
@@ -181,6 +201,19 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
 
     return () => cancelDeferredFocus?.();
   }, [isMaximized, frameHost]);
+
+  // When the media is back, the preview and the toggle take the place of the message that stood in for it. Focus on
+  // that message goes to the document along with it, so it goes to the toggle instead, unless it has moved on by
+  // then. It runs after every commit, and so after the hand-off above, because the message can be replaced without
+  // the frame being maximized or restored.
+  useLayoutEffect(() => {
+    if (!fallbackHadFocusRef.current) return;
+
+    fallbackHadFocusRef.current = false;
+    if (isFocusLost()) {
+      (fallbackElementRef.current ?? toggleRef.current)?.focus({ preventScroll: true });
+    }
+  });
 
   // Declared after the effect above on purpose. Maximizing: the toggle takes focus in the overlay first, then
   // the page behind goes inert. Restoring: this cleanup runs before that effect, so the page is interactive

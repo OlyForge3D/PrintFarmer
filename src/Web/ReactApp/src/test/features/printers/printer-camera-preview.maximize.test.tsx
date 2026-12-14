@@ -1,4 +1,5 @@
 import type { ComponentProps, ReactElement } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { mdiArrowCollapse, mdiArrowExpand } from '@mdi/js';
@@ -74,6 +75,39 @@ const restoreButton = () => screen.getByRole('button', { name: 'Restore camera' 
 const overlayDialog = () => screen.queryByRole('dialog', { name: 'Printer One camera' });
 const maximize = () => fireEvent.click(maximizeButton());
 const restore = () => fireEvent.click(restoreButton());
+
+/** A camera with the command palette on Ctrl+K and in-place actions, wired the way GlobalCommandPaletteProvider does. */
+function CameraWithPalette({ items }: { items: SettingsCommandItem[] }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const close = useCallback(() => setIsOpen(false), []);
+
+  useEffect(() => {
+    const openOnShortcut = (event: KeyboardEvent) => {
+      if (event.key === 'k' && event.ctrlKey) setIsOpen(true);
+    };
+    window.addEventListener('keydown', openOnShortcut);
+    return () => window.removeEventListener('keydown', openOnShortcut);
+  }, []);
+
+  return (
+    <>
+      <PrinterCameraPreview
+        printerId="printer-1"
+        printerName="Printer One"
+        cameraStreamUrl={STREAM_URL}
+        cameraSnapshotUrl={SNAPSHOT_URL}
+      />
+      <CommandPalette
+        isOpen={isOpen}
+        items={items}
+        onClose={close}
+        onSelect={(item) => {
+          void item.onExecute?.({ close });
+        }}
+      />
+    </>
+  );
+}
 
 describe('PrinterCameraPreview maximize and restore', () => {
   const getPrinterSnapshotMock = vi.mocked(apiClient.getPrinterSnapshot);
@@ -298,6 +332,26 @@ describe('PrinterCameraPreview maximize and restore', () => {
     expect(overlayDialog()).toBeNull();
   });
 
+  it.each([
+    ['hidden from assistive technology', 'aria-hidden', 'true'],
+    ['inert', 'inert', ''],
+  ])('does not leave Escape to a dialog above it that is %s, which cannot be typed into', (_state, attribute, value) => {
+    renderPreview();
+    maximize();
+    const laterDialog = document.createElement('div');
+    laterDialog.setAttribute('role', 'dialog');
+    laterDialog.setAttribute('aria-modal', 'true');
+    laterDialog.setAttribute(attribute, value);
+    document.body.appendChild(laterDialog);
+
+    try {
+      expect(fireEvent.keyDown(laterDialog, { key: 'Escape' })).toBe(false);
+      expect(document.querySelector('[data-pf-camera-overlay]')).toBeNull();
+    } finally {
+      laterDialog.remove();
+    }
+  });
+
   it('makes the page behind the maximized camera inert and locks scrolling until it is restored', () => {
     const { container } = renderPreview();
     expect(container).not.toHaveAttribute('inert');
@@ -432,6 +486,14 @@ describe('PrinterCameraPreview maximize and restore', () => {
         cameraSnapshotUrl={null}
       />
     );
+    const withMedia = (
+      <PrinterCameraPreview
+        printerId="printer-1"
+        printerName="Printer One"
+        cameraStreamUrl={STREAM_URL}
+        cameraSnapshotUrl={SNAPSHOT_URL}
+      />
+    );
     const noCameraMessage = () =>
       screen.getByText('No linked camera configured').closest<HTMLElement>('[role="status"]') as HTMLElement;
     const waitForFocusInside = (dialogName: string) =>
@@ -452,6 +514,70 @@ describe('PrinterCameraPreview maximize and restore', () => {
       expect(message).not.toBeNull();
       expect(message).toHaveFocus();
       expect(message).toHaveAttribute('tabindex', '-1');
+    });
+
+    it('moves focus on to the toggle when the media comes back and replaces the message that held it', () => {
+      const { rerender } = renderPreview();
+      maximize();
+      rerender(withoutMedia);
+      expect(noCameraMessage()).toHaveFocus();
+
+      rerender(withMedia);
+
+      // The message went away with focus on it, which would leave focus on the document.
+      expect(screen.queryByText('No linked camera configured')).toBeNull();
+      expect(maximizeButton()).toHaveFocus();
+      expect(overlayDialog()).toBeNull();
+    });
+
+    it('moves focus on to the toggle when the preview arrives after the media is back and replaces the message', async () => {
+      let deliverSnapshot: (frame: Blob) => void = () => {};
+      getPrinterSnapshotMock.mockReturnValue(new Promise<Blob>((resolve) => { deliverSnapshot = resolve; }));
+      const withPolledSnapshot = (
+        <PrinterCameraPreview
+          printerId="printer-1"
+          printerName="Printer One"
+          cameraStreamUrl={null}
+          cameraSnapshotUrl={null}
+          cameraAccessMode={CameraAccessMode.SnapshotOnly}
+          cameraSnapshotStrategy={CameraSnapshotStrategy.SnapmakerU1MonitorJpeg}
+        />
+      );
+      const { rerender } = renderPreview();
+      setPreviewIntersecting(true);
+      maximize();
+      rerender(withoutMedia);
+      expect(noCameraMessage()).toHaveFocus();
+
+      // The media is back, so the toggle is, but its first frame is not: the message stays, and focus with it.
+      rerender(withPolledSnapshot);
+      const message = screen.getByText('Camera preview unavailable').closest<HTMLElement>('[role="status"]') as HTMLElement;
+      expect(maximizeButton()).toBeInTheDocument();
+      expect(message).toHaveFocus();
+
+      await act(async () => deliverSnapshot(new Blob(['jpeg'], { type: 'image/jpeg' })));
+
+      expect(screen.getByAltText('Printer One camera preview')).toBeInTheDocument();
+      expect(message).not.toBeInTheDocument();
+      expect(maximizeButton()).toHaveFocus();
+    });
+
+    it('leaves focus where it went when the media comes back after focus left the message', () => {
+      const page = (hasMedia: boolean) => (
+        <>
+          <button type="button">Elsewhere</button>
+          {hasMedia ? withMedia : withoutMedia}
+        </>
+      );
+      const { rerender } = render(page(true));
+      maximize();
+      rerender(page(false));
+      const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+      act(() => elsewhere.focus());
+
+      rerender(page(true));
+
+      expect(elsewhere).toHaveFocus();
     });
 
     it('leaves focus where it is when it is already somewhere other than the document', () => {
@@ -480,14 +606,11 @@ describe('PrinterCameraPreview maximize and restore', () => {
       expect(screen.getByText('No linked camera configured')).toBeInTheDocument();
       expect(document.body).toHaveFocus();
 
-      rerender(
-        <PrinterCameraPreview
-          printerId="printer-1"
-          printerName="Printer One"
-          cameraStreamUrl={STREAM_URL}
-          cameraSnapshotUrl={SNAPSHOT_URL}
-        />
-      );
+      rerender(withMedia);
+      // Nothing had focus when the message went away, so nothing is given any when the toggle replaces it.
+      expect(screen.queryByText('No linked camera configured')).toBeNull();
+      expect(document.body).toHaveFocus();
+
       rerender(withoutMedia);
 
       expect(screen.getByText('No linked camera configured')).toBeInTheDocument();
@@ -677,6 +800,84 @@ describe('PrinterCameraPreview maximize and restore', () => {
         await waitFor(() => expect(input).not.toBeInTheDocument());
         expect(document.body.style.overflow).toBe('hidden');
       });
+    });
+  });
+
+  describe('with the command palette opened over the maximized camera', () => {
+    const themeAction = vi.fn();
+    const items: SettingsCommandItem[] = [
+      {
+        id: 'action.switch-theme',
+        kind: 'action',
+        scopeId: 'user',
+        categoryId: 'profile',
+        label: 'Switch to light theme',
+        description: 'Toggle the interface between the light and dark themes.',
+        breadcrumb: 'Actions / Appearance',
+        keywords: ['theme'],
+        onExecute: ({ close }) => {
+          themeAction();
+          close();
+        },
+      },
+    ];
+    const cameraOverlay = () => document.querySelector('[data-pf-camera-overlay]');
+    const openPalette = async () => {
+      render(<CameraWithPalette items={items} />);
+      maximize();
+      fireEvent.keyDown(restoreButton(), { key: 'k', ctrlKey: true });
+      const input = await screen.findByRole('combobox', { name: 'Search settings command palette' });
+      await waitFor(() => expect(input).toHaveFocus());
+      return input;
+    };
+    // The palette gives focus back as it starts to close, then stays on screen for the length of its fade, hidden
+    // from assistive technology but not yet gone.
+    const closePaletteWithEscape = (input: HTMLElement) => {
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(input).toBeInTheDocument();
+      expect(input.closest('[aria-modal="true"]')).toHaveAttribute('aria-hidden', 'true');
+      expect(restoreButton()).toHaveFocus();
+    };
+
+    it('leaves Escape to the open palette, then to the camera as soon as the palette has begun to close', async () => {
+      const input = await openPalette();
+
+      closePaletteWithEscape(input);
+      expect(cameraOverlay()).toBeInTheDocument();
+
+      const handled = fireEvent.keyDown(restoreButton(), { key: 'Escape' });
+
+      expect(handled).toBe(false);
+      expect(cameraOverlay()).toBeNull();
+      expect(maximizeButton()).toHaveFocus();
+      await waitFor(() => expect(input).not.toBeInTheDocument());
+    });
+
+    it('keeps Tab inside the camera while the palette fades out, instead of letting it into the palette', async () => {
+      const input = await openPalette();
+      closePaletteWithEscape(input);
+
+      const handled = fireEvent.keyDown(restoreButton(), { key: 'Tab' });
+
+      // Restore is the last control, so Tab wraps to the first one rather than moving on to the fading palette.
+      expect(handled).toBe(false);
+      expect(screen.getByRole('button', { name: 'Rotate camera clockwise' })).toHaveFocus();
+      await waitFor(() => expect(input).not.toBeInTheDocument());
+    });
+
+    it('puts focus back on the toggle after an action that runs in place, and keeps the camera open', async () => {
+      const input = await openPalette();
+
+      fireEvent.change(input, { target: { value: 'theme' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      expect(themeAction).toHaveBeenCalledTimes(1);
+      // Not on the document, where it would be left by the palette fading out: the camera is still the dialog.
+      expect(restoreButton()).toHaveFocus();
+      expect(cameraOverlay()).toBeInTheDocument();
+      await waitFor(() => expect(input).not.toBeInTheDocument());
+      expect(restoreButton()).toHaveFocus();
+      expect(document.body.style.overflow).toBe('hidden');
     });
   });
 

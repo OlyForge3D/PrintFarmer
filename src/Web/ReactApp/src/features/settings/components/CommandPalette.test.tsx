@@ -1,7 +1,9 @@
+import { useState } from 'react';
+import { flushSync } from 'react-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Modal } from '@/common/components/modals/Modal';
-import { lockBodyScroll, unlockBodyScroll } from '@/common/components/modals/modalStack';
+import { getActiveModalRoot, lockBodyScroll, unlockBodyScroll } from '@/common/components/modals/modalStack';
 import { CommandPalette } from '@/features/settings/components/CommandPalette';
 import type { SettingsCommandItem } from '@/features/settings/settings-navigation';
 
@@ -201,5 +203,107 @@ describe('CommandPalette', () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onModalClose).not.toHaveBeenCalled();
+  });
+
+  it('closes alone on Escape even though it has left the stack by the time the Modal under it is reached', () => {
+    const onModalClose = vi.fn();
+
+    // A browser renders the closing palette between the listeners that one keypress reaches. act() would hold that
+    // render back until the keypress is over, so it is forced here: the Modal is then already on top again when the
+    // event gets to its document listener, which is what only the palette consuming the event prevents.
+    function PaletteOverModal() {
+      const [isOpen, setIsOpen] = useState(true);
+      return (
+        <>
+          <Modal isOpen onClose={onModalClose} title="Underneath">
+            <p>Underneath</p>
+          </Modal>
+          <CommandPalette
+            isOpen={isOpen}
+            items={items}
+            onClose={() => flushSync(() => setIsOpen(false))}
+            onSelect={vi.fn()}
+          />
+        </>
+      );
+    }
+
+    render(<PaletteOverModal />);
+    // The palette makes the page behind it, the Modal included, aria-hidden.
+    const modal = screen.getByRole('heading', { name: 'Underneath', hidden: true }).closest('[role="dialog"]') as HTMLElement;
+    expect(getActiveModalRoot()).not.toBe(modal);
+
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Search settings command palette' }), { key: 'Escape' });
+
+    expect(getActiveModalRoot(), 'the palette has left the stack, so Escape belongs to the Modal again').toBe(modal);
+    expect(onModalClose, 'but not the press that closed the palette').not.toHaveBeenCalled();
+
+    fireEvent.keyDown(modal, { key: 'Escape' });
+    expect(onModalClose).toHaveBeenCalledTimes(1);
+  });
+
+  describe('after a selection', () => {
+    const selectable = {
+      id: 'selectable',
+      scopeId: 'user',
+      categoryId: 'profile',
+      label: 'Selectable',
+      description: 'The item that gets selected.',
+      breadcrumb: 'Actions / Selectable',
+      keywords: [],
+    } satisfies SettingsCommandItem;
+
+    // The page opens the palette from a button and closes it itself, as GlobalCommandPaletteProvider does.
+    function Page({ item }: { item: SettingsCommandItem }) {
+      const [isOpen, setIsOpen] = useState(false);
+      const close = () => setIsOpen(false);
+      return (
+        <>
+          <button type="button" onClick={() => setIsOpen(true)}>Opener</button>
+          <CommandPalette
+            isOpen={isOpen}
+            items={[item]}
+            onClose={close}
+            onSelect={(selected) => {
+              if (selected.onExecute && !selected.confirmMessage) {
+                void selected.onExecute({ close });
+              } else {
+                close();
+              }
+            }}
+          />
+        </>
+      );
+    }
+
+    it.each([
+      ['runs in place', { ...selectable, kind: 'action', onExecute: ({ close }) => close() }, true],
+      [
+        'asks for confirmation first',
+        { ...selectable, kind: 'action', onExecute: vi.fn(), confirmMessage: 'Sure?' },
+        false,
+      ],
+      ['opens a page', { ...selectable, kind: 'destination', href: '/somewhere' }, false],
+    ] satisfies [string, SettingsCommandItem, boolean][])(
+      'puts focus back where the palette was opened only for an action that %s',
+      async (_description, item, returnsFocus) => {
+        render(<Page item={item} />);
+        const opener = screen.getByRole('button', { name: 'Opener' });
+        opener.focus();
+        fireEvent.click(opener);
+        const input = await screen.findByRole('combobox', { name: 'Search settings command palette' });
+        await waitFor(() => expect(input).toHaveFocus());
+
+        fireEvent.keyDown(input, { key: 'Enter' });
+
+        await waitFor(() => expect(input).not.toBeInTheDocument());
+        if (returnsFocus) {
+          expect(opener).toHaveFocus();
+        } else {
+          // What comes next, a page or a confirmation, takes focus; the opener must not pull it back.
+          expect(opener).not.toHaveFocus();
+        }
+      },
+    );
   });
 });
