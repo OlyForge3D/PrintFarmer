@@ -42,10 +42,15 @@ export function QueueJobActionButton({ action, jobContext, onActivate, busy, pro
         onActivate();
       }}
     >
-      {pending ? (
+      {busy ? (
+        <span className="relative block">
+          <span className="opacity-0">{text}</span>
+          <Spinner size="sm" className="absolute inset-0 m-auto text-current!" />
+        </span>
+      ) : progressText ? (
         <span className="flex items-center gap-1">
-          <Spinner size="sm" className={busy ? "text-current!" : undefined} />
-          {progressText ?? text}
+          <Spinner size="sm" />
+          {progressText}
         </span>
       ) : text}
     </Button>

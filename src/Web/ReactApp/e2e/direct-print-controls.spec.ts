@@ -64,7 +64,16 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
         });
       }
       const pause = page.getByRole('button', { name: /^Pause\b/ });
+      const abort = page.getByRole('button', { name: /^Abort\b/ });
       const cancel = page.getByRole('button', { name: queue ? /^Cancel\b/ : /^Cancel( print…?)?$/ });
+      const queueBounds = () => Promise.all([pause, abort, cancel].map(button => button.boundingBox()));
+      if (queue) {
+        await expect(pause).toBeInViewport();
+        await expect(abort).toBeInViewport();
+        await expect(cancel).toBeInViewport();
+        await capture('idle');
+      }
+      const idleBounds = queue ? await queueBounds() : undefined;
       const failure = queue ? 'Cancel request rejected for Workshop.' : 'Couldn’t confirm cancellation on Workshop.';
       const failureNotice = page.getByText(`${failure} Check the printer before retrying.`, { exact: true });
       try {
@@ -75,7 +84,8 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
         await expect(cancel).toBeInViewport();
         if (queue) {
           await expect(pause).toHaveAttribute('aria-busy', 'true');
-          await expect(page.getByRole('button', { name: /^Abort\b/ })).toBeEnabled();
+          await expect(abort).toBeEnabled();
+          expect(await queueBounds()).toEqual(idleBounds);
         } else {
           await expect(page.getByRole('button', { name: 'Emergency Stop', exact: true })).toBeEnabled();
         }
@@ -93,10 +103,13 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
         releasePause();
       }
       await expect(pause).toBeEnabled();
-      if (queue) await expect(pause).not.toHaveAttribute('aria-busy', 'true');
+      if (queue) {
+        await expect(pause).not.toHaveAttribute('aria-busy', 'true');
+        expect(await queueBounds()).toEqual(idleBounds);
+      }
       await expect(page.getByText('Pause request accepted for Workshop.', { exact: true })).toHaveCount(0);
       await expect(failureNotice).toBeInViewport();
-      if (surface === 'focus') await capture('pause-settled');
+      if (surface === 'focus' || queue) await capture('pause-settled');
       expect(commands).toEqual(['pause', 'cancel']);
       expect(requests.writes).toEqual([]);
       expect(requests.errors).toEqual([]);
