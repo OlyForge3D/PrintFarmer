@@ -792,7 +792,7 @@ public partial class PrintersController(
             {
                 health = provider.GetConnectionHealth();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogWarning(ex, "Could not read printer connection health from {Provider}", provider.GetType().Name);
                 continue;

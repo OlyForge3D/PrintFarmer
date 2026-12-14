@@ -392,6 +392,7 @@ public sealed class SdcpPollingService(
                 }
 
                 // Poll the printer
+                string healthName = printer.Name ?? printerId.ToString();
                 try
                 {
                     bool wasOnline = state.LastKnownIsOnline;
@@ -568,7 +569,7 @@ public sealed class SdcpPollingService(
                     // Track reconnecting state on first failure
                     if (state.ConsecutiveFailures == 1)
                     {
-                        GetOrCreateHealth(printerId, printer?.Name ?? printerId.ToString())
+                        GetOrCreateHealth(printerId, healthName)
                             .RecordTransition(PrinterConnectionState.Reconnecting, $"Poll failed: {ex.GetType().Name}");
                     }
 
@@ -584,7 +585,7 @@ public sealed class SdcpPollingService(
                             "SDCP printer marked Offline after consecutive failures. PrinterId={PrinterId}, BackendUrl={BackendUrl}, Failures={Failures}",
                             printerId, printer?.BackendUrl, state.ConsecutiveFailures);
 
-                        DateTime? lastDisconnectedUtc = GetOrCreateHealth(printerId, printer?.Name ?? printerId.ToString())
+                        DateTime? lastDisconnectedUtc = GetOrCreateHealth(printerId, healthName)
                             .RecordOfflineTransition($"Failed {state.ConsecutiveFailures} consecutive times");
 
                         var offlineCacheUpdate = new PrinterStatusDto(
