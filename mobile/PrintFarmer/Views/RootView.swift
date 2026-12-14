@@ -124,7 +124,9 @@ struct RootView: View {
             #if DEBUG
             if let request = UITestBootstrap.catalogCertificateRequest(in: CommandLine.arguments) {
                 // Presentation only: no TLS challenge, coordinator, or persisted pin.
-                _ = await certificateTrustPresentation.confirm(request)
+                let accepted = await certificateTrustPresentation.confirm(request)
+                UITestSheetLifecycleProbe.set("certificate-result", value: accepted ? 2 : 1)
+                UITestSheetLifecycleProbe.increment("certificate-completions")
             }
             #endif
         }
@@ -180,7 +182,7 @@ struct RootView: View {
             disconnectTask?.cancel()
             staleRegistrySignOutTask?.cancel()
         }
-        .sheet(
+        .iPadFullScreenSheet(
             item: Binding(
                 get: { certificateTrustPresentation.request },
                 set: { request in

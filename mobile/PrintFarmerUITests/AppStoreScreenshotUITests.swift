@@ -1993,12 +1993,14 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let endpoint = app.staticTexts.matching(identifier: "certificateTrustEndpointText")
             .matching(NSPredicate(format: "label CONTAINS %@", "synthetic.printfarmer.invalid")).firstMatch
         XCTAssertTrue(endpoint.exists)
+        try capture("37-certificate-trust")
+        let list = sheet.collectionViews.firstMatch
         let accept = app.buttons["certificateTrustAcceptButton"]
         let cancel = app.buttons["certificateTrustCancelButton"]
-        XCTAssertTrue(accept.exists)
-        XCTAssertTrue(cancel.exists)
-        XCTAssertLessThanOrEqual(sheet.scrollViews.firstMatch.frame.maxY, accept.frame.minY)
-        try capture("37-certificate-trust")
+        for _ in 0..<12 where !accept.isHittable { list.swipeUp() }
+        XCTAssertTrue(accept.isHittable)
+        for _ in 0..<12 where !cancel.isHittable { list.swipeUp() }
+        XCTAssertTrue(cancel.isHittable)
         cancel.tap()
         let dismissed = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"),
@@ -2007,11 +2009,91 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
     }
 
-    private func relaunchCatalogRoot(_ state: String) {
+    func testCertificateActionsAtLargestText() {
+        captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
+        relaunchCatalogRoot("certificate")
+        let sheet = app.descendants(matching: .any)["certificateTrustSheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let close = app.buttons["certificateTrustCancelToolbarButton"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10) && close.isHittable)
+        close.tap()
+        let initialDismissal = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: sheet
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [initialDismissal], timeout: 5), .completed)
+        relaunchCatalogRoot("certificate")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let list = sheet.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        let fingerprint = app.staticTexts["certificateFingerprintText"]
+        for _ in 0..<12 where !fingerprint.isHittable { list.swipeUp() }
+        XCTAssertTrue(fingerprint.isHittable)
+        let metadataHeadings = [
+            "Subject common name — Reported by the server — not verified",
+            "Issuer common name — Reported by the server — not verified",
+            "Valid from — Reported by the server — not verified",
+            "Valid until — Reported by the server — not verified",
+            "Subject alternative names — Reported by the server — not verified",
+        ]
+        for heading in metadataHeadings {
+            let text = app.staticTexts[heading]
+            for _ in 0..<12 where !text.exists { list.swipeUp() }
+            XCTAssertTrue(text.exists, "Missing certificate metadata: \(heading)")
+        }
+        let accept = app.buttons["certificateTrustAcceptButton"]
+        let cancel = app.buttons["certificateTrustCancelButton"]
+        for _ in 0..<20 where !accept.isHittable { list.swipeUp() }
+        XCTAssertTrue(accept.isHittable)
+        for _ in 0..<20 where !cancel.isHittable { list.swipeUp() }
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+    }
+
+    func testCertificateTrustAndCancellationCompleteOnce() {
+        var resultToken: Int32 = NOTIFY_TOKEN_INVALID
+        var countToken: Int32 = NOTIFY_TOKEN_INVALID
+        XCTAssertEqual(notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.certificate-result", &resultToken), UInt32(NOTIFY_STATUS_OK))
+        XCTAssertEqual(notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.certificate-completions", &countToken), UInt32(NOTIFY_STATUS_OK))
+        defer { notify_cancel(resultToken); notify_cancel(countToken) }
+
+        for accepted in [false, true] {
+            XCTAssertEqual(notify_set_state(resultToken, 0), UInt32(NOTIFY_STATUS_OK))
+            XCTAssertEqual(notify_set_state(countToken, 0), UInt32(NOTIFY_STATUS_OK))
+            relaunchCatalogRoot("certificate", extraArguments: ["--uitesting-sheet-lifecycle"])
+            let sheet = app.descendants(matching: .any)["certificateTrustSheet"]
+            XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+            let button = accepted
+                ? app.buttons["certificateTrustAcceptButton"]
+                : app.buttons["certificateTrustCancelToolbarButton"]
+            if accepted {
+                let list = sheet.collectionViews.firstMatch
+                for _ in 0..<12 where !button.isHittable { list.swipeUp() }
+            }
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+            var result: UInt64 = 0
+            var count: UInt64 = 0
+            for _ in 0..<20 {
+                XCTAssertEqual(notify_get_state(countToken, &count), UInt32(NOTIFY_STATUS_OK))
+                if count == 1 { break }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            }
+            XCTAssertEqual(notify_get_state(resultToken, &result), UInt32(NOTIFY_STATUS_OK))
+            XCTAssertEqual(count, 1)
+            XCTAssertEqual(result, accepted ? 2 : 1)
+        }
+    }
+
+    private func relaunchCatalogRoot(_ state: String, extraArguments: [String] = []) {
         app.launchArguments = ["--uitesting", "--uitesting-catalog-root",
                                "--uitesting-catalog-root-\(state)"] + rootArguments(
             onboardingSeen: true, permissionCompleted: true
-        )
+        ) + extraArguments
         relaunchAppForTest(additionalArguments: [])
         XCUIDevice.shared.orientation = .portrait
     }

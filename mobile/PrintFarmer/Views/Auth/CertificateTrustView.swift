@@ -11,78 +11,92 @@ struct CertificateTrustView: View {
 
   var body: some View {
     NavigationStack {
-      VStack(spacing: 0) {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 20) {
-            Label("Untrusted Certificate", systemImage: "exclamationmark.triangle.fill")
-              .font(.title2.bold())
-              .foregroundStyle(Color.pfWarning)
+      Form {
+        Section {
+          Label("Untrusted Certificate", systemImage: "exclamationmark.triangle.fill")
+            .font(.title2.bold())
+            .foregroundStyle(Color.pfWarning)
 
-            Text(
-              "This certificate is not issued by a trusted authority. Only continue if this fingerprint matches the one shown by your PrintFarmer server. If you did not expect this, tap Cancel."
-            )
-              .font(.body)
-              .foregroundStyle(Color.pfTextPrimary)
+          Text(
+            "This certificate is not issued by a trusted authority. Only continue if this fingerprint matches the one shown by your PrintFarmer server. If you did not expect this, tap Cancel."
+          )
+            .font(.body)
+            .foregroundStyle(Color.pfTextPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+
+          detail("Endpoint", value: request.endpoint)
+            .accessibilityIdentifier("certificateTrustEndpointText")
+
+          VStack(alignment: .leading, spacing: 8) {
+            Text("SHA-256 public-key fingerprint")
+              .font(.headline)
+            Text(CertificateFingerprint.display(request.fingerprint))
+              .font(.system(.body, design: .monospaced))
+              .textSelection(.enabled)
               .fixedSize(horizontal: false, vertical: true)
-
-            detail("Endpoint", value: request.endpoint)
-              .accessibilityIdentifier("certificateTrustEndpointText")
-
-            VStack(alignment: .leading, spacing: 8) {
-              Text("SHA-256 public-key fingerprint")
-                .font(.headline)
-              Text(CertificateFingerprint.display(request.fingerprint))
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .speechSpellsOutCharacters()
-                .accessibilityLabel(
-                  "SHA-256 public-key fingerprint \(CertificateFingerprint.display(request.fingerprint))"
-                )
-                .accessibilityIdentifier("certificateFingerprintText")
-              Button("Copy Fingerprint") {
-                #if canImport(UIKit)
-                  UIPasteboard.general.string = request.fingerprint
-                #endif
-              }
-            }
-
-            Group {
-              detail(
-                "Subject common name — Reported by the server — not verified",
-                value: request.subjectCommonName ?? "Not provided")
-              detail(
-                "Issuer common name — Reported by the server — not verified",
-                value: request.issuerCommonName ?? "Not provided")
-              detail(
-                "Valid from — Reported by the server — not verified",
-                value: formatted(request.notBefore))
-              detail(
-                "Valid until — Reported by the server — not verified",
-                value: formatted(request.notAfter))
-              detail(
-                "Subject alternative names — Reported by the server — not verified",
-                value: request.subjectAlternativeNames.isEmpty
-                  ? "Not provided"
-                  : request.subjectAlternativeNames.joined(separator: ", ")
+              .speechSpellsOutCharacters()
+              .accessibilityLabel(
+                "SHA-256 public-key fingerprint \(CertificateFingerprint.display(request.fingerprint))"
               )
-            }
-
-            if let warning = request.warning {
-              Label(warning, systemImage: "exclamationmark.shield.fill")
-                .foregroundStyle(Color.pfWarning)
-                .accessibilityIdentifier("certificateTrustWarningText")
+              .accessibilityIdentifier("certificateFingerprintText")
+            Button("Copy Fingerprint") {
+              #if canImport(UIKit)
+                UIPasteboard.general.string = request.fingerprint
+              #endif
             }
           }
-          .padding()
         }
-        .background(Color.pfBackground)
-        .layoutPriority(-1)
-        trustActions
+
+        Section {
+          detail(
+            "Subject common name — Reported by the server — not verified",
+            value: request.subjectCommonName ?? "Not provided")
+          detail(
+            "Issuer common name — Reported by the server — not verified",
+            value: request.issuerCommonName ?? "Not provided")
+          detail(
+            "Valid from — Reported by the server — not verified",
+            value: formatted(request.notBefore))
+          detail(
+            "Valid until — Reported by the server — not verified",
+            value: formatted(request.notAfter))
+          detail(
+            "Subject alternative names — Reported by the server — not verified",
+            value: request.subjectAlternativeNames.isEmpty
+              ? "Not provided"
+              : request.subjectAlternativeNames.joined(separator: ", ")
+          )
+        }
+
+        if let warning = request.warning {
+          Section {
+            HStack(alignment: .top) {
+              Image(systemName: "exclamationmark.shield.fill")
+                .foregroundStyle(Color.pfWarning)
+                .accessibilityHidden(true)
+              DynamicTypeText(text: warning, textColor: UIColor(Color.pfWarning))
+            }
+            .accessibilityIdentifier("certificateTrustWarningText")
+          }
+        }
+
+        Section {
+          trustActions
+        }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .scrollContentBackground(.hidden)
+      .background(Color.pfBackground)
       .navigationTitle("Verify Server")
       .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button { onDecision(false) } label: {
+            Image(systemName: "xmark")
+          }
+          .accessibilityLabel("Cancel, do not trust this certificate")
+          .accessibilityIdentifier("certificateTrustCancelToolbarButton")
+        }
+      }
     }
     .interactiveDismissDisabled(false)
     .accessibilityAddTraits(.isModal)
@@ -106,16 +120,12 @@ struct CertificateTrustView: View {
       .accessibilityLabel("Cancel, do not trust this certificate")
       .accessibilityIdentifier("certificateTrustCancelButton")
     }
-    .padding()
     .frame(maxWidth: .infinity)
-    .background(.bar)
   }
 
   private func detail(_ label: String, value: String) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(label)
-        .font(.headline)
-        .foregroundStyle(Color.pfTextPrimary)
+      DynamicTypeText(text: label, weight: .semibold, textColor: UIColor(Color.pfTextPrimary))
       Text(value)
         .font(.system(.body, design: .monospaced))
         .foregroundStyle(Color.pfTextPrimary)
