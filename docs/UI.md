@@ -128,8 +128,12 @@ Focus shows the camera, job, filament, precise temperatures and up to 30 minutes
 of readings observed while the fleet page was open. Gaps are not measurements.
 **View recorded readings** lists the observations and reported targets by
 sensor and time. **Emergency Stop** is separate from **Cancel print** and
-remains available for eligible online out-of-service printers. Controls depend
-on state, permissions and backend capabilities.
+remains available for eligible online out-of-service printers. In Focus, you can
+send a Stop request even if Pause has not returned. Repeated presses do not
+send another Stop while that request is pending. Blocked print commands are
+discarded, not queued.
+Sending the request does not confirm the printer has stopped. Controls depend on
+state, permissions and backend capabilities.
 
 ### Printer service status
 

@@ -98,10 +98,10 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
   });
   // Service status is not a physical interlock. Unlike the combined sidebar
   // stop/restart pad, this control has exactly one meaning in every state.
-  const stopAllowed = canCancel && canEmergencyStop({ isOnline: printer.isOnline, support }) && !actions.controlActionPending;
+  const stopAllowed = canCancel && canEmergencyStop({ isOnline: printer.isOnline, support }) && !actions.emergencyStopPending;
   const stopReason = !canCancel ? 'Queue cancel permission required.' : !printer.isOnline ? 'Printer is offline.'
     : !backendCapabilities ? 'Waiting for printer capabilities.' : !support.supportsControlOperations ? 'Printer does not support control operations.'
-    : actions.controlActionPending ? 'Another printer control is pending.' : undefined;
+    : actions.emergencyStopPending ? 'An Emergency Stop request is pending.' : undefined;
   const showMove = !claim && !starting && (ready || isActive);
   const canTroubleshoot = !claim && !outOfService && (offline || state.isFault);
   if (troubleshoot && !canTroubleshoot) setTroubleshoot(false);

@@ -56,4 +56,44 @@ for (const viewport of [{ width: 1712, height: 1008 }, { width: 390, height: 844
     expect(requests.external).toEqual([]);
     expect(requests.writes).toEqual([]);
   });
+
+  test(`Focus can request Emergency Stop while Pause is unanswered at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const requests = await mountCompactFleet(page);
+    const printer = compactFleet[0];
+    const commands: string[] = [];
+    let acknowledgePause!: () => void;
+    let acknowledgeStop!: () => void;
+    const pauseReply = new Promise<void>(resolve => { acknowledgePause = resolve; });
+    const stopReply = new Promise<void>(resolve => { acknowledgeStop = resolve; });
+    for (const [command, reply] of [['pause', pauseReply], ['emergency-stop', stopReply]] as const) {
+      await page.route(`**/api/printers/${printer.id}/${command}`, async route => {
+        commands.push(`${route.request().method()} ${command}`);
+        await reply;
+        await route.fulfill({ json: { success: true } });
+      });
+    }
+    await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+    const pause = page.getByRole('button', { name: 'Pause print', exact: true });
+    const stop = page.getByRole('button', { name: 'Emergency Stop', exact: true });
+    try {
+      await pause.click();
+      await expect.poll(() => commands).toEqual(['POST pause']);
+      await expect(pause).toBeDisabled();
+      await expect(stop).toBeEnabled();
+      await page.screenshot({ path: info.outputPath(`focus-pause-pending-${viewport.width}.png`), style: hideDevelopmentChrome });
+      await stop.click();
+      await expect.poll(() => commands).toEqual(['POST pause', 'POST emergency-stop']);
+      await expect(stop).toBeDisabled();
+      await expect(pause).toBeDisabled();
+    } finally {
+      acknowledgeStop();
+      acknowledgePause();
+    }
+    await expect(pause).toBeEnabled();
+    expect(commands).toEqual(['POST pause', 'POST emergency-stop']);
+    expect(requests.errors).toEqual([]);
+    expect(requests.external).toEqual([]);
+    expect(requests.writes).toEqual([]); // Only the two intercepted fixture commands above.
+  });
 }

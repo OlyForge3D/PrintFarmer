@@ -2,20 +2,20 @@ import { useState, type PropsWithChildren } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PrinterBackend, type AutoDispatchStatus, type PrinterBackendCapabilitiesDto } from '@/types/api';
+import { PrinterBackend, type AutoDispatchStatus, type CommandResult, type PrinterBackendCapabilitiesDto } from '@/types/api';
 import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
 import { PrinterFocusView } from '../PrinterFocusView';
 import { usePrinterTemperatureHistory } from '../../hooks/usePrinterTemperatureHistory';
 
 const mocks = vi.hoisted(() => ({
   skip: vi.fn(), cancel: vi.fn(), pause: vi.fn(), back: vi.fn(), fileList: vi.fn(), service: vi.fn(),
-  emergencyStop: vi.fn(), firmwareRestart: vi.fn(),
+  emergencyStop: vi.fn(), resume: vi.fn(), firmwareRestart: vi.fn(),
   permissions: new Set<string>(), mobile: false, dispatch: undefined as AutoDispatchStatus | undefined,
   claim: false, objectsJob: 'parts/case.gcode', objects: ['left', 'right'],
 }));
 vi.mock('@/services/api', () => ({ apiClient: {
   excludePrintJobObject: mocks.skip, cancelPrint: mocks.cancel, pausePrint: mocks.pause,
-  emergencyStop: mocks.emergencyStop, firmwareRestart: mocks.firmwareRestart,
+  emergencyStop: mocks.emergencyStop, resumePrint: mocks.resume, firmwareRestart: mocks.firmwareRestart,
 } }));
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: (_: string, operation: string) => mocks.permissions.has(operation) }) }));
 vi.mock('@/common/hooks/useMediaQuery', () => ({ useIsMobileBreakpoint: () => mocks.mobile }));
@@ -69,11 +69,17 @@ function Wrapper({ children }: PropsWithChildren) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
+function pendingRequest() {
+  let settle!: (value: CommandResult) => void;
+  const response = new Promise<CommandResult>(resolve => { settle = resolve; });
+  return { response, settle };
+}
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.skip.mockResolvedValue({ success: true });
   mocks.cancel.mockResolvedValue({ success: true });
-  mocks.emergencyStop.mockResolvedValue({ success: true });
+  mocks.pause.mockReset().mockResolvedValue({ success: true });
+  mocks.emergencyStop.mockReset().mockResolvedValue({ success: true });
   mocks.permissions = new Set(['start', 'cancel', 'acknowledge-bed-clear', 'admin']);
   mocks.mobile = false;
   mocks.dispatch = undefined;
@@ -97,9 +103,59 @@ describe('PrinterFocusView', () => {
     expect(mocks.firmwareRestart).not.toHaveBeenCalled();
   });
 
-  it('allows only stop through the online out-of-service exception; offline, permissions and capabilities still block it', async () => {
+  describe.each(['desktop', 'phone'])('%s Focus controls', layout => {
+    it.each(['pause', 'stop'] as const)('submits one Stop during unresolved Pause (%s response arrives first)', async first => {
+      mocks.mobile = layout === 'phone';
+      const requests = { pause: pendingRequest(), stop: pendingRequest() };
+      mocks.pause.mockReturnValueOnce(requests.pause.response);
+      mocks.emergencyStop.mockReturnValueOnce(requests.stop.response);
+      const { rerender } = render(page(), { wrapper: Wrapper });
+      const bar = within(screen.getByRole('group', { name: 'Primary printer controls' }));
+      const pause = bar.getByRole('button', { name: 'Pause print' });
+      const cancel = bar.getByRole('button', { name: 'Cancel print…' });
+      const stop = bar.getByRole('button', { name: 'Emergency Stop' });
+      expect(pause.textContent).toBe(layout === 'phone' ? 'Pause' : 'Pause print');
+      fireEvent.click(pause);
+      expect(mocks.pause).toHaveBeenCalledExactlyOnceWith(printer.id);
+      expect(pause).toBeDisabled();
+      expect(cancel).toBeDisabled();
+      expect(stop).not.toHaveAttribute('aria-disabled', 'true');
+      act(() => { fireEvent.click(stop); fireEvent.click(stop); });
+      expect(mocks.emergencyStop).toHaveBeenCalledExactlyOnceWith(printer.id);
+      expect(stop).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(stop);
+
+      // Telemetry can change independently of either HTTP response.
+      rerender(page({ ...printer, state: 'Paused' }));
+      const resume = bar.getByRole('button', { name: 'Resume print' });
+      await act(async () => requests[first].settle({ success: true }));
+      expect(resume).toBeDisabled();
+      expect(cancel).toBeDisabled();
+      if (first === 'pause') expect(stop).toHaveAttribute('aria-disabled', 'true');
+      else expect(stop).not.toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(resume);
+      fireEvent.click(cancel);
+      await act(async () => requests[first === 'pause' ? 'stop' : 'pause'].settle({ success: true }));
+      expect(resume).toBeEnabled();
+      expect(cancel).toBeEnabled();
+      expect(stop).not.toHaveAttribute('aria-disabled', 'true');
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(mocks.pause).toHaveBeenCalledTimes(1);
+      expect(mocks.emergencyStop).toHaveBeenCalledTimes(1);
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      expect(mocks.resume).not.toHaveBeenCalled();
+      expect(mocks.firmwareRestart).not.toHaveBeenCalled();
+    });
+  });
+
+  it('preserves the service exception and offline, permission and capability gates during pending Pause', async () => {
+    const pause = pendingRequest();
+    mocks.pause.mockReturnValueOnce(pause.response);
     const unavailable = { ...printer, isEnabled: false, state: 'Shutdown' };
-    const { rerender } = render(page(unavailable), { wrapper: Wrapper });
+    const { rerender } = render(page(), { wrapper: Wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'Pause print' }));
+    expect(mocks.pause).toHaveBeenCalledExactlyOnceWith(printer.id);
+    rerender(page(unavailable));
     const stop = () => screen.getByRole('button', { name: 'Emergency Stop' });
     expect(screen.queryByRole('button', { name: /firmware restart|cancel print/i })).not.toBeInTheDocument();
     mocks.permissions.delete('cancel');
@@ -119,7 +175,9 @@ describe('PrinterFocusView', () => {
     rerender(page(unavailable));
     await act(async () => { fireEvent.click(stop()); });
     expect(mocks.emergencyStop).toHaveBeenCalledExactlyOnceWith(printer.id);
+    await act(async () => pause.settle({ success: true }));
     expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(mocks.resume).not.toHaveBeenCalled();
     expect(mocks.firmwareRestart).not.toHaveBeenCalled();
   });
 
