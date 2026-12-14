@@ -544,6 +544,8 @@ struct ControlActionButton: UIViewRepresentable {
         button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.menu = menu
         if let button = button as? NativeControlButton {
+            button.expandsSegmentTitle = segmented && systemImage == nil && menu == nil
+            button.titleLabel?.textAlignment = button.expandsSegmentTitle ? .center : .natural
             button.pendingIndicator.color = UIColor(Color.pfTextSecondary)
             if isPending {
                 button.pendingIndicator.startAnimating()
@@ -589,6 +591,11 @@ struct ControlActionButton: UIViewRepresentable {
 private final class NativeControlButton: UIButton {
     let menuChevron = UIImageView()
     let pendingIndicator = UIActivityIndicatorView(style: .medium)
+    var expandsSegmentTitle = false {
+        didSet {
+            if expandsSegmentTitle != oldValue { setNeedsLayout() }
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -616,6 +623,10 @@ private final class NativeControlButton: UIButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         recentreContent()
+        if expandsSegmentTitle, let label = titleLabel, let parent = label.superview {
+            // Let scalable text use the available segment rather than its intrinsic-sized frame.
+            label.frame = parent.convert(bounds.insetBy(dx: 8, dy: 8), from: self)
+        }
     }
 
     /// UIKit can lay a configuration's content out at its size-to-fit origin after SwiftUI
