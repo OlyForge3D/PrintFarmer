@@ -480,6 +480,8 @@ const shellIsolation = (page: Page) => page.evaluate(() => {
 
 const openShell = { inert: false, hidden: false, bodyOverflow: '' };
 const isolatedShell = { inert: true, hidden: true, bodyOverflow: 'hidden' };
+// Vite serves sources at their path, so this is the module instance that Modal and the camera frame share.
+const MODAL_STACK_MODULE = '/src/common/components/modals/modalStack.ts';
 
 for (const viewport of viewports.filter(candidate => !candidate.only)) {
   test.describe(`printer camera maximize as a modal at ${viewport.width}px`, () => {
@@ -595,6 +597,81 @@ for (const viewport of viewports.filter(candidate => !candidate.only)) {
         expect(await shellIsolation(page)).toEqual(openShell);
         expect(await scrollOffsets(page)).toEqual(before);
         expect(mock.streamConnections(), 'losing the camera never opens another connection').toBe(1);
+        expect(isolation.violations).toEqual([]);
+      } finally {
+        await mock.close();
+      }
+    });
+
+    test('leaves focus in a modal opened above it, then gives it to the printer once that modal closes', async ({ page, context, browser }) => {
+      test.setTimeout(90_000);
+      const isolation = await isolateCapture(context);
+      const mock = await startCameraMock(browser);
+      try {
+        const cameras = await installCameras(context, mock);
+        const hub = await installPrintersHub(context);
+        await context.addInitScript(() => localStorage.setItem('printerViewMode', 'detailed'));
+        await page.goto('/printers');
+        await page.addStyleTag({ content: '.tsqd-open-btn-container { display: none !important; }' });
+
+        const card = page.locator('article[data-pf-card]').filter({ hasText: 'Atlas' }).first();
+        await card.getByRole('button', { name: 'Show camera preview' }).click();
+        const image = page.getByAltText('Atlas live camera feed');
+        await expect.poll(() => image.evaluate(element => (element as HTMLImageElement).naturalWidth), { message: 'first frame decoded' }).toBeGreaterThan(0);
+        const maximize = card.getByRole('button', { name: 'Maximize camera' });
+        await maximize.scrollIntoViewIfNeeded();
+        if (viewport.touch) await maximize.tap(); else await maximize.click();
+        const overlay = page.getByRole('dialog', { name: 'Atlas camera' });
+        await expect(overlay.getByRole('button', { name: 'Restore camera' })).toBeFocused();
+        const before = await scrollOffsets(page);
+        // Role queries skip aria-hidden content, which the camera becomes once a modal sits above it.
+        const overlayRoot = page.locator('[data-pf-camera-overlay]');
+
+        // Nothing behind the maximized camera can open a Modal, so register a stand-in dialog with the stack Modal uses.
+        await page.evaluate(async (specifier) => {
+          const { registerModalRoot, lockBodyScroll } = await import(/* @vite-ignore */ specifier);
+          const dialog = document.createElement('div');
+          dialog.id = 'stand-in-modal';
+          dialog.setAttribute('role', 'dialog');
+          dialog.setAttribute('aria-modal', 'true');
+          dialog.setAttribute('aria-label', 'Stand-in modal');
+          dialog.tabIndex = -1;
+          const close = document.createElement('button');
+          close.textContent = 'Close';
+          dialog.append(close);
+          document.body.append(dialog);
+          registerModalRoot(dialog);
+          lockBodyScroll();
+          close.focus();
+        }, MODAL_STACK_MODULE);
+        const standInClose = page.locator('#stand-in-modal').getByRole('button', { name: 'Close' });
+        await expect(standInClose).toBeFocused();
+        await expect(overlayRoot, 'the modal on top takes the page over').toHaveAttribute('inert', '');
+
+        await expect.poll(() => hub.isConnected(), { message: 'printers hub connected' }).toBe(true);
+        cameras.unlinkAtlas();
+        hub.emit('camerasupdated', { printerId: 'demo-1', cameraIds: [] });
+
+        await expect(overlayRoot).toHaveCount(0);
+        // The page is aria-hidden while the modal is open, so a role query would not find the message yet.
+        const unavailable = card.locator('[role="status"]').filter({ hasText: 'No linked camera configured' });
+        await expect(unavailable).toBeAttached();
+        await expect(standInClose, 'the modal on top keeps focus while it is open').toBeFocused();
+        await expect(unavailable).not.toBeFocused();
+        expect(await shellIsolation(page)).toEqual(isolatedShell);
+
+        await page.evaluate(async (specifier) => {
+          const { unregisterModalRoot, unlockBodyScroll } = await import(/* @vite-ignore */ specifier);
+          const dialog = document.querySelector<HTMLElement>('#stand-in-modal');
+          if (!dialog) throw new Error('The stand-in modal is gone.');
+          unregisterModalRoot(dialog);
+          dialog.remove();
+          unlockBodyScroll();
+        }, MODAL_STACK_MODULE);
+
+        await expect(unavailable, 'focus lands on the printer, not on the document').toBeFocused();
+        expect(await shellIsolation(page)).toEqual(openShell);
+        expect(await scrollOffsets(page)).toEqual(before);
         expect(isolation.violations).toEqual([]);
       } finally {
         await mock.close();

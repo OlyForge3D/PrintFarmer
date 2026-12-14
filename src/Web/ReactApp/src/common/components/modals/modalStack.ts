@@ -24,6 +24,7 @@ interface ManagedSiblingState {
 }
 
 const modalStack: HTMLElement[] = [];
+const modalStackListeners = new Set<() => void>();
 const managedSiblingState = new Map<HTMLElement, ManagedSiblingState>();
 let bodyScrollLockCount = 0;
 let previousBodyOverflow: string | null = null;
@@ -144,12 +145,19 @@ function applyBackgroundInertState() {
   }
 }
 
+function notifyModalStackListeners() {
+  for (const listener of Array.from(modalStackListeners)) {
+    listener();
+  }
+}
+
 export function registerModalRoot(element: HTMLElement) {
   if (!modalStack.includes(element)) {
     modalStack.push(element);
   }
 
   applyBackgroundInertState();
+  notifyModalStackListeners();
 }
 
 export function unregisterModalRoot(element: HTMLElement) {
@@ -160,10 +168,22 @@ export function unregisterModalRoot(element: HTMLElement) {
 
   restoreSiblingState(element);
   applyBackgroundInertState();
+  notifyModalStackListeners();
 }
 
 export function getActiveModalRoot() {
   return modalStack.at(-1) ?? null;
+}
+
+/**
+ * Calls `listener` after every change to the stack (a modal root registered or unregistered), for code
+ * that has to wait until the modals above it are gone. Returns the function that unsubscribes it.
+ */
+export function subscribeToModalStack(listener: () => void) {
+  modalStackListeners.add(listener);
+  return () => {
+    modalStackListeners.delete(listener);
+  };
 }
 
 export function lockBodyScroll() {

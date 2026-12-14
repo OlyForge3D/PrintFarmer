@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { mdiArrowCollapse, mdiArrowExpand } from '@mdi/js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -156,12 +156,16 @@ describe('PrinterCameraPreview maximize and restore', () => {
     expect(screen.getByAltText('Printer One live camera feed')).toBe(feed);
     expect(feed).toHaveAttribute('src', STREAM_URL);
     expect(within(dialog as HTMLElement).getByText('Printing 42%')).toBe(badge);
-    expect(within(dialog as HTMLElement).getByText('Printer One')).toBeInTheDocument();
+    // A long name wraps to two lines and keeps its full text in a tooltip instead of pushing the controls out.
+    const label = within(dialog as HTMLElement).getByText('Printer One');
+    expect(label).toHaveAttribute('title', 'Printer One');
+    expect(label).toHaveClass('line-clamp-2');
     expect(document.body).toHaveClass(BODY_MODAL_CLASS);
 
     restore();
 
     expect(overlayDialog()).toBeNull();
+    expect(screen.queryByText('Printer One')).toBeNull();
     expect(container).toContainElement(feed);
     expect(screen.getByAltText('Printer One live camera feed')).toBe(feed);
     expect(feed).toHaveAttribute('src', STREAM_URL);
@@ -464,6 +468,74 @@ describe('PrinterCameraPreview maximize and restore', () => {
 
       expect(screen.getByText('No linked camera configured')).toBeInTheDocument();
       expect(document.body).toHaveFocus();
+    });
+
+    describe('while a modal is open above the dialog', () => {
+      const pageWithModals = (openModal: 'first' | 'second' | null, hasMedia: boolean) => (
+        <>
+          <PrinterCameraPreview
+            printerId="printer-1"
+            printerName="Printer One"
+            cameraStreamUrl={hasMedia ? STREAM_URL : null}
+            cameraSnapshotUrl={hasMedia ? SNAPSHOT_URL : null}
+          />
+          <Modal isOpen={openModal === 'first'} onClose={vi.fn()} title="First dialog">
+            <p>First</p>
+          </Modal>
+          <Modal isOpen={openModal === 'second'} onClose={vi.fn()} title="Second dialog">
+            <p>Second</p>
+          </Modal>
+        </>
+      );
+      const noCameraMessage = () =>
+        screen.getByText('No linked camera configured').closest<HTMLElement>('[role="status"]') as HTMLElement;
+      const waitForFocusInside = (dialogName: string) =>
+        waitFor(() => {
+          const dialog = screen.getByRole('dialog', { name: dialogName });
+          expect(dialog).toContainElement(document.activeElement as HTMLElement);
+        });
+
+      it('leaves focus in the modal, then moves it to the replacement message once the modal closes', async () => {
+        const { rerender } = render(pageWithModals(null, true));
+        maximize();
+        rerender(pageWithModals('first', true));
+        await waitForFocusInside('First dialog');
+
+        rerender(pageWithModals('first', false));
+
+        const message = noCameraMessage();
+        expect(overlayDialog()).toBeNull();
+        expect(message).not.toHaveFocus();
+        expect(screen.getByRole('dialog', { name: 'First dialog' })).toContainElement(
+          document.activeElement as HTMLElement
+        );
+        expect(document.body.style.overflow).toBe('hidden');
+
+        // Modal hands focus back to the toggle it was opened from, which went with the media.
+        const focusMessage = vi.spyOn(message, 'focus');
+        rerender(pageWithModals(null, false));
+
+        await waitFor(() => expect(message).toHaveFocus());
+        expect(focusMessage).toHaveBeenCalledWith({ preventScroll: true });
+        expect(document.body.style.overflow).toBe('');
+      });
+
+      it('waits for the last modal when one modal replaces another', async () => {
+        const { rerender } = render(pageWithModals(null, true));
+        maximize();
+        rerender(pageWithModals('first', true));
+        await waitForFocusInside('First dialog');
+        rerender(pageWithModals('first', false));
+        const message = noCameraMessage();
+
+        rerender(pageWithModals('second', false));
+        await waitForFocusInside('Second dialog');
+        expect(message).not.toHaveFocus();
+
+        rerender(pageWithModals(null, false));
+
+        await waitFor(() => expect(message).toHaveFocus());
+      });
     });
   });
 

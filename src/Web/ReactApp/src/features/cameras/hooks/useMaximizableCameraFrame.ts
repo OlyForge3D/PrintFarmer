@@ -2,8 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { RefObject } from 'react';
 import { useModalOpenBodyClass } from '@/common/components/modals/modalBodyClass';
 import {
+  getActiveModalRoot,
   lockBodyScroll,
   registerModalRoot,
+  subscribeToModalStack,
   trapTabWithinModal,
   unlockBodyScroll,
   unregisterModalRoot,
@@ -40,6 +42,40 @@ function hasDialogAbove(overlay: HTMLElement): boolean {
   return index !== -1 && index < dialogs.length - 1;
 }
 
+/** True when focus is on the document itself, where the browser leaves it after its element is removed. */
+function isFocusOnDocument(): boolean {
+  return document.activeElement === null || document.activeElement === document.body;
+}
+
+/**
+ * Runs `callback` on the frame after the last open modal has closed, once the page behind it is interactive
+ * again, and not at all if another modal opens first. Returns the function that cancels it.
+ */
+function afterModalsClose(callback: () => void): () => void {
+  let frame: number | null = null;
+  const cancelFrame = () => {
+    if (frame !== null) {
+      window.cancelAnimationFrame(frame);
+      frame = null;
+    }
+  };
+  const unsubscribe = subscribeToModalStack(() => {
+    cancelFrame();
+    if (getActiveModalRoot()) return;
+
+    frame = window.requestAnimationFrame(() => {
+      frame = null;
+      unsubscribe();
+      callback();
+    });
+  });
+
+  return () => {
+    unsubscribe();
+    cancelFrame();
+  };
+}
+
 /**
  * Maximizes a camera frame to fill the browser tab without restarting its media.
  *
@@ -57,7 +93,8 @@ function hasDialogAbove(overlay: HTMLElement): boolean {
  * focused element when its ancestor is moved, and landing on the control the user just activated
  * (now "Restore") keeps keyboard and screen reader users oriented instead of dropping them on the
  * document or the dialog container. If the media disappears while maximized, the toggle is gone too, so
- * focus goes to `fallbackFocusRef` instead of falling back to the document.
+ * focus goes to `fallbackFocusRef` instead of falling back to the document: at once, or, when a modal
+ * opened above the dialog holds it, as soon as that modal has closed.
  *
  * @param canMaximize - Whether the frame has media to show; it is restored if this turns false.
  */
@@ -105,11 +142,26 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
     // Focus on the document after leaving the dialog was lost with it. The toggle took it back above unless it
     // vanished along with the media, in which case it goes to what replaces the media. Focus anywhere else (a
     // toast, say) stays put.
-    const focusWasLost = document.activeElement === null || document.activeElement === document.body;
-    if (wasMaximizedRef.current && !isMaximized && focusWasLost) {
-      fallbackFocusRef.current?.focus({ preventScroll: true });
+    const focusReplacementIfLost = () => {
+      if (isFocusOnDocument()) {
+        fallbackFocusRef.current?.focus({ preventScroll: true });
+      }
+    };
+
+    let cancelDeferredFocus: (() => void) | undefined;
+    if (wasMaximizedRef.current && !isMaximized) {
+      if (!toggleRef.current && getActiveModalRoot()) {
+        // A modal opened above the dialog owns focus, so it keeps it. When it closes it would hand focus back
+        // to the toggle it was opened from, which went with the media, and focus would fall to the document.
+        // The replacement takes it instead, once the page is interactive again.
+        cancelDeferredFocus = afterModalsClose(focusReplacementIfLost);
+      } else {
+        focusReplacementIfLost();
+      }
     }
     wasMaximizedRef.current = isMaximized;
+
+    return () => cancelDeferredFocus?.();
   }, [isMaximized, frameHost]);
 
   // Declared after the effect above on purpose. Maximizing: the toggle takes focus in the overlay first, then

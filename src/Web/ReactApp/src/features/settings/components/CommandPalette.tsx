@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { ArrowRightIcon, CloseIcon, SearchIcon } from '@/common/components/icons/MdiIcons';
+import { lockBodyScroll, unlockBodyScroll } from '@/common/components/modals/modalStack';
 import { Button, Input } from '@/common/components/ui';
 import { commandPaletteShortcutLabel } from '@/features/settings/components/commandPaletteShortcut';
 import { HighlightedFuzzyText } from '@/features/settings/components/HighlightedFuzzyText';
@@ -125,11 +126,9 @@ export function CommandPalette({ isOpen, items, onClose, onSelect }: CommandPale
       return undefined;
     }
 
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
+    // Shared with Modal and the maximized camera, so overlapping locks cannot leave the page stuck hidden.
+    lockBodyScroll();
+    return unlockBodyScroll;
   }, [isRendered]);
 
   useEffect(() => {

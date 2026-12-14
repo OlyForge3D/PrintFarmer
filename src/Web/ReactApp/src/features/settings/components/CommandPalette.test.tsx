@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { lockBodyScroll, unlockBodyScroll } from '@/common/components/modals/modalStack';
 import { CommandPalette } from '@/features/settings/components/CommandPalette';
 import type { SettingsCommandItem } from '@/features/settings/settings-navigation';
 
@@ -136,5 +137,24 @@ describe('CommandPalette', () => {
     );
 
     expect(screen.getByText('↑↓ navigate · ↵ open · esc close')).toBeInTheDocument();
+  });
+
+  it('shares the body scroll lock, so another overlay closing first neither unlocks the page nor leaves it stuck', () => {
+    // A maximized camera or a Modal already holds the lock when the palette opens over it.
+    lockBodyScroll();
+    const { unmount } = render(
+      <CommandPalette
+        isOpen
+        items={items}
+        onClose={vi.fn()}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    unlockBodyScroll();
+    expect(document.body.style.overflow).toBe('hidden');
+
+    unmount();
+    expect(document.body.style.overflow).toBe('');
   });
 });

@@ -431,7 +431,9 @@ camera connection. It does not use the browser's full-screen mode.
   back to the button.
 - If the camera is unlinked or loses its media while expanded, the view closes
   by itself and keyboard focus moves to the status message that replaces the
-  camera in the card instead of falling back to the top of the page.
+  camera in the card instead of falling back to the top of the page. If
+  another dialog is open above the camera at that moment, that dialog keeps
+  focus, and the status message takes it when the dialog closes.
 - The button only appears when the printer has a camera stream or snapshot the
   preview can show. A printer with no camera, or only a stream format that
   cannot be embedded, does not show it.
