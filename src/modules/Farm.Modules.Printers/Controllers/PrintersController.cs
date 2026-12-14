@@ -3370,7 +3370,11 @@ public partial class PrintersController(
 
         OperatorControlResult result = await operatorControls.ExecuteAsync(User, printerId, operation, ct);
         _telemetryService.RecordPrinterOperation(telemetryOperation, printerId.ToString(), result.Accepted);
-        var response = new CommandResult(result.Accepted, result.Message) { WarningCode = result.WarningCode };
+        var response = new CommandResult(result.Accepted, result.Message)
+        {
+            WarningCode = result.WarningCode,
+            PrinterName = result.PrinterName,
+        };
         return result.StatusCode switch
         {
             200 => response,

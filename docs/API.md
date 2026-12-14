@@ -170,7 +170,9 @@ Check the printer before retrying. Never replay on reconnect.
 If the backend accepts Cancel or Abort while a Start is still in flight,
 `200` and `success: true` still acknowledge the request. The additional
 `warningCode: "start_in_progress"` distinguishes this race from ordinary
-acceptance. Show the named warning, for example: "Workshop accepted Cancel,
+acceptance. Single-control responses include `printerName` on this warning.
+Use that name, not a cached job assignment; if unavailable, use "The printer".
+Show the named warning, for example: "Workshop accepted Cancel,
 but a print may still start. Check the printer." The job remains assigned
 until observation resolves the outcome. Bulk cancel counts the acceptance
 and includes `itemId`, `warningCode` and `message` in `warnings` for that item.

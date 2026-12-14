@@ -506,6 +506,14 @@ public sealed class PrinterReadAuthorizationTests : IAsyncLifetime, IDisposable
         else
         {
             result.GetProperty("success").GetBoolean().Should().Be(accepted);
+            if (accepted)
+            {
+                result.GetProperty("printerName").GetString().Should().Be("Restricted read printer");
+            }
+            else
+            {
+                result.TryGetProperty("printerName", out _).Should().BeFalse();
+            }
         }
 
         if (accepted)

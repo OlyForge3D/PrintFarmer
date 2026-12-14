@@ -1453,7 +1453,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
                 await barrier.arriveAndWait()
                 body = TestJSON.commandSuccess
             case "\(path)/cancel":
-                body = #"{"success":true,"warningCode":"start_in_progress","message":"Accepted"}"#
+                body = #"{"success":true,"warningCode":"start_in_progress","printerName":"Workshop","message":"Accepted"}"#
             case path:
                 body = printer
             default:

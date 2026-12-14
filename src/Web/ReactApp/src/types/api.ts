@@ -2797,6 +2797,7 @@ export interface CommandResult {
   error?: string;
   message?: string;
   warningCode?: string;
+  printerName?: string;
 }
 
 export interface ActiveJobCommandResult extends CommandResult {

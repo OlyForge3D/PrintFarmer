@@ -12,7 +12,7 @@ using BackendControlPayload = Farm.Infrastructure.Services.Queue.BackendControlC
 namespace Farm.Infrastructure.Services.Queue;
 
 /// <summary>A backend acknowledgement describes delivery, not physical completion.</summary>
-public sealed record OperatorControlResult(int StatusCode, string Message, string? WarningCode = null)
+public sealed record OperatorControlResult(int StatusCode, string Message, string? WarningCode = null, string? PrinterName = null)
 {
     public bool Accepted => StatusCode == 200;
 }
@@ -191,7 +191,8 @@ public sealed class OperatorPrintControlService(
         return outcome.Status switch
         {
             BackendControlStatus.Accepted when startInProgress => new(
-                200, $"{printer.Name} accepted {operation}, but a print may still start. Check the printer.", "start_in_progress"),
+                200, $"{printer.Name} accepted {operation}, but a print may still start. Check the printer.",
+                "start_in_progress", printer.Name),
             BackendControlStatus.Accepted => new(
                 200,
                 $"{printer.Name}: {action} accepted; physical completion is not confirmed."),

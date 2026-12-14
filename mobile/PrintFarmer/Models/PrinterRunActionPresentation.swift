@@ -89,11 +89,15 @@ struct PrintControlFeedback<Kind: PrintControlKind> {
     let hasStartWarning: Bool
     let message: String
 
+    private static func displayName(_ value: String?) -> String? {
+        guard let name = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty, UUID(uuidString: name) == nil else { return nil }
+        return name
+    }
+
     init(_ kind: Kind, printerName: String?, result: Result<CommandResult, Error>) {
         self.kind = kind
-        let name = printerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let hasName = !name.isEmpty && UUID(uuidString: name) == nil
-        let printer = hasName ? name : "the printer"
+        let printer = Self.displayName(printerName) ?? "the printer"
         let action = kind.requestName
         let rejected = "The \(action) request was rejected on \(printer). Check the printer before retrying."
         switch result {
@@ -101,7 +105,8 @@ struct PrintControlFeedback<Kind: PrintControlKind> {
             accepted = response.success
             hasStartWarning = response.success && kind.supportsStartWarning && response.warningCode == "start_in_progress"
             if hasStartWarning {
-                let subject = hasName ? name : "The printer"
+                // A job may have changed printers since this screen loaded.
+                let subject = Self.displayName(response.printerName) ?? "The printer"
                 message = "\(subject) accepted \(kind.requestTitle), but a print may still start. Check the printer."
             } else {
                 message = response.success
