@@ -572,8 +572,12 @@ for (const viewport of viewports.filter(candidate => !candidate.only)) {
         await expect.poll(() => image.evaluate(element => (element as HTMLImageElement).naturalWidth), { message: 'first frame decoded' }).toBeGreaterThan(0);
         const maximize = card.getByRole('button', { name: 'Maximize camera' });
         await maximize.scrollIntoViewIfNeeded();
-        // Keyboard users are the ones who need to be told where focus went.
+        // Keyboard users are the ones who need to be told where focus went. Browsers draw focus rings only for
+        // focus that follows keyboard use, so reach the button with real Shift+Tab and Tab presses.
         await maximize.focus();
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect(maximize).toBeFocused();
         await page.keyboard.press('Enter');
         const overlay = page.getByRole('dialog', { name: 'Atlas camera' });
         await expect(overlay.getByRole('button', { name: 'Restore camera' })).toBeFocused();
