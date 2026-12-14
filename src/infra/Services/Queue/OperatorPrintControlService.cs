@@ -1,5 +1,6 @@
 ﻿using System.Security.Claims;
 using System.Text.Json;
+using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Security;
@@ -38,7 +39,7 @@ public sealed class OperatorPrintControlService(
         Guid? printerId = await ResolveJobPrinterAsync(jobId, ct);
         if (printerId is null)
         {
-            if (!PrintFarmerPermissions.HasPermission(user, queuePermission))
+            if (!await CanEditWaitingJobAsync(user, jobId, operation, queuePermission, ct))
             {
                 return new(403, "Queue permission required.");
             }
@@ -49,6 +50,44 @@ public sealed class OperatorPrintControlService(
         }
 
         return await ExecuteAsync(user, printerId.Value, operation, ct, jobId);
+    }
+
+    public async Task<bool> CanEditWaitingJobAsync(
+        ClaimsPrincipal user, Guid jobId, BackendControlOperation operation, string queuePermission, CancellationToken ct)
+    {
+        if (PrintFarmerPermissions.HasPermission(user, queuePermission))
+        {
+            return true;
+        }
+
+        await AuditDenialAsync(user, null, jobId, operation, "permission_denied", ct);
+        return false;
+    }
+
+    public async Task<bool> CanControlPrinterAsync(
+        ClaimsPrincipal user, Guid printerId, Guid? requestedJobId, BackendControlOperation operation, CancellationToken ct)
+    {
+        // Exchange tokens have scoped grants but not the owner's role claims.
+        bool allowed = user.HasClaim(DesktopScopeClaims.TokenUse, DesktopScopeClaims.DesktopExchangeTokenUse)
+            ? await access.CanActorAccessPrinterAsync(QueueActorIdentity.Resolve(user), printerId, PrinterGroupAccessLevel.Submit, ct)
+            : await access.CanAccessPrinterAsync(user, printerId, PrinterGroupAccessLevel.View, ct);
+        if (!allowed)
+        {
+            await AuditDenialAsync(user, printerId, requestedJobId, operation, "printer_not_found", ct);
+        }
+
+        return allowed;
+    }
+
+    private async Task AuditDenialAsync(
+        ClaimsPrincipal user, Guid? printerId, Guid? jobId, BackendControlOperation operation, string reason, CancellationToken ct)
+    {
+        await using AppDbContext db = await contexts.CreateDbContextAsync(ct);
+        QueueAuditWriter.Add(db, QueueActorIdentity.Resolve(user), QueueAuditOperations.PhysicalControl,
+            QueueAuditOutcomes.Denied, printerId.HasValue ? nameof(Printer) : nameof(PrintJob),
+            resourceId: printerId ?? jobId, printerId: printerId, printJobId: jobId, reasonCode: reason,
+            detail: new { operation = operation.ToString().ToLowerInvariant() }, timeProvider: _clock);
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<Guid?> ResolveJobPrinterAsync(Guid jobId, CancellationToken ct)
@@ -71,7 +110,7 @@ public sealed class OperatorPrintControlService(
     public async Task<OperatorControlResult> ExecuteAsync(
         ClaimsPrincipal user, Guid printerId, BackendControlOperation operation, CancellationToken ct, Guid? requestedJobId = null)
     {
-        if (!await access.CanAccessPrinterAsync(user, printerId, PrinterGroupAccessLevel.View, ct))
+        if (!await CanControlPrinterAsync(user, printerId, requestedJobId, operation, ct))
         {
             return new(404, "Printer not found.");
         }
@@ -119,13 +158,25 @@ public sealed class OperatorPrintControlService(
                 await RecordAsync(printerId, printer.ConfigurationRevision, operation, actor, requestedJobId, target, outcome, settlement.Token);
             }
         }
-        catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or OperationCanceledException)
+        catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or OperationCanceledException or InvalidOperationException)
         {
             logger.LogError(ex, "Failed to reconcile {Operation} on printer {PrinterId} after {Status}; do not resend",
                 operation, printerId, outcome.Status);
+            if (outcome.Status == BackendControlStatus.Accepted)
+            {
+                outcome = BackendControlOutcome.Unknown("Could not reconcile the backend response.");
+            }
         }
 
-        ct.ThrowIfCancellationRequested();
+        if (requestedJobId.HasValue && ct.IsCancellationRequested)
+        {
+            outcome = BackendControlOutcome.Unknown("Client disconnected during print control.");
+        }
+        else
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+
         string action = operation switch
         {
             BackendControlOperation.EmergencyStop => "emergency stop",

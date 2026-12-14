@@ -156,12 +156,15 @@ the account.
 and its alias `/stop` target the selected printer directly. Sign-in and
 printer visibility are required, including for Out of Service printers.
 Interactive users need no additional role, queue grant or Submit access.
-API keys retain their route scopes. A hidden or missing printer returns `404`.
+API keys retain their route scopes. Desktop exchange tokens also require
+Submit access for the key owner or an active farm-admin role in the database,
+including for bulk cancel. A hidden or missing printer returns `404`.
 
 The backend gets one request with a 20-second deadline. A `200` command
 result such as `{ "success": true, "message": "Workshop: cancellation accepted; physical completion is not confirmed." }`
 reports acceptance, not a physical observation. `502` indicates rejection;
 `503`, a timeout or a lost response means the action may have happened.
+This includes a failure to record the result after sending the command.
 Check the printer before retrying. Never replay on reconnect.
 
 The same delivery rules apply to active `POST /api/job-queue/{id}/cancel`

@@ -160,42 +160,6 @@ public interface IPrintJobManagementService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Pause a printing job
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    Task<QueuedPrintJobDto> PauseJobAsync(
-        string jobId,
-        string userId,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>Queues a durable pause command after enforcing the public job ETag.</summary>
-    Task<QueuedPrintJobDto> PauseJobAsync(
-        string jobId,
-        string userId,
-        string? ifMatchJobRowVersion,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Resume a paused job
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    Task<QueuedPrintJobDto> ResumeJobAsync(
-        string jobId,
-        string userId,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>Queues a durable resume command after enforcing the public job ETag.</summary>
-    Task<QueuedPrintJobDto> ResumeJobAsync(
-        string jobId,
-        string userId,
-        string? ifMatchJobRowVersion,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
     /// Dispatch a queued/assigned job to its printer to start printing
     /// </summary>
     /// <param name="jobId">The unique identifier of the print job.</param>
@@ -244,56 +208,8 @@ public interface IPrintJobManagementService
         FilamentOverrideAuthorization filamentOverride,
         CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Cancel a job (remove from queue or stop printing)
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    Task CancelJobAsync(
-        string jobId,
-        string userId,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Cancel a job, enforcing a caller-supplied <c>If-Match</c> revision.
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user.</param>
-    /// <param name="ifMatchJobRowVersion">Base-64 job ETag; <see langword="null"/> for trusted internal callers.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    Task CancelJobAsync(
-        string jobId,
-        string userId,
-        string? ifMatchJobRowVersion,
-        CancellationToken cancellationToken = default);
-
     /// <summary>Cancel a queue entry only. Never enqueue a hardware command if it started concurrently.</summary>
     Task CancelWaitingJobAsync(
-        string jobId,
-        string userId,
-        string? ifMatchJobRowVersion,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Abort the current print attempt but keep the job in the queue.
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    Task AbortPrintAsync(
-        string jobId,
-        string userId,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Abort the current print attempt, enforcing a caller-supplied <c>If-Match</c> revision.
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user.</param>
-    /// <param name="ifMatchJobRowVersion">Base-64 job ETag; <see langword="null"/> for trusted internal callers.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    Task AbortPrintAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,

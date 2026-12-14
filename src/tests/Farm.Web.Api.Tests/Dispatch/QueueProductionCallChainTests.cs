@@ -1336,6 +1336,53 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData(true)]
     [InlineData(false)]
     [Trait("Category", "DbHeavy")]
+    public async Task OperatorAbort_DisconnectOrFailedBookkeepingAfterSend_ReturnsNamedUnknownWithoutReplay(bool disconnect)
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: true);
+        DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        (await claims.RecordBackendAcceptedAsync(claim.Attempt!.Id, "exact-print")).Should().BeTrue();
+        string printerName = await db.Printers.Where(p => p.Id == fixture.PrinterId).Select(p => p.Name).SingleAsync();
+        using var request = new CancellationTokenSource();
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                if (disconnect)
+                {
+                    request.Cancel();
+                }
+            })
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+        var allocator = new Mock<IDbOutboxSequenceAllocator>();
+        allocator.Setup(a => a.AllocateAsync(It.IsAny<AppDbContext>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DbUpdateException("Bookkeeping unavailable"));
+        JobQueueController controller = CreateJobQueueController(
+            CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+            controls: CreateOperatorControls(fixture.PrinterId, printers.Object, new ManualTimeProvider(),
+                disconnect ? null : allocator.Object));
+        controller.HttpContext.RequestAborted = request.Token;
+
+        ObjectResult response = (await controller.AbortPrintAsync(fixture.JobId)).Should().BeAssignableTo<ObjectResult>().Subject;
+
+        response.StatusCode.Should().Be(503);
+        ReadResponseProperty(response, "status").Should().Be("unknown");
+        ReadResponseProperty(response, "message").Should().Contain(printerName).And.Contain("abort");
+        printers.Verify(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+        if (!disconnect)
+        {
+            allocator.Verify(a => a.AllocateAsync(It.IsAny<AppDbContext>(), It.IsAny<CancellationToken>()), Times.Once);
+            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Printing);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "DbHeavy")]
     public async Task OperatorCancel_UnsettledStart_ReconcilesFromExactHistoryWithoutAnotherSend(bool accepted)
     {
         await using AppDbContext db = CreateContext();
@@ -8835,7 +8882,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             DispatchTestDoubles.TelemetryFreshnessPolicy(),
             DispatchTestDoubles.ValidByteIntegrityVerifier());
 
-    private OperatorPrintControlService CreateOperatorControls(Guid printerId, IPrintersService printers, TimeProvider clock)
+    private OperatorPrintControlService CreateOperatorControls(
+        Guid printerId, IPrintersService printers, TimeProvider clock, IDbOutboxSequenceAllocator? allocator = null)
     {
         var access = new Mock<IQueueResourceAuthorizationService>();
         access.Setup(a => a.CanAccessPrinterAsync(
@@ -8844,7 +8892,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         var contexts = new Mock<IDbContextFactory<AppDbContext>>();
         contexts.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => CreateContext());
         return new OperatorPrintControlService(
-            contexts.Object, printers, access.Object, new DbOutboxSequenceAllocator(), NullLogger<OperatorPrintControlService>.Instance, clock);
+            contexts.Object, printers, access.Object, allocator ?? new DbOutboxSequenceAllocator(), NullLogger<OperatorPrintControlService>.Instance, clock);
     }
 
     // Existing durable rows still need to be drained safely after an upgrade.

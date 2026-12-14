@@ -675,7 +675,8 @@ public class JobQueueAnalyticsController(
 
                 if (await operatorControls.ResolveJobPrinterAsync(id, cancellationToken) is Guid printerId)
                 {
-                    if (!await resourceAuthorization.CanAccessPrinterAsync(User, printerId, PrinterGroupAccessLevel.View, cancellationToken))
+                    if (!await operatorControls.CanControlPrinterAsync(
+                            User, printerId, id, BackendControlOperation.Cancel, cancellationToken))
                     {
                         return NotFound(new { error = "printer_not_found" });
                     }
@@ -688,7 +689,8 @@ public class JobQueueAnalyticsController(
                     continue;
                 }
 
-                if (!PrintFarmerPermissions.HasPermission(User, PrintFarmerPermissions.Queue.Cancel))
+                if (!await operatorControls.CanEditWaitingJobAsync(
+                        User, id, BackendControlOperation.Cancel, PrintFarmerPermissions.Queue.Cancel, cancellationToken))
                 {
                     return StatusCode(403, new { code = "permission_denied" });
                 }

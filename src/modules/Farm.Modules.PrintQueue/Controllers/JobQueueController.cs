@@ -827,7 +827,8 @@ public class JobQueueController(
 
             if (queueOnly)
             {
-                if (!PrintFarmerPermissions.HasPermission(User, PrintFarmerPermissions.Queue.Cancel))
+                if (!await operatorControls.CanEditWaitingJobAsync(
+                        User, id, BackendControlOperation.Cancel, PrintFarmerPermissions.Queue.Cancel, HttpContext.RequestAborted))
                 {
                     return StatusCode(403, new { code = "permission_denied" });
                 }
@@ -905,6 +906,10 @@ public class JobQueueController(
                 ?? throw new InvalidOperationException("Abort requires an active print.");
             telemetryService.RecordPrinterOperation("abort", id.ToString(), result.Accepted);
             return result.ToJobResponse(id);
+        }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

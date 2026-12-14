@@ -344,21 +344,31 @@ public sealed class BackendControlCommandConsumerService(
             .FirstOrDefaultAsync(candidate => candidate.Id == payload.JobId, ct);
         PrinterDispatchState? dispatchState = await db.PrinterDispatchStates
             .FirstOrDefaultAsync(candidate => candidate.PrinterId == payload.PrinterId, ct);
-        if (command is null ||
-            command.Status != QueueOutboxEventStatus.Processing ||
-            job is null ||
-            dispatchState is null)
+        if (command is null || command.Status != QueueOutboxEventStatus.Processing)
         {
             return;
         }
 
-        if (!payload.AttemptId.HasValue ||
+        if (job is null || dispatchState is null ||
+            !payload.AttemptId.HasValue ||
             dispatchState.ActiveJobId != payload.JobId ||
             dispatchState.ActiveDispatchAttemptId != payload.AttemptId ||
             !MatchesControlOwner(dispatchState, command, payload) ||
             job.AssignedPrinterId != payload.PrinterId ||
             !job.Status.OccupiesPrinter())
         {
+            if (command.EventType == ObservationEventType)
+            {
+                SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
+                await db.SaveChangesAsync(ct);
+                return;
+            }
+
+            if (job is null || dispatchState is null)
+            {
+                return;
+            }
+
             if (dispatchState.PhysicalControlCommandId == command.Id &&
                 dispatchState.PhysicalControlAttemptId == payload.AttemptId)
             {
@@ -522,6 +532,13 @@ public sealed class BackendControlCommandConsumerService(
 
         PrinterDispatchState? dispatchState = await db.PrinterDispatchStates
             .FirstOrDefaultAsync(candidate => candidate.PrinterId == payload.PrinterId, ct);
+        if (ObservationLostFence(command, dispatchState))
+        {
+            SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
+            await db.SaveChangesAsync(ct);
+            return;
+        }
+
         if (dispatchState?.PhysicalControlCommandId == commandId &&
             dispatchState.PhysicalControlAttemptId == payload.AttemptId)
         {
@@ -597,6 +614,13 @@ public sealed class BackendControlCommandConsumerService(
         bool firstUnknown = command.FailureCode != "backend_control_unknown";
         PrinterDispatchState? dispatchState = await db.PrinterDispatchStates
             .FirstOrDefaultAsync(candidate => candidate.PrinterId == command.PrinterId, ct);
+        if (ObservationLostFence(command, dispatchState))
+        {
+            SupersedeObservation(command, now);
+            await db.SaveChangesAsync(ct);
+            return;
+        }
+
         if (dispatchState?.PhysicalControlCommandId == commandId)
         {
             dispatchState.PhysicalControlRequiresReconciliation = true;
@@ -666,7 +690,6 @@ public sealed class BackendControlCommandConsumerService(
         {
             AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             QueueDispatchOutbox? command = await db.QueueDispatchOutbox
-                .AsNoTracking()
                 .FirstOrDefaultAsync(candidate => candidate.Id == commandId, ct);
             if (command is null || command.Status != QueueOutboxEventStatus.Processing)
             {
@@ -682,8 +705,6 @@ public sealed class BackendControlCommandConsumerService(
             }
             catch (JsonException exception)
             {
-                command = await db.QueueDispatchOutbox
-                    .FirstAsync(candidate => candidate.Id == commandId, ct);
                 command.Status = QueueOutboxEventStatus.DeadLettered;
                 command.FailureCode = "invalid_control_command";
                 command.LastError = exception.Message;
@@ -701,6 +722,13 @@ public sealed class BackendControlCommandConsumerService(
                 state.ActiveDispatchAttemptId != payload.AttemptId ||
                 !MatchesControlOwner(state, command, payload))
             {
+                if (command.EventType == ObservationEventType)
+                {
+                    SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
+                    await db.SaveChangesAsync(ct);
+                    return;
+                }
+
                 await ApplyRejectedAsync(
                     commandId,
                     payload,
@@ -901,6 +929,21 @@ public sealed class BackendControlCommandConsumerService(
         state.AcknowledgedJobRowVersion = null;
         state.AcknowledgedQueueRevision = null;
         state.AcknowledgedPrinterConfigRevision = null;
+    }
+
+    // Recheck the receipt after backend reads: the attempt may have ended during I/O.
+    private static bool ObservationLostFence(QueueDispatchOutbox command, PrinterDispatchState? state) =>
+        command.EventType == ObservationEventType &&
+        (state is null || state.ActiveJobId != command.AggregateId || state.ActiveDispatchAttemptId != command.AttemptId);
+
+    // Losing the observation fence says nothing about the outcome of the physical command.
+    internal static void SupersedeObservation(QueueDispatchOutbox observation, DateTime now)
+    {
+        observation.Status = QueueOutboxEventStatus.DeadLettered;
+        observation.FailureCode = "observation_superseded";
+        observation.LastError = "The dispatch attempt is no longer active; observation ended.";
+        observation.CompletedAtUtc = now;
+        observation.RetryAfterUtc = null;
     }
 
     private static bool MatchesControlOwner(PrinterDispatchState state, QueueDispatchOutbox command, BackendControlPayload payload) =>

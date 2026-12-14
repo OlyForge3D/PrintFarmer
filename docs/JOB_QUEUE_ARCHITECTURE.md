@@ -214,8 +214,9 @@ filament sufficiency, current revisions, and exact urgent-first bed-clear
 acknowledgement are fail-closed gates. Unknown backend outcomes retain the
 exclusive lease until reconciliation. Raw G-code, MMU, upload and waiting-job
 edits retain their permission and resource checks. Interactive print controls
-require sign-in and printer visibility, not Submit or a queue grant; API key
-scopes still apply. Idle manual controls acquire a database physical-I/O
+require sign-in and printer visibility, not Submit or a queue grant. Desktop
+exchange tokens retain both route scopes and the owner's Submit or farm-admin
+access check. Idle manual controls acquire a database physical-I/O
 barrier. No later dispatch may
 claim the printer while that barrier is held. Direct manual-motion uncertainty
 uses the release rules below, not print-start reconciliation.
@@ -685,8 +686,11 @@ without queue admission. The job snapshot limits bookkeeping, not delivery.
 Record accepted transitions only for matching ownership; a rejection leaves
 the job unchanged. On an unknown response or unsettled start, persist an
 observation, not a sendable command. The consumer checks status or exact
-history without replay. Legacy commands already queued retain their original
-fences. Unleased active jobs can receive synthetic ownership after delivery.
+history without replay. If recovery or a newer attempt ends ownership, the
+observation closes as `observation_superseded`, not a printer rejection.
+Legacy commands already queued retain their original fences; the public job
+management service no longer exposes those enqueue methods. Unleased active
+jobs can receive synthetic ownership after delivery.
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to
 UID-only history endpoints.

@@ -58,9 +58,20 @@ public class CorsStartupTests
     }
 
     [Fact]
+    public void WaitingJobCancellation_PreflightAllowsQueueOnlyWithRevision()
+    {
+        HttpResponse response = EvaluateRequest(BuildIsolatedPolicy(), "http://localhost:3000", preflight: true);
+
+        string[] headers = response.Headers.AccessControlAllowHeaders.ToString().Split(',', StringSplitOptions.TrimEntries);
+        Assert.Contains("If-Match", headers, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("X-Queue-Only", headers, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("POST", response.Headers.AccessControlAllowMethods.ToString().Split(','));
+    }
+
+    [Fact]
     public void AllowedOriginActualResponse_ExposesPaginationHeaderWithCredentials()
     {
-        HttpResponse response = EvaluateActualRequest(BuildIsolatedPolicy(), "http://localhost:3000");
+        HttpResponse response = EvaluateRequest(BuildIsolatedPolicy(), "http://localhost:3000");
 
         Assert.Equal("http://localhost:3000", response.Headers.AccessControlAllowOrigin.ToString());
         Assert.Equal("true", response.Headers.AccessControlAllowCredentials.ToString());
@@ -74,7 +85,7 @@ public class CorsStartupTests
     [Fact]
     public void DisallowedOriginActualResponse_ReceivesNoCorsHeaders()
     {
-        HttpResponse response = EvaluateActualRequest(BuildIsolatedPolicy(), "https://attacker.example");
+        HttpResponse response = EvaluateRequest(BuildIsolatedPolicy(), "https://attacker.example");
 
         Assert.False(response.Headers.ContainsKey(HeaderNames.AccessControlAllowOrigin));
         Assert.False(response.Headers.ContainsKey(HeaderNames.AccessControlAllowCredentials));
@@ -98,7 +109,7 @@ public class CorsStartupTests
         return builder.Build();
     }
 
-    private static HttpResponse EvaluateActualRequest(CorsPolicy policy, string origin)
+    private static HttpResponse EvaluateRequest(CorsPolicy policy, string origin, bool preflight = false)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -107,8 +118,13 @@ public class CorsStartupTests
         ICorsService corsService = provider.GetRequiredService<ICorsService>();
 
         var context = new DefaultHttpContext();
-        context.Request.Method = HttpMethods.Get;
+        context.Request.Method = preflight ? HttpMethods.Options : HttpMethods.Get;
         context.Request.Headers.Origin = origin;
+        if (preflight)
+        {
+            context.Request.Headers.AccessControlRequestMethod = "POST";
+            context.Request.Headers.AccessControlRequestHeaders = "authorization,if-match,x-queue-only";
+        }
         CorsResult result = corsService.EvaluatePolicy(context, policy);
         corsService.ApplyResult(result, context.Response);
         return context.Response;
