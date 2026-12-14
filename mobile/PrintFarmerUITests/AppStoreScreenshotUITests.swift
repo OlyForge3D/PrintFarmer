@@ -1057,6 +1057,28 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     }
 
     func testQueueHeadersAtLargestText() throws {
+        func recentFailureHeights() throws -> (CGFloat, CGFloat, CGFloat) {
+            let list = app.descendants(matching: .any)["jobList.root"]
+            try require(list)
+            let header = app.descendants(matching: .any)["jobList.section.recent-failures"]
+            let retry = app.buttons["job.retry.30000000-0003-0000-0000-000000000009"]
+            for _ in 0..<12 where !retry.isHittable { list.swipeUp() }
+            try require(retry)
+            let retryText = retry.staticTexts["Retry"]
+            try require(retryText)
+            let retryHeight = retryText.frame.height
+            for _ in 0..<12 where !header.isHittable { list.swipeDown() }
+            try require(header)
+            let title = header.staticTexts["Recent failures"]
+            let count = header.staticTexts["1"]
+            try require(title)
+            try require(count)
+            return (title.frame.height, count.frame.height, retryHeight)
+        }
+
+        try tapRequired(shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8))
+        let normalHeights = try recentFailureHeights()
+
         try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
         try tapRequired(shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8))
         try require(app.descendants(matching: .any)["jobList.section.printing"])
@@ -1078,6 +1100,10 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertTrue(retry.isHittable)
         XCTAssertGreaterThanOrEqual(retry.frame.width, 44)
         XCTAssertGreaterThan(retry.frame.height, 44)
+        let heights = try recentFailureHeights()
+        XCTAssertGreaterThan(heights.0, normalHeights.0)
+        XCTAssertGreaterThan(heights.1, normalHeights.1)
+        XCTAssertGreaterThan(heights.2, normalHeights.2)
         let history = app.buttons["jobList.history.open"]
         for _ in 0..<8 where !history.isHittable {
             list.swipeDown()

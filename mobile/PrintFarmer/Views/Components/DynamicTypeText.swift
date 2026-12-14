@@ -6,6 +6,7 @@ struct DynamicTypeText: UIViewRepresentable {
     var weight: UIFont.Weight = .regular
     var textColor: UIColor = .label
     var alignment: NSTextAlignment = .natural
+    var textStyle: UIFont.TextStyle = .body
 
     func makeUIView(context: Context) -> UILabel {
         let label = UILabel()
@@ -21,8 +22,12 @@ struct DynamicTypeText: UIViewRepresentable {
         label.accessibilityLabel = text
         label.textColor = textColor
         label.textAlignment = alignment
-        label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
-            for: UIFont.systemFont(ofSize: 17, weight: weight),
+        let baseSize = UIFontDescriptor.preferredFontDescriptor(
+            withTextStyle: textStyle,
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
+        ).pointSize
+        label.font = UIFontMetrics(forTextStyle: textStyle).scaledFont(
+            for: UIFont.systemFont(ofSize: baseSize, weight: weight),
             compatibleWith: label.traitCollection
         )
     }
