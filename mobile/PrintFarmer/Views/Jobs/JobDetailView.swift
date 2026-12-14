@@ -31,9 +31,9 @@ struct JobDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle(dynamicTypeSize.isAccessibilitySize ? "" : readableJobName(viewModel.job?.name ?? "Job"))
+        .navigationTitle(viewModel.job == nil ? "Job" : "")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .inline : .large)
+        .navigationBarTitleDisplayMode(.inline)
         #endif
         .refreshable {
             await viewModel.loadJob()
@@ -82,13 +82,11 @@ struct JobDetailView: View {
     private func jobContent(_ job: PrintJob) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if dynamicTypeSize.isAccessibilitySize {
-                    Text(readableJobName(job.name))
-                        .font(.largeTitle.bold())
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("job.detail.title")
-                }
+                Text(readableJobName(job.name))
+                    .font(.largeTitle.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("job.detail.title")
                 // Thumbnail
                 thumbnailSection(job)
 

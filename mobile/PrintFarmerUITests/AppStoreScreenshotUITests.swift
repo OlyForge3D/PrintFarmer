@@ -1565,8 +1565,15 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try require(job)
         try capture("17-job-history")
         try tapRequired(job)
-        try require(app.scrollViews["job.detail.scroll"])
+        let detail = app.scrollViews["job.detail.scroll"]
+        try require(detail)
+        let title = detail.staticTexts["job.detail.title"]
+        try require(title)
+        XCTAssertEqual(title.label, "benchy calibration, G-code file")
+        XCTAssertTrue(detail.frame.contains(title.frame), "The complete job title must be visible in the scroll content.")
         try capture("18-job-detail")
+        XCTAssertTrue(title.exists, "The same content title must remain after live text-size changes.")
+        XCTAssertTrue(detail.frame.contains(title.frame))
     }
 
     func testJobHistoryNavigationAndReopening() throws {
