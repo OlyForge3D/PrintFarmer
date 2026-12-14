@@ -19,7 +19,7 @@ const objects: PrintJobObjectDto[] = [
   return { name, isCurrent: i === 0, isExcluded: i === 3, center: { x, y }, polygon: box(x - w / 2, y - h / 2, w, h) };
 });
 const plate: PrintJobObjectListDto = {
-  printerId: printer.id, jobName: printer.fileName, objects,
+  printerId: printer.id, jobName: printer.fileName, runId: '49551fba-156e-4d34-bfa0-38fd83fad64e', jobStartTime: 100, objects,
   printableArea: { source: 'PrintableArea', polygon: box(0, 0, 300, 300) },
 };
 
@@ -60,7 +60,7 @@ test('confirmed skip posts the full name once and reflects the accepted skip on 
   await expect(page.getByTestId('skip-object-counts')).toHaveText('8 objects · 2 skipped');
   await open.click();
   await expect(row).toHaveAttribute('aria-disabled', 'true');
-  expect(writes).toEqual([{ name: target.name }]);
+  expect(writes).toEqual([{ name: target.name, jobName: data.jobName, runId: data.runId, jobStartTime: 100 }]);
 });
 
 for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 }]) {
@@ -90,17 +90,17 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
       await expect(confirm).toBeInViewport();
       await capture(page, info, 'selected');
       const move = (currentObject: string, excludedObjects = ['rear_bracket']) =>
-        hub.emit('printobjectsupdated', { printerId: printer.id, jobName: plate.jobName, currentObject, excludedObjects });
+        hub.emit('printobjectsupdated', { printerId: printer.id, jobName: plate.jobName, runId: plate.runId, jobStartTime: 100, currentObject, excludedObjects });
       move('front_bracket');
       await expect(dialog.getByRole('option', { name: /front_bracket, printing now/ })).toBeVisible();
       await expect(choice).toHaveAttribute('aria-selected', 'true');
       await capture(page, info, 'moved');
       move('base_right');
       await expect(dialog.getByText('Just changed')).toBeVisible();
-      await expect(dialog.getByRole('status')).toHaveText('base_right is now printing.');
+      await expect(dialog.getByRole('status')).toContainText('base_right is now printing.');
       await capture(page, info, 'now-printing');
       hub.emit('printerupdated', { id: printer.id, isOnline: true, fileName: printer.fileName, state: 'Paused' });
-      await expect(dialog.getByText(/Printing is paused here/)).toBeVisible();
+      await expect(confirm).toHaveAccessibleDescription(/Printing is paused here.*6 other objects remain unskipped/);
       await capture(page, info, 'paused');
       move('front_bracket', ['rear_bracket', 'base_right']);
       await expect(confirm).toBeDisabled();
@@ -109,7 +109,7 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
       await dialog.getByRole('option', { name: /base_left/ }).click();
       await hub.disconnect();
       await expect(dialog.getByText('Reconnecting…')).toBeVisible();
-      await expect(dialog.getByText(/Live updates are paused/)).toBeVisible();
+      await expect(confirm).toHaveAccessibleDescription(/Live updates are paused/);
       await capture(page, info, 'interrupted');
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
@@ -117,6 +117,50 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
       expect(requests.writes).toEqual([]);
       expect(requests.errors).toEqual([]);
       expect(requests.external).toEqual([]);
+    });
+
+    test('links keyboard focus and plate selection to the scrollable list and recovers plate width', async ({ page }, info) => {
+      const extra = Array.from({ length: 14 }, (_, i) => ({ name: `part_${i}`, isExcluded: false, isCurrent: false }));
+      const { hub, requests } = await mount(page, { ...plate, objects: [...objects.slice(0, 7), ...extra, objects[7]] });
+      await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+      await page.getByRole('button', entry).press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Skip object' });
+      const map = dialog.getByTestId('skip-object-plate');
+      const ring = map.locator('[data-object="1"] .focring');
+      await expect(ring).toBeVisible();
+      await page.keyboard.press('Tab');
+      await expect(ring).toBeHidden();
+      await page.keyboard.press('Shift+Tab');
+      await expect(ring).toBeVisible();
+      await capture(page, info, 'focus-ring');
+      const before = await map.boundingBox();
+      const last = dialog.getByRole('option').last();
+      await expect(last).not.toBeInViewport();
+      await map.locator('[data-object="22"]').click();
+      await expect(last).toHaveAttribute('aria-selected', 'true');
+      await expect(last).toBeInViewport({ ratio: 0.95 });
+      expect((await map.boundingBox())?.y).toBe(before?.y);
+      await expect(dialog.getByRole('status')).toContainText(objects[7].name);
+      await capture(page, info, 'linked-row');
+      await page.setViewportSize({ width: 320, height: 844 });
+      await expect.poll(async () => (await map.boundingBox())?.width).toBe(288);
+      await page.setViewportSize(viewport);
+      await expect.poll(async () => (await map.boundingBox())?.width).toBe(before?.width);
+      await capture(page, info, 'resized');
+      hub.emit('printobjectsupdated', { printerId: printer.id, jobName: plate.jobName, runId: 'restarted', jobStartTime: 100, excludedObjects: [] });
+      await expect(dialog).toBeHidden();
+      expect(requests.writes).toEqual([]);
+    });
+
+    test('shows the last object without a remaining-count line', async ({ page }, info) => {
+      await mount(page, { ...plate, objects: [objects[0]] });
+      await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+      await page.getByRole('button', entry).click();
+      await page.getByRole('option').click();
+      const confirmation = page.getByTestId('skip-object-confirmation');
+      await expect(confirmation).toContainText('It is printing now.');
+      await expect(confirmation).not.toContainText(/remaining|other objects|undone/i);
+      await capture(page, info, 'final-object');
     });
 
     for (const mode of ['dots', 'fitted', 'names', 'empty', 'all-skipped'] as const) {
@@ -127,7 +171,7 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
         if (mode === 'dots') data.objects = objects.map(o => ({ ...o, polygon: null }));
         if (mode === 'names') data.objects = objects.map(o => ({ ...o, polygon: null, center: null }));
         if (mode === 'fitted') data.printableArea = null;
-        const { requests } = await mount(page, data);
+        const { requests, hub } = await mount(page, data);
         await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
         const open = page.getByRole('button', entry);
         await open.scrollIntoViewIfNeeded();
@@ -151,6 +195,26 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
           await expect(page.getByTestId('skip-object-confirmation')).toContainText('It is printing now.');
         }
         await capture(page, info, mode);
+        if (mode === 'names' || mode === 'fitted') {
+          const dialog = page.getByRole('dialog', { name: 'Skip object' });
+          const help = dialog.getByRole('button', { name: mode === 'names' ? 'About missing positions' : 'About fitted view' });
+          await help.press('Enter');
+          await expect(dialog.getByRole('tooltip')).toBeInViewport();
+          await page.keyboard.press('Escape');
+          await expect(dialog).toBeVisible();
+          await expect(dialog.getByRole('tooltip')).toHaveCount(0);
+          if (mode === 'names') {
+            hub.emit('printerupdated', { id: printer.id, isOnline: true, fileName: printer.fileName, state: 'Paused' });
+            await expect(dialog.getByRole('option', { name: /base_left, paused here/ })).toBeVisible();
+            await capture(page, info, 'names-paused');
+            await hub.disconnect();
+            await expect(dialog.getByRole('option', { name: /base_left, last known/ })).toBeVisible();
+            await capture(page, info, 'names-lost');
+            await dialog.getByRole('button', { name: 'About live updates' }).click();
+            await expect(dialog.getByRole('tooltip')).toBeInViewport({ ratio: 0.98 });
+            await capture(page, info, 'connection-help');
+          }
+        }
         expect(requests.writes).toEqual([]);
         expect(requests.errors).toEqual([]);
       });

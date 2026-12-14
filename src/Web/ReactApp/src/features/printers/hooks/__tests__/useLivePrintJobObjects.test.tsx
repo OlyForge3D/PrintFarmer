@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { queryKeys } from '@/common/hooks/useApi';
 import { printerSignalRService, type PrintObjectsUpdatedEvent } from '@/services/printer-signalr';
@@ -32,6 +32,44 @@ describe('live print objects', () => {
       .toEqual({ next: snapshot, needsRefetch: true });
     expect(mergePrintObjectsUpdate(snapshot, { ...update, currentObject: 'propeller' }).needsRefetch).toBe(true);
     expect(mergePrintObjectsUpdate(snapshot, { ...update, excludedObjects: ['propeller'] }).needsRefetch).toBe(true);
+    const first = { ...snapshot, jobStartTime: 123 };
+    expect(mergePrintObjectsUpdate(first, { ...update, jobStartTime: 456 }))
+      .toEqual({ next: first, needsRefetch: true });
+    expect(mergePrintObjectsUpdate({ ...snapshot, runId: 'second' }, { ...update, runId: 'first' }))
+      .toEqual({ next: { ...snapshot, runId: 'second' }, needsRefetch: true });
+  });
+
+  it('joins the group before resync and keeps an external skip received during the stale HTTP read', async () => {
+    const client = new QueryClient();
+    const key = queryKeys.printJobObjects('p');
+    client.setQueryData(key, snapshot);
+    let join!: () => void;
+    let resolve!: (data: PrintJobObjectListDto) => void;
+    const fetch = vi.fn(() => new Promise<PrintJobObjectListDto>(done => { resolve = done; }));
+    vi.spyOn(printerSignalRService, 'isConnected', 'get').mockReturnValue(false);
+    vi.spyOn(printerSignalRService, 'subscribeToPrinter').mockReturnValue(new Promise<void>(done => { join = done; }));
+    const events = vi.spyOn(printerSignalRService, 'onPrintObjectsUpdated').mockReturnValue(vi.fn());
+    const connections = vi.spyOn(printerSignalRService, 'onConnectionStateChange').mockReturnValue(vi.fn());
+    try {
+      const { result, unmount } = renderHook(() => {
+        const query = useQuery({ queryKey: key, queryFn: fetch, staleTime: Infinity });
+        return { live: useLivePrintJobObjects('p', true), objects: query.data?.objects };
+      }, { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
+      act(() => connections.mock.calls[0][0](true));
+      expect(fetch).not.toHaveBeenCalled();
+      await act(async () => join());
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(result.current.live).toBe(false);
+      act(() => events.mock.calls[0][0](update));
+      await act(async () => resolve(snapshot));
+      await waitFor(() => expect(result.current.live).toBe(true));
+      expect(result.current.objects?.[0].isExcluded).toBe(true);
+      expect(result.current.objects?.[1].isCurrent).toBe(true);
+      unmount();
+    } finally {
+      vi.restoreAllMocks();
+      client.clear();
+    }
   });
 
   it('filters printer groups, resyncs after reconnect and releases both listeners', async () => {

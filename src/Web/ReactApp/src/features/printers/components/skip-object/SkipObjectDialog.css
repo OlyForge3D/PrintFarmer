@@ -172,6 +172,8 @@
 
 .pf-skip-meta {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 2px;
   color: var(--pf-text-secondary);
@@ -189,7 +191,6 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  cursor: help;
 }
 
 .pf-skip-live {
@@ -209,6 +210,11 @@
   border-radius: 50%;
   background: var(--pf-success);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--pf-success) 25%, transparent);
+}
+
+.pf-skip-live [role="tooltip"] {
+  font-weight: normal;
+  white-space: normal;
 }
 
 .pf-skip-live--lost {
@@ -455,8 +461,6 @@
 .pf-skip-chip .pf-skip-icon {
   width: 12px;
   height: 12px;
-  fill: currentColor;
-  stroke: none;
 }
 
 .pf-skip-row--hover {
@@ -653,9 +657,13 @@
     align-self: stretch;
   }
 
+  .pf-skip-listcol {
+    min-height: 112px;
+  }
+
   .pf-skip-list {
+    min-height: 58px;
     max-height: none;
-    overflow: visible;
   }
 }
 
@@ -727,6 +735,21 @@
 
   .pf-skip-chip-text {
     display: none;
+  }
+
+  .pf-skip--names .pf-skip-row--current,
+  .pf-skip-list--stale .pf-skip-row--current {
+    grid-template-columns: 20px 26px minmax(0, 1fr) auto;
+  }
+
+  .pf-skip--names .pf-skip-row--current .pf-skip-chip,
+  .pf-skip-list--stale .pf-skip-row--current .pf-skip-chip {
+    width: auto;
+  }
+
+  .pf-skip--names .pf-skip-row--current .pf-skip-chip-text,
+  .pf-skip-list--stale .pf-skip-row--current .pf-skip-chip-text {
+    display: inline;
   }
 
   .pf-skip-row--skipped .pf-skip-chip {

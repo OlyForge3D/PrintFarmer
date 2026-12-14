@@ -3,10 +3,10 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/common/components/ui';
 import { queryKeys, usePrintJobObjects } from '@/common/hooks/useApi';
-import { mutationErrorMessage } from '@/common/utils/mutationError';
+import { mutationErrorMessage, mutationErrorStatus } from '@/common/utils/mutationError';
 import { apiClient } from '@/services/api';
-import type { Printer, PrintJobObjectListDto } from '@/types/api';
-import { useLivePrintJobObjects } from '../../hooks/useLivePrintJobObjects';
+import type { ExcludePrintJobObjectRequest, Printer, PrintJobObjectListDto, PrintObjectRun } from '@/types/api';
+import { samePrintRun, useLivePrintJobObjects } from '../../hooks/useLivePrintJobObjects';
 import { SkipObjectDialog } from './SkipObjectDialog';
 
 export interface SkipObjectEntryProps {
@@ -26,7 +26,8 @@ const PRINT_CHANGED = 'The print changed. Nothing was skipped.';
  */
 export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: SkipObjectEntryProps) {
   const reasonId = useId();
-  const [open, setOpen] = useState(false);
+  const [openRun, setOpenRun] = useState<PrintObjectRun | null>(null);
+  const open = openRun !== null;
   const dismissed = useRef(false);
   const lock = useRef(false);
   const client = useQueryClient();
@@ -37,7 +38,8 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
     refetchOnMount: 'always',
   });
   const live = useLivePrintJobObjects(printer.id, enabled);
-  const data = list.data;
+  const lostAccess = [401, 403, 404].includes(mutationErrorStatus(list.error) ?? 0);
+  const data = blockedReason || lostAccess ? undefined : list.data;
   const sameJob = data?.printerId === printer.id && !!data.jobName &&
     (data.jobName === printer.jobName || data.jobName === printer.fileName);
   const choices = sameJob ? data.objects.filter(object => !object.isExcluded) : [];
@@ -48,27 +50,29 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
     : undefined);
 
   const mutation = useMutation({
-    mutationFn: (selected: string) => apiClient.excludePrintJobObject(printer.id, selected),
+    mutationFn: (request: ExcludePrintJobObjectRequest) => apiClient.excludePrintJobObject(printer.id, request),
     retry: false,
     networkMode: 'always',
-    onSuccess: async (result, selected) => {
+    onSuccess: (result, request) => {
       if (result.success) {
         client.setQueryData<PrintJobObjectListDto>(queryKeys.printJobObjects(printer.id), old =>
-          old && old.jobName === data?.jobName ? {
+          old && samePrintRun(old, request) ? {
             ...old,
-            objects: old.objects.map(obj => obj.name === selected ? { ...obj, isExcluded: true, isCurrent: false } : obj),
+            objects: old.objects.map(obj => obj.name === request.name ? { ...obj, isExcluded: true, isCurrent: false } : obj),
           } : old);
-        toast.success(`Skipped object "${selected}"`);
+        toast.success(`Skipped object "${request.name}"`);
       } else {
         toast.error(result.error || result.message || 'The printer did not confirm the skip.');
       }
-      await client.invalidateQueries({ queryKey: queryKeys.printJobObjects(printer.id) });
     },
     onError: error => toast.error(mutationErrorMessage(error, 'Failed to skip object')),
-    onSettled: () => { lock.current = false; },
+    onSettled: () => {
+      lock.current = false;
+      return client.invalidateQueries({ queryKey: queryKeys.printJobObjects(printer.id) });
+    },
   });
 
-  if (open && (blockedReason || !sameJob)) setOpen(false);
+  if (open && (blockedReason || !sameJob || !samePrintRun(openRun, data))) setOpenRun(null);
 
   // A parent can remove the entire entry when the active print or capability changes.
   useEffect(() => {
@@ -81,14 +85,14 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
 
   function close() {
     dismissed.current = true;
-    setOpen(false);
+    setOpenRun(null);
   }
 
   function confirm(name: string) {
     if (!open || lock.current || mutation.isPending || reason || !choices.some(obj => obj.name === name)) return;
     lock.current = true;
     close();
-    mutation.mutate(name);
+    mutation.mutate({ name, ...openRun });
   }
 
   const skippedCount = sameJob ? data.objects.length - choices.length : 0;
@@ -101,7 +105,9 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
       {showCounts && counts && <p className="mb-2 text-sm text-pf-text-secondary" data-testid="skip-object-counts">{counts}</p>}
       <Button type="button" variant="secondary" className="min-h-11 w-full justify-start"
         aria-haspopup="dialog" disabled={!!reason || mutation.isPending} explainedDisabled
-        aria-describedby={reason ? reasonId : undefined} onClick={() => setOpen(true)}>
+        aria-describedby={reason ? reasonId : undefined} onClick={() => {
+          if (sameJob && data.jobName) setOpenRun({ jobName: data.jobName, runId: data.runId, jobStartTime: data.jobStartTime });
+        }}>
         Skip object…
       </Button>
       {reason && <p id={reasonId} className="mt-1 text-xs text-pf-text-secondary">{reason}</p>}

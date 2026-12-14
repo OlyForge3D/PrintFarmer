@@ -52,6 +52,7 @@ import {
   PrinterSummary,
   PrintJobPriority,
   PrintJobObjectListDto,
+  ExcludePrintJobObjectRequest,
   PrinterFileDto,
   PrinterGroup,
   PrinterGroupAccessRule,
@@ -1402,10 +1403,10 @@ export class ApiClient {
     return response.data;
   }
 
-  async excludePrintJobObject(printerId: string, name: string): Promise<CommandResult> {
+  async excludePrintJobObject(printerId: string, request: ExcludePrintJobObjectRequest | string): Promise<CommandResult> {
     const response = await this.client.post<CommandResult>(
       `/printers/${printerId}/printjob/objects/exclude`,
-      { name }
+      typeof request === 'string' ? { name: request } : request
     );
     return response.data;
   }

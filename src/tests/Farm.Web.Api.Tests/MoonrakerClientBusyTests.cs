@@ -276,7 +276,7 @@ public class MoonrakerClientBusyTests
                 {
                   "result": {
                     "status": {
-                      "print_stats": { "state": "paused", "filename": "plate.gcode" },
+                      "print_stats": { "state": "paused", "filename": "plate.gcode", "start_time": 1234.5 },
                       "exclude_object": {
                         "objects": [{ "name": "cube" }],
                         "excluded_objects": [],
@@ -294,6 +294,7 @@ public class MoonrakerClientBusyTests
 
         result.Should().NotBeNull();
         result!.JobName.Should().Be("plate.gcode");
+        result.JobStartTime.Should().Be(1234.5);
         PrintJobObjectDto objectState = result.Objects.Single();
         objectState.Name.Should().Be("cube");
         objectState.IsExcluded.Should().BeFalse();
@@ -403,9 +404,15 @@ public class MoonrakerClientBusyTests
     [Fact]
     public async Task GetCurrentJobObjectsAsync_FillsMissingLiveGeometryFromFileMetadataPerObject()
     {
+        int metadataReads = 0;
         (MoonrakerClient client, _) = CreateClient(req =>
         {
             string pathAndQuery = req.RequestUri?.PathAndQuery ?? string.Empty;
+            if (pathAndQuery.StartsWith("/server/files/metadata", StringComparison.Ordinal))
+            {
+                metadataReads++;
+            }
+
             string body = pathAndQuery.StartsWith("/printer/objects/query", StringComparison.Ordinal)
                 ? """
                   {
@@ -441,6 +448,12 @@ public class MoonrakerClientBusyTests
         result.Objects[1].Center.Should().Be(new PrintJobPointDto(40, 41));
         result.Objects[1].Polygon.Should().HaveCount(3);
         result.Objects[1].IsCurrent.Should().BeTrue();
+
+        PrintJobObjectListDto? validation = await client.GetJobObjectsForValidationAsync("http://moonraker:7125", null, default);
+        validation!.Objects.Select(o => o.Name).Should().Equal("live", "bare");
+        PrintJobObjectsUpdate? poll = await client.GetPrintObjectsUpdateAsync("http://moonraker:7125", null, default);
+        poll!.CurrentObject.Should().Be("bare");
+        metadataReads.Should().Be(1, "neither live polling nor command validation needs a geometry lookup");
     }
 
     [Fact]

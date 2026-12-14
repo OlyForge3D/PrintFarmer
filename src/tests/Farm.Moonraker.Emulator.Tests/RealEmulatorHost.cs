@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Builder;
+﻿using Farm.Moonraker.Emulator.Domain;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,6 +24,8 @@ public sealed class RealEmulatorHost : IAsyncLifetime
 
     /// <summary>An <see cref="HttpClient"/> for talking to this instance's <c>/__emulator/**</c> control API.</summary>
     public HttpClient ControlClient { get; private set; } = new();
+
+    internal VirtualClock Clock => _app!.Services.GetRequiredService<PrinterRegistry>().Printer.Clock;
 
     public async Task InitializeAsync()
     {

@@ -60,8 +60,9 @@ internal sealed class PrinterState
 
     public string? JobName { get; set; }
 
-    /// <summary>Whether Klipper has reported <c>exclude_object</c> state on this connection.</summary>
-    public bool HasExcludeObjectState { get; set; }
+    public Lock PrintObjectsLock { get; } = new();
+
+    public long PrintObjectsRevision { get; set; }
 
     /// <summary>Last Klipper <c>exclude_object.current_object</c> (null between objects).</summary>
     public string? ExcludeObjectCurrent { get; set; }
@@ -73,10 +74,13 @@ internal sealed class PrinterState
 
     public void ResetPrintObjects()
     {
-        HasExcludeObjectState = false;
-        ExcludeObjectCurrent = null;
-        ExcludeObjectExcluded = [];
-        Interlocked.Exchange(ref _lastPrintObjectsSignature, null);
+        lock (PrintObjectsLock)
+        {
+            PrintObjectsRevision++;
+            ExcludeObjectCurrent = null;
+            ExcludeObjectExcluded = [];
+            Interlocked.Exchange(ref _lastPrintObjectsSignature, null);
+        }
     }
 
     public void ForgetFailedPrintObjectsSend(string signature) =>

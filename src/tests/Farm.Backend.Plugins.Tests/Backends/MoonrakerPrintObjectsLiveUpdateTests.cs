@@ -37,6 +37,10 @@ public sealed class MoonrakerPrintObjectsLiveUpdateTests
 
         var services = new ServiceCollection();
         services.AddScoped(_ => new Mock<IMoonrakerClient>().Object);
+        var runId = Guid.NewGuid();
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(s => s.GetActivePrintRunIdAsync(printerId, It.IsAny<CancellationToken>())).ReturnsAsync(() => runId);
+        services.AddScoped(_ => printers.Object);
         await using ServiceProvider provider = services.BuildServiceProvider();
 
         using var service = new MoonrakerSubscriptionService(
@@ -80,10 +84,24 @@ public sealed class MoonrakerPrintObjectsLiveUpdateTests
         sent.Where(s => s.Method == "printobjectsupdated").Should().OnlyContain(
             s => s.Group == Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printerId));
 
-        await SendFrameAsync("""{"print_stats":{"state":"printing","filename":"next.gcode"},"exclude_object":{"current_object":"a"}}""");
+        await SendFrameAsync("""{"print_stats":{"state":"printing","filename":"next.gcode","start_time":100},"exclude_object":{"current_object":"a"}}""");
         var nextJob = sent.Last(s => s.Method == "printobjectsupdated").Payload.Should().BeOfType<PrintJobObjectsUpdate>().Subject;
         nextJob.JobName.Should().Be("next.gcode");
         nextJob.CurrentObject.Should().Be("a");
         nextJob.ExcludedObjects.Should().BeEmpty();
+        nextJob.JobStartTime.Should().Be(100);
+        nextJob.RunId.Should().Be(runId);
+
+        runId = Guid.NewGuid();
+        await SendFrameAsync("""{"exclude_object":{"current_object":"a"}}""");
+        sent.Last(s => s.Method == "printobjectsupdated").Payload.Should().BeOfType<PrintJobObjectsUpdate>().Subject.RunId.Should().Be(runId);
+
+        await SendFrameAsync("""{"exclude_object":{"excluded_objects":["a"]}}""");
+        await SendFrameAsync("""{"print_stats":{"start_time":200}}""");
+        var restarted = sent.Last(s => s.Method == "printobjectsupdated").Payload.Should().BeOfType<PrintJobObjectsUpdate>().Subject;
+        restarted.JobName.Should().Be("next.gcode");
+        restarted.JobStartTime.Should().Be(200);
+        restarted.CurrentObject.Should().BeNull();
+        restarted.ExcludedObjects.Should().BeEmpty();
     }
 }

@@ -70,6 +70,8 @@ type CamerasUpdatedCallback = (event: CamerasUpdatedEvent) => void;
 export interface PrintObjectsUpdatedEvent {
   printerId: string;
   jobName: string | null;
+  jobStartTime?: number | null;
+  runId?: string | null;
   currentObject: string | null;
   excludedObjects: string[];
 }
@@ -290,6 +292,8 @@ export class PrinterSignalRService {
       const event: PrintObjectsUpdatedEvent = {
         printerId: payload.printerId,
         jobName: typeof payload.jobName === "string" ? payload.jobName : null,
+        jobStartTime: typeof payload.jobStartTime === "number" && Number.isFinite(payload.jobStartTime) ? payload.jobStartTime : null,
+        runId: typeof payload.runId === "string" ? payload.runId : null,
         currentObject: typeof payload.currentObject === "string" && payload.currentObject ? payload.currentObject : null,
         excludedObjects: Array.isArray(payload.excludedObjects)
           ? payload.excludedObjects.filter((name): name is string => typeof name === "string")

@@ -2822,14 +2822,19 @@ export interface PrintJobPlateAreaDto {
   polygon: PrintJobPointDto[];
 }
 
-export interface PrintJobObjectListDto {
-  printerId: string;
+export interface PrintObjectRun {
   jobName?: string | null;
+  runId?: string | null;
+  jobStartTime?: number | null;
+}
+
+export interface PrintJobObjectListDto extends PrintObjectRun {
+  printerId: string;
   objects: PrintJobObjectDto[];
   printableArea?: PrintJobPlateAreaDto | null;
 }
 
-export interface ExcludePrintJobObjectRequest {
+export interface ExcludePrintJobObjectRequest extends PrintObjectRun {
   name: string;
 }
 

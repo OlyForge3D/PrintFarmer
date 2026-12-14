@@ -170,11 +170,15 @@ public record PrintJobPlateAreaDto(
 /// <param name="JobName">Active job file name, when known.</param>
 /// <param name="Objects">Objects in printer report order.</param>
 /// <param name="PrintableArea">Trusted plate outline, or null when the map must be fitted to the objects.</param>
+/// <param name="JobStartTime">Printer-reported start time identifying this run, when available.</param>
+/// <param name="RunId">Active PrintFarmer dispatch identity, when managed by the queue.</param>
 public record PrintJobObjectListDto(
     Guid PrinterId,
     string? JobName,
     IReadOnlyList<PrintJobObjectDto> Objects,
-    PrintJobPlateAreaDto? PrintableArea = null);
+    PrintJobPlateAreaDto? PrintableArea = null,
+    double? JobStartTime = null,
+    Guid? RunId = null);
 
 /// <summary>
 /// SignalR <c>printobjectsupdated</c> payload: the live object-exclusion state of the active print.
@@ -183,16 +187,23 @@ public record PrintJobObjectListDto(
 /// <param name="JobName">Active job file name, when known.</param>
 /// <param name="CurrentObject">Object the printer is printing now, or null between objects.</param>
 /// <param name="ExcludedObjects">Objects the printer has skipped.</param>
+/// <param name="JobStartTime">Printer-reported start time identifying this run, when available.</param>
+/// <param name="RunId">Active PrintFarmer dispatch identity, when managed by the queue.</param>
 public record PrintJobObjectsUpdate(
     Guid PrinterId,
     string? JobName,
     string? CurrentObject,
-    IReadOnlyList<string> ExcludedObjects);
+    IReadOnlyList<string> ExcludedObjects,
+    double? JobStartTime = null,
+    Guid? RunId = null);
 
 /// <summary>
 /// Request payload for excluding one object from the active print.
 /// </summary>
-public record ExcludePrintJobObjectRequest(string Name);
+public record ExcludePrintJobObjectRequest(string Name, string? JobName = null, Guid? RunId = null, double? JobStartTime = null);
+
+/// <summary>A mismatched confirmation rejected before any printer command was sent.</summary>
+public sealed record PrintJobRunChangedResult() : CommandResult(false, "The print changed. Nothing was skipped.");
 
 #pragma warning restore SA1649 // File name should match first type name
 #pragma warning restore SA1402 // File may only contain a single type

@@ -13,6 +13,55 @@ namespace Farm.Infrastructure.Tests.Services.Printers;
 public class PrintersServiceObjectExclusionTests
 {
     [Fact]
+    public async Task ExcludePrintJobObjectAsync_RejectsReissuedDispatchForSameJobAndFile()
+    {
+        await using AppDbContext db = CreateDbContext();
+        Printer printer = CreatePrinter();
+        var state = new PrinterDispatchState { PrinterId = printer.Id, ActiveJobId = Guid.NewGuid() };
+        var first = new QueueDispatchAttempt { Id = Guid.NewGuid(), PrinterId = printer.Id };
+        var next = new QueueDispatchAttempt { Id = Guid.NewGuid(), PrinterId = printer.Id };
+        state.ActiveDispatchAttemptId = first.Id;
+        db.AddRange(state, first, next);
+        await db.SaveChangesAsync();
+        var objects = new PrintJobObjectListDto(printer.Id, "plate.gcode", [new PrintJobObjectDto("cube")]);
+        Mock<ISupportsObjectExclusion> client = CreateObjectExclusionClient(objects);
+        PrintersService service = CreateService(db, printer, client);
+        PrintJobObjectListDto snapshot = (await service.GetPrintJobObjectsAsync(printer.Id, default))!;
+        snapshot.RunId.Should().Be(first.Id);
+        var confirmation = new ExcludePrintJobObjectRequest("cube", snapshot.JobName, snapshot.RunId);
+
+        state.ActiveDispatchAttemptId = next.Id;
+        await db.SaveChangesAsync();
+
+        CommandResult result = await service.ExcludePrintJobObjectAsync(printer.Id, confirmation, default);
+        result.Should().BeOfType<PrintJobRunChangedResult>();
+        client.Verify(c => c.ExcludeObjectAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(123d, true)]
+    [InlineData(124d, false)]
+    [InlineData(null, false)]
+    public async Task ExcludePrintJobObjectAsync_RequiresConfirmedPrinterStartEvenWithSameManagedJob(double? start, bool expected)
+    {
+        await using AppDbContext db = CreateDbContext();
+        Printer printer = CreatePrinter();
+        var job = Guid.NewGuid();
+        db.Add(new PrinterDispatchState { PrinterId = printer.Id, ActiveJobId = job });
+        await db.SaveChangesAsync();
+        var objects = new PrintJobObjectListDto(printer.Id, "plate.gcode", [new PrintJobObjectDto("cube")], JobStartTime: start);
+        Mock<ISupportsObjectExclusion> client = CreateObjectExclusionClient(objects);
+        client.Setup(c => c.ExcludeObjectAsync(printer.BackendUrl, "cube", It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        PrintersService service = CreateService(db, printer, client);
+        var confirmation = new ExcludePrintJobObjectRequest("cube", objects.JobName, job, 123);
+
+        CommandResult result = await service.ExcludePrintJobObjectAsync(printer.Id, confirmation, default);
+
+        result.Success.Should().Be(expected);
+        client.Verify(c => c.ExcludeObjectAsync(It.IsAny<string>(), "cube", It.IsAny<CancellationToken>()), Times.Exactly(expected ? 1 : 0));
+    }
+
+    [Fact]
     public async Task ExcludePrintJobObjectAsync_WhenNoActiveJob_ReturnsFailureAndDoesNotSend()
     {
         await using AppDbContext db = CreateDbContext();
@@ -108,7 +157,7 @@ public class PrintersServiceObjectExclusionTests
 
         result.Success.Should().BeTrue();
         result.Message.Should().Be("Object 'cube' skipped");
-        objectExclusionClient.Verify(c => c.GetCurrentJobObjectsAsync("http://moonraker.local:7125", It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()), Times.Once);
+        objectExclusionClient.Verify(c => c.GetJobObjectsForValidationAsync("http://moonraker.local:7125", It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()), Times.Once);
         objectExclusionClient.Verify(c => c.ExcludeObjectAsync("http://moonraker.local:7125", "cube", It.IsAny<CancellationToken>()), Times.Once);
         printer.FrontendUrl.Should().Be("http://moonraker.local");
     }
@@ -160,6 +209,9 @@ public class PrintersServiceObjectExclusionTests
         Mock<ISupportsObjectExclusion> objectExclusionClient = backendClient.As<ISupportsObjectExclusion>();
         objectExclusionClient
             .Setup(c => c.GetCurrentJobObjectsAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(objects);
+        objectExclusionClient
+            .Setup(c => c.GetJobObjectsForValidationAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(objects);
 
         return objectExclusionClient;

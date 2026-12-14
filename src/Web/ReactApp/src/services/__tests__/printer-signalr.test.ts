@@ -1197,10 +1197,12 @@ describe('PrinterSignalRService auto-dispatch updates', () => {
     const handler = signalRTestState.connectionHandlers.get('printobjectsupdated');
     expect(handler).toBeDefined();
 
-    handler?.({ printerId: 'printer-1', jobName: 'plate.gcode', currentObject: '', excludedObjects: ['a', 7, 'b'] });
+    handler?.({ printerId: 'printer-1', jobName: 'plate.gcode', runId: 'run-1', jobStartTime: 123.5, currentObject: '', excludedObjects: ['a', 7, 'b'] });
     expect(onPrintObjectsUpdated).toHaveBeenCalledExactlyOnceWith({
       printerId: 'printer-1',
       jobName: 'plate.gcode',
+      jobStartTime: 123.5,
+      runId: 'run-1',
       currentObject: null,
       excludedObjects: ['a', 'b'],
     });

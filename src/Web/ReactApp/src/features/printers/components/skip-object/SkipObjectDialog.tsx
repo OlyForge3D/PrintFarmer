@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { Button } from '@/common/components/ui/Button';
+import { InfoTooltip } from '@/common/components/ui/InfoTooltip';
 import { useModalOpenBodyClass } from '@/common/components/modals/modalBodyClass';
 import {
   getActiveModalRoot,
@@ -56,7 +57,7 @@ export interface SkipObjectDialogProps {
 const FITTED_TIP = 'No printable area is set for this printer, so the map is fitted to the objects. Positions are accurate; the plate edge is not shown.';
 const NAMES_ONLY_TIP = 'This file has no object positions, so there is nothing to draw. Choose from the names.';
 const LIVE_TIP = 'Updates as the print head moves between objects';
-const LOST_TIP = 'The live feed from the printer was interrupted. Printing now may be out of date until it reconnects.';
+const LOST_TIP = 'The live feed from the printer was interrupted. The last known position may be out of date until it reconnects.';
 const CURRENT_LINE = 'It is printing now. It will stop where it is and stay unfinished on the plate.';
 const PAUSED_LINE = 'Printing is paused here. If skipped, it will stay unfinished on the plate.';
 const LOST_LINE = 'Live updates are paused. This object may already be printing.';
@@ -76,7 +77,9 @@ const CloseIcon = () => <Icon><path d="M6 6l12 12M18 6L6 18" /></Icon>;
 const ZoomIcon = () => <Icon><circle cx="10.5" cy="10.5" r="6.5" /><path d="M15.5 15.5L21 21M8 10.5h5M10.5 8v5" /></Icon>;
 const InfoIcon = () => <Icon><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></Icon>;
 const WarnIcon = () => <Icon><path d="M12 3.5l9.5 16.5h-19z" /><path d="M12 10v4.5M12 17.5h.01" /></Icon>;
-const PlayIcon = () => <Icon><path d="M7 4l13 8-13 8z" /></Icon>;
+const PlayIcon = () => <Icon><path d="M7 4l13 8-13 8z" fill="currentColor" /></Icon>;
+const PauseIcon = () => <Icon><path d="M8 5v14M16 5v14" strokeWidth={4} /></Icon>;
+const ClockIcon = () => <Icon><circle cx="12" cy="12" r="9" /><path d="M12 7v5l4 2" /></Icon>;
 
 /** Lets long slicer names wrap after `_`, `.` and `-` instead of mid-token. */
 function withBreaks(name: string): ReactNode[] {
@@ -280,6 +283,7 @@ export function SkipObjectDialog({
   const uid = `pf-skip-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const titleId = `${uid}-title`;
   const subtitleId = `${uid}-subtitle`;
+  const confirmationId = `${uid}-confirmation`;
 
   const plateObjects = useMemo(() => toPlateObjects(objects), [objects]);
   const area = useMemo(() => toPlateArea(printableArea), [printableArea]);
@@ -293,28 +297,21 @@ export function SkipObjectDialog({
   const [active, setActive] = useState(() => Math.max(0, objects.findIndex(object => !object.isExcluded)));
   const [keyboardFocus, setKeyboardFocus] = useState(false);
   const [plateSize, setPlateSize] = useState(PLATE_SIZE);
-  const [announcement, setAnnouncement] = useState('');
-  const [justChanged, setJustChanged] = useState(false);
+  const [headChange, setHeadChange] = useState<'arrived' | 'left' | null>(null);
   const [tracked, setTracked] = useState<{ current: string | null; selected: string | null }>({ current: currentName, selected: null });
 
   const selectedObject = selected === null ? undefined : objects.find(object => object.name === selected);
   if (selected !== null && (!selectedObject || selectedObject.isExcluded)) {
     // The choice was skipped elsewhere (or left the job): drop it and say nothing was sent.
     setSelected(null);
-    if (selectedObject) {
-      const text = `“${selected}” was already skipped.`;
-      setNotice(text);
-      setAnnouncement(`${text} Nothing was sent. Choose another object.`);
-    }
+    setNotice(selectedObject ? `“${selected}” was already skipped.` : `“${selected}” is no longer available.`);
   } else if (tracked.current !== currentName || tracked.selected !== selected) {
     if (tracked.selected !== selected) {
-      setJustChanged(false);
+      setHeadChange(null);
     } else if (selected !== null && currentName === selected) {
-      setJustChanged(true);
-      setAnnouncement(`${selected} is now printing.`);
+      setHeadChange('arrived');
     } else if (selected !== null && tracked.current === selected) {
-      setJustChanged(false);
-      setAnnouncement(`${selected} is no longer printing.`);
+      setHeadChange('left');
     }
     setTracked({ current: currentName, selected });
   }
@@ -345,7 +342,7 @@ export function SkipObjectDialog({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       trapTabWithinModal(event, root);
-      if (event.key === 'Escape' && root === getActiveModalRoot()) {
+      if (event.key === 'Escape' && root === getActiveModalRoot() && !root.querySelector('[popovertarget][aria-expanded="true"]')) {
         event.preventDefault();
         event.stopPropagation();
         onCloseRef.current();
@@ -386,6 +383,24 @@ export function SkipObjectDialog({
     return () => observer.disconnect();
   }, [namesOnly]);
 
+  // Scroll only the list, never its ancestors: on a phone the plate must stay under the finger.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!list || !row) return undefined;
+    function reveal(container: HTMLElement, option: HTMLElement) {
+      const bounds = container.getBoundingClientRect();
+      const target = option.getBoundingClientRect();
+      if (target.top < bounds.top) container.scrollTop += target.top - bounds.top;
+      else if (target.bottom > bounds.bottom) container.scrollTop += target.bottom - bounds.bottom;
+    }
+    reveal(list, row);
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => reveal(list, row));
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [selected, namesOnly]);
+
   function choose(index: number) {
     const object = objects[index];
     if (!object || object.isExcluded) return;
@@ -421,15 +436,31 @@ export function SkipObjectDialog({
 
   const skippedCount = objects.filter(object => object.isExcluded).length;
   const counts = `${objects.length} ${objects.length === 1 ? 'object' : 'objects'}${skippedCount ? ` · ${skippedCount} skipped` : ''}`;
-  const currentLabel = paused ? 'Paused here' : 'Printing now';
-  const pillLabel = !live ? '▶ Last known' : paused ? 'Paused here' : '▶ Printing now';
+  const currentLabel = !live ? 'Last known' : paused ? 'Paused here' : 'Printing now';
+  const marker = !live ? '◷' : paused ? 'Ⅱ' : '▶';
+  const CurrentIcon = !live ? ClockIcon : paused ? PauseIcon : PlayIcon;
   const selectedIsCurrent = !!selectedObject && selectedObject.name === currentName;
   const remaining = objects.filter(object => !object.isExcluded && object.name !== selected).length;
   const focusedObject = keyboardFocus ? activeIndex + 1 : null;
+  const warning = !live ? LOST_LINE : selectedIsCurrent ? paused ? PAUSED_LINE : CURRENT_LINE : null;
+  const remainingLine = paused || !live
+    ? remaining === 1 ? '1 other object remains unskipped.' : `${remaining} other objects remain unskipped.`
+    : remaining === 1 ? 'The remaining object keeps printing.' : `The remaining ${remaining} objects keep printing.`;
+  const announcement = notice ? `${notice} Nothing was sent. Choose another object.`
+    : selectedObject ? [
+      live && !paused && headChange
+        ? `${selectedObject.name} is ${headChange === 'arrived' ? 'now' : 'no longer'} printing.`
+        : `Selected “${selectedObject.name}”.`,
+      warning,
+      confirmationBlocked ?? 'Skip object available.',
+    ].filter(Boolean).join(' ') : '';
 
-  const liveIndicator = live
-    ? <span className="pf-skip-live" title={LIVE_TIP}><i aria-hidden="true" />Live</span>
-    : <span className="pf-skip-live pf-skip-live--lost" title={LOST_TIP}><i aria-hidden="true" />Reconnecting…</span>;
+  const liveIndicator = (
+    <span className={clsx('pf-skip-live', !live && 'pf-skip-live--lost')}>
+      <i aria-hidden="true" /><span>{live ? 'Live' : 'Reconnecting…'}</span>
+      <InfoTooltip activation="press" label="About live updates" content={live ? LIVE_TIP : LOST_TIP} />
+    </span>
+  );
 
   return createPortal(
     <div ref={rootRef} className="pf-skip-backdrop" role="dialog" aria-modal="true" aria-labelledby={titleId}
@@ -437,7 +468,6 @@ export function SkipObjectDialog({
       <div
         className={clsx('pf-skip', namesOnly && 'pf-skip--names')}
         data-testid="skip-object-dialog"
-        style={{ ['--pf-skip-plate' as string]: `${plateSize}px` }}
       >
         <div className="pf-skip-header">
           <SkipIcon />
@@ -458,7 +488,7 @@ export function SkipObjectDialog({
                 <div className="pf-skip-meta">
                   {area
                     ? <span>{formatAreaSize(area)}</span>
-                    : <span className="pf-skip-fitted" title={FITTED_TIP}><InfoIcon /> Fitted to objects</span>}
+                    : <span className="pf-skip-fitted"><InfoTooltip activation="press" label="About fitted view" content={FITTED_TIP} /> Fitted to objects</span>}
                   {area && (
                     <Button
                       type="button"
@@ -481,7 +511,7 @@ export function SkipObjectDialog({
                   selected={selected}
                   hovered={hovered}
                   focused={focusedObject}
-                  pillLabel={pillLabel}
+                  pillLabel={`${marker} ${currentLabel}`}
                   stale={!live}
                   onHover={setHovered}
                   onChoose={n => {
@@ -492,7 +522,7 @@ export function SkipObjectDialog({
                 />
               </div>
               <div className="pf-skip-legend" aria-hidden="true">
-                <span><i className="cur">▶</i>{currentLabel}</span>
+                <span><i className="cur">{marker}</i>{currentLabel}</span>
                 <span><i className="sel">1</i>Selected</span>
                 <span><i className="skp">✕</i>Skipped</span>
               </div>
@@ -504,7 +534,7 @@ export function SkipObjectDialog({
               <h3>Objects</h3>
               <div className="pf-skip-meta">
                 {namesOnly
-                  ? <span className="pf-skip-chipnote" title={NAMES_ONLY_TIP}><InfoIcon /> No positions in this file</span>
+                  ? <span className="pf-skip-chipnote"><InfoTooltip activation="press" label="About missing positions" content={NAMES_ONLY_TIP} /> No positions in this file</span>
                   : <span>{counts}</span>}
                 {liveIndicator}
               </div>
@@ -536,6 +566,7 @@ export function SkipObjectDialog({
                     aria-label={`${object.n}, ${object.name}${status}`}
                     tabIndex={index === activeIndex ? 0 : -1}
                     title={skipped ? 'Already skipped' : object.name}
+                    onFocus={event => setKeyboardFocus(event.currentTarget.matches(':focus-visible'))}
                     className={clsx('pf-skip-row', {
                       'pf-skip-row--current': current,
                       'pf-skip-row--skipped': skipped,
@@ -557,7 +588,7 @@ export function SkipObjectDialog({
                       {tail && <span className="pf-skip-name-tail">{tail}</span>}
                     </span>
                     {current ? (
-                      <span className="pf-skip-chip"><PlayIcon /><span className="pf-skip-chip-text">{currentLabel}</span></span>
+                      <span className="pf-skip-chip"><CurrentIcon /><span className="pf-skip-chip-text">{currentLabel}</span></span>
                     ) : skipped ? (
                       <span className="pf-skip-chip"><span className="pf-skip-chip-text">Skipped</span></span>
                     ) : <span aria-hidden="true" />}
@@ -580,26 +611,18 @@ export function SkipObjectDialog({
           ) : !selectedObject ? (
             <div className="pf-skip-message pf-skip-message--hint"><InfoIcon /><span>Select the object to skip.</span></div>
           ) : (
-            <div className="pf-skip-message" data-testid="skip-object-confirmation">
+            <div className="pf-skip-message" id={confirmationId} data-testid="skip-object-confirmation">
               <div className="pf-skip-question">
                 Skip “<span className="pf-skip-question-name">{withBreaks(selectedObject.name)}</span>”?
               </div>
-              {!live && (
-                <div className="pf-skip-warning"><WarnIcon /><span>{LOST_LINE}</span></div>
-              )}
-              {selectedIsCurrent && live && (
+              {warning && (
                 <div className="pf-skip-warning">
                   <WarnIcon />
-                  <span>{paused ? PAUSED_LINE : CURRENT_LINE}</span>
-                  {justChanged && <span className="pf-skip-chipnote">Just changed</span>}
+                  <span>{warning}</span>
+                  {live && headChange === 'arrived' && <span className="pf-skip-chipnote">Just changed</span>}
                 </div>
               )}
-              <div className="pf-skip-secondary">
-                {remaining === 0
-                  ? 'No other objects are left to print.'
-                  : remaining === 1 ? 'The remaining object keeps printing.' : `The remaining ${remaining} objects keep printing.`}
-                {' '}This cannot be undone from PrintFarmer.
-              </div>
+              {remaining > 0 && <div className="pf-skip-secondary">{remainingLine} This cannot be undone from PrintFarmer.</div>}
               {confirmationBlocked && <div className="pf-skip-warning" role="alert">{confirmationBlocked}</div>}
             </div>
           )}
@@ -610,6 +633,7 @@ export function SkipObjectDialog({
               variant="danger"
               disabled={!selectedObject || !!confirmationBlocked}
               explainedDisabled
+              aria-describedby={selectedObject ? confirmationId : undefined}
               title={selectedObject ? confirmationBlocked : 'Select an object first'}
               onClick={() => {
                 if (selectedObject) onConfirm(selectedObject.name);
@@ -619,7 +643,7 @@ export function SkipObjectDialog({
             </Button>
           </div>
         </div>
-        <div className="pf-skip-sr" role="status" aria-live="polite" data-testid="skip-object-announcer">{announcement}</div>
+        <div className="pf-skip-sr" role="status" aria-live="polite" aria-atomic="true" data-testid="skip-object-announcer">{announcement}</div>
       </div>
     </div>,
     document.body,

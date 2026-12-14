@@ -119,6 +119,7 @@ vi.mock("@tanstack/react-query", () => ({
     };
   },
   useQueryClient: () => ({
+    getQueryCache: () => ({ subscribe: () => vi.fn() }),
     invalidateQueries: mockInvalidateQueries,
     setQueryData: mockSetQueryData,
   }),
@@ -168,8 +169,7 @@ vi.mock("@/services/api", () => ({
     setTemperatures: (printerId: string, targets: object) => mockSetTemperatures(printerId, targets),
     getPrinterVersionInfo: (printerId: string, options?: { forceRefresh?: boolean }) =>
       mockGetPrinterVersionInfo(printerId, options),
-    excludePrintJobObject: (printerId: string, name: string) =>
-      mockExcludePrintJobObject(printerId, name),
+    excludePrintJobObject: (...args: unknown[]) => mockExcludePrintJobObject(...args),
     homePrinter: (printerId: string) => mockHomePrinter(printerId),
     homeXY: (printerId: string) => mockHomeXY(printerId),
     homeZ: (printerId: string) => mockHomeZ(printerId),
@@ -1048,7 +1048,7 @@ describe("PrinterDetailsSidebar", () => {
     await waitFor(() => {
       expect(mockExcludePrintJobObject).toHaveBeenCalledWith(
         printer.id,
-        "cube",
+        { name: "cube", jobName: "plate.gcode" },
       );
     });
 
@@ -1064,6 +1064,8 @@ describe("PrinterDetailsSidebar", () => {
       isExcluded: true,
       isCurrent: false,
     });
+    const reprint = { ...mockPrintJobObjectsData!, runId: "new-dispatch" };
+    expect(updateCache(reprint)).toBe(reprint);
   });
 
   it("drops a pending skip confirmation when the active print ends", async () => {

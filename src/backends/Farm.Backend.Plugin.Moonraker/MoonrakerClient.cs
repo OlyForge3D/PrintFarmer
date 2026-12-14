@@ -1301,25 +1301,60 @@ public partial class MoonrakerClient(
         return SendGcodeAsync(baseUrl.ToString(), gcode, ct);
     }
 
-    public async Task<PrintJobObjectListDto?> GetCurrentJobObjectsAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default)
+    public async Task<PrintJobObjectsUpdate?> GetPrintObjectsUpdateAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct)
+    {
+        using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(_timeouts.StatusPollTimeout);
+        JsonElement? status = await ReadPrintObjectsStatusAsync(baseUrl, credential, cts.Token);
+        return status is { } active && IsActivePrint(active) && active.TryGetProperty("exclude_object", out _)
+            ? ReadPrintObjectsUpdate(active)
+            : null;
+    }
+
+    private async Task<JsonElement?> ReadPrintObjectsStatusAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct)
+    {
+        Uri uri = new(new Uri(baseUrl), "printer/objects/query?print_stats&exclude_object");
+        using HttpRequestMessage request = CreateSafetyDiscoveryRequest(uri, credential);
+        using HttpResponseMessage resp = await _http.SendAsync(request, ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        JsonElement root = await resp.Content.ReadFromJsonAsync<JsonElement>(ct);
+        return root.TryGetProperty("result", out JsonElement result) && result.TryGetProperty("status", out JsonElement status)
+            ? status
+            : null;
+    }
+
+    private static PrintJobObjectsUpdate ReadPrintObjectsUpdate(JsonElement status)
+    {
+        double? startTime = status.GetProperty("print_stats").TryGetProperty("start_time", out JsonElement start) &&
+            start.ValueKind == JsonValueKind.Number && start.TryGetDouble(out double value) && double.IsFinite(value)
+            ? value
+            : null;
+        return new PrintJobObjectsUpdate(
+            Guid.Empty,
+            TryGetJobName(status),
+            TryGetNestedString(status, "exclude_object", "current_object"),
+            GetStringSet(status, "exclude_object", "excluded_objects").ToArray(),
+            startTime);
+    }
+
+    public Task<PrintJobObjectListDto?> GetCurrentJobObjectsAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        ReadJobObjectsAsync(baseUrl, credential, enrichGeometry: true, ct);
+
+    public Task<PrintJobObjectListDto?> GetJobObjectsForValidationAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct) =>
+        ReadJobObjectsAsync(baseUrl, credential, enrichGeometry: false, ct);
+
+    private async Task<PrintJobObjectListDto?> ReadJobObjectsAsync(string baseUrl, PrinterCredential? credential, bool enrichGeometry, CancellationToken ct)
     {
         try
         {
             using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(_timeouts.StatusPollTimeout);
 
-            Uri baseUri = new(baseUrl);
-            Uri uri = new(baseUri, "printer/objects/query?print_stats&exclude_object");
-            using HttpResponseMessage resp = await _http.GetAsync(uri, cts.Token);
-            if (!resp.IsSuccessStatusCode)
-            {
-                return null;
-            }
-
-            await using Stream stream = await resp.Content.ReadAsStreamAsync(cts.Token);
-            using JsonDocument doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
-            if (!doc.RootElement.TryGetProperty("result", out JsonElement result) ||
-                !result.TryGetProperty("status", out JsonElement status))
+            if (await ReadPrintObjectsStatusAsync(baseUrl, credential, cts.Token) is not { } status)
             {
                 return null;
             }
@@ -1329,13 +1364,14 @@ public partial class MoonrakerClient(
                 return new PrintJobObjectListDto(Guid.Empty, null, Array.Empty<PrintJobObjectDto>());
             }
 
-            string? jobName = TryGetJobName(status);
-            HashSet<string> excludedObjects = GetStringSet(status, "exclude_object", "excluded_objects");
-            string? currentObject = TryGetNestedString(status, "exclude_object", "current_object");
+            PrintJobObjectsUpdate update = ReadPrintObjectsUpdate(status);
+            string? jobName = update.JobName;
+            HashSet<string> excludedObjects = new(update.ExcludedObjects, StringComparer.Ordinal);
+            string? currentObject = update.CurrentObject;
 
             List<PrintJobObjectDto> objects = GetLiveExcludeObjects(status, excludedObjects, currentObject);
             bool needsMetadata = objects.Count == 0 ||
-                (objects.Count <= MaxGeometryObjects && objects.Any(o => o.Center is null && o.Polygon is null));
+                (enrichGeometry && objects.Count <= MaxGeometryObjects && objects.Any(o => o.Center is null && o.Polygon is null));
             if (needsMetadata && !string.IsNullOrWhiteSpace(jobName))
             {
                 GCodeMetadata? metadata = await GetFileMetadataAsync(baseUrl, jobName, cts.Token);
@@ -1344,7 +1380,7 @@ public partial class MoonrakerClient(
                     : WithMetadataGeometry(objects, metadata);
             }
 
-            return new PrintJobObjectListDto(Guid.Empty, jobName, objects);
+            return new PrintJobObjectListDto(Guid.Empty, jobName, objects, JobStartTime: update.JobStartTime);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

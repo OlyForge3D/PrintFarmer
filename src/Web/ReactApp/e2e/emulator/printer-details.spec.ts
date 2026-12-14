@@ -140,7 +140,7 @@ test.describe('Printer Details — Moonraker', () => {
     await confirm.click();
     await expect(dialog).toBeHidden();
     const response = await exclusion;
-    expect(response.request().postDataJSON()).toEqual({ name: 'benchy_hull' });
+    expect(response.request().postDataJSON()).toMatchObject({ name: 'benchy_hull', jobName: 'benchy.gcode' });
     // The fixture is already printing on Moonraker, not dispatched by the PrintFarmer queue.
     expect(response.status()).toBe(409);
     expect(await response.json()).toMatchObject({ success: false, message: 'The operation requires an active print.' });

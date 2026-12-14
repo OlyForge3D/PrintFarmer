@@ -51,10 +51,13 @@ describe('SkipObjectDialog', () => {
     const { rows, update, onConfirm } = mount();
     fireEvent.click(rows[1]);
     const announcer = screen.getByRole('status');
+    expect(announcer).toHaveTextContent('Selected “cabin”. Skip object available.');
+    const original = announcer.firstChild;
     update({ objects: objects.map(o => ({ ...o, isCurrent: false })) });
-    expect(announcer).toBeEmptyDOMElement();
+    expect(announcer.firstChild).toBe(original);
+    expect(announcer).toHaveTextContent('Selected “cabin”. Skip object available.');
     update({ objects: objects.map(o => ({ ...o, isCurrent: o.name === 'cabin' })) });
-    expect(screen.getByText(/It is printing now\./)).toBeVisible();
+    expect(screen.getByTestId('skip-object-confirmation')).toHaveTextContent(/It is printing now\./);
     expect(screen.getByText('Just changed')).toBeVisible();
     expect(announcer).toHaveTextContent('cabin is now printing.');
     update({ objects });
@@ -68,11 +71,14 @@ describe('SkipObjectDialog', () => {
     const { rows, update, confirm, onConfirm } = mount({ paused: true });
     fireEvent.click(rows[0]);
     expect(screen.getByTestId('skip-object-pill')).toHaveTextContent('Paused here');
-    expect(screen.getByText(/Printing is paused here/)).toBeVisible();
+    expect(confirm).toHaveAccessibleDescription(/Skip “hull”\? Printing is paused here.*1 other object remains unskipped/);
+    expect(screen.getByRole('status')).toHaveTextContent(/Selected “hull”. Printing is paused here/);
     update({ live: false, paused: false });
     expect(screen.getByText('Reconnecting…')).toBeVisible();
     expect(screen.getByTestId('skip-object-pill')).toHaveTextContent('Last known');
-    expect(screen.getByText(/Live updates are paused/)).toBeVisible();
+    expect(rows[0]).toHaveAccessibleName('1, hull, last known');
+    expect(confirm).toHaveAccessibleDescription(/Live updates are paused/);
+    expect(screen.getByRole('status')).toHaveTextContent(/Live updates are paused/);
     expect(screen.queryByText(/It is printing now/)).toBeNull();
     update({ confirmationBlocked: 'Checking the current print objects…' });
     expect(screen.getByRole('alert')).toHaveTextContent(/Checking/);
@@ -91,7 +97,8 @@ describe('SkipObjectDialog', () => {
     expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.click(rows[0]);
     expect(screen.queryByText(/already skipped\.$/)).toBeNull();
-    expect(screen.getByText(/No other objects are left/)).toBeVisible();
+    expect(screen.getByTestId('skip-object-confirmation')).not.toHaveTextContent(/remaining|other objects|undone/i);
+    expect(confirm).toHaveAccessibleDescription(/Skip “hull”\?.*It is printing now/);
   });
 
   it('zooms a known plate, fits dots without a known plate, and never invents missing positions', () => {
