@@ -3,8 +3,7 @@ import UIKit
 import notify
 
 @MainActor
-final class ScanStationUITests: PrintFarmerUITestCase {
-    override var waitsForNavigationReadiness: Bool { true }
+final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
     nonisolated(unsafe) private var spoolProbeTokens: [String: Int32] = [:]
 
     override func tearDown() {
@@ -237,8 +236,13 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         XCTAssertEqual(notify_get_state(spoolProbeTokens[name]!, &value), UInt32(NOTIFY_STATUS_OK))
         return value
     }
+}
 
-    private func spoolRequire(_ element: XCUIElement) throws {
+@MainActor
+class ScanInteractionTestCase: PrintFarmerUITestCase {
+    override var waitsForNavigationReadiness: Bool { true }
+
+    func spoolRequire(_ element: XCUIElement) throws {
         guard element.waitForExistence(timeout: 10) else {
             XCTFail("Missing Add Spool lifecycle element: \(element)")
             throw NSError(domain: "AddSpoolLifecycle", code: 1)
@@ -246,12 +250,22 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         XCTAssertTrue(element.isHittable)
     }
 
-    private func spoolTap(_ element: XCUIElement) throws {
+    func spoolTap(_ element: XCUIElement) throws {
         try spoolRequire(element)
         XCTAssertTrue(element.isEnabled)
         element.tap()
     }
 
+    func attachScreenshot(named name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+@MainActor
+final class ScanStationUITests: ScanInteractionTestCase {
     func testFloatingScanOpensBarcodeAndNFCFromEveryTab() {
         for id in ["tab.farm", "tab.queue", "tab.filament"] {
             let destination = shellDestinationButton(tabIdentifier: id, timeout: 8)
@@ -585,13 +599,6 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         addSpool.tap()
         XCTAssertTrue(app.staticTexts["addSpool.title"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.navigationBars["Barcode Intake"].exists, "a spool link never enters GTIN intake")
-    }
-
-    private func attachScreenshot(named name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     private func chooseExistingFilament(material: String, vendor: String, name: String) {

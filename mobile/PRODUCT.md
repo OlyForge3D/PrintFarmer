@@ -27,6 +27,8 @@ The mobile app is not a second web console.
 - **Farm**: one printer list and printer detail. Notification attention links
   open Farm with its Needs attention filter applied.
 - **Queue**: print jobs and their actionable detail.
+  Job History opens full-screen on iPad and remains a sheet on iPhone;
+  its detail navigation stays inside that presentation.
 - **Filament**: spool inventory, add spool and assignment. Printed-parts
   inventory and harvest are web-only.
 - **Scan**: a floating button above the tab bar on every tab. The shared
