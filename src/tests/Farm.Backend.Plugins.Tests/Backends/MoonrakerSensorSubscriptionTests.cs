@@ -489,6 +489,60 @@ public sealed class MoonrakerSensorSubscriptionTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ProcessJsonRpcMessageAsync_SteadySubscribedHeaters_AdvancesDisplayButNotSafetyEvidence()
+    {
+        _configuration.Body = HeaterSettings;
+        await InitializeHeatersAsync();
+        string printing = HeaterSubscriptionStatus.Replace("standby", "printing", StringComparison.Ordinal);
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","id":101,"result":{"eventtime":100,"status":""" + printing + "}}");
+        PrinterStatusDto before = _cached[^1];
+        var initial = ById(before.Sensors);
+
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","method":"notify_status_update","params":[{"toolhead":{"position":[1,2,3,0]}},105]}""");
+
+        PrinterStatusDto after = _cached[^1];
+        PrinterStatusUpdate update = _broadcasts.OfType<PrinterStatusUpdate>().Last();
+        var sensors = ById(after.Sensors);
+        foreach (string id in new[] { "extruder", "extruder1", "extruder2", "extruder3", "heater_bed" })
+        {
+            sensors[id].Readings.Should().BeEquivalentTo(initial[id].Readings);
+            Assert.True(sensors[id].LastUpdated > initial[id].LastUpdated, id);
+        }
+
+        Assert.Equal(initial["fan"].LastUpdated, sensors["fan"].LastUpdated);
+        Assert.Equal(sensors["extruder2"].LastUpdated, after.HotendObservedAtUtc);
+        Assert.Equal(sensors["heater_bed"].LastUpdated, after.BedObservedAtUtc);
+        Assert.Equal(after.HotendObservedAtUtc, update.HotendObservedAtUtc);
+        Assert.Equal(after.BedObservedAtUtc, update.BedObservedAtUtc);
+        update.Sensors.Should().BeEquivalentTo(after.Sensors);
+        Assert.Equal(before.SafetyTelemetry!.MeasuredHotendTemperatureC, after.SafetyTelemetry!.MeasuredHotendTemperatureC);
+        Assert.Equal(before.SafetyTelemetry.TargetHotendTemperatureC, after.SafetyTelemetry.TargetHotendTemperatureC);
+
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","method":"notify_status_update","params":[{"fan":{"speed":0.7}},105]}""");
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","method":"notify_status_update","params":[{"toolhead":{"position":[0,2,3,0]}},99]}""");
+        Assert.Equal(after.HotendObservedAtUtc, _cached[^1].HotendObservedAtUtc);
+        Assert.Equal(after.BedObservedAtUtc, _cached[^1].BedObservedAtUtc);
+    }
+
+    [Fact]
+    public async Task ProcessJsonRpcMessageAsync_PartialReconnect_DoesNotConfirmPreDisconnectTemperatures()
+    {
+        _configuration.Body = HeaterSettings;
+        await InitializeHeatersAsync();
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","id":101,"result":{"eventtime":100,"status":""" + HeaterSubscriptionStatus + "}}");
+        Assert.NotNull(_cached[^1].HotendObservedAtUtc);
+        await ProcessMessageAsync("""{"method":"notify_klippy_disconnected"}""");
+        await InitializeHeatersAsync();
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","id":101,"result":{"eventtime":1,"status":{"webhooks":{"state":"ready"},"toolhead":{"extruder":"extruder2"},"extruder2":{"target":0}}}}""");
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","method":"notify_status_update","params":[{"fan":{"speed":0.7}},10]}""");
+
+        Assert.Null(_cached[^1].HotendObservedAtUtc);
+        Assert.Null(_cached[^1].HotendTemp);
+        Assert.DoesNotContain(ById(_cached[^1].Sensors)["extruder2"].Readings, r => r.Quantity == PrinterSensorQuantity.Temperature);
+        Assert.False(ById(_cached[^1].Sensors)["heater_bed"].Available);
+    }
+
+    [Fact]
     public async Task ProcessStatusUpdateAsync_FourTools_UsesActiveIdentityAndKeepsUnrelatedUpdatesFromRefreshingHeaterEvidence()
     {
         await ProcessStatusAsync(

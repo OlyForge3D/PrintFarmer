@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Keep steady Moonraker heaters current in printer gauges and Focus history
+  while the live subscription advances. Replayed readings still age out (#4063).
+
 - Correct the Prusa CORE One L catalog build volume to Prusa's published
   300 × 300 × 330 mm (previously 300 mm in Z). Existing printers that
   still store 300 mm appear in per-printer catalog review instead of being
