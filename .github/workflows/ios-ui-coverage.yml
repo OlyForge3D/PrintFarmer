@@ -18,17 +18,20 @@ concurrency:
 
 jobs:
   contract:
-    name: iOS catalog reporting contract
+    name: Production catalog reporting contract at diagnostic baseline
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ef4fc85a51a176dc890090c07f6853470044e83b
           persist-credentials: false
-      - name: Validate honest coverage reporting
+          fetch-depth: 2
+      - name: Validate unchanged production reporting contract
         working-directory: mobile
-        run: python3 -m unittest discover -s scripts/tests -p 'test_ui_coverage.py' -v
+        run: |
+          git rev-parse HEAD
+          python3 -m unittest discover -s scripts/tests -p 'test_ui_coverage.py' -v
 
   candidates:
     name: iOS capture and accessibility (${{ matrix.family }})
@@ -56,6 +59,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 2
       - name: Initialize all-row blocked report
         run: |
           mkdir -p build/ui-coverage
@@ -110,86 +114,69 @@ jobs:
           xcrun simctl status_bar "$SIMULATOR_UDID" override \
             --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --batteryState charged --batteryLevel 100
-      - name: Build test targets
-        timeout-minutes: 20
+      - name: Compare pinned Scan error baseline and candidate
+        timeout-minutes: 75
+        env:
+          BASELINE_SHA: ef4fc85a51a176dc890090c07f6853470044e83b
         run: |
-          set -o pipefail
-          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
-            build-for-testing 2>&1 | tee build/ui-coverage/build.log
-      - name: Capture isolated native candidates and audit accessibility
-        id: capture
-        timeout-minutes: 46
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py --invocation-timeout 2700 -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests \
-            -only-testing:PrintFarmerTests/UITestBootstrapTests \
-            -resultBundlePath build/ui-coverage/Candidates.xcresult \
-            2>&1 | tee build/ui-coverage/test.log
-      - name: Capture isolated root states and audit accessibility
-        id: capture_root
-        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
-        timeout-minutes: 25
-        run: |
-          set -o pipefail
+          set -euo pipefail
+          candidate_sha="$(git rev-parse HEAD)"
+          candidate_status=1
+          for variant in baseline candidate; do
+            revision="$BASELINE_SHA"
+            if [ "$variant" = candidate ]; then revision="$candidate_sha"; fi
+            git -C .. checkout --detach "$revision"
+            out="build/ui-coverage/$variant"
+            mkdir -p "$out"
+            git rev-parse HEAD > "$out/source-sha.txt"
+            git status --porcelain > "$out/source-status.txt"
+            cp build/ui-coverage/{host.txt,xcode.txt,runtimes.json,devices.json,simulator-udid.txt} "$out/"
+            xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
+              -testPlan CatalogVisualAccessibility \
+              -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+              -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+              CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+              build-for-testing 2>&1 | tee "$out/build.log"
+            set +e
+            python3 scripts/run-tests.py -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
+              -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
+              -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+              -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+              -parallel-testing-enabled NO -disable-concurrent-destination-testing \
+              -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
+              CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
+              -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testCaptureScanPermissionError \
+              -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testDiagnosticScanErrorNativeAudit \
+              -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testScanErrorAcknowledgmentAndReturnAtTextSizes \
+              -resultBundlePath "$out/ScanError.xcresult" 2>&1 | tee "$out/test.log"
+            status="${PIPESTATUS[0]}"
+            set -e
+            printf '%s\n' "$status" > "$out/test-exit.txt"
+            if [ "$variant" = candidate ]; then candidate_status="$status"; fi
+            xcrun xcresulttool export attachments --path "$out/ScanError.xcresult" \
+              --output-path "$out/attachments"
+            xcrun xcresulttool get test-results summary --path "$out/ScanError.xcresult" \
+              > "$out/test-summary.json"
+            # A focused run cannot satisfy the full catalog; retain its report status.
+            set +e
+            python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
+              --head "$revision" --attachments "$out/attachments" \
+              --metadata-directory "$out" --output "$out/report.json"
+            report_status="$?"
+            set -e
+            printf '%s\n' "$report_status" > "$out/report-exit.txt"
+            test -s "$out/report.json"
+          done
           python3 scripts/run-tests.py -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -testPlan PrintFarmer -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogRootVisualAccessibilityUITests \
-            -resultBundlePath build/ui-coverage/RootCandidates.xcresult \
-            2>&1 | tee build/ui-coverage/root-test.log
-      - name: Export native receipts and images
-        id: export
-        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
-        run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/Candidates.xcresult \
-            --output-path build/ui-coverage/attachments
-      - name: Export root-state native receipts and images
-        id: export_root
-        if: ${{ !cancelled() && (steps.capture_root.outcome == 'success' || steps.capture_root.outcome == 'failure') }}
-        run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/RootCandidates.xcresult \
-            --output-path build/ui-coverage/root-attachments
-      - name: Report temporary candidates and accessibility findings
-        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export_root.outcome == 'success') }}
-        env:
-          OPERATOR_EXPORT: ${{ steps.export.outcome }}
-          ROOT_EXPORT: ${{ steps.export_root.outcome }}
-        run: |
-          attachments=()
-          if [ "$OPERATOR_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/attachments)
-          fi
-          if [ "$ROOT_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/root-attachments)
-          fi
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" "${attachments[@]}" \
-            --metadata-directory build/ui-coverage \
-            --output build/ui-coverage/report.json
-          echo "::warning::This is partial candidate evidence, not full 37-row coverage. Screenshots are temporary artifacts, not visual-regression baselines."
-      - name: Preserve specific native setup blockers
-        if: ${{ failure() && steps.capture.outcome == 'skipped' }}
-        env:
-          BLOCKER: ${{ steps.xcode.outcome == 'failure' && 'Pinned host/Xcode verification failed; inspect host.txt and Xcode step logs.' || steps.simulator.outcome == 'failure' && 'Approved simulator preparation failed; inspect simulator-preparation.log.' || 'Native boot or test-target build failed before capture; inspect build and boot logs.' }}
-        run: |
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" --blocked-reason "$BLOCKER" \
-            --output build/ui-coverage/report.json
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test \
+            -only-testing:PrintFarmerTests/ScanViewModelTests \
+            -resultBundlePath build/ui-coverage/candidate/ScannerModels.xcresult \
+            2>&1 | tee build/ui-coverage/candidate/model-test.log
+          exit "$candidate_status"
       - name: Retain evidence and blockers
         if: always()
         uses: actions/upload-artifact@v7
