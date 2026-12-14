@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Keep the slicer thumbnail visible in Focus and compact printer cards when
+  Moonraker sends progress or duration updates without a print state (#4062).
+
 - Correct the Prusa CORE One L catalog build volume to Prusa's published
   300 × 300 × 330 mm (previously 300 mm in Z). Existing printers that
   still store 300 mm appear in per-printer catalog review instead of being
