@@ -3067,8 +3067,10 @@ public sealed class MoonrakerSubscriptionService(
             stateValue = webhooksState;
         }
 
-        bool isActiveJob = string.Equals(stateValue, "printing", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(stateValue, "paused", StringComparison.OrdinalIgnoreCase);
+        // Progress and duration deltas omit the unchanged print state.
+        string? effectiveState = stateValue ?? state.State;
+        bool isActiveJob = string.Equals(effectiveState, "printing", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(effectiveState, "paused", StringComparison.OrdinalIgnoreCase);
         string? activeJobName = jobName ?? state.JobName;
         if (!isActiveJob)
         {
@@ -3081,13 +3083,18 @@ public sealed class MoonrakerSubscriptionService(
         }
         else
         {
-            bool jobChanged = !string.IsNullOrWhiteSpace(jobName) &&
+            bool jobChanged = jobName is not null &&
                 !string.Equals(jobName, state.JobName, StringComparison.Ordinal);
             bool startChanged = startTime.HasValue &&
                 state.ThumbnailJobStartTime.HasValue &&
                 Math.Abs(startTime.Value - state.ThumbnailJobStartTime.Value) > 0.5;
             if (jobChanged || startChanged)
             {
+                if (jobChanged && !string.IsNullOrWhiteSpace(state.JobName))
+                {
+                    state.ThumbnailJobStartTime = null;
+                }
+
                 state.ThumbnailFileSize = null;
                 state.ThumbnailFileModified = null;
                 state.ThumbnailFileMetadataFetchedAtUtc = DateTime.MinValue;

@@ -110,6 +110,51 @@ public sealed class MoonrakerSensorSubscriptionTests : IAsyncDisposable
     private Task ProcessMessageAsync(string message) =>
         _service.ProcessJsonRpcMessageAsync(message, Printer, null, _cts.Token);
 
+    [Theory]
+    [InlineData("printing", """{"display_status":{"progress":0.99}}""")]
+    [InlineData("paused", """{"print_stats":{"print_duration":480}}""")]
+    public async Task ProcessStatusUpdateAsync_ActiveJobDeltaWithoutState_PreservesThumbnailInCacheAndBroadcast(
+        string activity, string delta)
+    {
+        _configuration.Body = """
+            {"result":{"size":78123,"modified":1700000000,"thumbnails":[
+                {"width":300,"height":300,"relative_path":".thumbs/calibration-cube-300x300.png"}]}}
+            """;
+        await ProcessStatusAsync($$$"""
+            {"print_stats":{"state":"{{{activity}}}","filename":"calibration-cube.gcode"}}
+            """);
+        string preview = Assert.IsType<string>(_cached[^1].CurrentJobThumbnailUrl);
+        _cached.Clear();
+        _broadcasts.Clear();
+
+        await ProcessStatusAsync(delta);
+
+        PrinterStatusDto cached = Assert.Single(_cached);
+        PrinterStatusUpdate broadcast = Assert.IsType<PrinterStatusUpdate>(Assert.Single(_broadcasts));
+        Assert.Equal(preview, cached.CurrentJobThumbnailUrl);
+        Assert.Equal(preview, broadcast.CurrentJobThumbnailUrl);
+        Assert.Single(_configuration.Requests, r => r.Path.StartsWith("/server/files/metadata?", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"print_stats":{"filename":"no-preview.gcode"}}""")]
+    [InlineData("""{"print_stats":{"filename":""}}""")]
+    [InlineData("""{"print_stats":{"state":"complete"}}""")]
+    public async Task ProcessStatusUpdateAsync_JobEndsOrFileChanges_DiscardsPreviousThumbnail(string delta)
+    {
+        _configuration.Body = """{"result":{"thumbnails":[{"width":300,"height":300,"relative_path":".thumbs/first.png"}]}}""";
+        await ProcessStatusAsync("""{"print_stats":{"state":"printing","filename":"first.gcode","start_time":123}}""");
+        Assert.NotNull(_cached[^1].CurrentJobThumbnailUrl);
+
+        _configuration.Body = """{"result":{"thumbnails":[]}}""";
+        await ProcessStatusAsync(delta);
+
+        Assert.Null(_cached[^1].ThumbnailCacheIdentity);
+        Assert.Null(_cached[^1].ThumbnailUrl);
+        Assert.Null(_cached[^1].CurrentJobThumbnailUrl);
+        Assert.Null(Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]).CurrentJobThumbnailUrl);
+    }
+
     [Fact]
     public async Task SendOfflineStatusAsync_AfterObservedOnline_PublishesSameOutageAsReplayAndFleet()
     {
