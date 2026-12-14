@@ -124,6 +124,8 @@ import {
   mdiFolderArrowDownOutline,
   mdiImageOffOutline,
   mdiFileDocumentOutline,
+  mdiArrowExpand,
+  mdiArrowCollapse,
 } from '@mdi/js';
 
 interface IconProps {
@@ -1543,6 +1545,58 @@ export function ExternalLinkIcon({ className = 'w-4 h-4', ariaLabel = 'External 
       role="img"
     >
       <path fill="currentColor" d={mdiOpenInNew} />
+    </svg>
+  );
+}
+
+/**
+ * Arrow expand icon
+ *
+ * Material Design icon component for maximizing a view: arrows pointing outward.
+ *
+ * @component
+ * @preview ![arrow-expand](https://unpkg.com/@mdi/svg@7.4.47/svg/arrow-expand.svg) — https://unpkg.com/@mdi/svg@7.4.47/svg/arrow-expand.svg
+ * @param {Omit<IconProps, 'isOn'>} props - Icon properties (className, ariaLabel)
+ * @returns {JSX.Element} SVG element
+ * @example
+ * <ArrowExpandIcon className="w-5 h-5" ariaLabel="Maximize" />
+ * @see — https://materialdesignicons.com - Material Design Icons Library
+ */
+export function ArrowExpandIcon({ className = 'w-4 h-4', ariaLabel = 'Maximize' }: Omit<IconProps, 'isOn'>) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      aria-label={ariaLabel}
+      role="img"
+    >
+      <path fill="currentColor" d={mdiArrowExpand} />
+    </svg>
+  );
+}
+
+/**
+ * Arrow collapse icon
+ *
+ * Material Design icon component for restoring a maximized view: arrows pointing inward.
+ *
+ * @component
+ * @preview ![arrow-collapse](https://unpkg.com/@mdi/svg@7.4.47/svg/arrow-collapse.svg) — https://unpkg.com/@mdi/svg@7.4.47/svg/arrow-collapse.svg
+ * @param {Omit<IconProps, 'isOn'>} props - Icon properties (className, ariaLabel)
+ * @returns {JSX.Element} SVG element
+ * @example
+ * <ArrowCollapseIcon className="w-5 h-5" ariaLabel="Restore" />
+ * @see — https://materialdesignicons.com - Material Design Icons Library
+ */
+export function ArrowCollapseIcon({ className = 'w-4 h-4', ariaLabel = 'Restore' }: Omit<IconProps, 'isOn'>) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      aria-label={ariaLabel}
+      role="img"
+    >
+      <path fill="currentColor" d={mdiArrowCollapse} />
     </svg>
   );
 }
