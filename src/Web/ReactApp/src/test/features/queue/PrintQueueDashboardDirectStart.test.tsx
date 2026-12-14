@@ -31,7 +31,7 @@ const {
   queuedJobs: [] as unknown[],
 }));
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() } }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
@@ -479,7 +479,7 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
 });
 
 describe('PrintQueueDashboardPage direct controls without queue permissions', () => {
-  const accepted = { success: true, message: 'Accepted', status: 'accepted', jobId: 'job-1' };
+  const accepted = { success: true, message: 'Accepted', status: 'accepted', code: 'accepted', jobId: 'job-1' };
   function seed(status: string, rowVersion?: string) {
     queuedJobs.length = 0;
     queuedJobs.push({
@@ -512,6 +512,7 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     click('Cancel job-1');
     click('Cancel Job');
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Couldn’t confirm cancellation on Workshop. Check the printer before retrying.'));
+    expect(toast.warning).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Cancel job-1' })).toBeEnabled();
     expect(pause).toBeDisabled();
     expect(toast.success).not.toHaveBeenCalled();
@@ -570,6 +571,49 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`${action} request rejected for Workshop. Check the printer before retrying.`));
     expect(command).toHaveBeenCalledExactlyOnceWith('job-1');
     expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Cancel', cancelActiveJob],
+    ['Abort', abortPrint],
+  ] as const)('keeps the accepted %s warning when an earlier Pause settles', async (action, command) => {
+    const message = `Workshop accepted ${action}, but a print may still start. Check the printer.`;
+    let finishPause!: () => void;
+    pauseJob.mockReturnValueOnce(new Promise<void>(resolve => { finishPause = resolve; }).then(() => accepted));
+    command.mockResolvedValueOnce({ ...accepted, warningCode: 'start_in_progress', message });
+    seed('Printing');
+    click('Pause job-1');
+    click(`${action} job-1`);
+    if (action === 'Cancel') {
+      expect(command).not.toHaveBeenCalled();
+      expect(toast.warning).not.toHaveBeenCalled();
+      click('Cancel Job');
+    }
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledExactlyOnceWith(message));
+    expect(screen.getByRole('button', { name: `${action} job-1` })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Pause job-1' })).toBeDisabled();
+    await act(async () => finishPause());
+    expect(screen.getByRole('button', { name: 'Pause job-1' })).toBeEnabled();
+    expect(command).toHaveBeenCalledExactlyOnceWith('job-1');
+    expect(cancelPrintQueueJob).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('does not promote a warning-like message, unknown code or rejected response to an accepted warning', async () => {
+    const message = 'Workshop accepted Abort, but a print may still start. Check the printer.';
+    abortPrint.mockResolvedValueOnce({ ...accepted, message })
+      .mockResolvedValueOnce({ ...accepted, message, warningCode: 'other' })
+      .mockResolvedValueOnce({ success: false, message, warningCode: 'start_in_progress' });
+    seed('Starting');
+    for (let i = 0; i < 3; i++) await act(async () => { click('Abort job-1'); });
+    expect(abortPrint).toHaveBeenCalledTimes(3);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Abort request rejected for Workshop. Check the printer before retrying.');
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('does not add a success toast for accepted active Cancel and Abort', async () => {
@@ -583,6 +627,7 @@ describe('PrintQueueDashboardPage direct controls without queue permissions', ()
     expect(cancelActiveJob).toHaveBeenCalledExactlyOnceWith('job-1');
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 
   it('keeps another cancellation available and leaves its confirmation open when the first settles', async () => {

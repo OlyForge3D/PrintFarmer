@@ -20,9 +20,11 @@ public enum PrinterRunActionKind: String, CaseIterable, Sendable, Equatable, Has
 protocol PrintControlKind: Hashable {
     var requestTitle: String { get }
     var requestName: String { get }
+    var supportsStartWarning: Bool { get }
 }
 
 extension PrinterRunActionKind: PrintControlKind {
+    var supportsStartWarning: Bool { self == .cancel }
     var requestTitle: String { PrinterRunActionLabels.title(for: self) }
     var requestName: String {
         switch self {
@@ -38,6 +40,11 @@ enum JobPrintControlKind: PrintControlKind {
     case pause
     case resume
     case abort(UUID)
+
+    var supportsStartWarning: Bool {
+        if case .abort = self { return true }
+        return false
+    }
 
     var requestTitle: String {
         switch self {
@@ -79,22 +86,31 @@ struct PrintControlState<Kind: PrintControlKind> {
 struct PrintControlFeedback<Kind: PrintControlKind> {
     let kind: Kind
     let accepted: Bool
+    let hasStartWarning: Bool
     let message: String
 
     init(_ kind: Kind, printerName: String?, result: Result<CommandResult, Error>) {
         self.kind = kind
         let name = printerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let printer = name.isEmpty || UUID(uuidString: name) != nil ? "the printer" : name
+        let hasName = !name.isEmpty && UUID(uuidString: name) == nil
+        let printer = hasName ? name : "the printer"
         let action = kind.requestName
         let rejected = "The \(action) request was rejected on \(printer). Check the printer before retrying."
         switch result {
         case .success(let response):
             accepted = response.success
-            message = response.success
-                ? "\(kind.requestTitle) request accepted for \(printer). Check the printer to confirm."
-                : rejected
+            hasStartWarning = response.success && kind.supportsStartWarning && response.warningCode == "start_in_progress"
+            if hasStartWarning {
+                let subject = hasName ? name : "The printer"
+                message = "\(subject) accepted \(kind.requestTitle), but a print may still start. Check the printer."
+            } else {
+                message = response.success
+                    ? "\(kind.requestTitle) request accepted for \(printer). Check the printer to confirm."
+                    : rejected
+            }
         case .failure(let error):
             accepted = false
+            hasStartWarning = false
             switch error as? NetworkError {
             case .serverError(502), .serverErrorMessage(502, _):
                 message = rejected

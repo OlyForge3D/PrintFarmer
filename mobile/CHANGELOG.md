@@ -20,7 +20,8 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   cancellation. Printer and job details distinguish backend acceptance,
   rejection and unknown outcomes without replaying commands. Emergency Stop
   reports the named printer's response. Abort feedback no longer describes
-  requeueing a job as cancellation.
+  requeueing a job as cancellation. Accepted Cancel and Abort requests warn
+  when a print may still start.
 
 - **Unknown scan filament selection (#3783)** — Choose an existing filament
   through alphabetically sorted material, matching vendor, and matching

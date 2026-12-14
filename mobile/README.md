@@ -377,8 +377,10 @@ cancelling it. Each command waits only for its own
 response, so another pending request does not block cancellation. The app
 sends these controls directly for signed-in users on visible printers,
 without checking queue permissions or replaying a request. Acceptance
-does not confirm physical completion. If the result is unknown, check the
-printer before retrying. Waiting-job cancellation sends the reviewed
+does not confirm physical completion. If the server accepts **Cancel** or
+**Abort** while a Start request is still unsettled, the app warns that a
+print may still start. Check the printer. If the result is unknown, check
+the printer before retrying. Waiting-job cancellation sends the reviewed
 revision in `If-Match` and `X-Queue-Only: true` so it cannot stop a print
 that started after review.
 

@@ -40,7 +40,7 @@ import {
   mutationErrorMessage,
   mutationErrorStatus,
 } from "@/common/utils/mutationError";
-import { controlPrinterName, printControlFailure } from "@/common/utils/print-control-feedback";
+import { controlPrinterName, printControlFailure, printControlWarning } from "@/common/utils/print-control-feedback";
 import { isPrinterOccupyingState } from "@/common/utils/printerStateDisplay";
 import { queueSummariesFleetQueryKey } from "@/features/printers/hooks/useQueueSummariesFleet";
 import { stableBedClearIdempotencyKey } from "@/features/printers/utils/bedClearIdempotencyKey";
@@ -478,6 +478,8 @@ export function PrintQueueDashboardPage() {
         toast.error(printControlFailure(action, printerName, result));
         return;
       }
+      const warning = printControlWarning(action, printerName, result);
+      if (warning) toast.warning(warning);
       void invalidateQueue();
     } catch (err) {
       if ((action === "cancel" || action === "abort") && openDispatchRecovery(err, jobId)) return;

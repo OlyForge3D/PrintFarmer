@@ -22,6 +22,7 @@ internal static class JobControlResponse
             status,
             success = result.Accepted,
             message = result.Message,
+            warningCode = result.WarningCode,
             code = status,
         })
         {

@@ -183,6 +183,33 @@ final class JobDetailViewModelTests: XCTestCase {
                        ["Abort request accepted for Prusa MK4. Check the printer to confirm."])
     }
 
+    func testAcceptedAbortWarnsOnlyForStructuredUnsettledStartWithoutReplay() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(jobService: JobService(apiClient: api.apiClient))
+        viewModel.job = try TestData.decodePrintJob()
+        let path = "/api/job-queue/\(testJobId)"
+        for (code, expected) in [
+            ("start_in_progress", "Prusa MK4 accepted Abort, but a print may still start. Check the printer."),
+            ("other_warning", "Abort request accepted for Prusa MK4. Check the printer to confirm.")
+        ] {
+            api.reset()
+            api.stubResponses([
+                "\(path)/abort-print": (200, """
+                    {"success":true,"status":"accepted","code":"accepted","jobId":"\(testJobId)",
+                     "warningCode":"\(code)","message":"Workshop accepted Cancel, but a print may still start. Check the printer."}
+                    """),
+                path: (200, TestJSON.printJob)
+            ])
+            await viewModel.abortJob()
+            let feedback = try XCTUnwrap(viewModel.printControls.feedback.first)
+            XCTAssertTrue(feedback.accepted)
+            XCTAssertEqual(feedback.hasStartWarning, code == "start_in_progress")
+            XCTAssertEqual(viewModel.printControls.feedback.map(\.message), [expected])
+            XCTAssertEqual(api.capturedRequests.filter { $0.httpMethod == "POST" }.compactMap { $0.url?.path },
+                           ["\(path)/abort-print"])
+        }
+    }
+
     func testAbortDistinguishesRejectionFromUnknownAndHiddenWithoutReplay() async throws {
         let api = MockAPIClient()
         viewModel.configure(jobService: JobService(apiClient: api.apiClient))

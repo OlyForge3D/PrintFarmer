@@ -1438,6 +1438,70 @@ final class PrinterDetailViewModelTests: XCTestCase {
         XCTAssertEqual(mockService.stopCalledWith, TestData.testUUID)
     }
 
+    func testConfirmedCancelWarnsOnceWhenStartIsUnsettledAndLatePauseDoesNotEraseIt() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(printerService: PrinterService(apiClient: api.apiClient))
+        let printer = TestJSON.printer.replacingOccurrences(of: "Prusa MK4", with: "Workshop")
+        viewModel.printer = try TestData.decodePrinter(from: printer)
+        let path = "/api/printers/\(TestData.testUUID)"
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        api.asyncRequestHandler = { request in
+            let body: String
+            switch request.url?.path ?? "" {
+            case "\(path)/pause":
+                await barrier.arriveAndWait()
+                body = TestJSON.commandSuccess
+            case "\(path)/cancel":
+                body = #"{"success":true,"warningCode":"start_in_progress","message":"Accepted"}"#
+            case path:
+                body = printer
+            default:
+                return (TestData.httpResponse(url: request.url, statusCode: 404), Data())
+            }
+            return (TestData.httpResponse(url: request.url, statusCode: 200), Data(body.utf8))
+        }
+        let pause = Task { await viewModel.pausePrinter() }
+        await barrier.waitUntilArrived()
+        viewModel.requestCancel()
+        XCTAssertTrue(viewModel.showConfirmation)
+        XCTAssertFalse(api.capturedRequests.contains { $0.url?.path == "\(path)/cancel" })
+        await viewModel.confirmAction()
+
+        let warning = "Workshop accepted Cancel, but a print may still start. Check the printer."
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.message), [warning])
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+        barrier.release()
+        await pause.value
+        let responses = viewModel.printControls.feedback
+        XCTAssertEqual(responses.map(\.message), [warning, "Pause request accepted for Workshop. Check the printer to confirm."])
+        XCTAssertEqual(responses.map(\.hasStartWarning), [true, false])
+        XCTAssertEqual(responses.map(\.accepted), [true, true])
+        XCTAssertEqual(api.capturedRequests.filter { $0.httpMethod == "POST" }.compactMap { $0.url?.path },
+                       ["\(path)/pause", "\(path)/cancel"])
+    }
+
+    func testOnlyAcceptedCancelWithStructuredStartWarningChangesPrinterFeedback() {
+        let warning = "Workshop accepted Cancel, but a print may still start. Check the printer."
+        let normal = PrintControlFeedback(
+            PrinterRunActionKind.cancel, printerName: "Workshop", result: .success(CommandResult(success: true, message: warning))
+        )
+        XCTAssertEqual(normal.message, "Cancel request accepted for Workshop. Check the printer to confirm.")
+        XCTAssertFalse(normal.hasStartWarning)
+        let rejected = PrintControlFeedback(
+            PrinterRunActionKind.cancel, printerName: "Workshop",
+            result: .success(CommandResult(success: false, message: warning, warningCode: "start_in_progress"))
+        )
+        XCTAssertEqual(rejected.message, "The cancellation request was rejected on Workshop. Check the printer before retrying.")
+        XCTAssertFalse(rejected.hasStartWarning)
+        let stop = PrintControlFeedback(
+            PrinterRunActionKind.stop, printerName: "Workshop",
+            result: .success(CommandResult(success: true, message: warning, warningCode: "start_in_progress"))
+        )
+        XCTAssertEqual(stop.message, "Stop request accepted for Workshop. Check the printer to confirm.")
+        XCTAssertFalse(stop.hasStartWarning)
+    }
+
     func testConfirmedCancelAndStopReachOutOfServicePrinterDuringPauseWithoutLosingFeedback() async throws {
         mockService.printerToReturn = try TestData.decodePrinter(from: TestJSON.printer
             .replacingOccurrences(of: "\"isEnabled\": true", with: "\"isEnabled\": false")

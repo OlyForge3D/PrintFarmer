@@ -1,5 +1,6 @@
 ﻿using System.Net;
 using System.Security.Claims;
+using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Data;
@@ -448,8 +449,79 @@ public sealed class PrinterReadAuthorizationTests : IAsyncLifetime, IDisposable
         using HttpClient visible = await CreateClientWithRoleAsync(Guid.NewGuid(), roleId, "viewer");
         using HttpResponseMessage response = await visible.PostAsJsonAsync(path, request);
         response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        (await response.Content.ReadAsStringAsync()).Should().NotContain("start_in_progress");
         _printers.Verify(p => p.ExecuteControlAsync(printerId, operation, It.IsAny<CancellationToken>()), Times.Once);
         (await db.PrintJobs.AsNoTracking().SingleAsync(job => job.Id == jobId)).Status.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("printers/{0}/cancel", BackendControlOperation.Cancel, true)]
+    [InlineData("job-queue/{1}/abort-print", BackendControlOperation.Abort, true)]
+    [InlineData("job-queue-analytics/bulk/cancel", BackendControlOperation.Cancel, true)]
+    [InlineData("printers/{0}/cancel", BackendControlOperation.Cancel, false)]
+    public async Task StartInFlight_OnlyAcceptedControlsCarryAdvisory(
+        string route, BackendControlOperation operation, bool accepted)
+    {
+        (Guid printerId, Guid roleId) = await SeedRestrictedPrinterWithRoleAsync();
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Guid jobId = Guid.NewGuid();
+        Guid attemptId = Guid.NewGuid();
+        db.PrintJobs.Add(new PrintJob
+        {
+            Id = jobId,
+            Name = "Starting cube",
+            AssignedPrinterId = printerId,
+            Status = PrintJobStatus.Starting,
+        });
+        db.QueueDispatchAttempts.Add(new QueueDispatchAttempt
+        {
+            Id = attemptId,
+            PrintJobId = jobId,
+            PrinterId = printerId,
+            AttemptNumber = 1,
+            BackendCallPhase = DispatchBackendCallPhase.BackendCall,
+        });
+        PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync(s => s.PrinterId == printerId);
+        state.ActiveJobId = jobId;
+        state.ActiveDispatchAttemptId = attemptId;
+        state.PhysicalControlCommandId = attemptId;
+        state.PhysicalControlAttemptId = attemptId;
+        state.PhysicalControlOperation = "start";
+        await db.SaveChangesAsync();
+        _printers.Setup(p => p.ExecuteControlAsync(printerId, operation, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(accepted ? BackendControlOutcome.Accepted() : BackendControlOutcome.Rejected("unsupported", "Rejected"));
+        using HttpClient client = await CreateClientWithRoleAsync(Guid.NewGuid(), roleId, "viewer");
+        string path = "/api/" + string.Format(System.Globalization.CultureInfo.InvariantCulture, route, printerId, jobId);
+        using HttpResponseMessage response = await client.PostAsJsonAsync(path, new { jobIds = new[] { jobId } });
+        response.StatusCode.Should().Be(accepted ? HttpStatusCode.OK : HttpStatusCode.BadGateway);
+        JsonElement result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        if (route.Contains("bulk", StringComparison.Ordinal))
+        {
+            result.GetProperty("successfulCount").GetInt32().Should().Be(1);
+            result.GetProperty("failedCount").GetInt32().Should().Be(0);
+            result = result.GetProperty("warnings").EnumerateArray().Single();
+            result.GetProperty("itemId").GetGuid().Should().Be(jobId);
+        }
+        else
+        {
+            result.GetProperty("success").GetBoolean().Should().Be(accepted);
+        }
+
+        if (accepted)
+        {
+            result.GetProperty("warningCode").GetString().Should().Be("start_in_progress");
+            result.GetProperty("message").GetString().Should().Be(
+                $"Restricted read printer accepted {operation}, but a print may still start. Check the printer.");
+        }
+        else
+        {
+            result.TryGetProperty("warningCode", out _).Should().BeFalse();
+            result.GetProperty("message").GetString().Should().Contain("rejected");
+        }
+
+        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == jobId)).Status.Should().Be(PrintJobStatus.Starting);
+        _printers.Verify(p => p.ExecuteControlAsync(printerId, operation, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]

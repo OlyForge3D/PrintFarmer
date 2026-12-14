@@ -611,6 +611,13 @@ struct PrintJobStatusInfo: Codable, Sendable {
 struct CommandResult: Codable, Sendable {
     let success: Bool
     let message: String?
+    let warningCode: String?
+
+    init(success: Bool, message: String?, warningCode: String? = nil) {
+        self.success = success
+        self.message = message
+        self.warningCode = warningCode
+    }
 }
 
 // MARK: - Print Job (matches JobQueuePrintJobDto)

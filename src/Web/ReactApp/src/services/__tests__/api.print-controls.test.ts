@@ -47,6 +47,22 @@ describe('direct print control transport', () => {
     expect(post).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['cancelPrint', 'Cancel', '/printers/p1/cancel'],
+    ['cancelActiveJob', 'Cancel', '/job-queue/job/cancel'],
+    ['abortPrint', 'Abort', '/job-queue/job/abort-print'],
+  ] as const)('%s preserves the accepted Start overlap warning without replay', async (method, action, path) => {
+    const printer = method === 'cancelPrint';
+    const data = {
+      success: true, warningCode: 'start_in_progress',
+      message: `Workshop accepted ${action}, but a print may still start. Check the printer.`,
+      ...(!printer && { jobId: 'job', status: 'accepted', code: 'accepted' }),
+    };
+    const post = vi.spyOn(client, 'post').mockResolvedValue({ status: 200, data });
+    await expect(apiClient[method](printer ? 'p1' : 'job')).resolves.toBe(data);
+    expect(post).toHaveBeenCalledExactlyOnceWith(path, undefined, { allowAuthReplay: false });
+  });
+
   it('preserves uncertain responses without resending', async () => {
     const error = { statusCode: 503 };
     const post = vi.spyOn(client, 'post').mockRejectedValue(error);

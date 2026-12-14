@@ -9,10 +9,11 @@ import { usePrinterTemperatureHistory } from '../../hooks/usePrinterTemperatureH
 
 const mocks = vi.hoisted(() => ({
   skip: vi.fn(), cancel: vi.fn(), pause: vi.fn(), back: vi.fn(), fileList: vi.fn(), service: vi.fn(),
-  emergencyStop: vi.fn(), resume: vi.fn(), firmwareRestart: vi.fn(),
+  emergencyStop: vi.fn(), resume: vi.fn(), firmwareRestart: vi.fn(), warning: vi.fn(),
   permissions: new Set<string>(), mobile: false, dispatch: undefined as AutoDispatchStatus | undefined,
   claim: false, objectsJob: 'parts/case.gcode', objects: ['left', 'right'],
 }));
+vi.mock('sonner', () => ({ toast: { warning: mocks.warning, success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/services/api', () => ({ apiClient: {
   excludePrintJobObject: mocks.skip, cancelPrint: mocks.cancel, pausePrint: mocks.pause,
   emergencyStop: mocks.emergencyStop, resumePrint: mocks.resume, firmwareRestart: mocks.firmwareRestart,
@@ -91,6 +92,16 @@ beforeEach(() => {
 });
 
 describe('PrinterFocusView', () => {
+  it('names the printer in the confirmed Cancel warning even when the acknowledgement omits its message', async () => {
+    mocks.cancel.mockResolvedValueOnce({ success: true, warningCode: 'start_in_progress' });
+    render(page(), { wrapper: Wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel print…' }));
+    expect(mocks.warning).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel print' })); });
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(mocks.warning).toHaveBeenCalledExactlyOnceWith('North accepted Cancel, but a print may still start. Check the printer.');
+  });
+
   it.each([false, true])('exposes an independent immediate stop in the primary controls (mobile=%s)', async mobile => {
     mocks.mobile = mobile;
     render(page(), { wrapper: Wrapper });

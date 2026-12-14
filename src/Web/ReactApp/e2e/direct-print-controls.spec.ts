@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { compactFleet } from './fixtures/compact-fleet';
 import { mountRoutedToolbarPage, toolbarRouteUser } from './fixtures/toolbar-routed';
 
@@ -30,19 +30,21 @@ const seeds = {
   '/api/job-queue-analytics/stats': { totalQueued: 0, totalPrinting: 1, totalPaused: 0, averageWaitTimeMinutes: 0 },
 };
 
+async function captureControls(page: Page, info: TestInfo, filename: string) {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.screenshot({
+    path: info.outputPath(filename),
+    animations: 'disabled', style: '.tsqd-parent-container { visibility: hidden !important; }',
+  });
+}
+
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
   for (const surface of ['focus', 'sidebar', 'card', 'queue'] as const) {
+    const queue = surface === 'queue';
     test(`${surface} signed-in controls at ${viewport.width}px`, async ({ page }, info) => {
       await page.setViewportSize(viewport);
       const requests = await mountRoutedToolbarPage(page, routes[surface], seeds);
-      const capture = async (state: string) => {
-        await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        await page.screenshot({
-          path: info.outputPath(`${surface}-${viewport.width}-${state}.png`),
-          animations: 'disabled', style: '.tsqd-parent-container { visibility: hidden !important; }',
-        });
-      };
-      const queue = surface === 'queue';
+      const capture = (state: string) => captureControls(page, info, `${surface}-${viewport.width}-${state}.png`);
       const commands: string[] = [];
       let releasePause!: () => void;
       const pending = new Promise<void>(resolve => { releasePause = resolve; });
@@ -115,5 +117,49 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       expect(requests.errors).toEqual([]);
       expect(requests.external).toEqual([]);
     });
+
+    for (const action of queue ? ['Cancel', 'Abort'] : ['Cancel']) {
+      test(`${surface} ${action} accepted during Start at ${viewport.width}px`, async ({ page }, info) => {
+        await page.setViewportSize(viewport);
+        const requests = await mountRoutedToolbarPage(page, routes[surface], queue ? {
+          ...seeds,
+          '/api/job-queue-analytics': [{ job: { ...job, status: 'Starting' }, assignedPrinter: printer }],
+        } : seeds);
+        const path = queue
+          ? `job-queue/${job.id}/${action === 'Abort' ? 'abort-print' : 'cancel'}`
+          : `printers/${printer.id}/cancel`;
+        const message = `Workshop accepted ${action}, but a print may still start. Check the printer.`;
+        const commands: string[] = [];
+        await page.route(`**/api/${path}`, async route => {
+          const request = route.request();
+          expect(request.method()).toBe('POST');
+          expect(request.headers()['if-match']).toBeUndefined();
+          expect(request.headers()['x-queue-only']).toBeUndefined();
+          commands.push(action);
+          await route.fulfill({ status: 200, json: {
+            success: true, warningCode: 'start_in_progress', message,
+            ...(queue && { jobId: job.id, status: 'accepted', code: 'accepted' }),
+          } });
+        });
+        const name = action === 'Abort' ? /^Abort\b/ : queue ? /^Cancel\b/ : /^Cancel( print…?)?$/;
+        const control = page.getByRole('button', { name });
+        await control.click();
+        if (action === 'Cancel') {
+          const dialog = page.getByRole('dialog', { name: queue ? 'Cancel Print Job' : 'Cancel print?' });
+          await expect(dialog).toBeVisible();
+          expect(commands).toEqual([]);
+          await dialog.getByRole('button', { name: queue ? 'Cancel Job' : 'Cancel print', exact: true }).click();
+        }
+        const warning = page.locator('[data-sonner-toast][data-type="warning"]').getByText(message, { exact: true });
+        await expect(warning).toBeInViewport();
+        await expect(control).toBeEnabled();
+        await expect(page.locator('[data-sonner-toast][data-type="success"], [data-sonner-toast][data-type="error"]')).toHaveCount(0);
+        await captureControls(page, info, `${surface}-${viewport.width}-${action.toLowerCase()}-start-in-progress.png`);
+        expect(commands).toEqual([action]);
+        expect(requests.writes).toEqual([]);
+        expect(requests.errors).toEqual([]);
+        expect(requests.external).toEqual([]);
+      });
+    }
   }
 }

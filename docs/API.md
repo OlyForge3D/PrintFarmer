@@ -167,6 +167,14 @@ reports acceptance, not a physical observation. `502` indicates rejection;
 This includes a failure to record the result after sending the command.
 Check the printer before retrying. Never replay on reconnect.
 
+If the backend accepts Cancel or Abort while a Start is still in flight,
+`200` and `success: true` still acknowledge the request. The additional
+`warningCode: "start_in_progress"` distinguishes this race from ordinary
+acceptance. Show the named warning, for example: "Workshop accepted Cancel,
+but a print may still start. Check the printer." The job remains assigned
+until observation resolves the outcome. Bulk cancel counts the acceptance
+and includes `itemId`, `warningCode` and `message` in `warnings` for that item.
+
 The same delivery rules apply to active `POST /api/job-queue/{id}/cancel`
 and `/abort-print`, `POST /api/job-queue-analytics/jobs/{id}/pause` and
 `/resume`, and `DELETE /api/job-queue-analytics/jobs/{id}`. A fresh action

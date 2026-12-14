@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { mutationErrorMessage } from '@/common/utils/mutationError';
-import { controlPrinterName, printControlFailure } from '@/common/utils/print-control-feedback';
+import { controlPrinterName, printControlFailure, printControlWarning } from '@/common/utils/print-control-feedback';
 import { apiClient } from '@/services/api';
 import { PrinterBackend, type CommandResult, type MoveRequest, type Printer, type PrinterBackendCapabilitiesDto, type PrinterDetails } from '@/types/api';
 import type { FilamentMacroControl } from '@/features/printers/components/MaterialLoadout';
@@ -105,6 +105,9 @@ export function usePrinterControls(
       const result = await commands[action]();
       if (!result.success) {
         toast.error(direct ? printControlFailure(action, name, result) : result.error || result.message || `Failed to ${action}`);
+      } else if (direct) {
+        const warning = printControlWarning(action, name, result);
+        if (warning) toast.warning(warning);
       }
     } catch (error) {
       toast.error(direct ? printControlFailure(action, name, error) : mutationErrorMessage(error, `Failed to ${action}`));

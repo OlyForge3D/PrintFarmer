@@ -686,7 +686,10 @@ without queue admission. The job snapshot limits bookkeeping, not delivery.
 Record accepted transitions only for matching ownership; a rejection leaves
 the job unchanged. On an unknown response or unsettled start, persist an
 observation, not a sendable command. The consumer checks status or exact
-history without replay. If recovery or a newer attempt ends ownership, the
+history without replay. An accepted Cancel or Abort overlapping Start returns
+`start_in_progress` as a warning, even if Start settles during the request.
+An active print keeps its ownership; only matching cancellation evidence can
+apply the requested cancellation or requeue. If recovery or a newer attempt ends ownership, the
 observation closes as `observation_superseded`, not a printer rejection.
 Legacy commands already queued retain their original fences; the public job
 management service no longer exposes those enqueue methods. Unleased active

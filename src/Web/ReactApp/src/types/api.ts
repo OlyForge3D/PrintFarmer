@@ -2796,11 +2796,13 @@ export interface CommandResult {
   success: boolean;
   error?: string;
   message?: string;
+  warningCode?: string;
 }
 
 export interface ActiveJobCommandResult extends CommandResult {
   jobId: string;
   status: 'accepted';
+  code: 'accepted';
 }
 
 export interface PrintJobObjectDto {
@@ -3323,6 +3325,7 @@ export interface QueueBulkOperationResultDto {
   successfulCount: number;
   failedCount: number;
   failures: QueueOperationFailureDto[];
+  warnings?: Array<{ itemId: string; warningCode: string; message: string }>;
   completedAtUtc: string;
 }
 

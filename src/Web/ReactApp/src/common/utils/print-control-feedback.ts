@@ -1,4 +1,5 @@
 import { mutationErrorStatus } from '@/common/utils/mutationError';
+import type { CommandResult } from '@/types/api';
 
 const labels = {
   pause: 'Pause',
@@ -12,6 +13,14 @@ type PrintControl = keyof typeof labels;
 export function controlPrinterName(name?: string, id?: string): string {
   const value = name?.trim();
   return value && value.toLowerCase() !== id?.toLowerCase() ? value : 'the selected printer';
+}
+
+export function printControlWarning(action: PrintControl, name: string, result: CommandResult): string | undefined {
+  if (!result.success || result.warningCode !== 'start_in_progress' || (action !== 'cancel' && action !== 'abort')) {
+    return undefined;
+  }
+  // Only this structured acknowledgement carries an operator-facing warning.
+  return result.message?.trim() || `${name} accepted ${labels[action]}, but a print may still start. Check the printer.`;
 }
 
 // Never echo transport details: these can contain IDs or describe an obsolete queue receipt.

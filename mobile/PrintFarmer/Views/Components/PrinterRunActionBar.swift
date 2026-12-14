@@ -5,9 +5,11 @@ struct PrintControlFeedbackView<Kind: PrintControlKind>: View {
 
     var body: some View {
         ForEach(feedback, id: \.kind) { response in
-            Label(response.message, systemImage: response.accepted ? "info.circle" : "exclamationmark.triangle")
+            let ordinary = response.accepted && !response.hasStartWarning
+            let acceptedColor = response.hasStartWarning ? Color.pfWarning : Color.pfTextPrimary
+            Label(response.message, systemImage: ordinary ? "info.circle" : "exclamationmark.triangle")
                 .font(.footnote)
-                .foregroundStyle(response.accepted ? Color.pfTextPrimary : Color.pfError)
+                .foregroundStyle(response.accepted ? acceptedColor : Color.pfError)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

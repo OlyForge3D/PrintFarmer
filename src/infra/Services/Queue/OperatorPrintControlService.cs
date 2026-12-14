@@ -12,7 +12,7 @@ using BackendControlPayload = Farm.Infrastructure.Services.Queue.BackendControlC
 namespace Farm.Infrastructure.Services.Queue;
 
 /// <summary>A backend acknowledgement describes delivery, not physical completion.</summary>
-public sealed record OperatorControlResult(int StatusCode, string Message)
+public sealed record OperatorControlResult(int StatusCode, string Message, string? WarningCode = null)
 {
     public bool Accepted => StatusCode == 200;
 }
@@ -125,16 +125,19 @@ public sealed class OperatorPrintControlService(
         }
 
         Target? target = null;
+        bool startInProgress = false;
         try
         {
             var state = await db.PrinterDispatchStates.AsNoTracking()
-                .Where(s => s.PrinterId == printerId)
-                .Select(s => new { s.ActiveJobId, s.ActiveDispatchAttemptId }).SingleOrDefaultAsync(ct);
+                .SingleOrDefaultAsync(s => s.PrinterId == printerId, ct);
+
+            // Start can settle and release its barrier before Cancel/Abort returns.
+            startInProgress = operation is BackendControlOperation.Cancel or BackendControlOperation.Abort && IsStarting(state);
             Guid? currentId = state?.ActiveJobId;
             Guid? attemptId = state?.ActiveDispatchAttemptId;
             List<Target> candidates = await db.PrintJobs.AsNoTracking().WhereOccupiesPrinter()
                 .Where(j => j.AssignedPrinterId == printerId && (currentId == null || j.Id == currentId))
-                .Select(j => new Target(j.Id, j.Revision, attemptId)).Take(2).ToListAsync(ct);
+                .Select(j => new Target(j.Id, j.Revision, attemptId, j.Status == PrintJobStatus.Starting)).Take(2).ToListAsync(ct);
             target = candidates.Count == 1 ? candidates[0] : null;
         }
         catch (System.Data.Common.DbException ex)
@@ -150,12 +153,14 @@ public sealed class OperatorPrintControlService(
             using var settlement = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             try
             {
-                await RecordAsync(printerId, printer.ConfigurationRevision, operation, actor, requestedJobId, target, outcome, settlement.Token);
+                startInProgress = await RecordAsync(printerId, printer.ConfigurationRevision, operation, actor,
+                    requestedJobId, target, outcome, startInProgress, settlement.Token);
             }
             catch (DbUpdateConcurrencyException)
             {
                 // Re-read ownership in a fresh context. Retry only bookkeeping, never the backend call.
-                await RecordAsync(printerId, printer.ConfigurationRevision, operation, actor, requestedJobId, target, outcome, settlement.Token);
+                startInProgress = await RecordAsync(printerId, printer.ConfigurationRevision, operation, actor,
+                    requestedJobId, target, outcome, startInProgress, settlement.Token);
             }
         }
         catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or OperationCanceledException or InvalidOperationException)
@@ -185,6 +190,8 @@ public sealed class OperatorPrintControlService(
         };
         return outcome.Status switch
         {
+            BackendControlStatus.Accepted when startInProgress => new(
+                200, $"{printer.Name} accepted {operation}, but a print may still start. Check the printer.", "start_in_progress"),
             BackendControlStatus.Accepted => new(
                 200,
                 $"{printer.Name}: {action} accepted; physical completion is not confirmed."),
@@ -219,9 +226,13 @@ public sealed class OperatorPrintControlService(
         }
     }
 
-    private async Task RecordAsync(
+    private static bool IsStarting(PrinterDispatchState? state) =>
+        state?.ActiveDispatchAttemptId is Guid attemptId &&
+        state.PhysicalControlCommandId == attemptId && state.PhysicalControlOperation == "start";
+
+    private async Task<bool> RecordAsync(
         Guid printerId, long configuration, BackendControlOperation operation, string actor, Guid? requestedJobId,
-        Target? target, BackendControlOutcome outcome, CancellationToken ct)
+        Target? target, BackendControlOutcome outcome, bool startInProgress, CancellationToken ct)
     {
         await using AppDbContext db = await contexts.CreateDbContextAsync(ct);
         Guid? jobId = target?.JobId;
@@ -229,8 +240,10 @@ public sealed class OperatorPrintControlService(
         string name = operation.ToString().ToLowerInvariant();
         bool accepted = outcome.Status == BackendControlStatus.Accepted;
         bool terminal = operation is BackendControlOperation.Cancel or BackendControlOperation.Abort or BackendControlOperation.EmergencyStop;
-        PrinterDispatchState? state = jobId is null ? null :
+        bool checkStart = operation is BackendControlOperation.Cancel or BackendControlOperation.Abort;
+        PrinterDispatchState? state = jobId is null && !checkStart ? null :
             await db.PrinterDispatchStates.SingleOrDefaultAsync(s => s.PrinterId == printerId, ct);
+        startInProgress |= checkStart && IsStarting(state);
         PrintJob? job = jobId is null ? null : await db.PrintJobs.WhereOccupiesPrinter()
             .SingleOrDefaultAsync(j => j.Id == jobId && j.AssignedPrinterId == printerId, ct);
         bool matches = job is not null && (state?.ActiveJobId is null || state.ActiveJobId == job.Id) &&
@@ -249,7 +262,7 @@ public sealed class OperatorPrintControlService(
                 resourceId: printerId, printerId: printerId, printJobId: jobId, dispatchAttemptId: attemptId,
                 reasonCode: outcome.ErrorCode, detail: new { operation = name, requestedJobId }, timeProvider: _clock);
             await db.SaveChangesAsync(ct);
-            return;
+            return startInProgress;
         }
 
         DateTime now = _clock.GetUtcNow().UtcDateTime;
@@ -267,9 +280,12 @@ public sealed class OperatorPrintControlService(
         if (attempt is null || attempt.BackendCallPhase == DispatchBackendCallPhase.Terminal)
         {
             logger.LogWarning("Skipping {Operation} bookkeeping: attempt changed on {PrinterId}", operation, printerId);
-            return;
+            return startInProgress;
         }
 
+        // A pre-call claim can both start and settle entirely during the control request.
+        startInProgress |= checkStart && target is { WasStarting: true, AttemptId: not null } &&
+            attempt.BackendCallPhase is DispatchBackendCallPhase.Accepted or DispatchBackendCallPhase.PostAccept;
         var payload = new BackendControlPayload(
             job.Id, printerId, attempt.Id, attempt.BackendJobId,
             attempt.BackendFileIdentity ?? attempt.BackendFileName, null, name, actor, requestedJobId);
@@ -295,7 +311,7 @@ public sealed class OperatorPrintControlService(
             CreatedAtUtc = now,
         };
         db.QueueDispatchOutbox.Add(command);
-        if (accepted && !(state.PhysicalControlCommandId == attempt.Id && state.PhysicalControlOperation == "start"))
+        if (accepted && !startInProgress && !IsStarting(state))
         {
             await BackendControlCommandConsumerService.ApplyTransitionAsync(
                 db, allocator, command, job, state, payload, _clock, ct);
@@ -317,7 +333,8 @@ public sealed class OperatorPrintControlService(
 
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        return startInProgress;
     }
 
-    private sealed record Target(Guid JobId, long Revision, Guid? AttemptId);
+    private sealed record Target(Guid JobId, long Revision, Guid? AttemptId, bool WasStarting);
 }

@@ -718,6 +718,10 @@ public class JobQueueAnalyticsController(
                 if (control.Accepted)
                 {
                     result.SuccessfulCount++;
+                    if (control.WarningCode is string warningCode)
+                    {
+                        (result.Warnings ??= []).Add(new(jobId.ToString(), warningCode, control.Message));
+                    }
                 }
                 else
                 {

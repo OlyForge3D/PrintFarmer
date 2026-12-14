@@ -14,7 +14,12 @@ namespace Farm.Infrastructure;
 /// </summary>
 /// <param name="Success">Whether the operation completed successfully.</param>
 /// <param name="Message">Optional message providing details about the result.</param>
-public record CommandResult(bool Success, string? Message = null);
+public record CommandResult(bool Success, string? Message = null)
+{
+    /// <summary>Optional advisory independent of backend acceptance.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WarningCode { get; init; }
+}
 
 /// <summary>
 /// Non-serialized failure discriminator for a toolhead spool bind.
