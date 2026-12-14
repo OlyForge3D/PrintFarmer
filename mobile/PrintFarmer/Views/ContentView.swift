@@ -172,7 +172,6 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .foregroundStyle(.white)
         .background(Color.pfButtonPrimary, in: Capsule())
-        .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
         .accessibilityLabel("Scan")
         .accessibilityHint("Opens barcode and NFC scanning for spools.")
         .accessibilityIdentifier("navigation.scan")
