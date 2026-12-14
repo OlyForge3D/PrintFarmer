@@ -433,13 +433,11 @@ internal sealed class MoonrakerSensorTracker
         // An advancing delta confirms unchanged fields in this subscription. Sample
         // the display at a bounded rate; never re-date explicit safety evidence.
         bool changed = false;
-        foreach (Entry sensor in _entries.Values)
+        foreach (Entry sensor in _entries.Values.Where(static entry =>
+            entry.Available && entry.Values.TryGetValue("temperature", out PrinterSensorValue value) && value.IsNumber))
         {
-            if (sensor.Available && sensor.Values.TryGetValue("temperature", out PrinterSensorValue value) && value.Number.HasValue)
-            {
-                sensor.LastUpdated = observedAtUtc;
-                changed = true;
-            }
+            sensor.LastUpdated = observedAtUtc;
+            changed = true;
         }
 
         return changed;
