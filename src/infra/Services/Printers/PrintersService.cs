@@ -4424,7 +4424,8 @@ public class PrintersService(
          where state.PrinterId == id && state.ActiveJobId != null
          join attempt in _db.QueueDispatchAttempts on state.ActiveDispatchAttemptId equals attempt.Id into attempts
          from attempt in attempts.DefaultIfEmpty()
-         select attempt != null && attempt.StartPathKind != "ExternalControlOwnership"
+         select attempt != null && attempt.PrinterId == state.PrinterId && attempt.PrintJobId == state.ActiveJobId
+             && attempt.StartPathKind != "ExternalControlOwnership" && attempt.StartPathKind != "LegacyControlOwnership"
              ? state.ActiveDispatchAttemptId
              : state.ActiveJobId).SingleOrDefaultAsync(ct);
 

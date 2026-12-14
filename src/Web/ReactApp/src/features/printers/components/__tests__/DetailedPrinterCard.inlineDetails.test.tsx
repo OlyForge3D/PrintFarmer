@@ -102,7 +102,7 @@ const useMutationMock = vi.hoisted(() =>
 vi.mock('@tanstack/react-query', () => ({
   useIsMutating: () => 0,
   useQueryClient: () => ({
-    getQueryCache: () => ({ subscribe: () => vi.fn() }),
+    getQueryCache: () => ({ find: vi.fn(), subscribe: () => vi.fn() }),
     invalidateQueries: vi.fn(), setQueryData: setQueryDataMock,
   }),
   useQuery: useQueryMock,

@@ -18,8 +18,8 @@ public class PrintersServiceObjectExclusionTests
         await using AppDbContext db = CreateDbContext();
         Printer printer = CreatePrinter();
         var state = new PrinterDispatchState { PrinterId = printer.Id, ActiveJobId = Guid.NewGuid() };
-        var first = new QueueDispatchAttempt { Id = Guid.NewGuid(), PrinterId = printer.Id };
-        var next = new QueueDispatchAttempt { Id = Guid.NewGuid(), PrinterId = printer.Id };
+        var first = new QueueDispatchAttempt { Id = Guid.NewGuid(), PrinterId = printer.Id, PrintJobId = state.ActiveJobId };
+        var next = new QueueDispatchAttempt { Id = Guid.NewGuid(), PrinterId = printer.Id, PrintJobId = state.ActiveJobId };
         state.ActiveDispatchAttemptId = first.Id;
         db.AddRange(state, first, next);
         await db.SaveChangesAsync();
@@ -36,6 +36,41 @@ public class PrintersServiceObjectExclusionTests
         CommandResult result = await service.ExcludePrintJobObjectAsync(printer.Id, confirmation, default);
         result.Should().BeOfType<PrintJobRunChangedResult>();
         client.Verify(c => c.ExcludeObjectAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("LegacyControlOwnership", true)]
+    [InlineData("ExternalControlOwnership", true)]
+    [InlineData("Queue", false)]
+    public async Task ExcludePrintJobObjectAsync_PreservesLegacyRunAcrossPauseOrUnrelatedAttempt(string path, bool sameJob)
+    {
+        await using AppDbContext db = CreateDbContext();
+        Printer printer = CreatePrinter();
+        var state = new PrinterDispatchState { PrinterId = printer.Id, ActiveJobId = Guid.NewGuid() };
+        db.Add(state);
+        await db.SaveChangesAsync();
+        var objects = new PrintJobObjectListDto(printer.Id, "plate.gcode", [new PrintJobObjectDto("cube")]);
+        Mock<ISupportsObjectExclusion> client = CreateObjectExclusionClient(objects);
+        client.Setup(c => c.ExcludeObjectAsync(printer.BackendUrl, "cube", It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        PrintersService service = CreateService(db, printer, client);
+        PrintJobObjectListDto snapshot = (await service.GetPrintJobObjectsAsync(printer.Id, default))!;
+        snapshot.RunId.Should().Be(state.ActiveJobId);
+
+        var attempt = new QueueDispatchAttempt
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            PrintJobId = sameJob ? state.ActiveJobId : Guid.NewGuid(),
+            StartPathKind = path,
+        };
+        state.ActiveDispatchAttemptId = attempt.Id;
+        db.Add(attempt);
+        await db.SaveChangesAsync();
+
+        var confirmation = new ExcludePrintJobObjectRequest("cube", snapshot.JobName, snapshot.RunId);
+        CommandResult result = await service.ExcludePrintJobObjectAsync(printer.Id, confirmation, default);
+        result.Success.Should().BeTrue();
+        client.Verify(c => c.ExcludeObjectAsync(printer.BackendUrl, "cube", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]

@@ -1042,6 +1042,8 @@ public partial class PrintersController(
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
+    [ProducesResponseType(typeof(CommandResult), 409)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     public async Task<ActionResult<CommandResult>> ExcludePrintJobObjectAsync(Guid id, [FromBody] ExcludePrintJobObjectRequest request, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Name))

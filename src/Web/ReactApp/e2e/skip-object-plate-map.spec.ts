@@ -152,6 +152,43 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
       expect(requests.writes).toEqual([]);
     });
 
+    test('hides revoked parts after reconnect and returns to Live only after a successful retry', async ({ page }, info) => {
+      const { hub, requests } = await mount(page, plate);
+      await page.goto('/printers?view=detailed');
+      const open = page.getByRole('button', entry);
+      const counts = page.getByTestId('skip-object-counts');
+      await open.click();
+      await page.getByRole('option', { name: /base_left/ }).click();
+      let status = 404;
+      await page.route(`**/api/printers/${printer.id}/printjob/objects`, route =>
+        route.fulfill({ status, json: status === 200 ? plate : { message: 'Request failed' } }));
+      await hub.disconnect();
+      const retry = page.getByRole('button', { name: 'Retry loading objects' });
+      await expect(retry).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByRole('dialog', { name: 'Skip object' })).toBeHidden();
+      await expect(counts).toHaveCount(0);
+      await expect.poll(hub.isConnected).toBe(true);
+      hub.emit('printobjectsupdated', { printerId: printer.id, jobName: plate.jobName, runId: plate.runId,
+        jobStartTime: 100, currentObject: 'base_right', excludedObjects: ['rear_bracket'] });
+      status = 400;
+      const failed = page.waitForResponse(response => response.url().endsWith('/printjob/objects') && response.status() === 400);
+      await retry.click();
+      await failed;
+      await expect(retry).toBeVisible();
+      await expect(open).toBeDisabled();
+      await expect(counts).toHaveCount(0);
+      await retry.scrollIntoViewIfNeeded();
+      await capture(page, info, 'denied');
+      status = 200;
+      await retry.click();
+      await expect(counts).toHaveText('8 objects · 1 skipped');
+      await open.click();
+      await expect(page.getByText('Live', { exact: true })).toBeVisible();
+      await expect(page.getByRole('option', { selected: true })).toHaveCount(0);
+      await capture(page, info, 'recovered');
+      expect(requests.writes).toEqual([]);
+    });
+
     test('shows the last object without a remaining-count line', async ({ page }, info) => {
       await mount(page, { ...plate, objects: [objects[0]] });
       await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();

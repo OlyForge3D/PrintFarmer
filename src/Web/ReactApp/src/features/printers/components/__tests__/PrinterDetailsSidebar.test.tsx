@@ -119,7 +119,7 @@ vi.mock("@tanstack/react-query", () => ({
     };
   },
   useQueryClient: () => ({
-    getQueryCache: () => ({ subscribe: () => vi.fn() }),
+    getQueryCache: () => ({ find: vi.fn(), subscribe: () => vi.fn() }),
     invalidateQueries: mockInvalidateQueries,
     setQueryData: mockSetQueryData,
   }),
@@ -1058,14 +1058,15 @@ describe("PrinterDetailsSidebar", () => {
     );
     const updateCache = mockSetQueryData.mock.calls[0][1] as (
       old: PrintJobObjectListDto,
-    ) => PrintJobObjectListDto;
-    expect(updateCache(mockPrintJobObjectsData!).objects[0]).toMatchObject({
+    ) => PrintJobObjectListDto | undefined;
+    expect(updateCache(mockPrintJobObjectsData!)?.objects[0]).toMatchObject({
       name: "cube",
       isExcluded: true,
       isCurrent: false,
     });
     const reprint = { ...mockPrintJobObjectsData!, runId: "new-dispatch" };
-    expect(updateCache(reprint)).toBe(reprint);
+    // Returning even the unchanged object marks a failed read successful in React Query.
+    expect(updateCache(reprint)).toBeUndefined();
   });
 
   it("drops a pending skip confirmation when the active print ends", async () => {

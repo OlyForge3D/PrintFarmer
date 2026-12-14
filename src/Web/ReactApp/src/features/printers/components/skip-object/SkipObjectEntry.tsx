@@ -3,10 +3,10 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/common/components/ui';
 import { queryKeys, usePrintJobObjects } from '@/common/hooks/useApi';
-import { mutationErrorMessage, mutationErrorStatus } from '@/common/utils/mutationError';
+import { mutationErrorMessage } from '@/common/utils/mutationError';
 import { apiClient } from '@/services/api';
 import type { ExcludePrintJobObjectRequest, Printer, PrintJobObjectListDto, PrintObjectRun } from '@/types/api';
-import { samePrintRun, useLivePrintJobObjects } from '../../hooks/useLivePrintJobObjects';
+import { lostPrintObjectAccess, samePrintRun, useLivePrintJobObjects } from '../../hooks/useLivePrintJobObjects';
 import { SkipObjectDialog } from './SkipObjectDialog';
 
 export interface SkipObjectEntryProps {
@@ -38,8 +38,7 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
     refetchOnMount: 'always',
   });
   const live = useLivePrintJobObjects(printer.id, enabled);
-  const lostAccess = [401, 403, 404].includes(mutationErrorStatus(list.error) ?? 0);
-  const data = blockedReason || lostAccess ? undefined : list.data;
+  const data = blockedReason || lostPrintObjectAccess(list.error) ? undefined : list.data;
   const sameJob = data?.printerId === printer.id && !!data.jobName &&
     (data.jobName === printer.jobName || data.jobName === printer.fileName);
   const choices = sameJob ? data.objects.filter(object => !object.isExcluded) : [];
@@ -59,7 +58,7 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
           old && samePrintRun(old, request) ? {
             ...old,
             objects: old.objects.map(obj => obj.name === request.name ? { ...obj, isExcluded: true, isCurrent: false } : obj),
-          } : old);
+          } : undefined);
         toast.success(`Skipped object "${request.name}"`);
       } else {
         toast.error(result.error || result.message || 'The printer did not confirm the skip.');

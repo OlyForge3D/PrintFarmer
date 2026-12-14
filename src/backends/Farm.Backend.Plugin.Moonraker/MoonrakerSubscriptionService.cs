@@ -1726,6 +1726,8 @@ public sealed class MoonrakerSubscriptionService(
         {
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             IPrintersService? printers = scope.ServiceProvider.GetService<IPrintersService>();
+
+            // Read dispatch before deduplication: a retry can change only the run ID, not the printer fields.
             Guid? runId = printers is null ? null : await printers.GetActivePrintRunIdAsync(printerId, ct);
             PrintJobObjectsUpdate update;
             lock (state.PrintObjectsLock)

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/common/hooks/useApi';
+import { mutationErrorStatus } from '@/common/utils/mutationError';
 import { printerSignalRService, type PrintObjectsUpdatedEvent } from '@/services/printer-signalr';
 import type { PrintJobObjectListDto, PrintObjectRun } from '@/types/api';
 
@@ -14,6 +15,10 @@ export interface PrintObjectsMergeResult {
 export function samePrintRun(a: PrintObjectRun, b: PrintObjectRun) {
   return a.jobName === b.jobName && (a.runId ?? null) === (b.runId ?? null)
     && (a.jobStartTime ?? null) === (b.jobStartTime ?? null);
+}
+
+export function lostPrintObjectAccess(error: unknown) {
+  return [401, 403, 404].includes(mutationErrorStatus(error) ?? 0);
 }
 
 /**
@@ -67,60 +72,77 @@ export function useLivePrintJobObjects(printerId: string, enabled: boolean): boo
     }
 
     const key = queryKeys.printJobObjects(printerId);
+    const cache = queryClient.getQueryCache();
+    const filter = { queryKey: key, exact: true };
     let connected = printerSignalRService.isConnected;
+    let joined = false;
     let generation = 0;
     // Events go to the printer's group. The service keeps desired groups across reconnects; like the
     // runtime-factors hook this never unsubscribes, because the dashboard may share the subscription.
     function subscribe(resync: boolean) {
       const attempt = ++generation;
+      joined = false;
       setLive(false);
       if (!connected) return;
-      void printerSignalRService.subscribeToPrinter(printerId).then(async () => {
+      void printerSignalRService.subscribeToPrinter(printerId).then(() => {
         if (generation !== attempt) return;
-        if (resync) {
-          // Only take the reconnect snapshot after joining the group: events aren't replayed.
-          await queryClient.invalidateQueries({ queryKey: key, exact: true }, { throwOnError: true });
+        joined = true;
+        if (!resync) {
+          setLive(true);
+          return;
         }
-        if (generation === attempt) setLive(true);
+        // Invalidation reuses an in-flight first read. It may predate the join, so replace it.
+        if (queryClient.isFetching(filter) && !queryClient.getQueryData(key)) {
+          void queryClient.resetQueries(filter);
+        } else {
+          void queryClient.invalidateQueries(filter);
+        }
       }).catch(error => {
         if (generation === attempt) console.warn('Could not synchronize live print objects', error);
       });
     }
-    const cache = queryClient.getQueryCache();
-    const filter = { queryKey: key, exact: true };
-    let pending: PrintObjectsUpdatedEvent | undefined;
-    // An HTTP response can predate an event delivered while it was in flight. Replay the
-    // latest complete live state on that response, not on our own manual cache writes.
-    const unsubscribeCache = cache.subscribe(change => {
-      if (!pending || change.type !== 'updated' || change.query !== cache.find(filter)) return;
-      if (change.action.type === 'error' || change.action.type === 'fetch') {
-        pending = undefined;
-      } else if (change.action.type === 'success' && !change.action.manual) {
-        const event = pending;
-        pending = undefined;
-        queryClient.setQueryData<PrintJobObjectListDto>(key, old => mergePrintObjectsUpdate(old, event).next);
-      }
-    });
-    const unsubscribeUpdates = printerSignalRService.onPrintObjectsUpdated(event => {
-      if (event.printerId !== printerId) {
-        return;
-      }
 
+    let pending: PrintObjectsUpdatedEvent | undefined;
+    function applyUpdate(event: PrintObjectsUpdatedEvent) {
       const previous = queryClient.getQueryData<PrintJobObjectListDto>(key);
-      if (previous && !samePrintRun(previous, event)) {
+      if (!previous) return;
+      if (!samePrintRun(previous, event)) {
         pending = undefined;
         void queryClient.resetQueries(filter);
         return;
       }
-      if (queryClient.isFetching(filter)) pending = event;
+      // A manual cache write also clears React Query's error and enables confirmation.
+      if (queryClient.getQueryState(key)?.status === 'error') return;
       const { next, needsRefetch } = mergePrintObjectsUpdate(previous, event);
-      if (next && next !== previous) {
-        queryClient.setQueryData(key, next);
-      }
+      if (next !== previous) queryClient.setQueryData(key, next);
+      if (needsRefetch) void queryClient.invalidateQueries(filter);
+    }
 
-      if (needsRefetch) {
-        void queryClient.invalidateQueries(filter);
+    function clearDeniedData() {
+      const query = cache.find(filter);
+      if (query?.state.data && lostPrintObjectAccess(query.state.error)) {
+        // Preserve the failed request and Retry control, but discard the revoked snapshot.
+        query.setState({ data: undefined, dataUpdatedAt: 0 });
       }
+    }
+    clearDeniedData();
+    const unsubscribeCache = cache.subscribe(change => {
+      if (change.type !== 'updated' || change.query.queryKey[1] !== printerId || change.query !== cache.find(filter)) return;
+      if (change.action.type === 'error' || change.action.type === 'fetch') {
+        pending = undefined;
+        if (change.action.type === 'error') clearDeniedData();
+      } else if (change.action.type === 'success' && !change.action.manual) {
+        // Only an HTTP success after this join (including a later Retry) restores Live.
+        const event = pending;
+        pending = undefined;
+        if (event) applyUpdate(event);
+        if (joined && !queryClient.isFetching(filter)) setLive(true);
+      }
+    });
+    const unsubscribeUpdates = printerSignalRService.onPrintObjectsUpdated(event => {
+      if (event.printerId !== printerId) return;
+      if (queryClient.isFetching(filter)) pending = event;
+      applyUpdate(event);
     });
     subscribe(false);
     const unsubscribeConnection = printerSignalRService.onConnectionStateChange(next => {
