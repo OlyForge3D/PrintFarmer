@@ -381,6 +381,84 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             }
             accountButton.tap()
             XCTAssertTrue(app.navigationBars["Account"].waitForExistence(timeout: 10))
+        } else if name == "05-scan" {
+            let done = app.navigationBars.buttons["Done"]
+            guard done.waitForExistence(timeout: 10), done.isHittable else {
+                XCTFail("\(name) must expose Done after the accessibility audit.")
+                return
+            }
+            done.tap()
+            let scan = app.buttons["navigation.scan"]
+            guard scan.waitForExistence(timeout: 10), scan.isHittable else {
+                XCTFail("The root must expose Scan after dismissing the audited screen.")
+                return
+            }
+            scan.tap()
+            XCTAssertTrue(app.buttons["scan.primary"].waitForExistence(timeout: 10))
+        } else if name == "12-server-editor" {
+            let cancel = app.navigationBars.buttons["Cancel"]
+            guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
+                XCTFail("Server editor must expose Cancel after the accessibility audit.")
+                return
+            }
+            cancel.tap()
+            let add = app.navigationBars["Servers"].buttons["Add Server"]
+            guard add.waitForExistence(timeout: 10), add.isHittable else {
+                XCTFail("Servers must expose Add Server after dismissing the audited editor.")
+                return
+            }
+            add.tap()
+            XCTAssertTrue(app.textFields["serverNameField"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.textFields["serverURLField"].waitForExistence(timeout: 10))
+        } else if name == "32-scan-permission-error" {
+            let alert = app.alerts["Scan Error"]
+            let okay = alert.buttons["OK"]
+            guard okay.waitForExistence(timeout: 10), okay.isHittable else {
+                XCTFail("Scan Error must expose OK after the accessibility audit.")
+                return
+            }
+            okay.tap()
+            let scan = app.buttons["scan.primary"]
+            guard scan.waitForExistence(timeout: 10), scan.isHittable else {
+                XCTFail("The scanner must be available after dismissing the synthetic error.")
+                return
+            }
+            scan.tap()
+            XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        } else if name == "38-part-lookup" {
+            let cancel = app.navigationBars["Printed Parts"].buttons["Cancel"]
+            guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
+                XCTFail("Part lookup must expose Cancel after the accessibility audit.")
+                return
+            }
+            cancel.tap()
+            let scan = app.buttons["inventory.scan"]
+            guard scan.waitForExistence(timeout: 10), scan.isHittable else {
+                XCTFail("Printed Parts must expose Scan after dismissing part lookup.")
+                return
+            }
+            scan.tap()
+            let lookup = app.buttons["inventory.partLookup"]
+            guard lookup.waitForExistence(timeout: 10), lookup.isHittable else {
+                XCTFail("Scan must expose part lookup after the accessibility audit.")
+                return
+            }
+            lookup.tap()
+            XCTAssertTrue(app.buttons["inventory.partLookup.row.BRKT-01"].waitForExistence(timeout: 10))
+        } else if name == "39-qr-scanner-unavailable" {
+            let cancel = app.navigationBars["Scan QR Code"].buttons["Cancel"]
+            guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
+                XCTFail("QR scanner must expose Cancel after the accessibility audit.")
+                return
+            }
+            cancel.tap()
+            let scan = app.buttons["Scan QR code"]
+            guard scan.waitForExistence(timeout: 10), scan.isHittable else {
+                XCTFail("Spool picker must expose Scan QR code after dismissing the scanner.")
+                return
+            }
+            scan.tap()
+            XCTAssertTrue(app.staticTexts["Scanner Unavailable"].waitForExistence(timeout: 10))
         } else if name == "19-harvest" {
             restoreHarvestSheetAfterAudit()
         } else if ["09-settings", "10-notifications", "28-offline-write-review"].contains(name) {
