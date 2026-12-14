@@ -1199,6 +1199,8 @@ final class JobListViewModelTests: XCTestCase {
         await viewModel.abortJob(id: id)
 
         XCTAssertTrue(mockJobService.listAllJobsCalled)
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.message),
+                       ["Abort request accepted for Prusa MK4. Check the printer to confirm."])
     }
 
     func testAbortJobSetsErrorOnFailure() async throws {
@@ -1207,11 +1209,17 @@ final class JobListViewModelTests: XCTestCase {
         )
         let id = job.job.jobUUID!
         viewModel.jobs = [job]
-        mockJobService.actionErrorToThrow = NetworkError.serverError(500)
-
-        await viewModel.abortJob(id: id)
-
-        XCTAssertNotNil(viewModel.errorMessage)
+        for (error, message) in [
+            (NetworkError.serverError(502), "The abort request was rejected on Prusa MK4. Check the printer before retrying."),
+            (NetworkError.timeout, "Couldn’t confirm abort on Prusa MK4. Check the printer before retrying."),
+            (NetworkError.notFound, "Couldn’t send the abort request to Prusa MK4. Refresh and check printer access.")
+        ] {
+            mockJobService.actionErrorToThrow = error
+            await viewModel.abortJob(id: id)
+            XCTAssertEqual(mockJobService.abortCalledWith, id)
+            XCTAssertEqual(viewModel.printControls.feedback.map(\.message), [message])
+            XCTAssertFalse(mockJobService.listAllJobsCalled)
+        }
     }
 
     // MARK: - Empty State

@@ -71,7 +71,7 @@ actor PrinterService: PrinterServiceProtocol {
     }
 
     func emergencyStop(id: UUID) async throws -> CommandResult {
-        try await apiClient.post("/api/printers/\(id)/emergency-stop")
+        try await apiClient.directPrintCommand("/api/printers/\(id)/emergency-stop")
     }
 
     // MARK: - Status & Data

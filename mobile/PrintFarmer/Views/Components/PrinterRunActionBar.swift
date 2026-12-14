@@ -1,7 +1,7 @@
 import SwiftUI
 
-struct PrintControlFeedbackView: View {
-    let feedback: [PrintControlFeedback]
+struct PrintControlFeedbackView<Kind: PrintControlKind>: View {
+    let feedback: [PrintControlFeedback<Kind>]
 
     var body: some View {
         ForEach(feedback, id: \.kind) { response in

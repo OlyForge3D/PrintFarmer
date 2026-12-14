@@ -116,6 +116,7 @@ struct PrinterDetailView: View {
                 emergencyStopFillsAvailableWidth: fillsWidth,
                 onSelect: { kind in handleRunAction(kind) }
             )
+            PrintControlFeedbackView(feedback: viewModel.printControls.feedback.filter { $0.kind == .emergencyStop })
         }
         .frame(maxWidth: .infinity, alignment: fillsWidth ? .center : .trailing)
         .padding(.horizontal)

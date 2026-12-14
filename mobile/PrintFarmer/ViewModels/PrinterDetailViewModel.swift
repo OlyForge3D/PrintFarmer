@@ -51,7 +51,7 @@ final class PrinterDetailViewModel {
     /// (`hasActionAuthority`) still holds — removing your own token can
     /// never affect a sibling operation's separate token.
     private var activeActionTokens: Set<UUID> = []
-    private(set) var printControls = PrintControlState()
+    private(set) var printControls = PrintControlState<PrinterRunActionKind>()
     var showConfirmation = false
     var pendingAction: DestructiveAction?
     /// Combined, user-facing error text (issue #2522, Hicks review finding:
@@ -336,10 +336,11 @@ final class PrinterDetailViewModel {
     ) {
         if !Self.identical(self.printerService, printerService) {
             printControls = PrintControlState()
-            if pendingAction == .cancelPrint {
+            if pendingAction != nil {
                 pendingAction = nil
                 showConfirmation = false
             }
+            clearOperationError(source: .runAction(.emergencyStop))
             invalidateCanonicalLoad()
             invalidateSnapshotLifecycle()
             filamentCommandCapabilities = nil
@@ -3069,7 +3070,8 @@ final class PrinterDetailViewModel {
         _ action: (any PrinterServiceProtocol) async throws -> CommandResult
     ) async {
         guard kind == .emergencyStop || !isShowingCachedPrinter else { return }
-        guard isViewActive, let printerService, printControls.begin(kind) else { return }
+        guard isViewActive, let printerService,
+              printControls.begin(kind, preservingFeedback: kind == .emergencyStop) else { return }
         let printerName = printer?.name
         let authority = beginActionAuthority(for: printerService)
         clearOperationError(source: .runAction(kind))
@@ -3082,17 +3084,15 @@ final class PrinterDetailViewModel {
             result = .failure(error)
         }
         guard hasActionAuthority(authority) else { return }
-        if kind == .emergencyStop {
-            switch result {
-            case .success: await loadPrinter()
-            case .failure(let error): setOperationError(error.localizedDescription, source: .runAction(kind))
-            }
-            if hasActionAuthority(authority) { printControls.finish(kind) }
-            return
-        }
-
         let feedback = PrintControlFeedback(kind, printerName: printerName, result: result)
-        printControls.finish(kind, feedback: feedback)
+        if kind == .emergencyStop && !feedback.accepted {
+            setOperationError(feedback.message, source: .runAction(kind))
+        } else {
+            printControls.record(feedback)
+        }
+        // Emergency Stop keeps its existing repeat-tap guard through the refresh.
+        if kind != .emergencyStop { printControls.finish(kind) }
         if feedback.accepted { await loadPrinter() }
+        if kind == .emergencyStop, hasActionAuthority(authority) { printControls.finish(kind) }
     }
 }

@@ -6,7 +6,7 @@ final class JobDetailViewModel {
     var job: PrintJob?
     var isLoading = false
     var errorMessage: String?
-    private(set) var printControls = PrintControlState()
+    private(set) var printControls = PrintControlState<JobPrintControlKind>()
     private var isPerformingQueueAction = false
     var isPerformingAction: Bool { isPerformingQueueAction || !printControls.pendingKinds.isEmpty }
     var actionError: String?
@@ -122,7 +122,7 @@ final class JobDetailViewModel {
     }
 
     func abortJob() async {
-        await performPrintControl(.cancel) { try await $0.abort(id: jobId) }
+        await performPrintControl(.abort(jobId)) { try await $0.abort(id: jobId) }
         #if os(iOS)
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
         #endif
@@ -173,7 +173,7 @@ final class JobDetailViewModel {
     // MARK: - Private
 
     private func performPrintControl(
-        _ kind: PrinterRunActionKind,
+        _ kind: JobPrintControlKind,
         _ action: (any JobServiceProtocol) async throws -> CommandResult
     ) async {
         guard isViewActive, let jobService, let job, job.id == jobId,
@@ -187,7 +187,8 @@ final class JobDetailViewModel {
         }
         guard generation == sessionGeneration else { return }
         let feedback = PrintControlFeedback(kind, printerName: job.assignedPrinterName, result: result)
-        printControls.finish(kind, feedback: feedback)
+        printControls.record(feedback)
+        printControls.finish(kind)
         if feedback.accepted { await loadJob() }
     }
 

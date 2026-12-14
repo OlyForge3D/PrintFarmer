@@ -17,15 +17,48 @@ public enum PrinterRunActionKind: String, CaseIterable, Sendable, Equatable, Has
     case emergencyStop
 }
 
+protocol PrintControlKind: Hashable {
+    var requestTitle: String { get }
+    var requestName: String { get }
+}
+
+extension PrinterRunActionKind: PrintControlKind {
+    var requestTitle: String { PrinterRunActionLabels.title(for: self) }
+    var requestName: String {
+        switch self {
+        case .cancel: "cancellation"
+        case .emergencyStop: requestTitle
+        default: rawValue
+        }
+    }
+}
+
+/// Abort requeues a job; it is not the printer bar's Cancel command.
+enum JobPrintControlKind: PrintControlKind {
+    case pause
+    case resume
+    case abort(UUID)
+
+    var requestTitle: String {
+        switch self {
+        case .pause: "Pause"
+        case .resume: "Resume"
+        case .abort: "Abort"
+        }
+    }
+
+    var requestName: String { requestTitle.lowercased() }
+}
+
 /// Keep overlapping replies separate. A later tap must not consume another
 /// command's pending state or replace its still-relevant outcome.
-struct PrintControlState {
-    private(set) var pendingKinds: Set<PrinterRunActionKind> = []
-    private(set) var feedback: [PrintControlFeedback] = []
+struct PrintControlState<Kind: PrintControlKind> {
+    private(set) var pendingKinds: Set<Kind> = []
+    private(set) var feedback: [PrintControlFeedback<Kind>] = []
 
-    mutating func begin(_ kind: PrinterRunActionKind) -> Bool {
+    mutating func begin(_ kind: Kind, preservingFeedback: Bool = false) -> Bool {
         guard !pendingKinds.contains(kind) else { return false }
-        if pendingKinds.isEmpty && kind != .emergencyStop {
+        if pendingKinds.isEmpty && !preservingFeedback {
             feedback.removeAll()
         } else {
             feedback.removeAll { $0.kind == kind }
@@ -34,28 +67,31 @@ struct PrintControlState {
         return true
     }
 
-    mutating func finish(_ kind: PrinterRunActionKind, feedback response: PrintControlFeedback? = nil) {
+    mutating func record(_ response: PrintControlFeedback<Kind>) {
+        feedback.append(response)
+    }
+
+    mutating func finish(_ kind: Kind) {
         pendingKinds.remove(kind)
-        if let response { feedback.append(response) }
     }
 }
 
-struct PrintControlFeedback {
-    let kind: PrinterRunActionKind
+struct PrintControlFeedback<Kind: PrintControlKind> {
+    let kind: Kind
     let accepted: Bool
     let message: String
 
-    init(_ kind: PrinterRunActionKind, printerName: String?, result: Result<CommandResult, Error>) {
+    init(_ kind: Kind, printerName: String?, result: Result<CommandResult, Error>) {
         self.kind = kind
         let name = printerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let printer = name.isEmpty || UUID(uuidString: name) != nil ? "the printer" : name
-        let action = kind == .cancel ? "cancellation" : kind.rawValue
+        let action = kind.requestName
         let rejected = "The \(action) request was rejected on \(printer). Check the printer before retrying."
         switch result {
         case .success(let response):
             accepted = response.success
             message = response.success
-                ? "\(PrinterRunActionLabels.title(for: kind)) request accepted for \(printer). Check the printer to confirm."
+                ? "\(kind.requestTitle) request accepted for \(printer). Check the printer to confirm."
                 : rejected
         case .failure(let error):
             accepted = false

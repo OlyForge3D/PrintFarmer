@@ -2093,9 +2093,14 @@ final class PrinterDetailViewModelTests: XCTestCase {
             viewModel.isPerformingAction,
             "Pause's own completion must not clear busy while Emergency Stop is still genuinely in flight"
         )
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.emergencyStop])
+        mockService.emergencyStopErrorToThrow = NetworkError.serverError(503)
 
         await stopRelease.succeed(())
         await stopTask.value
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.pause])
+        XCTAssertEqual(viewModel.actionError,
+                       "Couldn’t confirm Emergency Stop on Ender 3. Check the printer before retrying.")
         XCTAssertFalse(
             viewModel.isPerformingAction,
             "Busy must clear once every overlapping operation has completed"
@@ -2139,9 +2144,14 @@ final class PrinterDetailViewModelTests: XCTestCase {
             viewModel.isPerformingAction,
             "Emergency Stop's own completion must not clear busy while Pause is still genuinely in flight"
         )
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.message),
+                       ["Emergency Stop request accepted for Ender 3. Check the printer to confirm."])
+        XCTAssertNil(viewModel.actionError)
 
         await pauseRelease.succeed(())
         await pauseTask.value
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.emergencyStop, .pause])
         XCTAssertFalse(
             viewModel.isPerformingAction,
             "Busy must clear once every overlapping operation has completed"
@@ -2481,7 +2491,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
         // `errorToThrow`; Emergency Stop fails via its OWN dedicated error
         // so the two produce DISTINGUISHABLE messages.
         mockService.errorToThrow = NetworkError.invalidResponse
-        mockService.emergencyStopErrorToThrow = ShiftTaskProofError.forced("Emergency Stop rejected by printer")
+        mockService.emergencyStopErrorToThrow = NetworkError.serverErrorMessage(502, "Internal detail")
 
         let ejectEntered = ShiftTaskResultGate<Void>()
         let ejectRelease = ShiftTaskResultGate<Void>()
@@ -2520,7 +2530,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
             "Eject's error must survive Emergency Stop completing second: \(combined)"
         )
         XCTAssertTrue(
-            combined.contains("Emergency Stop rejected by printer"),
+            combined.contains("The Emergency Stop request was rejected on Ender 3."),
             "Emergency Stop's own error must also be present, not lost: \(combined)"
         )
     }
@@ -2533,7 +2543,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
         mockService.printerToReturn = printer
         await viewModel.loadPrinter()
         mockService.errorToThrow = NetworkError.invalidResponse
-        mockService.emergencyStopErrorToThrow = ShiftTaskProofError.forced("Emergency Stop rejected by printer")
+        mockService.emergencyStopErrorToThrow = NetworkError.serverErrorMessage(502, "Internal detail")
 
         let ejectEntered = ShiftTaskResultGate<Void>()
         let ejectRelease = ShiftTaskResultGate<Void>()
@@ -2559,7 +2569,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
         await stopTask.value
         let afterStop = try XCTUnwrap(viewModel.actionError)
         XCTAssertTrue(
-            afterStop.contains("Emergency Stop rejected by printer"),
+            afterStop.contains("The Emergency Stop request was rejected on Ender 3."),
             "Emergency Stop's own error must be visible immediately after it completes: \(afterStop)"
         )
 
@@ -2568,7 +2578,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
         await ejectTask.value
         let combined = try XCTUnwrap(viewModel.actionError)
         XCTAssertTrue(
-            combined.contains("Emergency Stop rejected by printer"),
+            combined.contains("The Emergency Stop request was rejected on Ender 3."),
             "Emergency Stop's error must survive eject completing second: \(combined)"
         )
         XCTAssertTrue(
@@ -2645,6 +2655,46 @@ final class PrinterDetailViewModelTests: XCTestCase {
         } else {
             XCTFail("Expected .emergencyStop pending action")
         }
+    }
+
+    func testConfirmedEmergencyStopReportsNegativeRejectedUnknownAndAccessFailuresWithoutReplay() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(printerService: PrinterService(apiClient: api.apiClient))
+        viewModel.printer = try TestData.decodePrinter()
+        let rejection = "The Emergency Stop request was rejected on Prusa MK4. Check the printer before retrying."
+        let access = "Couldn’t send the Emergency Stop request to Prusa MK4. Refresh and check printer access."
+        for (code, message) in [
+            (200, rejection),
+            (502, rejection),
+            (503, "Couldn’t confirm Emergency Stop on Prusa MK4. Check the printer before retrying."),
+            (403, access),
+            (404, access)
+        ] {
+            api.reset()
+            api.stubResponse(json: #"{"success":false,"message":"Internal detail"}"#, statusCode: code)
+            viewModel.requestEmergencyStop()
+            XCTAssertTrue(viewModel.showConfirmation)
+            XCTAssertTrue(api.capturedRequests.isEmpty)
+            await viewModel.confirmAction()
+
+            XCTAssertEqual(api.capturedRequests.compactMap { $0.url?.path },
+                           ["/api/printers/\(TestData.testUUID)/emergency-stop"])
+            XCTAssertEqual(viewModel.actionError, message, "HTTP \(code)")
+            XCTAssertTrue(viewModel.printControls.feedback.isEmpty)
+            XCTAssertTrue(viewModel.printControls.pendingKinds.isEmpty)
+            XCTAssertFalse(viewModel.isPerformingAction)
+            viewModel.actionError = nil
+        }
+    }
+
+    func testEmergencyStopConfirmationDoesNotTransferToAnotherServer() async {
+        viewModel.requestEmergencyStop()
+        let replacement = MockPrinterService()
+        viewModel.configure(printerService: replacement)
+        await viewModel.confirmAction()
+
+        XCTAssertFalse(viewModel.showConfirmation)
+        XCTAssertNil(replacement.emergencyStopCalledWith)
     }
 
     func testDestructiveActionTitles() {

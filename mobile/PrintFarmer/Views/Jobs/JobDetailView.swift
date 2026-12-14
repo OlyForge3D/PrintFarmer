@@ -316,7 +316,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.cancel))
+                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
                 }
             } else {
                 if viewModel.canPause {
@@ -357,7 +357,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.cancel))
+                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
                 }
             } else {
                 if viewModel.canResume {
@@ -383,7 +383,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.cancel))
+                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
                 }
             }
 

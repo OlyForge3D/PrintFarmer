@@ -179,6 +179,8 @@ final class JobDetailViewModelTests: XCTestCase {
         await viewModel.abortJob()
 
         XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.message),
+                       ["Abort request accepted for Prusa MK4. Check the printer to confirm."])
     }
 
     func testAbortDistinguishesRejectionFromUnknownAndHiddenWithoutReplay() async throws {
@@ -186,15 +188,17 @@ final class JobDetailViewModelTests: XCTestCase {
         viewModel.configure(jobService: JobService(apiClient: api.apiClient))
         viewModel.job = try TestData.decodePrintJob()
         for (code, message) in [
-            (502, "The cancellation request was rejected on Prusa MK4. Check the printer before retrying."),
-            (503, "Couldn’t confirm cancellation on Prusa MK4. Check the printer before retrying."),
-            (404, "Couldn’t send the cancellation request to Prusa MK4. Refresh and check printer access.")
+            (200, "The abort request was rejected on Prusa MK4. Check the printer before retrying."),
+            (502, "The abort request was rejected on Prusa MK4. Check the printer before retrying."),
+            (503, "Couldn’t confirm abort on Prusa MK4. Check the printer before retrying."),
+            (404, "Couldn’t send the abort request to Prusa MK4. Refresh and check printer access.")
         ] {
             api.reset()
             api.stubResponse(json: #"{"success":false,"message":"Internal lease detail"}"#, statusCode: code)
             await viewModel.abortJob()
             XCTAssertEqual(viewModel.printControls.feedback.map(\.message), [message])
-            XCTAssertEqual(api.capturedRequests.count, 1)
+            XCTAssertEqual(api.capturedRequests.compactMap { $0.url?.path },
+                           ["/api/job-queue/\(testJobId)/abort-print"])
         }
     }
 
@@ -227,12 +231,12 @@ final class JobDetailViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
         XCTAssertTrue(viewModel.isPerformingAction)
         XCTAssertEqual(viewModel.printControls.feedback.first?.message,
-                       "The cancellation request was rejected on Prusa MK4. Check the printer before retrying.")
+                       "The abort request was rejected on Prusa MK4. Check the printer before retrying.")
 
         mockJobService.actionErrorToThrow = nil
         barrier.release()
         await pause.value
-        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.cancel, .pause])
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.abort(testJobId), .pause])
         XCTAssertEqual(viewModel.printControls.feedback.map(\.accepted), [false, true])
         XCTAssertTrue(viewModel.printControls.pendingKinds.isEmpty)
         XCTAssertFalse(viewModel.isPerformingAction)

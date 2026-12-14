@@ -18,7 +18,9 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 - **Active print controls (#4065)** — An unrelated request no longer blocks
   cancellation. Printer and job details distinguish backend acceptance,
-  rejection and unknown outcomes without replaying commands.
+  rejection and unknown outcomes without replaying commands. Emergency Stop
+  reports the named printer's response. Abort feedback no longer describes
+  requeueing a job as cancellation.
 
 - **Unknown scan filament selection (#3783)** — Choose an existing filament
   through alphabetically sorted material, matching vendor, and matching
