@@ -25,7 +25,6 @@ struct SystemCapabilities: Codable, Sendable, Equatable {
     var guidedSwapEnabled: Bool?
     var multiSlotFallbackEnabled: Bool?
     var shiftPlanEnabled: Bool?
-    var printedPartsInventoryEnabled: Bool?
     var offlineWriteReplayEnabled: Bool?
 
     private enum CodingKeys: String, CodingKey {
@@ -36,7 +35,6 @@ struct SystemCapabilities: Codable, Sendable, Equatable {
         case guidedSwapEnabled
         case multiSlotFallbackEnabled
         case shiftPlanEnabled
-        case printedPartsInventoryEnabled
         case offlineWriteReplayEnabled
     }
 
@@ -47,8 +45,7 @@ struct SystemCapabilities: Codable, Sendable, Equatable {
         var guidedSwapEnabled: Bool?
         var multiSlotFallbackEnabled: Bool?
         var shiftPlanEnabled: Bool?
-        var printedPartsInventoryEnabled: Bool?
-        var offlineWriteReplayEnabled: Bool?
+            var offlineWriteReplayEnabled: Bool?
     }
 
     init(from decoder: Decoder) throws {
@@ -67,10 +64,6 @@ struct SystemCapabilities: Codable, Sendable, Equatable {
                 forKey: .multiSlotFallbackEnabled
             ),
             shiftPlanEnabled: try container.decodeIfPresent(Bool.self, forKey: .shiftPlanEnabled),
-            printedPartsInventoryEnabled: try container.decodeIfPresent(
-                Bool.self,
-                forKey: .printedPartsInventoryEnabled
-            ),
             offlineWriteReplayEnabled: try container.decodeIfPresent(
                 Bool.self,
                 forKey: .offlineWriteReplayEnabled
@@ -85,8 +78,6 @@ struct SystemCapabilities: Codable, Sendable, Equatable {
         multiSlotFallbackEnabled =
             nested?.multiSlotFallbackEnabled ?? legacy.multiSlotFallbackEnabled
         shiftPlanEnabled = nested?.shiftPlanEnabled ?? legacy.shiftPlanEnabled
-        printedPartsInventoryEnabled =
-            nested?.printedPartsInventoryEnabled ?? legacy.printedPartsInventoryEnabled
         offlineWriteReplayEnabled =
             nested?.offlineWriteReplayEnabled ?? legacy.offlineWriteReplayEnabled
     }
@@ -101,7 +92,6 @@ struct SystemCapabilities: Codable, Sendable, Equatable {
                 guidedSwapEnabled: guidedSwapEnabled,
                 multiSlotFallbackEnabled: multiSlotFallbackEnabled,
                 shiftPlanEnabled: shiftPlanEnabled,
-                printedPartsInventoryEnabled: printedPartsInventoryEnabled,
                 offlineWriteReplayEnabled: offlineWriteReplayEnabled
             ),
             forKey: .operatorFeatures
@@ -117,7 +107,6 @@ struct SystemCapabilities: Codable, Sendable, Equatable {
     /// * `guidedSwapEnabled` — `true`
     /// * `multiSlotFallbackEnabled` — `true`
     /// * `shiftPlanEnabled` — `true`
-    /// * `printedPartsInventoryEnabled` — `false` (until part SKUs/output mappings configured)
     /// * `offlineWriteReplayEnabled` — `true`
     var resolved: ResolvedSystemCapabilities {
         ResolvedSystemCapabilities(
@@ -127,7 +116,6 @@ struct SystemCapabilities: Codable, Sendable, Equatable {
             guidedSwapEnabled: guidedSwapEnabled ?? true,
             multiSlotFallbackEnabled: multiSlotFallbackEnabled ?? true,
             shiftPlanEnabled: shiftPlanEnabled ?? true,
-            printedPartsInventoryEnabled: printedPartsInventoryEnabled ?? false,
             offlineWriteReplayEnabled: offlineWriteReplayEnabled ?? true
         )
     }
@@ -141,13 +129,11 @@ struct ResolvedSystemCapabilities: Sendable, Equatable {
     var guidedSwapEnabled: Bool
     var multiSlotFallbackEnabled: Bool
     var shiftPlanEnabled: Bool
-    var printedPartsInventoryEnabled: Bool
     var offlineWriteReplayEnabled: Bool
 
     /// The default snapshot used before `/api/system/capabilities` responds,
     /// after a 404, or when the endpoint is unreachable. Mirrors the server-side
-    /// defaults so the app never advertises an action the backend will reject —
-    /// notably harvest, which requires configured part SKUs and output mappings.
+    /// defaults so the app never advertises an action the backend will reject.
     static let defaults = ResolvedSystemCapabilities(
         attentionEnabled: true,
         nativePushEnabled: false,
@@ -155,7 +141,6 @@ struct ResolvedSystemCapabilities: Sendable, Equatable {
         guidedSwapEnabled: true,
         multiSlotFallbackEnabled: true,
         shiftPlanEnabled: true,
-        printedPartsInventoryEnabled: false,
         offlineWriteReplayEnabled: true
     )
 }

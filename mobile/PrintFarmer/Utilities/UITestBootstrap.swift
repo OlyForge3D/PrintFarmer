@@ -57,8 +57,6 @@ enum UITestBootstrap {
     static let operatorFeaturesDisabledLaunchArgument =
         "--uitesting-operator-features-disabled"
     static let attentionActionsLaunchArgument = "--uitesting-attention-actions"
-    static let attentionHarvestScanLaunchArgument =
-        "--uitesting-attention-harvest-scan"
     static let preserveStateLaunchArgument = "--uitesting-preserve-state"
     static let onboardingSeenLaunchArgument = "--uitesting-onboarding-seen"
     static let networkPermissionCompletedLaunchArgument =
@@ -197,9 +195,9 @@ enum UITestBootstrap {
 
     #if DEBUG
     /// Seeds the #788 task-action routing scenario: a dedicated shift-task
-    /// feed whose harvest / filament-runout / maintenance rows each target a
-    /// REAL demo entity (existing completed job, existing printer) so the
-    /// shipped destination flow can load its context. All three rows share a
+    /// feed whose filament-runout / maintenance rows each target a REAL demo
+    /// printer so the shipped destination flow can load its context. The rows
+    /// share a
     /// duplicated display name, so XCUI proves routing keys off stable IDs and
     /// never titles. Production code never touches this argument.
     static let taskActionRoutingLaunchArgument =
@@ -212,21 +210,18 @@ enum UITestBootstrap {
         case authenticated
         /// Signed-out state so login-flow tests see `LoginView`.
         case unauthenticated
-        /// Pre-authenticated shell with Attention, filament coverage, shift
-        /// Tasks, and printed-parts inventory disabled.
+        /// Pre-authenticated shell with Attention, filament coverage, and shift
+        /// Tasks disabled.
         case authenticatedOperatorFeaturesDisabled
         /// F2-U2 feed with failure media, stable-ID destinations, and
         /// server-backed failure + maintenance actions.
         case authenticatedAttentionActions
-        /// A single completed-job Attention item whose item-scoped scan action
-        /// opens the relocated harvest scanner.
-        case authenticatedAttentionHarvestScan
         /// Authenticated compact shell with a persisted pre-shift-plan baseline
         /// that deterministically produces the inline Oversight upgrade offer.
         #if DEBUG
         case authenticatedShiftTaskMutationError
         case authenticatedShiftTaskInitialLoadFailure
-        /// #788: dedicated task-action routing feed (harvest/swap/maintenance
+        /// #788: dedicated task-action routing feed (swap/maintenance
         /// rows targeting real demo entities) for handoff XCUI.
         case authenticatedTaskActionRouting
         #endif
@@ -291,9 +286,6 @@ enum UITestBootstrap {
             return .authenticatedQueueReorder
         }
         #endif
-        if arguments.contains(attentionHarvestScanLaunchArgument) {
-            return .authenticatedAttentionHarvestScan
-        }
         if arguments.contains(attentionActionsLaunchArgument) {
             return .authenticatedAttentionActions
         }
@@ -467,61 +459,20 @@ enum UITestBootstrap {
         }
         if let fixture = catalogReadOnlyFixture(in: arguments),
            let date = appStoreScreenshotDate(in: arguments) {
-            services.partsInventoryService = DemoPartsInventoryService(fixtureDate: date)
             if fixture == .history {
                 services.jobService = DemoJobService(dispatchEnabled: false, fixtureDate: date)
                 services.jobAnalyticsService = DemoJobAnalyticsService(fixtureDate: date)
             }
         }
-        if UITestSheetLifecycleProbe.isEnabled && arguments.contains("--uitesting-sheet-parts-fixture") {
-            services.partsInventoryService = DemoPartsInventoryService()
-        }
-        if UITestSheetLifecycleProbe.isEnabled && arguments.contains("--uitesting-sheet-bin-fixture") {
-            services.partsInventoryService = DemoPartsInventoryService()
-            services.jobService = DemoJobService(dispatchEnabled: false)
-        }
         if mode == .authenticatedQueueReorder {
             services.jobService = QueueReorderUITestJobService()
         }
         #endif
-        // #1353: `ResolvedSystemCapabilities.defaults.printedPartsInventoryEnabled`
-        // is `false` in production so a freshly-provisioned server without any
-        // configured SKUs/mappings does not surface the harvest flow (see
-        // PR #1002). The demo bootstrap, by contrast, IS a fully-configured
-        // operator playground: `DemoPartsInventoryService` ships with seeded
-        // parts and bins, so the harvest flow is a real, reachable surface
-        // here. Explicitly enable the flag for the demo-shell modes that render
-        // the harvest UI (JobDetailView's "Harvest to Inventory" button, the
-        // Inventory scanner, and the ShiftTasks/Attention harvest destinations) so the
-        // production default flip does not silently strand those surfaces
-        // in the UI-test bundle.
-        //
-        // Scope is intentionally narrow: only modes where a UI test asserts
-        // the harvest flow. `.authenticatedOperatorFeaturesDisabled` stays at
-        // production defaults and then explicitly disables the affected
-        // operator features below.
-        let harvestEnabledDemoModes: Set<UITestBootstrap.Mode> = {
-            var set: Set<UITestBootstrap.Mode> = [
-                .authenticated,
-                .authenticatedAttentionHarvestScan,
-            ]
-            #if DEBUG
-            set.insert(.authenticatedTaskActionRouting)
-            #endif
-            return set
-        }()
-        if harvestEnabledDemoModes.contains(mode) {
-            var enabled = ResolvedSystemCapabilities.defaults
-            enabled.printedPartsInventoryEnabled = true
-            services.capabilitiesService = StubSystemCapabilitiesService(resolved: enabled)
-        }
-
         if mode == .authenticatedOperatorFeaturesDisabled {
             var disabled = ResolvedSystemCapabilities.defaults
             disabled.attentionEnabled = false
             disabled.filamentCoverageEnabled = false
             disabled.shiftPlanEnabled = false
-            disabled.printedPartsInventoryEnabled = false
             services.capabilitiesService = StubSystemCapabilitiesService(resolved: disabled)
         }
         if mode == .authenticatedAttentionActions {
@@ -536,11 +487,6 @@ enum UITestBootstrap {
                 snapshots: [
                     duplicateNamePrinterID: attentionActionsSnapshotData(),
                 ]
-            )
-        }
-        if mode == .authenticatedAttentionHarvestScan {
-            services.attentionService = DemoAttentionService(
-                feed: attentionHarvestScanScenarioFeed()
             )
         }
         if mode == .authenticatedFilamentCoverageScenario {
@@ -590,9 +536,6 @@ enum UITestBootstrap {
             services.filamentCoverageService = StubFilamentCoverageService(
                 fleet: Self.issue3259VisualAcceptanceCoverage()
             )
-            var capabilities = ResolvedSystemCapabilities.defaults
-            capabilities.printedPartsInventoryEnabled = true
-            services.capabilitiesService = StubSystemCapabilitiesService(resolved: capabilities)
         }
         if mode == .authenticatedShiftTaskMutationError {
             services.shiftTaskService = DemoShiftTaskService(
@@ -624,8 +567,7 @@ enum UITestBootstrap {
         let auth = AuthViewModel(services: services)
         switch mode {
         case .authenticated, .authenticatedOperatorFeaturesDisabled,
-             .authenticatedAttentionActions,
-             .authenticatedAttentionHarvestScan:
+             .authenticatedAttentionActions:
             auth.markAuthenticatedForUITesting(user: testUser)
         case .unauthenticated:
             break
@@ -2583,7 +2525,6 @@ enum UITestBootstrap {
 
     #if DEBUG
     enum CatalogReadOnlyFixture: String, CaseIterable {
-        case parts
         case history
     }
 
@@ -2732,35 +2673,6 @@ enum UITestBootstrap {
 
         return AttentionFeed(
             items: [failure, maintenance, unavailableMedia],
-            nextCursor: nil,
-            healthyPrinterCount: 4
-        )
-    }
-
-    static func attentionHarvestScanScenarioFeed() -> AttentionFeed {
-        let occurredAt = ISO8601DateFormatter()
-            .date(from: "2026-07-22T14:45:00Z")!
-        let harvest = AttentionItem(
-            id: "harvest:78000000-0000-0000-0000-000000000004",
-            kind: .harvest,
-            severity: .warning,
-            printerId: DemoData.prusaMK4_2_ID,
-            printerName: "Prusa MK4 #2",
-            title: "Completed plate ready to harvest",
-            detail: "Scan the destination bin before clearing the plate.",
-            occurredAt: occurredAt.addingTimeInterval(-900),
-            actions: [
-                AttentionAction(
-                    kind: .harvest,
-                    label: "Harvest",
-                    requiresConfirmation: false
-                ),
-            ],
-            jobId: DemoData.job7ID
-        )
-
-        return AttentionFeed(
-            items: [harvest],
             nextCursor: nil,
             healthyPrinterCount: 4
         )

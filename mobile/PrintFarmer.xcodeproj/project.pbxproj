@@ -66,7 +66,6 @@
 		186EEE6749F7CA935D146200 /* JobAnalyticsServiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7F71C63D5F55C65B1826BCF /* JobAnalyticsServiceProtocol.swift */; };
 		18B4E70C3C03EA8B88812C59 /* DemoFailureDetectionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5C58A71BE0E413E9B4F00F /* DemoFailureDetectionService.swift */; };
 		1BBE2F4594687816DAE0838A /* ScanViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B77A2FE86D1154248756C5A /* ScanViewModelTests.swift */; };
-		1BDB1509B2A3E56EB07461C5 /* BinScanResultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40AE68126C0013F4366194BF /* BinScanResultView.swift */; };
 		1D1B7EDF3FD6B2A17D268882 /* PrinterServiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 288048764D1B47272B433307 /* PrinterServiceProtocol.swift */; };
 		1DC1666AD87080FDC1140528 /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 574F629AF29665D4872351E8 /* LoginView.swift */; };
 		1FA5B5ADDBE8376D1A607E06 /* JobStatsCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43FEB78EDB93736282BDCB0B /* JobStatsCard.swift */; };
@@ -76,10 +75,8 @@
 		2145660BC57194889CDBC78A /* JobCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93B8E20F526E7CE3E92BE781 /* JobCardView.swift */; };
 		238D3CB78DB178A6F10855ED /* AuthService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D809C1522119BD07956A1A7 /* AuthService.swift */; };
 		264690BE3784294A9AADB33B /* SpoolPickerViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03EF6ADCC3760C1BFE7D60FB /* SpoolPickerViewModel.swift */; };
-		2686C148AE9D2C643157A837 /* HarvestViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32DEA03A8035CAB7B908215E /* HarvestViewModelTests.swift */; };
 		26F5D2EC28D2FD075AF12C08 /* AddSpoolViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34D860B7B852D3B6814A7CAF /* AddSpoolViewModel.swift */; };
 		2868397DE77379D694A2172C /* PFarmApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDDEAB7ED1DC689B3B4FB5FB /* PFarmApp.swift */; };
-		28BA0B7CD03B671FD7C439DE /* PartScanResultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07D94FCFA57014B2932689A3 /* PartScanResultView.swift */; };
 		2B0A1CAE11FC88565FA288EA /* PrinterCardMediaModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B076B098F30F1506B8E1C983 /* PrinterCardMediaModel.swift */; };
 		2C6155264C934670F2278DC9 /* CustomIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F15146257C59F44A210F002 /* CustomIcons.swift */; };
 		2C63FB5B0F84E05DBBED37FF /* NotificationsViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C832D8E0EECDD622BBEB9A68 /* NotificationsViewModelTests.swift */; };
@@ -92,12 +89,10 @@
 		3F2C3545841C1FABF8086E77 /* JobListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2FA2A4FEFE32F898CA6799D /* JobListView.swift */; };
 		402AAB63DEEBDF2F1A5E2C2F /* DemoPrinterService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F053BC6DCA19E797485E4F0 /* DemoPrinterService.swift */; };
 		4097E554D29B3551A59C943D /* AppDestination.swift in Sources */ = {isa = PBXBuildFile; fileRef = E83CE3867D23C7CA26C423AB /* AppDestination.swift */; };
-		409EF64C07EA20EFFAD52B2B /* HarvestSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F6608F46256F5914589FD48 /* HarvestSheetView.swift */; };
 		4286F2527CFAD89E261980F6 /* DemoAuthService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 851A07AC635F0B71E4EAD648 /* DemoAuthService.swift */; };
 		42EB02BCF9914C6BAF27AD77 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8D7C5C4CE62E9F3684E5B1F /* Models.swift */; };
 		4513626386D331DFA6D2FAD6 /* MaintenanceServiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4A621DD81EC9966336CD261 /* MaintenanceServiceProtocol.swift */; };
 		452F4C63F93B9358A49B58B8 /* ScanViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9B65E6EDFEDC96108A9812E /* ScanViewModel.swift */; };
-		4803A48567FD87B3F1F0AE87 /* PartsInventoryViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09DC3371C5396DF28C087A78 /* PartsInventoryViewModel.swift */; };
 		49AC71FD7934C59CB7ACEA1B /* MaintenanceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E393ECB4303DE4FE8DD482E8 /* MaintenanceService.swift */; };
 		4AF7E845E7195CD9D93A7CA3 /* JobService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAA04408A2539F908022484D /* JobService.swift */; };
 		4BF27ADE0992B441FDBEAD6E /* MockURLProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B45A5C9AA17194A8ED47D1F /* MockURLProtocol.swift */; };
@@ -105,7 +100,6 @@
 		4F679582C671B972DF8C69C5 /* NotificationsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8090CB206CE8E8AE1084796 /* NotificationsViewModel.swift */; };
 		4FFB267499981D7206071A85 /* AddSpoolView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 013F7A319FAE93072F4272D2 /* AddSpoolView.swift */; };
 		50223C7434476DC0B6673E8B /* SignalRService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45FDB4137FE34914C387AE17 /* SignalRService.swift */; };
-		57BE3B9845FCAC77AC338A43 /* HarvestUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4CEAA262B2FBAD6A10FFE98 /* HarvestUITests.swift */; };
 		F7940002000000000000C001 /* JobDetailIPadNavigationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7940001000000000000C001 /* JobDetailIPadNavigationUITests.swift */; };
 		F3561002000000000000C001 /* PrinterDetailHeaderUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3561001000000000000C001 /* PrinterDetailHeaderUITests.swift */; };
 		57E23E107ED77369284AF9D4 /* StatusBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E45A19848758E2DB8543C2A /* StatusBadge.swift */; };
@@ -114,10 +108,8 @@
 		5B82756AC8306EB8A20E68EE /* SpoolServiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = D21023EEB533787E494E2B82 /* SpoolServiceProtocol.swift */; };
 		5B9EEBAC73AA153E37C05095 /* JobAnalyticsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 051CF8A25906AE585EC15D70 /* JobAnalyticsModels.swift */; };
 		5D81245E04D496024C95D742 /* PredictiveService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B2AEDF58431DDF97E25F237 /* PredictiveService.swift */; };
-		5DDB3BDDE5ED51B9B30AC9FC /* PartsInventoryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879D8719F73BF287A889F44F /* PartsInventoryUITests.swift */; };
 		5E141422FB3849E6169FA79E /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 255B7030A4CC2759FC7FC79B /* ContentView.swift */; };
 		60F2B655F2FBC9AFCFBAD01C /* DemoAutoDispatchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B96F411A0F4B4EA6AABB11B /* DemoAutoDispatchService.swift */; };
-		60F61ECE0CCE4FD024E2A99C /* PartAdjustmentViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7624589C7329A2C995FAE40D /* PartAdjustmentViewModel.swift */; };
 		660DA45F179749438845EEE1 /* SpoolmanSpool+ColorName.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C6B85B1BB446FB9FACBC8D /* SpoolmanSpool+ColorName.swift */; };
 		66C4475E3B8413EDE2498086 /* ServiceContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 967769D7BBE893354EE7158A /* ServiceContainer.swift */; };
 		676E7DBB0DA21342C6F6B86E /* JobDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42FBB38EFCA394CA24A5B3E /* JobDetailView.swift */; };
@@ -222,7 +214,6 @@
 		A78230000000000000000005 /* ShiftTaskViewPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78220000000000000000005 /* ShiftTaskViewPresentationTests.swift */; };
 		A78230000000000000000006 /* ShiftTasksUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78220000000000000000006 /* ShiftTasksUITests.swift */; };
 		A7F6E5D4C3B2A1F2E1D0C9B8 /* MockQRSpoolScannerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A7B8C9D0E1F2A3B4C5D6E7 /* MockQRSpoolScannerService.swift */; };
-		AAA6CE79BF9D8D28AB9DEB7D /* PartsInventoryListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B26779E9FB15EA54BD99B43 /* PartsInventoryListView.swift */; };
 		AC275E3BCF7CF6F70474DA5A /* RequestModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62BAD7F52A9EFEE471AA461C /* RequestModels.swift */; };
 		AF352938B522CA875FCD9E66 /* PrinterDetailViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AB0049295C7EA8B4B2FF0CA /* PrinterDetailViewModel.swift */; };
 		B1C2D3E4F5A6B7C8D9E0F1A2 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6A7B8C9D0E1F2 /* AppDelegate.swift */; };
@@ -247,7 +238,6 @@
 		BF277001100A1B2C3D4E5F6A /* PrinterProgressContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB277001100B2C3D4E5F6A7B /* PrinterProgressContractTests.swift */; };
 		C0BEC42C218A8055A23740FD /* JobDetailViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB279A2CAF8BE1C1BD61D6B2 /* JobDetailViewModelTests.swift */; };
 		C0CF42E5C08F7567EDD6E459 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B16CA4D9FC52BF34ADB51B /* DashboardView.swift */; };
-		C168511ECD1BDBD8B1E68370 /* PartAdjustmentViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 976554965D98BFA6F917FA14 /* PartAdjustmentViewModelTests.swift */; };
 		C31B17605CE275A98D53A86C /* DispatchModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEDC1F2F6909E556EA2FB598 /* DispatchModels.swift */; };
 		5456C95E6B5D4B588B68BF24 /* PrinterHistoryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 819AAA098A0347629E03F9E8 /* PrinterHistoryModels.swift */; };
 		C36E71E0B8D651B87256150D /* PrinterCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57A3A3E21352CC6A4514221E /* PrinterCardView.swift */; };
@@ -269,7 +259,6 @@
 		D23130000000000000000001 /* BackendReadinessDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = D23130000000000000000002 /* BackendReadinessDiagnostics.swift */; };
 		D23130000000000000000003 /* BackendReadinessDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D23130000000000000000004 /* BackendReadinessDiagnosticsTests.swift */; };
 		CF49398DE8F99324505C3137 /* APIClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 319B5A8D931B2E186BEA6C24 /* APIClientTests.swift */; };
-		D03264A0F5F62252FDBA4E5B /* BinPartLoggingViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BB420C7D1448757457238B5 /* BinPartLoggingViewModelTests.swift */; };
 		D08B97AB1E4FC1A905AA95DB /* MaintenanceAlertRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF9ACFBFE1D96FCCB90261DF /* MaintenanceAlertRow.swift */; };
 		D0C9B8A7F6E5D4C3B2A1F2E1 /* NFCTagParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3D4E5F6A7B8C9D0E1F2A3B4 /* NFCTagParser.swift */; };
 		D1A6C200000000000000F001 /* SnapshotTesting in Frameworks */ = {isa = PBXBuildFile; productRef = D1A6C200000000000000F005 /* SnapshotTesting */; };
@@ -428,9 +417,7 @@
 		E1E5F6A7B8C9D0E1F2A3B4C5 /* NFCWriteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1F6A7B8C9D0E1F2A3B4C5D6 /* NFCWriteView.swift */; };
 		E36958254468F349BCE07693 /* JobAnalyticsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9E5245051668A52E97EA4A9 /* JobAnalyticsService.swift */; };
 		E46139D1458EC8E0E1D8E832 /* NotificationServiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 820455561ACB377B99D56057 /* NotificationServiceProtocol.swift */; };
-		E55D8957A384592EA598761B /* BinPartLoggingViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FC5DA3A29833B7C3CCD9C38 /* BinPartLoggingViewModel.swift */; };
 		E6B5C07C74F94339C65677B7 /* PartsInventoryConflictTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07AA8A2045A2F85558A9FC5 /* PartsInventoryConflictTests.swift */; };
-		E9DC782356C902A24D0D9172 /* PartsInventoryViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27F17A591BE794A57D83307E /* PartsInventoryViewModelTests.swift */; };
 		EA1637E6E57AC07CE7EBCF2D /* KeychainSwift in Frameworks */ = {isa = PBXBuildFile; productRef = A04E921C5D66B7F4B5F80B3C /* KeychainSwift */; };
 		ED545B8192219C8947CF7F73 /* MockJobService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B199518AF445724CE1C3213 /* MockJobService.swift */; };
 		EF380A83B48A16EAB8906C70 /* ThemeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2D5770CC799908B9483AE95 /* ThemeManager.swift */; };
@@ -443,7 +430,6 @@
 		F2A1B2C3D4E5F6A7B8C9D0E1 /* AddSpoolViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B1C2D3E4F5A6B7C8D9E0F1 /* AddSpoolViewModelTests.swift */; };
 		F2C1D2E3F4A5B6C7D8E9F0A1 /* SpoolInventoryViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2D1E2F3A4B5C6D7E8F9A0B1 /* SpoolInventoryViewModelTests.swift */; };
 		F2E1D0C9B8A7F6E5D4C3B2A1 /* SpoolScannerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = EOXFREPV2L15HYWN1T3VOVNC /* SpoolScannerProtocol.swift */; };
-		F465B934343F94CAEDAF586F /* HarvestViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87B9A481D27DFAD0954FDBB7 /* HarvestViewModel.swift */; };
 		F6E5D4C3B2A1F2E1D0C9B8A7 /* MockNFCService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7B8C9D0E1F2A3B4C5D6E7F8 /* MockNFCService.swift */; };
 		F7060001000000000000A012 /* ScanFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060001000000000000A011 /* ScanFlowView.swift */; };
 		F7060001000000000000A022 /* PrinterControlsAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060001000000000000A021 /* PrinterControlsAccess.swift */; };
@@ -590,8 +576,6 @@
 		03EF6ADCC3760C1BFE7D60FB /* SpoolPickerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpoolPickerViewModel.swift; sourceTree = "<group>"; };
 		051CF8A25906AE585EC15D70 /* JobAnalyticsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobAnalyticsModels.swift; sourceTree = "<group>"; };
 		07BDD1556443A5859F5EE43F /* StatisticsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsService.swift; sourceTree = "<group>"; };
-		07D94FCFA57014B2932689A3 /* PartScanResultView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PartScanResultView.swift; sourceTree = "<group>"; };
-		09DC3371C5396DF28C087A78 /* PartsInventoryViewModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PartsInventoryViewModel.swift; sourceTree = "<group>"; };
 		0B45A5C9AA17194A8ED47D1F /* MockURLProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockURLProtocol.swift; sourceTree = "<group>"; };
 		0C9719B51C89BBC3E717E76E /* Formatting+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Formatting+Extensions.swift"; sourceTree = "<group>"; };
 		0D305E8384A01A3EBE5866CF /* SpoolPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpoolPickerView.swift; sourceTree = "<group>"; };
@@ -601,9 +585,7 @@
 		17D7C7C60040E58B8A24681A /* DemoStatisticsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoStatisticsService.swift; sourceTree = "<group>"; };
 		1A0CD24EBD01E5889869039C /* JobListViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobListViewModel.swift; sourceTree = "<group>"; };
 		1A2B3C4D5E6F7A8B9C0D1E2F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		1B26779E9FB15EA54BD99B43 /* PartsInventoryListView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PartsInventoryListView.swift; sourceTree = "<group>"; };
 		1B96F411A0F4B4EA6AABB11B /* DemoAutoDispatchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoAutoDispatchService.swift; sourceTree = "<group>"; };
-		1BB420C7D1448757457238B5 /* BinPartLoggingViewModelTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BinPartLoggingViewModelTests.swift; sourceTree = "<group>"; };
 		1DD48733BD08251D5B57CCA3 /* TestFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestFixtures.swift; sourceTree = "<group>"; };
 		1F0E4D85A3714214951C6D24 /* PrinterServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterServiceTests.swift; sourceTree = "<group>"; };
 		1F8B5C6B605BB5B8AE7E1BF3 /* FailureDetectionModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FailureDetectionModels.swift; sourceTree = "<group>"; };
@@ -612,13 +594,11 @@
 		255B7030A4CC2759FC7FC79B /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		264B18486158F15238D0788D /* JobListViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobListViewModelTests.swift; sourceTree = "<group>"; };
 		277D5F88316714ECC4B60E5C /* Color+Hex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Color+Hex.swift"; sourceTree = "<group>"; };
-		27F17A591BE794A57D83307E /* PartsInventoryViewModelTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PartsInventoryViewModelTests.swift; sourceTree = "<group>"; };
 		281DF848F7722BE9E0E28A2A /* PrinterDetailViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterDetailViewModelTests.swift; sourceTree = "<group>"; };
 		288048764D1B47272B433307 /* PrinterServiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterServiceProtocol.swift; sourceTree = "<group>"; };
 		2D136C4B21A734AB1D5FDBFD /* ServiceError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceError.swift; sourceTree = "<group>"; };
 		30E9A5E9738ADA190A83354C /* DemoMaintenanceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoMaintenanceService.swift; sourceTree = "<group>"; };
 		319B5A8D931B2E186BEA6C24 /* APIClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClientTests.swift; sourceTree = "<group>"; };
-		32DEA03A8035CAB7B908215E /* HarvestViewModelTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HarvestViewModelTests.swift; sourceTree = "<group>"; };
 		F900A0020000000000000002 /* AutoDispatchServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoDispatchServiceTests.swift; sourceTree = "<group>"; };
 		F900A0040000000000000004 /* JobServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobServiceTests.swift; sourceTree = "<group>"; };
 		F1F1F1F100000000000000A1 /* SignalRServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalRServiceTests.swift; sourceTree = "<group>"; };
@@ -632,7 +612,6 @@
 		3E94D9CC41318FFA43B8B260 /* PrinterListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterListView.swift; sourceTree = "<group>"; };
 		3F053BC6DCA19E797485E4F0 /* DemoPrinterService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoPrinterService.swift; sourceTree = "<group>"; };
 		3F15146257C59F44A210F002 /* CustomIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomIcons.swift; sourceTree = "<group>"; };
-		40AE68126C0013F4366194BF /* BinScanResultView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BinScanResultView.swift; sourceTree = "<group>"; };
 		43FEB78EDB93736282BDCB0B /* JobStatsCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobStatsCard.swift; sourceTree = "<group>"; };
 		44789FEC15B2FCE4E3A02174 /* PrintProgressBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintProgressBar.swift; sourceTree = "<group>"; };
 		45FDB4137FE34914C387AE17 /* SignalRService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalRService.swift; sourceTree = "<group>"; };
@@ -667,16 +646,11 @@
 		6EC1B357CBA7677A4D4E3D61 /* ModelDecodingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelDecodingTests.swift; sourceTree = "<group>"; };
 		224100000000000000000001 /* WireContractCorpusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireContractCorpusTests.swift; sourceTree = "<group>"; };
 		6EE23E12C23FE0D3C5476AD0 /* AutoDispatchServiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoDispatchServiceProtocol.swift; sourceTree = "<group>"; };
-		6F6608F46256F5914589FD48 /* HarvestSheetView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HarvestSheetView.swift; sourceTree = "<group>"; };
-		6FC5DA3A29833B7C3CCD9C38 /* BinPartLoggingViewModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BinPartLoggingViewModel.swift; sourceTree = "<group>"; };
-		7624589C7329A2C995FAE40D /* PartAdjustmentViewModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PartAdjustmentViewModel.swift; sourceTree = "<group>"; };
 		7B2964C5D45A5CE3875411C5 /* DemoDispatchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoDispatchService.swift; sourceTree = "<group>"; };
 		7BFFF06BB67FE01E4DADD88E /* DemoSpoolService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoSpoolService.swift; sourceTree = "<group>"; };
 		809149B9D7E0B339296A7E1E /* SignalRServiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalRServiceProtocol.swift; sourceTree = "<group>"; };
 		820455561ACB377B99D56057 /* NotificationServiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationServiceProtocol.swift; sourceTree = "<group>"; };
 		851A07AC635F0B71E4EAD648 /* DemoAuthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoAuthService.swift; sourceTree = "<group>"; };
-		879D8719F73BF287A889F44F /* PartsInventoryUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PartsInventoryUITests.swift; sourceTree = "<group>"; };
-		87B9A481D27DFAD0954FDBB7 /* HarvestViewModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HarvestViewModel.swift; sourceTree = "<group>"; };
 		8A79AB745B0C9E1AF64A943D /* DashboardViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardViewModelTests.swift; sourceTree = "<group>"; };
 		8D809C1522119BD07956A1A7 /* AuthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthService.swift; sourceTree = "<group>"; };
 		8E0C8B18479C00C8058A3260 /* ThemeColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeColors.swift; sourceTree = "<group>"; };
@@ -688,7 +662,6 @@
 		962BFA7750A020B42AECBFA4 /* AppConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConfig.swift; sourceTree = "<group>"; };
 		967769D7BBE893354EE7158A /* ServiceContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceContainer.swift; sourceTree = "<group>"; };
 		96FDDDBE9704424E9A42D5A2 /* PageIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageIndicator.swift; sourceTree = "<group>"; };
-		976554965D98BFA6F917FA14 /* PartAdjustmentViewModelTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PartAdjustmentViewModelTests.swift; sourceTree = "<group>"; };
 		97D2C93E6A6018200655B52C /* DispatchServiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DispatchServiceProtocol.swift; sourceTree = "<group>"; };
 		97DEEFD9852661DAA2637C25 /* TemperatureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemperatureView.swift; sourceTree = "<group>"; };
 		9D7AFE879AABAE41D24CBF24 /* DispatchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DispatchService.swift; sourceTree = "<group>"; };
@@ -846,7 +819,6 @@
 		A1D3B8C0DEB0000000000001 /* DebugAssets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = DebugAssets.xcassets; sourceTree = "<group>"; };
 		E2F3A4B5C6D7E8F9A0B1C2D3 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		E393ECB4303DE4FE8DD482E8 /* MaintenanceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaintenanceService.swift; sourceTree = "<group>"; };
-		E4CEAA262B2FBAD6A10FFE98 /* HarvestUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HarvestUITests.swift; sourceTree = "<group>"; };
 		F7940001000000000000C001 /* JobDetailIPadNavigationUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = JobDetailIPadNavigationUITests.swift; sourceTree = "<group>"; };
 		F3561001000000000000C001 /* PrinterDetailHeaderUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PrinterDetailHeaderUITests.swift; sourceTree = "<group>"; };
 		E5F6A7B8C9D0E1F2A3B4C5D6 /* NFCService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NFCService.swift; sourceTree = "<group>"; };
@@ -980,7 +952,6 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				E1B2C3D4E5F6A7B8C9D0E1F2 /* QRScannerView.swift */,
 				CD9A3AD3F5C5DD33CAF7C6CB /* SpoolInventoryView.swift */,
 				0D305E8384A01A3EBE5866CF /* SpoolPickerView.swift */,
-				1B26779E9FB15EA54BD99B43 /* PartsInventoryListView.swift */,
 			);
 			path = Filament;
 			sourceTree = "<group>";
@@ -1213,10 +1184,6 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				G182EDAEF7D149C4935156CB /* AutoDispatchViewModelTests.swift */,
 				3B77A2FE86D1154248756C5A /* ScanViewModelTests.swift */,
 				F24530000000000000000005 /* ScanViewModelPresentationTests.swift */,
-				32DEA03A8035CAB7B908215E /* HarvestViewModelTests.swift */,
-				27F17A591BE794A57D83307E /* PartsInventoryViewModelTests.swift */,
-				976554965D98BFA6F917FA14 /* PartAdjustmentViewModelTests.swift */,
-				1BB420C7D1448757457238B5 /* BinPartLoggingViewModelTests.swift */,
 				A78220000000000000000003 /* ShiftTasksViewModelAuthorityTests.swift */,
 				A78220000000000000000814 /* ShiftTasksCoalescerHardeningTests.swift */,
 				F7778BD4000000000000B004 /* PrinterFilamentCoverageViewModelTests.swift */,
@@ -1583,10 +1550,6 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				03EF6ADCC3760C1BFE7D60FB /* SpoolPickerViewModel.swift */,
 				3CD07002330FE33D4DA7BEEF /* AutoDispatchViewModel.swift */,
 				E9B65E6EDFEDC96108A9812E /* ScanViewModel.swift */,
-				87B9A481D27DFAD0954FDBB7 /* HarvestViewModel.swift */,
-				09DC3371C5396DF28C087A78 /* PartsInventoryViewModel.swift */,
-				7624589C7329A2C995FAE40D /* PartAdjustmentViewModel.swift */,
-				6FC5DA3A29833B7C3CCD9C38 /* BinPartLoggingViewModel.swift */,
 				A78200000000000000000004 /* ShiftTasksViewModel.swift */,
 				F7778BB6000000000000A006 /* PrinterFilamentCoverageViewModel.swift */,
 				A79900000000000000000001 /* AttentionFeedViewModel.swift */,
@@ -1646,9 +1609,6 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 			children = (
 				F7060001000000000000A011 /* ScanFlowView.swift */,
 				F24530000000000000000003 /* ScanPresentationReadiness.swift */,
-				6F6608F46256F5914589FD48 /* HarvestSheetView.swift */,
-				40AE68126C0013F4366194BF /* BinScanResultView.swift */,
-				07D94FCFA57014B2932689A3 /* PartScanResultView.swift */,
 			);
 			path = Scan;
 			sourceTree = "<group>";
@@ -1680,8 +1640,6 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				F25220000000000000000003 /* PrinterDetailPanelsUITests.swift */,
 				3279A0010000000000000001 /* AppStoreScreenshotUITests.swift */,
 				BFA5D2196733D3B1FD478041 /* ScanStationUITests.swift */,
-				879D8719F73BF287A889F44F /* PartsInventoryUITests.swift */,
-				E4CEAA262B2FBAD6A10FFE98 /* HarvestUITests.swift */,
 				F7940001000000000000C001 /* JobDetailIPadNavigationUITests.swift */,
 				F3561001000000000000C001 /* PrinterDetailHeaderUITests.swift */,
 				A78220000000000000000006 /* ShiftTasksUITests.swift */,
@@ -1964,11 +1922,7 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				8D2EDA47F2053E4ECD46CC15 /* MockPartsInventoryService.swift in Sources */,
 				1BBE2F4594687816DAE0838A /* ScanViewModelTests.swift in Sources */,
 				F24530000000000000000006 /* ScanViewModelPresentationTests.swift in Sources */,
-				2686C148AE9D2C643157A837 /* HarvestViewModelTests.swift in Sources */,
-				E9DC782356C902A24D0D9172 /* PartsInventoryViewModelTests.swift in Sources */,
 				E6B5C07C74F94339C65677B7 /* PartsInventoryConflictTests.swift in Sources */,
-				C168511ECD1BDBD8B1E68370 /* PartAdjustmentViewModelTests.swift in Sources */,
-				D03264A0F5F62252FDBA4E5B /* BinPartLoggingViewModelTests.swift in Sources */,
 				11EA70B52D6840FD78BC4D21 /* DeepLinkHandlerTests.swift in Sources */,
 				F7778AC1000000000000B001 /* FilamentCoverageModelsTests.swift in Sources */,
 				F7778AC2000000000000B002 /* FilamentCoverageServiceTests.swift in Sources */,
@@ -2191,14 +2145,6 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				184E27C86DE99E52FD10C836 /* PartsInventoryService.swift in Sources */,
 				7DCFB8AACADCF6CC77F69C4D /* DemoPartsInventoryService.swift in Sources */,
 				452F4C63F93B9358A49B58B8 /* ScanViewModel.swift in Sources */,
-				F465B934343F94CAEDAF586F /* HarvestViewModel.swift in Sources */,
-				409EF64C07EA20EFFAD52B2B /* HarvestSheetView.swift in Sources */,
-				1BDB1509B2A3E56EB07461C5 /* BinScanResultView.swift in Sources */,
-				28BA0B7CD03B671FD7C439DE /* PartScanResultView.swift in Sources */,
-				4803A48567FD87B3F1F0AE87 /* PartsInventoryViewModel.swift in Sources */,
-				AAA6CE79BF9D8D28AB9DEB7D /* PartsInventoryListView.swift in Sources */,
-				60F61ECE0CCE4FD024E2A99C /* PartAdjustmentViewModel.swift in Sources */,
-				E55D8957A384592EA598761B /* BinPartLoggingViewModel.swift in Sources */,
 				F7778AA1000000000000A001 /* FilamentCoverageModels.swift in Sources */,
 				F25190000000000000000101 /* PrinterFilamentPresentation.swift in Sources */,
 				F25190000000000000000102 /* PrinterFilamentSection.swift in Sources */,
@@ -2224,8 +2170,6 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				F7060002000000000000C032 /* PrinterListUITests.swift in Sources */,
 				F7060002000000000000C042 /* OperatorShellUITests.swift in Sources */,
 				7C577362C4221D29A187CCD3 /* ScanStationUITests.swift in Sources */,
-				5DDB3BDDE5ED51B9B30AC9FC /* PartsInventoryUITests.swift in Sources */,
-				57BE3B9845FCAC77AC338A43 /* HarvestUITests.swift in Sources */,
 				F7940002000000000000C001 /* JobDetailIPadNavigationUITests.swift in Sources */,
 				F3561002000000000000C001 /* PrinterDetailHeaderUITests.swift in Sources */,
 				A78230000000000000000006 /* ShiftTasksUITests.swift in Sources */,

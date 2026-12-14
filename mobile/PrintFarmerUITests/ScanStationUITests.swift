@@ -311,6 +311,49 @@ final class ScanStationUITests: PrintFarmerUITestCase {
         XCTAssertTrue(app.navigationBars["Barcode Intake"].waitForExistence(timeout: 5))
     }
 
+    func testInventoryBarcodeIntakeScanDismissAndReopen() throws {
+        relaunchAppForTest(additionalArguments: ["--uitesting-scan-code", "4006381333931"])
+        try spoolTap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8))
+        for _ in 0..<2 {
+            try spoolTap(app.buttons["inventory.actions"])
+            try spoolTap(app.buttons["inventory.scan.barcodeIntake"])
+            try assertAdaptiveBarcodeIntake()
+            try spoolTap(app.buttons["Scan next barcode"])
+            try spoolRequire(app.navigationBars["Map Barcode"])
+            try spoolTap(app.buttons["Skip"])
+            try spoolRequire(app.buttons["Done with barcode intake"])
+            try spoolTap(app.buttons["Done with barcode intake"])
+            XCTAssertTrue(app.navigationBars["Barcode Intake"].waitForNonExistence(timeout: 10))
+        }
+    }
+
+    func testSharedScannerBarcodeIntakeDismissAndRescan() throws {
+        relaunchAppForTest(additionalArguments: ["--uitesting-scan-code", "4006381333931"])
+        try spoolTap(app.buttons["navigation.scan"])
+        for _ in 0..<2 {
+            try spoolTap(app.buttons["scan.primary"])
+            try spoolRequire(app.navigationBars["Map Barcode"])
+            try spoolTap(app.buttons["Skip"])
+            try assertAdaptiveBarcodeIntake()
+            try spoolTap(app.buttons["Done with barcode intake"])
+            XCTAssertTrue(app.navigationBars["Barcode Intake"].waitForNonExistence(timeout: 10))
+            try spoolRequire(app.buttons["scan.primary"])
+        }
+        try spoolTap(app.navigationBars["Scan"].buttons["Done"])
+        try spoolRequire(app.buttons["navigation.scan"])
+    }
+
+    private func assertAdaptiveBarcodeIntake() throws {
+        let done = app.buttons["Done with barcode intake"]
+        try spoolRequire(done)
+        let window = app.windows.firstMatch.frame
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertLessThan(done.frame.minX - window.minX, 64, "iPad Barcode Intake must fill the screen.")
+        } else {
+            XCTAssertGreaterThan(done.frame.minY - window.minY, 70, "iPhone must retain its inset sheet.")
+        }
+    }
+
     func testFnskuFirstScanRemembersPickedFilamentAndRescanAddsAnotherSpool() async throws {
         let isLive = try await configureLiveIntakeIfRequested()
         relaunchAppForTest(additionalArguments: ["--uitesting-scan-code", "X0022Z40I1"])

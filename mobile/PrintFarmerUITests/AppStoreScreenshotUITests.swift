@@ -128,8 +128,7 @@ final class SheetLifecycleInteractionUITests: ScreenshotCaptureUITestCase {
     override func setUp() {
         for name in ["printer-active", "picker-active", "qr-callback", "auto-selected",
                      "printer-deactivations", "picker-deactivations", "qr-callback-active",
-                     "request-count", "active-spool", "bound-spool", "bound-toolhead", "response-status",
-                     "parts-load"] {
+                     "request-count", "active-spool", "bound-spool", "bound-toolhead", "response-status"] {
             var token: Int32 = NOTIFY_TOKEN_INVALID
             XCTAssertEqual(
                 notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.\(name)", &token),
@@ -197,78 +196,6 @@ final class SheetLifecycleInteractionUITests: ScreenshotCaptureUITestCase {
         XCTAssertEqual(probe("printer-active"), 2)
         XCTAssertEqual(probe("printer-deactivations"), 0)
         XCTAssertEqual(probe("picker-deactivations"), 1)
-    }
-
-    func testSelectedPartCancelAndAdjustmentRefreshesInventory() throws {
-        app.terminate()
-        app.launchArguments.append("--uitesting-sheet-parts-fixture")
-        app.launchForPrintFarmerUITest()
-        try tap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8))
-        try tap(app.buttons["inventory.actions"])
-        try tap(app.buttons["filament.printedParts"])
-        let row = app.buttons["partsInventory.row.BRKT-01"]
-        try tap(row)
-        try require(app.steppers["partScan.deltaStepper"])
-        let initialLoads = probe("parts-load")
-        XCTAssertGreaterThan(initialLoads, 0)
-        try tap(app.navigationBars["Mounting Bracket"].buttons["Done"])
-        try require(row)
-        XCTAssertEqual(probe("parts-load"), initialLoads, "Closing without changes must not refresh inventory.")
-
-        try tap(row)
-        try tap(app.buttons["partScan.applyAdjustment"])
-        try require(app.staticTexts["New balance: 3"])
-        let token = probeTokens["parts-load"]!
-        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            var value: UInt64 = 0
-            return notify_get_state(token, &value) == NOTIFY_STATUS_OK && value > initialLoads
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 10), .completed,
-                       "A successful adjustment must refresh the still-active inventory.")
-        try tap(app.navigationBars["Mounting Bracket"].buttons["Done"])
-        try require(row)
-    }
-
-    func testPartsInventoryDoneAtLargestText() throws {
-        app.launchArguments.removeAll {
-            $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL"
-        }
-        relaunchAppForTest(additionalArguments: [
-            "--uitesting-sheet-parts-fixture",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
-        ])
-        try tap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8))
-        try tap(app.buttons["inventory.actions"])
-        try tap(app.buttons["filament.printedParts"])
-        try tap(app.buttons["partsInventory.done"])
-        try require(app.buttons["inventory.actions"])
-    }
-
-    func testBinHarvestSelectionCancelAndSubmission() throws {
-        app.terminate()
-        app.launchArguments.append("--uitesting-sheet-bin-fixture")
-        app.launchForPrintFarmerUITest()
-        try tap(app.buttons["diagnostic.bin.open"])
-        try require(app.navigationBars["Bin Scanned"])
-
-        for submit in [false, true] {
-            try tap(app.buttons["binScan.harvestShortcut"])
-            try require(app.navigationBars["Select Completed Job"])
-            try tap(app.buttons.containing(.staticText, identifier: "benchy_calibration.gcode").firstMatch)
-            let bin = app.textFields["harvest.binCode"]
-            try require(bin)
-            XCTAssertEqual(bin.value as? String, "BIN-A1")
-            if submit {
-                let button = app.buttons["harvest.submit"]
-                let form = app.collectionViews["harvest.form"]
-                for _ in 0..<4 where !button.isHittable { form.swipeUp() }
-                try tap(button)
-                try tap(app.buttons["harvest.done"])
-            } else {
-                try tap(app.navigationBars["Harvest Plate"].buttons["Cancel"])
-            }
-            try require(app.navigationBars["Bin Scanned"])
-        }
     }
 
     private func openPicker() throws {
@@ -591,10 +518,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
     }
 
     private func restoreJobDetailScrollPositionAfterAudit() {
-        let detail = app.scrollViews.containing(
-            .button,
-            identifier: "jobDetail.harvestToInventory"
-        ).firstMatch
+        let detail = app.scrollViews["job.detail.scroll"]
         let collapsedTitle = app.navigationBars.staticTexts["benchy calibration, G-code file"]
         guard detail.exists else { return }
         for _ in 0..<6 where collapsedTitle.exists {
@@ -661,26 +585,6 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             }
             scan.tap()
             XCTAssertTrue(title.waitForExistence(timeout: 10))
-        } else if name == "38-part-lookup" {
-            let cancel = app.navigationBars["Printed Parts"].buttons["Cancel"]
-            guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
-                XCTFail("Part lookup must expose Cancel after the accessibility audit.")
-                return
-            }
-            cancel.tap()
-            let scan = app.buttons["inventory.scan"]
-            guard scan.waitForExistence(timeout: 10), scan.isHittable else {
-                XCTFail("Printed Parts must expose Scan after dismissing part lookup.")
-                return
-            }
-            scan.tap()
-            let lookup = app.buttons["inventory.partLookup"]
-            guard lookup.waitForExistence(timeout: 10), lookup.isHittable else {
-                XCTFail("Scan must expose part lookup after the accessibility audit.")
-                return
-            }
-            lookup.tap()
-            XCTAssertTrue(app.buttons["inventory.partLookup.row.BRKT-01"].waitForExistence(timeout: 10))
         } else if name == "20-material-picker" {
             let cancel = app.buttons["spoolPicker.navigation"]
             guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
@@ -711,7 +615,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             }
             scan.tap()
             XCTAssertTrue(app.staticTexts["Scanner Unavailable"].waitForExistence(timeout: 10))
-        } else if name == "14-parts-inventory" || name == "16-barcode-intake" {
+        } else if name == "16-barcode-intake" {
             relaunchAppForTest(additionalArguments: [])
             let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
             guard filament.waitForExistence(timeout: 10), filament.isHittable else {
@@ -725,18 +629,13 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                 return
             }
             actions.tap()
-            let destination = app.buttons[
-                name == "14-parts-inventory" ? "filament.printedParts" : "inventory.scan.barcodeIntake"
-            ]
+            let destination = app.buttons["inventory.scan.barcodeIntake"]
             guard destination.waitForExistence(timeout: 10), destination.isHittable else {
                 XCTFail("\(name) must expose its destination after relaunch.")
                 return
             }
             destination.tap()
-            let title = name == "14-parts-inventory" ? "Printed Parts" : "Barcode Intake"
-            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
-        } else if name == "19-harvest" {
-            restoreHarvestSheetAfterAudit()
+            XCTAssertTrue(app.navigationBars["Barcode Intake"].waitForExistence(timeout: 10))
         } else if ["09-settings", "10-notifications", "28-offline-write-review"].contains(name) {
             let backButton = app.navigationBars.buttons["Account"]
             guard backButton.waitForExistence(timeout: 10) else {
@@ -775,32 +674,9 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             ]
             for _ in 0..<4 where !target.isHittable { control.swipeUp() }
             XCTAssertTrue(target.waitForExistence(timeout: 10) && target.isHittable)
-        } else if app.buttons["jobDetail.harvestToInventory"].exists {
+        } else if name == "18-job-detail" {
             restoreJobDetailScrollPositionAfterAudit()
         }
-    }
-
-    private func restoreHarvestSheetAfterAudit() {
-        let accessibilityCancel = app.buttons["harvest.cancel"]
-        let cancel = accessibilityCancel.exists ? accessibilityCancel : app.buttons["Cancel"]
-        guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
-            XCTFail("Harvest must expose a hittable Cancel action after the accessibility audit.")
-            return
-        }
-        cancel.tap()
-        restoreJobDetailScrollPositionAfterAudit()
-        let harvest = app.buttons["jobDetail.harvestToInventory"]
-        let detail = app.scrollViews.containing(.button, identifier: "jobDetail.harvestToInventory").firstMatch
-        for _ in 0..<4 where !harvest.isHittable {
-            detail.swipeUp()
-        }
-        guard harvest.waitForExistence(timeout: 10), harvest.isHittable else {
-            XCTFail("Job Detail must expose Harvest after dismissing the audited sheet.")
-            return
-        }
-        harvest.tap()
-        XCTAssertTrue(app.navigationBars["Harvest Plate"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.textFields["harvest.binCode"].waitForExistence(timeout: 10))
     }
 
     /// Captures an animated loading state only when its named activity indicator
@@ -1500,22 +1376,6 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         }
     }
 
-    func testCapturePartsAndSelectedPart() throws {
-        relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-parts"])
-        try openFilament()
-        try tapRequired(app.buttons["inventory.actions"])
-        try tapRequired(app.buttons["filament.printedParts"])
-        try require(app.navigationBars["Printed Parts"])
-        let bracket = app.buttons["partsInventory.row.BRKT-01"]
-        try require(bracket)
-        try capture("14-parts-inventory")
-        try tapRequired(bracket)
-        try require(app.staticTexts["Part Details"])
-        try require(app.steppers["partScan.deltaStepper"])
-        try require(app.buttons["partScan.applyAdjustment"])
-        try capture("15-selected-part")
-    }
-
     func testCaptureBarcodeIntake() throws {
         try openFilament()
         try tapRequired(app.buttons["inventory.actions"])
@@ -1592,19 +1452,6 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         )
     }
 
-    func testCapturePartLookup() throws {
-        relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-parts"])
-        try openFilament()
-        try tapRequired(app.buttons["inventory.actions"])
-        try tapRequired(app.buttons["filament.printedParts"])
-        try require(app.buttons["partsInventory.row.BRKT-01"])
-        try tapRequired(app.buttons["inventory.scan"])
-        try tapRequired(app.buttons["inventory.partLookup"])
-        try require(app.buttons["inventory.partLookup.row.BRKT-01"])
-        try require(app.buttons["Cancel"])
-        try capture("38-part-lookup")
-    }
-
     func testCaptureNFCWritePreview() throws {
         try openFilament()
         let spool = app.descendants(matching: .any)["inventory.spool.3"]
@@ -1666,7 +1513,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertTrue(write.isHittable)
     }
 
-    func testCaptureHistoryJobAndHarvest() throws {
+    func testCaptureHistoryAndJobDetail() throws {
         relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])
         XCUIDevice.shared.orientation = .portrait
         openJobHistoryMenuAndSelect()
@@ -1678,81 +1525,8 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try require(job)
         try capture("17-job-history")
         try tapRequired(job)
-        try require(app.buttons["jobDetail.harvestToInventory"])
+        try require(app.scrollViews["job.detail.scroll"])
         try capture("18-job-detail")
-        let harvest = app.buttons["jobDetail.harvestToInventory"]
-        let detail = app.scrollViews.containing(.button, identifier: "jobDetail.harvestToInventory").firstMatch
-        for _ in 0..<4 where !harvest.isHittable { detail.swipeUp() }
-        try tapRequired(harvest)
-        try require(app.navigationBars["Harvest Plate"])
-        try require(app.textFields["harvest.binCode"])
-        try require(app.buttons["harvest.submit"])
-        try capture("19-harvest")
-    }
-
-    func testHarvestTextScalesAtAccessibilitySize() throws {
-        func openHarvest() throws {
-            relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])
-            XCUIDevice.shared.orientation = .portrait
-            openJobHistoryMenuAndSelect()
-            try tapRequired(app.buttons["job.row.30000000-0003-0000-0000-000000000007"])
-            let harvest = app.buttons["jobDetail.harvestToInventory"]
-            let detail = app.scrollViews.containing(.button, identifier: "jobDetail.harvestToInventory").firstMatch
-            for _ in 0..<4 where !harvest.isHittable {
-                detail.swipeUp()
-            }
-            try tapRequired(harvest)
-            try require(app.navigationBars["Harvest Plate"])
-        }
-
-        captureContentSize = "UICTContentSizeCategoryL"
-        app.launchArguments = ["--uitesting"] + additionalLaunchArguments
-        try openHarvest()
-        let normalForm = app.collectionViews.firstMatch
-        try require(normalForm)
-        let normalFooter = app.staticTexts[
-            "Quantities are prefilled from the plate's output mapping. Adjust if the actual harvested count differs."
-        ]
-        let normalHeader = app.staticTexts["Destination Bin"]
-        let normalScanLabel = app.staticTexts["Scan or Select Bin"]
-        try require(normalFooter)
-        try require(normalHeader)
-        try require(normalScanLabel)
-        let normalFooterHeight = normalFooter.frame.height
-        let normalHeaderHeight = normalHeader.frame.height
-        let normalScanHeight = normalScanLabel.frame.height
-
-        captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
-        app.launchArguments = ["--uitesting"] + additionalLaunchArguments
-        try openHarvest()
-        let accessibilityForm = app.collectionViews.firstMatch
-        try require(accessibilityForm)
-        let accessibilityCancel = app.buttons["harvest.cancel"]
-        try require(accessibilityCancel)
-        XCTAssertTrue(accessibilityCancel.isHittable)
-        XCTAssertGreaterThanOrEqual(accessibilityCancel.frame.height, 44)
-        let accessibilityFooter = app.staticTexts[
-            "Quantities are prefilled from the plate's output mapping. Adjust if the actual harvested count differs."
-        ]
-        let accessibilityHeader = app.staticTexts["Destination Bin"]
-        let accessibilityScanLabel = app.staticTexts["Scan or Select Bin"]
-        for _ in 0..<12 where !accessibilityFooter.exists {
-            accessibilityForm.swipeUp()
-        }
-        try require(accessibilityFooter)
-        let accessibilityFooterHeight = accessibilityFooter.frame.height
-        for _ in 0..<12 where !accessibilityHeader.exists {
-            accessibilityForm.swipeUp()
-        }
-        try require(accessibilityHeader)
-        let accessibilityHeaderHeight = accessibilityHeader.frame.height
-        for _ in 0..<12 where !accessibilityScanLabel.exists {
-            accessibilityForm.swipeUp()
-        }
-        try require(accessibilityScanLabel)
-        XCTAssertGreaterThan(accessibilityFooterHeight, normalFooterHeight + 20)
-        XCTAssertGreaterThan(accessibilityHeaderHeight, normalHeaderHeight + 10)
-        XCTAssertGreaterThan(accessibilityScanLabel.frame.height, normalScanHeight + 10)
     }
 
     func testJobHistoryDoneScalesAtAccessibilitySize() throws {
@@ -1795,7 +1569,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try require(title)
         XCTAssertEqual(title.label, "benchy calibration, G-code file")
         XCTAssertGreaterThan(title.frame.height, 40)
-        let detail = app.scrollViews.containing(.button, identifier: "jobDetail.harvestToInventory").firstMatch
+        let detail = app.scrollViews["job.detail.scroll"]
         try require(detail)
         let filename = detail.staticTexts["benchy calibration, G-code file"].firstMatch
         for _ in 0..<12 where !filename.isHittable { detail.swipeUp() }
@@ -1806,9 +1580,6 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         screenshot.name = "job-detail-largest-text"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        let harvest = app.buttons["jobDetail.harvestToInventory"]
-        for _ in 0..<12 where !harvest.isHittable { detail.swipeUp() }
-        XCTAssertTrue(harvest.isHittable)
     }
 
     func testCaptureSpoolPicker() throws {
@@ -1892,10 +1663,10 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             XCTAssertEqual(scanCount(), 1)
             let measurements: [String: Any] = [
                 "category": category, "nativeAlert": app.alerts["Scan Error"].exists,
-                "titleFrame": NSStringFromCGRect(title.frame),
-                "messageFrame": NSStringFromCGRect(message.frame),
-                "okayFrame": NSStringFromCGRect(okay.frame),
-                "windowFrame": NSStringFromCGRect(app.windows.firstMatch.frame)
+                "titleFrame": NSCoder.string(for: title.frame),
+                "messageFrame": NSCoder.string(for: message.frame),
+                "okayFrame": NSCoder.string(for: okay.frame),
+                "windowFrame": NSCoder.string(for: app.windows.firstMatch.frame)
             ]
             let frames = XCTAttachment(
                 data: try JSONSerialization.data(withJSONObject: measurements, options: [.sortedKeys]),
@@ -1916,6 +1687,25 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             try tapRequired(scan)
             try require(title)
             XCTAssertEqual(scanCount(), 2, "A new explicit scan must still reach the service.")
+            if category == "UICTContentSizeCategoryL" {
+                app.open(try XCTUnwrap(URL(string: "printfarmer://scan")))
+                XCTAssertTrue(title.exists)
+                XCTAssertEqual(scanCount(), 2, "An external scan must wait for error acknowledgment.")
+                try tapRequired(okay)
+                let scanToken = token
+                let retry = XCTNSPredicateExpectation(
+                    predicate: NSPredicate { _, _ in
+                        var count: UInt64 = 0
+                        return notify_get_state(scanToken, &count) == UInt32(NOTIFY_STATUS_OK) && count == 3
+                    }, object: nil
+                )
+                XCTAssertEqual(XCTWaiter.wait(for: [retry], timeout: 10), .completed)
+                try require(title)
+                let presented = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "isHittable == true"), object: okay
+                )
+                XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 10), .completed)
+            }
             try tapRequired(okay)
             XCTAssertTrue(title.waitForNonExistence(timeout: 10))
             let done = category.contains("Accessibility")
@@ -1924,7 +1714,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             try tapRequired(done)
             try require(app.buttons["navigation.scan"])
             XCTAssertFalse(title.exists)
-            XCTAssertEqual(scanCount(), 2)
+            XCTAssertEqual(scanCount(), category == "UICTContentSizeCategoryL" ? 3 : 2)
         }
     }
 

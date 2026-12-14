@@ -17,7 +17,7 @@ struct ScanFlowView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel = ScanViewModel()
-    @State private var isErrorPresented = false
+    @State private var isErrorAlertPresented = false
 
     init(externalScanRequestID: UUID? = nil) {
         self.externalScanRequestID = externalScanRequestID
@@ -68,35 +68,17 @@ struct ScanFlowView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
-            .iPadFullScreenSheet(isPresented: $isErrorPresented) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        Text("Scan Error")
-                            .font(.title2.bold())
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
-                        if let error = viewModel.errorMessage {
-                            Text(error)
-                                .font(.body)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Button("OK") { isErrorPresented = false }
-                            .font(.body)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .buttonStyle(.bordered)
-                            .tint(Color.pfTextPrimary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
+            .alert("Scan Error", isPresented: $isErrorAlertPresented) {
+                Button("OK") {}
+            } message: {
+                if let error = viewModel.errorMessage {
+                    Text(error)
                 }
-                .foregroundStyle(Color.pfTextPrimary)
-                .background(Color.pfBackground)
-                .interactiveDismissDisabled()
             }
             .onChange(of: viewModel.errorMessage, initial: true) { _, error in
-                isErrorPresented = error != nil
+                isErrorAlertPresented = error != nil
             }
-            .onChange(of: isErrorPresented) { _, isPresented in
+            .onChange(of: isErrorAlertPresented) { _, isPresented in
                 if !isPresented {
                     acknowledgePresentationDismissal(viewModel.clearError)
                 }
@@ -111,7 +93,7 @@ struct ScanFlowView: View {
                 onDismiss: resultPresentationDidDismiss,
                 content: outcomeContent
             )
-            .sheet(isPresented: Binding(
+            .iPadFullScreenSheet(isPresented: Binding(
                 get: { viewModel.pendingSpoolBarcode != nil },
                 set: { if !$0 { viewModel.pendingSpoolBarcode = nil } }
             ), onDismiss: resultPresentationDidDismiss, content: {

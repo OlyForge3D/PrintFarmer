@@ -218,39 +218,6 @@ final class WireContractCorpusTests: XCTestCase {
         )
         XCTAssertTrue(emptyParts.isEmpty)
 
-        let bins: [BinResponse] = try await decodeThroughAPIClient(
-            "api/inventory/bins.populated.json"
-        )
-        XCTAssertEqual(bins.first?.code, "BIN-WIRE-01")
-        let missingKeyBins: [BinResponse] = try await decodeThroughAPIClient(
-            "api/inventory/bins.missing-key.json"
-        )
-        XCTAssertNil(missingKeyBins.first?.location)
-        XCTAssertNil(missingKeyBins.first?.notes)
-        let emptyBins: [BinResponse] = try await decodeThroughAPIClient(
-            "api/inventory/bins.empty-collection.json"
-        )
-        XCTAssertTrue(emptyBins.isEmpty)
-
-        let reorder: [ReorderCandidateResponse] = try await decodeThroughAPIClient(
-            "api/inventory/reorder.populated.json"
-        )
-        XCTAssertEqual(reorder.first?.deficit, 3)
-        let emptyReorder: [ReorderCandidateResponse] = try await decodeThroughAPIClient(
-            "api/inventory/reorder.empty-collection.json"
-        )
-        XCTAssertTrue(emptyReorder.isEmpty)
-
-        let mappings: [PartOutputMappingResponse] = try await decodeThroughAPIClient(
-            "api/inventory/mappings.populated.json"
-        )
-        XCTAssertNotNil(mappings.first?.gcodeFileId)
-        XCTAssertNil(mappings.first?.printProjectFileId)
-        let emptyMappings: [PartOutputMappingResponse] = try await decodeThroughAPIClient(
-            "api/inventory/mappings.empty-collection.json"
-        )
-        XCTAssertTrue(emptyMappings.isEmpty)
-
         let adjustment: PartAdjustmentResponse = try await decodeThroughAPIClient(
             "api/inventory/adjustment.populated.json"
         )

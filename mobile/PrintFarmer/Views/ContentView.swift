@@ -14,9 +14,6 @@ struct ContentView: View {
     @State private var scanSessionActive = false
     @State private var externalScanRequestID: UUID?
     @State private var sidebarCounts: [AppTab: Int] = [:]
-    #if DEBUG
-    @State private var showDiagnosticBin = false
-    #endif
 
     var body: some View {
         @Bindable var router = router
@@ -142,22 +139,6 @@ struct ContentView: View {
         }) {
             ScanFlowView(externalScanRequestID: externalScanRequestID)
         }
-        #if DEBUG
-        .overlay(alignment: .topLeading) {
-            if UITestSheetLifecycleProbe.isEnabled
-                && CommandLine.arguments.contains("--uitesting-sheet-bin-fixture") {
-                Button("Open diagnostic bin") { showDiagnosticBin = true }
-                    .accessibilityIdentifier("diagnostic.bin.open")
-            }
-        }
-        .sheet(isPresented: $showDiagnosticBin) {
-            BinScanResultView(bin: BinResponse(
-                id: UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!,
-                code: "BIN-A1", name: "Shelf A1", location: "Rack A", notes: nil,
-                isActive: true, createdAt: Date(), updatedAt: Date()
-            ))
-        }
-        #endif
     }
 
     private var scanButton: some View {
