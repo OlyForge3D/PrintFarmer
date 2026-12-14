@@ -330,6 +330,8 @@ function VirtualizedPrinterCardGrid({
         if (card?.dataset.printerId) setFocusedPrinterId(card.dataset.printerId);
       }}
       onBlurCapture={(event) => {
+        // The window or tab losing focus blurs the element without moving focus; keep the pin until focus really leaves.
+        if (!document.hasFocus()) return;
         const next = event.relatedTarget;
         // Overlays portaled out of this subtree, such as a maximized camera, carry their own data-printer-id.
         const staysOnPrinter = next instanceof Element

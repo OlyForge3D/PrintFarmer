@@ -300,6 +300,29 @@ describe('PrinterCardGrid', () => {
     expect(renderedRows()).toEqual(unpinned);
   });
 
+  it('keeps a focused card pinned while the window loses focus', () => {
+    const printers = createPrinters(PRINTER_GRID_VIRTUALIZATION_THRESHOLD);
+    render(<PrinterCardGrid printers={printers} mode="compact" renderPrinter={renderCard} />);
+    const renderedRows = () => virtualizerOptions.at(-1)?.rangeExtractor({ startIndex: 10, endIndex: 12 });
+    const cardButton = screen.getByRole('button', { name: 'Open Printer 4' });
+
+    act(() => cardButton.focus());
+    expect(renderedRows()).toEqual([0, 1, 10, 11, 12]);
+
+    // Alt-tabbing away blurs the element with no related target, but focus has not moved anywhere.
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    try {
+      fireEvent.focusOut(cardButton);
+      expect(renderedRows()).toEqual([0, 1, 10, 11, 12]);
+
+      hasFocus.mockReturnValue(true);
+      fireEvent.focusOut(cardButton);
+      expect(renderedRows()).toEqual([0, 10, 11, 12]);
+    } finally {
+      hasFocus.mockRestore();
+    }
+  });
+
   it('refreshes scroll margin when a preceding layout sibling shifts the grid', async () => {
     const printers = createPrinters(PRINTER_GRID_VIRTUALIZATION_THRESHOLD);
     render(
