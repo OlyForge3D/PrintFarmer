@@ -249,6 +249,34 @@ final class JobDetailViewModelTests: XCTestCase {
         XCTAssertFalse(viewModel.canAbort)
     }
 
+    func testHasAnyActionFalseForCompletedJob() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob(from: TestJSON.printJobCompleted)
+        await viewModel.loadJob()
+
+        XCTAssertEqual(viewModel.job?.status, .completed)
+        XCTAssertFalse(viewModel.hasAnyAction)
+    }
+
+    func testHasAnyActionMatchesRenderableControlsForEveryStatus() async throws {
+        let expected: [(PrintJobStatus, Bool)] = [
+            (.queued, true), (.assigned, true), (.starting, true), (.printing, true),
+            (.paused, true), (.completed, false), (.failed, false), (.cancelled, false),
+        ]
+        for (status, hasAction) in expected {
+            let json = TestJSON.printJobQueued.replacingOccurrences(
+                of: "\"status\": \"Queued\"", with: "\"status\": \"\(status.rawValue)\"")
+            mockJobService.jobToReturn = try TestData.decodePrintJob(from: json)
+            await viewModel.loadJob()
+
+            XCTAssertEqual(viewModel.job?.status, status)
+            XCTAssertEqual(viewModel.hasAnyAction, hasAction, "\(status.rawValue)")
+        }
+    }
+
+    func testHasAnyActionFalseWhenNoJob() {
+        XCTAssertFalse(viewModel.hasAnyAction)
+    }
+
     func testIsActiveTrueForPrintingJob() async throws {
         let job = try TestData.decodePrintJob(from: TestJSON.printJob)
         mockJobService.jobToReturn = job

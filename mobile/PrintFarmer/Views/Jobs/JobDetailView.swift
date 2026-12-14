@@ -93,8 +93,9 @@ struct JobDetailView: View {
                 // Timestamps
                 timestampsSection(job)
 
-                // Actions
-                actionSection(job)
+                if viewModel.hasAnyAction {
+                    actionSection(job)
+                }
             }
             .padding()
         }
