@@ -1569,6 +1569,52 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try capture("18-job-detail")
     }
 
+    func testJobHistoryNavigationAndReopening() throws {
+        relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])
+        XCUIDevice.shared.orientation = .portrait
+        func assertQueueActive() throws {
+            let retry = app.buttons["job.retry.30000000-0003-0000-0000-000000000009"]
+            let list = app.descendants(matching: .any)["jobList.root"]
+            try require(list)
+            for _ in 0..<8 where !retry.exists {
+                list.swipeUp()
+            }
+            try require(retry)
+            let enabled = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "enabled == true"),
+                object: retry
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed,
+                           "Queue actions must reactivate after dismissing History.")
+        }
+
+        openJobHistoryMenuAndSelect()
+        let history = app.descendants(matching: .any)["jobList.history"]
+        let historyBar = app.navigationBars["Job History"]
+        try require(historyBar)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertEqual(historyBar.frame.width, app.windows.firstMatch.frame.width, accuracy: 2)
+        } else {
+            XCTAssertGreaterThan(historyBar.frame.minY, app.windows.firstMatch.frame.minY + 60)
+        }
+
+        let job = app.buttons["job.row.30000000-0003-0000-0000-000000000007"]
+        try tapRequired(job)
+        let detail = app.scrollViews["job.detail.scroll"]
+        try require(detail)
+        try tapRequired(app.navigationBars.buttons["BackButton"])
+        try require(job)
+        try tapRequired(app.buttons["jobList.history.done"])
+        XCTAssertTrue(history.waitForNonExistence(timeout: 10))
+        try assertQueueActive()
+        openJobHistoryMenuAndSelect()
+        try require(job)
+        XCTAssertFalse(detail.exists, "Reopening History must start at its list.")
+        try tapRequired(app.buttons["jobList.history.done"])
+        XCTAssertTrue(history.waitForNonExistence(timeout: 10))
+        try assertQueueActive()
+    }
+
     func testJobHistoryDoneScalesAtAccessibilitySize() throws {
         func openHistory() throws {
             relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])

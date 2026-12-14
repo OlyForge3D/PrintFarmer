@@ -141,7 +141,7 @@ struct JobListView: View {
         .navigationDestination(for: AppDestination.self) { destination in
             destinationView(for: destination)
         }
-        .sheet(isPresented: $showsJobHistory) {
+        .iPadFullScreenSheet(isPresented: $showsJobHistory) {
             NavigationStack(path: $historyNavigationPath) {
                 Group {
                     if dynamicTypeSize.isAccessibilitySize {
