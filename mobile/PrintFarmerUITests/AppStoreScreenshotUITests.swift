@@ -980,6 +980,10 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertGreaterThan(heights.0, normalHeights.0)
         XCTAssertGreaterThan(heights.1, normalHeights.1)
         XCTAssertGreaterThan(heights.2, normalHeights.2)
+        let recentFailuresTitle = app.descendants(matching: .any)["jobList.section.recent-failures"]
+            .staticTexts["Recent failures"]
+        XCTAssertGreaterThan(recentFailuresTitle.frame.width, recentFailuresTitle.frame.height,
+                             "The Recent failures title must keep its width instead of wrapping one word per line.")
         let history = app.buttons["jobList.history.open"]
         for _ in 0..<8 where !history.isHittable {
             list.swipeDown()

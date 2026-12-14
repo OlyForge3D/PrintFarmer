@@ -369,7 +369,7 @@ struct JobListView: View {
                     textColor: .secondaryLabel, textStyle: .subheadline
                 )
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
                 Button {
                     historyNavigationPath = []
