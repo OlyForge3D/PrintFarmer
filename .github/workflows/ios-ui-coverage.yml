@@ -32,6 +32,7 @@ jobs:
 
   candidates:
     name: iOS capture and accessibility (${{ matrix.family }})
+    needs: contract
     runs-on: macos-26
     timeout-minutes: 141
     strategy:
