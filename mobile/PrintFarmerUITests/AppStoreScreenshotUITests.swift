@@ -1187,6 +1187,47 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try capture("09-settings")
     }
 
+    func testSettingsPickersAtLargestText() throws {
+        try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        try openAccount()
+        try tapRequired(app.buttons["account.destination.settings"])
+        let theme = app.buttons["Theme"]
+        try require(theme)
+        XCTAssertEqual(theme.value as? String, "PrintFarmer Dark")
+        XCTAssertGreaterThan(theme.frame.height, 130)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "settings-pickers-largest"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        try tapRequired(theme)
+        try tapRequired(app.buttons["Light"])
+        try require(theme)
+        XCTAssertEqual(theme.value as? String, "Light")
+
+        let format = app.buttons["Write Format"]
+        try require(format)
+        for _ in 0..<4 where !format.isHittable || format.frame.maxY > app.frame.maxY - 80 {
+            app.swipeUp()
+        }
+        if format.frame.width < 500 {
+            XCTAssertGreaterThan(format.frame.height, 130)
+        }
+        let previousFormat = format.value as? String
+        let nextFormat = previousFormat == "OpenSpool" ? "OpenPrintTag" : "OpenSpool"
+        let description = nextFormat == "OpenSpool"
+            ? "JSON format used by Bambu Lab and other OpenSpool-compatible printers."
+            : "OpenPrintTag CBOR payload in an application/vnd.openprinttag NDEF record."
+        let formatScreenshot = XCTAttachment(screenshot: app.screenshot())
+        formatScreenshot.name = "settings-format-largest"
+        formatScreenshot.lifetime = .keepAlways
+        add(formatScreenshot)
+        try tapRequired(format)
+        try tapRequired(app.buttons[nextFormat])
+        try require(format)
+        XCTAssertEqual(format.value as? String, nextFormat)
+        try require(app.staticTexts[description])
+    }
+
     func testCaptureNotifications() throws {
         try openAccount()
         try tapRequired(app.buttons["account.destination.notifications"])
