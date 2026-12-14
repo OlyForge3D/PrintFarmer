@@ -17,7 +17,7 @@ struct ScanFlowView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel = ScanViewModel()
-    @State private var isErrorAlertPresented = false
+    @State private var isErrorPresented = false
 
     init(externalScanRequestID: UUID? = nil) {
         self.externalScanRequestID = externalScanRequestID
@@ -68,20 +68,36 @@ struct ScanFlowView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
-            .alert("Scan Error", isPresented: $isErrorAlertPresented) {
-                Button("OK") {}
-            } message: {
-                if let error = viewModel.errorMessage {
-                    Text(error)
+            .iPadFullScreenSheet(
+                isPresented: $isErrorPresented,
+                onDismiss: { acknowledgePresentationDismissal(viewModel.clearError) }
+            ) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text("Scan Error")
+                            .font(.title2.bold())
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        if let error = viewModel.errorMessage {
+                            Text(error)
+                                .font(.body)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Button("OK") { isErrorPresented = false }
+                            .font(.body)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .buttonStyle(.bordered)
+                            .tint(Color.pfTextPrimary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
                 }
+                .foregroundStyle(Color.pfTextPrimary)
+                .background(Color.pfBackground)
+                .interactiveDismissDisabled()
             }
             .onChange(of: viewModel.errorMessage, initial: true) { _, error in
-                isErrorAlertPresented = error != nil
-            }
-            .onChange(of: isErrorAlertPresented) { _, isPresented in
-                if !isPresented {
-                    acknowledgePresentationDismissal(viewModel.clearError)
-                }
+                isErrorPresented = error != nil
             }
             .sheet(
                 item: outcomeBinding(forSpoolCreation: false),
