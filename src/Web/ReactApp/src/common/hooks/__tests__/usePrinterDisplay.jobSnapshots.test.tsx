@@ -1,7 +1,10 @@
-import { renderHook } from '@testing-library/react';
+import { render, renderHook, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePrinterDisplay } from '../usePrinterDisplay';
 import { useCurrentJobThumbnail } from '@/features/printers/hooks/useCurrentJobThumbnail';
+import { FocusJob } from '@/features/printers/components/FocusTelemetry';
+import { PrinterJobThumbnail } from '@/features/printers/components/PrinterJobThumbnail';
+import { getPrinterCardState } from '@/features/printers/utils/printerCardState';
 import { PrinterBackend, type Printer, type PrinterStatusUpdate } from '@/types/api';
 
 const mocks = vi.hoisted(() => ({
@@ -39,8 +42,27 @@ describe('current job snapshot coherence', () => {
     expect(mocks.thumbnail).not.toHaveBeenCalled();
   });
 
-  it('retains the matching list estimate when the identified job advances', () => {
-    mocks.statuses.set('p', { id: 'p', isOnline: true, state: 'Printing', fileName: 'A.gcode', progress: 50 });
+  it.each([['Complete', 'Printing'], ['Cancelled', 'Starting'], ['Paused', 'Starting']])(
+    'does not show the previous %s run when the same file is %s without progress', (prior, next) => {
+      const previous = { ...listed, state: prior, progress: 100 };
+      const now = Date.parse('2026-10-30T14:00:00Z');
+      mocks.statuses.set('p', { id: 'p', isOnline: true, state: next, fileName: listed.fileName });
+      function Job() {
+        const printer = usePrinterDisplay(previous);
+        const state = getPrinterCardState({ state: printer.state, isOnline: printer.isOnline, isEnabled: printer.isEnabled });
+        return <><FocusJob printer={printer} state={state} now={now} /><PrinterJobThumbnail printer={printer} /></>;
+      }
+      render(<Job />);
+      expect(screen.getByText('A.gcode')).toBeVisible();
+      expect(screen.getByText('Progress not reported')).toBeVisible();
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+      expect(screen.queryByText(/100%|Layer|ETA|left/)).not.toBeInTheDocument();
+      expect(screen.getByRole('img', { name: 'No model preview' })).toBeVisible();
+      expect(mocks.thumbnail).not.toHaveBeenCalled();
+    });
+
+  it.each(['Printing', 'Paused'])('retains the matching estimate while the same job continues in %s', state => {
+    mocks.statuses.set('p', { id: 'p', isOnline: true, state, fileName: 'A.gcode', progress: 50 });
     const { result } = renderHook(() => usePrinterDisplay(listed));
     expect(result.current).toMatchObject({ progress: 50, currentJobThumbnailUrl: listed.currentJobThumbnailUrl,
       estimatedCompletionTimeUtc: listed.estimatedCompletionTimeUtc });

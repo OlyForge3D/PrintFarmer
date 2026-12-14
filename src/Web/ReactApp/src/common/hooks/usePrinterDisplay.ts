@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { Printer, PrinterStatusUpdate, MmuStatus } from '@/types/api';
 import { PrinterBackend } from '@/types/api';
 import { usePrinterStatusUpdates } from '@/common/hooks/useSignalR';
+import { isPrinterOccupyingState } from '@/common/utils/printerStateDisplay';
 
 /**
  * Consolidated printer display data that merges API printer data with real-time SignalR status.
@@ -69,7 +70,13 @@ function mergePrinterDisplay(printer: Printer, signalRStatus: PrinterStatusUpdat
     [signalRStatus?.fileName, printer.fileName],
     [signalRStatus?.currentJobThumbnailUrl, printer.currentJobThumbnailUrl],
   ];
-  const sameJob = identities.some(([live, listed]) => !!live && live === listed)
+  // A file (and even its versioned preview) can be reused by the next run.
+  // Do not carry run-specific fields across a completion or a new start.
+  const liveState = signalRStatus?.state?.trim().toLowerCase();
+  const listedState = printer.state?.trim().toLowerCase();
+  const compatibleStates = liveState === listedState
+    || (isPrinterOccupyingState(liveState) && isPrinterOccupyingState(listedState) && liveState !== 'starting');
+  const sameJob = compatibleStates && identities.some(([live, listed]) => !!live && live === listed)
     && !identities.some(([live, listed]) => !!live && !!listed && live !== listed)
     && !(signalRStatus?.progress != null && printer.progress != null && signalRStatus.progress < printer.progress);
   const listedJob = !signalRStatus || sameJob ? printer : undefined;
