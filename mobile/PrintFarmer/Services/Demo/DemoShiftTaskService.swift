@@ -193,39 +193,16 @@ actor DemoShiftTaskService: ShiftTaskServiceProtocol {
     #if DEBUG
     /// Deterministic, dedicated seed for #788 task-action routing XCUI. Each
     /// actionable row targets a REAL demo entity so the shipped destination
-    /// flow can load its context: harvest → an existing completed job, swap →
-    /// an existing printer, maintenance → an existing printer with a structured
+    /// flow can load its context: swap → an existing printer, maintenance → an
+    /// existing printer with a structured
     /// `maintenancealert:` source id. Duplicate display names across rows prove
     /// routing keys off stable IDs, never titles.
-    static let routingHarvestTaskID = "78810000-0000-0000-0000-000000000001"
     static let routingSwapTaskID = "78810000-0000-0000-0000-000000000002"
     static let routingMaintenanceTaskID = "78810000-0000-0000-0000-000000000003"
-    static let routingHarvestJobID = "30000000-0003-0000-0000-000000000007"
     static let routingSwapPrinterID = "10000000-0001-0000-0000-000000000003"
     static let routingMaintenancePrinterID = "10000000-0001-0000-0000-000000000001"
 
     private static let routingTasks = [
-        ShiftTask(
-            id: routingHarvestTaskID,
-            taskType: .harvestReady,
-            entityType: "Job",
-            entityId: routingHarvestJobID,
-            title: "Handle the plate",
-            description: "Completed print is ready to clear.",
-            status: .pending,
-            priority: .high,
-            createdAt: Date(timeIntervalSince1970: 1_784_510_400),
-            dueAt: nil,
-            completedAt: nil,
-            relatedEntityCount: 1,
-            metadataJson: nil,
-            anchorKind: .now,
-            anchorAtUtc: nil,
-            windowStartUtc: nil,
-            windowEndUtc: nil,
-            sourceKind: .harvest,
-            sourceId: "harvest:routing"
-        ),
         ShiftTask(
             id: routingSwapTaskID,
             taskType: .filamentRunout,

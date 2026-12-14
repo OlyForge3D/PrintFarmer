@@ -1605,7 +1605,6 @@ final class ConnectionMonitorTests: XCTestCase {
         resolved.attentionEnabled = false
         resolved.filamentCoverageEnabled = false
         resolved.shiftPlanEnabled = false
-        resolved.printedPartsInventoryEnabled = false
         let recorder = BackendProbeRecorder()
         let capabilities = TestCapabilitiesService(resolved: resolved)
         let plan = BackendReadinessPlan(
@@ -1631,12 +1630,6 @@ final class ConnectionMonitorTests: XCTestCase {
                     isEnabled: { $0.shiftPlanEnabled }
                 ) {
                     await recorder.record(.shiftTasks)
-                },
-                BackendReadinessProbe(
-                    endpoint: .partsInventory,
-                    isEnabled: { $0.printedPartsInventoryEnabled }
-                ) {
-                    await recorder.record(.partsInventory)
                 },
             ]
         )

@@ -603,7 +603,6 @@ final class FarmSnapshotContainerAuthorityTests: XCTestCase {
                 guidedSwapEnabled: true,
                 multiSlotFallbackEnabled: true,
                 shiftPlanEnabled: true,
-                printedPartsInventoryEnabled: true,
                 offlineWriteReplayEnabled: false
             )
         )

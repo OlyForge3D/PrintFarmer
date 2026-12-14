@@ -72,6 +72,16 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Removed
 
+- **Printed parts (#714)** — The iOS app no longer shows printed-parts
+  inventory, even when the server enables `printedPartsInventoryEnabled`. The
+  Filament **⋯ › Printed parts** menu item, the parts list and lookup, the
+  selected part details and stock-adjustment sheet, Job detail's **Harvest to
+  Inventory** action and harvested date, and the shift-task harvest handoff are
+  gone. Harvest-ready shift tasks still offer complete, skip and dismiss.
+  Printed-parts inventory stays available on the web. Part adjustments and
+  harvests already waiting in the offline queue from an earlier version still
+  sync, and they can still be reviewed, retried or discarded.
+
 - **Remaining control acceptance disclaimers (#3565)** — Sensor targets,
   extrusion, filament operations, motor release, firmware saves and Z-offset
   adjustments without readback are now silent on success, like other controls.

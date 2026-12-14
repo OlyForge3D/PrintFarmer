@@ -314,7 +314,7 @@ jobs:
     # the selector's fail-safe behavior by skipping only explicit false.
     if: ${{ !cancelled() && needs.test.result == 'success' && needs.select.outputs.should_run != 'false' }}
     # Retired Attention/Tasks/Two-modes screens have no shipping destinations.
-    # Shell, capability-gated parts, Scan/harvest and offline suites cover retained flows.
+    # Shell, Scan and offline suites cover retained flows.
     strategy:
       fail-fast: false
       matrix:
@@ -334,14 +334,12 @@ jobs:
             device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
             selectors: >-
               -only-testing:PrintFarmerUITests/ScanStationUITests
-              -only-testing:PrintFarmerUITests/HarvestUITests
           - key: iphone-3
             family: iPhone
             shard: 3
             prefix: iPhone
             device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
             selectors: >-
-              -only-testing:PrintFarmerUITests/PartsInventoryUITests
               -only-testing:PrintFarmerUITests/PrinterListUITests
               -only-testing:PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
@@ -371,14 +369,12 @@ jobs:
             device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
             selectors: >-
               -only-testing:PrintFarmerUITests/ScanStationUITests
-              -only-testing:PrintFarmerUITests/HarvestUITests
           - key: ipad-3
             family: iPad
             shard: 3
             prefix: iPad
             device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
             selectors: >-
-              -only-testing:PrintFarmerUITests/PartsInventoryUITests
               -only-testing:PrintFarmerUITests/PrinterListUITests
               -only-testing:PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset

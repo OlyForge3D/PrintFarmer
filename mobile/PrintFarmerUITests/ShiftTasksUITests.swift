@@ -1,6 +1,6 @@
 import XCTest
 
-/// Shared queue navigation for harvest and iPad regression suites.
+/// Shared queue navigation for job-history and iPad regression suites.
 @MainActor
 class QueueUITestBase: PrintFarmerUITestCase {
     func openQueueDestination(file: StaticString = #filePath, line: UInt = #line) {
