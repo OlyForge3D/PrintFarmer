@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { Modal } from '@/common/components/modals/Modal';
 import { lockBodyScroll, unlockBodyScroll } from '@/common/components/modals/modalStack';
 import { CommandPalette } from '@/features/settings/components/CommandPalette';
 import type { SettingsCommandItem } from '@/features/settings/settings-navigation';
@@ -156,5 +157,49 @@ describe('CommandPalette', () => {
 
     unmount();
     expect(document.body.style.overflow).toBe('');
+  });
+
+  it('makes the page behind it inert while open and interactive again before focus returns to the opener', async () => {
+    const { container, rerender } = render(
+      <CommandPalette isOpen={false} items={items} onClose={vi.fn()} onSelect={vi.fn()} />,
+    );
+    const opener = document.createElement('button');
+    container.append(opener);
+    opener.focus();
+
+    rerender(<CommandPalette isOpen items={items} onClose={vi.fn()} onSelect={vi.fn()} />);
+    await screen.findByRole('combobox', { name: 'Search settings command palette' });
+    expect(container).toHaveAttribute('inert');
+
+    // The palette stays mounted while it fades out, but the opener cannot take focus while the page is inert.
+    let inertWhenFocused: boolean | undefined;
+    const focusOpener = opener.focus.bind(opener);
+    vi.spyOn(opener, 'focus').mockImplementation((options) => {
+      inertWhenFocused = container.hasAttribute('inert');
+      focusOpener(options);
+    });
+    rerender(<CommandPalette isOpen={false} items={items} onClose={vi.fn()} onSelect={vi.fn()} />);
+
+    expect(inertWhenFocused).toBe(false);
+    expect(container).not.toHaveAttribute('inert');
+    expect(opener).toHaveFocus();
+  });
+
+  it('is the dialog that Escape belongs to when it opens over a Modal', () => {
+    const onClose = vi.fn();
+    const onModalClose = vi.fn();
+    render(
+      <>
+        <Modal isOpen onClose={onModalClose} title="Underneath">
+          <p>Underneath</p>
+        </Modal>
+        <CommandPalette isOpen items={items} onClose={onClose} onSelect={vi.fn()} />
+      </>,
+    );
+
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Search settings command palette' }), { key: 'Escape' });
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onModalClose).not.toHaveBeenCalled();
   });
 });

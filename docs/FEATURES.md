@@ -424,16 +424,19 @@ camera connection. It does not use the browser's full-screen mode.
   open-in-new-tab controls stay available in the expanded view, next to the
   printer's name.
 - While expanded it behaves like any other dialog: the rest of the page is
-  hidden from screen readers and cannot be reached with the keyboard or mouse,
-  Tab stays inside the camera, and the page behind it cannot scroll, so it is
-  exactly where you left it, on the same printer, when you return.
+  hidden from screen readers and cannot be reached by Tab, click, or scroll, so
+  it is exactly where you left it, on the same printer, when you return. Tab
+  cycles through the camera's own controls. App shortcuts still work:
+  Ctrl/Cmd+K (command palette) and, on the Printers page, Ctrl/Cmd+D (Discover
+  Printers) open their dialogs above the camera.
 - Press **Esc** or **Restore camera** to return to the card; keyboard focus goes
   back to the button.
 - If the camera is unlinked or loses its media while expanded, the view closes
   by itself and keyboard focus moves to the status message that replaces the
   camera in the card instead of falling back to the top of the page. If
-  another dialog is open above the camera at that moment, that dialog keeps
-  focus, and the status message takes it when the dialog closes.
+  another dialog, such as the command palette or Discover Printers, is open
+  above the camera at that moment, that dialog keeps focus, and the status
+  message takes it when the dialog closes.
 - The button only appears when the printer has a camera stream or snapshot the
   preview can show. A printer with no camera, or only a stream format that
   cannot be embedded, does not show it.

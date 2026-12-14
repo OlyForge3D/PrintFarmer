@@ -216,6 +216,11 @@ const boxOf = (locator: Locator) => locator.evaluate((element): Box => {
   return { x, y, width, height };
 });
 
+/** Resolves once the element's CSS transitions have finished: focus rings fade in, so a capture taken sooner shows none. */
+const settled = (locator: Locator) => locator.evaluate(
+  element => Promise.all(element.getAnimations().map(animation => animation.finished)).then(() => undefined),
+);
+
 /** Asserts the whole frame is visible (uncropped, correctly turned) by sampling the rendered corner markers. */
 async function expectWholeFrameVisible(
   page: Page,
@@ -480,8 +485,38 @@ const shellIsolation = (page: Page) => page.evaluate(() => {
 
 const openShell = { inert: false, hidden: false, bodyOverflow: '' };
 const isolatedShell = { inert: true, hidden: true, bodyOverflow: 'hidden' };
-// Vite serves sources at their path, so this is the module instance that Modal and the camera frame share.
-const MODAL_STACK_MODULE = '/src/common/components/modals/modalStack.ts';
+
+/** The command palette loads its settings index when it opens, which the shared capture fixture does not cover. */
+async function installSettingsIndex(context: BrowserContext) {
+  await context.route(/\/api\/settings\/(?:metadata|groups)(?:\?.*)?$/, route => route.fulfill({ json: [] }));
+}
+
+/** Opens the detailed printer view with Atlas's live camera maximized and focus on Restore. */
+async function maximizeAtlasCamera(page: Page, context: BrowserContext, mock: CameraMock, touch: boolean) {
+  const cameras = await installCameras(context, mock);
+  const hub = await installPrintersHub(context);
+  await context.addInitScript(() => localStorage.setItem('printerViewMode', 'detailed'));
+  await page.goto('/printers');
+  await page.addStyleTag({ content: '.tsqd-open-btn-container { display: none !important; }' });
+
+  const card = page.locator('article[data-pf-card]').filter({ hasText: 'Atlas' }).first();
+  await card.getByRole('button', { name: 'Show camera preview' }).click();
+  const image = page.getByAltText('Atlas live camera feed');
+  await expect.poll(() => image.evaluate(element => (element as HTMLImageElement).naturalWidth), { message: 'first frame decoded' }).toBeGreaterThan(0);
+  const maximize = card.getByRole('button', { name: 'Maximize camera' });
+  await maximize.scrollIntoViewIfNeeded();
+  if (touch) await maximize.tap(); else await maximize.click();
+  const overlay = page.getByRole('dialog', { name: 'Atlas camera' });
+  await expect(overlay.getByRole('button', { name: 'Restore camera' })).toBeFocused();
+  return { card, overlay, cameras, hub, before: await scrollOffsets(page) };
+}
+
+/** Camera sync unlinks Atlas's camera: the hub event makes the app refetch camera-urls, which no longer lists it. */
+async function unlinkAtlasCamera({ cameras, hub }: Pick<Awaited<ReturnType<typeof maximizeAtlasCamera>>, 'cameras' | 'hub'>) {
+  await expect.poll(() => hub.isConnected(), { message: 'printers hub connected' }).toBe(true);
+  cameras.unlinkAtlas();
+  hub.emit('camerasupdated', { printerId: 'demo-1', cameraIds: [] });
+}
 
 for (const viewport of viewports.filter(candidate => !candidate.only)) {
   test.describe(`printer camera maximize as a modal at ${viewport.width}px`, () => {
@@ -543,6 +578,7 @@ for (const viewport of viewports.filter(candidate => !candidate.only)) {
         await page.keyboard.press('Escape');
         await expect(overlay).toHaveCount(0);
         await expect(maximize, 'focus is back on the button once the page is interactive again').toBeFocused();
+        await settled(maximize);
         expect(await shellIsolation(page)).toEqual(openShell);
         expect(await scrollOffsets(page)).toEqual(before);
         const cardAfter = await boxOf(card);
@@ -580,7 +616,10 @@ for (const viewport of viewports.filter(candidate => !candidate.only)) {
         await expect(maximize).toBeFocused();
         await page.keyboard.press('Enter');
         const overlay = page.getByRole('dialog', { name: 'Atlas camera' });
-        await expect(overlay.getByRole('button', { name: 'Restore camera' })).toBeFocused();
+        const restore = overlay.getByRole('button', { name: 'Restore camera' });
+        await expect(restore).toBeFocused();
+        await expect(restore, 'a keyboard user sees where focus is').not.toHaveCSS('box-shadow', 'none');
+        await settled(restore);
         expect(mock.streamConnections()).toBe(1);
         const before = await scrollOffsets(page);
         await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-media-loss-1-maximized.png`) });
@@ -607,75 +646,122 @@ for (const viewport of viewports.filter(candidate => !candidate.only)) {
       }
     });
 
-    test('leaves focus in a modal opened above it, then gives it to the printer once that modal closes', async ({ page, context, browser }) => {
+    test('leaves focus in a dialog opened above it, then gives it to the printer once that dialog closes', async ({ page, context, browser }) => {
       test.setTimeout(90_000);
       const isolation = await isolateCapture(context);
       const mock = await startCameraMock(browser);
       try {
-        const cameras = await installCameras(context, mock);
-        const hub = await installPrintersHub(context);
-        await context.addInitScript(() => localStorage.setItem('printerViewMode', 'detailed'));
-        await page.goto('/printers');
-        await page.addStyleTag({ content: '.tsqd-open-btn-container { display: none !important; }' });
+        const maximized = await maximizeAtlasCamera(page, context, mock, viewport.touch);
+        const { card, before } = maximized;
+        // Role queries skip aria-hidden content, which the camera becomes once a dialog sits above it.
+        const cameraOverlay = page.locator('[data-pf-camera-overlay]');
 
-        const card = page.locator('article[data-pf-card]').filter({ hasText: 'Atlas' }).first();
-        await card.getByRole('button', { name: 'Show camera preview' }).click();
-        const image = page.getByAltText('Atlas live camera feed');
-        await expect.poll(() => image.evaluate(element => (element as HTMLImageElement).naturalWidth), { message: 'first frame decoded' }).toBeGreaterThan(0);
-        const maximize = card.getByRole('button', { name: 'Maximize camera' });
-        await maximize.scrollIntoViewIfNeeded();
-        if (viewport.touch) await maximize.tap(); else await maximize.click();
-        const overlay = page.getByRole('dialog', { name: 'Atlas camera' });
-        await expect(overlay.getByRole('button', { name: 'Restore camera' })).toBeFocused();
-        const before = await scrollOffsets(page);
-        // Role queries skip aria-hidden content, which the camera becomes once a modal sits above it.
-        const overlayRoot = page.locator('[data-pf-camera-overlay]');
+        // The printers page opens its discovery modal on Ctrl/Cmd+D, whatever has focus.
+        await page.keyboard.press('Control+d');
+        const discovery = page.getByRole('dialog', { name: 'Discover Printers' });
+        await expect(discovery).toBeVisible();
+        const focusIsInDiscovery = () => discovery.evaluate(root => root.contains(document.activeElement));
+        await expect.poll(focusIsInDiscovery, { message: 'the discovery modal takes focus' }).toBe(true);
+        await expect(cameraOverlay, 'the modal on top takes the page over').toHaveAttribute('inert', '');
 
-        // Nothing behind the maximized camera can open a Modal, so register a stand-in dialog with the stack Modal uses.
-        await page.evaluate(async (specifier) => {
-          const { registerModalRoot, lockBodyScroll } = await import(/* @vite-ignore */ specifier);
-          const dialog = document.createElement('div');
-          dialog.id = 'stand-in-modal';
-          dialog.setAttribute('role', 'dialog');
-          dialog.setAttribute('aria-modal', 'true');
-          dialog.setAttribute('aria-label', 'Stand-in modal');
-          dialog.tabIndex = -1;
-          const close = document.createElement('button');
-          close.textContent = 'Close';
-          dialog.append(close);
-          document.body.append(dialog);
-          registerModalRoot(dialog);
-          lockBodyScroll();
-          close.focus();
-        }, MODAL_STACK_MODULE);
-        const standInClose = page.locator('#stand-in-modal').getByRole('button', { name: 'Close' });
-        await expect(standInClose).toBeFocused();
-        await expect(overlayRoot, 'the modal on top takes the page over').toHaveAttribute('inert', '');
+        await unlinkAtlasCamera(maximized);
 
-        await expect.poll(() => hub.isConnected(), { message: 'printers hub connected' }).toBe(true);
-        cameras.unlinkAtlas();
-        hub.emit('camerasupdated', { printerId: 'demo-1', cameraIds: [] });
-
-        await expect(overlayRoot).toHaveCount(0);
+        await expect(cameraOverlay).toHaveCount(0);
         // The page is aria-hidden while the modal is open, so a role query would not find the message yet.
         const unavailable = card.locator('[role="status"]').filter({ hasText: 'No linked camera configured' });
         await expect(unavailable).toBeAttached();
-        await expect(standInClose, 'the modal on top keeps focus while it is open').toBeFocused();
+        expect(await focusIsInDiscovery(), 'the modal on top keeps focus while it is open').toBe(true);
         await expect(unavailable).not.toBeFocused();
         expect(await shellIsolation(page)).toEqual(isolatedShell);
 
-        await page.evaluate(async (specifier) => {
-          const { unregisterModalRoot, unlockBodyScroll } = await import(/* @vite-ignore */ specifier);
-          const dialog = document.querySelector<HTMLElement>('#stand-in-modal');
-          if (!dialog) throw new Error('The stand-in modal is gone.');
-          unregisterModalRoot(dialog);
-          dialog.remove();
-          unlockBodyScroll();
-        }, MODAL_STACK_MODULE);
-
+        await page.keyboard.press('Escape');
+        await expect(discovery).toHaveCount(0);
         await expect(unavailable, 'focus lands on the printer, not on the document').toBeFocused();
-        expect(await shellIsolation(page)).toEqual(openShell);
+        await expect.poll(() => shellIsolation(page), { message: 'the page is interactive again' }).toEqual(openShell);
         expect(await scrollOffsets(page)).toEqual(before);
+        expect(isolation.violations).toEqual([]);
+      } finally {
+        await mock.close();
+      }
+    });
+
+    test('leaves focus in the command palette opened above it, then gives it to the printer once the palette closes', async ({ page, context, browser }, testInfo) => {
+      test.setTimeout(90_000);
+      const isolation = await isolateCapture(context);
+      const mock = await startCameraMock(browser);
+      try {
+        await installSettingsIndex(context);
+        const maximized = await maximizeAtlasCamera(page, context, mock, viewport.touch);
+        const { card, before } = maximized;
+        const cameraOverlay = page.locator('[data-pf-camera-overlay]');
+        const shot = (step: string) => testInfo.outputPath(`${viewport.name}-palette-over-camera-${step}.png`);
+
+        // Ctrl/Cmd+K opens the command palette from anywhere in the app.
+        await page.keyboard.press('Control+k');
+        const palette = page.getByRole('dialog', { name: 'Command palette' });
+        const search = palette.getByRole('combobox', { name: 'Search settings command palette' });
+        await expect(search).toBeFocused();
+        await expect(cameraOverlay, 'the palette on top takes the page over').toHaveAttribute('inert', '');
+        await page.screenshot({ path: shot('1-open') });
+
+        await unlinkAtlasCamera(maximized);
+
+        await expect(cameraOverlay).toHaveCount(0);
+        const unavailable = card.locator('[role="status"]').filter({ hasText: 'No linked camera configured' });
+        await expect(unavailable).toBeAttached();
+        await expect(search, 'the palette on top keeps focus while it is open').toBeFocused();
+        await expect(unavailable).not.toBeFocused();
+        expect(await shellIsolation(page)).toEqual(isolatedShell);
+        await page.screenshot({ path: shot('2-camera-unlinked') });
+
+        await page.keyboard.press('Escape');
+        await expect(palette).toHaveCount(0);
+        await expect(unavailable, 'focus lands on the printer, not on the document').toBeFocused();
+        // The palette keeps body scroll locked while it fades out, a moment after focus has moved on.
+        await expect.poll(() => shellIsolation(page), { message: 'the page is interactive again' }).toEqual(openShell);
+        expect(await scrollOffsets(page)).toEqual(before);
+        await page.screenshot({ path: shot('3-closed') });
+        expect(isolation.violations).toEqual([]);
+      } finally {
+        await mock.close();
+      }
+    });
+
+    test('keeps every control on screen when the printer name is very long', async ({ page, context, browser }, testInfo) => {
+      test.setTimeout(90_000);
+      const isolation = await isolateCapture(context);
+      const mock = await startCameraMock(browser);
+      try {
+        const { overlay } = await maximizeAtlasCamera(page, context, mock, viewport.touch);
+        // Only the rendered text changes: the layout is what is under test, and it is the same for any long name.
+        const label = overlay.locator('span[title="Atlas"]');
+        await label.evaluate(element => { element.textContent = `Atlas-${'X'.repeat(160)}`; });
+        await expect(label).toContainText('XXXXXXXXXXXXXXXXXXXX');
+        await page.screenshot({ path: testInfo.outputPath(`${viewport.name}-long-name-maximized.png`) });
+
+        const layout = await label.evaluate(element => {
+          const toolbar = element.parentElement!;
+          const lineHeight = parseFloat(getComputedStyle(element).lineHeight);
+          return {
+            viewportWidth: window.innerWidth,
+            toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
+            labelOverflow: element.scrollWidth - element.clientWidth,
+            labelLines: element.getBoundingClientRect().height / lineHeight,
+            controls: [...toolbar.querySelectorAll('button, a')].map(control => {
+              const { left, right, width } = control.getBoundingClientRect();
+              return { name: control.getAttribute('aria-label'), left, right, width };
+            }),
+          };
+        });
+        expect(layout.controls.map(control => control.name)).toContain('Restore camera');
+        for (const control of layout.controls) {
+          expect(control.width, `${control.name} keeps its size`).toBeGreaterThan(0);
+          expect(control.left, `${control.name} starts on screen`).toBeGreaterThanOrEqual(0);
+          expect(control.right, `${control.name} ends on screen`).toBeLessThanOrEqual(layout.viewportWidth);
+        }
+        expect(layout.toolbarOverflow, 'the toolbar never has to scroll sideways').toBeLessThanOrEqual(0);
+        expect(layout.labelOverflow, 'the name wraps inside its box').toBeLessThanOrEqual(1);
+        expect(layout.labelLines, 'the name is clamped to two lines').toBeLessThanOrEqual(2.05);
         expect(isolation.violations).toEqual([]);
       } finally {
         await mock.close();

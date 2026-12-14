@@ -1,10 +1,12 @@
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactElement } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { mdiArrowCollapse, mdiArrowExpand } from '@mdi/js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Modal } from '@/common/components/modals/Modal';
 import { PrinterCameraPreview } from '@/features/printers/components/PrinterCameraPreview';
+import { CommandPalette } from '@/features/settings/components/CommandPalette';
+import type { SettingsCommandItem } from '@/features/settings/settings-navigation';
 import { apiClient } from '@/services/api';
 import {
   CameraAccessMode,
@@ -156,10 +158,7 @@ describe('PrinterCameraPreview maximize and restore', () => {
     expect(screen.getByAltText('Printer One live camera feed')).toBe(feed);
     expect(feed).toHaveAttribute('src', STREAM_URL);
     expect(within(dialog as HTMLElement).getByText('Printing 42%')).toBe(badge);
-    // A long name wraps to two lines and keeps its full text in a tooltip instead of pushing the controls out.
-    const label = within(dialog as HTMLElement).getByText('Printer One');
-    expect(label).toHaveAttribute('title', 'Printer One');
-    expect(label).toHaveClass('line-clamp-2');
+    expect(within(dialog as HTMLElement).getByText('Printer One')).toBeInTheDocument();
     expect(document.body).toHaveClass(BODY_MODAL_CLASS);
 
     restore();
@@ -191,6 +190,24 @@ describe('PrinterCameraPreview maximize and restore', () => {
 
     expect(slot).not.toBeEmptyDOMElement();
     expect(slot?.style.minHeight).toBe('');
+  });
+
+  it('keeps a very long printer name from pushing the toolbar controls out of the dialog', () => {
+    const longName = `Printer-${'X'.repeat(120)}`;
+    renderPreview({ printerName: longName });
+
+    maximize();
+
+    const dialog = screen.getByRole('dialog', { name: `${longName} camera` });
+    const label = within(dialog).getByText(longName);
+    // Without layout in jsdom, assert the classes that do the work (the browser run measures the result): the
+    // label can shrink below its unbroken text, wraps inside its box and stops at two lines, the full name is
+    // in a tooltip, and the controls beside it never shrink.
+    expect(label).toHaveClass('min-w-0', 'wrap-break-word', 'line-clamp-2');
+    expect(label).toHaveAttribute('title', longName);
+    const controls = within(dialog).getByRole('button', { name: 'Restore camera' }).parentElement;
+    expect(controls).toHaveClass('shrink-0');
+    expect(label.parentElement).toContainElement(controls);
   });
 
   it('restores on Escape, returns focus to the toggle and never leaks the key to page handlers', () => {
@@ -415,6 +432,13 @@ describe('PrinterCameraPreview maximize and restore', () => {
         cameraSnapshotUrl={null}
       />
     );
+    const noCameraMessage = () =>
+      screen.getByText('No linked camera configured').closest<HTMLElement>('[role="status"]') as HTMLElement;
+    const waitForFocusInside = (dialogName: string) =>
+      waitFor(() => {
+        const dialog = screen.getByRole('dialog', { name: dialogName });
+        expect(dialog).toContainElement(document.activeElement as HTMLElement);
+      });
 
     it('moves focus from the removed dialog to the message that replaces the camera', () => {
       const { rerender } = renderPreview();
@@ -487,13 +511,6 @@ describe('PrinterCameraPreview maximize and restore', () => {
           </Modal>
         </>
       );
-      const noCameraMessage = () =>
-        screen.getByText('No linked camera configured').closest<HTMLElement>('[role="status"]') as HTMLElement;
-      const waitForFocusInside = (dialogName: string) =>
-        waitFor(() => {
-          const dialog = screen.getByRole('dialog', { name: dialogName });
-          expect(dialog).toContainElement(document.activeElement as HTMLElement);
-        });
 
       it('leaves focus in the modal, then moves it to the replacement message once the modal closes', async () => {
         const { rerender } = render(pageWithModals(null, true));
@@ -535,6 +552,130 @@ describe('PrinterCameraPreview maximize and restore', () => {
         rerender(pageWithModals(null, false));
 
         await waitFor(() => expect(message).toHaveFocus());
+      });
+
+      it('gives focus to the toggle instead when the media is back before the modal closes', async () => {
+        const { rerender } = render(pageWithModals(null, true));
+        maximize();
+        rerender(pageWithModals('first', true));
+        await waitForFocusInside('First dialog');
+        rerender(pageWithModals('first', false));
+        rerender(pageWithModals('first', true));
+        expect(screen.queryByText('No linked camera configured')).toBeNull();
+
+        rerender(pageWithModals(null, true));
+
+        await waitFor(() => expect(maximizeButton()).toHaveFocus());
+      });
+
+      it('gives focus to whatever stands in for the media when it comes and goes while the modal is open', async () => {
+        const { rerender } = render(pageWithModals(null, true));
+        maximize();
+        rerender(pageWithModals('first', true));
+        await waitForFocusInside('First dialog');
+        rerender(pageWithModals('first', false));
+        rerender(pageWithModals('first', true));
+        rerender(pageWithModals('first', false));
+
+        rerender(pageWithModals(null, false));
+
+        await waitFor(() => expect(noCameraMessage()).toHaveFocus());
+      });
+
+      it('does not wait for a modal that holds the camera itself', async () => {
+        const insideModal = (hasMedia: boolean) => (
+          <Modal isOpen onClose={vi.fn()} title="Camera host">
+            <PrinterCameraPreview
+              printerId="printer-1"
+              printerName="Printer One"
+              cameraStreamUrl={hasMedia ? STREAM_URL : null}
+              cameraSnapshotUrl={hasMedia ? SNAPSHOT_URL : null}
+            />
+          </Modal>
+        );
+        const { rerender } = render(insideModal(true));
+        await waitForFocusInside('Camera host');
+        maximize();
+        expect(restoreButton()).toHaveFocus();
+
+        rerender(insideModal(false));
+
+        // The modal stays open, but the replacement is inside it, so nothing is in the way.
+        expect(noCameraMessage()).toHaveFocus();
+      });
+    });
+
+    describe('while the command palette is open above the dialog', () => {
+      const paletteItems: SettingsCommandItem[] = [
+        {
+          id: 'system.hardware.cameras',
+          scopeId: 'system',
+          categoryId: 'hardware',
+          subPageId: 'cameras',
+          label: 'Cameras',
+          description: 'Manage printer cameras.',
+          breadcrumb: 'Settings / System Settings / Hardware / Cameras',
+          keywords: ['camera'],
+        },
+      ];
+      const pageWithPalette = (paletteOpen: boolean, hasMedia: boolean) => (
+        <>
+          <PrinterCameraPreview
+            printerId="printer-1"
+            printerName="Printer One"
+            cameraStreamUrl={hasMedia ? STREAM_URL : null}
+            cameraSnapshotUrl={hasMedia ? SNAPSHOT_URL : null}
+          />
+          <CommandPalette isOpen={paletteOpen} items={paletteItems} onClose={vi.fn()} onSelect={vi.fn()} />
+        </>
+      );
+      const openPalette = async (rerender: (ui: ReactElement) => void, hasMedia: boolean) => {
+        rerender(pageWithPalette(true, hasMedia));
+        const input = await screen.findByRole('combobox', { name: 'Search settings command palette' });
+        await waitFor(() => expect(input).toHaveFocus());
+        return input;
+      };
+      const cameraOverlay = () => document.querySelector('[data-pf-camera-overlay]');
+
+      it('keeps the page inert and focus in the palette, then gives focus to the replacement as it closes', async () => {
+        const { container, rerender } = render(pageWithPalette(false, true));
+        maximize();
+        const input = await openPalette(rerender, true);
+        expect(cameraOverlay()).toHaveAttribute('inert');
+
+        rerender(pageWithPalette(true, false));
+
+        expect(cameraOverlay()).toBeNull();
+        expect(input).toHaveFocus();
+        expect(container).toHaveAttribute('inert');
+        expect(document.body.style.overflow).toBe('hidden');
+
+        // The palette stays on screen, still holding focus, while it fades out. It gives the page back as the
+        // fade starts, which is when the replacement can take focus.
+        const message = noCameraMessage();
+        rerender(pageWithPalette(false, false));
+        expect(input).toBeInTheDocument();
+        expect(container).not.toHaveAttribute('inert');
+        await waitFor(() => expect(message).toHaveFocus());
+
+        await waitFor(() => expect(input).not.toBeInTheDocument());
+        expect(message).toHaveFocus();
+        expect(document.body.style.overflow).toBe('');
+      });
+
+      it('hands the page back to the maximized camera when it closes without the media going', async () => {
+        const { container, rerender } = render(pageWithPalette(false, true));
+        maximize();
+        const input = await openPalette(rerender, true);
+
+        rerender(pageWithPalette(false, true));
+
+        expect(cameraOverlay()).not.toHaveAttribute('inert');
+        expect(cameraOverlay()).not.toHaveAttribute('aria-hidden');
+        expect(container).toHaveAttribute('inert');
+        expect(restoreButton()).toHaveFocus();
+        await waitFor(() => expect(input).not.toBeInTheDocument());
+        expect(document.body.style.overflow).toBe('hidden');
       });
     });
   });

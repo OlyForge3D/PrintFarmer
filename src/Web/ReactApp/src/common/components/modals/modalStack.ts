@@ -2,8 +2,8 @@
  * Shared bookkeeping for `aria-modal` surfaces: the stack of open modal roots, hiding the rest of the
  * page from assistive technology and from focus, locking body scroll, and trapping Tab.
  *
- * `Modal` uses it, and so does any other full-screen dialog that has to behave the same way (the
- * maximized printer camera), so there is one definition of "the page behind a modal is inert".
+ * `Modal` uses it, and so does any other dialog that has to behave the same way (the maximized
+ * printer camera and the command palette), so there is one definition of "the page behind a modal is inert".
  */
 
 const FOCUSABLE_SELECTOR = [
