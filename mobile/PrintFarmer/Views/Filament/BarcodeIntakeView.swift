@@ -121,10 +121,11 @@ struct BarcodeIntakeView: View {
                                 }
                             }
                             .foregroundStyle(Color.pfTextPrimary)
-                            Text("Scanned spools will appear here and can be edited later from inventory.")
-                                .foregroundStyle(Color.pfTextPrimary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
+                            DynamicTypeText(
+                                text: "Scanned spools will appear here and can be edited later from inventory.",
+                                textColor: UIColor(Color.pfTextPrimary),
+                                alignment: .center
+                            )
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
@@ -134,10 +135,11 @@ struct BarcodeIntakeView: View {
                         }
                     }
                 } header: {
-                    Text("Imported This Session (\(viewModel.importedCount))")
-                        .font(.headline)
-                        .foregroundStyle(Color.pfTextPrimary)
-                        .textCase(nil)
+                    DynamicTypeText(
+                        text: "Imported This Session (\(viewModel.importedCount))",
+                        weight: .semibold,
+                        textColor: UIColor(Color.pfTextPrimary)
+                    )
                         .accessibilityAddTraits(.isHeader)
                 }
             }
