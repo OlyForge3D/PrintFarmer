@@ -3,6 +3,7 @@ import type { Printer, PrinterStatusUpdate, MmuStatus } from '@/types/api';
 import { PrinterBackend } from '@/types/api';
 import { usePrinterStatusUpdates } from '@/common/hooks/useSignalR';
 import { isPrinterOccupyingState } from '@/common/utils/printerStateDisplay';
+import { listPredatesPrinterRun } from '@/services/printerJobSnapshots';
 import { getPrinterThermalReceipts } from '@/services/printerThermalReceipts';
 
 /**
@@ -51,7 +52,8 @@ function mergePrinterDisplay(printer: Printer, signalRStatus: PrinterStatusUpdat
   const listedState = printer.state?.trim().toLowerCase();
   const compatibleStates = liveState === listedState
     || (isPrinterOccupyingState(liveState) && isPrinterOccupyingState(listedState) && liveState !== 'starting');
-  const sameJob = compatibleStates && identities.some(([live, listed]) => !!live && live === listed)
+  const sameJob = !listPredatesPrinterRun(signalRStatus, printer.clientJobReadRevision)
+    && compatibleStates && identities.some(([live, listed]) => !!live && live === listed)
     && !identities.some(([live, listed]) => !!live && !!listed && live !== listed)
     && !(signalRStatus?.progress != null && printer.progress != null && signalRStatus.progress < printer.progress);
   const listedJob = !signalRStatus || sameJob ? printer : undefined;

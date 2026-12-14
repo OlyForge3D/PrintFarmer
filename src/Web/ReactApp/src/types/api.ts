@@ -704,6 +704,8 @@ export interface Printer extends
   PrinterJobInfo {
   /** Client-side alias only; API responses report reachability through isOnline. */
   isReachable?: boolean;
+  /** Client-only: run-boundary revision when this printer read began, before React Query sharing. */
+  clientJobReadRevision?: number;
   /** Last disconnect observed by the printer's backend; null when unknown on the fleet list. */
   lastDisconnectedUtc?: string | null;
   motionType?: MotionType;

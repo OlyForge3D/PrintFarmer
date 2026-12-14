@@ -1,6 +1,10 @@
-import { render, renderHook, screen } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { PropsWithChildren } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { usePrinterDisplay } from '../usePrinterDisplay';
+import { usePrinterDisplay, usePrinterDisplays } from '../usePrinterDisplay';
+import { usePrinters } from '@/common/hooks/useApi';
+import { recordPrinterJobFrame } from '@/services/printerJobSnapshots';
 import { useCurrentJobThumbnail } from '@/features/printers/hooks/useCurrentJobThumbnail';
 import { FocusJob } from '@/features/printers/components/FocusTelemetry';
 import { PrinterJobThumbnail } from '@/features/printers/components/PrinterJobThumbnail';
@@ -10,9 +14,10 @@ import { PrinterBackend, type Printer, type PrinterStatusUpdate } from '@/types/
 const mocks = vi.hoisted(() => ({
   statuses: new Map<string, PrinterStatusUpdate>(),
   thumbnail: vi.fn(() => new Promise<Blob>(() => {})),
+  getPrinters: vi.fn<() => Promise<Printer[]>>(),
 }));
 vi.mock('@/common/hooks/useSignalR', () => ({ usePrinterStatusUpdates: () => ({ printerStatuses: mocks.statuses }) }));
-vi.mock('@/services/api', () => ({ apiClient: { getPrinterCurrentJobThumbnail: mocks.thumbnail } }));
+vi.mock('@/services/api', () => ({ apiClient: { getPrinterCurrentJobThumbnail: mocks.thumbnail, getPrinters: mocks.getPrinters } }));
 
 const listed: Printer = {
   id: 'p', name: 'Printer', backend: PrinterBackend.Moonraker, isOnline: true, state: 'Printing',
@@ -66,5 +71,32 @@ describe('current job snapshot coherence', () => {
     const { result } = renderHook(() => usePrinterDisplay(listed));
     expect(result.current).toMatchObject({ progress: 50, currentJobThumbnailUrl: listed.currentJobThumbnailUrl,
       estimatedCompletionTimeUtc: listed.estimatedCompletionTimeUtc });
+  });
+
+  it('rejects a late list response for the old run but accepts a read begun after the restart', async () => {
+    let finishOldRead!: (printers: Printer[]) => void;
+    mocks.getPrinters.mockReturnValueOnce(new Promise(resolve => { finishOldRead = resolve; }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderHook(() => {
+      const { data = [], refetch } = usePrinters();
+      return { display: usePrinterDisplays(data)[0], refetch };
+    }, { wrapper: ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider> });
+    await waitFor(() => expect(mocks.getPrinters).toHaveBeenCalledOnce());
+    for (const state of ['Complete', 'Starting', 'Printing']) {
+      const frame = { id: listed.id, isOnline: true, state, fileName: listed.fileName };
+      recordPrinterJobFrame(frame, mocks.statuses.get(frame.id));
+      mocks.statuses.set(frame.id, frame);
+    }
+    finishOldRead([listed]);
+    await waitFor(() => expect(result.current.display).toMatchObject({
+      fileName: listed.fileName, progress: undefined, currentLayer: undefined, totalLayers: undefined,
+      printTimeLeftSeconds: undefined, estimatedCompletionTimeUtc: undefined, currentJobThumbnailUrl: undefined,
+    }));
+    const newRun = { ...listed, progress: 3, currentLayer: 7, printTimeLeftSeconds: 7000 };
+    mocks.getPrinters.mockResolvedValueOnce([newRun]);
+    await act(async () => { await result.current.refetch(); });
+    await waitFor(() => expect(result.current.display).toMatchObject({
+      progress: 3, currentLayer: 7, printTimeLeftSeconds: 7000, currentJobThumbnailUrl: newRun.currentJobThumbnailUrl,
+    }));
   });
 });

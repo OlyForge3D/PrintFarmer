@@ -116,7 +116,9 @@ the toggle is unavailable. A bed-clear request does not imply a successful
 print: a cancelled job keeps its reported progress.
 
 When a job is active, the card shows its authenticated model preview if
-available, reported layers and progress, remaining time and ETA. The camera
+available, reported layers and progress, remaining time and ETA. After an
+observed restart, missing details stay unknown rather than coming back from a
+fleet read that began during the previous run, even for the same filename. The camera
 replaces the body, not the card, and can be maximized and restored. Gauges show
 the bed, any reported chamber, and the active nozzle when identified. Other
 reported nozzles appear below the gauges, not over the camera. An unknown

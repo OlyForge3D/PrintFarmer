@@ -31,7 +31,7 @@ const cube = '<path fill="#fcb871" d="M50 14 84 32 50 51 16 32Z"/><path fill="#d
 const model = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">${cube}</svg>`;
 const camera = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270"><defs><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#445363"/></pattern></defs><rect width="480" height="270" fill="#19232c"/><path d="M20 200 245 90 458 184 231 269Z" fill="url(#grid)" stroke="#8195a2"/><g transform="translate(165 64) scale(1.5)">${cube}</g><text x="16" y="24" fill="#b9c9d1" font-size="12" font-family="sans-serif">SIMULATED CAMERA</text></svg>`;
 
-export async function mountCompactFleet(page: Page) {
+export async function mountCompactFleet(page: Page, beforeNavigate?: () => Promise<void>) {
   const requests = await mountRoutedToolbarPage(page, '/printers?view=collapsed', {
     '/api/printers': compactFleet, '/api/printers/summary': compactFleet, '/api/printers/camera-urls': [],
     '/api/printers/backend-capabilities': compactFleet.map(p => ({ printerId: p.id, supportsControlOperations: true, supportsHistory: true, supportsFileList: true })),
@@ -46,6 +46,7 @@ export async function mountCompactFleet(page: Page) {
       hasIndeterminateClaim: true, recoveryPermission: true, dispatchAttemptId: 'fixture-start', claimRevision: 1, senderSettled: true },
     ...Object.fromEntries(compactFleet.flatMap(p => [[`/api/printers/${p.id}`, p], [`/api/printers/${p.id}/details`, p]])),
   }, async () => {
+    await beforeNavigate?.();
     await page.route('**/current-job/thumbnail?*', route => route.fulfill({ contentType: 'image/svg+xml', body: model }));
     await page.route('**/compact-fixture-camera.svg*', route => route.fulfill({ contentType: 'image/svg+xml', body: camera }));
   });

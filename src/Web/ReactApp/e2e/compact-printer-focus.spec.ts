@@ -1,7 +1,37 @@
 import { expect, test } from '@playwright/test';
 import { compactFleet, mountCompactFleet } from './fixtures/compact-fleet';
+import { installPrintersHub } from './fixtures/printers-hub';
 
 const hideDevelopmentChrome = '.tsqd-parent-container { visibility: hidden !important; }';
+
+test('a same-file rerun stays separate even when its intermediate frames are batched', async ({ page }) => {
+  const printer = compactFleet[0];
+  let hub!: Awaited<ReturnType<typeof installPrintersHub>>;
+  const requests = await mountCompactFleet(page, async () => { hub = await installPrintersHub(page); });
+  await expect.poll(hub.isConnected).toBe(true);
+  await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+  const job = page.getByRole('region', { name: 'Job', exact: true });
+  const model = page.getByRole('region', { name: 'Model preview' });
+  await expect(model.getByRole('img', { name: /Model preview for/ })).toBeVisible();
+  let previewFetches = 0;
+  page.on('request', request => { if (request.url().includes('/current-job/thumbnail')) previewFetches++; });
+  const send = (state: string) => hub.emit('printerupdated', { id: printer.id, isOnline: true, fileName: printer.fileName, state });
+  send('Paused');
+  await expect(page.getByRole('button', { name: 'Resume print', exact: true })).toBeVisible();
+  await expect(job).toContainText('Layer 118/281');
+  send('Printing');
+  await expect(page.getByRole('button', { name: 'Pause print', exact: true })).toBeVisible();
+  await expect(job.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42');
+
+  for (const state of ['Complete', 'Starting', 'Printing']) send(state);
+  await expect(job).toContainText('Progress not reported');
+  await expect(job).not.toContainText(/Layer|42%|ETA|left/);
+  await expect(model.getByRole('img', { name: 'No model preview' })).toBeVisible();
+  expect(previewFetches).toBe(0);
+  expect(requests.writes).toEqual([]);
+  expect(requests.external).toEqual([]);
+  expect(requests.errors).toEqual([]);
+});
 
 for (const viewport of [{ width: 1712, height: 1008 }, { width: 390, height: 844 }]) {
   test(`compact fleet and Focus at ${viewport.width}px`, async ({ page }, info) => {
