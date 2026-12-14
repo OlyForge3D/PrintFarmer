@@ -28,8 +28,8 @@ export interface MaximizableCameraFrame {
   /**
    * Where focus goes when the frame loses its media while maximized. The toggle disappears with the
    * media, so attach this to the (programmatically focusable) element that replaces it. It is a callback
-   * ref because it also has to notice when that element goes away holding focus, which happens when the
-   * media comes back and the toggle takes its place.
+   * ref because it also has to notice when that element goes away holding focus, or having lent it to a
+   * dialog that is still open, which happens when the media comes back and the toggle takes its place.
    */
   fallbackFocusRef: RefCallback<HTMLDivElement>;
   /** Height to keep reserved in the card while the frame is away, so the page does not shift. */
@@ -115,7 +115,8 @@ function afterUnblocked(isBlocked: () => boolean, callback: () => void): () => v
  * focus goes to what replaces it (`fallbackFocusRef`, or the toggle if the media is back by then) instead of
  * falling back to the document: at once, or, when a modal opened above the dialog (a `Modal`, or the command
  * palette) still holds the page, as soon as that modal has closed and the page is interactive again. When the
- * media comes back, focus on that message goes to the toggle that replaces it, for the same reason.
+ * media comes back, focus on that message, or focus that a modal opened from it is holding, goes to the toggle that
+ * replaces it, for the same reason.
  *
  * @param canMaximize - Whether the frame has media to show; it is restored if this turns false.
  */
@@ -131,21 +132,58 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const fallbackElementRef = useRef<HTMLDivElement | null>(null);
+  // Recorded as the message that stood in for the media leaves the page, the one moment to tell where focus was:
+  // afterwards the browser has moved it to the document and nothing says where it had been.
+  const removedFallbackRef = useRef<HTMLDivElement | null>(null);
   const fallbackHadFocusRef = useRef(false);
+  const fallbackLentFocusRef = useRef(false);
+  const cancelHandOffRef = useRef<(() => void) | undefined>(undefined);
   const focusToggleRef = useRef(false);
   const wasMaximizedRef = useRef(false);
 
-  // A callback ref, not an object ref, because the one moment to tell that the element goes away holding focus is
-  // just before it leaves the page: afterwards the browser has moved focus to the document and nothing says where
-  // it was.
+  // A callback ref, not an object ref, to see the message go. It also notices when focus leaves it for a dialog: the
+  // dialog hands focus back as it closes, to an element that is gone if the media has returned by then.
   const fallbackFocusRef = useCallback((element: HTMLDivElement | null) => {
     fallbackElementRef.current = element;
     if (!element) return undefined;
 
+    const handleFocusOut = (event: FocusEvent) => {
+      fallbackLentFocusRef.current = event.relatedTarget instanceof Element
+        && event.relatedTarget.closest('[aria-modal="true"]') !== null;
+    };
+    element.addEventListener('focusout', handleFocusOut);
+
     return () => {
+      element.removeEventListener('focusout', handleFocusOut);
       fallbackElementRef.current = null;
+      removedFallbackRef.current = element;
       fallbackHadFocusRef.current = document.activeElement === element;
     };
+  }, []);
+
+  /**
+   * Gives focus to what stands in for the media, unless it has gone somewhere else: the message that replaced the
+   * camera, or the toggle if the media is back. A modal that has the page keeps focus until it lets go. It hands
+   * focus back to the control it was opened from, which went with the media, so focus would fall to the document;
+   * the replacement takes it instead, once the page around it is interactive again, because focusing it any
+   * sooner does nothing while the page is inert. A modal that holds the frame itself, so that the replacement is
+   * inside it, is not in the way. The replacement is looked up when needed, not now, because it can change while
+   * a modal keeps the page. Returns the function that cancels the wait.
+   */
+  const handOffFocus = useCallback(() => {
+    const replacement = () => fallbackElementRef.current ?? toggleRef.current;
+    const takeFocusIfLost = () => {
+      if (isFocusLost()) {
+        replacement()?.focus({ preventScroll: true });
+      }
+    };
+
+    if (!isBehindModal(replacement())) {
+      takeFocusIfLost();
+      return undefined;
+    }
+
+    return afterUnblocked(() => isBehindModal(replacement()), takeFocusIfLost);
   }, []);
 
   if (maximizedSlotHeight !== null && !canMaximize) {
@@ -175,45 +213,38 @@ export function useMaximizableCameraFrame(canMaximize: boolean): MaximizableCame
     }
 
     // The toggle took focus back above unless it vanished along with the media, which loses focus to the document.
-    // Focus then goes to what replaces the media. It is looked up when needed, not now, because the replacement
-    // can change while a modal keeps the page. Focus anywhere else (a toast, say) stays put.
-    const resolveFocusTarget = () => fallbackElementRef.current ?? toggleRef.current;
-    const focusReplacementIfLost = () => {
-      if (isFocusLost()) {
-        resolveFocusTarget()?.focus({ preventScroll: true });
-      }
-    };
-
-    let cancelDeferredFocus: (() => void) | undefined;
+    // Focus then goes to what replaces the media. Focus anywhere else (a toast, say) stays put.
+    let cancelHandOff: (() => void) | undefined;
     if (wasMaximizedRef.current && !isMaximized) {
-      if (isBehindModal(resolveFocusTarget())) {
-        // A modal opened above the dialog owns focus, so it keeps it. When it closes it tries to hand focus back
-        // to the control it was opened from, which went with the media, and focus would fall to the document.
-        // The replacement takes it instead, once the page around it is interactive again: focusing it any
-        // sooner does nothing, because the page is inert. A modal that holds the frame itself, so that the
-        // replacement is inside it, is not in the way.
-        cancelDeferredFocus = afterUnblocked(() => isBehindModal(resolveFocusTarget()), focusReplacementIfLost);
-      } else {
-        focusReplacementIfLost();
-      }
+      cancelHandOff = handOffFocus();
     }
     wasMaximizedRef.current = isMaximized;
 
-    return () => cancelDeferredFocus?.();
-  }, [isMaximized, frameHost]);
+    return () => cancelHandOff?.();
+  }, [isMaximized, frameHost, handOffFocus]);
 
   // When the media is back, the preview and the toggle take the place of the message that stood in for it. Focus on
   // that message goes to the document along with it, so it goes to the toggle instead, unless it has moved on by
-  // then. It runs after every commit, and so after the hand-off above, because the message can be replaced without
-  // the frame being maximized or restored.
+  // then. So does focus that a dialog opened from the message is holding for it: the dialog keeps it until it
+  // closes. It runs after every commit, and so after the hand-off above, because the message can be replaced
+  // without the frame being maximized or restored.
   useLayoutEffect(() => {
-    if (!fallbackHadFocusRef.current) return;
+    const removed = removedFallbackRef.current;
+    if (!removed) return;
 
+    removedFallbackRef.current = null;
+    const hadFocus = fallbackHadFocusRef.current;
+    const lentFocus = fallbackLentFocusRef.current;
     fallbackHadFocusRef.current = false;
-    if (isFocusLost()) {
-      (fallbackElementRef.current ?? toggleRef.current)?.focus({ preventScroll: true });
-    }
+    fallbackLentFocusRef.current = false;
+    // Strict Mode detaches and attaches a ref on mount without the element going anywhere.
+    if (removed.isConnected || !(hadFocus || lentFocus)) return;
+
+    cancelHandOffRef.current?.();
+    cancelHandOffRef.current = handOffFocus();
   });
+
+  useEffect(() => () => cancelHandOffRef.current?.(), []);
 
   // Declared after the effect above on purpose. Maximizing: the toggle takes focus in the overlay first, then
   // the page behind goes inert. Restoring: this cleanup runs before that effect, so the page is interactive

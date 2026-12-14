@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactElement } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { mdiArrowCollapse, mdiArrowExpand } from '@mdi/js';
@@ -617,6 +617,30 @@ describe('PrinterCameraPreview maximize and restore', () => {
       expect(document.body).toHaveFocus();
     });
 
+    it('does not take focus back for a message that Strict Mode only detached and attached again', () => {
+      const strictPreview = (hasMedia: boolean) => (
+        <StrictMode>
+          <PrinterCameraPreview
+            printerId="printer-1"
+            printerName="Printer One"
+            cameraStreamUrl={hasMedia ? STREAM_URL : null}
+            cameraSnapshotUrl={hasMedia ? SNAPSHOT_URL : null}
+          />
+        </StrictMode>
+      );
+      const { rerender } = render(strictPreview(true));
+      maximize();
+      rerender(strictPreview(false));
+      expect(noCameraMessage()).toHaveFocus();
+      act(() => noCameraMessage().blur());
+      expect(document.body).toHaveFocus();
+
+      rerender(strictPreview(false));
+
+      expect(noCameraMessage()).toBeInTheDocument();
+      expect(document.body).toHaveFocus();
+    });
+
     describe('while a modal is open above the dialog', () => {
       const pageWithModals = (openModal: 'first' | 'second' | null, hasMedia: boolean) => (
         <>
@@ -703,6 +727,54 @@ describe('PrinterCameraPreview maximize and restore', () => {
         rerender(pageWithModals(null, false));
 
         await waitFor(() => expect(noCameraMessage()).toHaveFocus());
+      });
+
+      it('gives focus to the toggle once a modal opened from the message closes, when the media came back while it was open', async () => {
+        const { rerender } = render(pageWithModals(null, true));
+        maximize();
+        rerender(pageWithModals(null, false));
+        expect(noCameraMessage()).toHaveFocus();
+        // The modal is opened from the message, which is where it hands focus back to as it closes.
+        rerender(pageWithModals('first', false));
+        await waitForFocusInside('First dialog');
+
+        rerender(pageWithModals('first', true));
+
+        expect(screen.queryByText('No linked camera configured')).toBeNull();
+        // The page is inert and the modal keeps focus until it closes.
+        expect(screen.getByRole('dialog', { name: 'First dialog' })).toContainElement(
+          document.activeElement as HTMLElement
+        );
+        expect(document.body.style.overflow).toBe('hidden');
+
+        rerender(pageWithModals(null, true));
+
+        await waitFor(() => expect(maximizeButton()).toHaveFocus());
+        expect(document.body.style.overflow).toBe('');
+      });
+
+      it('leaves focus to a modal opened from somewhere else, even though the message goes while it is open', async () => {
+        const pageWithOpener = (modalOpen: boolean, hasMedia: boolean) => (
+          <>
+            <button type="button">Elsewhere</button>
+            {pageWithModals(modalOpen ? 'first' : null, hasMedia)}
+          </>
+        );
+        const { rerender } = render(pageWithOpener(false, true));
+        maximize();
+        rerender(pageWithOpener(false, false));
+        const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+        act(() => elsewhere.focus());
+        rerender(pageWithOpener(true, false));
+        await waitForFocusInside('First dialog');
+        rerender(pageWithOpener(true, true));
+        const toggleFocus = vi.spyOn(screen.getByRole('button', { name: 'Maximize camera', hidden: true }), 'focus');
+
+        rerender(pageWithOpener(false, true));
+
+        // The modal hands focus back to the button it was opened from, which is still there, and nothing gets in first.
+        await waitFor(() => expect(elsewhere).toHaveFocus());
+        expect(toggleFocus).not.toHaveBeenCalled();
       });
 
       it('does not wait for a modal that holds the camera itself', async () => {
@@ -799,6 +871,26 @@ describe('PrinterCameraPreview maximize and restore', () => {
         expect(restoreButton()).toHaveFocus();
         await waitFor(() => expect(input).not.toBeInTheDocument());
         expect(document.body.style.overflow).toBe('hidden');
+      });
+
+      it('gives focus to the toggle as the palette closes, when the media came back while it was open over the message', async () => {
+        const { rerender } = render(pageWithPalette(false, true));
+        maximize();
+        rerender(pageWithPalette(false, false));
+        expect(noCameraMessage()).toHaveFocus();
+        // The palette is opened from the message, which is where it hands focus back to as it closes.
+        const input = await openPalette(rerender, false);
+
+        rerender(pageWithPalette(true, true));
+
+        expect(screen.queryByText('No linked camera configured')).toBeNull();
+        expect(input).toHaveFocus();
+
+        rerender(pageWithPalette(false, true));
+
+        await waitFor(() => expect(maximizeButton()).toHaveFocus());
+        await waitFor(() => expect(input).not.toBeInTheDocument());
+        expect(maximizeButton()).toHaveFocus();
       });
     });
   });

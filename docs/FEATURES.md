@@ -440,7 +440,9 @@ camera connection. It does not use the browser's full-screen mode.
   above the camera at that moment, that dialog keeps focus, and the status
   message takes it when the dialog closes. If the camera comes back while focus
   is still on that message, focus moves to the **Maximize camera** button that
-  appears with it.
+  appears with it. If it comes back while a dialog opened from that message
+  holds focus, that dialog keeps it, and the button takes it when the dialog
+  closes.
 - The button only appears when the printer has a camera stream or snapshot the
   preview can show. A printer with no camera, or only a stream format that
   cannot be embedded, does not show it.

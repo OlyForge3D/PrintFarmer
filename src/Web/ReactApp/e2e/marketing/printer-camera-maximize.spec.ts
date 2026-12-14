@@ -174,6 +174,8 @@ async function installCameras(context: BrowserContext, mock: CameraMock, { grove
   return {
     /** Camera sync unlinking Atlas's camera: the next camera-urls fetch no longer lists it. */
     unlinkAtlas: () => { atlasLinked = false; },
+    /** Camera sync linking it again: the next camera-urls fetch lists it once more. */
+    relinkAtlas: () => { atlasLinked = true; },
   };
 }
 
@@ -518,6 +520,13 @@ async function unlinkAtlasCamera({ cameras, hub }: Pick<Awaited<ReturnType<typeo
   hub.emit('camerasupdated', { printerId: 'demo-1', cameraIds: [] });
 }
 
+/** Camera sync links Atlas's camera again: the same hub event makes the app refetch camera-urls, which lists it once more. */
+async function relinkAtlasCamera({ cameras, hub }: Pick<Awaited<ReturnType<typeof maximizeAtlasCamera>>, 'cameras' | 'hub'>) {
+  await expect.poll(() => hub.isConnected(), { message: 'printers hub connected' }).toBe(true);
+  cameras.relinkAtlas();
+  hub.emit('camerasupdated', { printerId: 'demo-1', cameraIds: ['demo-1-camera'] });
+}
+
 for (const viewport of viewports.filter(candidate => !candidate.only)) {
   test.describe(`printer camera maximize as a modal at ${viewport.width}px`, () => {
     test.use({
@@ -677,6 +686,87 @@ for (const viewport of viewports.filter(candidate => !candidate.only)) {
         await page.keyboard.press('Escape');
         await expect(discovery).toHaveCount(0);
         await expect(unavailable, 'focus lands on the printer, not on the document').toBeFocused();
+        await expect.poll(() => shellIsolation(page), { message: 'the page is interactive again' }).toEqual(openShell);
+        expect(await scrollOffsets(page)).toEqual(before);
+        expect(isolation.violations).toEqual([]);
+      } finally {
+        await mock.close();
+      }
+    });
+
+    test('gives focus to the Maximize button once a dialog opened from the printer message closes, if the camera came back meanwhile', async ({ page, context, browser }) => {
+      test.setTimeout(90_000);
+      const isolation = await isolateCapture(context);
+      const mock = await startCameraMock(browser);
+      try {
+        const maximized = await maximizeAtlasCamera(page, context, mock, viewport.touch);
+        const { card, before } = maximized;
+        // Role queries skip aria-hidden content, which the page becomes once a dialog sits above it.
+        const unavailable = card.locator('[role="status"]').filter({ hasText: 'No linked camera configured' });
+        const maximize = card.locator('button[aria-label="Maximize camera"]');
+
+        await unlinkAtlasCamera(maximized);
+        await expect(unavailable, 'focus lands on the printer, not on the document').toBeFocused();
+
+        // The discovery modal opens on Ctrl/Cmd+D from wherever focus is, here the message, and takes focus from it.
+        await page.keyboard.press('Control+d');
+        const discovery = page.getByRole('dialog', { name: 'Discover Printers' });
+        await expect(discovery).toBeVisible();
+        const focusIsInDiscovery = () => discovery.evaluate(root => root.contains(document.activeElement));
+        await expect.poll(focusIsInDiscovery, { message: 'the discovery modal takes focus' }).toBe(true);
+
+        await relinkAtlasCamera(maximized);
+
+        // The message is replaced by the preview and its toggle, behind the modal that holds the page.
+        await expect(maximize).toBeAttached();
+        await expect(unavailable).toHaveCount(0);
+        expect(await focusIsInDiscovery(), 'the modal on top keeps focus while it is open').toBe(true);
+        await expect(maximize).not.toBeFocused();
+
+        await page.keyboard.press('Escape');
+        await expect(discovery).toHaveCount(0);
+        await expect(maximize, 'focus lands on the Maximize button, not on the document').toBeFocused();
+        await expect.poll(() => shellIsolation(page), { message: 'the page is interactive again' }).toEqual(openShell);
+        expect(await scrollOffsets(page)).toEqual(before);
+        expect(isolation.violations).toEqual([]);
+      } finally {
+        await mock.close();
+      }
+    });
+
+    test('gives focus to the Maximize button as the command palette opened from the printer message closes, if the camera came back meanwhile', async ({ page, context, browser }) => {
+      test.setTimeout(90_000);
+      const isolation = await isolateCapture(context);
+      const mock = await startCameraMock(browser);
+      try {
+        await installSettingsIndex(context);
+        const maximized = await maximizeAtlasCamera(page, context, mock, viewport.touch);
+        const { card, before } = maximized;
+        const unavailable = card.locator('[role="status"]').filter({ hasText: 'No linked camera configured' });
+        const maximize = card.locator('button[aria-label="Maximize camera"]');
+
+        await unlinkAtlasCamera(maximized);
+        await expect(unavailable, 'focus lands on the printer, not on the document').toBeFocused();
+
+        // Ctrl/Cmd+K opens the command palette from wherever focus is, here the message, and takes focus from it. The
+        // pointer is parked first, so that no result row sits under it taking the hover highlight.
+        await page.mouse.move(0, 0);
+        await page.keyboard.press('Control+k');
+        const palette = page.getByRole('dialog', { name: 'Command palette' });
+        const search = palette.getByRole('combobox', { name: 'Search settings command palette' });
+        await expect(search).toBeFocused();
+
+        await relinkAtlasCamera(maximized);
+
+        await expect(maximize).toBeAttached();
+        await expect(unavailable).toHaveCount(0);
+        await expect(search, 'the palette on top keeps focus while it is open').toBeFocused();
+        await expect(maximize).not.toBeFocused();
+
+        await page.keyboard.press('Escape');
+        await expect(palette).toHaveCount(0);
+        await expect(maximize, 'focus lands on the Maximize button, not on the document').toBeFocused();
+        // The palette keeps body scroll locked while it fades out, a moment after focus has moved on.
         await expect.poll(() => shellIsolation(page), { message: 'the page is interactive again' }).toEqual(openShell);
         expect(await scrollOffsets(page)).toEqual(before);
         expect(isolation.violations).toEqual([]);
