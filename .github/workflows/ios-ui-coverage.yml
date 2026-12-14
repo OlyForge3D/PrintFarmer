@@ -27,6 +27,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 2
       - name: Validate honest coverage reporting
         working-directory: mobile
         run: python3 -m unittest discover -s scripts/tests -p 'test_ui_coverage.py' -v
@@ -54,6 +55,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 2
       - name: Initialize all-row blocked report
         run: |
           mkdir -p build/ui-coverage
@@ -111,7 +113,11 @@ jobs:
       - name: Build test targets
         timeout-minutes: 20
         run: |
-          set -o pipefail
+          set -euo pipefail
+          git diff edb16ee99 HEAD -- PrintFarmer/Views/ContentView.swift > build/ui-coverage/candidate.patch
+          test -s build/ui-coverage/candidate.patch
+          (cd .. && git apply --reverse mobile/build/ui-coverage/candidate.patch)
+          git diff > build/ui-coverage/baseline-source.diff
           xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
             -testPlan CatalogVisualAccessibility \
             -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
@@ -133,9 +139,23 @@ jobs:
             -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testCaptureSettings \
             -resultBundlePath build/ui-coverage/Candidates.xcresult \
             2>&1 | tee build/ui-coverage/test.log
-      - name: Measure Settings geometry and largest-text interactions
-        id: capture_root
+      - name: Build scoped trait-propagation candidate
+        id: build_candidate
         if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          (cd .. && git apply mobile/build/ui-coverage/candidate.patch)
+          git diff --exit-code
+          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
+            -testPlan CatalogVisualAccessibility \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+            build-for-testing 2>&1 | tee build/ui-coverage/candidate-build.log
+      - name: Audit candidate and measure Settings geometry and interactions
+        id: capture_root
+        if: ${{ !cancelled() && steps.build_candidate.outcome == 'success' }}
         timeout-minutes: 25
         run: |
           set -o pipefail
@@ -146,6 +166,7 @@ jobs:
             -parallel-testing-enabled NO -disable-concurrent-destination-testing \
             -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
+            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testCaptureSettings \
             -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testDiagnosticSettingsGeometry \
             -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testSettingsPickersAtLargestText \
             -resultBundlePath build/ui-coverage/RootCandidates.xcresult \
