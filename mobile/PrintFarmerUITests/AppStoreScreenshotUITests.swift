@@ -229,6 +229,21 @@ final class SheetLifecycleInteractionUITests: ScreenshotCaptureUITestCase {
         try require(row)
     }
 
+    func testPartsInventoryDoneAtLargestText() throws {
+        app.launchArguments.removeAll {
+            $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL"
+        }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-sheet-parts-fixture",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        try tap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8))
+        try tap(app.buttons["inventory.actions"])
+        try tap(app.buttons["filament.printedParts"])
+        try tap(app.buttons["partsInventory.done"])
+        try require(app.buttons["inventory.actions"])
+    }
+
     func testBinHarvestSelectionCancelAndSubmission() throws {
         app.terminate()
         app.launchArguments.append("--uitesting-sheet-bin-fixture")

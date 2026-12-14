@@ -123,8 +123,10 @@ struct SpoolInventoryView: View {
                                 destinationView(for: destination)
                             }
                             .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("Done") { showPrintedParts = false }
+                                if !dynamicTypeSize.isAccessibilitySize {
+                                    ToolbarItem(placement: .cancellationAction) {
+                                        Button("Done") { showPrintedParts = false }
+                                    }
                                 }
                             }
                     }

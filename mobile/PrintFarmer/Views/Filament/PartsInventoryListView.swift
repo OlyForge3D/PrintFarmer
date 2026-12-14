@@ -7,6 +7,7 @@ import SwiftUI
 struct PartsInventoryListView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(AppRouter.self) private var router
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel = PartsInventoryViewModel()
     @State private var selectedPart: PartInventoryResponse?
@@ -53,6 +54,20 @@ struct PartsInventoryListView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            if dynamicTypeSize.isAccessibilitySize {
+                Button { dismiss() } label: {
+                    Text("Done")
+                        .font(.body)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+                .tint(Color.pfTextPrimary)
+                .accessibilityIdentifier("partsInventory.done")
+                .padding()
+                .background(Color.pfBackground)
             }
         }
         .searchable(text: $viewModel.searchText, prompt: "Search parts")
