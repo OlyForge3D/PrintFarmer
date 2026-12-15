@@ -492,9 +492,11 @@ the full canonical release matrix or PR checks. The ordinary `ci.yml` release
 qualification still runs the same guarded archive alongside the other gates.
 The `ios-distribution-qualification` artifact retains source SHA, host/Xcode/
 selected SDK, archive log, bundle plists and binary SDK verification output.
-The verifier and its tests come from the immutable workflow revision (also
-recorded), not the selected application revision, so eligible historical release
-sources that predate the guard remain qualifiable. Manual archive concurrency is
+In canonical CI, the verifier and its tests come from the immutable workflow
+revision (also recorded), not the selected application revision, so eligible
+historical release sources that predate the guard remain qualifiable. Manual
+PR-workflow qualification uses the guard and application from the same checkout;
+its recorded source SHA identifies both. Manual archive concurrency is
 isolated from PR CI; qualifying a branch does not cancel its PR matrix. Main CI
 selection, tooling/design enforcement and protected check names are unchanged.
 It uses no signing secrets, creates no release tags, exports no IPA and never

@@ -126,4 +126,11 @@ test('shipping target compatibility is retained and guards run in ordinary CI', 
   const commands = pr.jobs.build.steps.map(step => step.run ?? '').join('\n');
   assert.match(commands, /python3 -B -m unittest discover -s mobile\/scripts\/tests -p test_verify_distribution_sdk\.py/);
   assert.match(commands, /node --test scripts\/ci\/tests\/test-ios-distribution-workflows\.mjs/);
+  const setup = pr.jobs.build.steps.find(step => step.name === 'Set up distribution verification Node');
+  assert.equal(setup.uses, 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce');
+  assert.equal(setup.with['node-version-file'], '.nvmrc');
+  assert.equal(setup.with['package-manager-cache'], false);
+  const testIndex = stepIndex(pr.jobs.build, 'node --test scripts/ci/tests/test-ios-distribution-workflows.mjs');
+  assert.ok(pr.jobs.build.steps.indexOf(setup) < testIndex);
+  assert.equal(setup.if, pr.jobs.build.steps[testIndex].if);
 });

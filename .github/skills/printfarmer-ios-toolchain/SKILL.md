@@ -19,7 +19,9 @@ description: "Diagnose PrintFarmer iOS builds, simulator selection, snapshots, a
   **27+**. The guard validates the selected SDK and actual app/Scan Widgets
   plist and binary SDKs before export/upload. iOS **17.0** remains supported.
   Qualify without publishing via manual `ios-pr-ci.yml` dispatch; retain
-  its source/tooling SHAs and SDK evidence. See [release eligibility](../../../docs/CI.md#release-eligibility).
+  its source SHA (also the guard revision) and SDK evidence. Canonical CI
+  separately records selected-source and workflow-tooling SHAs for historical
+  source qualification. See [release eligibility](../../../docs/CI.md#release-eligibility).
 
 ## Procedure
 

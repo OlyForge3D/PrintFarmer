@@ -113,11 +113,20 @@ jobs:
         if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
         run: python3 scripts/verify-distribution-sdk.py selected
 
+      - name: Set up distribution verification Node
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
       - name: Test distribution SDK verification
         if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
         working-directory: .
         run: |
           set -euo pipefail
+          node --version
+          npm --version
           python3 -B -m unittest discover -s mobile/scripts/tests -p test_verify_distribution_sdk.py
           npm ci --ignore-scripts
           node --test scripts/ci/tests/test-ios-distribution-workflows.mjs
