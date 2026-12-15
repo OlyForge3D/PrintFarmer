@@ -365,9 +365,10 @@ operator. If it fails or the outcome is uncertain, check the printer and queue
 before trying again. On that same printer detail screen, **Start next job**
 stays disabled from submission until fresh printer and queue data arrive,
 including when you return from a child screen. PrintFarmer refreshes even
-if the request fails. Until then, Queue does not claim there are no jobs.
-If the refresh fails, **Retry** reads the latest state without sending another
-command. Leaving printer detail stops the checks, not the print.
+if the request fails, unless the connection has changed. Until fresh data
+arrive, Queue does not claim there are no jobs. If the connection changed
+or the refresh failed, **Retry** reads the latest state without sending
+another command. Leaving printer detail stops the checks, not the print.
 
 Both **Status** and **Control** remain visible, through the segmented selector
 or a swipe, even offline or with setup controls disabled. Controls explains the
