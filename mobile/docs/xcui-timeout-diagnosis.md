@@ -148,8 +148,9 @@ renders had 0.46–3.06s of post-tap idle.
 The 15.49s build (run `49583576541`, iPhone shard 3) passed with a 17.19s
 post-tap idle. The only other pipeline logged as slow,
 `path_exterior-jba6la8feba4`, is first built in Farm list or search tests and
-took 0.62–3.40s in 30 jobs. `fopen failed for data file: errno = 2` precedes
-these cold builds; it marks a cache miss and is not a cause by itself.
+took 0.62–3.40s in 30 jobs. `fopen failed for data file: errno = 2` appears
+before these cold builds. The log does not name the file, so the line is only a
+correlate, consistent with a missing on-disk cache, and not a cause.
 
 **Classification.** This is a first-use render-pipeline compile, not fixture
 data, app-owned work or XCTest's accessibility query:
@@ -157,9 +158,10 @@ data, app-owned work or XCTest's accessibility query:
 - It does not depend on the printer or scenario.
 - RenderBox compiles the pipeline synchronously during the main-thread Core
   Animation commit, through the Simulator Metal driver.
-- Jobs build it on their first completed Filament render, so each CI simulator
-  starts without it cached. The hosted compiler service's latency has a long
-  tail.
+- 33 of the 36 jobs logged the build at their first completed Filament
+  render, and the two failures aborted at that point. So CI simulators usually
+  start without it cached. One job logged no build, and the evidence does not
+  show why. The hosted compiler service's latency has a long tail.
 
 No user-facing regression is established. All retained evidence is from
 Simulator, and once the pipeline is cached the page renders normally. The
@@ -174,9 +176,13 @@ separately from retries.
 
 **Proof required before changing code:**
 
-- Element attribution: on the approved hosted profile, an instrumented run
-  (Metal System Trace or an element-by-element Filament page bisect) attributes
-  `primitive_color-fia6ca8feba4` to a specific view.
+- Stalled pipeline identity: on the approved hosted profile, an instrumented
+  reproduction (for example Metal System Trace) names the pipeline being
+  compiled while thread 0 waits in `MTLCompilerScheduler::buildRequest`. Until
+  then, `primitive_color-fia6ca8feba4` remains an inference.
+- Element attribution: only after that, attribute the verified pipeline to a
+  specific view, for example by bisecting the Filament page element by element
+  on the same profile.
 - User impact: first-launch Filament render timing on device hardware after a
   fresh install.
 - Upstream remedy: an Apple-supported way to precompile RenderBox pipelines
