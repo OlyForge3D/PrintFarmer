@@ -8,13 +8,18 @@ import Foundation
 
 final class DemoPartsInventoryService: PartsInventoryServiceProtocol, @unchecked Sendable {
 
-    private static let now = Date()
+    private static let defaultDate = Date()
+    private let now: Date
 
-    private static let sampleBinID = UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!
-    private static let sampleBinCode = "BIN-A1"
-    private static let sampleBinName = "Shelf A1"
+    init(fixtureDate: Date? = nil) {
+        self.now = fixtureDate ?? Self.defaultDate
+    }
 
-    private static let sampleParts: [PartInventoryResponse] = [
+    private let sampleBinID = UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!
+    private let sampleBinCode = "BIN-A1"
+    private let sampleBinName = "Shelf A1"
+
+    private var sampleParts: [PartInventoryResponse] { [
         PartInventoryResponse(
             id: UUID(uuidString: "00000000-0000-0000-0000-0000000000A1")!,
             sku: "BRKT-01",
@@ -47,36 +52,36 @@ final class DemoPartsInventoryService: PartsInventoryServiceProtocol, @unchecked
             createdAt: now,
             updatedAt: now
         ),
-    ]
+    ] }
 
     func listParts(includeInactive: Bool) async throws -> [PartInventoryResponse] {
-        Self.sampleParts
+        sampleParts
     }
 
     func adjustPart(sku: String, request: AdjustPartInventoryRequest) async throws -> PartAdjustmentResponse {
         PartAdjustmentResponse(
             id: UUID(),
-            partInventoryId: Self.sampleParts.first?.id ?? UUID(),
+            partInventoryId: sampleParts.first?.id ?? UUID(),
             sku: sku,
-            binId: Self.sampleBinID,
-            binCode: request.binCode ?? Self.sampleBinCode,
+            binId: sampleBinID,
+            binCode: request.binCode ?? sampleBinCode,
             delta: request.delta,
-            resultingBalance: max(0, (Self.sampleParts.first(where: { $0.sku == sku })?.onHand ?? 0) + request.delta),
+            resultingBalance: max(0, (sampleParts.first(where: { $0.sku == sku })?.onHand ?? 0) + request.delta),
             reason: request.reason,
             printJobId: request.jobId,
             operationKey: request.operationKey,
             notes: request.notes,
             userId: "demo",
-            createdAt: Self.now
+            createdAt: now
         )
     }
 
     func harvestJob(jobId: UUID, request: HarvestJobRequest) async throws -> HarvestJobResponse {
         HarvestJobResponse(
             printJobId: jobId,
-            harvestedAt: Self.now,
-            binId: Self.sampleBinID,
-            binCode: request.binCode ?? Self.sampleBinCode,
+            harvestedAt: now,
+            binId: sampleBinID,
+            binCode: request.binCode ?? sampleBinCode,
             alreadyHarvested: false,
             adjustments: [],
             outputs: []

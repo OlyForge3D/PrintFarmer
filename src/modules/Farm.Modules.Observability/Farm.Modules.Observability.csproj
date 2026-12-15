@@ -41,6 +41,7 @@ are not moved in this phase.</Description>
          same FluentValidation 12.x line that FluentValidation.DependencyInjectionExtensions
          (Farm.Modules.Printers) resolves to solution-wide. -->
     <PackageReference Include="FluentValidation" Version="12.2.0" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageReference Include="Refit.HttpClientFactory" Version="15.2.0" />
   </ItemGroup>
 

@@ -1,5 +1,30 @@
 ## XCUI timeout diagnosis (#2573)
 
+### Scan shard invocation capacity (#3730)
+
+Run `49326573887` exhausted the unchanged 1440-second invocation budget on
+both scan shards while tests were still progressing: iPhone completed 23
+tests and iPad completed 19 before interruption. The iPad timing receipt
+records 1175 seconds of completed tests plus 265 seconds of other invocation
+time. These are aggregate-budget failures, not evidence that the interrupted
+test hung.
+
+The seven Add Spool/NFC lifecycle cases now live in
+`ScanSpoolLifecycleUITests` and run in a separate invocation before the
+remaining 17 `ScanStationUITests` cases, on each existing shard-2 runner.
+Both steps retain the original 25-minute step limit, 1440-second invocation
+budget, XCTest watchdogs, finalization limit and failed-test retry policy.
+The second step still executes if the lifecycle step fails; each invocation
+retains its own result, log, events, timing and retry artifacts. Matrix and
+shell-contract tests guard selection of both classes without duplication.
+
+The same run's iPad shard-4 preview-retry failure is separate. Its first and
+retry attempts never left Farm after tapping a partially visible printer
+card at the largest text size. The test now uses the existing dock-aware
+Farm-card helper and asserts the exact printer destination before checking
+preview recovery. The retry behavior and minimum 44pt controls remain
+required; geometry comparisons allow only 1e-9pt floating-point noise.
+
 ### Farm card disappearance invalidation (#3620)
 
 The unsearched control-idle Farm scroll in run `40986691357` aborted app

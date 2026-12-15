@@ -125,7 +125,7 @@ struct NFCTagLinkView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
-            .sheet(isPresented: $isCreating) {
+            .iPadFullScreenSheet(isPresented: $isCreating) {
                 AddSpoolView(scannedData: scannedData) { spool in
                     try await spoolService.linkTag(uid: uid, toSpoolID: spool.id)
                     onLinked(spool)

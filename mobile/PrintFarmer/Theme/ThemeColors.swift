@@ -82,6 +82,8 @@ extension Color {
     static let pfButtonPrimary = adaptive(light: "#047857", dark: "#047857")
     /// Primary button text — always white
     static let pfButtonPrimaryText = Color.white
+    /// Selected compact tab label and icon — readable green on either bar background
+    static let pfTabSelected = adaptive(light: "#047857", dark: "#10b981")
 
     // MARK: Hardware Status (identical in both themes)
 
