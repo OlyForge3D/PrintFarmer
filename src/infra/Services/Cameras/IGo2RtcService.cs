@@ -19,15 +19,15 @@ public interface IGo2RtcService
     Task<string?> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct);
 
     /// <summary>
-    /// Removes a stream from go2rtc for the given camera.
-    /// No-op when go2rtc is disabled.
+    /// Attempts to remove a stream from go2rtc for the given camera, even when integration
+    /// is disabled, if the relay address is configured.
     /// </summary>
     /// <param name="cameraId">The camera entity ID (used as stream name).</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>
-    /// <see langword="true"/> when the stream was removed or there was nothing to do (go2rtc disabled);
-    /// <see langword="false"/> when go2rtc could not be reached or refused the request, so the stream
-    /// (and any credentials in its source) may still be registered.
+    /// <see langword="true"/> when go2rtc confirmed removal; <see langword="false"/> when the address
+    /// is missing, go2rtc could not be reached, or it refused the request. The stream and any
+    /// credentials in its source may still be registered when removal is unconfirmed.
     /// </returns>
     Task<bool> RemoveStreamAsync(Guid cameraId, CancellationToken ct);
 
