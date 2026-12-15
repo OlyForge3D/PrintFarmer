@@ -6869,33 +6869,36 @@ public class PrintersService(
     }
 
     /// <inheritdoc/>
-    public async Task SyncBuddyCameraAsync(Printer printer, string buddyCameraIp, CancellationToken ct)
+    public async Task SaveWithBuddyCameraAsync(Printer printer, string buddyCameraIp, CancellationToken ct)
     {
         string trimmedIp = buddyCameraIp.Trim();
-
-        // Find existing Buddy camera (PrusaLink source with RTSP stream URL)
-        Domain.Camera? existing = printer.Cameras?.FirstOrDefault(c => c.Source == CameraSource.PrusaLink
-            && !string.IsNullOrEmpty(c.StreamUrl) && c.StreamUrl.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase));
+        Domain.Camera? existing = printer.Cameras.FirstOrDefault(PrinterCameraSynchronizer.IsBuddyCamera);
+        using IDisposable? write = existing is null ? null : await CameraRelayWrites.Gate.AcquireAsync(existing.Id, ct);
+        if (existing is not null)
+        {
+            // The printer edit loaded its cameras before taking the relay gate.
+            string? loadedStream = existing.StreamUrl;
+            var entry = _db.Entry(existing);
+            await entry.ReloadAsync(ct);
+            if (entry.State == EntityState.Detached || existing.StreamUrl != loadedStream || !PrinterCameraSynchronizer.IsBuddyCamera(existing))
+            {
+                throw new DbUpdateConcurrencyException("The Buddy camera changed during the printer edit.");
+            }
+        }
 
         if (string.IsNullOrEmpty(trimmedIp))
         {
-            // Clear: remove BuddyCameraIp and delete the camera entity
             printer.BuddyCameraIp = null;
-            if (existing != null)
+            if (existing is not null)
             {
-                if (!await _go2RtcService.RemoveStreamAsync(existing.Id, ct))
-                {
-                    _logger.LogWarning("[BuddyCamera] go2rtc did not confirm removal of camera {CameraId}; its source may remain registered until go2rtc restarts", existing.Id);
-                }
-
-                // Pre-delete snapshot files and DB rows before removing the camera entity.
-                // Camera→CameraSnapshot FK is Restrict, so SaveChanges would throw
-                // if any snapshot rows still reference this camera when it is removed.
-                await Farm.Infrastructure.Services.Cameras.SnapshotCleanupHelper.DeleteSnapshotsForCameraAsync(
-                    existing.Id, _db, _storagePathService, _logger, ct);
-
+                await SnapshotCleanupHelper.DeleteSnapshotsForCameraAsync(existing.Id, _db, _storagePathService, _logger, ct);
                 _unitOfWork.Cameras.Remove(existing);
-                _logger.LogInformation("[BuddyCamera] Removed Buddy camera {CameraId} for printer {PrinterName}", existing.Id, LogSanitizer.Sanitize(printer.Name));
+            }
+
+            await SaveChangesAsync(ct);
+            if (existing is not null && !await _go2RtcService.RemoveStreamAsync(existing.Id, ct))
+            {
+                _logger.LogWarning("[BuddyCamera] go2rtc did not confirm removal of camera {CameraId}; its source may remain registered until go2rtc restarts", existing.Id);
             }
 
             return;
@@ -6904,62 +6907,43 @@ public class PrintersService(
         string rtspUrl = BuildBuddyRtspUrl(trimmedIp);
         printer.BuddyCameraIp = trimmedIp;
 
-        if (existing != null)
+        string? previousStream = existing?.StreamUrl;
+        Domain.Camera camera = existing ?? new Domain.Camera
         {
-            // Update stale URLs as well as changed hosts.
-            if (existing.StreamUrl != rtspUrl)
-            {
-                existing.StreamUrl = rtspUrl;
-                existing.IsEnabled = true;
-                existing.HealthStatus = CameraHealthStatus.Unknown;
-                existing.ConsecutiveFailures = 0;
-                existing.HealthMessage = null;
-
-                // Re-register stream in go2rtc with updated URL
-                string? snapshotUrl = await _go2RtcService.AddStreamAsync(existing.Id, rtspUrl, ct);
-                if (snapshotUrl != null)
-                {
-                    existing.SnapshotUrl = snapshotUrl;
-                }
-                else if (Farm.Infrastructure.Services.Cameras.Go2RtcService.IsRelaySnapshotUrl(existing.SnapshotUrl, existing.Id))
-                {
-                    // The relay may still serve the previous host under this name; do not preview it as the new camera.
-                    existing.SnapshotUrl = null;
-                }
-
-                _logger.LogInformation("[BuddyCamera] Updated Buddy camera {CameraId} stream URL to {RtspUrl}", existing.Id, LogSanitizer.Sanitize(rtspUrl));
-            }
-        }
-        else
+            Id = Guid.NewGuid(),
+            Name = $"{printer.Name} Buddy Camera",
+            Source = CameraSource.PrusaLink,
+        };
+        if (existing is null)
         {
-            // Create new Buddy camera
-            var camera = new Domain.Camera
-            {
-                Id = Guid.NewGuid(),
-                Name = $"{printer.Name} Buddy Camera",
-                StreamUrl = rtspUrl,
-                SnapshotUrl = null,
-                IsEnabled = true,
-                SortOrder = 0,
-                Source = CameraSource.PrusaLink,
-                CameraType = CameraType.General,
-                HealthStatus = CameraHealthStatus.Unknown,
-                CreatedAt = DateTime.UtcNow,
-            };
-
-            // Register stream in go2rtc and derive snapshot URL
-            string? snapshot = await _go2RtcService.AddStreamAsync(camera.Id, rtspUrl, ct);
-            if (snapshot != null)
-            {
-                camera.SnapshotUrl = snapshot;
-            }
-
             bool hasPrimary = printer.CameraLinks.Any(l => l.IsPrimary)
                 || await _unitOfWork.Cameras.HasPrimaryCameraAsync(printer.Id, ct);
             camera.LinkToPrinter(printer.Id, isPrimary: !hasPrimary);
             _unitOfWork.Cameras.Add(camera);
-            _logger.LogInformation("[BuddyCamera] Created Buddy camera {CameraId} for printer {PrinterName} at {RtspUrl}", camera.Id, LogSanitizer.Sanitize(printer.Name), LogSanitizer.Sanitize(rtspUrl));
         }
+
+        bool changed = previousStream != rtspUrl;
+        if (changed)
+        {
+            camera.StreamUrl = rtspUrl;
+            camera.IsEnabled = true;
+            camera.HealthStatus = CameraHealthStatus.Unknown;
+            camera.ConsecutiveFailures = 0;
+            camera.HealthMessage = null;
+        }
+
+        // A stored frame URL does not prove that the relay still has its in-memory registration.
+        string? snapshot = await _go2RtcService.AddStreamAsync(camera.Id, rtspUrl, ct);
+        if ((snapshot is not null || changed) &&
+            (!camera.HasConfiguredSnapshot() || Go2RtcService.IsRelaySnapshotUrl(camera.SnapshotUrl, camera.Id)))
+        {
+            // Do not serve the old host under the new name if registration failed.
+            camera.SnapshotUrl = snapshot;
+        }
+
+        RelayUndo? undo = changed && snapshot is not null ? new RelayUndo(_go2RtcService, camera.Id, previousStream) : null;
+        await _unitOfWork.SaveWithRelayUndoAsync(undo, _logger, ct);
+        _logger.LogInformation("[BuddyCamera] Saved Buddy camera {CameraId} for printer {PrinterId}", camera.Id, printer.Id);
     }
 
     /// <summary>

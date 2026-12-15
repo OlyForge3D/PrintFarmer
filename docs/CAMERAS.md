@@ -17,11 +17,12 @@ Setting a printer's **Buddy camera IP** creates (or updates) a camera whose stre
 `rtsp://<host>:554/live`. The path is exactly `/live`: the firmware does not answer `/live/`.
 IPv6 hosts are bracketed. Saving the printer again rewrites a stale `/live/` URL.
 
-Saving the printer never fails because of the relay. When the relay is enabled, the Buddy stream is
-registered with it and the camera gets the relay's snapshot URL. When it is disabled or unreachable,
-the camera is still saved (its RTSP health check works without the relay) but has no relay snapshot:
-changing the host clears a snapshot URL the relay supplied earlier, and the preview stays empty until
-the relay is available and the printer is saved again.
+Each printer save that includes the Buddy host registers the stream again,
+even if the host hasn't changed. A disabled or unreachable relay doesn't
+block the save. When the stream changes, a failed registration clears the
+old relay snapshot so the preview cannot show the previous host. An
+independent snapshot URL is preserved. Once go2rtc is available, submit
+the same host again to restore the relay preview.
 
 ## RTSP relay (go2rtc)
 
@@ -36,8 +37,12 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
 - If the relay cannot register a new or changed stream (unreachable, or the address is not allowed
   for probing: loopback, link-local and `0.0.0.0/8`), the save is rejected the same way. The probe check
   is best effort: it does not resolve DNS names.
-- The relay is changed only after other checks pass. If saving then fails, PrintFarmer attempts to
-  restore the previous relay state and logs a warning if it cannot confirm the rollback.
+- A generated frame URL depends on its RTSP stream. To clear the stream,
+  keep or supply an independent snapshot URL, or replace the stream.
+  Otherwise the edit is rejected before the relay changes.
+- The API serializes edits to the same camera within one server process.
+  If saving fails after registration, PrintFarmer attempts to restore the
+  previous source before the next edit and logs unconfirmed rollbacks.
 - Replacing an RTSP stream with an HTTP(S) one removes it from the relay and clears the snapshot URL
   the relay had supplied. If go2rtc cannot confirm a removal (including when the camera is deleted),
   PrintFarmer logs a warning and carries on; the source may then stay registered until go2rtc restarts.

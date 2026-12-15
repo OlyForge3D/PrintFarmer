@@ -51,17 +51,12 @@ public class CameraService : ICameraService
     private static bool IsRtsp(string? url) =>
         !string.IsNullOrWhiteSpace(url) && url.TrimStart().StartsWith("rtsp:", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>How to put go2rtc back the way it was if the camera could not be saved.</summary>
-    /// <param name="CameraId">The camera, which is also the go2rtc stream name.</param>
-    /// <param name="PreviousRtspUrl">The RTSP source registered before this save, or null if there was none.</param>
-    private sealed record RelayUndo(Guid CameraId, string? PreviousRtspUrl);
-
     /// <summary>
     /// Browsers cannot play RTSP, so an RTSP stream is registered with the go2rtc relay, which
     /// serves its frames through a snapshot URL. A new or changed RTSP stream the relay cannot
     /// carry is rejected rather than saved unplayable; an unchanged one (for example a Buddy
     /// camera) stays editable even while the relay is unavailable. Call this after every step that
-    /// can reject the save, and pass the result to <see cref="UndoRelayAsync"/> if saving fails.
+    /// can reject the save, and pass the result to <see cref="CameraRelayWrites.SaveWithRelayUndoAsync"/>.
     /// </summary>
     /// <returns>What to undo if the save fails, or null if the relay was not changed.</returns>
     private async Task<RelayUndo?> ApplyRelayAsync(Camera camera, string? previousStreamUrl, CancellationToken ct)
@@ -83,13 +78,7 @@ public class CameraService : ICameraService
                 _logger.LogWarning("go2rtc did not confirm removal of the stream for camera {CameraId}; its source may remain registered until go2rtc restarts", camera.Id);
             }
 
-            // The snapshot URL the relay supplied points at the stream that was just removed.
-            if (Go2RtcService.IsRelaySnapshotUrl(camera.SnapshotUrl, camera.Id))
-            {
-                camera.SnapshotUrl = null;
-            }
-
-            return new RelayUndo(camera.Id, previousStreamUrl);
+            return new RelayUndo(_go2RtcService, camera.Id, previousStreamUrl);
         }
 
         bool changed = !string.Equals(camera.StreamUrl, previousStreamUrl, StringComparison.Ordinal);
@@ -115,53 +104,23 @@ public class CameraService : ICameraService
             return null;
         }
 
-        if (string.IsNullOrWhiteSpace(camera.SnapshotUrl))
+        if (!camera.HasConfiguredSnapshot() || Go2RtcService.IsRelaySnapshotUrl(camera.SnapshotUrl, camera.Id))
         {
             camera.SnapshotUrl = snapshotUrl;
         }
 
-        return changed ? new RelayUndo(camera.Id, IsRtsp(previousStreamUrl) ? previousStreamUrl : null) : null;
+        return changed ? new RelayUndo(_go2RtcService, camera.Id, IsRtsp(previousStreamUrl) ? previousStreamUrl : null) : null;
     }
 
-    /// <summary>
-    /// Restores the relay after a failed save so go2rtc does not keep serving a source the
-    /// database never stored. Best effort: the relay service reports failures instead of throwing.
-    /// </summary>
-    private async Task UndoRelayAsync(RelayUndo? undo)
+    private async Task<Camera?> FindForWriteAsync(Guid id, CancellationToken ct)
     {
-        if (undo is null || _go2RtcService is null)
+        // The controller's access check can have tracked this camera before a competing save.
+        if (_db.Cameras.Local.FindEntry(id) is { } tracked)
         {
-            return;
+            await tracked.ReloadAsync(ct);
         }
 
-        // The request may already be cancelled, which is often why the save failed.
-        if (undo.PreviousRtspUrl is null)
-        {
-            if (!await _go2RtcService.RemoveStreamAsync(undo.CameraId, CancellationToken.None))
-            {
-                _logger.LogWarning("go2rtc did not confirm rollback removal of camera {CameraId}; its source may remain registered until go2rtc restarts", undo.CameraId);
-            }
-        }
-        else
-        {
-            if (await _go2RtcService.AddStreamAsync(undo.CameraId, undo.PreviousRtspUrl, CancellationToken.None) is null)
-            {
-                _logger.LogWarning("go2rtc could not restore the previous stream for camera {CameraId} after a failed save", undo.CameraId);
-            }
-        }
-    }
-
-    private async Task SaveWithRelayUndoAsync(RelayUndo? relayUndo, CancellationToken ct)
-    {
-        try
-        {
-            await _unitOfWork.SaveChangesAsync(ct);
-        }
-        catch
-        {
-            await UndoRelayAsync(relayUndo);
-            throw;
-        }
+        return await FindByIdAsync(id, ct);
     }
 
     private static CameraDto ToDto(Camera camera) => CameraDtoMapper.ToDto(camera);
@@ -315,7 +274,7 @@ public class CameraService : ICameraService
             RelayUndo? relayUndo = await ApplyRelayAsync(camera, previousStreamUrl: null, ct);
 
             _unitOfWork.Cameras.Add(camera);
-            await SaveWithRelayUndoAsync(relayUndo, ct);
+            await _unitOfWork.SaveWithRelayUndoAsync(relayUndo, _logger, ct);
             await NotifyCamerasUpdatedAsync(camera.PrinterLinks.Select(l => l.PrinterId), ct);
 
             _logger.LogInformation("Created camera {CameraName} with ID {CameraId}", LogSanitizer.Sanitize(camera.Name), camera.Id);
@@ -346,10 +305,26 @@ public class CameraService : ICameraService
 
         try
         {
-            Camera? camera = await FindByIdAsync(id, ct);
+            using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(id, ct);
+            Camera? camera = await FindForWriteAsync(id, ct);
             if (camera == null)
             {
                 return null;
+            }
+
+            string? previousStreamUrl = camera.StreamUrl;
+            string? stream = dto.StreamUrl is null ? previousStreamUrl : CameraContractClassifier.NormalizeTarget(dto.StreamUrl);
+            string? snapshot = dto.SnapshotUrl is null ? camera.SnapshotUrl : CameraContractClassifier.NormalizeTarget(dto.SnapshotUrl);
+            if (IsRtsp(previousStreamUrl) && !IsRtsp(stream) && Go2RtcService.IsRelaySnapshotUrl(snapshot, id))
+            {
+                // An omitted or round-tripped relay frame depends on the stream being removed.
+                snapshot = null;
+            }
+
+            if ((dto.StreamUrl is not null || dto.SnapshotUrl is not null) &&
+                string.IsNullOrWhiteSpace(stream) && string.IsNullOrWhiteSpace(snapshot))
+            {
+                throw new CameraRelayException("Provide a stream URL or an independent snapshot URL.");
             }
 
             // Check for duplicate name if name is being changed
@@ -369,16 +344,8 @@ public class CameraService : ICameraService
                 camera.Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim();
             }
 
-            string? previousStreamUrl = camera.StreamUrl;
-            if (dto.StreamUrl != null)
-            {
-                camera.StreamUrl = string.IsNullOrWhiteSpace(dto.StreamUrl) ? null : dto.StreamUrl.Trim();
-            }
-
-            if (dto.SnapshotUrl != null)
-            {
-                camera.SnapshotUrl = string.IsNullOrWhiteSpace(dto.SnapshotUrl) ? null : dto.SnapshotUrl.Trim();
-            }
+            camera.StreamUrl = stream;
+            camera.SnapshotUrl = snapshot;
 
             if (dto.IsEnabled.HasValue)
             {
@@ -431,7 +398,7 @@ public class CameraService : ICameraService
             MarkUserModified(camera);
             camera.UpdatedAt = DateTime.UtcNow;
 
-            await SaveWithRelayUndoAsync(relayUndo, ct);
+            await _unitOfWork.SaveWithRelayUndoAsync(relayUndo, _logger, ct);
             await NotifyCamerasUpdatedAsync(printersBefore.Concat(camera.PrinterLinks.Select(l => l.PrinterId)), ct);
 
             _logger.LogInformation("Updated camera {CameraName} with ID {CameraId}", LogSanitizer.Sanitize(camera.Name), camera.Id);
@@ -455,7 +422,8 @@ public class CameraService : ICameraService
 
         try
         {
-            Camera? camera = await FindByIdAsync(id, ct);
+            using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(id, ct);
+            Camera? camera = await FindForWriteAsync(id, ct);
             if (camera == null)
             {
                 return false;
@@ -634,7 +602,7 @@ public class CameraService : ICameraService
             RelayUndo? relayUndo = await ApplyRelayAsync(camera, previousStreamUrl: null, ct);
 
             _unitOfWork.Cameras.Add(camera);
-            await SaveWithRelayUndoAsync(relayUndo, ct);
+            await _unitOfWork.SaveWithRelayUndoAsync(relayUndo, _logger, ct);
 
             _logger.LogInformation("Created camera {CameraName} with ID {CameraId} for printer {PrinterId}", LogSanitizer.Sanitize(camera.Name), camera.Id, printerId);
 

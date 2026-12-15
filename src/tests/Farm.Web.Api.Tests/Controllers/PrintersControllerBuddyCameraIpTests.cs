@@ -1,9 +1,13 @@
 ﻿using System.Net;
+using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.Cameras;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Farm.Web.Api.Tests.Controllers;
 
@@ -12,18 +16,21 @@ namespace Farm.Web.Api.Tests.Controllers;
 /// against injection payloads and correctly handles the clear (empty-string) case.
 /// </summary>
 [Trait("Category", "Integration")]
-public class PrintersControllerBuddyCameraIpTests : IClassFixture<CustomWebApplicationFactory>, IAsyncLifetime
+public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersControllerBuddyCameraIpTests.BuddyFactory>, IAsyncLifetime
 {
-    private readonly CustomWebApplicationFactory _factory;
+    private readonly BuddyFactory _factory;
     private HttpClient? _client;
 
-    public PrintersControllerBuddyCameraIpTests(CustomWebApplicationFactory factory)
+    public PrintersControllerBuddyCameraIpTests(BuddyFactory factory)
     {
         _factory = factory;
     }
 
     public async Task InitializeAsync()
     {
+        _factory.Relay.Available = false;
+        _factory.Relay.Sources.Clear();
+        _factory.Relay.AfterRegistration = null;
         await _factory.ResetDataAsync();
         _client = await _factory.CreateAdminClientAsync();
     }
@@ -493,6 +500,183 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<CustomWebAppli
         Camera camera = await verifyDb.Cameras.SingleAsync(c => c.Id == cameraId);
         camera.StreamUrl.Should().Be("rtsp://new.example:554/live");
         camera.SnapshotUrl.Should().BeNull("the relay may still serve the old host under this camera's name");
+    }
+
+    [Theory]
+    [InlineData("rtsp://old.example:554/live")]
+    [InlineData("rtsp://camera.example:554/live/")]
+    [InlineData("rtsp://camera.example:554/live")]
+    public async Task UpdatePrinter_ResavingBuddyHost_RestoresMobileSnapshot(string original)
+    {
+        const string host = "camera.example";
+        const string target = "rtsp://camera.example:554/live";
+        HttpClient client = _client!;
+        Guid printerId = await SeedPrinterAsync();
+        Guid cameraId = Guid.NewGuid();
+        string proxy = $"/api/printers/{printerId}/camera";
+        BuddyRelay relay = _factory.Relay;
+        relay.Sources[cameraId] = original;
+        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Cameras.Add(new Camera
+            {
+                Id = cameraId,
+                Name = "Buddy",
+                Source = CameraSource.PrusaLink,
+                StreamUrl = original,
+                SnapshotUrl = relay.GetSnapshotUrl(cameraId),
+                PrinterLinks = { new CameraPrinter { PrinterId = printerId, IsPrimary = true } },
+            });
+            (await db.Printers.FindAsync(printerId))!.BuddyCameraIp = new Uri(original).Host;
+            await db.SaveChangesAsync();
+        }
+
+        if (original == target)
+        {
+            relay.Sources.Clear(); // A restart loses the registration, not the persisted URL.
+            using HttpResponseMessage missing = await client.GetAsync($"{proxy}/snapshot");
+            missing.StatusCode.Should().Be(HttpStatusCode.BadGateway);
+        }
+        else
+        {
+            using HttpResponseMessage offline = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: host));
+            offline.StatusCode.Should().Be(HttpStatusCode.OK);
+            JsonElement unavailable = await client.GetFromJsonAsync<JsonElement>($"{proxy}/url");
+            unavailable.GetProperty("streamFormat").GetString().Should().Be("Rtsp");
+            unavailable.GetProperty("accessMode").GetString().Should().Be("StreamOnly");
+            unavailable.TryGetProperty("snapshotUrl", out _).Should().BeFalse();
+            using HttpResponseMessage missing = await client.GetAsync($"{proxy}/snapshot");
+            missing.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        }
+
+        relay.Available = true;
+        using HttpResponseMessage retry = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: host));
+        retry.StatusCode.Should().Be(HttpStatusCode.OK);
+        JsonElement metadata = await client.GetFromJsonAsync<JsonElement>($"{proxy}/url");
+        metadata.GetProperty("streamFormat").GetString().Should().Be("Rtsp");
+        metadata.GetProperty("accessMode").GetString().Should().Be("StreamAndSnapshot");
+        metadata.GetProperty("snapshotStrategy").GetString().Should().Be("DirectUrl");
+        metadata.GetProperty("streamUrl").GetString().Should().Be($"{proxy}/stream");
+        string? snapshot = metadata.GetProperty("snapshotUrl").GetString();
+        snapshot.Should().Be($"{proxy}/snapshot");
+        using HttpResponseMessage frame = await client.GetAsync(snapshot);
+        frame.StatusCode.Should().Be(HttpStatusCode.OK);
+        frame.Content.Headers.ContentType!.MediaType.Should().Be("image/jpeg");
+        (await frame.Content.ReadAsByteArrayAsync()).Should().Equal(BuddyRelay.Frame);
+        relay.Sources.Should().ContainSingle().Which.Should().Be(new KeyValuePair<Guid, string>(cameraId, target));
+        await using AsyncServiceScope verify = _factory.Services.CreateAsyncScope();
+        Camera saved = await verify.ServiceProvider.GetRequiredService<AppDbContext>().Cameras
+            .SingleAsync(c => c.PrinterLinks.Any(l => l.PrinterId == printerId));
+        saved.Id.Should().Be(cameraId);
+        saved.StreamUrl.Should().Be(target);
+        saved.SnapshotUrl.Should().Be(relay.GetSnapshotUrl(cameraId));
+    }
+
+    [Fact]
+    public async Task UpdatePrinter_BuddyHostChanges_KeepsIndependentSnapshot()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        const string snapshot = "http://camera.example/independent.jpg";
+        using HttpResponseMessage setup = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "old.example"));
+        setup.EnsureSuccessStatusCode();
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Camera camera = await db.Cameras.SingleAsync(c => c.PrinterLinks.Any(l => l.PrinterId == printerId));
+        camera.SnapshotUrl = snapshot;
+        await db.SaveChangesAsync();
+        _factory.Relay.Available = true;
+
+        using HttpResponseMessage response = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "new.example"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        await db.Entry(camera).ReloadAsync();
+        camera.SnapshotUrl.Should().Be(snapshot);
+        _factory.Relay.Sources[camera.Id].Should().Be("rtsp://new.example:554/live");
+    }
+
+    [Fact]
+    public async Task UpdatePrinter_RevisionConflictAfterBuddyRegistration_RestoresCommittedSource()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        BuddyRelay relay = _factory.Relay;
+        relay.Available = true;
+        using HttpResponseMessage setup = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "old.example"));
+        setup.EnsureSuccessStatusCode();
+        Guid cameraId = relay.Sources.Single().Key;
+        relay.AfterRegistration = async () =>
+        {
+            await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Printers.Where(p => p.Id == printerId)
+                .ExecuteUpdateAsync(set => set.SetProperty(p => p.Revision, p => p.Revision + 1));
+        };
+
+        using HttpResponseMessage response = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "rejected.example"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
+        await using AsyncServiceScope verify = _factory.Services.CreateAsyncScope();
+        Camera saved = await verify.ServiceProvider.GetRequiredService<AppDbContext>().Cameras.SingleAsync(c => c.Id == cameraId);
+        saved.StreamUrl.Should().Be("rtsp://old.example:554/live");
+        relay.Sources[cameraId].Should().Be(saved.StreamUrl);
+    }
+
+    public sealed class BuddyFactory : CustomWebApplicationFactory
+    {
+        internal BuddyRelay Relay { get; } = new();
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IGo2RtcService>();
+                services.AddSingleton<IGo2RtcService>(Relay);
+                services.AddHttpClient("VettedEgress").ConfigurePrimaryHttpMessageHandler(() => Relay);
+            });
+        }
+    }
+
+    internal sealed class BuddyRelay : HttpMessageHandler, IGo2RtcService
+    {
+        internal static readonly byte[] Frame = [0xff, 0xd8, 0xff, 0xd9];
+        internal Dictionary<Guid, string> Sources { get; } = [];
+        internal bool Available { get; set; }
+        internal Func<Task>? AfterRegistration { get; set; }
+        public bool IsEnabled => true;
+        public string GetSnapshotUrl(Guid cameraId) => $"http://192.0.2.8:1984/api/frame.jpeg?src={cameraId}";
+
+        public async Task<string?> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct)
+        {
+            if (!Available)
+            {
+                return null;
+            }
+
+            Sources[cameraId] = rtspUrl;
+            if (AfterRegistration is { } callback)
+            {
+                AfterRegistration = null;
+                await callback();
+            }
+
+            return GetSnapshotUrl(cameraId);
+        }
+
+        public Task<bool> RemoveStreamAsync(Guid cameraId, CancellationToken ct) =>
+            Task.FromResult(Sources.Remove(cameraId));
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (!Sources.Keys.Any(id => GetSnapshotUrl(id) == request.RequestUri?.AbsoluteUri))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Frame) };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+            return Task.FromResult(response);
+        }
     }
 
     // Bishop blocker B: bracketed IPv4 must be rejected (#428)

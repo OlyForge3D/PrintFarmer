@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Keep camera previews available across RTSP edits and failed saves. Saving
+  the same Buddy host restores the preview after go2rtc recovers (#4112).
+
 - Keep the slicer thumbnail visible in Focus and compact printer cards when
   Moonraker sends progress or duration updates without a print state (#4062).
 
