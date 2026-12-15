@@ -158,6 +158,38 @@ describe('PrinterCamerasSection', () => {
     expect(request).not.toHaveProperty('locationId');
   });
 
+  it('submits an RTSP stream URL unchanged for a manual camera', async () => {
+    const user = userEvent.setup();
+    cameraServiceMock.createCamera.mockResolvedValue(makeCamera({ id: 'cam-4', name: 'RTSP cam' }));
+    renderSection();
+
+    await user.click(await screen.findByRole('button', { name: 'Add camera' }));
+    await user.type(screen.getByLabelText(/camera name/i), 'RTSP cam');
+    await user.type(screen.getByLabelText('Stream URL'), 'rtsp://camera.example:554/live');
+    expect(screen.getByLabelText('Stream URL')).toHaveAccessibleDescription('HTTP, HTTPS, or RTSP. RTSP requires the go2rtc relay.');
+    await user.click(screen.getByRole('button', { name: 'Save camera' }));
+
+    await waitFor(() => expect(cameraServiceMock.createCamera).toHaveBeenCalledTimes(1));
+    expect(cameraServiceMock.createCamera.mock.calls[0][0]).toEqual(expect.objectContaining({
+      streamUrl: 'rtsp://camera.example:554/live',
+      printerIds: [PRINTER_ID],
+    }));
+  });
+
+  it('associates the stream field with its validation error instead of its helper', async () => {
+    const user = userEvent.setup();
+    renderSection();
+
+    await user.click(await screen.findByRole('button', { name: 'Add camera' }));
+    const stream = screen.getByLabelText('Stream URL');
+    expect(stream).toHaveAccessibleDescription('HTTP, HTTPS, or RTSP. RTSP requires the go2rtc relay.');
+    await user.type(screen.getByLabelText(/camera name/i), 'Camera');
+    await user.click(screen.getByRole('button', { name: 'Save camera' }));
+
+    expect(stream).toHaveAttribute('aria-invalid', 'true');
+    expect(stream).toHaveAccessibleDescription('Add a stream URL or snapshot URL.');
+  });
+
   it('links an existing camera that is not already linked', async () => {
     const user = userEvent.setup();
     cameraServiceMock.getAllCameras.mockImplementation((filter?: { printerId?: string }) =>
