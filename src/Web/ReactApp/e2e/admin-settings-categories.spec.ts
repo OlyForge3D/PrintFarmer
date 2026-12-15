@@ -153,7 +153,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       test(`${category.title} exposes only its own sub-tabs`, async ({ page }, testInfo) => {
         const sub = 'sub' in category ? `&sub=${category.sub}` : '';
         const requests = await mountRoutedToolbarPage(
-          page, `/admin/settings?scope=system&tab=${category.id}${sub}`, seeds,
+          page, category.id === 'failure-detection' ? '/admin/settings?tab=failure-detection' : `/admin/settings?scope=system&tab=${category.id}${sub}`, seeds,
         );
         await expect(page.getByRole('heading', { level: 1 })).toHaveText(category.title);
         if (category.id === 'slicing') {
@@ -178,6 +178,14 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
         const screenshot = testInfo.outputPath(`${category.id}.png`);
         await page.screenshot({ path: screenshot, fullPage: true });
         await testInfo.attach(category.title, { path: screenshot, contentType: 'image/png' });
+        if (category.id === 'failure-detection') {
+          const form = page.locator('[data-section-key="PrintGuard"]');
+          await expect(form.getByRole('button', { name: 'Help for Enable PrintGuard' })).toBeVisible();
+          await expect(page.locator('main p').filter({ hasText: /advisory only|opt printers in/i })).toHaveCount(0);
+          await expect(form.getByLabel('Read-scoped API token')).toHaveValue('********');
+          await expect(form.getByLabel('Request timeout (seconds)')).toHaveCount(0);
+          await expect(page.getByRole('heading', { name: 'Registered Obico ML Servers' })).toBeVisible();
+        }
         if (category.id === 'hardware') {
           await page.getByText('No NFC tags have been bound yet.', { exact: false }).scrollIntoViewIfNeeded();
           const bindingsScreenshot = testInfo.outputPath('nfc-bindings.png');
@@ -352,6 +360,105 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       const screenshot = testInfo.outputPath('delegated-recovery.png');
       await page.screenshot({ path: screenshot, fullPage: true });
       await testInfo.attach('Delegated recovery', { path: screenshot, contentType: 'image/png' });
+      expect(requests).toEqual({ unhandled: [], writes: [], external: [], errors: [] });
+    });
+  });
+
+  test.describe(`PrintGuard field interactions at ${viewport.width}px`, () => {
+    const touch = viewport.width === 390;
+    test.use({ viewport, hasTouch: touch, reducedMotion: 'reduce' });
+
+    test('operates field help independently of the checkbox', async ({ page }, testInfo) => {
+      const requests = await mountRoutedToolbarPage(page, '/admin/settings?tab=failure-detection', seeds);
+      const form = page.locator('[data-section-key="PrintGuard"]');
+      const enabled = form.getByRole('checkbox', { name: 'Enable PrintGuard', exact: true });
+      const tip = form.getByRole('tooltip');
+      const view = touch ? 'mobile' : 'desktop';
+      const capture = (name: string) => page.screenshot({ path: testInfo.outputPath(`${view}-${name}.png`) });
+      await expect(enabled).not.toBeChecked();
+      await expect(form.getByRole('button', { name: /^Help for / })).toHaveCount(3);
+      await expect(page.getByText('Failure Detection Runtime')).toBeVisible();
+      await capture('failure-detection');
+      await form.scrollIntoViewIfNeeded();
+      await capture('printguard-essential');
+
+      // Measure the actual input (not padding in a non-interactive wrapper).
+      const target = await enabled.boundingBox();
+      const track = await enabled.locator('..').locator('[data-pf-radius="full"]').boundingBox();
+      expect(track).toMatchObject({ width: 32, height: 16 });
+      if (touch) {
+        expect(await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(true);
+        expect(target!.width).toBeGreaterThanOrEqual(44);
+        expect(target!.height).toBeGreaterThanOrEqual(44);
+        // The corner is inside the transparent native checkbox but outside the compact track.
+        await enabled.tap({ position: { x: 2, y: 2 } });
+        await expect(enabled).toBeChecked();
+        await enabled.tap({ position: { x: 2, y: 2 } });
+        await expect(enabled).not.toBeChecked();
+      }
+      await testInfo.attach('target-geometry', { body: JSON.stringify({ target, track }), contentType: 'application/json' });
+
+      await page.getByRole('radio', { name: /Everything:/ }).click();
+      await expect(form.getByLabel('Capture timeout (seconds)')).toHaveValue('5');
+      await form.scrollIntoViewIfNeeded();
+      await capture('printguard-advanced');
+      for (const [field, text] of [
+        ['Enable PrintGuard', /never automatically pauses or cancels a print.*each printer separately/i],
+        ['Service URL', /HTTP or HTTPS base URL/],
+        ['Read-scoped API token', /Leave the mask to keep it/],
+        ['Request timeout', /an analysis response/],
+        ['Capture timeout', /a snapshot/],
+      ] as const) {
+        const help = form.getByRole('button', { name: `Help for ${field}`, exact: true });
+        expect(await help.evaluate(button => Boolean(button.closest('label')))).toBe(false);
+        if (touch) {
+          const box = await help.boundingBox();
+          expect(box!.width).toBeGreaterThanOrEqual(44);
+          expect(box!.height).toBeGreaterThanOrEqual(44);
+          await help.tap();
+        } else {
+          await form.getByLabel(field.endsWith('timeout') ? `${field} (seconds)` : field, { exact: true }).focus();
+          await page.keyboard.press('Shift+Tab');
+          await expect(help).toBeFocused();
+          await page.keyboard.press('Enter');
+        }
+        await expect(help).toHaveAttribute('aria-expanded', 'true');
+        await expect(help).toHaveAccessibleDescription(text);
+        await expect(tip).toHaveText(text);
+        await expect(tip).toBeInViewport({ ratio: 0.99 });
+        await expect(enabled).not.toBeChecked();
+        if (field === 'Enable PrintGuard') await capture('printguard-help-open');
+        if (touch && field !== 'Enable PrintGuard') await help.tap();
+        else await page.keyboard.press('Escape');
+        await expect(help).toHaveAttribute('aria-expanded', 'false');
+        await expect(tip).toHaveCount(0);
+        if (!touch) await expect(help).toBeFocused();
+      }
+      await expect(enabled).not.toBeChecked();
+      await expect(page.getByRole('button', { name: 'Save changes' })).toHaveCount(0);
+      expect(requests).toEqual({ unhandled: [], writes: [], external: [], errors: [] });
+    });
+
+    test('describes only current validation errors', async ({ page }) => {
+      const requests = await mountRoutedToolbarPage(page, '/admin/settings?tab=failure-detection', seeds);
+      const form = page.locator('[data-section-key="PrintGuard"]');
+      const url = form.getByLabel('Service URL', { exact: true });
+      const token = form.getByLabel('Read-scoped API token', { exact: true });
+      const original = await url.inputValue();
+      await url.fill('https://other.example.invalid');
+      await expect(token).toHaveAttribute('aria-invalid', 'true');
+      await expect(token).toHaveAccessibleDescription('Replace or clear the API token when changing the PrintGuard service URL.');
+      await url.fill(original);
+      await expect(token).not.toHaveAttribute('aria-invalid');
+      await expect(token).not.toHaveAttribute('aria-describedby');
+      await page.getByRole('radio', { name: /Everything:/ }).click();
+      const timeout = form.getByLabel('Request timeout (seconds)', { exact: true });
+      await timeout.fill('61');
+      await expect(timeout).toHaveAttribute('aria-invalid', 'true');
+      await expect(timeout).toHaveAccessibleDescription('Maximum is 60');
+      await timeout.fill('5');
+      await expect(timeout).not.toHaveAttribute('aria-invalid');
+      await expect(timeout).not.toHaveAttribute('aria-describedby');
       expect(requests).toEqual({ unhandled: [], writes: [], external: [], errors: [] });
     });
   });

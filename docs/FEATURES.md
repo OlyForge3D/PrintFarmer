@@ -28,6 +28,32 @@ The filter tour spotlight covers only the filter, sort and view controls while t
 Bed type is configured in printer settings, not shown on fleet cards or used
 as a fleet filter. Bed editing and temperature controls remain available.
 
+## Page Tours
+
+The Dashboard, Printers, Print Queue and Settings pages each have a guided
+tour. Select the **?** button next to the page title (labelled **Take a tour of
+this page** for assistive technology) to replay a tour at any time, in either
+Printer Control Mode.
+
+- **Guided mode**: each tour opens automatically on your first visit to that
+  page, at most once per account—not once per browser or device. The tour
+  counts as shown as soon as PrintFarmer starts recording it, so one that is
+  interrupted (navigating away, closing it early) does not open again.
+- **Expert mode**: tours never open automatically.
+
+A first-visit tour waits for a later visit, without counting as shown, if you
+click, tap or press a key on the page before PrintFarmer starts recording it as
+shown, or if none of the page elements it highlights appear. If you do so while
+that record is still being saved, the tour stays closed but counts as shown, so
+it does not open automatically later; replay it from the **?** button.
+
+PrintFarmer records only which tours your account has been shown. If your
+settings or that record cannot be loaded, the tour stays closed rather than
+risk reopening; the replay button still works. Browsers that dismissed a tour
+before this change continue to suppress it on that browser. Because earlier
+versions remembered tours per browser, a Guided account may see each tour once
+more after upgrading, on the first browser without that earlier record.
+
 ## Location System
 
 Organize your printers by physical location for easier management.
@@ -385,6 +411,41 @@ Configure it in **Admin Settings → Printers → Camera Sync** (section
   cameras back, or link the camera to the printer again manually.
 - **Permissions:** Remove and Discover require `printers:admin`; editing,
   adding, and linking require `cameras:admin`.
+
+### Maximizing a Printer Camera Preview
+
+The camera preview on each printer card (compact and detailed) ends its toolbar
+with a **Maximize camera** button, to the right of the rotate, Live/Snapshot,
+and open-in-new-tab controls. It expands the same feed to fill the browser tab,
+uncropped, without opening a new tab or window and without starting a second
+camera connection. It does not use the browser's full-screen mode.
+
+- The card's rotation and Live/Snapshot mode carry over. The rotate, mode, and
+  open-in-new-tab controls stay available in the expanded view, next to the
+  printer's name.
+- While expanded it behaves like any other dialog: the rest of the page is
+  hidden from screen readers and cannot be reached by Tab, click, or scroll, so
+  it is exactly where you left it, on the same printer, when you return. Tab
+  cycles through the camera's own controls. App shortcuts still work:
+  Ctrl/Cmd+K (command palette) and, on the Printers page, Ctrl/Cmd+D (Discover
+  Printers) open their dialogs above the camera. When one closes, focus goes
+  back to where it was, also after a command palette action that runs in
+  place, such as switching the theme.
+- Press **Esc** or **Restore camera** to return to the card; keyboard focus goes
+  back to the button.
+- If the camera is unlinked or loses its media while expanded, the view closes
+  by itself and keyboard focus moves to the status message that replaces the
+  camera in the card instead of falling back to the top of the page. If
+  another dialog, such as the command palette or Discover Printers, is open
+  above the camera at that moment, that dialog keeps focus, and the status
+  message takes it when the dialog closes. If the camera comes back while focus
+  is still on that message, focus moves to the **Maximize camera** button that
+  appears with it. If it comes back while a dialog opened from that message
+  holds focus, that dialog keeps it, and the button takes it when the dialog
+  closes.
+- The button only appears when the printer has a camera stream or snapshot the
+  preview can show. A printer with no camera, or only a stream format that
+  cannot be embedded, does not show it.
 
 ### Access Rules
 

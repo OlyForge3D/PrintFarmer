@@ -43,7 +43,8 @@ import { queryClient } from '@/services/queryClient';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Route, Routes, Navigate, useLocation, Outlet } from 'react-router';
 import { AppRouterProvider } from '@/common/router/AppRouterProvider';
-import { Toaster, toast } from 'sonner';
+import { toast } from 'sonner';
+import { AppToaster } from '@/common/components/AppToaster';
 import './App.css';
 
 const LazyPrinterDashboard = lazy(() =>
@@ -75,6 +76,9 @@ const LazyWorkerManagementPage = lazy(() =>
 );
 const LazyLoginAuditPage = lazy(() =>
   import('@/features/admin/pages/LoginAuditPage').then(mod => ({ default: mod.LoginAuditPage }))
+);
+const LazyBedClearEvidencePage = lazy(() =>
+  import('@/features/admin/pages/BedClearEvidencePage').then(mod => ({ default: mod.BedClearEvidencePage }))
 );
 const LazyDataManagementPage = lazy(() =>
   import('@/features/admin/pages/DataManagementPage').then(mod => ({ default: mod.DataManagementPage }))
@@ -265,6 +269,7 @@ function AuthenticatedAppRoutes() {
         <Route path="dashboard" element={lazyRoute(<LazyPrinterDashboard />)} />
         <Route path="printers" element={lazyRoute(<LazyPrintersPage />)} />
         <Route path="printers/:printerId" element={lazyRoute(<LazyPrintersPage />)} />
+        <Route path="printers/:printerId/focus" element={lazyRoute(<LazyPrintersPage />)} />
         <Route path="cameras" element={lazyRoute(<LazyCamerasPage />)} />
         <Route path="printers/:printerId/maintenance" element={lazyRoute(<LazyPrinterMaintenancePage />)} />
         <Route path="printer-groups" element={<ProtectedRoute requiredPermission={{ resource: 'printers', action: 'admin' }}>{lazyRoute(<LazyPrinterGroupsPage />)}</ProtectedRoute>} />
@@ -311,6 +316,7 @@ function AuthenticatedAppRoutes() {
           <Route path="status" element={<AdminDestinationRoute destinationId="ops-status">{lazyRoute(<LazySystemStatusPage />)}</AdminDestinationRoute>} />
           <Route path="workers" element={<AdminDestinationRoute destinationId="ops-workers">{lazyRoute(<LazyWorkerManagementPage tabQueryParamName="workerTab" embedded />)}</AdminDestinationRoute>} />
           <Route path="login-audit" element={<AdminDestinationRoute destinationId="users-audit">{lazyRoute(<LazyLoginAuditPage embedded />)}</AdminDestinationRoute>} />
+          <Route path="bed-clear-evidence" element={<AdminDestinationRoute destinationId="ops-bed-clear-evidence">{lazyRoute(<LazyBedClearEvidencePage />)}</AdminDestinationRoute>} />
           <Route path="data-management" element={<AdminDestinationRoute destinationId="data-management">{lazyRoute(<LazyDataManagementPage embedded />)}</AdminDestinationRoute>} />
           {/*
            * Unlike settings/manage (which route through SettingsShell's own
@@ -395,7 +401,7 @@ function App() {
             <QueryClientProvider client={queryClient}>
               <SlicerUIProvider>
                 <SetupWizard onComplete={handleSetupComplete} />
-                <Toaster position="top-right" richColors />
+                <AppToaster />
               </SlicerUIProvider>
             </QueryClientProvider>
           </AuthProvider>
@@ -417,7 +423,7 @@ function App() {
                   </AdminNavPinsProvider>
                 </AppRouterProvider>
                 <ReactQueryDevtools initialIsOpen={false} />
-                <Toaster position="top-right" richColors />
+                <AppToaster />
               </SlicerProvider>
             </SlicerUIProvider>
           </QueryClientProvider>

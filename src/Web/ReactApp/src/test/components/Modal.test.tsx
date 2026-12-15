@@ -456,6 +456,26 @@ describe('Modal', () => {
       expect(secondAction).toHaveFocus();
     });
 
+    it('should wrap Shift+Tab to the last control when the dialog container itself has focus', async () => {
+      const user = userEvent.setup();
+      render(
+        <Modal isOpen={true} onClose={vi.fn()} showCloseButton={false}>
+          <button type="button">First action</button>
+          <button type="button">Second action</button>
+        </Modal>
+      );
+
+      const dialog = screen.getByRole('dialog');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'First action' })).toHaveFocus());
+
+      // Clicking the dialog's background focuses the container, which is not part of the tab order.
+      dialog.focus();
+      expect(dialog).toHaveFocus();
+
+      await user.tab({ shift: true });
+      expect(screen.getByRole('button', { name: 'Second action' })).toHaveFocus();
+    });
+
     it('should keep focus on the dialog container when trapping with no focusable children', async () => {
       const user = userEvent.setup();
       render(
@@ -500,6 +520,23 @@ describe('Modal', () => {
       await waitFor(() => {
         expect(openButton).toHaveFocus();
       });
+    });
+
+    it('does not take focus back from a control activated between close and the next frame', async () => {
+      const harness = (open: boolean) => <>
+        <button type="button">Shield</button>
+        <button type="button">More actions</button>
+        <Modal isOpen={open} onClose={vi.fn()}><p>Details</p></Modal>
+      </>;
+      const { rerender } = render(harness(false));
+      screen.getByRole('button', { name: 'Shield' }).focus();
+      rerender(harness(true));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Close modal' })).toHaveFocus());
+      rerender(harness(false));
+      const next = screen.getByRole('button', { name: 'More actions' });
+      next.focus();
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+      expect(next).toHaveFocus();
     });
 
     it('should mark background body siblings inert and aria-hidden while open', () => {

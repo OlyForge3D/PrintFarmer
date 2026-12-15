@@ -1,22 +1,13 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Net;
-using System.Net.Http;
+﻿using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading.Tasks;
 using Farm.Infrastructure.Contracts.Auth;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Security;
-using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Integration;
 
@@ -362,6 +353,25 @@ public class DesktopScopeRouteMatrixIntegrationTests : IClassFixture<DesktopScop
 
     #region Queue cancel boundary
 
+    [Theory]
+    [InlineData("printers/{0}/pause")]
+    [InlineData("printers/{0}/resume")]
+    [InlineData("printers/{0}/cancel")]
+    [InlineData("printers/{0}/stop")]
+    [InlineData("printers/{0}/emergency-stop")]
+    [InlineData("job-queue/{0}/cancel")]
+    [InlineData("job-queue/{0}/abort-print")]
+    [InlineData("job-queue-analytics/jobs/{0}/pause")]
+    [InlineData("job-queue-analytics/jobs/{0}/resume")]
+    [InlineData("job-queue-analytics/bulk/cancel")]
+    public async Task QueueReadOnlyKey_CannotControlRunningPrint(string route)
+    {
+        using HttpClient client = await ScopedClientAsync(ApiKeyScope.QueueRead);
+        using HttpResponseMessage response = await client.PostAsJsonAsync(
+            "/api/" + string.Format(System.Globalization.CultureInfo.InvariantCulture, route, Guid.NewGuid()), new { });
+        ShouldBeDenied(response, "interactive control does not expand API key scopes");
+    }
+
     [Fact]
     public async Task QueueCancelScope_ClearsCancelButIsDeniedStartAndWrite()
     {
@@ -392,6 +402,21 @@ public class DesktopScopeRouteMatrixIntegrationTests : IClassFixture<DesktopScop
     #endregion
 
     #region Queue start boundary
+
+    [Fact]
+    public async Task LivePrinterControls_RequireSignInAndRespectSelectedKeyScopes()
+    {
+        using HttpClient start = await ScopedClientAsync(ApiKeyScope.QueueRead | ApiKeyScope.QueueStart);
+        using HttpClient readOnly = await ScopedClientAsync(ApiKeyScope.QueueRead);
+        string route = $"/api/printers/{Guid.NewGuid()}/home";
+
+        using HttpResponseMessage anonymous = await _anonymousClient.PostAsync(route, null);
+        anonymous.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        using HttpResponseMessage denied = await readOnly.PostAsync(route, null);
+        ShouldBeDenied(denied, "a read-only key must not inherit its owner's control access");
+        using HttpResponseMessage authorized = await start.PostAsync(route, null);
+        authorized.StatusCode.Should().Be(HttpStatusCode.NotFound, "only the scoped key reaches the missing printer check");
+    }
 
     [Fact]
     public async Task QueueStartScope_ClearsDispatchButIsDeniedCancelAndWrite()

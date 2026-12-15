@@ -6,7 +6,6 @@ using Farm.Infrastructure.PrinterCalibration;
 using Farm.Infrastructure.Repositories.Catalog;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Cameras;
-using Farm.Infrastructure.Services.Printers;
 using Farm.Slicer.Module.Data.Repositories;
 using Farm.Slicer.Module.Domain;
 using Microsoft.EntityFrameworkCore;

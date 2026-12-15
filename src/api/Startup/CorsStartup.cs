@@ -49,7 +49,7 @@ public static class CorsStartup
         _ = policy.SetIsOriginAllowed(origin => IsOriginAllowed(origin, configuredOrigins, allowLocalNetwork));
         _ = policy.AllowCredentials();
         _ = policy.WithHeaders("Content-Type", "Authorization", "x-correlation-id", "traceparent", "x-signalr-user-agent", "x-requested-with",
-            "Idempotency-Key", "If-Match");
+            "Idempotency-Key", "If-Match", "X-Queue-Only");
         _ = policy.WithExposedHeaders("ETag", "Location", "X-Has-More");
         _ = policy.WithMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS");
     }

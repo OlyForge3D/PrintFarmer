@@ -3,10 +3,8 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Maintenance;
 using Farm.Infrastructure.Services.Maintenance;
 using Farm.Modules.Maintenance.Services.Maintenance;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Maintenance.Tests.Services.Maintenance;
 

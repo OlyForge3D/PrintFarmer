@@ -4,7 +4,6 @@ import { MemoryRouter } from 'react-router';
 import { Toaster } from 'sonner';
 import { AuthContext } from '@/common/contexts/auth-context';
 import { DetailedPrinterCard } from '@/features/printers/components/DetailedPrinterCard';
-import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
 import { PrinterDetailsSidebar } from '@/features/printers/components/PrinterDetailsSidebar';
 import { client } from '@/services/api/httpClient';
 import { apiClient } from '@/services/api';
@@ -77,7 +76,7 @@ export function mountSensors(element: HTMLElement) {
     backendUrl: 'http://invalid.local', isOnline: !fixtureOptions.has('offline-heaters'), isEnabled: true, rowVersion: 'poc',
     state: tuning ? fixtureOptions.get('tuning-state') ?? 'Printing' : groupParity ? 'Printing' : 'Idle',
     homedAxes: 'xyz', x: 100, y: 110, z: 5,
-    hotendTemp: 205, hotendTarget: 210, bedTemp: 59.8, bedTarget: 60,
+    activeExtruderId: 'extruder', hotendTemp: 205, hotendTarget: 210, bedTemp: 59.8, bedTarget: 60,
     sensors: fixtureOptions.has('empty-sensors') ? [] : sensors,
     ...(fixtureOptions.has('materials') && {
       spoolInfo: { hasActiveSpool: true, activeSpoolId: 7, spoolName: 'Fixture PLA', material: 'PLA', remainingWeightG: 750 },
@@ -103,7 +102,7 @@ export function mountSensors(element: HTMLElement) {
     printerId: printer.id, printerName: printer.name, backend: printer.backend,
     supportsCamera: false, supportsFileDownload: false, supportsFileList: false, supportsFileUpload: false,
     supportsStartPrint: false, supportsControlOperations: false, supportsFileMetadata: false,
-    supportsMovement: true, supportsTemperatureControl: true, supportsPrinterInformation: false,
+    supportsMovement: true, supportsAbsoluteMovement: true, supportsTemperatureControl: true, supportsPrinterInformation: false,
     supportsHistory: false, supportsFilamentControl: false, supportsObjectExclusion: groupParity,
     supportsSensorControl: true, supportsSensorTelemetry: true,
     supportsSpeedFactorControl: tuning, supportsFlowFactorControl: tuning,
@@ -141,9 +140,6 @@ export function mountSensors(element: HTMLElement) {
                 backendCapabilities={{ ...capabilities, printerId: 'sensor-poc-sidebar' }} layout="content" onClose={() => {}} />}
           </section>
         ))}
-        {fixtureOptions.has('glyph-parity') && <section aria-label="compact" className="w-80">
-          <CompactPrinterCard printer={printer} backendCapabilities={capabilities} onExpand={() => {}} />
-        </section>}
         <div id="fixture-commands" className="basis-full flex flex-col text-xs" aria-label="Fixture commands" />
       </main>
       <Toaster theme="dark" />

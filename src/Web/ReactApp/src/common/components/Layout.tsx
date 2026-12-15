@@ -152,7 +152,7 @@ const navigation: NavigationElement[] = [
     href: '/printers',
     icon: PrinterIcon,
     requiredPermission: { resource: 'printers', action: 'read' },
-    matches: (pathname) => pathname === '/printers' || /^\/printers\/[^/]+$/.test(pathname)
+    matches: (pathname) => /^\/printers(?:\/[^/]+(?:\/focus)?)?\/?$/.test(pathname)
   },
   {
     id: 'cameras',

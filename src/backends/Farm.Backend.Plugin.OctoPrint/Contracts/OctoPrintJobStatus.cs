@@ -1,16 +1,5 @@
 ﻿#pragma warning disable S1006, CA1033, S1939 // Default parameters, explicit interface implementations, and interface inheritance are intentional
 
-using System;
-using System.Net.Http;
-using System.Text;
-using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Printers;
-using Microsoft.Extensions.Logging;
-
 namespace Farm.Infrastructure.Contracts.Printers.OctoPrint;
 
 /// <summary>

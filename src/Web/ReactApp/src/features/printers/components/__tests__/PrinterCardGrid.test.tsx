@@ -1,11 +1,19 @@
 import { useState } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Printer } from '@/types/api';
 import {
   PRINTER_GRID_VIRTUALIZATION_THRESHOLD,
   PrinterCardGrid,
 } from '@/features/printers/components/PrinterCardGrid';
+import { PrinterCameraPreview } from '@/features/printers/components/PrinterCameraPreview';
+
+vi.mock('@/services/api', () => ({
+  apiClient: {
+    getPrinterSnapshot: vi.fn(),
+    getSnapshotPreview: vi.fn(),
+  },
+}));
 
 const scrollToIndex = vi.fn();
 interface MockVirtualizerOptions {
@@ -156,6 +164,18 @@ describe('PrinterCardGrid', () => {
     expect(screen.getAllByRole('button')).toHaveLength(4);
   });
 
+  it('mounts the returning header outside overscan and restores keyboard focus without centering its row', async () => {
+    const printers = createPrinters(PRINTER_GRID_VIRTUALIZATION_THRESHOLD);
+    const restored = vi.fn();
+    render(<main data-main-content><PrinterCardGrid printers={printers} mode="compact"
+      returnPoint={{ printerId: 'printer-58', scrollTop: 4370 }} onRestored={restored}
+      renderPrinter={p => <a href={`/printers/${p.id}/focus`} data-focus-link-for={p.id}>{p.name}</a>} /></main>);
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Printer 58' })).toHaveFocus());
+    expect(screen.getByRole('main').scrollTop).toBe(4370);
+    expect(restored).toHaveBeenCalled();
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
   it('preserves the compact single-column layout below the 640px breakpoint', async () => {
     const printers = createPrinters(PRINTER_GRID_VIRTUALIZATION_THRESHOLD);
     containerWidth = 600;
@@ -241,6 +261,94 @@ describe('PrinterCardGrid', () => {
     expect(movedCard).toBe(focusedCard);
     expect(movedCard).toHaveValue('kept state');
     expect(movedCard).toHaveFocus();
+  });
+
+  it('keeps a card pinned while focus moves inside its maximized camera overlay', () => {
+    const printers = createPrinters(PRINTER_GRID_VIRTUALIZATION_THRESHOLD);
+    // The focus changes below are synthetic events in a window that has focus.
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      render(
+        <>
+          <button type="button">Outside the grid</button>
+          {/* Carries a printer id like the camera overlay does, but is not one. */}
+          <div data-printer-id="printer-4"><button type="button">Unrelated panel</button></div>
+          <PrinterCardGrid
+            printers={printers}
+            mode="compact"
+            renderPrinter={(printer) => (
+              <PrinterCameraPreview
+                printerId={printer.id}
+                printerName={printer.name}
+                cameraStreamUrl="http://printer.local/webcam/?action=stream"
+              />
+            )}
+          />
+        </>,
+      );
+      // The page behind a maximized camera is hidden from assistive technology, so look these up first.
+      const outside = screen.getByRole('button', { name: 'Outside the grid' });
+      const unrelated = screen.getByRole('button', { name: 'Unrelated panel' });
+      // Rows rendered when the viewport sits far below the printer's row (row 1 at three columns).
+      const renderedRows = () => virtualizerOptions.at(-1)?.rangeExtractor({ startIndex: 10, endIndex: 12 });
+      const pinned = [0, 1, 10, 11, 12];
+      const unpinned = [0, 10, 11, 12];
+      // A real focus change dispatches focusout before focusin, and React flushes between the two.
+      const moveFocus = (from: HTMLElement, to: HTMLElement, rowsBetween: number[]) => {
+        fireEvent.focusOut(from, { relatedTarget: to });
+        expect(renderedRows()).toEqual(rowsBetween);
+        fireEvent.focusIn(to, { relatedTarget: from });
+      };
+      const toggleButton = within(screen.getAllByRole('listitem')[4])
+        .getByRole('button', { name: 'Maximize camera' });
+
+      act(() => toggleButton.focus());
+      fireEvent.click(toggleButton);
+      // The same button now reads Restore and lives in the overlay.
+      const overlay = screen.getByRole('dialog', { name: 'Printer 4 camera' });
+      const rotateButton = within(overlay).getByRole('button', { name: 'Rotate camera clockwise' });
+      expect(renderedRows()).toEqual(pinned);
+
+      // The overlay is portaled to <body>, outside the grid's DOM, so moving focus within it must not unpin the card.
+      moveFocus(toggleButton, rotateButton, pinned);
+      expect(renderedRows()).toEqual(pinned);
+      moveFocus(rotateButton, overlay, pinned);
+      expect(renderedRows()).toEqual(pinned);
+
+      // Only the overlay itself counts as the printer: another element with a printer id does not keep the pin.
+      moveFocus(overlay, unrelated, unpinned);
+      expect(renderedRows()).toEqual(unpinned);
+      moveFocus(unrelated, overlay, unpinned);
+      expect(renderedRows()).toEqual(pinned);
+
+      moveFocus(overlay, outside, unpinned);
+      expect(renderedRows()).toEqual(unpinned);
+    } finally {
+      hasFocus.mockRestore();
+    }
+  });
+
+  it('keeps a focused card pinned while the window loses focus', () => {
+    const printers = createPrinters(PRINTER_GRID_VIRTUALIZATION_THRESHOLD);
+    render(<PrinterCardGrid printers={printers} mode="compact" renderPrinter={renderCard} />);
+    const renderedRows = () => virtualizerOptions.at(-1)?.rangeExtractor({ startIndex: 10, endIndex: 12 });
+    const cardButton = screen.getByRole('button', { name: 'Open Printer 4' });
+
+    act(() => cardButton.focus());
+    expect(renderedRows()).toEqual([0, 1, 10, 11, 12]);
+
+    // Alt-tabbing away blurs the element with no related target, but focus has not moved anywhere.
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    try {
+      fireEvent.focusOut(cardButton);
+      expect(renderedRows()).toEqual([0, 1, 10, 11, 12]);
+
+      hasFocus.mockReturnValue(true);
+      fireEvent.focusOut(cardButton);
+      expect(renderedRows()).toEqual([0, 10, 11, 12]);
+    } finally {
+      hasFocus.mockRestore();
+    }
   });
 
   it('refreshes scroll margin when a preceding layout sibling shifts the grid', async () => {

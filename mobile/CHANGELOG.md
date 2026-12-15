@@ -16,6 +16,23 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Active print controls (#4065)** — An unrelated request no longer blocks
+  cancellation. Printer and job details distinguish backend acceptance,
+  rejection and unknown outcomes without replaying commands. Emergency Stop
+  reports the named printer's response. Abort feedback no longer describes
+  requeueing a job as cancellation. Accepted Cancel and Abort requests warn
+  when a print may still start.
+
+- **Mark Ready (#3945)** — Status and Queue now follow a pending start for
+  up to a minute. They show the job's latest failure or explain when the
+  outcome is uncertain. Start next job waits for fresh printer and queue
+  data. Retrying a failed refresh never resends the start.
+
+- **Live printer controls (#4068)** — Active users signed in to the same
+  server can use supported live controls on visible printers without
+  `queue:start` or administrator access. Saving Z-offset calibration and
+  starting queued jobs still require their existing permissions.
+
 - **Unknown scan filament selection (#3783)** — Choose an existing filament
   through alphabetically sorted material, matching vendor, and matching
   filament name, rather than a flat list. Changing an earlier selection clears
@@ -71,6 +88,16 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   Accepted motor release invalidates cached homing until subsequent telemetry.
 
 ### Removed
+
+- **Printed parts (#714)** — The iOS app no longer shows printed-parts
+  inventory, even when the server enables `printedPartsInventoryEnabled`. The
+  Filament **⋯ › Printed parts** menu item, the parts list and lookup, the
+  selected part details and stock-adjustment sheet, Job detail's **Harvest to
+  Inventory** action and harvested date, and the shift-task harvest handoff are
+  gone. Harvest-ready shift tasks still offer complete, skip and dismiss.
+  Printed-parts inventory stays available on the web. Part adjustments and
+  harvests already waiting in the offline queue from an earlier version still
+  sync, and they can still be reviewed, retried or discarded.
 
 - **Remaining control acceptance disclaimers (#3565)** — Sensor targets,
   extrusion, filament operations, motor release, firmware saves and Z-offset
@@ -141,10 +168,8 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   unreachable Advanced printer controls screen and its navigation destination,
   the per-server **Settings → Printer Safety → Advanced printer controls**
   toggle, and the onboarding prompt that offered it. The Control tab stays
-  visible; its controls are blocked with a reason when the printer is offline,
-  lacks control support, or the account lacks Queue.Start. Every existing
-  capability, connectivity and permission check still applies. Stored opt-in values from older installs
-  are ignored.
+  visible; its controls are blocked with a reason when the printer is offline
+  or lacks control support. Stored opt-in values from older installs are ignored.
 - **APNs registration from the v1 mobile client** — Removed remote-notification
   registration callbacks, device-token persistence/upload, the in-app push
   toggle, APNs entitlement/build setting, and unreachable actionable

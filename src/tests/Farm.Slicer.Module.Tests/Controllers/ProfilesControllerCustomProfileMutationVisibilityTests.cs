@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Security.Claims;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.PrinterCalibration;
+﻿using System.Security.Claims;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Catalog;
@@ -16,7 +11,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Controllers;
 

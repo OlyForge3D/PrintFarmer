@@ -1,6 +1,4 @@
-﻿using Xunit;
-
-namespace Farm.Web.Api.Tests.TestInfrastructure;
+﻿namespace Farm.Web.Api.Tests.TestInfrastructure;
 
 /// <summary>
 /// Collection definition sharing a single <see cref="CustomWebApplicationFactory"/> instance

@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Cameras;
 using Farm.Infrastructure.Repositories.UnitOfWork;

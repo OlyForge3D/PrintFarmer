@@ -1,10 +1,9 @@
 import { useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Button, MovementInput } from '@/common/components/ui';
+import { Button, InfoTooltip, MovementInput } from '@/common/components/ui';
 import type { MoveRequest } from '@/types/api';
 import { useMotionAction } from '@/features/printers/hooks/use-motion-action';
 import { usePrinterControlsMode } from '@/features/printers/hooks/use-printer-controls-mode';
-import { useAuth } from '@/features/auth/hooks/useAuth';
 import { mutationErrorMessage } from '@/common/utils/mutationError';
 import { knownHomedAxes } from '@/features/printers/utils/homedAxes';
 
@@ -27,14 +26,13 @@ interface PrinterCoordinateRowProps {
 
 export function PrinterCoordinateRow({ values, positions, homedAxes, onChange, onMove, onMoveTo, disabled }: PrinterCoordinateRowProps) {
   const { mode: helpMode } = usePrinterControlsMode();
-  const { hasPermission } = useAuth();
   const action = useMotionAction();
   const messageId = useId();
   const [mode, setMode] = useState<CoordinateMode>(onMoveTo ? 'absolute' : 'relative');
   const [invalid, setInvalid] = useState<Axis | null>(null);
   const dirty = useRef<Partial<Record<Axis, boolean>>>({});
   const initial = useRef<Partial<Record<Axis, Coordinate>>>({});
-  const blocked = disabled || action.pending || !hasPermission('queue', 'start');
+  const blocked = disabled || action.pending;
   const homed = knownHomedAxes(homedAxes) ?? '';
   const coordinateBlocked = (axis: Axis) => blocked || !homed.includes(axis.toLowerCase());
 
@@ -72,16 +70,26 @@ export function PrinterCoordinateRow({ values, positions, homedAxes, onChange, o
 
   return (
     <div className="@container mt-3 w-full min-w-0 max-w-[24rem]" data-printer-coordinate-row aria-busy={action.pending}>
-      <div role="group" aria-label="Coordinate movement mode" className="flex gap-1 mb-2">
-        {(['relative', 'absolute'] as const).map(next => (
-          <Button key={next} type="button" size="sm" variant={mode === next ? 'primary' : 'secondary'}
-            data-coordinate-mode={next} aria-pressed={mode === next}
-            disabled={blocked || (next === 'absolute' && !onMoveTo)}
-            onClick={() => changeMode(next)}>
-            {next === 'relative' ? 'Relative' : 'Absolute'}
-          </Button>
-        ))}
+      <div className="flex items-center gap-1 mb-2">
+        {helpMode === 'guided' && <span data-coordinate-help className="inline-flex"><InfoTooltip label="Coordinate movement help"
+          className="w-56 max-w-[calc(100vw-2rem)]" content={<>
+          {mode === 'absolute' ? 'Absolute: move the edited axis to its target (mm).' : 'Relative: move the edited axis by its amount (mm).'} Tab or Enter sends one move.
+          {homed.length < axes.length && <> Movement requires the printer to report the selected axis as homed.</>}
+        </>} /></span>}
+        <div role="group" aria-label="Coordinate movement mode" className="flex gap-1">
+          {(['relative', 'absolute'] as const).map(next => (
+            <Button key={next} type="button" size="sm" variant={mode === next ? 'primary' : 'secondary'}
+              data-coordinate-mode={next} aria-pressed={mode === next}
+              disabled={blocked || (next === 'absolute' && !onMoveTo)}
+              onClick={() => changeMode(next)}>
+              {next === 'relative' ? 'Relative' : 'Absolute'}
+            </Button>
+          ))}
+        </div>
       </div>
+      {helpMode === 'guided' && homed.length < axes.length && <p data-coordinate-unhomed className="-mt-1 mb-2 text-xs text-pf-text-secondary">
+        Not homed: {axes.filter(axis => !homed.includes(axis.toLowerCase())).join(', ')}
+      </p>}
       <div className="grid grid-cols-1 gap-2 @[16rem]:grid-cols-3">
         {axes.map(axis => (
           <div key={`${mode}-${axis}`} className="min-w-0">
@@ -95,7 +103,7 @@ export function PrinterCoordinateRow({ values, positions, homedAxes, onChange, o
                 onChange(axis, event.target.value === '' ? '' : Number(event.target.value));
               }}
               onBlur={event => {
-                if (event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-coordinate-mode]')) cancel(axis);
+                if (event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-coordinate-mode],[data-coordinate-help]')) cancel(axis);
                 else submit(axis);
               }}
               onKeyDown={event => {
@@ -103,19 +111,13 @@ export function PrinterCoordinateRow({ values, positions, homedAxes, onChange, o
                 else if (event.key === 'Escape') { event.preventDefault(); cancel(axis); }
               }}
               invalid={invalid === axis} aria-invalid={invalid === axis || undefined}
-              aria-describedby={invalid || helpMode === 'guided' ? messageId : undefined}
+              aria-describedby={invalid === axis ? messageId : undefined}
             />
           </div>
         ))}
       </div>
-      {helpMode === 'guided' && homed.length < axes.length && <p className="mt-1 text-xs text-pf-text-secondary">
-        Movement requires the printer to report the selected axis as homed.
-      </p>}
       {action.pending && <p role="status" className="mt-1 text-xs text-pf-text-secondary">Sending movement command…</p>}
-      {invalid ? <p id={messageId} role="alert" className="mt-1 text-xs text-pf-error">Enter a finite number for {invalid}, or press Escape to cancel.</p>
-        : helpMode === 'guided' ? <p id={messageId} className="mt-1 text-xs text-pf-text-secondary">
-          {mode === 'absolute' ? 'Absolute: move the edited axis to its target (mm).' : 'Relative: move the edited axis by its amount (mm).'} Tab or Enter sends one move.
-        </p> : null}
+      {invalid && <p id={messageId} role="alert" className="mt-1 text-xs text-pf-error">Enter a finite number for {invalid}, or press Escape to cancel.</p>}
     </div>
   );
 }

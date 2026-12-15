@@ -63,7 +63,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Node setup
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
         with:
           node-version: '24'
           package-manager-cache: false
@@ -91,7 +91,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -136,7 +136,7 @@ jobs:
     if: >-
       inputs.release_qualification || github.event_name == 'workflow_dispatch' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     defaults:
       run:
@@ -147,28 +147,50 @@ jobs:
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
           persist-credentials: false
-      # Keep the actual archive steps equivalent to ios-pr-ci.yml. Manual
-      # validation never selects/skips these steps and needs no signing secrets.
+      # Use the TestFlight distribution SDK, without signing or publishing.
+      # Selected release sources may predate the guard; load it from this
+      # immutable workflow revision, not from the application being qualified.
+      - name: Checkout distribution qualification tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ios-distribution-tools
+          persist-credentials: false
+          sparse-checkout: mobile/scripts
       - name: Verify marketing version consistency
         run: ./scripts/verify-marketing-version.sh source 1.0
-      - name: Select Xcode 26.6
+      - name: Select distribution Xcode 27.2
         run: |
-          XCODE_PATH="/Applications/Xcode_26.6.app"
+          set -euo pipefail
+          XCODE_PATH="/Applications/Xcode_27.2.app"
           if [ ! -d "$XCODE_PATH" ]; then
-            echo "::error::Xcode 26.6 is missing from the macos-26 runner at $XCODE_PATH."
+            echo "::error::Xcode 27.2 is missing from the xcode-27 runner at $XCODE_PATH."
             exit 1
           fi
           sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
           XCODE_VERSION="$(xcodebuild -version)"
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 26.6" ]; then
-            echo "::error::Expected Xcode 26.6 at $XCODE_PATH, found: $XCODE_VERSION"
+          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 27.2" ]; then
+            echo "::error::Expected Xcode 27.2 at $XCODE_PATH, found: $XCODE_VERSION"
             exit 1
           fi
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "17F113" ]; then
-            echo "::error::Expected Xcode build 17F113 at $XCODE_PATH, found: $XCODE_VERSION"
+          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "27B52" ]; then
+            echo "::error::Expected Xcode build 27B52 at $XCODE_PATH, found: $XCODE_VERSION"
             exit 1
           fi
           printf '%s\n' "$XCODE_VERSION"
+      - name: Verify selected distribution SDK
+        run: python3 ../.ios-distribution-tools/mobile/scripts/verify-distribution-sdk.py selected
+      - name: Test distribution SDK verification
+        run: python3 -B -m unittest discover -s ../.ios-distribution-tools/mobile/scripts/tests -p test_verify_distribution_sdk.py
+      - name: Record distribution toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p build/distribution-evidence
+          git rev-parse HEAD | tee build/distribution-evidence/source-sha.txt
+          git -C ../.ios-distribution-tools rev-parse HEAD | tee build/distribution-evidence/qualification-tools-sha.txt
+          sw_vers | tee build/distribution-evidence/host.txt
+          xcodebuild -version | tee build/distribution-evidence/xcode.txt
+          xcrun --sdk iphoneos --show-sdk-version | tee build/distribution-evidence/device-sdk.txt
       - name: Resolve package dependencies
         run: |
           xcodebuild -project PrintFarmer.xcodeproj \
@@ -178,6 +200,7 @@ jobs:
       - name: Archive future marketing version
         timeout-minutes: 20
         run: |
+          set -euo pipefail
           xcodebuild \
             -project PrintFarmer.xcodeproj \
             -scheme PrintFarmer \
@@ -190,11 +213,26 @@ jobs:
             MARKETING_VERSION=1.1 \
             SKIP_INSTALL=NO \
             SWIFT_STRICT_CONCURRENCY=minimal \
-            archive
+            archive 2>&1 | tee build/distribution-evidence/archive.log
+      - name: Verify archived distribution SDK
+        run: |
+          set -euo pipefail
+          python3 ../.ios-distribution-tools/mobile/scripts/verify-distribution-sdk.py archive build/MarketingVersion.xcarchive \
+            2>&1 | tee build/distribution-evidence/archive-sdk.txt
       - name: Verify future archived marketing version
         run: |
           ./scripts/verify-marketing-version.sh resolved 1.1 \
             build/MarketingVersion.xcarchive/Products/Applications/PrintFarmer.app/Info.plist
+      - name: Retain unsigned distribution evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: ios-distribution-qualification
+          path: |
+            mobile/build/distribution-evidence/
+            mobile/build/MarketingVersion.xcarchive/Products/Applications/PrintFarmer.app/Info.plist
+            mobile/build/MarketingVersion.xcarchive/Products/Applications/PrintFarmer.app/PlugIns/PrintFarmerScanWidgets.appex/Info.plist
+          if-no-files-found: error
 
   # ---------------------------------------------------------------------------
   # select — compute which downstream jobs to run.
@@ -302,7 +340,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version-file: .nvmrc
 
@@ -485,7 +523,7 @@ jobs:
           ref: ${{ env.CI_SOURCE_SHA }}
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version-file: .nvmrc
 
@@ -570,7 +608,7 @@ jobs:
           ref: ${{ env.CI_SOURCE_SHA }}
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 24.x
           cache: "npm"
@@ -635,7 +673,7 @@ jobs:
           ref: ${{ env.CI_SOURCE_SHA }}
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 24.x
           cache: "npm"

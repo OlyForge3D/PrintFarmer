@@ -1,7 +1,4 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.SignalR;
+﻿namespace Farm.Infrastructure.Services.SignalR;
 
 /// <summary>
 /// Service for testing SignalR hub connectivity and message delivery.

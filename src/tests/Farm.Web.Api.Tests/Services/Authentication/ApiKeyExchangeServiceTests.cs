@@ -5,12 +5,10 @@ using Farm.Infrastructure.Repositories.Api;
 using Farm.Infrastructure.Repositories.Users;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Authentication;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Authentication;
 

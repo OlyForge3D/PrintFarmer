@@ -1,16 +1,13 @@
-﻿using System.Collections.Generic;
-using System.ComponentModel.DataAnnotations;
+﻿using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using Farm.Infrastructure.Services.Background;
 using Farm.Infrastructure.Settings;
 using Farm.Modules.Administration.Controllers;
 using Farm.Modules.Administration.Services.Workers;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Administration.Tests.Controllers;
 

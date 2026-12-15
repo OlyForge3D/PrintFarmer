@@ -2,7 +2,6 @@
 // Copyright (c) OlyForge3D. All rights reserved.
 // </copyright>
 
-using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;

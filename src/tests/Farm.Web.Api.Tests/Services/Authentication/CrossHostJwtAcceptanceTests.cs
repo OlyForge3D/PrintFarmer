@@ -7,14 +7,12 @@ using Farm.Infrastructure.Repositories.Users;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Authentication;
 using Farm.Slicer.Module.Api.Filters;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Authentication;
 

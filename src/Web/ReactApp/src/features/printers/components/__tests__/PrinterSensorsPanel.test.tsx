@@ -826,12 +826,12 @@ describe('PrinterSensorsPanel', () => {
     expect(screen.getByTestId('sensor-chamber').querySelectorAll('td')[1]).toBeEmptyDOMElement();
   });
 
-  it.each(['permission', 'offline', 'missing reading'] as const)('does not send binary commands with %s', async gate => {
+  it.each(['no control capability', 'offline', 'missing reading'] as const)('does not send binary commands with %s', async gate => {
     const user = userEvent.setup();
     const light: PrinterSensor = { id: 'light', displayName: 'Case light', kind: 'Other', available: true,
       readings: gate === 'missing reading' ? [] : [{ quantity: 'Power', value: 0, unit: 'None' }],
       writable: [{ quantity: 'Power', min: 0, max: 1, step: 1, unit: 'None' }] };
-    renderPanel([light], { canControl: gate !== 'permission', isOnline: gate !== 'offline' });
+    renderPanel([light], { canControl: gate !== 'no control capability', isOnline: gate !== 'offline' });
     if (gate === 'missing reading') {
       expect(screen.queryByRole('switch')).not.toBeInTheDocument();
     } else {
@@ -842,12 +842,12 @@ describe('PrinterSensorsPanel', () => {
     expect(mocks.setPrinterSensor).not.toHaveBeenCalled();
   });
 
-  it('all direct controls remain disabled by permission, offline and availability gates', () => {
+  it('enables writable fan controls without queue:start', () => {
     mocks.allowed = false;
     render(<PrinterSensorsSection printerId="p1" sensors={[fan]} temperatures={{}} canControl />);
-    expect(screen.getByRole('spinbutton')).toBeDisabled();
-    expect(screen.getByRole('slider')).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Reset/ })).toBeDisabled();
+    expect(screen.getByRole('spinbutton')).toBeEnabled();
+    expect(screen.getByRole('slider')).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Reset/ })).toBeEnabled();
   });
 
   it('discards offline drafts and never resends on reconnect, including interrupted requests', async () => {

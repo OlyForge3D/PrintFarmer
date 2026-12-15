@@ -1,9 +1,4 @@
-﻿using System;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.Gcode;
+﻿namespace Farm.Infrastructure.Services.Gcode;
 
 /// <summary>
 /// Result returned by <see cref="ISliceGcodeImportService.ImportAsync"/>.

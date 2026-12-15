@@ -429,8 +429,12 @@ These tests prove native guards and typed synthetic shared-contract behavior,
 - Only actionable outcomes show a notice: **rejected**, **unsupported**,
   **error**, or an **unknown outcome** the user must check on the printer.
 - The access-lifecycle modifier belongs on the **detail host**, not a pager
-  child. It fences server generation, signed-in user, per-server preference,
-  readiness and Queue.Start permission. Leaving the detail or losing authority
+  child. It fences server generation, active signed-in user and readiness.
+  Live commands, including transient Z adjustment, do not require Queue.Start.
+  The persistent calibration workflow separately checks `queue:start` or
+  `farm_admin` at entry, review and dispatch. Losing that permission invalidates
+  the calibration review without canceling unrelated live commands (#4068).
+  Leaving the detail or losing session authority
   invalidates observation and fences late results. Benign printer-state churn does not
   cancel work. Going offline or entering an unsafe state blocks new actions but
   preserves the in-flight response and single-flight slot: a rejection remains

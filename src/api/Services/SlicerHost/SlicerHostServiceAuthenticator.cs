@@ -1,6 +1,5 @@
 ﻿using System.Security.Cryptography;
 using System.Text;
-using Farm.Infrastructure;
 using Farm.Slicer.Module.Services.Configuration;
 using Microsoft.Extensions.Primitives;
 

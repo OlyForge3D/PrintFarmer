@@ -1,7 +1,6 @@
 ﻿using Farm.Web.Api.Health;
 using Farm.Web.Api.Infrastructure;
 using Farm.Web.Api.Startup;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;

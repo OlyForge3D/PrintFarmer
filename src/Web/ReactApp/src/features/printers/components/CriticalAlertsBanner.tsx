@@ -12,15 +12,13 @@
 
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { AlertIcon, WrenchIcon, GearIcon, CloudDownloadIcon } from '@/common/components/icons/MdiIcons';
+import { AlertIcon, WrenchIcon, GearIcon } from '@/common/components/icons/MdiIcons';
 import { Button } from '@/common/components/ui';
 import { useMaintenanceAlerts } from '@/features/maintenance/hooks/useMaintenanceAlerts';
 import { useMaintenanceComponents } from '@/features/maintenance/hooks/useMaintenanceComponents';
 import { useAuth } from '@/features/auth/hooks/useAuth';
+import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '@/services/api';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { usePrinterSummary } from '@/common/hooks/useApi';
-import { usePrinterStatusUpdates } from '@/common/hooks/useSignalR';
 import { toast } from 'sonner';
 
 interface AlertItem {
@@ -29,12 +27,8 @@ interface AlertItem {
   persistDismissal?: boolean;
   icon: React.ReactNode;
   message: string;
-  /** Navigation link — mutually exclusive with onAction */
+  /** Navigation link for the alert. */
   link?: string;
-  /** Inline action — mutually exclusive with link */
-  onAction?: () => void;
-  actionLabel?: string;
-  actionPending?: boolean;
   severity: 'critical' | 'warning' | 'info';
 }
 
@@ -85,16 +79,6 @@ function AlertStrip({ item, storageKey, onDismiss }: {
       ) : (
         <span className="flex-1 text-sm font-medium">{item.message}</span>
       )}
-      {item.onAction && (
-        <Button
-          variant="unstyled"
-          onClick={item.onAction}
-          disabled={item.actionPending}
-          className="text-xs px-2.5 py-1 rounded-md bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/30 text-blue-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          {item.actionLabel ?? 'Apply'}
-        </Button>
-      )}
       <Button
         variant="unstyled"
         onClick={dismiss}
@@ -115,28 +99,6 @@ export function CriticalAlertsBanner() {
   const isAdmin = hasPermission('background_services', 'admin');
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const storagePrefix = user?.id ? `dashboard-alert-dismissal:${user.id}:` : undefined;
-  const { data: summaries, error: summariesError, isFetching: summariesFetching } = usePrinterSummary();
-  const { printerStatuses } = usePrinterStatusUpdates();
-  const printers = React.useMemo(
-    () => summaries?.map(summary => {
-      const status = printerStatuses.get(summary.id);
-      return status ? { ...summary, isOnline: status.isOnline, state: status.state } : summary;
-    }),
-    [summaries, printerStatuses]
-  );
-  const queryClient = useQueryClient();
-
-  const applyAllTemplatesMutation = useMutation({
-    mutationFn: () => apiClient.applyAllModelTemplates(),
-    onSuccess: (result) => {
-      toast.success(`Configuration updated for ${result.updated} printer${result.updated !== 1 ? 's' : ''}`);
-      queryClient.invalidateQueries({ queryKey: ['printers'] });
-    },
-    onError: () => {
-      toast.error('Failed to apply configuration updates');
-    },
-  });
-
   const { data: servicesSummary } = useQuery({
     queryKey: ['background-services-summary'],
     queryFn: () => apiClient.getBackgroundServicesSummary(),
@@ -147,22 +109,16 @@ export function CriticalAlertsBanner() {
   const criticalAlerts = alerts.filter(
     (a) => a.status === 'Active' && (a.severity === 1 || a.severity === 2)
   );
-  const printersWithUpdates = (printers ?? []).filter(p => p.hasCatalogUpdate);
-
   useEffect(() => {
     if (!storagePrefix) return;
     try {
       if (!alertsLoading && !alertsError && criticalAlerts.length === 0) {
         localStorage.removeItem(`${storagePrefix}maintenance-overdue`);
       }
-      // The summary endpoint also returns [] during transient startup/database failures.
-      if (summaries && summaries.length > 0 && !summariesError && !summariesFetching && printersWithUpdates.length === 0) {
-        localStorage.removeItem(`${storagePrefix}catalog-updates`);
-      }
     } catch (error) {
       console.warn('Failed to clear dashboard alert dismissals', error);
     }
-  }, [alertsLoading, alertsError, criticalAlerts.length, summaries, summariesError, summariesFetching, printersWithUpdates.length, storagePrefix]);
+  }, [alertsLoading, alertsError, criticalAlerts.length, storagePrefix]);
 
   if (alertsLoading || componentsLoading) return null;
 
@@ -201,21 +157,6 @@ export function CriticalAlertsBanner() {
       message: `${servicesSummary.servicesWithErrors} background service${servicesSummary.servicesWithErrors !== 1 ? 's' : ''} with errors`,
       link: '/admin/workers',
       severity: 'warning',
-    });
-  }
-
-  // Catalog template updates pending
-  if (printersWithUpdates.length > 0) {
-    items.push({
-      id: 'catalog-updates',
-      fingerprint: JSON.stringify(printersWithUpdates.map(p => [p.id, p.catalogUpdateRevision]).sort()),
-      persistDismissal: printersWithUpdates.every(p => Boolean(p.catalogUpdateRevision)),
-      icon: <CloudDownloadIcon className="h-4 w-4" />,
-      message: `${printersWithUpdates.length} printer${printersWithUpdates.length !== 1 ? 's have' : ' has'} a configuration update available`,
-      onAction: () => applyAllTemplatesMutation.mutate(),
-      actionLabel: applyAllTemplatesMutation.isPending ? 'Applying…' : 'Apply All',
-      actionPending: applyAllTemplatesMutation.isPending,
-      severity: 'info',
     });
   }
 

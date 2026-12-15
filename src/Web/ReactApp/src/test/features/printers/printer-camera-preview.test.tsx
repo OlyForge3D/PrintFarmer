@@ -226,9 +226,11 @@ describe('PrinterCameraPreview', () => {
     setPreviewIntersecting(true);
     await screen.findByAltText('Protected Cam live camera feed');
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    // At most one on-demand fallback request while connecting; it is cancelled once frames arrive.
-    expect(getSnapshotPreviewMock.mock.calls.length).toBeLessThanOrEqual(1);
-    for (const [, signal] of getSnapshotPreviewMock.mock.calls) expect((signal as AbortSignal).aborted).toBe(true);
+    // The live image can commit before the snapshot effect cleans up its request.
+    await waitFor(() => {
+      expect(getSnapshotPreviewMock.mock.calls.length).toBeLessThanOrEqual(1);
+      for (const [, signal] of getSnapshotPreviewMock.mock.calls) expect(signal?.aborted).toBe(true);
+    });
 
     setPreviewIntersecting(false);
     expect(signals[0].aborted).toBe(true);

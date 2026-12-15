@@ -162,6 +162,14 @@
       .workspace, .phone .workspace { grid-template-columns: minmax(0, 1fr); gap: 24px; }
       .notes { max-width: 70ch; }
     }
+    @media (width < 48rem) {
+      .number-container { height: 44px; margin: 4px 0; }
+      .number-field, input[type="range"] { height: 44px; }
+      .number-field input { height: 100%; }
+      .reset-control, .step-control { width: 44px; height: 44px; }
+      .output-values, .output-top { gap: 8px; }
+      .slider-line { margin-top: 8px; }
+    }
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
   </style>
 </head>

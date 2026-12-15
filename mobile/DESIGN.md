@@ -83,10 +83,9 @@ the keyboard, and keep interactive targets at least 44 by 44 points. The
 printer card changes its horizontal layout to vertical at accessibility
 sizes and uses `ViewThatFits` where content may not fit. Preserve usable
 large text, long content and distinct loading, offline and stale states.
-**Incumbent limitation:** `PrinterCardView.swift` caps its rendered Dynamic
-Type size at `.xxxLarge` when an accessibility size is requested. The
-vertical layout does not establish support for larger accessibility text
-sizes; this document does not certify that support.
+`PrinterCardView.swift` no longer caps its rendered Dynamic Type size, so
+accessibility sizes render at the requested size; this document does not
+certify every printer-card state at those sizes.
 
 The product defines Farm, Queue and Filament as the three core destinations,
 with Scan as an action, not a fourth tab. Regular-width iPad uses a sidebar;
@@ -97,8 +96,8 @@ navigation and gestures rather than introducing a web-style shell.
 ## Elevation & Depth
 
 Cards use adaptive surfaces and borders. The Scan control in `ContentView`
-uses a black shadow at 0.2 opacity, radius 8 and vertical offset 4 points;
-this is an observed component treatment, not a global shadow scale.
+is a flat `pfButtonPrimary` capsule with no shadow; there is no global shadow
+scale.
 Prefer system materials for native bars and sheets.
 
 ## Shapes

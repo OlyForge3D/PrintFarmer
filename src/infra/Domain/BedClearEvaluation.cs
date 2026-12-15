@@ -22,6 +22,12 @@ public enum BedClearEvaluationState
     Complete
 }
 
+public static class BedClearEvaluationReasons
+{
+    /// <summary>The printer had no linked camera, so the confirmation is recorded without capture.</summary>
+    public const string NoCameraAttached = "no_camera_attached";
+}
+
 /// <summary>
 /// Shadow-mode detector evidence captured for one operator bed-clear acknowledgement.
 /// A sample is not a trusted reference until a different operator independently labels it Clear.
@@ -45,6 +51,18 @@ public sealed class BedClearEvaluation
     public string AcknowledgedBySubject { get; set; } = string.Empty;
 
     public DateTime AcknowledgedAtUtc { get; set; }
+
+    /// <summary>
+    /// True when an operator confirmed the printer's bed is physically clear. Only these rows can
+    /// authorize dispatching a printer whose telemetry still reports <c>Complete</c>.
+    /// </summary>
+    public bool ConfirmsPrinterBedClear { get; set; }
+
+    /// <summary>
+    /// The printer's latest terminal print when the confirmation was recorded, or
+    /// <see langword="null"/> when none was known. A newer terminal print invalidates it.
+    /// </summary>
+    public Guid? ConfirmedAfterPrintJobId { get; set; }
 
     [MaxLength(500)]
     public string? ImageFilePath { get; set; }

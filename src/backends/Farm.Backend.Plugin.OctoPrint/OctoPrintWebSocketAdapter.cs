@@ -262,6 +262,8 @@ public sealed class OctoPrintWebSocketAdapter(
                 Y: status.Y,
                 Z: status.Z,
                 HotendTemp: status.HotendTemp,
+                HotendObservedAtUtc: PrinterSensorNormalizer.MeasurementTime(status.Sensors, "tool0", status.HotendTemp),
+                BedObservedAtUtc: PrinterSensorNormalizer.MeasurementTime(status.Sensors, "bed", status.BedTemp),
                 BedTemp: status.BedTemp,
                 HotendTarget: status.HotendTarget,
                 BedTarget: status.BedTarget,
@@ -291,6 +293,8 @@ public sealed class OctoPrintWebSocketAdapter(
                 Y: status.Y,
                 Z: status.Z,
                 HotendTemp: status.HotendTemp,
+                HotendObservedAtUtc: cacheUpdate.HotendObservedAtUtc,
+                BedObservedAtUtc: cacheUpdate.BedObservedAtUtc,
                 BedTemp: status.BedTemp,
                 HotendTarget: status.HotendTarget,
                 BedTarget: status.BedTarget,
@@ -385,6 +389,7 @@ public sealed class OctoPrintWebSocketAdapter(
             }
 
             OctoPrintPrinterState? printerState = await _octoPrintClient.GetPrinterStateAsync(_printer.ServerUrl, _printer.Credential);
+            DateTime temperatureObservedAtUtc = DateTime.UtcNow;
             OctoPrintJobStatus? jobStatus = await _octoPrintClient.GetJobStatusAsync(_printer.ServerUrl, _printer.Credential);
 
             if (printerState == null || jobStatus == null)
@@ -406,7 +411,7 @@ public sealed class OctoPrintWebSocketAdapter(
                 "OctoPrint HTTP Fallback {PrinterId}: Got status - Online={IsOnline}, State={CurrentState}, Progress={Progress}, JobName={JobName}",
                 _printerId, isOnline, currentState, currentProgress, jobStatus.Filename);
 
-            IReadOnlyList<PrinterSensorDto> sensors = OctoPrintSensorMapper.Map(printerState.Temperatures);
+            IReadOnlyList<PrinterSensorDto> sensors = OctoPrintSensorMapper.Map(printerState.Temperatures, temperatureObservedAtUtc);
 
             return new OctoPrintStatusData
             {
@@ -558,36 +563,6 @@ public sealed class OctoPrintWebSocketAdapter(
                 z = zProp.GetDouble();
             }
 
-            double? hotendTemp = null, bedTemp = null, hotendTarget = null, bedTarget = null;
-            if (currentObj.TryGetProperty("temperature", out JsonElement tempProp))
-            {
-                if (tempProp.TryGetProperty("tool0", out JsonElement tool0) && tool0.ValueKind != JsonValueKind.Null)
-                {
-                    if (tool0.TryGetProperty("actual", out JsonElement actual))
-                    {
-                        hotendTemp = actual.GetDouble();
-                    }
-
-                    if (tool0.TryGetProperty("target", out JsonElement target))
-                    {
-                        hotendTarget = target.GetDouble();
-                    }
-                }
-
-                if (tempProp.TryGetProperty("bed", out JsonElement bed) && bed.ValueKind != JsonValueKind.Null)
-                {
-                    if (bed.TryGetProperty("actual", out JsonElement actual))
-                    {
-                        bedTemp = actual.GetDouble();
-                    }
-
-                    if (bed.TryGetProperty("target", out JsonElement target))
-                    {
-                        bedTarget = target.GetDouble();
-                    }
-                }
-            }
-
             // OctoPrint pushes temperature samples in the "temps" history array (latest last);
             // an object-shaped "temperature" block is also accepted. Frames without samples
             // leave Sensors null so the previous snapshot is kept.
@@ -595,20 +570,20 @@ public sealed class OctoPrintWebSocketAdapter(
             if (currentObj.TryGetProperty("temps", out JsonElement temps) &&
                 temps.ValueKind == JsonValueKind.Array && temps.GetArrayLength() > 0)
             {
-                sensors = OctoPrintSensorMapper.Map(temps[temps.GetArrayLength() - 1]);
+                JsonElement sample = temps[temps.GetArrayLength() - 1];
+
+                // OctoPrint can retransmit a history sample. Its Unix time, not the
+                // enclosing progress frame's arrival, identifies the observation.
+                DateTime? sampledAt = sample.ValueKind == JsonValueKind.Object && sample.TryGetProperty("time", out JsonElement time)
+                    && time.ValueKind == JsonValueKind.Number && time.TryGetDouble(out double seconds)
+                    && seconds is >= 0 and < 253402300800
+                    ? DateTimeOffset.FromUnixTimeMilliseconds((long)(seconds * 1000)).UtcDateTime : null;
+                sensors = OctoPrintSensorMapper.Map(sample, sampledAt);
             }
             else if (currentObj.TryGetProperty("temperature", out JsonElement temperatureBlock) &&
                 temperatureBlock.ValueKind == JsonValueKind.Object)
             {
-                sensors = OctoPrintSensorMapper.Map(temperatureBlock);
-            }
-
-            if (sensors is not null && !currentObj.TryGetProperty("temperature", out _))
-            {
-                hotendTemp = OctoPrintSensorMapper.Reading(sensors, "tool0", PrinterSensorQuantity.Temperature);
-                hotendTarget = OctoPrintSensorMapper.Reading(sensors, "tool0", PrinterSensorQuantity.TargetTemperature);
-                bedTemp = OctoPrintSensorMapper.Reading(sensors, "bed", PrinterSensorQuantity.Temperature);
-                bedTarget = OctoPrintSensorMapper.Reading(sensors, "bed", PrinterSensorQuantity.TargetTemperature);
+                sensors = OctoPrintSensorMapper.Map(temperatureBlock, DateTime.UtcNow);
             }
 
             double? printTimeLeft = null;
@@ -627,10 +602,10 @@ public sealed class OctoPrintWebSocketAdapter(
                 Progress = progress,
                 JobName = jobName,
                 Z = z,
-                HotendTemp = hotendTemp,
-                BedTemp = bedTemp,
-                HotendTarget = hotendTarget,
-                BedTarget = bedTarget,
+                HotendTemp = OctoPrintSensorMapper.Reading(sensors, "tool0", PrinterSensorQuantity.Temperature),
+                BedTemp = OctoPrintSensorMapper.Reading(sensors, "bed", PrinterSensorQuantity.Temperature),
+                HotendTarget = OctoPrintSensorMapper.Reading(sensors, "tool0", PrinterSensorQuantity.TargetTemperature),
+                BedTarget = OctoPrintSensorMapper.Reading(sensors, "bed", PrinterSensorQuantity.TargetTemperature),
                 PrintTimeLeftSeconds = printTimeLeft,
                 Sensors = sensors,
             };

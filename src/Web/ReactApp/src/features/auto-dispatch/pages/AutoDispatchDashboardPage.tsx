@@ -388,6 +388,7 @@ export function AutoDispatchDashboardPage() {
                   onPreClear={handlePreClear}
                   isPending={
                     readyFlow.confirmation.isPending ||
+                    readyFlow.markBedClear.isPending ||
                     skipMutation.isPending ||
                     cancelMutation.isPending ||
                     setEnabledMutation.isPending ||

@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
-using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
@@ -44,7 +43,8 @@ namespace Farm.Web.Api.Tests.Startup;
 /// <para>
 /// Each line records independent authorization views. The first bracket is declared endpoint
 /// metadata only: <see cref="IAllowAnonymous"/>, <see cref="IAuthorizeData"/>, and
-/// <see cref="IPermissionMetadata"/>, falling back to the configured fallback policy's requirement
+/// <see cref="IPermissionMetadata"/> and exchange-only <see cref="OperatorControlAttribute"/> grants,
+/// falling back to the configured fallback policy's requirement
 /// types. The second bracket (<c>[effective=...]</c>, issue #2831) is the policy the authorization
 /// middleware actually evaluates, with named, default, and fallback policies resolved to their
 /// requirements and configuration (see <see cref="BuildEffectiveAuthorizationAsync"/>), so
@@ -808,6 +808,8 @@ public sealed class RouteTableSnapshotTests
                         data.GetRequirements().Any()
                         ? $"permission={permission.Permission}"
                         : $"catalog-permission={permission.Permission}"))
+            .Concat(metadata.GetOrderedMetadata<OperatorControlAttribute>()
+                .Select(control => $"exchange-permission={control.KeyPermission}"))
             .ToArray();
 
         if (requirements.Length > 0)

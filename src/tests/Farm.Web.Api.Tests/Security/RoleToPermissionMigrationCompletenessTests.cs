@@ -1,6 +1,5 @@
 ﻿using System.Reflection;
 using Farm.Infrastructure.Security;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
 
 namespace Farm.Web.Api.Tests.Security;

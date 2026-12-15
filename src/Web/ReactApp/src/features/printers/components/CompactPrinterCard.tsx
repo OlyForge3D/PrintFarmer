@@ -1,600 +1,202 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { PanelRightOpen, Zap } from 'lucide-react';
-import {
-  HistoryIcon,
-  FileIcon,
-  EditIcon,
-  CameraIcon,
-  ExternalLinkIcon,
-  TagIcon,
-} from '@/common/components/icons/MdiIcons';
-import { Button, TagChip } from '@/common/components/ui';
-import { PrinterHistoryModal } from '@/features/printers/components/PrinterHistoryModal';
-import { PrinterFilesModal } from '@/features/printers/components/PrinterFilesModal';
-import { PrintProgressBar } from '@/features/printers/components/PrintProgressBar';
-import { PrinterImage } from '@/common/components/PrinterImage';
-import { FailureDetectionBadge } from '@/features/printers/components/FailureDetectionBadge';
-import { FailureDetectionMonitoringBadge } from '@/features/printers/components/FailureDetectionMonitoringBadge';
-import { FailureDetectionMonitoringSummary } from '@/features/printers/components/FailureDetectionMonitoringSummary';
-import { PrinterTroubleshootingButton } from '@/features/printers/components/PrinterTroubleshootingButton';
-import { PrinterServiceStatus } from '@/features/printers/components/PrinterServiceStatus';
-import { PrinterCameraPreview } from '@/features/printers/components/PrinterCameraPreview';
-import { EstimatedCompletionBadge } from '@/features/printers/components/EstimatedCompletionBadge';
-import type { Printer, PrinterBackendCapabilitiesDto, MmuGate } from '@/types/api';
-import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
-import { useAutoDispatchStatus, useSetAutoDispatchEnabled } from '@/features/printers/hooks/useAutoDispatch';
-import { useFailureDetectionAlert } from '@/features/printers/hooks/useFailureDetectionAlert';
-import { usePrinterFailureDetectionStatus } from '@/features/printers/hooks/usePrinterFailureDetectionStatus';
-import { useFailureDetectionPollingEnabled } from '@/features/printers/hooks/useFailureDetectionPolling';
-import { usePrinterTagsFromFleet } from '@/features/printers/hooks/usePrinterTagsFleet';
-import { useQueueSummaryFromFleet } from '@/features/printers/hooks/useQueueSummariesFleet';
-import { BedClearBanner } from '@/features/printers/components/BedClearBanner';
+import { memo, useRef, useState } from 'react';
+import { Link } from 'react-router';
+import { Camera, Zap } from 'lucide-react';
+import clsx from 'clsx';
 import { toast } from 'sonner';
-import {
-  canOpenFiles,
-  canOpenHistory,
-  backendSupportsHistory,
-  getPrinterSupport,
-} from '@/features/printers/utils/printerSupport';
-import { getStatusHeaderClassName } from '@/features/printers/utils/statusColors';
-import { TaggingModal } from '@/components/TaggingModal';
-import { getPrinterDisplayState, requiresBedClearConfirmation } from '@/common/utils/printerStateDisplay';
-import { areCompactPrinterCardPropsEqual } from '@/features/printers/utils/compactPrinterCardMemo';
-import { isSafeHttpUrl, isBrowserReachableUrl, toSafeHref } from '@/common/utils/validation';
+import { PrinterImage } from '@/common/components/PrinterImage';
+import { Button } from '@/common/components/ui';
+import { useAuth } from '@/features/auth/hooks/useAuth';
+import { useStuckDispatchClaim } from '@/features/queue/hooks/useDispatchReconciliation';
+import { useAutoDispatchStatus, useSetAutoDispatchEnabled } from '../hooks/useAutoDispatch';
+import { useBedClearReadyFlow } from '../hooks/useBedClearReadyFlow';
+import { useClock } from '../hooks/useClock';
+import { useFailureDetectionAlert } from '../hooks/useFailureDetectionAlert';
+import { useFailureDetectionPollingEnabled } from '../hooks/useFailureDetectionPolling';
+import { usePrinterFailureDetectionStatus } from '../hooks/usePrinterFailureDetectionStatus';
+import { usePrinterMenuActions } from '../hooks/usePrinterMenuActions';
+import { useQueueSummaryFromFleet } from '../hooks/useQueueSummariesFleet';
+import { areCompactPrinterCardPropsEqual, type CompactPrinterCardMemoProps } from '../utils/compactPrinterCardMemo';
+import { formatClockTime, formatEta, formatTimeLeft, getBedClearJobProgress, getProgressPercent, getReportedLayers, getSecondsLeft } from '../utils/printJobFormat';
+import { getPrinterCardState } from '../utils/printerCardState';
+import { getOtherNozzleTemperatures, getPrinterTemperatureTelemetry, getTemperaturePlaceholders } from '../utils/printerTemperatureTelemetry';
+import { DispatchRecoveryControl } from './DispatchRecoveryBanner';
+import { FailureDetectionMonitoringBadge } from './FailureDetectionMonitoringBadge';
+import { FilamentOverrideModal } from './FilamentOverrideModal';
+import { PrinterCameraPreview } from './PrinterCameraPreview';
+import { PrinterFilamentSummary } from './PrinterFilamentSummary';
+import { PrinterJobThumbnail } from './PrinterJobThumbnail';
+import { PrinterOverflowMenu } from './PrinterOverflowMenu';
+import { PrinterTroubleshootingModal } from './PrinterTroubleshootingButton';
+import { TemperatureArcGauge } from './TemperatureArcGauge';
 
-interface CompactPrinterCardProps {
-  printer: Printer | PrinterDisplay;
-  backendCapabilities?: PrinterBackendCapabilitiesDto;
-  /** Receives the printer ID so parents can pass one stable callback for all cards */
-  onExpand: (printerId: string) => void;
-  onEdit?: (printer: Printer) => void;
-  onToggleEnabled?: (printer: Printer) => void | Promise<void>;
-}
+type Slot = 'resolve' | 'service' | 'troubleshoot' | 'review' | 'bed' | 'filament';
+const actionLabels = { service: 'Return to service', troubleshoot: 'Troubleshoot', review: 'Review detection', bed: 'Mark bed clear' };
 
-function MmuGateDot({ isLoaded, color, tooltip }: { isLoaded: boolean; color: string; tooltip: string }) {
-  const ref = useRef<HTMLSpanElement>(null);
-
-  useEffect(() => {
-    if (!ref.current) return;
-    ref.current.style.backgroundColor = isLoaded ? color : 'transparent';
-    ref.current.style.borderStyle = isLoaded ? 'solid' : 'dashed';
-    ref.current.style.opacity = isLoaded ? '1' : '0.4';
-  }, [color, isLoaded]);
-
-  return (
-    <span
-      ref={ref}
-      className="w-3.5 h-3.5 rounded-full border border-white/20 shrink-0"
-      title={tooltip}
-      aria-label={tooltip}
-    />
-  );
-}
-
-// Memoized: with stable callbacks and structural sharing upstream, a card only
-// re-renders when its own printer's data actually changed.
-export const CompactPrinterCard = React.memo(function CompactPrinterCard({
-  printer: printerProp,
-  backendCapabilities,
-  onExpand,
-  onEdit,
-  onToggleEnabled,
-}: CompactPrinterCardProps) {
-  // Merge with realtime SignalR updates
-  const printer = printerProp; // printerProp already includes display data
-  const browserUrl = printer.frontendUrl && isBrowserReachableUrl(printer.frontendUrl)
-    ? toSafeHref(printer.frontendUrl)
-    : undefined;
-  // Syntactically safe but known-unreachable from the browser (e.g. TestEmulator's
-  // internal `testemulator-<guid>` hostname, #1546) — distinct from "no URL at all"
-  // so the disabled action can explain *why* instead of just saying "unavailable".
-  const isInternalOnlyBrowserUrl = !!printer.frontendUrl
-    && isSafeHttpUrl(printer.frontendUrl)
-    && !isBrowserReachableUrl(printer.frontendUrl);
-  const [showCamera, setShowCamera] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
-  const [showFiles, setShowFiles] = useState(false);
-  const [showTagModal, setShowTagModal] = useState(false);
-  const collapsedProgressRef = useRef<HTMLDivElement>(null);
-
-  const { event: recentFailure, recentEvents = [] } = useFailureDetectionAlert(printer.id);
-  // Polling for the shared failure-detection status query is controlled once
-  // at the fleet level (`FailureDetectionPollingProvider` in `PrintersPage`),
-  // not per-card from just this printer's own `obicoEnabled` flag (#1146
-  // item 3) — every card in the grid shares the same enabled decision.
-  const failureDetectionPollingEnabled = useFailureDetectionPollingEnabled();
-  const { printerStatus: failureDetectionStatus } = usePrinterFailureDetectionStatus(
-    printer.id,
-    failureDetectionPollingEnabled
-  );
-  // Batched fleet tag read (#1146 item 1): shares one `GET /api/tags/objects`
-  // request across every card instead of this card issuing its own
-  // `GET /api/tags/object/{id}` call. `isPending` is threaded into
-  // `TaggingModal` as `tagsLoading` — this card renders `TaggingModal`
-  // unconditionally (only `isOpen` toggles), so the modal can mount before
-  // this fleet query has hydrated and must know not to seed its selection
-  // (or allow Save) from an unresolved, possibly-empty tag list.
-  const { data: printerTags = [], isPending: printerTagsLoading } = usePrinterTagsFromFleet(printer.id);
-
-  // Auto-dispatch opt-in status
-  const { data: autoDispatchStatus } = useAutoDispatchStatus(printer.id);
-  const setAutoDispatchEnabled = useSetAutoDispatchEnabled();
-
-  const handleAutoDispatchToggle = async () => {
-    const newEnabled = !(autoDispatchStatus?.enabled ?? false);
+export const CompactPrinterCard = memo(function CompactPrinterCard({
+  printer, backendCapabilities, onOpenFocus, onEdit, onToggleEnabled,
+}: CompactPrinterCardMemoProps) {
+  const { hasPermission } = useAuth();
+  const canConfirmBed = hasPermission('queue', 'acknowledge-bed-clear') && hasPermission('queue', 'start');
+  const canChangeDispatch = hasPermission('dispatch-settings', 'manage');
+  const { data: dispatch } = useAutoDispatchStatus(printer.id);
+  const setDispatch = useSetAutoDispatchEnabled();
+  const ready = useBedClearReadyFlow(printer.id);
+  const claim = useStuckDispatchClaim(printer.id, dispatch?.state);
+  const { data: queue } = useQueueSummaryFromFleet(printer.id);
+  const { event, recentEvents } = useFailureDetectionAlert(printer.id);
+  const polling = useFailureDetectionPollingEnabled();
+  const { printerStatus: monitoring } = usePrinterFailureDetectionStatus(printer.id, polling);
+  const menu = usePrinterMenuActions({ printer, backendCapabilities, onEdit, onToggleEnabled });
+  const [camera, setCamera] = useState(false);
+  const [review, setReview] = useState(false);
+  const [troubleshoot, setTroubleshoot] = useState(false);
+  const state = getPrinterCardState({ state: printer.state, isOnline: printer.isOnline, isEnabled: printer.isEnabled, autoDispatchStatus: dispatch });
+  const offline = state.kind === 'offline';
+  const disabled = state.kind === 'out-of-service';
+  const live = !offline && !disabled;
+  const printing = state.kind === 'printing';
+  const complete = state.kind === 'pending-ready';
+  const activelyPrinting = live && printer.state?.toLowerCase() === 'printing';
+  const effectiveMonitoring = !activelyPrinting && monitoring?.state === 'monitoring' ? undefined : monitoring;
+  const now = useClock(live);
+  const gauges = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
+  const otherNozzles = live && !camera ? getOtherNozzleTemperatures(printer, now) : [];
+  const progress = complete ? getBedClearJobProgress(printer.state, printer.progress) : printing ? getProgressPercent(printer.progress) : null;
+  const layers = printing ? getReportedLayers(printer.currentLayer, printer.totalLayers) : null;
+  const position = [layers && `Layer ${layers.current}/${layers.total}`, progress !== null && `${Math.round(progress)}%`].filter(Boolean).join(' · ');
+  const seconds = printing ? getSecondsLeft(printer.printTimeLeftSeconds, printer.estimatedCompletionTimeUtc, now) : null;
+  const left = seconds !== null ? formatTimeLeft(seconds) : null;
+  const eta = printing ? formatEta(printer.estimatedCompletionTimeUtc, seconds, now) : null;
+  const disconnected = offline ? formatClockTime(printer.lastDisconnectedUtc, now) : null;
+  const file = printer.fileName || printer.jobName;
+  const queueCount = (queue?.printingCount ?? 0) + (queue?.queuedCount ?? 0);
+  const title = printing || complete ? file || 'File name unavailable'
+    : disabled ? 'Out of service' : offline ? 'Live status unavailable' : state.isFault ? state.label : 'No active print';
+  const ended = /^completed?$/i.test(printer.state ?? '') ? 'Print complete' : /^cancell?ed$/i.test(printer.state ?? '') ? 'Print cancelled' : null;
+  const subtitle = printing ? position : complete ? [ended, position].filter(Boolean).join(' · ')
+    : disabled ? 'Deliberately removed from fleet work' : offline ? file && `Last known: ${file}`
+    : state.isFault ? 'Printer needs attention' : state.label === 'Idle' || state.label === 'Ready' ? 'Ready for the next job' : state.label;
+  const detail = disabled ? 'Not monitored' : offline ? disconnected && `Offline since ${disconnected}`
+    : complete ? `Bed not cleared${dispatch?.queueDepth ? ` · ${dispatch.queueDepth} queued` : ''}` : null;
+  const cameraAvailable = live && !!(printer.cameraStreamUrl || printer.cameraSnapshotUrl);
+  const slot: Slot = claim ? 'resolve' : disabled ? 'service' : offline || state.isFault ? 'troubleshoot'
+    : event || monitoring?.state === 'misconfigured' ? 'review' : complete ? 'bed' : 'filament';
+  if (troubleshoot && slot !== 'troubleshoot') setTroubleshoot(false);
+  const [held, setHeld] = useState<Slot | null>(null);
+  const dwell = useRef({ pointer: false, focus: false });
+  const shown = held ?? slot;
+  const frozen = shown !== slot ? `Printer status changed to ${state.label}. Leave this action to update it.` : undefined;
+  function hold(source: 'pointer' | 'focus', active: boolean) {
+    dwell.current[source] = active;
+    if (active) setHeld(old => old ?? slot);
+    else if (!dwell.current.pointer && !dwell.current.focus) setHeld(null);
+  }
+  async function toggleDispatch() {
+    if (!live || !canChangeDispatch || setDispatch.isPending || !dispatch?.dispatchStateETag || !dispatch.printerETag) return;
     try {
-      if (!autoDispatchStatus?.dispatchStateETag || !autoDispatchStatus.printerETag) {
-        throw new Error('Refresh the printer before changing auto-dispatch.');
-      }
-      await setAutoDispatchEnabled.mutateAsync({
-        printerId: printer.id,
-        enabled: newEnabled,
-        dispatchStateETag: autoDispatchStatus.dispatchStateETag,
-        printerETag: autoDispatchStatus.printerETag,
-      });
-      toast.success(newEnabled ? 'Auto-dispatch enabled' : 'Auto-dispatch disabled');
-    } catch {
-      toast.error('Failed to toggle auto-dispatch');
-    }
-  };
-
-  // Use printer data directly (already contains merged realtime status from API)
-  const isOnline = printer.isOnline ?? false;
-  const isEnabled = printer.isEnabled ?? true;
-  const state = printer.state ?? 'Unknown';
-  const isPrinting = state.toLowerCase().includes('printing');
-  const isPaused = state.toLowerCase().includes('paused');
-  const isShutdown = state.toLowerCase().includes('shutdown') || state.toLowerCase().includes('error');
-  const isPendingReady = requiresBedClearConfirmation(autoDispatchStatus, state);
-  const statusLabel = getPrinterDisplayState({
-    printerState: state,
-    autoDispatchState: autoDispatchStatus?.state,
-    autoDispatchStatus,
-    isOnline,
-  });
-  // Batched fleet queue-summary read (#1146 item 9): replaces the per-card
-  // `useJobQueue(printer.id)` poll. Printers with no active job are simply
-  // absent from the fleet response, so "no summary" already means "nothing
-  // to show" — no extra staleness gating is needed to avoid a stray label.
-  const { data: queueSummary } = useQueueSummaryFromFleet(printer.id);
-  const totalActiveQueueJobs = queueSummary
-    ? queueSummary.queuedCount + queueSummary.printingCount
-    : 0;
-  // "X of Y" is derived *only* from the authoritative fleet summary total
-  // (Dallas item-9 decision), matching origin/development's pre-fleet
-  // behavior: the backend counts a printer's not-yet-dispatched queued jobs
-  // as "active" even while it reports Idle (e.g. blocked on a bed-clear
-  // confirmation) or Offline, and that queue depth is genuinely useful
-  // information for those printers too. Reintroducing an
-  // `isOnline && (isPrinting || isPaused)` display gate here was the
-  // regression: it suppressed the label for legitimately-queued idle/offline
-  // printers that the pre-fleet UI always showed it for.
-  const queueLabel = totalActiveQueueJobs > 1
-    ? `${queueSummary?.printingPosition ?? 1} of ${totalActiveQueueJobs}`
-    : undefined;
-
-  const support = getPrinterSupport(backendCapabilities, {
-    supportsHistory: backendSupportsHistory(printer.backend),
-  });
-
-  const canOpenFilesNow = canOpenFiles({ isOnline, isEnabled, support });
-  const canOpenHistoryNow = canOpenHistory({ isOnline, isEnabled, support });
-  // Check if this printer has a camera source available for preview.
-  const cameraSnapshotUrl = printer.cameraSnapshotUrl;
-  const cameraStreamUrl = printer.cameraStreamUrl;
-  const hasCameraUrls = !!(cameraSnapshotUrl || cameraStreamUrl);
-
-  const headerClassName = getStatusHeaderClassName({ state, isOnline, isPrinting, isPaused, isShutdown });
-
+      await setDispatch.mutateAsync({ printerId: printer.id, enabled: !dispatch.enabled,
+        dispatchStateETag: dispatch.dispatchStateETag, printerETag: dispatch.printerETag });
+      toast.success(dispatch.enabled ? 'Auto-dispatch disabled' : 'Auto-dispatch enabled');
+    } catch { toast.error('Failed to toggle auto-dispatch'); }
+  }
+  function invokeAction() {
+    if (frozen) return;
+    if (shown === 'service') void menu.toggleService?.();
+    if (shown === 'troubleshoot') setTroubleshoot(true);
+    if (shown === 'review') setReview(true);
+    if (shown === 'bed' && canConfirmBed && dispatch) void ready.confirmReady(dispatch, printer.name).catch(() => { /* Mutation reports the typed error. */ });
+  }
+  const cameraReadout = live ? [
+    position, left, ...gauges.filter(g => g.kind !== 'Chamber' && g.current !== null && g.state !== 'stale')
+      .map(g => `${g.label} ${Math.round(g.current!)}°`),
+  ].filter(Boolean).join(' · ') : '';
   return (
-    <article
-      data-pf-card
-      className="group relative rounded-lg border border-white/10 bg-pf-card shadow-lg w-full transition-all duration-200 hover:-translate-y-0.5 hover:border-pf-accent/40 hover:shadow-2xl motion-reduce:transition-none motion-reduce:hover:-translate-y-0"
-      style={{ transform: 'translateZ(0)' }}
-    >
-      {/* Bed clear banner — overlay on top of card */}
-      {autoDispatchStatus && isPendingReady && (
-        <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-black/75">
-          <div className="w-[90%]">
-            <BedClearBanner
-              printerId={printer.id}
-              printerName={printer.name}
-              autoDispatchStatus={autoDispatchStatus}
-              printerState={state}
-            />
+    <article data-pf-card data-card-state={state.kind} className={clsx(
+      'relative grid h-[292px] w-full min-w-0 grid-rows-[48px_minmax(0,1fr)_56px] rounded-lg border bg-pf-card shadow-sm',
+      offline ? 'border-pf-warning/60' : disabled ? 'border-dashed border-pf-border-strong' : 'border-pf-border',
+    )}>
+      <header className={clsx('flex min-w-0 items-center gap-0.5 rounded-t-lg pr-1', state.headerClassName)}>
+        <Link to={`/printers/${printer.id}/focus`} state={{ fromFleet: true }}
+          data-focus-link-for={printer.id} aria-label={`${printer.name}, ${state.label}. Open printer`}
+          onClick={e => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) onOpenFocus?.(printer.id); }}
+          className="group flex h-full min-w-0 flex-1 items-center gap-1 rounded-tl-lg pl-3 pr-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-pf-accent">
+          <span title={printer.name} className="truncate font-bebas text-lg font-bold uppercase tracking-wide group-hover:underline">{printer.name}</span>
+          <span className="shrink-0 rounded-sm border border-current/20 bg-pf-bg-1/65 px-1.5 py-0.5 text-xs font-medium">
+            <span aria-hidden="true">{state.glyph} </span>{state.label}
+          </span>
+        </Link>
+        <FailureDetectionMonitoringBadge enabled={!!(printer.obicoEnabled || printer.printGuardEnabled)} status={effectiveMonitoring} isPrinting={activelyPrinting}
+          printerId={printer.id} printerName={printer.name} recentEvents={recentEvents} alwaysVisible size="touch" detailsOpen={review} onDetailsOpenChange={setReview} />
+        <PrinterOverflowMenu printerId={printer.id} printerName={printer.name} items={menu.items} />
+      </header>
+      {camera ? (
+        <PrinterCameraPreview printerId={printer.id} printerName={printer.name} density="compact" className="h-full min-h-0"
+          cameraStreamUrl={cameraAvailable ? printer.cameraStreamUrl : undefined} cameraSnapshotUrl={cameraAvailable ? printer.cameraSnapshotUrl : undefined}
+          cameraAccessMode={printer.cameraAccessMode} cameraStreamFormat={printer.cameraStreamFormat} cameraSnapshotStrategy={printer.cameraSnapshotStrategy}
+          isPrinting={printing} overlay={cameraReadout ? <span className="rounded bg-black/80 px-2 py-1 text-xs font-semibold text-white">{cameraReadout}</span> : undefined} />
+      ) : (
+        <div className="grid min-h-0 grid-rows-[80px_1fr] gap-1 px-3 pt-2 pb-1">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="size-20 shrink-0 rounded-md bg-pf-bg-2" data-testid="compact-printer-image">
+              {printing || complete ? <PrinterJobThumbnail printer={printer} /> :
+                <PrinterImage key={`${printer.manufacturerName}|${printer.modelName}`} manufacturerName={printer.manufacturerName} modelName={printer.modelName} motionType={printer.motionType} alt="" className="size-full object-contain p-1.5" />}
+            </div>
+            <div className="min-w-0 flex-1 leading-tight">
+              <p className="truncate text-sm font-semibold" title={title}>{title}</p>
+              {subtitle && <p className="truncate text-xs" title={subtitle}>{subtitle}</p>}
+              {left && <span className="mr-2 text-[13px] font-semibold tabular-nums">{left}</span>}
+              {eta && <span className="inline-block text-xs text-pf-text-secondary">{eta}</span>}
+              {detail && <p className="truncate text-xs text-pf-text-secondary" title={detail}>{detail}</p>}
+              {queueCount > 1 && !complete && <p className="text-xs text-pf-text-secondary">{queue?.printingPosition ?? 1} of {queueCount}</p>}
+              <div data-pf-progress-track className="mt-1 h-1 overflow-hidden rounded-full bg-pf-bg-2">
+                {progress !== null && <div role="progressbar" aria-label="Print progress" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}
+                  className="h-full bg-pf-accent" style={{ width: `${progress}%` }} />}
+              </div>
+            </div>
+          </div>
+          <div className="flex min-w-0 flex-col justify-center border-t border-pf-border">
+            <div className="grid auto-cols-fr grid-flow-col items-center">
+              {gauges.map(g => <TemperatureArcGauge key={g.id} telemetry={g} now={now} size={otherNozzles.length ? 'dense' : 'card'} unavailableLabel={disabled ? 'not monitored' : undefined} />)}
+              {!gauges.length && <span className="text-center text-xs text-pf-text-secondary">No temperature data reported</span>}
+            </div>
+            {otherNozzles.length > 0 && (
+              <ul aria-label="Additional nozzle readings" className="mt-0.5 flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:thin]">
+                {otherNozzles.map(g => <TemperatureArcGauge key={g.id} telemetry={g} now={now} size="chip" />)}
+              </ul>
+            )}
           </div>
         </div>
       )}
-      {/* Colored header — background tinted by printer state */}
-      <div className={`px-3 py-1 rounded-t-lg ${headerClassName}`}>
-          {/* Top row: Name + Status Pill + failure-detection status */}
-        <div className="flex items-center gap-2">
-          <div className="font-bold text-lg text-pf-text-primary font-bebas uppercase tracking-wide truncate">
-            {printer.name}
-          </div>
-          <div className="inline-flex items-center px-2 py-0.5 rounded-xs text-xs font-medium shrink-0 bg-black/30 border border-white/20">
-            <span className="text-pf-text-primary font-medium">
-              {statusLabel}
-            </span>
-          </div>
-          <FailureDetectionMonitoringBadge
-            enabled={!!printer.obicoEnabled}
-            status={failureDetectionStatus}
-            isPrinting={isPrinting}
-            printerId={printer.id}
-            printerName={printer.name}
-            recentEvents={recentEvents}
-          />
-          {recentFailure && <FailureDetectionBadge event={recentFailure} />}
-          {printer.hasCatalogUpdate && (
-            <span
-              title="A catalog model update is available. Open printer details to apply."
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs text-xs font-medium bg-blue-500/20 border border-blue-400/40 text-blue-300 shrink-0 cursor-default"
-            >
-              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-              Update
-            </span>
+      <footer className="flex min-w-0 items-center gap-1 border-t border-pf-border px-2">
+        <div className="min-w-0 flex-1" onPointerEnter={() => hold('pointer', true)} onPointerLeave={() => hold('pointer', false)}
+          onFocusCapture={() => hold('focus', true)} onBlurCapture={e => { if (!e.currentTarget.contains(e.relatedTarget)) hold('focus', false); }}>
+          <DispatchRecoveryControl printerId={printer.id} printerName={printer.name} claim={claim} variant="slot" showAction={shown === 'resolve'} frozenReason={shown === 'resolve' ? frozen : undefined} />
+          {shown === 'filament' ? <PrinterFilamentSummary printer={printer} /> : shown !== 'resolve' && (
+            <Button size="sm" variant={shown === 'bed' ? 'success' : 'secondary'} className="min-h-11 max-w-full" explainedDisabled
+              disabled={!!frozen || (shown === 'service' && (!menu.toggleService || menu.servicePending)) ||
+                (shown === 'bed' && (!canConfirmBed || !dispatch || ready.confirmation.isPending || ready.markBedClear.isPending))}
+              title={frozen ?? (shown === 'service' && !menu.toggleService ? 'Printer administrator permission required'
+                : shown === 'bed' && !canConfirmBed ? 'Bed-clear acknowledgement and start permissions required' : undefined)}
+              aria-haspopup={shown === 'troubleshoot' || shown === 'review' ? 'dialog' : undefined}
+              aria-expanded={shown === 'troubleshoot' ? troubleshoot : shown === 'review' ? review : undefined}
+              aria-describedby={frozen ? `${printer.id}-slot-status` : undefined} onClick={invokeAction}>{actionLabels[shown]}</Button>
           )}
-          {!isOnline && printer.isEnabled !== false && <PrinterTroubleshootingButton key={printer.id} printer={printer} />}
-          <div className="ml-auto flex shrink-0 items-center gap-0.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => onExpand(printer.id)}
-              className="h-11 w-11 p-0 text-pf-text-secondary enabled:hover:text-pf-text-primary"
-              title="Open details sidebar"
-              aria-label="Open details sidebar"
-              iconCenter={<PanelRightOpen className="h-4 w-4" />}
-            />
-            {browserUrl ? (
-              <a
-                href={browserUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-11 w-11 items-center justify-center rounded-xs text-pf-text-secondary hover:text-pf-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pf-accent"
-                aria-label={`Open in Browser for printer ${printer.name} in new tab`}
-                title="Open in Browser"
-              >
-                <ExternalLinkIcon className="h-4 w-4" />
-              </a>
-            ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-11 w-11 p-0 text-pf-text-secondary"
-                disabled
-                explainedDisabled
-                aria-label={isInternalOnlyBrowserUrl
-                  ? `Open in Browser unavailable for printer ${printer.name}: not available for simulated test printers`
-                  : `Open in Browser unavailable for printer ${printer.name}: printer browser URL is unavailable`}
-                title={isInternalOnlyBrowserUrl
-                  ? 'Not available for simulated test printers'
-                  : 'Printer browser URL is unavailable'}
-                iconCenter={<ExternalLinkIcon className="h-4 w-4" />}
-              />
-            )}
-          </div>
+          <span className="sr-only" role="status" id={`${printer.id}-slot-status`}>{frozen}</span>
         </div>
-        {/* Tags row */}
-        {printerTags.length > 0 && (
-          <div className="flex flex-wrap gap-1 mt-1.5">
-            {printerTags.map(tag => (
-              <TagChip
-                key={tag.id}
-                label={tag.name}
-                color={tag.color}
-                appearance="overlay"
-                title={tag.description}
-                truncate
-              />
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Card body — content left, action buttons right */}
-      <div className="flex px-3 pb-3">
-        {/* Left: content area */}
-        <div className="flex-1 min-w-0">
-
-          {/* Printer image — identifies the hardware at a glance */}
-          <div className="mt-3 flex items-end gap-3" data-testid="compact-printer-image">
-            <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-md border border-pf-border bg-pf-bg-2">
-              <PrinterImage
-                key={`${printer.manufacturerName ?? ''}|${printer.modelName ?? ''}`}
-                manufacturerName={printer.manufacturerName}
-                modelName={printer.modelName}
-                motionType={printer.motionType}
-                alt=""
-                className="h-full w-full object-contain p-1.5 drop-shadow-[0_4px_6px_rgba(0,0,0,0.45)]"
-              />
-            </div>
-            {(printer.modelName || printer.manufacturerName || printer.ipAddress) && (
-              <div className="min-w-0 pb-0.5 leading-tight">
-                {printer.modelName && (
-                  <p className="truncate text-sm font-medium text-pf-text-primary" title={printer.modelName}>{printer.modelName}</p>
-                )}
-                {printer.manufacturerName && (
-                  <p className="truncate text-xs text-pf-text-secondary" title={printer.manufacturerName}>{printer.manufacturerName}</p>
-                )}
-                {printer.ipAddress && (
-                  <p className="break-all font-mono text-xs text-pf-text-secondary">{printer.ipAddress}</p>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Progress bar — always visible */}
-          <div className="mt-3 mb-1">
-            <PrintProgressBar
-              progress={printer.progress}
-              jobName={printer.fileName ?? printer.jobName}
-              isActive={isOnline && (isPrinting || isPaused)}
-              progressRef={collapsedProgressRef}
-              showInactiveState={true}
-              showTemperatures={true}
-              hotendTemp={printer.hotendTemp}
-              bedTemp={printer.bedTemp}
-              hotendTarget={printer.hotendTarget}
-              bedTarget={printer.bedTarget}
-              isOnline={isOnline}
-              queueLabel={queueLabel}
-            />
-          </div>
-
-          <EstimatedCompletionBadge
-            completionTimeUtc={isPrinting || isPaused ? printer.estimatedCompletionTimeUtc : undefined}
-            printTimeLeftSeconds={isPrinting || isPaused ? printer.printTimeLeftSeconds : undefined}
-            reserveSpace
-          />
-
-          {(isPrinting || isPaused) && (
-            <FailureDetectionMonitoringSummary
-              enabled={!!printer.obicoEnabled}
-              status={failureDetectionStatus}
-              recentEvents={recentEvents}
-              printerName={printer.name}
-              variant="compact"
-              className="mb-3"
-              onReview={() =>
-                failureDetectionStatus?.state === 'misconfigured' && onEdit
-                  ? onEdit(printer)
-                  : onExpand(printer.id)
-              }
-            />
-          )}
-
-          {/* Camera view — centered, between progress bar and footer */}
-          {showCamera && (
-            <PrinterCameraPreview
-              printerId={printer.id}
-              printerName={printer.name}
-              cameraStreamUrl={cameraStreamUrl}
-              cameraSnapshotUrl={cameraSnapshotUrl}
-              cameraAccessMode={printer.cameraAccessMode}
-              cameraStreamFormat={printer.cameraStreamFormat}
-              cameraSnapshotStrategy={printer.cameraSnapshotStrategy}
-              isPrinting={isPrinting}
-              className="mt-2"
-            />
-          )}
-
-        </div>
-
-        {/* Right: action buttons */}
-        <div
-          className="grid shrink-0 grid-cols-2 content-start items-center gap-0.5 ml-2 mt-2"
-          role="group"
-          aria-label="Printer actions"
-        >
-          <PrinterServiceStatus printer={printer} iconOnly onToggleEnabled={onToggleEnabled} />
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setShowCamera(!showCamera)}
-            disabled={!hasCameraUrls || !isEnabled}
-            className="h-11 w-11 p-0 text-pf-text-secondary enabled:hover:text-pf-text-primary"
-            aria-label={showCamera ? 'Hide camera preview' : 'Show camera preview'}
-            title={!isEnabled ? 'Printer Out of Service' : hasCameraUrls ? 'Camera preview available' : 'No linked camera configured'}
-            iconCenter={<CameraIcon className="h-4 w-4" />}
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={handleAutoDispatchToggle}
-            disabled={setAutoDispatchEnabled.isPending}
-            className={`h-11 w-11 p-0 rounded transition-colors inline-flex items-center justify-center ${
-              autoDispatchStatus?.enabled
-                ? 'text-pf-accent'
-                : 'text-pf-text-secondary enabled:hover:text-pf-text-primary'
-            } disabled:opacity-50`}
-            aria-label={`Toggle auto-dispatch for ${printer.name}`}
-            aria-pressed={autoDispatchStatus?.enabled ?? false}
-            title={autoDispatchStatus?.enabled ? 'Auto-dispatch enabled' : 'Auto-dispatch disabled'}
-            iconCenter={<Zap className="w-4 h-4" fill={autoDispatchStatus?.enabled ? 'currentColor' : 'none'} />}
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-11 w-11 p-0 text-pf-text-secondary enabled:hover:text-pf-text-primary"
-            onClick={() => setShowFiles(true)}
-            disabled={!canOpenFilesNow}
-            title="View printer files"
-            aria-label="View printer files"
-            iconCenter={<FileIcon className="h-4 w-4" />}
-          />
-          {support.supportsHistory && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-11 w-11 p-0 text-pf-text-secondary enabled:hover:text-pf-text-primary"
-              onClick={() => setShowHistory(true)}
-              disabled={!canOpenHistoryNow}
-              title="View print history"
-              aria-label="View print history"
-              iconCenter={<HistoryIcon className="h-4 w-4" />}
-            />
-          )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-11 w-11 p-0 text-pf-text-secondary enabled:hover:text-pf-text-primary"
-            onClick={() => onEdit?.(printer)}
-            title="Edit Printer"
-            aria-label="Edit Printer"
-            iconCenter={<EditIcon className="h-4 w-4" />}
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-11 w-11 p-0 text-pf-text-secondary enabled:hover:text-pf-text-primary"
-            onClick={() => setShowTagModal(true)}
-            title="Manage Tags"
-            aria-label="Manage Tags"
-            iconCenter={<TagIcon className="h-4 w-4" />}
-          />
-        </div>
-      </div>
-
-      {/* Filament footer */}
-      <div className="flex items-center px-3 pb-3 border-t border-white/5 pt-2">
-        <div className="flex items-center gap-2 flex-1 min-w-0 text-xs text-pf-text-secondary">
-          {(() => {
-            const mmuGates = (printer as PrinterDisplay).mmuStatus?.gates;
-            const hasMultiSpool = mmuGates && mmuGates.length > 0;
-
-            if (hasMultiSpool) {
-              const loadedGates = mmuGates.filter((g: MmuGate) => g.status === 1);
-              return (
-                <>
-                  <div className="flex items-center gap-1 shrink-0" aria-label={`${loadedGates.length} of ${mmuGates.length} gates loaded`}>
-                    {mmuGates.map((gate: MmuGate) => {
-                      const isLoaded = gate.status === 1;
-                      const color = gate.color ?? '#888';
-                      const tooltip = isLoaded
-                        ? `T${gate.index}: ${gate.filamentName ?? gate.material ?? 'Unknown'}`
-                        : `T${gate.index}: Empty`;
-                      return (
-                        <MmuGateDot
-                          key={gate.index}
-                          isLoaded={isLoaded}
-                          color={color}
-                          tooltip={tooltip}
-                        />
-                      );
-                    })}
-                  </div>
-                  <span className="truncate">
-                    {loadedGates.length > 0
-                      ? [...new Set(loadedGates.map((g: MmuGate) => g.material).filter(Boolean))].join(', ') || 'Multi-material'
-                      : 'No spools loaded'}
-                  </span>
-                </>
-              );
-            }
-            if (printer.spoolInfo?.hasActiveSpool) {
-              const color = printer.spoolInfo.colorHex ?? '#888';
-              const remaining = printer.spoolInfo.remainingWeightG;
-              const initial = printer.spoolInfo.initialWeightG;
-              const percent = (remaining != null && initial != null && initial > 0)
-                ? Math.max(0, Math.min(100, (remaining / initial) * 100))
-                : null;
-              const r = 8;
-              const circumference = 2 * Math.PI * r;
-              const offset = percent != null ? circumference * (1 - percent / 100) : circumference;
-              const ringTooltip = [
-                printer.spoolInfo.filamentName ?? printer.spoolInfo.material ?? 'Unknown',
-                printer.spoolInfo.vendor,
-                percent != null ? `${Math.round(percent)}% remaining` : null,
-              ].filter(Boolean).join(' · ');
-              return (
-                <>
-                  <svg
-                    width="20"
-                    height="20"
-                    viewBox="0 0 20 20"
-                    className="shrink-0"
-                    aria-label={percent != null ? `Filament ${Math.round(percent)}% remaining` : `Filament color: ${color}`}
-                  >
-                    <title>{ringTooltip}</title>
-                    <circle cx="10" cy="10" r={r} fill="none" stroke="rgba(255,255,255,0.15)" strokeWidth="2.5" />
-                    <circle
-                      cx="10"
-                      cy="10"
-                      r={r}
-                      fill="none"
-                      stroke="rgba(255,255,255,0.6)"
-                      strokeWidth="2.5"
-                      strokeDasharray={circumference}
-                      strokeDashoffset={offset}
-                      strokeLinecap="round"
-                      transform="rotate(-90 10 10)"
-                    />
-                  </svg>
-                  <span className="truncate">
-                    {printer.spoolInfo.material ?? 'Unknown'}
-                  </span>
-                  {printer.spoolInfo.remainingWeightG != null && (
-                    <span
-                      className="shrink-0 text-pf-text-tertiary cursor-default"
-                      title={`${printer.spoolInfo.remainingWeightG >= 1000 ? `${(printer.spoolInfo.remainingWeightG / 1000).toFixed(2)}kg` : `${Math.round(printer.spoolInfo.remainingWeightG)}g`} remaining${printer.spoolInfo.initialWeightG ? ` of ${printer.spoolInfo.initialWeightG >= 1000 ? `${(printer.spoolInfo.initialWeightG / 1000).toFixed(1)}kg` : `${Math.round(printer.spoolInfo.initialWeightG)}g`}` : ''}`}
-                    >
-                      {printer.spoolInfo.remainingWeightG >= 1000
-                        ? `${(printer.spoolInfo.remainingWeightG / 1000).toFixed(1)}kg`
-                        : `${Math.round(printer.spoolInfo.remainingWeightG)}g`}
-                    </span>
-                  )}
-                  <span
-                    className="shrink-0 w-8 h-4 rounded-sm border border-white/20 overflow-hidden"
-                    title={printer.spoolInfo.filamentName ?? printer.spoolInfo.material ?? 'Filament color'}
-                  >
-                    <svg className="h-full w-full" viewBox="0 0 32 16" aria-hidden="true" focusable="false">
-                      <rect width="32" height="16" fill={printer.spoolInfo.colorHex ?? '#888'} />
-                    </svg>
-                  </span>
-                </>
-              );
-            }
-
-            return <span className="italic text-pf-text-tertiary">No spool loaded</span>;
-          })()}
-        </div>
-      </div>
-
-      {/* History Modal */}
-      <PrinterHistoryModal
-        isOpen={showHistory}
-        onClose={() => setShowHistory(false)}
-        printer={printer}
-      />
-
-      {/* Files Modal */}
-      <PrinterFilesModal
-        isOpen={showFiles}
-        onClose={() => setShowFiles(false)}
-        printer={printer}
-      />
-
-      {/* Tags Modal */}
-      <TaggingModal
-        objectId={printer.id}
-        objectType="Printer"
-        initialTags={printerTags}
-        isOpen={showTagModal}
-        onClose={() => setShowTagModal(false)}
-        tagsLoading={printerTagsLoading}
-      />
-      {/* end card body */}
+        <Button size="sm" variant="ghost" className="size-11 shrink-0 p-0" disabled={!camera && !cameraAvailable} explainedDisabled
+          title={camera || cameraAvailable ? undefined : !live ? 'No live camera while printer is unavailable' : 'No linked camera configured'}
+          onClick={() => setCamera(v => !v)} aria-label={camera ? 'Hide camera preview' : 'Show camera preview'} aria-pressed={camera}
+          iconCenter={<Camera className="size-4" />} />
+        <Button size="sm" variant="ghost" className={clsx('size-11 shrink-0 p-0', live && dispatch?.enabled && 'text-pf-accent')}
+          onClick={toggleDispatch} disabled={!live || !canChangeDispatch || setDispatch.isPending || !dispatch?.dispatchStateETag || !dispatch.printerETag} explainedDisabled
+          title={!live ? `Auto-dispatch unavailable while ${offline ? 'offline' : 'out of service'}` : !canChangeDispatch ? 'Dispatch settings permission required' : !dispatch?.dispatchStateETag || !dispatch.printerETag ? 'Waiting for auto-dispatch status' : undefined}
+          aria-label={`Toggle auto-dispatch for ${printer.name}`} aria-pressed={dispatch?.enabled ?? false} iconCenter={<Zap className="size-4" fill={live && dispatch?.enabled ? 'currentColor' : 'none'} />} />
+      </footer>
+      {menu.dialogs}
+      <PrinterTroubleshootingModal printer={printer} isOpen={troubleshoot} onClose={() => setTroubleshoot(false)} />
+      <FilamentOverrideModal isOpen={canConfirmBed && !!ready.challenge} filamentCheck={ready.challenge?.result.filamentCheck ?? null}
+        isPending={ready.confirmation.isPending} onCancel={ready.cancelFilamentOverride}
+        onConfirm={() => { if (canConfirmBed) void ready.confirmFilamentOverride().catch(() => { /* Mutation reports the typed error. */ }); }} />
     </article>
   );
 }, areCompactPrinterCardPropsEqual);

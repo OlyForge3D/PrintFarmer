@@ -1,11 +1,6 @@
-﻿using System;
-using System.Net.Http;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Logging;
+﻿using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Normalization;
 using Farm.Infrastructure.Settings;
-using Farm.Settings;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Cameras;
@@ -51,6 +46,14 @@ public class Go2RtcService : IGo2RtcService
         return $"{baseUrl}/api/frame.jpeg?src={cameraId}";
     }
 
+    /// <summary>
+    /// Whether <paramref name="snapshotUrl"/> is the snapshot URL this service derives for the camera
+    /// (see <see cref="GetSnapshotUrl"/>), whatever relay address it was derived from.
+    /// </summary>
+    internal static bool IsRelaySnapshotUrl(string? snapshotUrl, Guid cameraId) =>
+        snapshotUrl is not null
+        && snapshotUrl.EndsWith($"/api/frame.jpeg?src={cameraId}", StringComparison.OrdinalIgnoreCase);
+
     public async Task<string?> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct)
     {
         Go2RtcSettings? settings = _settingsService.Get<Go2RtcSettings>();
@@ -72,13 +75,13 @@ public class Go2RtcService : IGo2RtcService
         try
         {
             using HttpClient client = _httpClientFactory.CreateClient("go2rtc");
-            string url = $"{baseUrl}/api/streams?src={streamName}&name={streamName}";
 
-            // go2rtc PUT /api/streams?src={name}&name={name} with body = source URL
-            using var request = new HttpRequestMessage(HttpMethod.Put, url)
-            {
-                Content = new StringContent(rtspUrl),
-            };
+            // go2rtc reads the source from the "src" query parameter (the body is ignored). PATCH
+            // keeps the source in memory only; PUT would also write it, credentials included, to
+            // go2rtc's config file. The URL carries the credentials, so the named client has its
+            // request logging removed and telemetry redacts "src" (see TelemetryStartup).
+            string url = $"{baseUrl}/api/streams?name={Uri.EscapeDataString(streamName)}&src={Uri.EscapeDataString(rtspUrl)}";
+            using var request = new HttpRequestMessage(HttpMethod.Patch, url);
 
             using HttpResponseMessage response = await client.SendAsync(request, ct);
             response.EnsureSuccessStatusCode();
@@ -97,12 +100,13 @@ public class Go2RtcService : IGo2RtcService
         }
     }
 
-    public async Task RemoveStreamAsync(Guid cameraId, CancellationToken ct)
+    public async Task<bool> RemoveStreamAsync(Guid cameraId, CancellationToken ct)
     {
         Go2RtcSettings? settings = _settingsService.Get<Go2RtcSettings>();
-        if (settings is not { Enabled: true } || string.IsNullOrWhiteSpace(settings.BaseUrl))
+        if (settings is null || string.IsNullOrWhiteSpace(settings.BaseUrl))
         {
-            return;
+            _logger.LogWarning("[go2rtc] Cannot confirm stream removal for camera {CameraId}: relay address is not configured", cameraId);
+            return false;
         }
 
         string baseUrl = settings.BaseUrl.TrimEnd('/');
@@ -113,12 +117,19 @@ public class Go2RtcService : IGo2RtcService
             using HttpClient client = _httpClientFactory.CreateClient("go2rtc");
             string url = $"{baseUrl}/api/streams?src={streamName}";
             using HttpResponseMessage response = await client.DeleteAsync(url, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("[go2rtc] Failed to remove stream {StreamName}: HTTP {StatusCode}", streamName, (int)response.StatusCode);
+                return false;
+            }
 
             _logger.LogInformation("[go2rtc] Removed stream {StreamName}", streamName);
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[go2rtc] Failed to remove stream {StreamName}", streamName);
+            return false;
         }
     }
 
@@ -132,5 +143,5 @@ public class Go2RtcService : IGo2RtcService
     /// empty <see cref="Uri.UserInfo"/>, letting a password fall through unredacted — the same
     /// credential-leak pattern fixed for the Spoolman log call sites (issue #2316).
     /// </remarks>
-    private static string RedactUserInfo(string url) => UrlCredentialRedactor.Redact(url) ?? url;
+    private static string? RedactUserInfo(string url) => UrlCredentialRedactor.Redact(url);
 }

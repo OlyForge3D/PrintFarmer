@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import type { ReactNode } from 'react';
 import type {
   AutoDispatchStatus,
@@ -52,6 +53,9 @@ vi.mock('@tanstack/react-query', () => ({
 
 vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchStatus: () => ({ data: autoDispatchStatusMock, isLoading: false }),
+  useAutoDispatchReadyFlow: () => ({ confirmation: {}, markBedClear: {} }),
+  usePrinterBedClear: () => ({ data: undefined }),
+  useMarkPrinterBedClear: () => ({ mutate: vi.fn(), isPending: false }),
   useSetAutoDispatchEnabled: () => ({ mutateAsync: vi.fn() }),
 }));
 
@@ -311,6 +315,12 @@ describe('CompactPrinterCard monitoring badge', () => {
     ));
   });
 
+  function renderCompact(printer: Printer) {
+    const onOpenFocus = vi.fn();
+    render(<CompactPrinterCard printer={printer} onOpenFocus={onOpenFocus} />, { wrapper: MemoryRouter });
+    return onOpenFocus;
+  }
+
   it('shows guarding badge when printer is actively monitored', () => {
     const printer = makePrinter({
       obicoEnabled: true,
@@ -319,19 +329,13 @@ describe('CompactPrinterCard monitoring badge', () => {
     });
     failureDetectionStatusMock = makeFailureDetectionStatus(printer.id, printer.name);
 
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />
-    );
-
-    // Summary widget shows "Guarding" text; shield badge is icon-only with aria label
-    expect(screen.getAllByText('Guarding').length).toBeGreaterThanOrEqual(1);
-    // Shield icon with proper aria label should be present
-    expect(screen.getByLabelText('Failure detection guarding')).toBeTruthy();
-    // Button should exist with tooltip
-    expect(screen.getByRole('button', { name: /open failure detection details/i })).toHaveAttribute('title', expect.stringContaining('Guarding'));
+    const onOpenFocus = renderCompact(printer);
+    const shield = screen.getByRole('button', { name: /open failure detection details/i });
+    expect(shield).toContainElement(screen.getByLabelText('Failure detection guarding'));
+    expect(shield).toHaveAttribute('title', expect.stringContaining('Guarding'));
+    fireEvent.click(shield);
+    expect(screen.getByRole('dialog', { name: 'Failure detection details' })).toHaveTextContent('Guarding');
+    expect(onOpenFocus).not.toHaveBeenCalled();
   });
 
   it('does NOT show guarding badge when printer does not have Obico monitoring enabled', () => {
@@ -341,14 +345,9 @@ describe('CompactPrinterCard monitoring badge', () => {
       isOnline: true,
     });
 
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />
-    );
-
-    expect(screen.queryByText('Guarding')).toBeNull();
+    renderCompact(printer);
+    expect(screen.queryByLabelText('Failure detection guarding')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /open failure detection details/i })).toHaveAttribute('title', expect.stringContaining('Off'));
   });
 
   it('shows a ready badge when monitoring is enabled but the printer is idle', () => {
@@ -372,12 +371,7 @@ describe('CompactPrinterCard monitoring badge', () => {
       ],
     };
 
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />
-    );
+    renderCompact(printer);
 
     // Icon-only badge, no inline text
     expect(screen.queryByText('Ready')).not.toBeInTheDocument();
@@ -385,7 +379,7 @@ describe('CompactPrinterCard monitoring badge', () => {
     expect(screen.getByRole('button', { name: /open failure detection details/i })).toHaveAttribute('title', expect.stringContaining('Ready'));
   });
 
-  it('shows the bed-clear overlay when auto-dispatch status is PendingReady', () => {
+  it('keeps the detection shield available alongside a Pending ready bed-clear action', () => {
     const printer = makePrinter({
       state: 'Idle',
       isOnline: true,
@@ -401,19 +395,12 @@ describe('CompactPrinterCard monitoring badge', () => {
       bedPreConfirmed: false,
     };
 
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />
-    );
-
-    const banner = screen.getByTestId('bed-clear-banner');
-    expect(banner).toBeInTheDocument();
-    expect(banner.parentElement?.parentElement).toHaveClass('absolute', 'inset-0', 'z-10');
+    renderCompact(printer);
+    expect(screen.getByRole('button', { name: 'Mark bed clear' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /open failure detection details/i })).toBeInTheDocument();
   });
 
-  it('shows the bed-clear overlay when the bulk status row exposes a failed bed-clear gate even if state is stale', () => {
+  it('shows the bed-clear action when the bulk status row exposes a failed bed-clear gate even if state is stale', () => {
     const printer = makePrinter({
       state: 'Idle',
       isOnline: true,
@@ -437,17 +424,9 @@ describe('CompactPrinterCard monitoring badge', () => {
       bedPreConfirmed: false,
     };
 
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />
-    );
-
-    expect(screen.getByText('Pending Ready')).toBeInTheDocument();
-    const banner = screen.getByTestId('bed-clear-banner');
-    expect(banner).toBeInTheDocument();
-    expect(banner.parentElement?.parentElement).toHaveClass('absolute', 'inset-0', 'z-10');
+    renderCompact(printer);
+    expect(screen.getByRole('link', { name: /Test Printer, Pending ready/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mark bed clear' })).toBeInTheDocument();
   });
 
   it('does not show attention on the camera preview while a dispatched print is starting', () => {
@@ -469,12 +448,7 @@ describe('CompactPrinterCard monitoring badge', () => {
       lastAnalyzedAt: '2026-01-01T00:00:00Z',
     };
 
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />
-    );
+    renderCompact(printer);
 
     fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
 
@@ -483,19 +457,25 @@ describe('CompactPrinterCard monitoring badge', () => {
     expect(screen.queryByText(/Needs attention/)).not.toBeInTheDocument();
   });
 
-  it('shows a recent failure badge when a matching failure event arrives', () => {
+  it('opens advisory details rather than navigating or editing when monitoring needs setup', () => {
+    const printer = makePrinter({ obicoEnabled: true, state: 'Printing' });
+    failureDetectionPrinterStatusMock = {
+      ...makeFailureDetectionStatus(printer.id).printers[0], state: 'misconfigured', reason: 'Snapshot unavailable',
+    };
+    const onOpenFocus = renderCompact(printer);
+    fireEvent.click(screen.getByRole('button', { name: 'Review detection' }));
+    expect(screen.getByRole('dialog', { name: 'Failure detection details' })).toHaveTextContent('Needs setup');
+    expect(onOpenFocus).not.toHaveBeenCalled();
+  });
+
+  it('offers Review detection after a matching event and preserves its confidence and snapshot in the dialog', () => {
     const printer = makePrinter({
       obicoEnabled: true,
       state: 'Printing',
       isOnline: true,
     });
 
-    render(
-      <CompactPrinterCard
-        printer={printer}
-        onExpand={vi.fn()}
-      />
-    );
+    const onOpenFocus = renderCompact(printer);
 
     act(() => {
       emitFailureDetected({
@@ -509,9 +489,12 @@ describe('CompactPrinterCard monitoring badge', () => {
       });
     });
 
-    expect(screen.getByText(/Obico\s*:\s*87\s*%/)).toBeTruthy();
-    expect(screen.getByText('Review required')).toBeTruthy();
-    expect(screen.queryByText('1 incident')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Review detection' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Failure detection details' }));
+    expect(dialog.getByText('Obico · 87% confidence')).toBeInTheDocument();
+    expect(dialog.getByText('Review required')).toBeInTheDocument();
+    expect(dialog.getByRole('link', { name: /^Open incident snapshot/ })).toHaveAttribute('href', 'http://example.com/snapshot.jpg');
+    expect(onOpenFocus).not.toHaveBeenCalled();
   });
 });
 

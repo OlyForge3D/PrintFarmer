@@ -1,14 +1,11 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain.Sync;
 using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Repositories.Collections;
 using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.Collections;
 using Farm.Infrastructure.Services.Sync;
-using Microsoft.EntityFrameworkCore;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Sync;
 

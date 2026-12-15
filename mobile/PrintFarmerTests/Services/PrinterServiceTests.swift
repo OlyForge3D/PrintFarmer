@@ -429,6 +429,32 @@ final class PrinterServiceTests: XCTestCase {
         XCTAssertTrue(captured?.url?.path.contains("/api/printers/\(TestData.testUUID)/emergency-stop") ?? false)
     }
 
+    func testEmergencyStopRejectsQueuedOrRedirectedResponsesWithoutReplay() async throws {
+        for code in [202, 307] {
+            mockAPIClient.reset()
+            mockAPIClient.stubResponse(
+                json: TestJSON.commandSuccess, statusCode: code,
+                headers: code == 307 ? ["Location": "/redirected-stop"] : [:]
+            )
+            do {
+                _ = try await printerService.emergencyStop(id: TestData.testUUID)
+                XCTFail("Only the original backend response can confirm acceptance")
+            } catch NetworkError.unexpectedStatus(let status) {
+                XCTAssertEqual(status, code)
+            }
+            XCTAssertEqual(mockAPIClient.capturedRequests.map(\.url?.path),
+                           ["/api/printers/\(TestData.testUUID)/emergency-stop"])
+        }
+
+        mockAPIClient.reset()
+        mockAPIClient.stubError(.timedOut)
+        do {
+            _ = try await printerService.emergencyStop(id: TestData.testUUID)
+            XCTFail("A timeout cannot imply success")
+        } catch NetworkError.timeout {}
+        XCTAssertEqual(mockAPIClient.capturedRequests.count, 1)
+    }
+
     // MARK: - getStatus()
 
     func testGetStatusCallsCorrectEndpoint() async throws {
@@ -482,6 +508,40 @@ final class PrinterServiceTests: XCTestCase {
     }
 
     // MARK: - Command Error Handling
+
+    func testCancelDoesNotTreatQueuedAsAcceptedOrReplayUncertainRequest() async throws {
+        mockAPIClient.stubResponse(json: #"{"success":true,"message":"queued"}"#, statusCode: 202)
+        do {
+            _ = try await printerService.cancel(id: TestData.testUUID)
+            XCTFail("A queue acknowledgement is not a backend result")
+        } catch NetworkError.unexpectedStatus(202) {}
+        XCTAssertEqual(mockAPIClient.capturedRequests.count, 1)
+
+        mockAPIClient.reset()
+        mockAPIClient.stubError(.timedOut)
+        do {
+            _ = try await printerService.cancel(id: TestData.testUUID)
+            XCTFail("A timeout cannot imply success")
+        } catch NetworkError.timeout {}
+        XCTAssertEqual(mockAPIClient.capturedRequests.count, 1)
+    }
+
+    func testServerChangeDuringTokenCheckPreventsPrintControlDispatch() async throws {
+        let generation = ActiveServerGeneration()
+        let client = APIClient(
+            baseURL: TestData.testBaseURL, session: mockAPIClient.urlSession, serverGeneration: generation
+        )
+        await client.setTokenExpiryChecker {
+            generation.advance()
+            return false
+        }
+        mockAPIClient.stubResponse(json: TestJSON.commandSuccess)
+        do {
+            _ = try await PrinterService(apiClient: client).cancel(id: TestData.testUUID)
+            XCTFail("A stale print control must not be sent")
+        } catch NetworkError.staleServerResponse {}
+        XCTAssertTrue(mockAPIClient.capturedRequests.isEmpty)
+    }
 
     func testCommandThrowsOnServerError() async {
         mockAPIClient.stubResponse(json: "{}", statusCode: 500)

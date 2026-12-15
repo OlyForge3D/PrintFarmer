@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Repositories.UnitOfWork;
@@ -27,6 +22,7 @@ public class CameraService : ICameraService
     private readonly IPrintersService _printersService;
     private readonly IStoragePathService _storagePathService;
     private readonly IHubContext<PrinterHub>? _hubContext;
+    private readonly IGo2RtcService? _go2RtcService;
 
     public CameraService(
         IUnitOfWork unitOfWork,
@@ -34,7 +30,8 @@ public class CameraService : ICameraService
         ILogger<CameraService> logger,
         IPrintersService printersService,
         IStoragePathService storagePathService,
-        IHubContext<PrinterHub>? hubContext = null)
+        IHubContext<PrinterHub>? hubContext = null,
+        IGo2RtcService? go2RtcService = null)
     {
         ArgumentNullException.ThrowIfNull(unitOfWork);
         ArgumentNullException.ThrowIfNull(db);
@@ -48,6 +45,123 @@ public class CameraService : ICameraService
         _printersService = printersService;
         _storagePathService = storagePathService;
         _hubContext = hubContext;
+        _go2RtcService = go2RtcService;
+    }
+
+    private static bool IsRtsp(string? url) =>
+        !string.IsNullOrWhiteSpace(url) && url.TrimStart().StartsWith("rtsp:", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>How to put go2rtc back the way it was if the camera could not be saved.</summary>
+    /// <param name="CameraId">The camera, which is also the go2rtc stream name.</param>
+    /// <param name="PreviousRtspUrl">The RTSP source registered before this save, or null if there was none.</param>
+    private sealed record RelayUndo(Guid CameraId, string? PreviousRtspUrl);
+
+    /// <summary>
+    /// Browsers cannot play RTSP, so an RTSP stream is registered with the go2rtc relay, which
+    /// serves its frames through a snapshot URL. A new or changed RTSP stream the relay cannot
+    /// carry is rejected rather than saved unplayable; an unchanged one (for example a Buddy
+    /// camera) stays editable even while the relay is unavailable. Call this after every step that
+    /// can reject the save, and pass the result to <see cref="UndoRelayAsync"/> if saving fails.
+    /// </summary>
+    /// <returns>What to undo if the save fails, or null if the relay was not changed.</returns>
+    private async Task<RelayUndo?> ApplyRelayAsync(Camera camera, string? previousStreamUrl, CancellationToken ct)
+    {
+        if (_go2RtcService is null)
+        {
+            return null;
+        }
+
+        if (!IsRtsp(camera.StreamUrl))
+        {
+            if (!IsRtsp(previousStreamUrl))
+            {
+                return null;
+            }
+
+            if (!await _go2RtcService.RemoveStreamAsync(camera.Id, ct))
+            {
+                _logger.LogWarning("go2rtc did not confirm removal of the stream for camera {CameraId}; its source may remain registered until go2rtc restarts", camera.Id);
+            }
+
+            // The snapshot URL the relay supplied points at the stream that was just removed.
+            if (Go2RtcService.IsRelaySnapshotUrl(camera.SnapshotUrl, camera.Id))
+            {
+                camera.SnapshotUrl = null;
+            }
+
+            return new RelayUndo(camera.Id, previousStreamUrl);
+        }
+
+        bool changed = !string.Equals(camera.StreamUrl, previousStreamUrl, StringComparison.Ordinal);
+        if (!_go2RtcService.IsEnabled)
+        {
+            if (changed)
+            {
+                throw new CameraRelayException("RTSP streams require the go2rtc relay, which is not enabled.");
+            }
+
+            return null;
+        }
+
+        string? snapshotUrl = await _go2RtcService.AddStreamAsync(camera.Id, camera.StreamUrl!, ct);
+        if (snapshotUrl is null)
+        {
+            if (changed)
+            {
+                throw new CameraRelayException("The go2rtc relay could not register this RTSP stream.");
+            }
+
+            _logger.LogWarning("go2rtc could not re-register the RTSP stream for camera {CameraId}", camera.Id);
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(camera.SnapshotUrl))
+        {
+            camera.SnapshotUrl = snapshotUrl;
+        }
+
+        return changed ? new RelayUndo(camera.Id, IsRtsp(previousStreamUrl) ? previousStreamUrl : null) : null;
+    }
+
+    /// <summary>
+    /// Restores the relay after a failed save so go2rtc does not keep serving a source the
+    /// database never stored. Best effort: the relay service reports failures instead of throwing.
+    /// </summary>
+    private async Task UndoRelayAsync(RelayUndo? undo)
+    {
+        if (undo is null || _go2RtcService is null)
+        {
+            return;
+        }
+
+        // The request may already be cancelled, which is often why the save failed.
+        if (undo.PreviousRtspUrl is null)
+        {
+            if (!await _go2RtcService.RemoveStreamAsync(undo.CameraId, CancellationToken.None))
+            {
+                _logger.LogWarning("go2rtc did not confirm rollback removal of camera {CameraId}; its source may remain registered until go2rtc restarts", undo.CameraId);
+            }
+        }
+        else
+        {
+            if (await _go2RtcService.AddStreamAsync(undo.CameraId, undo.PreviousRtspUrl, CancellationToken.None) is null)
+            {
+                _logger.LogWarning("go2rtc could not restore the previous stream for camera {CameraId} after a failed save", undo.CameraId);
+            }
+        }
+    }
+
+    private async Task SaveWithRelayUndoAsync(RelayUndo? relayUndo, CancellationToken ct)
+    {
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(ct);
+        }
+        catch
+        {
+            await UndoRelayAsync(relayUndo);
+            throw;
+        }
     }
 
     private static CameraDto ToDto(Camera camera) => CameraDtoMapper.ToDto(camera);
@@ -198,8 +312,10 @@ public class CameraService : ICameraService
 
             await ApplyLocationRuleAsync(camera, dto.LocationId, clearLocation: false, previousEffectiveLocationId: null, ct);
 
+            RelayUndo? relayUndo = await ApplyRelayAsync(camera, previousStreamUrl: null, ct);
+
             _unitOfWork.Cameras.Add(camera);
-            await _unitOfWork.SaveChangesAsync(ct);
+            await SaveWithRelayUndoAsync(relayUndo, ct);
             await NotifyCamerasUpdatedAsync(camera.PrinterLinks.Select(l => l.PrinterId), ct);
 
             _logger.LogInformation("Created camera {CameraName} with ID {CameraId}", LogSanitizer.Sanitize(camera.Name), camera.Id);
@@ -253,6 +369,7 @@ public class CameraService : ICameraService
                 camera.Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim();
             }
 
+            string? previousStreamUrl = camera.StreamUrl;
             if (dto.StreamUrl != null)
             {
                 camera.StreamUrl = string.IsNullOrWhiteSpace(dto.StreamUrl) ? null : dto.StreamUrl.Trim();
@@ -308,10 +425,13 @@ public class CameraService : ICameraService
 
             await ApplyLocationRuleAsync(camera, dto.LocationId, dto.ClearLocationId == true, previousEffectiveLocationId, ct);
 
+            // Last step that can reject the save, so a rejected save never touches the relay.
+            RelayUndo? relayUndo = await ApplyRelayAsync(camera, previousStreamUrl, ct);
+
             MarkUserModified(camera);
             camera.UpdatedAt = DateTime.UtcNow;
 
-            await _unitOfWork.SaveChangesAsync(ct);
+            await SaveWithRelayUndoAsync(relayUndo, ct);
             await NotifyCamerasUpdatedAsync(printersBefore.Concat(camera.PrinterLinks.Select(l => l.PrinterId)), ct);
 
             _logger.LogInformation("Updated camera {CameraName} with ID {CameraId}", LogSanitizer.Sanitize(camera.Name), camera.Id);
@@ -359,6 +479,12 @@ public class CameraService : ICameraService
             List<Guid> affectedPrinters = camera.PrinterLinks.Select(l => l.PrinterId).ToList();
             _unitOfWork.Cameras.Remove(camera);
             await _unitOfWork.SaveChangesAsync(ct);
+            if (_go2RtcService is not null && IsRtsp(camera.StreamUrl)
+                && !await _go2RtcService.RemoveStreamAsync(camera.Id, ct))
+            {
+                _logger.LogWarning("go2rtc did not confirm removal of the stream for deleted camera {CameraId}; its source may remain registered until go2rtc restarts", camera.Id);
+            }
+
             await NotifyCamerasUpdatedAsync(affectedPrinters, ct);
 
             _logger.LogInformation("Deleted camera {CameraName} with ID {CameraId}", LogSanitizer.Sanitize(camera.Name), camera.Id);
@@ -505,8 +631,10 @@ public class CameraService : ICameraService
             camera.LinkToPrinter(printerId, isPrimary: !hasPrimaryCamera).Printer = printer;
             await ClearDismissalAsync(camera, printerId, ct);
 
+            RelayUndo? relayUndo = await ApplyRelayAsync(camera, previousStreamUrl: null, ct);
+
             _unitOfWork.Cameras.Add(camera);
-            await _unitOfWork.SaveChangesAsync(ct);
+            await SaveWithRelayUndoAsync(relayUndo, ct);
 
             _logger.LogInformation("Created camera {CameraName} with ID {CameraId} for printer {PrinterId}", LogSanitizer.Sanitize(camera.Name), camera.Id, printerId);
 

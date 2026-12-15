@@ -2,8 +2,6 @@
 using System.Text.Json.Serialization;
 using Farm.Infrastructure.Settings;
 using Farm.Modules.Administration.Controllers;
-using Farm.Settings;
-using Xunit;
 
 namespace Farm.Modules.Administration.Tests.Controllers;
 
@@ -154,6 +152,6 @@ public class SettingsMetadataCoverageTests
             .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        Assert.Equal(new[] { HomeAssistantSettings.SectionName, TelegramSettings.SectionName }, hidden);
+        Assert.Equal(new[] { HomeAssistantSettings.SectionName, PrintGuardShadowSettings.StorageKey, TelegramSettings.SectionName }, hidden);
     }
 }

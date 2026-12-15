@@ -24,6 +24,8 @@ export interface TooltipProps {
    * accessible name, so assistive technology does not announce it twice.
    */
   ariaMode?: 'describe' | 'hidden';
+  /** Keep focused touch help open through synthetic mouseleave, until blur or Escape. */
+  touchTarget?: boolean;
 }
 
 const positionClasses: Record<TooltipPosition, string> = {
@@ -76,6 +78,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
   className,
   wrapperClassName,
   ariaMode = 'describe',
+  touchTarget = false,
 }) => {
   const [isVisible, setIsVisible] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -117,6 +120,13 @@ export const Tooltip: React.FC<TooltipProps> = ({
     clearTimer();
     setIsVisible(false);
   }, []);
+
+  const handleMouseLeave = () => {
+    if (touchTarget && window.matchMedia('(any-pointer: coarse)').matches && triggerRef.current?.contains(document.activeElement)) {
+      return;
+    }
+    hideTooltip();
+  };
 
   useEffect(() => clearTimer, []);
 
@@ -171,7 +181,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
       ref={triggerRef}
       className={clsx('relative inline-flex', wrapperClassName)}
       onMouseEnter={showAfterDelay}
-      onMouseLeave={hideTooltip}
+      onMouseLeave={handleMouseLeave}
       onPointerDown={() => { pointerPressRef.current = true; }}
       onPointerUp={() => { pointerPressRef.current = false; }}
       onFocus={showOnFocus}

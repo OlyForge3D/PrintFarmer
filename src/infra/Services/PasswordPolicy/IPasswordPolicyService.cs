@@ -1,6 +1,4 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Dtos.Auth;
+﻿using Farm.Infrastructure.Dtos.Auth;
 
 namespace Farm.Infrastructure.Services.PasswordPolicy;
 

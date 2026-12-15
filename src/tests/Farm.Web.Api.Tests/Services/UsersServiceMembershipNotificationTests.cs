@@ -1,18 +1,11 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
+﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Auth;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Users;
 using Farm.Infrastructure.Services.Authentication;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Users;
-using Farm.Infrastructure.Telemetry;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Users;
 

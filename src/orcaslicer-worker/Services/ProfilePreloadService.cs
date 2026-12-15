@@ -1,13 +1,7 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Linq;
+﻿using System.Diagnostics;
 using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Slicer.Module.Dtos;
 using Farm.Slicer.Worker.Core;
-using Microsoft.Extensions.Logging;
 using ManufacturerDto = Farm.Infrastructure.ManufacturerDto;
 
 namespace Farm.OrcaSlicer.Worker.Services;

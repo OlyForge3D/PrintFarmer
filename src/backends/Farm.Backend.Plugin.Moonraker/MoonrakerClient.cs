@@ -1,14 +1,12 @@
 ﻿#pragma warning disable CS1066, S1006 // Default parameters in explicit interface implementations are architecturally intentional
 
 using System.Globalization;
-using System.IO;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers.Moonraker;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Services.Printers;
@@ -52,6 +50,10 @@ public partial class MoonrakerClient(
     ISupportsPerExtruderFilamentUsage,
     ISupportsVerifiedSafetyDiscovery
 {
+    // A plate map is only drawn for a bounded, plausible report; beyond that the list stays usable by name.
+    internal const int MaxGeometryObjects = 1000;
+    internal const int MaxPolygonPoints = 256;
+    internal const double MaxPlateCoordinateMm = 10_000;
     private const int MaxExcludeObjectNameLength = 256;
     private const int MaxCurrentJobThumbnailBytes = 10 * 1024 * 1024;
 
@@ -252,6 +254,7 @@ public partial class MoonrakerClient(
             string? jobName = null;
             string? thumb = null;
             double? printDuration = null;
+            double? totalDuration = null;
             double? startTime = null;
             int? currentLayer = null;
             int? totalLayers = null;
@@ -290,6 +293,8 @@ public partial class MoonrakerClient(
                         {
                         }
                     }
+
+                    totalDuration = MoonrakerJobTelemetry.ReadTotalDurationSeconds(ps);
 
                     if (ps.TryGetProperty("start_time", out JsonElement st) &&
                         st.ValueKind == JsonValueKind.Number &&
@@ -358,7 +363,10 @@ public partial class MoonrakerClient(
                 printDuration,
                 MoonrakerThumbnailCacheIdentity.Create(startTime, thumbnailFileSize, thumbnailFileModified),
                 currentLayer,
-                totalLayers);
+                totalLayers)
+            {
+                ActiveJobElapsedSeconds = totalDuration,
+            };
         }
         catch
         {
@@ -690,6 +698,7 @@ public partial class MoonrakerClient(
             RawActivityState = string.Equals(status.State, "ready", StringComparison.OrdinalIgnoreCase) &&
                 !string.IsNullOrWhiteSpace(job?.PrintState) ? job.PrintState : null,
             Sensors = sensors?.Snapshot(),
+            ActiveJobElapsedSeconds = job?.ActiveJobElapsedSeconds,
         };
     }
 
@@ -1292,25 +1301,60 @@ public partial class MoonrakerClient(
         return SendGcodeAsync(baseUrl.ToString(), gcode, ct);
     }
 
-    public async Task<PrintJobObjectListDto?> GetCurrentJobObjectsAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default)
+    public async Task<PrintJobObjectsUpdate?> GetPrintObjectsUpdateAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct)
+    {
+        using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(_timeouts.StatusPollTimeout);
+        JsonElement? status = await ReadPrintObjectsStatusAsync(baseUrl, credential, cts.Token);
+        return status is { } active && IsActivePrint(active) && active.TryGetProperty("exclude_object", out _)
+            ? ReadPrintObjectsUpdate(active)
+            : null;
+    }
+
+    private async Task<JsonElement?> ReadPrintObjectsStatusAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct)
+    {
+        Uri uri = new(new Uri(baseUrl), "printer/objects/query?print_stats&exclude_object");
+        using HttpRequestMessage request = CreateSafetyDiscoveryRequest(uri, credential);
+        using HttpResponseMessage resp = await _http.SendAsync(request, ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        JsonElement root = await resp.Content.ReadFromJsonAsync<JsonElement>(ct);
+        return root.TryGetProperty("result", out JsonElement result) && result.TryGetProperty("status", out JsonElement status)
+            ? status
+            : null;
+    }
+
+    private static PrintJobObjectsUpdate ReadPrintObjectsUpdate(JsonElement status)
+    {
+        double? startTime = status.GetProperty("print_stats").TryGetProperty("start_time", out JsonElement start) &&
+            start.ValueKind == JsonValueKind.Number && start.TryGetDouble(out double value) && double.IsFinite(value)
+            ? value
+            : null;
+        return new PrintJobObjectsUpdate(
+            Guid.Empty,
+            TryGetJobName(status),
+            TryGetNestedString(status, "exclude_object", "current_object"),
+            GetStringSet(status, "exclude_object", "excluded_objects").ToArray(),
+            startTime);
+    }
+
+    public Task<PrintJobObjectListDto?> GetCurrentJobObjectsAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        ReadJobObjectsAsync(baseUrl, credential, enrichGeometry: true, ct);
+
+    public Task<PrintJobObjectListDto?> GetJobObjectsForValidationAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct) =>
+        ReadJobObjectsAsync(baseUrl, credential, enrichGeometry: false, ct);
+
+    private async Task<PrintJobObjectListDto?> ReadJobObjectsAsync(string baseUrl, PrinterCredential? credential, bool enrichGeometry, CancellationToken ct)
     {
         try
         {
             using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(_timeouts.StatusPollTimeout);
 
-            Uri baseUri = new(baseUrl);
-            Uri uri = new(baseUri, "printer/objects/query?print_stats&exclude_object");
-            using HttpResponseMessage resp = await _http.GetAsync(uri, cts.Token);
-            if (!resp.IsSuccessStatusCode)
-            {
-                return null;
-            }
-
-            await using Stream stream = await resp.Content.ReadAsStreamAsync(cts.Token);
-            using JsonDocument doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
-            if (!doc.RootElement.TryGetProperty("result", out JsonElement result) ||
-                !result.TryGetProperty("status", out JsonElement status))
+            if (await ReadPrintObjectsStatusAsync(baseUrl, credential, cts.Token) is not { } status)
             {
                 return null;
             }
@@ -1320,18 +1364,23 @@ public partial class MoonrakerClient(
                 return new PrintJobObjectListDto(Guid.Empty, null, Array.Empty<PrintJobObjectDto>());
             }
 
-            string? jobName = TryGetJobName(status);
-            HashSet<string> excludedObjects = GetStringSet(status, "exclude_object", "excluded_objects");
-            string? currentObject = TryGetNestedString(status, "exclude_object", "current_object");
+            PrintJobObjectsUpdate update = ReadPrintObjectsUpdate(status);
+            string? jobName = update.JobName;
+            HashSet<string> excludedObjects = new(update.ExcludedObjects, StringComparer.Ordinal);
+            string? currentObject = update.CurrentObject;
 
             List<PrintJobObjectDto> objects = GetLiveExcludeObjects(status, excludedObjects, currentObject);
-            if (objects.Count == 0 && !string.IsNullOrWhiteSpace(jobName))
+            bool needsMetadata = objects.Count == 0 ||
+                (enrichGeometry && objects.Count <= MaxGeometryObjects && objects.Any(o => o.Center is null && o.Polygon is null));
+            if (needsMetadata && !string.IsNullOrWhiteSpace(jobName))
             {
                 GCodeMetadata? metadata = await GetFileMetadataAsync(baseUrl, jobName, cts.Token);
-                objects = GetMetadataObjects(metadata, excludedObjects, currentObject);
+                objects = objects.Count == 0
+                    ? GetMetadataObjects(metadata, excludedObjects, currentObject)
+                    : WithMetadataGeometry(objects, metadata);
             }
 
-            return new PrintJobObjectListDto(Guid.Empty, jobName, objects);
+            return new PrintJobObjectListDto(Guid.Empty, jobName, objects, JobStartTime: update.JobStartTime);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1468,10 +1517,12 @@ public partial class MoonrakerClient(
             objects.Add(new PrintJobObjectDto(
                 name,
                 excludedObjects.Contains(name),
-                string.Equals(name, currentObject, StringComparison.Ordinal)));
+                string.Equals(name, currentObject, StringComparison.Ordinal),
+                objectElement.TryGetProperty("center", out JsonElement center) ? TryReadPlatePoint(center) : null,
+                objectElement.TryGetProperty("polygon", out JsonElement polygon) ? TryReadPlatePolygon(polygon) : null));
         }
 
-        return objects;
+        return WithoutGeometryWhenTooMany(objects);
     }
 
     private static List<PrintJobObjectDto> GetMetadataObjects(GCodeMetadata? metadata, HashSet<string> excludedObjects, string? currentObject)
@@ -1481,15 +1532,105 @@ public partial class MoonrakerClient(
             return [];
         }
 
-        return metadata.ObjectInfo
+        Dictionary<string, GCodeObjectInfo> infoByName = GetMetadataObjectInfoByName(metadata);
+        List<PrintJobObjectDto> objects = metadata.ObjectInfo
             .Select(o => o.Name)
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.Ordinal)
             .Select(name => new PrintJobObjectDto(
                 name!,
                 excludedObjects.Contains(name!),
-                string.Equals(name, currentObject, StringComparison.Ordinal)))
+                string.Equals(name, currentObject, StringComparison.Ordinal),
+                ToPlatePoint(infoByName[name!].Center),
+                ToPlatePolygon(infoByName[name!].Polygon)))
             .ToList();
+        return WithoutGeometryWhenTooMany(objects);
+    }
+
+    /// <summary>Fills geometry the live report lacks from the file's object metadata, per object.</summary>
+    private static List<PrintJobObjectDto> WithMetadataGeometry(List<PrintJobObjectDto> objects, GCodeMetadata? metadata)
+    {
+        if (metadata?.ObjectInfo is not { Length: > 0 })
+        {
+            return objects;
+        }
+
+        Dictionary<string, GCodeObjectInfo> infoByName = GetMetadataObjectInfoByName(metadata);
+        return objects
+            .Select(o => o.Center is null && o.Polygon is null && infoByName.TryGetValue(o.Name, out GCodeObjectInfo? info)
+                ? o with { Center = ToPlatePoint(info.Center), Polygon = ToPlatePolygon(info.Polygon) }
+                : o)
+            .ToList();
+    }
+
+    private static Dictionary<string, GCodeObjectInfo> GetMetadataObjectInfoByName(GCodeMetadata metadata)
+    {
+        Dictionary<string, GCodeObjectInfo> infoByName = new(StringComparer.Ordinal);
+        foreach (GCodeObjectInfo info in metadata.ObjectInfo.Where(info => !string.IsNullOrWhiteSpace(info.Name)))
+        {
+            _ = infoByName.TryAdd(info.Name!, info);
+        }
+
+        return infoByName;
+    }
+
+    private static List<PrintJobObjectDto> WithoutGeometryWhenTooMany(List<PrintJobObjectDto> objects) =>
+        objects.Count <= MaxGeometryObjects
+            ? objects
+            : objects.Select(o => o with { Center = null, Polygon = null }).ToList();
+
+    private static bool IsPlateCoordinate(double value) =>
+        double.IsFinite(value) && Math.Abs(value) <= MaxPlateCoordinateMm;
+
+    internal static PrintJobPointDto? TryReadPlatePoint(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() < 2 ||
+            element[0].ValueKind != JsonValueKind.Number || element[1].ValueKind != JsonValueKind.Number ||
+            !element[0].TryGetDouble(out double x) || !element[1].TryGetDouble(out double y))
+        {
+            return null;
+        }
+
+        return ToPlatePoint([x, y]);
+    }
+
+    internal static IReadOnlyList<PrintJobPointDto>? TryReadPlatePolygon(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        return ReadPlatePolygon(element.GetArrayLength(), element.EnumerateArray().Select(TryReadPlatePoint));
+    }
+
+    internal static PrintJobPointDto? ToPlatePoint(double[]? values) =>
+        values is { Length: >= 2 } && IsPlateCoordinate(values[0]) && IsPlateCoordinate(values[1])
+            ? new PrintJobPointDto(values[0], values[1])
+            : null;
+
+    internal static IReadOnlyList<PrintJobPointDto>? ToPlatePolygon(double[][]? values) =>
+        values is null ? null : ReadPlatePolygon(values.Length, values.Select(ToPlatePoint));
+
+    private static List<PrintJobPointDto>? ReadPlatePolygon(int count, IEnumerable<PrintJobPointDto?> vertices)
+    {
+        if (count < 3 || count > MaxPolygonPoints)
+        {
+            return null;
+        }
+
+        List<PrintJobPointDto> points = new(count);
+        foreach (PrintJobPointDto? point in vertices)
+        {
+            if (point is null)
+            {
+                return null;
+            }
+
+            points.Add(point);
+        }
+
+        return points;
     }
 
     // ISupportsFilamentControl implementation

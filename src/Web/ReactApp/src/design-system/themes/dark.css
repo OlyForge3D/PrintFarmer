@@ -70,6 +70,12 @@
   --pf-info-border: #1d4ed8;
   --pf-info-fg:     #bfdbfe;
 
+  /* --- Chart series (extra tools, chamber and bed; T0 uses warning) -- */
+  --pf-series-t1:      #fb7185;
+  --pf-series-t2:      #5eead4;
+  --pf-series-t3:      #a3e635;
+  --pf-series-chamber: #c084fc;
+  --pf-series-bed:     var(--pf-info);
   /* --- Status: Online ------------------------------------------------------- */
   --pf-status-online-bg:     #052e2b;
   --pf-status-online-text:   #5eead4;
@@ -209,5 +215,6 @@
 /* Dark body font override */
 body[data-theme="dark"],
 html[data-theme="dark"] body {
+  /* impeccable-disable-next-line overused-font -- Existing default app face since before the design gate; changing the product typeface is out of scope here. */
   font-family: 'Inter', 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
 }

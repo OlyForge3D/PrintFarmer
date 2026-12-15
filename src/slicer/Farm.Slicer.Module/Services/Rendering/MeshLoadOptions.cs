@@ -1,8 +1,4 @@
-﻿using System.Collections.Generic;
-using System.Numerics;
-using SixLabors.ImageSharp.PixelFormats;
-
-namespace Farm.Slicer.Module.Services.Rendering;
+﻿namespace Farm.Slicer.Module.Services.Rendering;
 
 public sealed class MeshLoadOptions
 {

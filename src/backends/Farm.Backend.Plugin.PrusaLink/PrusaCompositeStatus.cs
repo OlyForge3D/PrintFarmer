@@ -2,10 +2,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers.PrusaLink;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Printers;
-using Farm.Infrastructure.Telemetry;
 
 namespace Farm.Backend.Plugin.PrusaLink;
 

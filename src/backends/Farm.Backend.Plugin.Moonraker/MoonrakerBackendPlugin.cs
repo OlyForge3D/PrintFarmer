@@ -1,6 +1,4 @@
-﻿using System.Net.Http;
-using Farm.Backend.Plugin.Core;
-using Farm.Infrastructure.Contracts.Printers.Moonraker;
+﻿using Farm.Backend.Plugin.Core;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.DependencyInjection;

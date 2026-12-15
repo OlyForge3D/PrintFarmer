@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Domain.Sync;
-
-namespace Farm.Infrastructure.Dtos;
+﻿namespace Farm.Infrastructure.Dtos;
 
 /// <summary>
 /// Result of a cursor-based sync pull (#845). Carries the ordered page of journal changes,

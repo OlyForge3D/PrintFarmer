@@ -10,7 +10,6 @@ using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PrintQueue;
-using Farm.Infrastructure.Network;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.AutoDispatch;
@@ -23,8 +22,8 @@ using Farm.Infrastructure.Telemetry;
 using Farm.Infrastructure.Tests.Dispatch;
 using Farm.Modules.Printers.Controllers;
 using Farm.Modules.Printers.Controllers.Requests;
-using FluentAssertions;
 using FluentValidation;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
@@ -34,7 +33,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Dispatch;
 
@@ -297,6 +295,234 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
         printers.VerifyNoOtherCalls();
     }
 
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    [InlineData(-31 * 60, false)]
+    public async Task Reconciliation_ActiveSameName_CreditsOnlyWhenTelemetryProvesStartAfterClaimMargin(
+        int startOffsetFromMarginSeconds,
+        bool expectCredited)
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            claimedAt =>
+            {
+                DateTime observedAt = claimedAt.AddMinutes(31);
+                DateTime actualStart = claimedAt
+                    .Add(QueueReconciliationService.UncertainStartCreditMargin)
+                    .AddSeconds(startOffsetFromMarginSeconds);
+                return (observedAt, (observedAt - actualStart).TotalSeconds);
+            });
+
+        if (expectCredited)
+        {
+            result.JobStatus.Should().Be(PrintJobStatus.Printing);
+        }
+        else
+        {
+            result.AssertLeaseRetainedForManualReconciliation();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Reconciliation_ActiveSameName_MissingOrInvalidTelemetry_RetainsLease(
+        bool hasObservationTime,
+        bool hasElapsed)
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            claimedAt => (
+                hasObservationTime ? claimedAt.AddMinutes(31) : null,
+                hasElapsed ? (hasObservationTime ? -60d : 60d) : null));
+
+        result.AssertLeaseRetainedForManualReconciliation();
+    }
+
+    [Fact]
+    public async Task Reconciliation_FileHistory_IgnoresPreClaimSameNameEntryAndCreditsSinglePostClaimEntry()
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            history: claimedAt =>
+            [
+                HistoryEntry("pre-claim-uid", "cancelled", claimedAt.AddMinutes(-10)),
+                HistoryEntry("post-claim-uid", "completed", claimedAt.AddMinutes(5)),
+            ]);
+
+        result.JobStatus.Should().Be(PrintJobStatus.Completed);
+        result.BackendJobId.Should().Be("post-claim-uid");
+    }
+
+    [Fact]
+    public async Task Reconciliation_FileHistory_OnlyPreClaimSameNameEntry_IsNotCredited()
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            history: claimedAt =>
+            [
+                HistoryEntry("pre-claim-uid", "completed", claimedAt.AddMinutes(-10)),
+            ]);
+
+        result.AssertLeaseRetainedForManualReconciliation();
+        result.BackendJobId.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(5 * 60, 10 * 60)]
+    [InlineData(10, null)]
+    [InlineData(-10, null)]
+    public async Task Reconciliation_FileHistory_AmbiguousOrWithinMarginEntries_RetainLease(
+        int firstStartOffsetSeconds,
+        int? secondStartOffsetSeconds)
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            history: claimedAt =>
+            {
+                List<HistoryJob> jobs =
+                [
+                    HistoryEntry("first-uid", "completed", claimedAt.AddSeconds(firstStartOffsetSeconds)),
+                ];
+                if (secondStartOffsetSeconds is int second)
+                {
+                    jobs.Add(HistoryEntry("second-uid", "completed", claimedAt.AddSeconds(second)));
+                }
+
+                return jobs;
+            });
+
+        result.AssertLeaseRetainedForManualReconciliation();
+        result.BackendJobId.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(10, false)]
+    [InlineData(-60, true)]
+    public async Task Reconciliation_FileHistory_MalformedSameNameEvidence_BlocksFilenameOnlyCredit(
+        int? excludedStartOffsetMinutes,
+        bool expectCredited)
+    {
+        ReconciliationScenarioResult result = await RunUnknownAttemptReconciliationAsync(
+            history: claimedAt =>
+            [
+                HistoryEntry("post-claim-uid", "completed", claimedAt.AddMinutes(5)),
+            ],
+            excluded: claimedAt =>
+            [
+                new HistoryExcludedEntryEvidence(
+                    BackendJobId: null,
+                    Filename: "a.gcode",
+                    StartTime: excludedStartOffsetMinutes is int offset
+                        ? new DateTimeOffset(DateTime.SpecifyKind(claimedAt.AddMinutes(offset), DateTimeKind.Utc))
+                            .ToUnixTimeSeconds()
+                        : null,
+                    Reason: "malformed_history_entry"),
+            ]);
+
+        if (expectCredited)
+        {
+            result.JobStatus.Should().Be(PrintJobStatus.Completed);
+            result.BackendJobId.Should().Be("post-claim-uid");
+        }
+        else
+        {
+            result.AssertLeaseRetainedForManualReconciliation();
+            result.BackendJobId.Should().BeNull();
+        }
+    }
+
+    private static HistoryJob HistoryEntry(string jobId, string status, DateTime startedAtUtc) =>
+        new()
+        {
+            JobId = jobId,
+            Filename = "a.gcode",
+            Status = status,
+            StartTime = new DateTimeOffset(DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc))
+                .ToUnixTimeMilliseconds() / 1000d,
+        };
+
+    private async Task<ReconciliationScenarioResult> RunUnknownAttemptReconciliationAsync(
+        Func<DateTime, (DateTime? ObservedAtUtc, double? ElapsedSeconds)>? activeTelemetry = null,
+        Func<DateTime, List<HistoryJob>>? history = null,
+        Func<DateTime, List<HistoryExcludedEntryEvidence>>? excluded = null)
+    {
+        Guid attemptId;
+        await using (AppDbContext seed = CreateContext())
+        {
+            ControlFixture fixture = await SeedControlFixtureAsync(seed, includeControlCommand: false);
+            PrinterDispatchState state = await seed.PrinterDispatchStates
+                .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId);
+            state.ActiveDispatchAttemptId = fixture.AttemptAId;
+            await seed.SaveChangesAsync();
+            attemptId = fixture.AttemptAId;
+        }
+
+        QueueDispatchAttempt seededAttempt;
+        await using (AppDbContext ids = CreateContext())
+        {
+            seededAttempt = await ids.QueueDispatchAttempts.SingleAsync(candidate => candidate.Id == attemptId);
+        }
+
+        DateTime claimedAt = DateTime.SpecifyKind(seededAttempt.ClaimedAtUtc, DateTimeKind.Utc);
+        Guid printerId = seededAttempt.PrinterId;
+        var printers = new Mock<IPrintersService>();
+        PrinterStatusDto status = activeTelemetry is null
+            ? new PrinterStatusDto(printerId, IsOnline: true, State: "idle")
+            : new PrinterStatusDto(printerId, IsOnline: true, State: "printing", FileName: "a.gcode")
+            {
+                ObservationStartedAtUtc = activeTelemetry(claimedAt).ObservedAtUtc,
+                ActiveJobElapsedSeconds = activeTelemetry(claimedAt).ElapsedSeconds,
+            };
+        printers.Setup(service => service.GetStatusDtoAsync(printerId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(status);
+        printers.Setup(service => service.ProbeHistoryListAsync(
+                printerId,
+                It.IsAny<int?>(),
+                It.IsAny<int?>(),
+                It.IsAny<DateTime?>(),
+                It.IsAny<DateTime?>(),
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(HistoryListProbeResult.Authoritative(new HistoryListResponse
+            {
+                Jobs = history?.Invoke(claimedAt).ToArray() ?? [],
+                ExcludedEntries = excluded?.Invoke(claimedAt).ToArray() ?? [],
+            }));
+        using ServiceProvider provider = CreateQueueProvider(printers.Object);
+        var reconciler = new QueueReconciliationService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<QueueReconciliationService>.Instance);
+
+        await reconciler.ReconcileStaleAttemptsAsync(CancellationToken.None);
+
+        await using AppDbContext verify = CreateContext();
+        QueueDispatchAttempt attempt = await verify.QueueDispatchAttempts.SingleAsync(candidate => candidate.Id == attemptId);
+        PrintJob job = (await verify.PrintJobs.FindAsync(seededAttempt.PrintJobId!.Value))!;
+        PrinterDispatchState dispatchState = await verify.PrinterDispatchStates
+            .SingleAsync(candidate => candidate.PrinterId == printerId);
+        return new ReconciliationScenarioResult(
+            job.Status,
+            attempt.Outcome,
+            attempt.BackendJobId,
+            dispatchState.ActiveDispatchAttemptId,
+            attemptId);
+    }
+
+    private sealed record ReconciliationScenarioResult(
+        PrintJobStatus JobStatus,
+        DispatchAttemptOutcome AttemptOutcome,
+        string? BackendJobId,
+        Guid? ActiveDispatchAttemptId,
+        Guid AttemptId)
+    {
+        public void AssertLeaseRetainedForManualReconciliation()
+        {
+            JobStatus.Should().Be(PrintJobStatus.Starting);
+            AttemptOutcome.Should().Be(DispatchAttemptOutcome.Unknown);
+            ActiveDispatchAttemptId.Should().Be(AttemptId);
+        }
+    }
+
     [Fact]
     public async Task Reconciliation_FileHistoryMatch_PersistsRealProviderJobId()
     {
@@ -345,7 +571,9 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
                             Status = "completed",
                             StartTime = new DateTimeOffset(
                                 DateTime.SpecifyKind(
-                                    seededAttempt.ClaimedAtUtc.AddSeconds(1),
+                                    seededAttempt.ClaimedAtUtc
+                                        .Add(QueueReconciliationService.UncertainStartCreditMargin)
+                                        .AddSeconds(1),
                                     DateTimeKind.Utc)).ToUnixTimeSeconds(),
                         },
                     ],
@@ -693,34 +921,53 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
     }
 
     [Fact]
+    public void LiveControls_RequireAuthenticationAndDesktopScopeWithoutQueuePermission()
+    {
+        string[] liveControls =
+        [
+            nameof(PrintersController.ExcludePrintJobObjectAsync),
+            nameof(PrintersController.HomeAsync),
+            nameof(PrintersController.HomeXYAsync),
+            nameof(PrintersController.HomeZAsync),
+            nameof(PrintersController.SetTempsAsync),
+            nameof(PrintersController.MoveAsync),
+            nameof(PrintersController.MoveToAsync),
+            nameof(PrintersController.SetFanSpeedAsync),
+            nameof(PrintersController.TurnOffHeatersAsync),
+            nameof(PrintersController.SetSensorValueAsync),
+            nameof(PrintersController.SetSpeedFactorAsync),
+            nameof(PrintersController.SetFlowFactorAsync),
+            nameof(PrintersController.AdjustZOffsetAsync),
+            nameof(PrintersController.FirmwareRestartAsync),
+            nameof(PrintersController.DisableMotorsAsync),
+            nameof(PrintersController.LoadFilamentAsync),
+            nameof(PrintersController.UnloadFilamentAsync),
+            nameof(PrintersController.ChangeFilamentAsync),
+            nameof(PrintersController.ExtrudeFilamentAsync),
+            nameof(PrintersController.MmuChangeToolAsync),
+            nameof(PrintersController.MmuEjectAsync),
+            nameof(PrintersController.MmuLoadAsync),
+            nameof(PrintersController.MmuHomeAsync),
+            nameof(PrintersController.MmuSelectToolAsync),
+            nameof(PrintersController.MmuRecoverAsync),
+            nameof(PrintersController.MmuGateActionAsync),
+        ];
+
+        foreach (string name in liveControls)
+        {
+            var method = typeof(PrintersController).GetMethod(name)!;
+            method.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true)
+                .Cast<AuthorizeAttribute>().Select(attribute => attribute.Policy)
+                .Should().Equal([nameof(ApiKeyScope.QueueStart)], $"{name} is a live control");
+        }
+    }
+
+    [Fact]
     public void PhysicalRoutes_HaveExactQueuePermissionMatrix()
     {
         var expected = new Dictionary<string, string>
         {
-            [nameof(PrintersController.ExcludePrintJobObjectAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.HomeAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.HomeXYAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.HomeZAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.SetTempsAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MoveAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MoveToAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.PauseAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.ResumeAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.CancelAsync)] = PrintFarmerPermissions.Queue.Cancel,
-            [nameof(PrintersController.EmergencyStopAsync)] = PrintFarmerPermissions.Queue.Cancel,
-            [nameof(PrintersController.StopAsync)] = PrintFarmerPermissions.Queue.Cancel,
-            [nameof(PrintersController.FirmwareRestartAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.DisableMotorsAsync)] = PrintFarmerPermissions.Queue.Start,
             [nameof(PrintersController.SaveZOffsetAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.LoadFilamentAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.UnloadFilamentAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.ChangeFilamentAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuChangeToolAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuEjectAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuLoadAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuHomeAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuSelectToolAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuRecoverAsync)] = PrintFarmerPermissions.Queue.Start,
             [nameof(PrintersController.SetActiveSpoolAsync)] = PrintFarmerPermissions.Queue.Write,
             [nameof(PrintersController.SetToolheadSpoolAsync)] = PrintFarmerPermissions.Queue.Write,
             [nameof(PrintersController.ClearToolheadSpoolAsync)] = PrintFarmerPermissions.Queue.Write,
@@ -731,6 +978,22 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
             [nameof(PrintersController.DisableCameraAsync)] = PrintFarmerPermissions.Queue.Write,
             [nameof(PrintersController.DeleteHistoryJobAsync)] = PrintFarmerPermissions.Queue.Write,
         };
+
+        var controls = new Dictionary<string, string>
+        {
+            [nameof(PrintersController.PauseAsync)] = PrintFarmerPermissions.Queue.Start,
+            [nameof(PrintersController.ResumeAsync)] = PrintFarmerPermissions.Queue.Start,
+            [nameof(PrintersController.CancelAsync)] = PrintFarmerPermissions.Queue.Cancel,
+            [nameof(PrintersController.EmergencyStopAsync)] = PrintFarmerPermissions.Queue.Cancel,
+            [nameof(PrintersController.StopAsync)] = PrintFarmerPermissions.Queue.Cancel,
+        };
+        foreach ((string methodName, string scope) in controls)
+        {
+            var method = typeof(PrintersController).GetMethod(methodName)!;
+            method.GetCustomAttributes(typeof(RequirePermissionAttribute), true).Should().BeEmpty(methodName);
+            method.GetCustomAttributes(typeof(OperatorControlAttribute), true)
+                .Cast<OperatorControlAttribute>().Single().KeyPermission.Should().Be(scope, methodName);
+        }
 
         foreach ((string methodName, string permission) in expected)
         {
@@ -780,12 +1043,6 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(denied);
         actuation.Setup(service => service.AcquireActiveAsync(
-                printerId,
-                It.IsAny<string>(),
-                It.IsAny<string>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(denied);
-        actuation.Setup(service => service.QueueLifecycleAsync(
                 printerId,
                 It.IsAny<string>(),
                 It.IsAny<string>(),

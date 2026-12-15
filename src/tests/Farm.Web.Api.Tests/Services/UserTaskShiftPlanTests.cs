@@ -3,7 +3,6 @@ using Farm.Infrastructure.Repositories.Tasks;
 using Farm.Infrastructure.Services.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 

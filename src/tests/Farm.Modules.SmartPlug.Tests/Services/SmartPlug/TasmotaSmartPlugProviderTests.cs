@@ -1,8 +1,6 @@
 ﻿using System.Net;
 using System.Text;
-using System.Text.Json;
 using Farm.Modules.SmartPlug.Services.SmartPlug;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Moq.Protected;

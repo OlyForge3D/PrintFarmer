@@ -1,6 +1,5 @@
 ﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.AutoTagging;
-using FluentAssertions;
 
 namespace Farm.Web.Api.Tests.Services.AutoTagging;
 

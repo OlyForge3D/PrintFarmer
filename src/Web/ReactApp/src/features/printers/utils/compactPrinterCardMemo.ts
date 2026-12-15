@@ -4,7 +4,7 @@ import type { Printer, PrinterBackendCapabilitiesDto } from '@/types/api';
 export interface CompactPrinterCardMemoProps {
   printer: Printer | PrinterDisplay;
   backendCapabilities?: PrinterBackendCapabilitiesDto;
-  onExpand?: (printerId: string) => void;
+  onOpenFocus?: (printerId: string) => void;
   onEdit?: (printer: Printer) => void;
   onToggleEnabled?: (printer: Printer) => void | Promise<void>;
 }
@@ -34,7 +34,7 @@ export function areCompactPrinterCardPropsEqual(
   return (
     shallowEqualPrinter(previous.printer, next.printer) &&
     previous.backendCapabilities === next.backendCapabilities &&
-    previous.onExpand === next.onExpand &&
+    previous.onOpenFocus === next.onOpenFocus &&
     previous.onEdit === next.onEdit &&
     previous.onToggleEnabled === next.onToggleEnabled
   );

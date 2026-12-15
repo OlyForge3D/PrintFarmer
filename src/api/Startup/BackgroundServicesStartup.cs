@@ -1,5 +1,4 @@
 ﻿using Farm.Infrastructure.Services.Assets;
-using Farm.Web.Api.Services;
 using Farm.Web.Api.Services.Startup;
 
 namespace Farm.Web.Api.Startup;

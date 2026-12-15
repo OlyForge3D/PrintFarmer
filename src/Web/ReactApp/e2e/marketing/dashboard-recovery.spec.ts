@@ -41,7 +41,8 @@ for (const viewport of [
     await page.evaluate(() => document.fonts.ready);
     await expect(page.getByRole('heading', { name: 'Printer Dashboard', exact: true })).toBeVisible();
     await expect(page.getByText('Import slicer profiles for FlashForge Flashforge AD5X')).toBeVisible();
-    await expect(page.getByText(/1 printer has a configuration update/)).toBeVisible();
+    await expect(page.getByText(/configuration update available/)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Apply All', exact: true })).toHaveCount(0);
     await expect(page.getByText(/1 overdue maintenance/)).toBeVisible();
     await expect(page.getByText('Profile import tasks mean missing imported profiles, not profile updates.')).toBeVisible();
     const grid = page.getByTestId('dashboard-widgets');
@@ -109,7 +110,6 @@ for (const viewport of [
     const maintenanceDismiss = page.getByRole('button', { name: /Dismiss 1 overdue/ });
     await maintenanceDismiss.focus();
     await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: /Dismiss 1 printer/ }).click();
     await page.reload();
     await expect(page.getByText('Import slicer profiles for FlashForge Flashforge AD5X')).toBeVisible();
     await expect(page.getByText(/overdue maintenance task/)).toHaveCount(0);
@@ -117,7 +117,8 @@ for (const viewport of [
 
     revision = '2026-11-07T12:00:00Z';
     await page.reload();
-    await expect(page.getByText(/configuration update available/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Apply All', exact: true })).toHaveCount(0);
+    await expect(page.getByText(/configuration update available/)).toHaveCount(0);
     await expect(page.getByText(/overdue maintenance task/)).toHaveCount(0);
     expect(errors).toEqual([]);
     expect(isolation.violations).toEqual([]);

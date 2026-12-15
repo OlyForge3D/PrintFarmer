@@ -135,11 +135,8 @@ The shipped cases are:
 | Inventory scan menu | `inventory.scan` |
 | Inventory NFC action | `inventory.scan.nfc` |
 | Continuous barcode intake | `inventory.scan.barcodeIntake` |
-| Printed-part lookup | `inventory.partLookup` |
-| Printed-part lookup row | `inventory.partLookup.row.<sku>` |
 | Farm printer lookup | `farm.printerLookup` |
 | Farm printer lookup row | `farm.printerLookup.row.<printer-uuid>` |
-| Attention harvest bin scan | `attention.item.<attention-id>.action.scanBin` |
 | Primary scanner action | `scan.primary` |
 | Scanner NFC hint | `scan.nfc.hint` |
 | Unrecognized scan Add Spool action | `scan.unrecognized.addSpool` |

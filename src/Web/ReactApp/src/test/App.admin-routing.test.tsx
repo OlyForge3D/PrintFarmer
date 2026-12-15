@@ -36,6 +36,7 @@ vi.mock('@/common/utils/apiUrlHelpers', () => ({
 
 vi.mock('@/contexts/ThemeContext', () => ({
   ThemeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  useTheme: () => ({ isDark: true }),
 }));
 
 vi.mock('@/common/contexts/AuthContext', () => ({

@@ -1,22 +1,16 @@
-﻿using System;
-using System.Net.WebSockets;
+﻿using System.Net.WebSockets;
 using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Backend.Plugin.Sdcp;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.Sdcp;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
-using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Services.Sdcp;
 
@@ -85,7 +79,7 @@ public class SdcpPollingServiceBroadcastGateTests : IDisposable
     {
         Guid printerId = Guid.NewGuid();
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = printerId, Name = "Test Printer", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         using CancellationTokenSource cts = new();
@@ -114,7 +108,7 @@ public class SdcpPollingServiceBroadcastGateTests : IDisposable
     {
         Guid printerId = Guid.NewGuid();
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = printerId, Name = "Test Printer", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         using CancellationTokenSource cts = new();
@@ -149,7 +143,7 @@ public class SdcpPollingServiceBroadcastGateTests : IDisposable
     {
         Guid printerId = Guid.NewGuid();
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = printerId, Name = "Test Printer", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         PrinterCompositeStatus printing1 = IdleStatus() with { State = "PRINTING", Progress = 10, JobName = "benchy.gcode" };
@@ -188,7 +182,7 @@ public class SdcpPollingServiceBroadcastGateTests : IDisposable
     {
         Guid printerId = Guid.NewGuid();
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = printerId, Name = "Test Printer", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         using CancellationTokenSource cts = new();

@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Modules.Maintenance.Controllers.Responses;
+﻿namespace Farm.Modules.Maintenance.Controllers.Responses;
 
 public record UpcomingMaintenanceTaskDto(
     string Id,

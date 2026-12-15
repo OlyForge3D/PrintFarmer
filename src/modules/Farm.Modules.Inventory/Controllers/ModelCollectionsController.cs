@@ -1,5 +1,4 @@
 ﻿using System.Security.Claims;
-using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Exceptions;
 using Farm.Infrastructure.Services.Collections;
 using Microsoft.AspNetCore.Authorization;

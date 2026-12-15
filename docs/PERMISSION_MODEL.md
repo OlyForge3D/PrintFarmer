@@ -135,6 +135,21 @@ held by at least one active user, still granting both `roles:admin` and `users:a
 "last admin" guardrail), or if it would strip the acting administrator of their own last
 administrative role (self-lockout guardrail).
 
+## Live printer controls
+
+For signed-in users, **View access is enough to operate a printer**. This
+includes homing and movement, temperatures and heater shutdown, fans, sensors,
+speed and flow, physical filament and MMU actions, firmware restart, disabling
+motors, transient Z-offset adjustment and skipping an object. These commands
+do not require `queue:start` or printer-group Submit. To prevent someone from
+operating a printer, restrict its visibility with printer groups. A hidden
+printer returns `404`.
+
+Desktop API keys still need the effective `QueueStart` scope. A read-only
+key cannot operate a printer, even if its owner can. This change does not
+grant permission to start or dispatch prints, confirm a clear bed, assign
+spools, save a Z offset, edit settings or change service status.
+
 ## Operating guide
 
 To create a role, grant permissions, and assign users through the admin UI or API:

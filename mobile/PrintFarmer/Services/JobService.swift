@@ -76,9 +76,11 @@ actor JobService: JobServiceProtocol {
     }
 
     func cancel(id: UUID, reviewedRowVersion: String) async throws {
+        var headers = preconditionHeaders(reviewedRowVersion)
+        headers["X-Queue-Only"] = "true"
         try await apiClient.postVoid(
             "/api/job-queue/\(id)/cancel",
-            headers: preconditionHeaders(reviewedRowVersion)
+            headers: headers
         )
     }
 
@@ -112,25 +114,16 @@ actor JobService: JobServiceProtocol {
         )
     }
 
-    func abort(id: UUID, reviewedRowVersion: String) async throws {
-        try await apiClient.postVoid(
-            "/api/job-queue/\(id)/abort-print",
-            headers: preconditionHeaders(reviewedRowVersion)
-        )
+    func abort(id: UUID) async throws -> CommandResult {
+        try await apiClient.directPrintCommand("/api/job-queue/\(id)/abort-print")
     }
 
-    func pause(id: UUID, reviewedRowVersion: String) async throws {
-        try await apiClient.postVoid(
-            "/api/job-queue-analytics/jobs/\(id)/pause",
-            headers: preconditionHeaders(reviewedRowVersion)
-        )
+    func pause(id: UUID) async throws -> CommandResult {
+        try await apiClient.directPrintCommand("/api/job-queue-analytics/jobs/\(id)/pause")
     }
 
-    func resume(id: UUID, reviewedRowVersion: String) async throws {
-        try await apiClient.postVoid(
-            "/api/job-queue-analytics/jobs/\(id)/resume",
-            headers: preconditionHeaders(reviewedRowVersion)
-        )
+    func resume(id: UUID) async throws -> CommandResult {
+        try await apiClient.directPrintCommand("/api/job-queue-analytics/jobs/\(id)/resume")
     }
 
     func acknowledgeBedClearAndStart(

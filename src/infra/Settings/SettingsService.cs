@@ -1,13 +1,9 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Services.Mutations;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -271,7 +267,11 @@ public class SettingsService : ISettingsService
                 newRowVersions[key] = entity is null
                     ? SettingsSectionSnapshot.AbsentRowVersion
                     : RevisionETag.Encode(entity.Revision);
-                if (!string.IsNullOrWhiteSpace(settingsJson))
+                if (type == typeof(PrintGuardShadowSettings) && entity is not null)
+                {
+                    instance = PrintGuardShadowSettings.ReadStored(settingsJson);
+                }
+                else if (!string.IsNullOrWhiteSpace(settingsJson))
                 {
                     try
                     {

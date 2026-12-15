@@ -52,7 +52,45 @@ internal sealed class PrinterState
 
     public double? PrintDuration { get; set; }
 
+    /// <summary>Last Klipper <c>print_stats.total_duration</c> for the active job.</summary>
+    public double? ActiveJobTotalDurationSeconds { get; set; }
+
+    /// <summary>Observation start of the message that carried <see cref="ActiveJobTotalDurationSeconds"/>.</summary>
+    public DateTime? ActiveJobTotalDurationObservedAtUtc { get; set; }
+
     public string? JobName { get; set; }
+
+    public Lock PrintObjectsLock { get; } = new();
+
+    public long PrintObjectsRevision { get; set; }
+
+    /// <summary>Last Klipper <c>exclude_object.current_object</c> (null between objects).</summary>
+    public string? ExcludeObjectCurrent { get; set; }
+
+    /// <summary>Last Klipper <c>exclude_object.excluded_objects</c>.</summary>
+    public IReadOnlyList<string> ExcludeObjectExcluded { get; set; } = [];
+
+    private string? _lastPrintObjectsSignature;
+
+    public void ResetPrintObjects()
+    {
+        lock (PrintObjectsLock)
+        {
+            PrintObjectsRevision++;
+            ExcludeObjectCurrent = null;
+            ExcludeObjectExcluded = [];
+            Interlocked.Exchange(ref _lastPrintObjectsSignature, null);
+        }
+    }
+
+    public void ForgetFailedPrintObjectsSend(string signature) =>
+        Interlocked.CompareExchange(ref _lastPrintObjectsSignature, null, signature);
+
+    /// <summary>Records the print-objects state as sent; false when it matches the last one sent.</summary>
+    /// <param name="signature">Signature of the state about to be sent.</param>
+    /// <returns>True when the state changed and should be sent.</returns>
+    public bool TryMarkPrintObjectsSent(string signature) =>
+        !string.Equals(Interlocked.Exchange(ref _lastPrintObjectsSignature, signature), signature, StringComparison.Ordinal);
 
     public string? HomedAxes { get; set; }
 
