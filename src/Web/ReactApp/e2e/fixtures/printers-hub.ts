@@ -18,6 +18,12 @@ export async function installPrintersHub(target: BrowserContext | Page) {
   });
   return {
     isConnected: () => socket !== undefined,
+    async disconnect() {
+      if (!socket) throw new Error('The printers hub has not connected yet.');
+      const previous = socket;
+      socket = undefined;
+      await previous.close({ code: 1012, reason: 'Simulated service restart' });
+    },
     emit(event: string, payload: unknown) {
       if (!socket) throw new Error('The printers hub has not connected yet.');
       socket.send(`${JSON.stringify({ type: 1, target: event, arguments: [payload] })}\u001e`);

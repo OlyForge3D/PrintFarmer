@@ -1042,6 +1042,8 @@ public partial class PrintersController(
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
+    [ProducesResponseType(typeof(CommandResult), 409)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     public async Task<ActionResult<CommandResult>> ExcludePrintJobObjectAsync(Guid id, [FromBody] ExcludePrintJobObjectRequest request, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Name))
@@ -1053,7 +1055,9 @@ public partial class PrintersController(
             id,
             "exclude_object",
             "exclude_object",
-            token => _printersService.ExcludePrintJobObjectAsync(id, request.Name, token),
+            token => request.JobName is null && request.RunId is null && request.JobStartTime is null
+                ? _printersService.ExcludePrintJobObjectAsync(id, request.Name, token)
+                : _printersService.ExcludePrintJobObjectAsync(id, request, token),
             ct);
     }
 
@@ -3155,6 +3159,13 @@ public partial class PrintersController(
                 telemetryOperation,
                 printerId.ToString(),
                 result.Success);
+            if (result is PrintJobRunChangedResult)
+            {
+                await _physicalActuationService.CompleteDirectAsync(
+                    begin.Lease, accepted: false, failureCode: "print_run_changed", ct: CancellationToken.None);
+                return Conflict(result);
+            }
+
             if (result.Success)
             {
                 await _physicalActuationService.CompleteDirectAsync(

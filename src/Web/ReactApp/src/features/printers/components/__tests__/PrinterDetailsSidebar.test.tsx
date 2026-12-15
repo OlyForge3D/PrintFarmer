@@ -82,7 +82,9 @@ let mockVersionData: Record<string, unknown> | undefined;
 vi.mock("sonner", () => ({
   toast: {
     error: (...args: unknown[]) => mockToastError(...args),
+    dismiss: vi.fn(),
     success: vi.fn(),
+    warning: vi.fn(),
   },
 }));
 
@@ -118,6 +120,7 @@ vi.mock("@tanstack/react-query", () => ({
     };
   },
   useQueryClient: () => ({
+    getQueryCache: () => ({ find: vi.fn(), subscribe: () => vi.fn() }),
     invalidateQueries: mockInvalidateQueries,
     setQueryData: mockSetQueryData,
   }),
@@ -167,8 +170,7 @@ vi.mock("@/services/api", () => ({
     setTemperatures: (printerId: string, targets: object) => mockSetTemperatures(printerId, targets),
     getPrinterVersionInfo: (printerId: string, options?: { forceRefresh?: boolean }) =>
       mockGetPrinterVersionInfo(printerId, options),
-    excludePrintJobObject: (printerId: string, name: string) =>
-      mockExcludePrintJobObject(printerId, name),
+    excludePrintJobObject: (...args: unknown[]) => mockExcludePrintJobObject(...args),
     homePrinter: (printerId: string) => mockHomePrinter(printerId),
     homeXY: (printerId: string) => mockHomeXY(printerId),
     homeZ: (printerId: string) => mockHomeZ(printerId),
@@ -948,7 +950,7 @@ describe("PrinterDetailsSidebar", () => {
     render(
       <PrinterDetailsSidebar
         printerId={printer.id}
-        printer={{ ...printer, state: "Printing" }}
+        printer={{ ...printer, state: "Printing", jobName: "plate.gcode" }}
         backendCapabilities={capabilities({ supportsObjectExclusion: false })}
         onClose={vi.fn()}
         layout="panel"
@@ -956,7 +958,7 @@ describe("PrinterDetailsSidebar", () => {
     );
 
     expect(screen.queryByText("Objects")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Skip object cube")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Skip object…" })).not.toBeInTheDocument();
   });
 
   it.each([
@@ -976,7 +978,7 @@ describe("PrinterDetailsSidebar", () => {
     render(
       <PrinterDetailsSidebar
         printerId={printer.id}
-        printer={{ ...printer, state, isOnline }}
+        printer={{ ...printer, state, isOnline, jobName: "plate.gcode" }}
         backendCapabilities={capabilities({ supportsObjectExclusion: true })}
         onClose={vi.fn()}
         layout="panel"
@@ -984,7 +986,7 @@ describe("PrinterDetailsSidebar", () => {
     );
 
     expect(screen.queryByText("Objects")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Skip object cube")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Skip object…" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Object skipping is available/)).not.toBeInTheDocument();
   });
 
@@ -998,7 +1000,7 @@ describe("PrinterDetailsSidebar", () => {
     render(
       <PrinterDetailsSidebar
         printerId={printer.id}
-        printer={{ ...printer, state: "Paused" }}
+        printer={{ ...printer, state: "Paused", jobName: "plate.gcode" }}
         backendCapabilities={capabilities({ supportsObjectExclusion: true })}
         onClose={vi.fn()}
         layout="panel"
@@ -1006,10 +1008,18 @@ describe("PrinterDetailsSidebar", () => {
     );
 
     expect(screen.getByText("Objects")).toBeInTheDocument();
-    expect(screen.getByLabelText("Skip object cube")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Skip object…" })).not.toHaveAttribute("aria-disabled", "true");
   });
 
-  it("calls the skip object mutation after confirmation", async () => {
+  function selectCube() {
+    fireEvent.click(screen.getByRole("button", { name: "Skip object…" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Skip object" }));
+    fireEvent.click(dialog.getByRole("option", { name: /cube/ }));
+    expect(mockExcludePrintJobObject).not.toHaveBeenCalled();
+    return dialog.getByRole("button", { name: "Skip object" });
+  }
+
+  it.each(["Printing", "Paused"])("skips the selected object only after confirmation while %s", async (state) => {
     mockPrintJobObjectsData = {
       printerId: printer.id,
       jobName: "plate.gcode",
@@ -1022,7 +1032,8 @@ describe("PrinterDetailsSidebar", () => {
         printer={{
           ...printer,
           backend: PrinterBackend.Moonraker,
-          state: "Printing",
+          state,
+          jobName: "plate.gcode",
         }}
         backendCapabilities={capabilities({
           backend: PrinterBackend.Moonraker,
@@ -1033,13 +1044,12 @@ describe("PrinterDetailsSidebar", () => {
       />,
     );
 
-    fireEvent.click(screen.getByLabelText("Skip object cube"));
-    fireEvent.click(screen.getByRole("button", { name: "Skip object" }));
+    fireEvent.click(selectCube());
 
     await waitFor(() => {
       expect(mockExcludePrintJobObject).toHaveBeenCalledWith(
         printer.id,
-        "cube",
+        { name: "cube", jobName: "plate.gcode" },
       );
     });
 
@@ -1049,47 +1059,15 @@ describe("PrinterDetailsSidebar", () => {
     );
     const updateCache = mockSetQueryData.mock.calls[0][1] as (
       old: PrintJobObjectListDto,
-    ) => PrintJobObjectListDto;
-    expect(updateCache(mockPrintJobObjectsData!).objects[0]).toMatchObject({
+    ) => PrintJobObjectListDto | undefined;
+    expect(updateCache(mockPrintJobObjectsData!)?.objects[0]).toMatchObject({
       name: "cube",
       isExcluded: true,
       isCurrent: false,
     });
-  });
-
-  it("enables object skipping while a print is paused", async () => {
-    mockPrintJobObjectsData = {
-      printerId: printer.id,
-      jobName: "plate.gcode",
-      objects: [{ name: "cube", isExcluded: false, isCurrent: true }],
-    };
-
-    render(
-      <PrinterDetailsSidebar
-        printerId={printer.id}
-        printer={{
-          ...printer,
-          backend: PrinterBackend.Moonraker,
-          state: "Paused",
-        }}
-        backendCapabilities={capabilities({
-          backend: PrinterBackend.Moonraker,
-          supportsObjectExclusion: true,
-        })}
-        onClose={vi.fn()}
-        layout="panel"
-      />,
-    );
-
-    fireEvent.click(screen.getByLabelText("Skip object cube"));
-    fireEvent.click(screen.getByRole("button", { name: "Skip object" }));
-
-    await waitFor(() => {
-      expect(mockExcludePrintJobObject).toHaveBeenCalledWith(
-        printer.id,
-        "cube",
-      );
-    });
+    const reprint = { ...mockPrintJobObjectsData!, runId: "new-dispatch" };
+    // Returning even the unchanged object marks a failed read successful in React Query.
+    expect(updateCache(reprint)).toBeUndefined();
   });
 
   it("drops a pending skip confirmation when the active print ends", async () => {
@@ -1101,7 +1079,7 @@ describe("PrinterDetailsSidebar", () => {
     const renderWithState = (state: string) => (
       <PrinterDetailsSidebar
         printerId={printer.id}
-        printer={{ ...printer, backend: PrinterBackend.Moonraker, state }}
+        printer={{ ...printer, backend: PrinterBackend.Moonraker, state, jobName: "plate.gcode" }}
         backendCapabilities={capabilities({
           backend: PrinterBackend.Moonraker,
           supportsObjectExclusion: true,
@@ -1112,14 +1090,13 @@ describe("PrinterDetailsSidebar", () => {
     );
 
     const { rerender } = render(renderWithState("Printing"));
-    fireEvent.click(screen.getByLabelText("Skip object cube"));
-    expect(screen.getByText("Skip print object?")).toBeInTheDocument();
+    expect(selectCube()).toBeEnabled();
 
     rerender(renderWithState("Complete"));
-    await waitFor(() => expect(screen.queryByText("Skip print object?")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Skip object" })).not.toBeInTheDocument());
 
     rerender(renderWithState("Printing"));
-    expect(screen.queryByText("Skip print object?")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Skip object" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Skip object" })).not.toBeInTheDocument();
     expect(mockExcludePrintJobObject).not.toHaveBeenCalled();
   });

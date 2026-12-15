@@ -301,6 +301,9 @@ public interface IMoonrakerClient : IBackendClient
     /// <returns>The active job objects, or null when unavailable.</returns>
     Task<PrintJobObjectListDto?> GetCurrentJobObjectsAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default);
 
+    /// <summary>Reads only the changing exclusion state, without fetching file metadata.</summary>
+    Task<PrintJobObjectsUpdate?> GetPrintObjectsUpdateAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct);
+
     /// <summary>
     /// Excludes a named object from the active print.
     /// </summary>

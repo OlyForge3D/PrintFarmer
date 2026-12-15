@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   skip: vi.fn(), cancel: vi.fn(), pause: vi.fn(), back: vi.fn(), fileList: vi.fn(), service: vi.fn(),
   emergencyStop: vi.fn(), resume: vi.fn(), firmwareRestart: vi.fn(), storedHistory: vi.fn(),
   permissions: new Set<string>(), mobile: false, dispatch: undefined as AutoDispatchStatus | undefined,
-  claim: false, objectsJob: 'parts/case.gcode', objects: ['left', 'right'],
+  claim: false, objectsJob: 'parts/case.gcode', objects: ['left', 'right'], jobStartTime: 100, runId: 'dispatch-1',
 }));
 vi.mock('@/services/api', () => ({ apiClient: {
   excludePrintJobObject: mocks.skip, cancelPrint: mocks.cancel, pausePrint: mocks.pause,
@@ -22,7 +22,7 @@ vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermissio
 vi.mock('@/common/hooks/useMediaQuery', () => ({ useIsMobileBreakpoint: () => mocks.mobile }));
 vi.mock('@/common/hooks/useApi', () => ({
   queryKeys: { printJobObjects: (id: string) => ['objects', id] },
-  usePrintJobObjects: () => ({ data: { printerId: 'p', jobName: mocks.objectsJob, objects: mocks.objects.map(name => ({ name })) } }),
+  usePrintJobObjects: () => ({ data: { printerId: 'p', jobName: mocks.objectsJob, jobStartTime: mocks.jobStartTime, runId: mocks.runId, objects: mocks.objects.map(name => ({ name })) } }),
 }));
 vi.mock('@/features/printers/hooks/usePrinterMenuActions', () => ({
   usePrinterMenuActions: () => ({ items: [{ id: 'files', label: 'Files', onSelect: mocks.fileList }], toggleService: mocks.service }),
@@ -88,6 +88,8 @@ beforeEach(() => {
   mocks.dispatch = undefined;
   mocks.claim = false;
   mocks.objectsJob = printer.jobName!;
+  mocks.jobStartTime = 100;
+  mocks.runId = 'dispatch-1';
   mocks.objects = ['left', 'right'];
 });
 
@@ -400,15 +402,32 @@ describe('PrinterFocusView', () => {
     expect(mocks.cancel).not.toHaveBeenCalled();
   });
 
-  it('requires an explicit labelled-object choice and confirmation, and sends only the chosen name', async () => {
+  it('requires an explicit labelled-object choice and confirms it against the displayed run', async () => {
     render(page(), { wrapper: Wrapper });
     fireEvent.click(screen.getByRole('button', { name: 'Skip object…' }));
-    const dialog = within(screen.getByRole('dialog', { name: 'Skip print object?' }));
-    expect(dialog.getByRole('button', { name: 'Skip object' })).toBeDisabled();
-    fireEvent.change(dialog.getByRole('combobox'), { target: { value: 'right' } });
+    const dialog = within(screen.getByRole('dialog', { name: 'Skip object' }));
+    expect(dialog.getByRole('button', { name: 'Skip object' })).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(dialog.getByRole('button', { name: 'Skip object' }));
+    fireEvent.click(dialog.getByRole('option', { name: /right/ }));
     expect(mocks.skip).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('button', { name: 'Skip object' }));
-    await waitFor(() => expect(mocks.skip).toHaveBeenCalledExactlyOnceWith('p', 'right'));
+    await waitFor(() => expect(mocks.skip).toHaveBeenCalledExactlyOnceWith('p', {
+      name: 'right', jobName: 'parts/case.gcode', jobStartTime: 100, runId: 'dispatch-1',
+    }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it.each(['runId', 'jobStartTime'])('discards confirmation on a same-file restart detected by %s', field => {
+    const { rerender } = render(page(), { wrapper: Wrapper });
+    fireEvent.click(screen.getByRole('button', { name: 'Skip object…' }));
+    fireEvent.click(screen.getByRole('option', { name: /right/ }));
+    if (field === 'runId') mocks.runId = 'dispatch-2';
+    else mocks.jobStartTime++;
+    rerender(page());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Skip object…' }));
+    expect(screen.getByRole('button', { name: 'Skip object' })).toHaveAttribute('aria-disabled', 'true');
+    expect(mocks.skip).not.toHaveBeenCalled();
   });
 
   it('explains unavailable object metadata and enforces capabilities and independent command permissions', () => {

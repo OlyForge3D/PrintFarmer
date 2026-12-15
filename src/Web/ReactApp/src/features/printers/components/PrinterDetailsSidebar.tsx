@@ -5,7 +5,7 @@ import { usePrinterControls } from '@/features/printers/hooks/use-printer-contro
 import { RuntimeFactorControls } from '@/features/printers/components/RuntimeFactorControls';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { queryKeys, usePrintJobObjects, usePrinter, usePrinterDetails } from '@/common/hooks/useApi';
+import { usePrinter, usePrinterDetails } from '@/common/hooks/useApi';
 import { usePrinterDisplay } from '@/common/hooks/usePrinterDisplay';
 import { useSpoolmanConfigured } from '@/common/hooks/useSpoolmanConfigured';
 import { apiClient } from '@/services/api';
@@ -16,7 +16,7 @@ import {
 import { maintenanceService } from '@/services/maintenanceService';
 import { getPrinterDisplayState } from '@/common/utils/printerStateDisplay';
 import { formatPrinterModelSubtitle } from '@/common/utils/printerModelDisplay';
-import { PrinterBackend, type ApiError, type Printer, type PrinterBackendCapabilitiesDto, type PrintJobObjectDto, type PrintJobObjectListDto } from '@/types/api';
+import { PrinterBackend, type ApiError, type Printer, type PrinterBackendCapabilitiesDto } from '@/types/api';
 import { PrinterHistoryModal } from '@/features/printers/components/PrinterHistoryModal';
 import { PrinterFilesModal } from '@/features/printers/components/PrinterFilesModal';
 import { TemperatureControlSection } from '@/features/printers/components/TemperatureControlSection';
@@ -51,8 +51,8 @@ import { MmuProtocol } from '@/features/printers/constants/mmuProtocol';
 import { MmuControlBox } from '@/features/printers/components/MmuControlBox';
 import { MaterialLoadout } from '@/features/printers/components/MaterialLoadout';
 import { useAutoDispatchStatus } from '@/features/printers/hooks/useAutoDispatch';
-import { Modal } from '@/common/components/modals/Modal';
 import { toast } from 'sonner';
+import { SkipObjectEntry } from '@/features/printers/components/skip-object/SkipObjectEntry';
 
 // Animation styles
 // Use unique keyframe/class names to avoid collisions with other injected styles.
@@ -234,8 +234,6 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
 
   const [showHistory, setShowHistory] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
-  const [objectToSkip, setObjectToSkip] = useState<PrintJobObjectDto | null>(null);
-  const [objectToSkipPrinterId, setObjectToSkipPrinterId] = useState(printerId);
 
   // Track last known values for display fallback - use state not refs for render access
   const [lastKnownValues, setLastKnownValues] = useState({
@@ -294,48 +292,6 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
 
   const preRenderRawState = printer?.state ?? '';
   const isActivePrintForObjectQuery = isActivePrintForObjects({ state: preRenderRawState, isOnline: printer?.isOnline ?? false });
-  // A pending skip confirmation never outlives its print or its printer.
-  if (objectToSkipPrinterId !== printerId) {
-    setObjectToSkipPrinterId(printerId);
-    setObjectToSkip(null);
-  } else if (objectToSkip !== null && !(support.supportsObjectExclusion && isActivePrintForObjectQuery)) {
-    setObjectToSkip(null);
-  }
-  const printJobObjectsQuery = usePrintJobObjects(printerId, {
-    enabled: !!printerId && support.supportsObjectExclusion && isActivePrintForObjectQuery,
-  });
-  const excludeObjectMutation = useMutation({
-    mutationFn: (name: string) => apiClient.excludePrintJobObject(printerId!, name),
-    onSuccess: async (result, name) => {
-      if (result.success) {
-        toast.success(`Skipped object "${name}"`);
-        if (printerId) {
-          queryClient.setQueryData<PrintJobObjectListDto>(queryKeys.printJobObjects(printerId), (old) =>
-            old
-              ? {
-                  ...old,
-                  objects: old.objects.map((object) =>
-                    object.name === name
-                      ? { ...object, isExcluded: true, isCurrent: false }
-                      : object
-                  ),
-                }
-              : old
-          );
-        }
-        setObjectToSkip(null);
-      } else {
-        toast.error(`Failed to skip object: ${result.message ?? result.error ?? 'Unknown error'}`);
-      }
-
-      if (printerId) {
-        await queryClient.invalidateQueries({ queryKey: queryKeys.printJobObjects(printerId) });
-      }
-    },
-    onError: (error: Error) => {
-      toast.error(`Failed to skip object: ${error.message}`);
-    },
-  });
 
   // Resolved once per render and shared by the materials module and the
   // single-spool fallback, so the two guards cannot disagree. Must sit above
@@ -399,7 +355,6 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
   const canOpenFilesNow = canOpenFiles({ isOnline, isEnabled, support });
   const canOpenHistoryNow = canOpenHistory({ isOnline, isEnabled, support });
   const canExcludeObjectNow = canExcludeObject({ isOnline, isEnabled, isPrinting, isPaused, support });
-  const printJobObjects = printJobObjectsQuery.data?.objects ?? [];
 
   // Use state values to track last known values for display (fallback when data is undefined)
   const lastKnownHotendTemp = lastKnownValues.hotendTemp;
@@ -420,6 +375,7 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
   };
 
   const showExternalSpool = displayPrinter?.showExternalSpool ?? printerDetails?.showExternalSpool ?? false;
+  const skipObjectEntryKey = JSON.stringify([printer.id, printer.fileName, printer.jobName]);
 
   return (
     <div
@@ -604,63 +560,13 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
         </CollapsibleSection>
 
         {support.supportsObjectExclusion && isActivePrintForObjectQuery && (
-          <CollapsibleSection
-            title="Objects"
-            expanded={true}
-            headerActions={
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => void printJobObjectsQuery.refetch()}
-                disabled={!isPrinting || printJobObjectsQuery.isFetching}
-                className="p-1! h-auto!"
-                title="Refresh print objects"
-                aria-label="Refresh print objects"
-                iconCenter={<RefreshIcon className="h-4 w-4" />}
-              ></Button>
-            }
-          >
-            {printJobObjectsQuery.isLoading ? (
-              <div className="text-sm text-pf-text-secondary">Loading print objects…</div>
-            ) : printJobObjects.length === 0 ? (
-              <div className="text-sm text-pf-text-secondary">No object metadata is available for this job.</div>
-            ) : (
-              <ul className="space-y-2" aria-label="Current print objects">
-                {printJobObjects.map((object) => (
-                  <li
-                    key={object.name}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-black/15 px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-pf-text-primary">{object.name}</div>
-                      <div className="mt-1 flex flex-wrap gap-1 text-[10px] uppercase tracking-wide">
-                        {object.isCurrent && (
-                          <span className="rounded-xs border border-pf-accent/50 bg-pf-accent-bg px-2 py-0.5 text-pf-accent">
-                            Printing
-                          </span>
-                        )}
-                        {object.isExcluded && (
-                          <span className="rounded-xs border border-pf-border bg-pf-bg-2 px-2 py-0.5 text-pf-text-secondary">
-                            Skipped
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      disabled={!canExcludeObjectNow || object.isExcluded || excludeObjectMutation.isPending}
-                      onClick={() => setObjectToSkip(object)}
-                      aria-label={`Skip object ${object.name}`}
-                    >
-                      Skip
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
+          <CollapsibleSection title="Objects" expanded={true}>
+            <SkipObjectEntry
+              key={skipObjectEntryKey}
+              printer={printer}
+              showCounts
+              blockedReason={canExcludeObjectNow ? undefined : 'Printer is disabled.'}
+            />
           </CollapsibleSection>
         )}
 
@@ -851,49 +757,6 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
       />
 
       <CancelPrintConfirmation {...controls.cancelConfirmation} />
-
-      <Modal
-        isOpen={objectToSkip !== null && support.supportsObjectExclusion && isActivePrintForObjectQuery}
-        onClose={() => {
-          if (!excludeObjectMutation.isPending) {
-            setObjectToSkip(null);
-          }
-        }}
-        title="Skip print object?"
-        size="sm"
-        isDisabled={excludeObjectMutation.isPending}
-        footer={(
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setObjectToSkip(null)}
-              disabled={excludeObjectMutation.isPending}
-            >
-              Keep printing
-            </Button>
-            <Button
-              type="button"
-              variant="danger"
-              loading={excludeObjectMutation.isPending}
-              onClick={() => {
-                if (objectToSkip && canExcludeObjectNow) {
-                  excludeObjectMutation.mutate(objectToSkip.name);
-                }
-              }}
-            >
-              Skip object
-            </Button>
-          </div>
-        )}
-      >
-        <p className="text-sm text-pf-text-primary">
-          Skip <span className="font-semibold">{objectToSkip?.name}</span> for the active print on {printer.name}?
-        </p>
-        <p className="mt-2 text-xs text-pf-text-secondary">
-          The printer will continue printing the remaining objects. This action cannot be undone from PrintFarmer.
-        </p>
-      </Modal>
 
       {/* Spool Picker Modal */}
       <SpoolPickerModal
