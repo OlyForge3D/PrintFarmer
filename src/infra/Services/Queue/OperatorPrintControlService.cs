@@ -5,6 +5,7 @@ using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Printers;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using BackendControlPayload = Farm.Infrastructure.Services.Queue.BackendControlCommandConsumerService.BackendControlPayload;
@@ -146,6 +147,38 @@ public sealed class OperatorPrintControlService(
             logger.LogWarning(ex, "No queue snapshot for {Operation} on {PrinterId}; sending without a job transition", operation, printerId);
         }
 
+        // Only an already confirmed, UID-backed print can reconcile a callback during delivery.
+        // This receipt is never a hardware command; failure to record it must not veto the send.
+        Guid? receiptId = null;
+        if (operation == BackendControlOperation.Abort && target is { AttemptId: not null, WasStarting: false })
+        {
+            // SQLite's synchronous BEGIN IMMEDIATE busy loop does not observe cancellation.
+            SqliteConnection? sqlite = db.Database.IsSqlite() ? (SqliteConnection)db.Database.GetDbConnection() : null;
+            int originalTimeout = sqlite?.DefaultTimeout ?? 0;
+            try
+            {
+                if (sqlite is not null)
+                {
+                    sqlite.DefaultTimeout = 1;
+                }
+
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadline.CancelAfter(TimeSpan.FromSeconds(1));
+                receiptId = await ObserveAbortAsync(db, printerId, target, actor, requestedJobId, deadline.Token);
+            }
+            catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or OperationCanceledException or InvalidOperationException)
+            {
+                logger.LogWarning(ex, "Could not register in-flight Abort on {PrinterId}; sending directly", printerId);
+            }
+            finally
+            {
+                if (sqlite is not null)
+                {
+                    sqlite.DefaultTimeout = originalTimeout;
+                }
+            }
+        }
+
         BackendControlOutcome outcome = await SendAsync(printerId, operation, ct);
 
         try
@@ -155,13 +188,13 @@ public sealed class OperatorPrintControlService(
             try
             {
                 startInProgress = await RecordAsync(printerId, printer.ConfigurationRevision, operation, actor,
-                    requestedJobId, target, outcome, startInProgress, settlement.Token);
+                    requestedJobId, target, outcome, startInProgress, receiptId, settlement.Token);
             }
             catch (DbUpdateConcurrencyException)
             {
                 // Re-read ownership in a fresh context. Retry only bookkeeping, never the backend call.
                 startInProgress = await RecordAsync(printerId, printer.ConfigurationRevision, operation, actor,
-                    requestedJobId, target, outcome, startInProgress, settlement.Token);
+                    requestedJobId, target, outcome, startInProgress, receiptId, settlement.Token);
             }
         }
         catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or OperationCanceledException or InvalidOperationException)
@@ -280,13 +313,46 @@ public sealed class OperatorPrintControlService(
             jobs = jobs.Where(j => j.Revision == target.Revision);
         }
 
-        return await jobs.SingleOrDefaultAsync(
+        PrintJob? job = await jobs.SingleOrDefaultAsync(
             j => db.Printers.Any(p => p.Id == printerId && p.ConfigurationRevision == configuration), ct);
+        if (job is null && operation == BackendControlOperation.Abort && target.AttemptId is null &&
+            state?.ActiveDispatchAttemptId is null && await db.PrinterDispatchStates.AsNoTracking().AnyAsync(
+                s => s.PrinterId == printerId && s.ActiveJobId == target.JobId && s.ActiveDispatchAttemptId != null, ct))
+        {
+            // Pause committed between the ownership and revision reads. Retry bookkeeping only.
+            throw new DbUpdateConcurrencyException("Synthetic ownership changed during Abort settlement.");
+        }
+
+        return job;
+    }
+
+    private async Task<Guid?> ObserveAbortAsync(
+        AppDbContext db, Guid printerId, Target target, string actor, Guid? requestedJobId, CancellationToken ct)
+    {
+        QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.AsNoTracking()
+            .Include(a => a.PrintJob)
+            .SingleOrDefaultAsync(
+                a => a.Id == target.AttemptId && a.PrinterId == printerId &&
+                a.PrintJobId == target.JobId && a.Outcome == DispatchAttemptOutcome.Accepted &&
+                a.BackendCallPhase != DispatchBackendCallPhase.Terminal, ct);
+        if (attempt?.PrintJob is not { } job || string.IsNullOrWhiteSpace(attempt.BackendJobId))
+        {
+            return null;
+        }
+
+        await using QueueOutboxTransactionScope transaction = await QueueOutboxTransactionScope.BeginAsync(db, ct);
+        var payload = new BackendControlPayload(job.Id, printerId, attempt.Id, attempt.BackendJobId,
+            attempt.BackendFileIdentity ?? attempt.BackendFileName, null, "abort", actor, requestedJobId);
+        QueueDispatchOutbox receipt = await AddObservationAsync(db, job, payload, null, ct);
+        receipt.FailureCode = "abort_in_flight";
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return receipt.Id;
     }
 
     private async Task<bool> RecordAsync(
         Guid printerId, long configuration, BackendControlOperation operation, string actor, Guid? requestedJobId,
-        Target? target, BackendControlOutcome outcome, bool startInProgress, CancellationToken ct)
+        Target? target, BackendControlOutcome outcome, bool startInProgress, Guid? receiptId, CancellationToken ct)
     {
         await using AppDbContext db = await contexts.CreateDbContextAsync(ct);
         Guid? jobId = target?.JobId;
@@ -298,10 +364,33 @@ public sealed class OperatorPrintControlService(
         PrinterDispatchState? state = jobId is null && !checkStart ? null :
             await db.PrinterDispatchStates.SingleOrDefaultAsync(s => s.PrinterId == printerId, ct);
         startInProgress |= checkStart && IsStarting(state);
+        QueueDispatchOutbox? receipt = receiptId.HasValue
+            ? await db.QueueDispatchOutbox.SingleAsync(c => c.Id == receiptId, ct)
+            : null;
         PrintJob? job = target is null || outcome.Status == BackendControlStatus.Rejected ? null :
             await FindMatchingJobAsync(db, target, state, printerId, configuration, operation, ct);
-        if (job is null)
+        if (job is null || receipt is { Status: not QueueOutboxEventStatus.Processing })
         {
+            if (receipt is { Status: QueueOutboxEventStatus.Processing })
+            {
+                if (outcome.Status == BackendControlStatus.Rejected &&
+                    JsonSerializer.Deserialize<BackendControlPayload>(receipt.PayloadJson, PayloadOptions)?.CancellationObserved == true)
+                {
+                    // Let the worker restore ordinary failure handling, never infer Abort from a rejection.
+                    receipt.FailureCode = "abort_rejected_cancelled";
+                    receipt.LastAttemptedAtUtc = DateTime.UnixEpoch;
+                }
+                else
+                {
+                    BackendControlCommandConsumerService.SupersedeObservation(receipt, _clock.GetUtcNow().UtcDateTime);
+                    if (outcome.Status == BackendControlStatus.Rejected)
+                    {
+                        receipt.FailureCode = outcome.ErrorCode ?? "control_rejected";
+                        receipt.LastError = "Backend rejected Abort.";
+                    }
+                }
+            }
+
             string audit = outcome.Status switch
             {
                 BackendControlStatus.Accepted => QueueAuditOutcomes.Success,
@@ -339,28 +428,7 @@ public sealed class OperatorPrintControlService(
         var payload = new BackendControlPayload(
             job.Id, printerId, attempt.Id, attempt.BackendJobId,
             attempt.BackendFileIdentity ?? attempt.BackendFileName, null, name, actor, requestedJobId);
-        var command = new QueueDispatchOutbox
-        {
-            Id = Guid.NewGuid(),
-            Sequence = await allocator.AllocateAsync(db, ct),
-            AggregateType = nameof(PrintJob),
-            AggregateId = job.Id,
-            AggregateRowVersion = job.RowVersion,
-            PrinterId = printerId,
-            ProjectId = job.CalibrationProjectId ?? job.ProjectId,
-            CalibrationAttemptId = job.CalibrationAttemptId,
-            JobStatus = job.Status.ToString(),
-            JobKind = job.JobKind?.ToString() ?? nameof(JobKind.Standard),
-            DispatchStateRowVersion = state.RowVersion,
-            AttemptId = attempt.Id,
-            EventType = BackendControlCommandConsumerService.ObservationEventType,
-            SchemaVersion = QueueEventSchemaVersions.Current,
-            PayloadJson = JsonSerializer.Serialize(payload, PayloadOptions),
-            Status = QueueOutboxEventStatus.Processing,
-            LastAttemptedAtUtc = now,
-            CreatedAtUtc = now,
-        };
-        db.QueueDispatchOutbox.Add(command);
+        QueueDispatchOutbox command = receipt ?? await AddObservationAsync(db, job, payload, state.RowVersion, ct);
         if (accepted && !startInProgress && !IsStarting(state))
         {
             await BackendControlCommandConsumerService.ApplyTransitionAsync(
@@ -370,6 +438,12 @@ public sealed class OperatorPrintControlService(
         {
             // A start sender can still be in flight. Only observed status/history can settle this race.
             command.FailureCode = "backend_control_unknown";
+            if (receipt is not null &&
+                JsonSerializer.Deserialize<BackendControlPayload>(receipt.PayloadJson, PayloadOptions)?.CancellationObserved == true)
+            {
+                command.LastAttemptedAtUtc = DateTime.UnixEpoch;
+            }
+
             command.LastError = "Verify backend status before applying the requested transition.";
             QueueAuditWriter.Add(db, actor, QueueAuditOperations.PhysicalControl,
                 accepted ? QueueAuditOutcomes.Success : QueueAuditOutcomes.Unknown, nameof(PrintJob),
@@ -384,6 +458,35 @@ public sealed class OperatorPrintControlService(
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         return startInProgress;
+    }
+
+    private async Task<QueueDispatchOutbox> AddObservationAsync(
+        AppDbContext db, PrintJob job, BackendControlPayload payload, byte[]? stateVersion, CancellationToken ct)
+    {
+        DateTime now = _clock.GetUtcNow().UtcDateTime;
+        var command = new QueueDispatchOutbox
+        {
+            Id = Guid.NewGuid(),
+            Sequence = await allocator.AllocateAsync(db, ct),
+            AggregateType = nameof(PrintJob),
+            AggregateId = job.Id,
+            AggregateRowVersion = job.RowVersion,
+            PrinterId = payload.PrinterId,
+            ProjectId = job.CalibrationProjectId ?? job.ProjectId,
+            CalibrationAttemptId = job.CalibrationAttemptId,
+            JobStatus = job.Status.ToString(),
+            JobKind = job.JobKind?.ToString() ?? nameof(JobKind.Standard),
+            DispatchStateRowVersion = stateVersion,
+            AttemptId = payload.AttemptId,
+            EventType = BackendControlCommandConsumerService.ObservationEventType,
+            SchemaVersion = QueueEventSchemaVersions.Current,
+            PayloadJson = JsonSerializer.Serialize(payload, PayloadOptions),
+            Status = QueueOutboxEventStatus.Processing,
+            LastAttemptedAtUtc = now,
+            CreatedAtUtc = now,
+        };
+        db.QueueDispatchOutbox.Add(command);
+        return command;
     }
 
     private sealed record Target(

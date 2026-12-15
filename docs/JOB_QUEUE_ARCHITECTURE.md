@@ -700,15 +700,23 @@ can follow that ownership only when the synthetic claim captured the same
 job revision, printer configuration and print identity as the original
 snapshot. A replacement attempt is not eligible.
 
-For an unresolved Abort on a confirmed attempt with a history UID, a
-matching Moonraker cancellation is retained on the observation, not
-immediately recorded as a failure. Requeue requires an inactive printer
-and explicit cancellation in history for that exact UID. Completion and
-failure still use normal terminal processing. Without a UID, ordinary
-callback handling applies. If history remains inconclusive for 24 hours,
-an idle printer and a retained cancellation fall back to ordinary failure,
-never requeue. Otherwise the observation expires for manual review.
-No observation acquires a physical control barrier.
+For a confirmed attempt with a history UID, Abort first tries to register
+a non-sendable observation so it can retain a matching Moonraker cancellation
+even before the reply. Registration failure does not veto delivery. Neither
+the observation nor its recovery acquires a physical control barrier.
+Without a UID, ordinary callback handling applies.
+
+After a lost response, requeue requires an inactive printer and explicit
+cancellation for the exact history UID. A missing start time is allowed
+on this lookup, but an explicit timestamp before the claim second rules
+out the entry. Synthetic ownership uses the original print start when known.
+Cached idle states and background history imports must not decide the
+pending Abort. Explicit completion and failure still use normal terminal
+processing. A retained cancellation falls back to ordinary failure on
+rejection or after 24 hours of inconclusive history when the printer is
+idle or offline. An online printer still reporting an active print keeps
+its lease. Time alone never requeues or fails a print; the receipt expires
+for manual review.
 
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to

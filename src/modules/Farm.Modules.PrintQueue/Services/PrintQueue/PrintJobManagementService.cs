@@ -3219,11 +3219,20 @@ public class PrintJobManagementService(
                     printer.Id, cancellationToken);
             }
 
+            HashSet<string> abortHistoryIds = _appDbContext is null ? [] :
+                await BackendControlCommandConsumerService.GetAbortHistoryIdsAsync(
+                    _appDbContext, printer.Id, history.Jobs.Select(h => h.JobId), cancellationToken);
             foreach (HistoryJob historyJob in history.Jobs)
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
                     break;
+                }
+
+                if (abortHistoryIds.Contains(historyJob.JobId))
+                {
+                    skipped++;
+                    continue;
                 }
 
                 // Skip jobs without a valid external ID

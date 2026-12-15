@@ -161,7 +161,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         List<PrintJob> activeJobs = await LoadFencedTerminalJobsAsync(
             printerId,
             observation,
-            ct);
+            ct,
+            ambiguousIdle: completionState is "standby" or "idle");
 
         if (activeJobs.Count == 0)
         {
@@ -923,6 +924,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 !activeState.PhysicalControlCommandId.HasValue;
             bool isExternallyObservedJob = IsExternallyObservedJob(job, printerId);
 
+            if (activeAttempt is not null && !string.IsNullOrWhiteSpace(activeAttempt.BackendJobId) &&
+                await BackendControlCommandConsumerService.FindPendingAbortAsync(_db, activeAttempt, ct) is not null)
+            {
+                continue;
+            }
+
             if (!hasAcceptedDispatchLease && !isExternallyObservedJob)
             {
                 continue;
@@ -1230,10 +1237,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     private async Task<List<PrintJob>> LoadFencedTerminalJobsAsync(
         Guid printerId,
         PrinterTerminalObservation observation,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool ambiguousIdle = false)
     {
         ArgumentNullException.ThrowIfNull(observation);
 
+        // Keep the original revision through lease release: a replacement can reuse the job ID.
         PrinterDispatchState? state = await _db.PrinterDispatchStates
             .SingleOrDefaultAsync(candidate => candidate.PrinterId == printerId, ct);
         if (state?.ActiveDispatchAttemptId is Guid activeAttemptId)
@@ -1283,12 +1292,20 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 return [];
             }
 
-            if (observation.IsCancellation && attempt.Outcome == DispatchAttemptOutcome.Accepted &&
-                !string.IsNullOrWhiteSpace(attempt.BackendJobId) &&
-                await BackendControlCommandConsumerService.TryRecordCancellationAsync(_db, attempt, ct))
+            if (attempt.Outcome == DispatchAttemptOutcome.Accepted && !string.IsNullOrWhiteSpace(attempt.BackendJobId))
             {
-                // A filename can identify the callback, but only exact history proves an Abort.
-                return [];
+                if (observation.IsCancellation &&
+                    await BackendControlCommandConsumerService.TryRecordCancellationAsync(_db, attempt, ct))
+                {
+                    // A filename can identify the callback, but only exact history proves an Abort.
+                    return [];
+                }
+
+                if (ambiguousIdle &&
+                    await BackendControlCommandConsumerService.FindPendingAbortAsync(_db, attempt, ct) is not null)
+                {
+                    return [];
+                }
             }
 
             return await _db.PrintJobs

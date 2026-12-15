@@ -3227,7 +3227,7 @@ public sealed class MoonrakerSubscriptionService(
         }
 
         // Detect state transitions for job completion synchronization
-        string? previousState = state.PreviousState;
+        string? previousState = state.State;
         string? previousJobName = state.JobName;
         bool stateChanged = stateValue != null && stateValue != previousState;
 #pragma warning disable S1244 // Explicit tolerance is appropriate for progress telemetry.
@@ -3236,10 +3236,8 @@ public sealed class MoonrakerSubscriptionService(
             : Math.Abs(state.Progress.Value - progress.Value) > 0.01;
 #pragma warning restore S1244
 
-        // Update persistent state (including PreviousState tracking)
         if (stateValue != null)
         {
-            state.PreviousState = state.State;
             state.State = stateValue;
         }
 
@@ -3731,8 +3729,8 @@ public sealed class MoonrakerSubscriptionService(
     {
         try
         {
-            // Only act on transitions FROM "printing" state
-            if (!PrintJobCompletionService.IsPrintingState(previousState))
+            if (!PrintJobCompletionService.IsPrintingState(previousState) &&
+                !string.Equals(previousState, "paused", StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }

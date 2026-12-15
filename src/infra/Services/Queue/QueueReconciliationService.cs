@@ -1418,23 +1418,20 @@ public sealed class QueueReconciliationService(
                 StringComparison.OrdinalIgnoreCase));
     }
 
-    private static BackendReconciliationOutcome ClassifyHistoryOutcome(
+    internal static BackendReconciliationOutcome ClassifyHistoryOutcome(
         QueueDispatchAttempt attempt,
-        HistoryJob history)
+        HistoryJob history,
+        bool allowMissingStartTime = false)
     {
-        double claimedAtSeconds = ClaimedAtUnixSeconds(attempt);
-        if (history.StartTime <= 0 ||
-            history.StartTime < Math.Floor(claimedAtSeconds))
+        double claimSecond = Math.Floor(ClaimedAtUnixSeconds(attempt));
+        if (!double.IsFinite(history.StartTime) ||
+            (history.StartTime == 0 ? !allowMissingStartTime : history.StartTime < claimSecond) ||
+            (history.EndTime is > 0 && history.EndTime < claimSecond))
         {
             return BackendReconciliationOutcome.BackendIndeterminate;
         }
 
-        return ClassifyHistoryStatus(history.Status);
-    }
-
-    internal static BackendReconciliationOutcome ClassifyHistoryStatus(string status)
-    {
-        status = status.Trim()
+        string status = history.Status.Trim()
             .Replace("-", "_", StringComparison.Ordinal)
             .Replace(" ", "_", StringComparison.Ordinal)
             .ToLowerInvariant();
