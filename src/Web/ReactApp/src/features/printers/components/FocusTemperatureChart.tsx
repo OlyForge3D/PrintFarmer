@@ -44,7 +44,7 @@ function describe(model: FocusChartModel, reference: number) {
   return [...gaps, ...readings, 'See recorded readings for all values.'].join(' ');
 }
 
-function help(model: FocusChartModel, idleTools: boolean) {
+function help(model: FocusChartModel, idleTools: boolean, reference: number) {
   const active = model.series.filter(series => series.active).map(series => series.label);
   const heating = model.series.filter(series => series.kind === 'Nozzle' && series.toolIndex !== null && !series.active)
     .map(series => series.label);
@@ -60,6 +60,7 @@ function help(model: FocusChartModel, idleTools: boolean) {
       : `No readings from ${clock.format(gap.start)} to ${clock.format(gap.end)}. Missing readings are never filled in.`);
   }
   lines.push('Solid lines and filled circles show measurements. Dashes and open diamonds show targets. When they coincide, the circle sits inside the diamond.');
+  if (model.series.some(series => stale(series, reference))) lines.push('A dimmed label shows the last value from a sensor that has stopped reporting.');
   return lines.join(' ');
 }
 
@@ -203,11 +204,12 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
         // Live markers keep their own pairing; a stalled reading is never joined with them.
         const joint = !dimmed && labels.some(other => other !== label && !other.stale && Math.abs(other.cy - cy) < 4);
         const at = x(series.latest.at);
-        const ink = target || dimmed ? 'fill-pf-text-secondary' : 'fill-pf-text-primary font-semibold';
+        const ink = dimmed ? 'fill-pf-text-secondary italic' : target ? 'fill-pf-text-secondary' : 'fill-pf-text-primary font-semibold';
         return (
           <g key={`${series.id}:${target ? 'target' : 'measured'}`} className={tone(series)} data-end-label={target ? 'target' : 'measured'}
             data-stale={dimmed || undefined}>
-            <line x1={at + 5} x2={labelStart - 6} y1={cy} y2={ly} stroke="currentColor" strokeWidth="1.4" strokeDasharray={target ? '4 3' : undefined} />
+            {/* A stalled sensor's connector stays in the margin: nothing is drawn across the time it was silent. */}
+            <line x1={(dimmed ? x1 : at) + 5} x2={labelStart - 6} y1={cy} y2={ly} stroke="currentColor" strokeWidth="1.4" strokeDasharray={target ? '4 3' : undefined} />
             {target ? <Diamond x={labelStart} y={ly} r={4.5} /> : <circle cx={labelStart} cy={ly} r="3.5" fill="currentColor" />}
             <text x={labelStart + 9} y={ly + 4} className={`text-[13px] ${ink}`}>{series.label}</text>
             <text x={width - 1} y={ly + 4} textAnchor="end" className={`text-[13px] tabular-nums ${ink}`}>
@@ -232,7 +234,7 @@ export function FocusTemperatureChart({ model, live, idleTools, now }: { model: 
       <figcaption className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <div className="flex items-center gap-0.5">
           <h2 className="pf-focus-label" style={{ margin: 0 }}>{model.title}</h2>
-          <InfoTooltip activation="press" touchTarget label="How to read this chart" className="w-72" content={help(model, idleTools)} />
+          <InfoTooltip activation="press" touchTarget label="How to read this chart" className="w-72" content={help(model, idleTools, reference)} />
         </div>
         {model.mode !== 'waiting' && <Key />}
       </figcaption>

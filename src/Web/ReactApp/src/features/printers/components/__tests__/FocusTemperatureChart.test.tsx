@@ -139,16 +139,26 @@ describe('FocusTemperatureChart', () => {
     expect(within(plot).queryByText('60°')).not.toBeInTheDocument();
     expect(plot).toHaveAccessibleName(/Bed: last reported 60\.0 degrees Celsius at .*, no longer current\./);
 
-    const stalled = within(container.querySelector('[data-end-label="measured"][data-stale]') as HTMLElement);
+    const stalledLabel = container.querySelector('[data-end-label="measured"][data-stale]')!;
+    const stalled = within(stalledLabel as HTMLElement);
     for (const text of [stalled.getByText('Bed'), stalled.getByText('60.0°')]) {
-      expect(text).toHaveClass('fill-pf-text-secondary');
+      expect(text).toHaveClass('fill-pf-text-secondary', 'italic');
       expect(text).not.toHaveClass('fill-pf-text-primary');
       expect(text).not.toHaveClass('font-semibold');
     }
+    expect(document.body).toHaveTextContent('A dimmed label shows the last value from a sensor that has stopped reporting.');
 
-    const current = within(container.querySelector('[data-end-label="measured"]:not([data-stale])') as HTMLElement);
+    const currentLabel = container.querySelector('[data-end-label="measured"]:not([data-stale])')!;
+    const current = within(currentLabel as HTMLElement);
     expect(current.getByText('Hotend')).toHaveClass('fill-pf-text-primary', 'font-semibold');
     expect(current.getByText('248.0°')).toHaveClass('fill-pf-text-primary', 'font-semibold');
+    expect(current.getByText('Hotend')).not.toHaveClass('italic');
+
+    // Nothing is drawn across the silent stretch: the stalled connector starts in the margin, like the live one.
+    const connectorStart = (label: Element) => Number(label.querySelector('line')!.getAttribute('x1'));
+    const stalledEnd = Number(stalledLabel.querySelector('circle[r="3.6"]')!.getAttribute('cx'));
+    expect(connectorStart(stalledLabel)).toBe(connectorStart(currentLabel));
+    expect(connectorStart(stalledLabel) - stalledEnd).toBeGreaterThan(100);
   });
 
   it('marks a stale first sample with a dot and its dimmed label', () => {
@@ -197,6 +207,7 @@ describe('FocusTemperatureChart', () => {
     const help = screen.getByRole('button', { name: 'How to read this chart' });
     expect(help).toBeVisible();
     expect(document.body).toHaveTextContent('Solid lines and filled circles show measurements. Dashes and open diamonds show targets.');
+    expect(document.body).not.toHaveTextContent('A dimmed label');
   });
 
   it('opens a fixed snapshot of every reading, paged newest first, and keeps focus when a pager button disables', () => {
