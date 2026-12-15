@@ -397,6 +397,118 @@ final class AutoDispatchViewModelTests: XCTestCase {
         }
     }
 
+    func testRefreshWhileInterruptedReadyPostIsOutstandingCannotReleaseStart() async throws {
+        let printer = try TestData.decodePrinter()
+        let service = MockPrinterService()
+        service.printerToReturn = printer
+        let jobs = MockJobService()
+        jobs.jobToReturn = try priorFailure(printer: printer.id)
+        let status = AutoDispatchStatus(printerId: printer.id, enabled: true, queueDepth: 1,
+                                        state: "PendingReady", nextJobId: jobID, nextJobETag: "before")
+        mockAutoDispatchService.statusToReturn = status
+        mockAutoDispatchService.readyResultToReturn = pendingResult(status: status)
+        let gate = AsyncBarrier()
+        defer { gate.close() }
+        let submitted = expectation(description: "Ready POST started")
+        mockAutoDispatchService.beforeMarkReady = {
+            submitted.fulfill()
+            await gate.arriveAndWait()
+        }
+        let detail = PrinterDetailViewModel(printerId: printer.id)
+        detail.configure(printerService: service)
+        detail.configureOperatorServices(jobService: jobs, maintenanceService: MockMaintenanceService())
+        detail.configureAutoDispatch(mockAutoDispatchService)
+        await detail.prepareReadyConfirmation()
+        let ready = Task { await detail.markPrinterReady() }
+        await fulfillment(of: [submitted], timeout: 3)
+        ready.cancel()
+        detail.isViewActive = false
+        detail.isViewActive = true
+        await detail.loadPrinter()
+        gate.release()
+        await ready.value
+        XCTAssertFalse(detail.isPerformingAction)
+        XCTAssertTrue(detail.readyBlocksStart, "A read before the POST returned is not fresh enough")
+        await detail.loadPrinter()
+        XCTAssertFalse(detail.readyBlocksStart)
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 1)
+        detail.isViewActive = false
+    }
+
+    func testInterruptedReadyRequiresFreshPrinterAndQueueOnReturn() async throws {
+        var printer = try TestData.decodePrinter()
+        printer.isOnline = true
+        printer.state = "idle"
+        let queued = try queuedJob(printer: printer.id)
+        let service = MockPrinterService()
+        service.printerToReturn = printer
+        let jobs = MockJobService()
+        jobs.queuedJobResponsesToReturn = [queued]
+        // A regressed Start must record the call without joining the gated reload.
+        jobs.actionErrorToThrow = AutoDispatchTestError.generic
+        let gate = ShiftTaskResultGate<PrintJob>()
+        jobs.jobToReturn = try priorFailure(printer: printer.id)
+        let status = AutoDispatchStatus(printerId: printer.id, enabled: true, queueDepth: 2,
+                                        state: "PendingReady", nextJobId: jobID, nextJobETag: "before")
+        mockAutoDispatchService.statusToReturn = status
+        mockAutoDispatchService.readyResultToReturn = pendingResult(status: status)
+        let detail = PrinterDetailViewModel(printerId: printer.id)
+        detail.configure(printerService: service)
+        detail.configureOperatorServices(jobService: jobs, maintenanceService: MockMaintenanceService())
+        detail.configureAutoDispatch(mockAutoDispatchService)
+        await detail.loadPrinter()
+        await detail.prepareReadyConfirmation()
+        let observing = expectation(description: "Follow-up job GET started")
+        jobs.getHandler = { _ in
+            observing.fulfill()
+            return try await gate.wait()
+        }
+        let ready = Task { await detail.markPrinterReady() }
+        await fulfillment(of: [observing], timeout: 6)
+        XCTAssertNotNil(detail.readyFollowUp.pendingMessage)
+        XCTAssertFalse(detail.readyNeedsRefresh)
+        await detail.loadPrinter() // Unrelated pass before the interruption.
+        XCTAssertTrue(detail.readyBlocksStart)
+        ready.cancel()
+        detail.isViewActive = false
+        detail.isViewActive = true
+        await gate.fail(.forced("Left during observation"))
+        await ready.value
+        XCTAssertNil(detail.readyFollowUp.pendingMessage)
+        XCTAssertTrue(detail.readyNeedsRefresh)
+        XCTAssertTrue(detail.isIdle)
+        XCTAssertEqual(detail.nextQueuedJobs.first?.id, queued.id)
+
+        service.errorToThrow = NetworkError.noConnection
+        await detail.loadPrinter()
+        XCTAssertTrue(detail.readyBlocksStart)
+        await detail.startNextJob(queued)
+        XCTAssertNil(jobs.dispatchCalledWith)
+        service.errorToThrow = nil
+        jobs.errorToThrow = NetworkError.timeout
+        await detail.loadPrinter()
+        XCTAssertTrue(detail.readyBlocksStart)
+        await detail.startNextJob(queued)
+        XCTAssertNil(jobs.dispatchCalledWith)
+        jobs.errorToThrow = nil
+        let recovering = expectation(description: "Recovery read started")
+        let recovery = ShiftTaskResultGate<Printer>()
+        service.getHandler = { _ in
+            recovering.fulfill()
+            return try await recovery.wait()
+        }
+        let reload = Task { await detail.loadPrinter() }
+        await fulfillment(of: [recovering], timeout: 3)
+        await detail.startNextJob(queued)
+        XCTAssertNil(jobs.dispatchCalledWith)
+        await recovery.succeed(printer)
+        await reload.value
+        XCTAssertFalse(detail.readyBlocksStart)
+        XCTAssertNil(jobs.dispatchCalledWith)
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 1)
+        detail.isViewActive = false
+    }
+
     func testNewReviewedStartClearsPreviousReadyWarning() async throws {
         var printer = try TestData.decodePrinter()
         printer.isOnline = true

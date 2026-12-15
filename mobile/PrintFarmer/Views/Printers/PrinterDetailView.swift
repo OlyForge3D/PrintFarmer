@@ -1220,7 +1220,9 @@ struct PrinterDetailView: View {
             let queued = viewModel.nextQueuedJobs
 
             if active.isEmpty && assigned.isEmpty && queued.isEmpty {
-                operatorEmptyState(icon: "tray", message: "No active or queued jobs for this printer")
+                if !viewModel.readyNeedsRefresh, viewModel.readyFollowUp.pendingMessage == nil {
+                    operatorEmptyState(icon: "tray", message: "No active or queued jobs for this printer")
+                }
             } else {
                 if let next = queued.first {
                     VStack(alignment: .leading, spacing: 10) {

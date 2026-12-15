@@ -262,8 +262,14 @@ final class PrinterDetailViewModel {
     let readyFollowUp = ReadyDispatchFollowUp()
     private var readyBaseline: ReadyDispatchFollowUp.Baseline?
     private var readyRequestID: UUID?
-    private(set) var readyNeedsRefresh = false
-    var readyBlocksStart: Bool { readyRequestID != nil || readyNeedsRefresh }
+    // Unlike the visit's request, this obligation survives deactivation. A
+    // pass started during submission or observation cannot discharge it.
+    private var readyRefreshID: UUID?
+    var readyNeedsRefresh: Bool {
+        guard let readyRefreshID else { return false }
+        return readyRequestID == nil && !activeActionTokens.contains(readyRefreshID)
+    }
+    var readyBlocksStart: Bool { readyRequestID != nil || readyRefreshID != nil }
     @ObservationIgnored private var assignedQueueRequestID: UUID?
 
     private var nfcScanner: (any SpoolScannerProtocol)?
@@ -762,15 +768,16 @@ final class PrinterDetailViewModel {
             setOperationError("Wait for the current printer action to finish before confirming.", source: .markPrinterReady)
             return
         }
-        let requestID = UUID()
+        let requestID = beginBusyToken()
         readyRequestID = requestID
+        readyRefreshID = requestID
+        assignedQueueRequestID = nil
         defer { if readyRequestID == requestID { readyRequestID = nil } }
         readyFollowUp.reset()
         clearOperationError(source: .markPrinterReady)
         let result: AutoDispatchReadyResult
         do {
-            let busyToken = beginBusyToken()
-            defer { endBusyToken(busyToken) }
+            defer { endBusyToken(requestID) }
             result = try await autoDispatchService.markReady(status: reviewedReadyStatus)
         } catch {
             guard readyRequestID == requestID, !Task.isCancelled else { return }
@@ -785,10 +792,9 @@ final class PrinterDetailViewModel {
             guard readyRequestID == requestID, !Task.isCancelled else { return }
         }
         if result.dispatchInitiated || result.dispatchReconciliationPending {
-            // Finishing a load waiter does not imply the printer GET succeeded.
-            // Only a fresh canonical publication can release the Start interlock.
-            assignedQueueRequestID = nil
-            readyNeedsRefresh = true
+            readyRequestID = nil
+        } else {
+            readyRefreshID = nil
         }
         await loadPrinter()
     }
@@ -1339,6 +1345,10 @@ final class PrinterDetailViewModel {
                 preserved,
                 includesAuthoritativeSnapshot: isSnapshotRequestCurrent(snapshotAuthority)
             )
+            if let refreshID = authority.readyRefreshID, refreshID == readyRefreshID,
+               preserved.printer.id == printerId, preserved.queueRefreshed {
+                readyRefreshID = nil
+            }
         case .failure(let error):
             errorMessage = error.localizedDescription
         case .superseded:
@@ -1548,9 +1558,6 @@ final class PrinterDetailViewModel {
         failureDetectionStatus = snapshot.failureDetectionStatus
         if let details = snapshot.details { applyPrinterDetails(details) }
         assignedQueue = snapshot.assignedQueue
-        if readyNeedsRefresh, merged.id == printerId, snapshot.queueRefreshed || assignedQueue.isEmpty {
-            readyNeedsRefresh = false
-        }
         printerStatistics = snapshot.printerStatistics
         upcomingMaintenance = snapshot.upcomingMaintenance
         history = snapshot.history
@@ -1637,6 +1644,7 @@ final class PrinterDetailViewModel {
     private func makeCanonicalAuthority(token: UUID) -> CanonicalAuthority {
         CanonicalAuthority(
             token: token,
+            readyRefreshID: readyNeedsRefresh ? readyRefreshID : nil,
             lifecycleEpoch: canonicalLifecycleEpoch,
             liveSensorUpdateRevision: liveSensorUpdateRevision,
             liveConnectivityRevision: liveConnectivityRevision,
@@ -2098,6 +2106,7 @@ final class PrinterDetailViewModel {
 
     private struct CanonicalAuthority {
         let token: UUID
+        let readyRefreshID: UUID?
         let lifecycleEpoch: UInt64
         let liveSensorUpdateRevision: UInt64
         let liveConnectivityRevision: UInt64
@@ -2293,7 +2302,7 @@ final class PrinterDetailViewModel {
     }
 
     private func loadAssignedQueue() async {
-        guard let jobService, !readyNeedsRefresh else { return }
+        guard let jobService, readyRefreshID == nil else { return }
         let requestID = UUID()
         assignedQueueRequestID = requestID
         do {
