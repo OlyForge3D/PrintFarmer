@@ -45,15 +45,20 @@ Examples:
 
 4. **Do the work.** Make changes, write tests, commit with issue reference.
 
-5. **Push and mark ready:**
+5. **Push, then mark ready only after the gates pass:**
    ```bash
+   # Once the PR is open, push only after every required reviewer approves
+   # this exact local head (Open-PR Push Hold).
    git push -u origin squad/{issue-number}-{slug}
+   # After verdicts are recorded and required CI passes at this exact head:
    gh pr ready
    ```
 
-   In PrintFarmer, once the PR is open, push further commits only after every
-   required reviewer approves the exact local head, per
-   [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold).
+   In PrintFarmer, follow
+   [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold) for
+   pushes and the
+   [readiness and merge gate](../../copilot-instructions.md#readiness-and-merge-review-gate)
+   before `gh pr ready`.
 
 6. **After merge to dev:**
    ```bash

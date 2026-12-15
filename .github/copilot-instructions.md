@@ -444,7 +444,10 @@ fixes, conflict resolutions, syncs from the base branch, and implementation
 commits made after the draft PR opened. The push that first opens the draft PR is
 not held, and the readiness and merge gates (required CI, exact-head verdicts,
 resolved threads) are unchanged. Only an explicit owner instruction authorizes a
-push before unanimous approval.
+push before unanimous approval: a direct instruction from the repository owner in
+the session, or an authenticated owner comment on the PR, naming that push. It
+authorizes only that push, never readiness or merge, and the pushed head still
+needs fresh verdicts.
 
 1. Make the change and commit it locally. Do not push. Add commits rather than
    amending, rebasing, or squashing during the loop, so every SHA a reviewer
@@ -452,12 +455,13 @@ push before unanimous approval.
    baseline.
 2. Ask every required reviewer for a [delta-only rereview](#delta-only-panel-rereview)
    from that reviewer's own last reviewed SHA to the new local head. Required
-   reviewers are the full-change quorum from
+   reviewers are the quorum for the full PR change at the new local head under
    [Risk-Based Review Scope](#risk-based-review-scope), plus the design reviewer
-   for UI scope. Dispatch reviewers where they can read the local commits (for
-   example, `task` reviewers in the author's worktree); a reviewer that cannot
-   read them reports a blocker, and the author does not push to give access. For
-   a base-branch sync, the merge commit is part of the delta: changes that arrived
+   when that full change is UI scope (`isUiPath`). The author session that holds
+   the commits dispatches the round, so reviewers can read them (for example,
+   `task` reviewers in the author's worktree); a reviewer that cannot read them
+   reports a blocker, and the author does not push to give access. For a
+   base-branch sync, the merge commit is part of the delta: changes that arrived
    from the base branch were reviewed in their own PRs, so review concentrates on
    conflict resolutions and on how the incoming changes interact with this PR.
 3. If any reviewer requests changes, return to step 1. Repeat until every
@@ -465,45 +469,56 @@ push before unanimous approval.
    approval of an earlier local SHA does not cover later local commits.
 4. Only then push that exact commit with a plain `git push`, never a force push,
    and confirm `git ls-remote origin refs/heads/<branch>` reports the approved
-   SHA. If the push is rejected or the remote head differs, the approvals do not
+   SHA. Retry a failed push only with that unchanged SHA. If the push is rejected
+   because the remote moved, or the remote head differs, the approvals do not
    cover the result: fetch, and bring the remote change through this loop as a
    new delta.
 
-**Recording verdicts for a local-only SHA.** Each verdict names the full SHA its
-reviewer examined. Post canonical `<!-- squad-verdict -->` records only for SHAs
-on the remote: after step 4 confirms the pushed head, post each approval with
-`Squad-Head-SHA` equal to that exact SHA. The comment triggers
-`squad-review-verdict.yml`, which then evaluates the pushed head. Keep a
-rejection of a local-only SHA in the finding ledger and the reviewer's checkpoint;
-a rejection of the already-pushed head is recorded canonically as usual. SHA
-binding is unchanged: a record counts only while its SHA equals the live head, a
-record for an unpushed SHA counts only if that exact commit later becomes the
-live head, and any later head movement supersedes it. Never post a verdict for a
-SHA other than the one reviewed, and never move a verdict to a new SHA without a
-fresh review. The gate's pure-sync carry-forward is unchanged, but it is not
-permission to push an unapproved sync.
+**Recording verdicts.** Each verdict names the full SHA its reviewer examined;
+never post a verdict for another SHA or move one to a new SHA without a fresh
+review. Post a canonical `<!-- squad-verdict -->` approval only after step 4
+confirms that exact SHA is the remote head, never before the push. Post a
+canonical rejection as soon as it is given, including one for a local-only SHA:
+it does not count while that SHA is not the live head, but it binds if that
+exact commit ever becomes the live head, so dissent is never hidden. Record the
+finding in the ledger and the reviewer's checkpoint as usual. Posting a comment
+triggers `squad-review-verdict.yml`; a push does not, so if no verdict comment
+follows the push, re-run it with
+`gh workflow run squad-review-verdict.yml -f pr_number=<N>`. SHA binding is
+unchanged: apart from the existing pure-sync carry-forward, a record counts only
+while its SHA equals the live head, and any later head movement supersedes it.
+The carry-forward is not permission to push an unapproved sync.
 
 **Automation pushes are pushes.** A sync or fix pushed by a Ralph-dispatched
 session, Agent merge, GitHub's update-branch (the **Update branch** button,
 `gh pr update-branch`, or the REST `pulls/{number}/update-branch` endpoint), or any
 other automation follows the same rule. Do not use update-branch on an open PR:
 it creates an unreviewed commit directly on the remote. Sync locally instead and
-bring the merge commit through the loop.
+bring the merge commit through the loop. Agent merge must not push its own fixes
+or syncs to an open PR before unanimous approval; unless the owner instructs
+otherwise, do not enable it on an open PR in a mode that pushes without that
+review loop.
 
 **Evidence that exists only after a push.** Required CI, iOS captures and other
-workflow artifacts, and the verdict status exist only for pushed commits. Run the
-closest local validation before requesting review, and do not push speculative or
-"try CI" commits to an open PR. A failure found after an approved push goes
-through the same loop: commit the fix locally, obtain delta-only rereview, and
-push after unanimous approval.
+workflow artifacts, and the verdict status exist only for pushed commits. Before
+requesting review, run the closest local validation, including refreshed local
+[UI visual evidence](#ui-visual-evidence) for the new local head when it changes
+rendered UI. Do not push speculative or "try CI" commits to an open PR. When a
+defect is found in the already-pushed head, first make the live head fail closed:
+return a ready PR to draft (`gh pr ready --undo`), and record a reviewer's finding
+as a canonical `REQUEST_CHANGES` naming the live SHA. A red required check already
+blocks merge. Then fix it through the same loop: commit locally, obtain
+delta-only rereview, and push after unanimous approval.
 
 **Unpushed work is not durable.** Held commits exist only in the session's
 worktree. A session must not end, be archived or released, or sit idle with
 unpushed commits; it stays active until they are approved and pushed. If it must
 pause (for example under a host limit), it keeps its worktree and its report names
-the branch, the unpushed local SHAs, and the pending reviews. If the hold cannot
-complete, escalate to the owner instead of pushing unapproved commits or
-discarding the worktree.
+the branch, the unpushed local SHAs, and the pending reviews. Resume it only by
+messaging that same session; do not start a replacement from the remote branch
+unless the previous session is confirmed gone with no unpushed commits. If the
+hold cannot complete, escalate to the owner instead of pushing unapproved commits
+or discarding the worktree.
 
 ### Findings and Reviewer Checkpoints
 

@@ -60,7 +60,9 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
    CI under this delivery rule. Do not use it to bypass any of the four conditions.
 6. Fix every issue the required reviews found. Commit fixes locally and push
    only after every required reviewer approves the new local head, per
-   [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold). Follow
+   [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold). If the
+   defect is in an already-pushed ready head, return the PR to draft
+   (`gh pr ready --undo`) before holding the fix. Follow
    [delta-only panel rereview](../../copilot-instructions.md#delta-only-panel-rereview):
    each reviewer checks the complete delta from their own last reviewed SHA to
    the new head, with prior findings and closure evidence, not the original

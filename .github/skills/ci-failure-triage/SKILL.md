@@ -21,7 +21,8 @@ description: "Triage failing PrintFarmer CI checks on a PR without blind reruns 
    CI and review evidence for the new head. Commit the fix locally and push it
    only after every required reviewer approves that local head, per
    [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold); do not
-   push speculative fixes to test them in CI. If it is infrastructure or an
+   push speculative fixes to test them in CI. If the PR is ready, return it to
+   draft (`gh pr ready --undo`) while the fix is held. If it is infrastructure or an
    unrelated flake, preserve the run/job evidence and do not broaden the PR to
    fix unrelated behavior.
 4. Allow at most one rerun, only after reading the failed logs and when the
