@@ -153,7 +153,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
   const [selectedAt, setSelectedAt] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [focused, setFocused] = useState(false);
-  // After Escape, hovering stays quiet until the pointer leaves the chart.
+  // After Escape, hovering stays quiet until the mouse leaves, comes back in or clicks.
   const [muted, setMuted] = useState(false);
   const times = useMemo(
     () => [...new Set(model.series.flatMap(series => series.measured.flat().map(point => point.at)))].sort((a, b) => a - b),
@@ -318,8 +318,17 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
           setSelectedAt(null);
         }}
         onKeyDown={step}
+        onPointerEnter={event => {
+          // Escape quiets only the hover it put away; a mouse coming back in is a new hover.
+          if (event.pointerType === 'mouse') setMuted(false);
+        }}
         onPointerDown={event => {
-          if (event.pointerType === 'mouse') return;
+          if (event.pointerType === 'mouse') {
+            // A click chooses the time under the pointer, even after Escape quieted the hover.
+            setMuted(false);
+            pick(event);
+            return;
+          }
           event.currentTarget.setPointerCapture?.(event.pointerId);
           setDragging(true);
           pick(event);

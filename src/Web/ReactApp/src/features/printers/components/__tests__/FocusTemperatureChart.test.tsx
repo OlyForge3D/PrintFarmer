@@ -335,6 +335,35 @@ describe('FocusTemperatureChart', () => {
     expect(tooltip()).not.toBeInTheDocument();
   });
 
+  it('lets a mouse that comes back in or clicks read again after Escape', () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 480 } as DOMRect);
+    chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) }));
+    const slider = screen.getByRole('slider');
+    const tooltip = () => screen.queryByTestId('chart-tooltip');
+    // Tab in with the mouse elsewhere, Escape, then hover.
+    act(() => slider.focus());
+    fireEvent.keyDown(slider, { key: 'Escape' });
+    expect(tooltip()).not.toBeInTheDocument();
+    fireEvent.pointerEnter(slider, { pointerType: 'mouse' });
+    fireEvent.pointerMove(slider, { clientX: 39, pointerType: 'mouse' });
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
+    fireEvent.keyDown(slider, { key: 'Escape' });
+    // ...or tab away before the mouse arrives.
+    act(() => slider.blur());
+    fireEvent.pointerEnter(slider, { pointerType: 'mouse' });
+    fireEvent.pointerMove(slider, { clientX: 39, pointerType: 'mouse' });
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
+
+    // Escape a hover, then click without leaving: the click's time, not the newest.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(tooltip()).not.toBeInTheDocument();
+    fireEvent.pointerDown(slider, { clientX: 39, pointerType: 'mouse' });
+    act(() => slider.focus());
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
+    fireEvent.pointerMove(slider, { clientX: 468, pointerType: 'mouse' });
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0 + 119 * 5_000));
+  });
+
   it('drops the reading when a touch turns into a page scroll', () => {
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 480 } as DOMRect);
     chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) }));
