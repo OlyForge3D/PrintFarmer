@@ -67,13 +67,13 @@ public class Go2RtcService : IGo2RtcService
         try
         {
             using HttpClient client = _httpClientFactory.CreateClient("go2rtc");
-            string url = $"{baseUrl}/api/streams?src={streamName}&name={streamName}";
 
-            // go2rtc PUT /api/streams?src={name}&name={name} with body = source URL
-            using var request = new HttpRequestMessage(HttpMethod.Put, url)
-            {
-                Content = new StringContent(rtspUrl),
-            };
+            // go2rtc reads the source from the "src" query parameter (the body is ignored). PATCH
+            // keeps the source in memory only; PUT would also write it, credentials included, to
+            // go2rtc's config file. The URL carries the credentials, so the named client has its
+            // request logging removed and telemetry redacts "src" (see TelemetryStartup).
+            string url = $"{baseUrl}/api/streams?name={Uri.EscapeDataString(streamName)}&src={Uri.EscapeDataString(rtspUrl)}";
+            using var request = new HttpRequestMessage(HttpMethod.Patch, url);
 
             using HttpResponseMessage response = await client.SendAsync(request, ct);
             response.EnsureSuccessStatusCode();

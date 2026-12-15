@@ -22,6 +22,7 @@ public class CameraService : ICameraService
     private readonly IPrintersService _printersService;
     private readonly IStoragePathService _storagePathService;
     private readonly IHubContext<PrinterHub>? _hubContext;
+    private readonly IGo2RtcService? _go2RtcService;
 
     public CameraService(
         IUnitOfWork unitOfWork,
@@ -29,7 +30,8 @@ public class CameraService : ICameraService
         ILogger<CameraService> logger,
         IPrintersService printersService,
         IStoragePathService storagePathService,
-        IHubContext<PrinterHub>? hubContext = null)
+        IHubContext<PrinterHub>? hubContext = null,
+        IGo2RtcService? go2RtcService = null)
     {
         ArgumentNullException.ThrowIfNull(unitOfWork);
         ArgumentNullException.ThrowIfNull(db);
@@ -43,6 +45,62 @@ public class CameraService : ICameraService
         _printersService = printersService;
         _storagePathService = storagePathService;
         _hubContext = hubContext;
+        _go2RtcService = go2RtcService;
+    }
+
+    private static bool IsRtsp(string? url) =>
+        !string.IsNullOrWhiteSpace(url) && url.TrimStart().StartsWith("rtsp:", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Browsers cannot play RTSP, so an RTSP stream is registered with the go2rtc relay, which
+    /// serves its frames through a snapshot URL. A new or changed RTSP stream the relay cannot
+    /// carry is rejected rather than saved unplayable; an unchanged one (for example a Buddy
+    /// camera) stays editable even while the relay is unavailable.
+    /// </summary>
+    private async Task ApplyRelayAsync(Camera camera, string? previousStreamUrl, CancellationToken ct)
+    {
+        if (_go2RtcService is null)
+        {
+            return;
+        }
+
+        if (!IsRtsp(camera.StreamUrl))
+        {
+            if (IsRtsp(previousStreamUrl))
+            {
+                await _go2RtcService.RemoveStreamAsync(camera.Id, ct);
+            }
+
+            return;
+        }
+
+        bool changed = !string.Equals(camera.StreamUrl, previousStreamUrl, StringComparison.Ordinal);
+        if (!_go2RtcService.IsEnabled)
+        {
+            if (changed)
+            {
+                throw new CameraRelayException("RTSP streams require the go2rtc relay, which is not enabled.");
+            }
+
+            return;
+        }
+
+        string? snapshotUrl = await _go2RtcService.AddStreamAsync(camera.Id, camera.StreamUrl!, ct);
+        if (snapshotUrl is null)
+        {
+            if (changed)
+            {
+                throw new CameraRelayException("The go2rtc relay could not register this RTSP stream.");
+            }
+
+            _logger.LogWarning("go2rtc could not re-register the RTSP stream for camera {CameraId}", camera.Id);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(camera.SnapshotUrl))
+        {
+            camera.SnapshotUrl = snapshotUrl;
+        }
     }
 
     private static CameraDto ToDto(Camera camera) => CameraDtoMapper.ToDto(camera);
@@ -193,6 +251,8 @@ public class CameraService : ICameraService
 
             await ApplyLocationRuleAsync(camera, dto.LocationId, clearLocation: false, previousEffectiveLocationId: null, ct);
 
+            await ApplyRelayAsync(camera, previousStreamUrl: null, ct);
+
             _unitOfWork.Cameras.Add(camera);
             await _unitOfWork.SaveChangesAsync(ct);
             await NotifyCamerasUpdatedAsync(camera.PrinterLinks.Select(l => l.PrinterId), ct);
@@ -248,6 +308,7 @@ public class CameraService : ICameraService
                 camera.Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim();
             }
 
+            string? previousStreamUrl = camera.StreamUrl;
             if (dto.StreamUrl != null)
             {
                 camera.StreamUrl = string.IsNullOrWhiteSpace(dto.StreamUrl) ? null : dto.StreamUrl.Trim();
@@ -257,6 +318,8 @@ public class CameraService : ICameraService
             {
                 camera.SnapshotUrl = string.IsNullOrWhiteSpace(dto.SnapshotUrl) ? null : dto.SnapshotUrl.Trim();
             }
+
+            await ApplyRelayAsync(camera, previousStreamUrl, ct);
 
             if (dto.IsEnabled.HasValue)
             {
@@ -354,6 +417,11 @@ public class CameraService : ICameraService
             List<Guid> affectedPrinters = camera.PrinterLinks.Select(l => l.PrinterId).ToList();
             _unitOfWork.Cameras.Remove(camera);
             await _unitOfWork.SaveChangesAsync(ct);
+            if (_go2RtcService is not null && IsRtsp(camera.StreamUrl))
+            {
+                await _go2RtcService.RemoveStreamAsync(camera.Id, ct);
+            }
+
             await NotifyCamerasUpdatedAsync(affectedPrinters, ct);
 
             _logger.LogInformation("Deleted camera {CameraName} with ID {CameraId}", LogSanitizer.Sanitize(camera.Name), camera.Id);
@@ -499,6 +567,8 @@ public class CameraService : ICameraService
             bool hasPrimaryCamera = await _unitOfWork.Cameras.HasPrimaryCameraAsync(printerId, ct);
             camera.LinkToPrinter(printerId, isPrimary: !hasPrimaryCamera).Printer = printer;
             await ClearDismissalAsync(camera, printerId, ct);
+
+            await ApplyRelayAsync(camera, previousStreamUrl: null, ct);
 
             _unitOfWork.Cameras.Add(camera);
             await _unitOfWork.SaveChangesAsync(ct);

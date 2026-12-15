@@ -6898,12 +6898,12 @@ public class PrintersService(
             return;
         }
 
-        string rtspUrl = $"rtsp://{FormatRtspHost(trimmedIp)}:554/live/";
+        string rtspUrl = BuildBuddyRtspUrl(trimmedIp);
         printer.BuddyCameraIp = trimmedIp;
 
         if (existing != null)
         {
-            // Update existing camera's stream URL if IP changed
+            // Update stale URLs as well as changed hosts.
             if (existing.StreamUrl != rtspUrl)
             {
                 existing.StreamUrl = rtspUrl;
@@ -6974,6 +6974,12 @@ public class PrintersService(
             ? (camera.StreamUrl, camera.SnapshotUrl)
             : (null, null);
     }
+
+    /// <summary>
+    /// Builds the Buddy camera stream URL. The path is exactly <c>/live</c>: the firmware serves
+    /// the stream there and does not answer <c>/live/</c>.
+    /// </summary>
+    internal static string BuildBuddyRtspUrl(string host) => $"rtsp://{FormatRtspHost(host)}:554/live";
 
     /// <summary>
     /// Formats a host string for use in an RTSP URL, bracketing bare IPv6 addresses

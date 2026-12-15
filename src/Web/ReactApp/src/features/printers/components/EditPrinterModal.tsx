@@ -1072,7 +1072,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                     />
                     {formData.buddyCameraIp && (
                       <p className="mt-1 text-xs text-pf-text-secondary">
-                        RTSP URL: <code className="bg-pf-bg-1 px-1 rounded">rtsp://{formData.buddyCameraIp}:554/live/</code>
+                        RTSP URL: <code className="bg-pf-bg-1 px-1 rounded">rtsp://{formData.buddyCameraIp.trim().includes(':') && !formData.buddyCameraIp.trim().startsWith('[') ? `[${formData.buddyCameraIp.trim()}]` : formData.buddyCameraIp.trim()}:554/live</code>
                       </p>
                     )}
                   </FormField>
