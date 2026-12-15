@@ -14,11 +14,11 @@ description: "Diagnose PrintFarmer iOS builds, simulator selection, snapshots, a
 - For simulator tests, Xcode **27.2 (27B52)** on macOS 27 is a local-exploration
   path only, not pinned simulator CI or snapshot-acceptance evidence. Do not
   use it to refresh snapshot baselines.
-- Distribution is separate: TestFlight and canonical unsigned Release device
+- Distribution is separate: TestFlight, PR and canonical unsigned Release device
   archives use hosted **xcode-27**, Xcode **27.2 (27B52)**, with iPhoneOS SDK
   **27+**. The guard validates the selected SDK and actual app/Scan Widgets
   plist and binary SDKs before export/upload. iOS **17.0** remains supported.
-  Qualify without publishing via `ci.yml` input `ios_archive_only=true`; retain
+  Qualify without publishing via manual `ios-pr-ci.yml` dispatch; retain
   its source/tooling SHAs and SDK evidence. See [release eligibility](../../../docs/CI.md#release-eligibility).
 
 ## Procedure

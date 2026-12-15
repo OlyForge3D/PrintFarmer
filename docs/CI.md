@@ -470,7 +470,8 @@ Apple's ITMS-90725 notice after TestFlight build 466 announces an iOS/iPadOS
 SDK 27 minimum for uploads starting April 2027, including TestFlight. The
 month-only notice does not establish a precise effective day.
 
-`testflight-beta.yml` and the secret-free `canonical-ios-build` job in `ci.yml`
+`testflight-beta.yml`, the PR device archive in `ios-pr-ci.yml`, and the
+secret-free `canonical-ios-build` job in `ci.yml`
 select `/Applications/Xcode_27.2.app` on the hosted `xcode-27` arm64 image.
 They require exactly Xcode 27.2 build 27B52, without fallback, and reject a
 missing, malformed or pre-27 selected `iphoneos` SDK. The archive guard checks
@@ -483,17 +484,19 @@ and `SDKROOT=iphoneos` remain unchanged; building with SDK 27 does not require
 users to run iOS 27.
 
 For nonpublishing qualification of a pushed branch, run
-`gh workflow run ci.yml --ref <branch> -f ios_archive_only=true`.
-This opt-in dispatch runs only the unsigned Release device archive and its
-summary, under distinct qualification-only check names; it does not replace
+`gh workflow run ios-pr-ci.yml --ref <branch>`.
+This manual dispatch runs only selection and the unsigned Release device archive,
+under distinct qualification-only job names; simulator jobs are skipped under
+noncanonical names. It does not replace
 the full canonical release matrix or PR checks. The ordinary `ci.yml` release
 qualification still runs the same guarded archive alongside the other gates.
 The `ios-distribution-qualification` artifact retains source SHA, host/Xcode/
 selected SDK, archive log, bundle plists and binary SDK verification output.
 The verifier and its tests come from the immutable workflow revision (also
 recorded), not the selected application revision, so eligible historical release
-sources that predate the guard remain qualifiable. Archive-only concurrency is
-isolated from ordinary CI; qualifying a branch does not cancel its full matrix.
+sources that predate the guard remain qualifiable. Manual archive concurrency is
+isolated from PR CI; qualifying a branch does not cancel its PR matrix. Main CI
+selection, tooling/design enforcement and protected check names are unchanged.
 It uses no signing secrets, creates no release tags, exports no IPA and never
 uploads to Apple. Signed packaging and App Store acceptance remain separate
 release evidence; distribution triggers, signing and versioning are unchanged.

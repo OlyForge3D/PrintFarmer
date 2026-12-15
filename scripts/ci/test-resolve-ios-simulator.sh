@@ -535,15 +535,17 @@ root = pathlib.Path(sys.argv[1])
 for workflow in (root / '.github/workflows').glob('*.y*ml'):
     assert '--local-exploratory-udid' not in workflow.read_text(), workflow.name
 
-for name, count in [('ios-pr-ci', 3), ('ios-live-sensor-e2e', 1)]:
+for name, count in [('ios-pr-ci', 2), ('ios-live-sensor-e2e', 1)]:
     text = (root / f'.github/workflows/{name}.yml').read_text()
+    if name == 'ios-pr-ci':
+        text = text.split('  test:\n', 1)[1]
     assert text.count('runs-on: macos-26') == count, name
     assert text.count('XCODE_PATH="/Applications/Xcode_26.6.app"') == count, name
     assert text.count('!= "Xcode 26.6"') == count, name
     assert text.count('!= "17F113"') == count, name
     assert 'xcode-27' not in text and '27A266a' not in text, name
 
-for name in ('ci', 'testflight-beta'):
+for name in ('ci', 'testflight-beta', 'ios-pr-ci'):
     text = (root / f'.github/workflows/{name}.yml').read_text()
     assert text.count('runs-on: xcode-27') == 1, name
     assert text.count('XCODE_PATH="/Applications/Xcode_27.2.app"') == 1, name

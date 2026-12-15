@@ -614,7 +614,7 @@ The guard also checks the actual app/extension binaries' device-platform SDK.
 To qualify a pushed branch **without signing, tagging or uploading**, use:
 
 ```bash
-gh workflow run ci.yml --ref <branch> -f ios_archive_only=true
+gh workflow run ios-pr-ci.yml --ref <branch>
 ```
 
 Inspect the `ios-distribution-qualification` artifact for exact source SHA,
