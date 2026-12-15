@@ -486,6 +486,15 @@ class BackendControl:
         self.api_health_log = api_health_log
         self.lock = threading.Lock()
 
+    def advance_moonraker_time(self):
+        status, _ = http_json(
+            f"{MOONRAKER_URL}/__emulator/time/advance",
+            method="POST",
+            payload={"seconds": 1},
+        )
+        if not 200 <= status < 300:
+            raise RuntimeError(f"Moonraker time advance returned HTTP {status}.")
+
     def mutate_moonraker(self, mutation):
         fields = mutation.get("fields")
         if fields is None:
@@ -533,6 +542,10 @@ class ControlHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
+            if self.path == "/advance-moonraker-time":
+                self.control.advance_moonraker_time()
+                self.respond(200, {"advanced": True})
+                return
             if self.path == "/moonraker-sensor":
                 updated = self.control.mutate_moonraker(payload)
                 self.respond(200, {"updated": updated})

@@ -101,6 +101,9 @@ jobs:
             xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE_ID" "$RUNTIME_ID"
           fi
 
+      - name: Record installed simulator runtimes
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
       - name: Harness contract tests
         working-directory: mobile
         run: python3 -m unittest discover -s scripts/tests -p 'test_run_live_sensor_e2e.py' -v
@@ -119,6 +122,11 @@ jobs:
         env:
           SENSOR_E2E_PROOF: ${{ github.event.inputs.proof || 'backend-ui' }}
         run: python3 scripts/run-live-sensor-e2e.py --proof "$SENSOR_E2E_PROOF"
+
+      - name: Diagnose simulator runtime loss
+        if: failure()
+        timeout-minutes: 1
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
 
       - name: Export field readback evidence
         # Best-effort evidence only; pass/fail is decided by the harness step,

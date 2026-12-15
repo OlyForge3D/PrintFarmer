@@ -199,7 +199,9 @@ jobs:
           fi
 
       - name: Resolve pinned iOS simulator destination
-        run: ../scripts/ci/resolve-ios-simulator.sh
+        run: |
+          ../scripts/ci/resolve-ios-simulator.sh
+          xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
 
       - name: Test bounded XCTest runner
         run: python3 -m unittest discover -s scripts/tests -p 'test_run_tests.py' -v
@@ -263,6 +265,11 @@ jobs:
             printf 'family=%s\nname=%s\nruntime=%s\nudid=%s\n' \
               "$SIMULATOR_FAMILY" "$SIMULATOR_NAME" "$SIMULATOR_RUNTIME" "$SIMULATOR_UDID"
           } > build/FilamentAttachments/destination.txt
+
+      - name: Diagnose simulator runtime loss
+        if: failure()
+        timeout-minutes: 1
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
 
       - name: Upload test results
         if: always()

@@ -133,6 +133,20 @@ class SimulatorPreflightTests(unittest.TestCase):
             self.assertEqual((run_dir / "devices.json").read_bytes(), b'{"devices": {}}')
 
 
+class MoonrakerClockTests(unittest.TestCase):
+    def test_live_clock_step_is_explicit_and_reports_emulator_failures(self):
+        control = harness.BackendControl(None, None)
+        with patch.object(harness, "http_json", side_effect=[(200, b""), (503, b"")]) as request:
+            control.advance_moonraker_time()
+            request.assert_called_once_with(
+                f"{harness.MOONRAKER_URL}/__emulator/time/advance",
+                method="POST",
+                payload={"seconds": 1},
+            )
+            with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
+                control.advance_moonraker_time()
+
+
 class VerifyNamedTestSucceededTests(unittest.TestCase):
     def verify(self, proof, tests):
         with tempfile.TemporaryDirectory() as directory:

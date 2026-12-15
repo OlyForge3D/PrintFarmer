@@ -454,6 +454,11 @@ before starting the disposable API and emulator. This keeps SQLite background
 writes out of the native build and cold boot. `ios-build.log` and `ios-boot.log`
 separate those failures from login and sensor assertions in `test.log`.
 Build, boot and the named `test-without-building` share the 1,440-second budget.
+The backend UI proof advances the frozen Moonraker emulator clock one second
+before each live temperature or fan write. Equal event times are stale, even
+when the control request succeeded. For TestEmulator, each poll can refresh
+the nozzle and bed measurement times; the proof checks them against the
+corresponding readings and rejects time regressions or unrelated field changes.
 
 The simulator jobs use the shared resolver's approved iOS 26.5 (23F77) runtime.
 CI downloads iOS 26.5 with `xcodebuild` when build 23F77 is absent and creates the preferred

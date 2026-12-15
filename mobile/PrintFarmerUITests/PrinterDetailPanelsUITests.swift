@@ -2293,9 +2293,12 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
         )
         defer { observer.close() }
         let baselineValue = temperatureValue - 1
+        if !sensorIsWritable {
+            try await advanceMoonrakerTime(credentials)
+        }
         let previousUpdateCount = observer.updateCount
         if reconnectTemperatureValue != nil {
-            _ = try await updateMoonrakerSensor(
+            try await updateMoonrakerSensor(
                 credentials,
                 objectName: sensorID,
                 temperature: baselineValue
@@ -2310,12 +2313,12 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
                 value: baselineValue
             )
         }
-        let initial = try XCTUnwrap(observer.waitForUpdate(after: previousUpdateCount, timeout: 30) { event in
+        let initial = try observer.waitForUpdate(after: previousUpdateCount, timeout: 30) { event in
             guard let payload = try? Self.jsonObject(event.payload),
                   let sensors = payload["sensors"] as? [[String: Any]] else { return false }
             return event.target == "printerupdated"
                 && Self.readingValue(sensors, sensorID: sensorID, quantity: temperatureQuantity) == baselineValue
-        })
+        }
         let baselinePayload = try jsonObject(initial.payload)
         if sensorIsWritable {
             guard status.waitForExistence(timeout: 20) else {
@@ -2328,9 +2331,12 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
             assertFieldValueContains(status, text: baselineValue.formatted(), timeout: 20)
         }
 
+        if !sensorIsWritable {
+            try await advanceMoonrakerTime(credentials)
+        }
         let temperatureUpdateCount = observer.updateCount
         if reconnectTemperatureValue != nil {
-            _ = try await updateMoonrakerSensor(credentials, objectName: sensorID, temperature: temperatureValue)
+            try await updateMoonrakerSensor(credentials, objectName: sensorID, temperature: temperatureValue)
         } else {
             try await setSensorValue(
                 credentials,
@@ -2342,19 +2348,15 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
             )
         }
 
-        let updatedEvent = try XCTUnwrap(observer.waitForUpdate(after: temperatureUpdateCount, timeout: 30) { event in
+        let updatedEvent = try observer.waitForUpdate(after: temperatureUpdateCount, timeout: 30) { event in
             guard let payload = try? Self.jsonObject(event.payload),
                   let sensors = payload["sensors"] as? [[String: Any]] else { return false }
             return event.target == "printerupdated"
                 && Self.readingValue(sensors, sensorID: sensorID, quantity: temperatureQuantity) == temperatureValue
-        })
+        }
         let updatedPayload = try jsonObject(updatedEvent.payload)
         XCTAssertEqual(updatedEvent.target, "printerupdated")
-        XCTAssertEqual(
-            try canonicalJSON(withoutSensorReadings(baselinePayload)),
-            try canonicalJSON(withoutSensorReadings(updatedPayload)),
-            "A sensor-only printerupdated must not alter non-sensor printer fields."
-        )
+        try assertSensorOnlyChange(from: baselinePayload, to: updatedPayload, testEmulator: sensorIsWritable)
         if sensorIsWritable {
             assertFieldValueContains(status, text: temperatureValue.formatted(), timeout: 20)
             attachScreenshot(named: "\(printer.name) live Heat sensor readout")
@@ -2367,6 +2369,9 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
         let expectedFanValue = Self.nextFanSpeed(after: fanValue)
         XCTAssertTrue((0...100).contains(expectedFanValue), "FanSpeed request \(expectedFanValue) must stay within 0–100.")
         XCTAssertNotEqual(expectedFanValue, fanValue, "FanSpeed request must change the reported fan value.")
+        if !sensorIsWritable {
+            try await advanceMoonrakerTime(credentials)
+        }
         let fanUpdateCount = observer.updateCount
         try await setSensorValue(
             credentials,
@@ -2377,18 +2382,14 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
             value: expectedFanValue
         )
 
-        let fanEvent = try XCTUnwrap(observer.waitForUpdate(after: fanUpdateCount, timeout: 30) { event in
+        let fanEvent = try observer.waitForUpdate(after: fanUpdateCount, timeout: 30) { event in
             guard let payload = try? Self.jsonObject(event.payload),
                   let sensors = payload["sensors"] as? [[String: Any]] else { return false }
             return event.target == "printerupdated"
                 && Self.readingValue(sensors, sensorID: fanID, quantity: "FanSpeed") == expectedFanValue
-        })
+        }
         let fanPayload = try jsonObject(fanEvent.payload)
-        XCTAssertEqual(
-            try canonicalJSON(withoutSensorReadings(updatedPayload)),
-            try canonicalJSON(withoutSensorReadings(fanPayload)),
-            "A fan-only printerupdated must not alter non-sensor printer fields."
-        )
+        try assertSensorOnlyChange(from: updatedPayload, to: fanPayload, testEmulator: sensorIsWritable)
         // Prove the Heat panel content is loaded before asserting fan controls are absent,
         // so absence cannot pass on an unloaded or read-only panel.
         let heatGroup = app.descendants(matching: .any)["printer.controls.heat-group"]
@@ -2432,13 +2433,13 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
         )
         defer { reconnectObserver.close() }
         let expectedReconnectSensorValue = reconnectTemperatureValue ?? 0
-        let reconnectEvent = try XCTUnwrap(reconnectObserver.waitForUpdate(after: 0, timeout: 30) { event in
+        let reconnectEvent = try reconnectObserver.waitForUpdate(after: 0, timeout: 30) { event in
             guard let payload = try? Self.jsonObject(event.payload),
                   let sensors = payload["sensors"] as? [[String: Any]] else { return false }
             return event.target == "printerupdated"
                 && Self.readingValue(sensors, sensorID: sensorID, quantity: temperatureQuantity)
                     == expectedReconnectSensorValue
-        })
+        }
         let reconnectPayload = try jsonObject(reconnectEvent.payload)
         XCTAssertEqual(reconnectEvent.target, "printerupdated")
         XCTAssertFalse(
@@ -2454,11 +2455,20 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
         attachScreenshot(named: "\(printer.name) reconnect resync")
     }
 
+    // The fixture clock is frozen. Moonraker rejects deltas at or before the last event time.
+    private func advanceMoonrakerTime(_ credentials: Credentials) async throws {
+        var request = URLRequest(url: credentials.controlURL.appending(path: "/advance-moonraker-time"))
+        request.httpMethod = "POST"
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try assertSuccess(response, data: data, operation: "Moonraker virtual clock advance")
+        XCTAssertEqual(try jsonObject(data)["advanced"] as? Bool, true)
+    }
+
     private func updateMoonrakerSensor(
         _ credentials: Credentials,
         objectName: String,
         temperature: Double
-    ) async throws -> [String: Any] {
+    ) async throws {
         var request = URLRequest(url: credentials.controlURL.appending(path: "/moonraker-sensor"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -2468,7 +2478,7 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
         ])
         let (data, response) = try await URLSession.shared.data(for: request)
         try assertSuccess(response, data: data, operation: "Moonraker sensor mutation")
-        return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(try jsonObject(data)["updated"] as? Bool, true)
     }
 
     /// Next whole-percent FanSpeed (step 1, 0–100) that differs from `current`, even when fractional.
@@ -2577,8 +2587,36 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
         try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    private func withoutSensorReadings(_ payload: [String: Any]) -> [String: Any] {
-        payload.filter { !["sensors", "updatedAt", "timestamp", "serverTime"].contains($0.key) }
+    private func assertSensorOnlyChange(
+        from previous: [String: Any], to current: [String: Any], testEmulator: Bool,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        var sensorFields: Set<String> = ["sensors", "updatedAt", "timestamp", "serverTime"]
+        if testEmulator {
+            // Each TestEmulator poll remeasures both heaters, even at a constant temperature.
+            for (sensorID, prefix) in [("nozzle", "hotend"), ("bed", "bed")] {
+                let key = "\(prefix)ObservedAtUtc"
+                func observation(_ payload: [String: Any]) throws -> Date {
+                    let sensors = try XCTUnwrap(payload["sensors"] as? [[String: Any]])
+                    let sensor = try XCTUnwrap(sensors.first { $0["id"] as? String == sensorID })
+                    let measured = try XCTUnwrap(Self.readingValue(sensors, sensorID: sensorID, quantity: "Temperature"))
+                    XCTAssertEqual(payload["\(prefix)Temp"] as? Double, measured, file: file, line: line)
+                    let stamp = try XCTUnwrap(payload[key] as? String)
+                    XCTAssertEqual(sensor["lastUpdated"] as? String, stamp, key, file: file, line: line)
+                    return try Date(stamp, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: stamp.contains(".")))
+                }
+                let before = try observation(previous)
+                let after = try observation(current)
+                XCTAssertGreaterThanOrEqual(after, before, key, file: file, line: line)
+                sensorFields.insert(key)
+            }
+        }
+        for key in Set(previous.keys).union(current.keys).subtracting(sensorFields).sorted() {
+            XCTAssertEqual(
+                try previous[key].map(canonicalJSON), try current[key].map(canonicalJSON),
+                "Sensor-only printerupdated changed \(key).", file: file, line: line
+            )
+        }
     }
 
     private func canonicalJSON(_ value: Any) throws -> Data {
@@ -2610,10 +2648,12 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
 }
 
 private final class SignalRPrinterUpdateObserver: @unchecked Sendable {
+    private static let subscriptionID = "sensor-e2e-subscribe"
     private let condition = NSCondition()
     private let socket: URLSessionWebSocketTask
     private var receiveTask: Task<Void, Never>?
     private var updates: [LivePrinterHubUpdate] = []
+    private var receiveError: Error?
 
     private init(socket: URLSessionWebSocketTask) {
         self.socket = socket
@@ -2648,36 +2688,68 @@ private final class SignalRPrinterUpdateObserver: @unchecked Sendable {
         socketRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let socket = URLSession.shared.webSocketTask(with: socketRequest)
         socket.resume()
-        try await socket.send(.string("{\"protocol\":\"json\",\"version\":1}\u{001e}"))
-        _ = try await socket.receive()
         let observer = SignalRPrinterUpdateObserver(socket: socket)
-        let subscription = try JSONSerialization.data(withJSONObject: [
-            "type": 1,
-            "invocationId": "sensor-e2e-subscribe",
-            "target": "SubscribeToPrinterAsync",
-            "arguments": [printerID.uuidString],
-        ])
-        try await socket.send(.string(String(decoding: subscription, as: UTF8.self) + "\u{001e}"))
+        do {
+            try await observer.subscribe(printerID)
+        } catch {
+            observer.close()
+            throw error
+        }
         observer.receiveTask = Task.detached { [weak observer] in
             await observer?.receiveUpdates()
         }
         return observer
     }
 
+    private func subscribe(_ printerID: UUID) async throws {
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(30))
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        defer { timeout.cancel() }
+        try await socket.send(.string("{\"protocol\":\"json\",\"version\":1}\u{001e}"))
+        let handshake = try await receiveFrames()
+        guard handshake.first?.isEmpty == true else { throw HubError.handshakeFailed }
+        for frame in handshake.dropFirst() { try record(frame) }
+        let subscription = try JSONSerialization.data(withJSONObject: [
+            "type": 1,
+            "invocationId": Self.subscriptionID,
+            "target": "SubscribeToPrinterAsync",
+            "arguments": [printerID.uuidString],
+        ])
+        try await socket.send(.string(String(decoding: subscription, as: UTF8.self) + "\u{001e}"))
+        // The hub replays cached status before completing the invocation. Keep that
+        // replay for reconnect, but do not start mutations until group membership is confirmed.
+        var subscribed = false
+        while !subscribed {
+            for frame in try await receiveFrames() {
+                if frame["type"] as? Int == 3, frame["invocationId"] as? String == Self.subscriptionID {
+                    guard frame["error"] == nil else { throw HubError.subscriptionFailed }
+                    subscribed = true
+                } else {
+                    try record(frame)
+                }
+            }
+        }
+    }
+
     func waitForUpdate(
         after index: Int,
         timeout: TimeInterval,
         matching predicate: (LivePrinterHubUpdate) -> Bool
-    ) -> LivePrinterHubUpdate? {
+    ) throws -> LivePrinterHubUpdate {
         condition.lock()
         defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(timeout)
         while true {
+            if let receiveError { throw receiveError }
             if updates.count > index,
                let update = updates[index...].first(where: predicate) {
                 return update
             }
-            guard condition.wait(until: deadline) else { return nil }
+            guard condition.wait(until: deadline) else {
+                throw HubError.updateTimedOut(received: updates.count - index)
+            }
         }
     }
 
@@ -2687,36 +2759,55 @@ private final class SignalRPrinterUpdateObserver: @unchecked Sendable {
     }
 
     private func receiveUpdates() async {
-        while !Task.isCancelled {
-            do {
-                let message = try await socket.receive()
-                let text: String
-                switch message {
-                case .string(let value): text = value
-                case .data(let data): text = String(decoding: data, as: UTF8.self)
-                @unknown default: continue
-                }
-                for frame in text.split(separator: "\u{001e}") {
-                    guard let data = String(frame).data(using: .utf8),
-                          let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          message["target"] as? String == "printerupdated",
-                          let arguments = message["arguments"] as? [Any],
-                          let payload = arguments.first,
-                          let payloadData = try? JSONSerialization.data(withJSONObject: payload) else {
-                        continue
-                    }
-                    append(.init(target: "printerupdated", payload: payloadData))
-                }
-            } catch {
-                return
+        do {
+            while !Task.isCancelled {
+                for frame in try await receiveFrames() { try record(frame) }
+            }
+        } catch {
+            condition.withLock {
+                receiveError = error
+                condition.broadcast()
             }
         }
     }
 
-    private func append(_ update: LivePrinterHubUpdate) {
+    private enum HubError: Error {
+        case handshakeFailed, subscriptionFailed, invalidFrame, closed
+        case updateTimedOut(received: Int)
+        case transport(Int)
+    }
+
+    private func receiveFrames() async throws -> [[String: Any]] {
+        let text: String
+        let message: URLSessionWebSocketTask.Message
+        do {
+            message = try await socket.receive()
+        } catch {
+            // A URLSession error can include the connection token in its request URL.
+            throw HubError.transport((error as NSError).code)
+        }
+        switch message {
+        case .string(let value): text = value
+        case .data(let data): text = String(decoding: data, as: UTF8.self)
+        @unknown default: throw HubError.invalidFrame
+        }
+        return try text.split(separator: "\u{001e}").map { frame in
+            guard let message = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any] else {
+                throw HubError.invalidFrame
+            }
+            return message
+        }
+    }
+
+    private func record(_ message: [String: Any]) throws {
+        if message["type"] as? Int == 7 { throw HubError.closed }
+        guard message["target"] as? String == "printerupdated" else { return }
+        guard let arguments = message["arguments"] as? [[String: Any]],
+              let payload = arguments.first else { throw HubError.invalidFrame }
+        let data = try JSONSerialization.data(withJSONObject: payload)
         condition.lock()
         defer { condition.unlock() }
-        updates.append(update)
+        updates.append(.init(target: "printerupdated", payload: data))
         condition.broadcast()
     }
 
