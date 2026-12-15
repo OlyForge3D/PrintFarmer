@@ -46,6 +46,14 @@ public class Go2RtcService : IGo2RtcService
         return $"{baseUrl}/api/frame.jpeg?src={cameraId}";
     }
 
+    /// <summary>
+    /// Whether <paramref name="snapshotUrl"/> is the snapshot URL this service derives for the camera
+    /// (see <see cref="GetSnapshotUrl"/>), whatever relay address it was derived from.
+    /// </summary>
+    internal static bool IsRelaySnapshotUrl(string? snapshotUrl, Guid cameraId) =>
+        snapshotUrl is not null
+        && snapshotUrl.EndsWith($"/api/frame.jpeg?src={cameraId}", StringComparison.OrdinalIgnoreCase);
+
     public async Task<string?> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct)
     {
         Go2RtcSettings? settings = _settingsService.Get<Go2RtcSettings>();
@@ -95,9 +103,10 @@ public class Go2RtcService : IGo2RtcService
     public async Task<bool> RemoveStreamAsync(Guid cameraId, CancellationToken ct)
     {
         Go2RtcSettings? settings = _settingsService.Get<Go2RtcSettings>();
-        if (settings is not { Enabled: true } || string.IsNullOrWhiteSpace(settings.BaseUrl))
+        if (settings is null || string.IsNullOrWhiteSpace(settings.BaseUrl))
         {
-            return true;
+            _logger.LogWarning("[go2rtc] Cannot confirm stream removal for camera {CameraId}: relay address is not configured", cameraId);
+            return false;
         }
 
         string baseUrl = settings.BaseUrl.TrimEnd('/');

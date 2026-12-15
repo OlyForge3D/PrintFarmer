@@ -298,21 +298,33 @@ public class Go2RtcServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task RemoveStreamAsync_WhenDisabled_DoesNotSendRequest()
+    public async Task RemoveStreamAsync_WhenDisabledButConfigured_AttemptsRemoval()
     {
-        var handlerMock = new Mock<HttpMessageHandler>(MockBehavior.Strict);
+        var cameraId = Guid.NewGuid();
+        var handlerMock = new Mock<HttpMessageHandler>();
+        handlerMock.Protected()
+            .Setup<Task<HttpResponseMessage>>("SendAsync", ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK));
         var service = CreateService(
             new Go2RtcSettings { Enabled = false, BaseUrl = "http://go2rtc:1984" },
             handlerMock.Object);
 
-        bool removed = await service.RemoveStreamAsync(Guid.NewGuid(), CancellationToken.None);
+        bool removed = await service.RemoveStreamAsync(cameraId, CancellationToken.None);
 
-        removed.Should().BeTrue("there is nothing to remove while the relay is disabled");
+        removed.Should().BeTrue();
         handlerMock.Protected().Verify(
             "SendAsync",
-            Times.Never(),
-            ItExpr.IsAny<HttpRequestMessage>(),
+            Times.Once(),
+            ItExpr.Is<HttpRequestMessage>(r => r.Method == HttpMethod.Delete && r.RequestUri!.ToString().Contains(cameraId.ToString())),
             ItExpr.IsAny<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RemoveStreamAsync_WhenRelayAddressMissing_ReportsUnconfirmedRemoval()
+    {
+        var service = CreateService(new Go2RtcSettings { Enabled = false, BaseUrl = "" });
+
+        (await service.RemoveStreamAsync(Guid.NewGuid(), CancellationToken.None)).Should().BeFalse();
     }
 
     [Fact]

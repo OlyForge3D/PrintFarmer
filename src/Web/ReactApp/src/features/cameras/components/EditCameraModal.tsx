@@ -73,6 +73,9 @@ function getSaveFailureMessage(err: unknown): string {
   const status = isApiError(err) ? err.statusCode : undefined;
   if (status === 403) return 'You do not have permission to change this camera.';
   if (status === 404) return 'This camera no longer exists. Close this dialog and reload the camera list.';
+  if (status === 400 || status === 409 || status === 422) {
+    return 'The camera could not be saved because some of its details are not valid. Check the printers and location, then try again.';
+  }
   if (status !== undefined && status >= 500) return 'The server could not save the camera. Try again in a moment.';
   return 'The camera could not be saved. Check your connection and try again.';
 }
@@ -325,9 +328,8 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
         setFocusErrors(true);
       }
       if (hasUnattributed) {
-        const message = getSaveFailureMessage(err);
-        setError(message);
-        toast.error(`Failed to update camera: ${message}`);
+        // No toast: the alert below is persistent, scrolled into view and announced, so a toast would repeat it.
+        setError(getSaveFailureMessage(err));
       }
     } finally {
       setIsSaving(false);

@@ -6,11 +6,13 @@ import { CameraHealthStatus, CameraSource, CameraType } from '@/types/api';
 import type { CameraConfigDto, DisplayCameraDto } from '@/types/api';
 import type { ReactNode } from 'react';
 
-const { service, locations, printersState } = vi.hoisted(() => ({
+const { service, locations, printersState, toastMock } = vi.hoisted(() => ({
   service: { getCameraConfig: vi.fn(), updateCamera: vi.fn(), detectCameraEndpoints: vi.fn() },
   locations: { getAllLocations: vi.fn() },
   printersState: { data: [] as Array<{ id: string; name: string; location?: { id: string; name: string } }> },
+  toastMock: { success: vi.fn(), error: vi.fn() },
 }));
+vi.mock('sonner', () => ({ toast: toastMock }));
 vi.mock('@/services/cameraService', () => ({ cameraService: service }));
 vi.mock('@/services/locationService', () => ({ locationService: locations }));
 vi.mock('@/common/hooks/useApi', () => ({ usePrinters: () => ({ data: printersState.data }) }));
@@ -177,6 +179,22 @@ describe('EditCameraModal configuration', () => {
     const title = await screen.findByText('Could not save camera');
     expect(title.closest('[role="alert"]')).toHaveTextContent('Check your connection and try again.');
     expect(screen.getByLabelText('Stream URL')).not.toHaveAttribute('aria-invalid');
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  it('describes a rejected save that names no editable field as invalid details, not a connection problem', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { PrinterIds: ['Printer with ID was not found'] } },
+      message: 'One or more validation errors occurred.',
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const alert = (await screen.findByText('Could not save camera')).closest('[role="alert"]');
+    expect(alert).toHaveTextContent('some of its details are not valid');
+    expect(alert).not.toHaveTextContent('connection');
+    expect(toastMock.error).not.toHaveBeenCalled();
   });
 
   it.each([

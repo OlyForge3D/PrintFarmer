@@ -84,7 +84,7 @@ public class CameraService : ICameraService
             }
 
             // The snapshot URL the relay supplied points at the stream that was just removed.
-            if (IsRelaySnapshotUrl(camera.SnapshotUrl, camera.Id))
+            if (Go2RtcService.IsRelaySnapshotUrl(camera.SnapshotUrl, camera.Id))
             {
                 camera.SnapshotUrl = null;
             }
@@ -137,17 +137,19 @@ public class CameraService : ICameraService
         // The request may already be cancelled, which is often why the save failed.
         if (undo.PreviousRtspUrl is null)
         {
-            await _go2RtcService.RemoveStreamAsync(undo.CameraId, CancellationToken.None);
+            if (!await _go2RtcService.RemoveStreamAsync(undo.CameraId, CancellationToken.None))
+            {
+                _logger.LogWarning("go2rtc did not confirm rollback removal of camera {CameraId}; its source may remain registered until go2rtc restarts", undo.CameraId);
+            }
         }
         else
         {
-            await _go2RtcService.AddStreamAsync(undo.CameraId, undo.PreviousRtspUrl, CancellationToken.None);
+            if (await _go2RtcService.AddStreamAsync(undo.CameraId, undo.PreviousRtspUrl, CancellationToken.None) is null)
+            {
+                _logger.LogWarning("go2rtc could not restore the previous stream for camera {CameraId} after a failed save", undo.CameraId);
+            }
         }
     }
-
-    private static bool IsRelaySnapshotUrl(string? snapshotUrl, Guid cameraId) =>
-        snapshotUrl is not null
-        && snapshotUrl.EndsWith($"/api/frame.jpeg?src={cameraId}", StringComparison.OrdinalIgnoreCase);
 
     private async Task SaveWithRelayUndoAsync(RelayUndo? relayUndo, CancellationToken ct)
     {

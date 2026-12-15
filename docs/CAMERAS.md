@@ -18,9 +18,10 @@ Setting a printer's **Buddy camera IP** creates (or updates) a camera whose stre
 IPv6 hosts are bracketed. Saving the printer again rewrites a stale `/live/` URL.
 
 Saving the printer never fails because of the relay. When the relay is enabled, the Buddy stream is
-registered with it and the camera gets the relay's snapshot URL; when it is disabled or unreachable,
-the camera is still saved (its RTSP health check works without the relay) but the preview has no
-snapshot until the relay is enabled and the printer is saved again.
+registered with it and the camera gets the relay's snapshot URL. When it is disabled or unreachable,
+the camera is still saved (its RTSP health check works without the relay) but has no relay snapshot:
+changing the host clears a snapshot URL the relay supplied earlier, and the preview stays empty until
+the relay is available and the printer is saved again.
 
 ## RTSP relay (go2rtc)
 
@@ -35,11 +36,12 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
 - If the relay cannot register a new or changed stream (unreachable, or the address is not allowed
   for probing: loopback, link-local and `0.0.0.0/8`), the save is rejected the same way. The probe check
   is best effort: it does not resolve DNS names.
-- A rejected or failed save leaves go2rtc as it was: the relay is only changed after every other
-  check has passed, and is put back if the save then fails.
+- The relay is changed only after other checks pass. If saving then fails, PrintFarmer attempts to
+  restore the previous relay state and logs a warning if it cannot confirm the rollback.
 - Replacing an RTSP stream with an HTTP(S) one removes it from the relay and clears the snapshot URL
   the relay had supplied. If go2rtc cannot confirm a removal (including when the camera is deleted),
-  PrintFarmer logs a warning and carries on; the source then stays registered until go2rtc restarts.
+  PrintFarmer logs a warning and carries on; the source may then stay registered until go2rtc restarts.
+  Cleanup is attempted even when the relay is disabled, if its address is still configured.
 - Registrations live in go2rtc's memory only. After go2rtc restarts, save the camera again (or the
   printer, for a Buddy camera) to register its stream again.
 - The relay's preview refresh is a snapshot refresh; it is not a continuous video stream.

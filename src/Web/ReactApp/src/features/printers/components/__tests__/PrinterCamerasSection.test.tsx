@@ -166,6 +166,7 @@ describe('PrinterCamerasSection', () => {
     await user.click(await screen.findByRole('button', { name: 'Add camera' }));
     await user.type(screen.getByLabelText(/camera name/i), 'RTSP cam');
     await user.type(screen.getByLabelText('Stream URL'), 'rtsp://camera.example:554/live');
+    expect(screen.getByLabelText('Stream URL')).toHaveAccessibleDescription('HTTP, HTTPS, or RTSP. RTSP requires the go2rtc relay.');
     await user.click(screen.getByRole('button', { name: 'Save camera' }));
 
     await waitFor(() => expect(cameraServiceMock.createCamera).toHaveBeenCalledTimes(1));

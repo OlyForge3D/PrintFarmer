@@ -6883,7 +6883,10 @@ public class PrintersService(
             printer.BuddyCameraIp = null;
             if (existing != null)
             {
-                await _go2RtcService.RemoveStreamAsync(existing.Id, ct);
+                if (!await _go2RtcService.RemoveStreamAsync(existing.Id, ct))
+                {
+                    _logger.LogWarning("[BuddyCamera] go2rtc did not confirm removal of camera {CameraId}; its source may remain registered until go2rtc restarts", existing.Id);
+                }
 
                 // Pre-delete snapshot files and DB rows before removing the camera entity.
                 // Camera→CameraSnapshot FK is Restrict, so SaveChanges would throw
@@ -6917,6 +6920,11 @@ public class PrintersService(
                 if (snapshotUrl != null)
                 {
                     existing.SnapshotUrl = snapshotUrl;
+                }
+                else if (Farm.Infrastructure.Services.Cameras.Go2RtcService.IsRelaySnapshotUrl(existing.SnapshotUrl, existing.Id))
+                {
+                    // The relay may still serve the previous host under this name; do not preview it as the new camera.
+                    existing.SnapshotUrl = null;
                 }
 
                 _logger.LogInformation("[BuddyCamera] Updated Buddy camera {CameraId} stream URL to {RtspUrl}", existing.Id, LogSanitizer.Sanitize(rtspUrl));

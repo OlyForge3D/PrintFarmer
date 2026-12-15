@@ -46,7 +46,14 @@ export function ManualCameraFields({ draft, errors, idPrefix, disabled, onChange
           ))}
         </Select>
       </FormField>
-      <FormField label="Stream URL" htmlFor={`${idPrefix}-stream`} error={errors?.streamUrl} errorId={`${idPrefix}-stream-error`}>
+      <FormField
+        label="Stream URL"
+        htmlFor={`${idPrefix}-stream`}
+        helper="HTTP, HTTPS, or RTSP. RTSP requires the go2rtc relay."
+        helperId={`${idPrefix}-stream-help`}
+        error={errors?.streamUrl}
+        errorId={`${idPrefix}-stream-error`}
+      >
         <Input
           id={`${idPrefix}-stream`}
           type="url"
@@ -55,7 +62,7 @@ export function ManualCameraFields({ draft, errors, idPrefix, disabled, onChange
           placeholder="http://192.168.1.50/webcam/?action=stream"
           disabled={disabled}
           aria-invalid={errors?.streamUrl ? true : undefined}
-          aria-describedby={errors?.streamUrl ? `${idPrefix}-stream-error` : undefined}
+          aria-describedby={errors?.streamUrl ? `${idPrefix}-stream-error` : `${idPrefix}-stream-help`}
         />
       </FormField>
       <FormField label="Snapshot URL" htmlFor={`${idPrefix}-snapshot`} error={errors?.snapshotUrl} errorId={`${idPrefix}-snapshot-error`}>

@@ -462,6 +462,39 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<CustomWebAppli
         camera.StreamUrl.Should().Be("rtsp://camera.example:554/live");
     }
 
+    [Fact]
+    public async Task UpdatePrinter_BuddyCameraIp_WhenHostChangesWithoutRelay_DropsTheRelaySnapshotOfTheOldHost()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid cameraId = Guid.NewGuid();
+        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Cameras.Add(new Camera
+            {
+                Id = cameraId,
+                Name = "Buddy Camera",
+                Source = CameraSource.PrusaLink,
+                StreamUrl = "rtsp://old.example:554/live",
+                SnapshotUrl = $"http://go2rtc:1984/api/frame.jpeg?src={cameraId}",
+                PrinterLinks = { new CameraPrinter { PrinterId = printerId, IsPrimary = true } },
+            });
+            Printer printer = (await db.Printers.FindAsync(printerId))!;
+            printer.BuddyCameraIp = "old.example";
+            await db.SaveChangesAsync();
+        }
+
+        // The test host has no relay, so registering the new host cannot succeed.
+        HttpResponseMessage response = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "new.example"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, "saving the printer must not depend on the relay");
+        await using AsyncServiceScope verifyScope = _factory.Services.CreateAsyncScope();
+        AppDbContext verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Camera camera = await verifyDb.Cameras.SingleAsync(c => c.Id == cameraId);
+        camera.StreamUrl.Should().Be("rtsp://new.example:554/live");
+        camera.SnapshotUrl.Should().BeNull("the relay may still serve the old host under this camera's name");
+    }
+
     // Bishop blocker B: bracketed IPv4 must be rejected (#428)
 
     [Theory]

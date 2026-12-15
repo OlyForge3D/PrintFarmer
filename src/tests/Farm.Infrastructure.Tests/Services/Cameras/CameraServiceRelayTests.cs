@@ -8,6 +8,7 @@ using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -155,10 +156,16 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     {
         Camera camera = await AddCameraAsync(RtspUrl);
         _relay.Setup(r => r.IsEnabled).Returns(true);
+        _relay.Setup(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        var logger = new Mock<ILogger<CameraService>>();
 
-        await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = "http://camera.example/stream" }, CancellationToken.None);
+        CameraDto? updated = await CreateSut(logger: logger.Object).UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = "http://camera.example/stream" }, CancellationToken.None);
 
+        updated!.StreamUrl.Should().Be("http://camera.example/stream");
         _relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
+        logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((value, _) => value.ToString()!.Contains("did not confirm removal")),
+            It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
     }
 
     [Fact]
@@ -262,12 +269,16 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     {
         Camera camera = await AddCameraAsync(RtspUrl);
         _relay.Setup(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        var logger = new Mock<ILogger<CameraService>>();
 
-        bool deleted = await CreateSut().DeleteAsync(camera.Id, CancellationToken.None);
+        bool deleted = await CreateSut(logger: logger.Object).DeleteAsync(camera.Id, CancellationToken.None);
 
         deleted.Should().BeTrue();
         (await _db.Cameras.CountAsync()).Should().Be(0);
         _relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
+        logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((value, _) => value.ToString()!.Contains("did not confirm removal")),
+            It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
     }
 
     private void EnableRelay()
@@ -276,7 +287,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         _relay.Setup(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(RelaySnapshot);
     }
 
-    private CameraService CreateSut(IGo2RtcService? relay = null)
+    private CameraService CreateSut(IGo2RtcService? relay = null, ILogger<CameraService>? logger = null)
     {
         var unitOfWork = new Mock<IUnitOfWork>();
         unitOfWork.Setup(u => u.Cameras).Returns(new EfCameraRepository(_db));
@@ -287,7 +298,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         return new CameraService(
             unitOfWork.Object,
             _db,
-            NullLogger<CameraService>.Instance,
+            logger ?? NullLogger<CameraService>.Instance,
             Mock.Of<IPrintersService>(),
             Mock.Of<IStoragePathService>(),
             go2RtcService: relay ?? _relay.Object);
