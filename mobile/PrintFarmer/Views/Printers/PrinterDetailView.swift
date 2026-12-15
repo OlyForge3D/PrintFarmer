@@ -186,18 +186,24 @@ struct PrinterDetailView: View {
                 }
             }
             .alert("Mark Printer Ready?", isPresented: $viewModel.showNFCReadyConfirmation) {
-                Button("Cancel", role: .cancel) {
-                    viewModel.reviewedReadyStatus = nil
-                }
-                Button("Mark Ready") {
-                    let task = Task { await viewModel.markPrinterReady() }
-                    activeTasks.append(task)
-                }
+                Self.readyConfirmationActions(for: viewModel) { activeTasks.append($0) }
             } message: {
                 Text(
                     "Clear the bed and confirm \(viewModel.reviewedReadyStatus?.nextJobName ?? "the reviewed next job")?"
                 )
             }
+    }
+
+    @ViewBuilder
+    static func readyConfirmationActions(
+        for model: PrinterDetailViewModel, track: @escaping (Task<Void, Never>) -> Void
+    ) -> some View {
+        Button("Cancel", role: .cancel) {
+            model.reviewedReadyStatus = nil
+        }
+        Button("Mark Ready") {
+            track(Task { await model.markPrinterReady() })
+        }
     }
 
     private var lifecycleContent: some View {
@@ -493,9 +499,15 @@ struct PrinterDetailView: View {
         guard !viewModel.isShowingCachedPrinter, viewModel.printer != nil else { return }
         if let pendingId = router.pendingNFCReadyPrinterId, pendingId == viewModel.printerId {
             // Clear before awaiting so a concurrent replay cannot stage twice;
-            // restore it if preparation could not be staged.
+            // never put the intent back into a superseding navigation session.
+            let epoch = router.navigationEpoch
+            let generation = services.activeServerGeneration
+            func isCurrent() -> Bool {
+                router.navigationEpoch == epoch && services.activeServerGeneration == generation
+            }
             router.pendingNFCReadyPrinterId = nil
-            let staged = await viewModel.prepareReadyConfirmation()
+            let staged = await viewModel.prepareReadyConfirmation(isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent(), viewModel.isViewActive else { return }
             if !staged, router.pendingNFCReadyPrinterId == nil {
                 router.pendingNFCReadyPrinterId = pendingId
             }
@@ -826,6 +838,37 @@ struct PrinterDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private var readyNotice: some View {
+        let followUp = viewModel.readyFollowUp
+        if let message = followUp.pendingMessage ?? followUp.warning {
+            HStack(alignment: .top) {
+                Label {
+                    Text(message)
+                        .foregroundStyle(Color.pfTextPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: followUp.pendingMessage == nil
+                          ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
+                        .foregroundStyle(Color.pfWarning)
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("printer.detail.ready.notice")
+                if followUp.warning != nil {
+                    Spacer(minLength: 0)
+                    Button {
+                        if followUp.warning == message { followUp.reset() }
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Dismiss print update")
+                }
+            }
+        }
+    }
+
     private func statusPage(_ printer: Printer) -> some View {
         GeometryReader { geometry in
             let columns = PrinterDetailLayout.usesColumns(
@@ -833,20 +876,7 @@ struct PrinterDetailView: View {
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    if let message = viewModel.readyFollowUp.pendingMessage ?? viewModel.readyFollowUp.warning {
-                        Label {
-                            Text(message)
-                                .foregroundStyle(Color.pfTextPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } icon: {
-                            Image(systemName: viewModel.readyFollowUp.pendingMessage == nil
-                                  ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
-                                .foregroundStyle(Color.pfWarning)
-                        }
-                        .font(.subheadline)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("printer.detail.ready.notice")
-                    }
+                    readyNotice
                     cameraSection(
                         printer,
                         maxMediaHeight: PrinterDetailCameraLayout.maximumHeight(containerHeight: geometry.size.height)
@@ -1149,6 +1179,7 @@ struct PrinterDetailView: View {
 
     private func queueSection(_ printer: Printer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            readyNotice
             let active = viewModel.displayedQueueJobs.filter {
                 ["starting", "printing", "paused"].contains($0.job.status.lowercased())
             }
@@ -1293,7 +1324,7 @@ struct PrinterDetailView: View {
             .tint(Color.pfSuccess)
             .disabled(!printer.isOnline || !viewModel.isIdle
                       || viewModel.isDispatching || viewModel.isPerformingAction
-                      || viewModel.readyFollowUp.pendingMessage != nil
+                      || viewModel.readyBlocksStart
                       || viewModel.isShowingCachedPrinter
                       || job.job.rowVersion?.isEmpty != false)
             .disabled(!(authViewModel.currentUser?.permissions.contains("queue:start") == true

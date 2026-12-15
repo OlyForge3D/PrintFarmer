@@ -358,10 +358,11 @@ At accessibility text sizes the readings stack vertically.
 Navigation remains Farm grid → pushed printer detail.
 
 After **Mark Ready** from a bed-clear notification or ready link, **Status**
-shows when the printer has not yet confirmed the start. PrintFarmer checks
-that job for up to a minute without sending another start. If it reports a
-failure or cannot confirm the outcome, check the printer and queue before
-trying again. Leaving printer detail stops the checks, not the print.
+and **Queue** show when the printer has not yet confirmed the start. PrintFarmer
+checks that job for up to a minute without sending another start. The server
+reports the job's latest attempt, which may have been started by another
+operator. If it fails or the outcome is uncertain, check the printer and queue
+before trying again. Leaving printer detail stops the checks, not the print.
 
 Both **Status** and **Control** remain visible, through the segmented selector
 or a swipe, even offline or with setup controls disabled. Controls explains the

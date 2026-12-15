@@ -262,6 +262,7 @@ final class PrinterDetailViewModel {
     let readyFollowUp = ReadyDispatchFollowUp()
     private var readyBaseline: ReadyDispatchFollowUp.Baseline?
     private var readyRequestID: UUID?
+    var readyBlocksStart: Bool { readyRequestID != nil }
 
     private var nfcScanner: (any SpoolScannerProtocol)?
     private var autoDispatchService: (any AutoDispatchServiceProtocol)?
@@ -722,7 +723,7 @@ final class PrinterDetailViewModel {
     /// keep the deep-link intent for a later attempt. A server error is shown
     /// to the user and counts as handled.
     @discardableResult
-    func prepareReadyConfirmation() async -> Bool {
+    func prepareReadyConfirmation(isCurrent: () -> Bool = { true }) async -> Bool {
         guard !isShowingCachedPrinter else { return false }
         guard isViewActive, !Task.isCancelled, let autoDispatchService else { return false }
         guard readyRequestID == nil, reviewedReadyStatus == nil else { return true }
@@ -734,15 +735,15 @@ final class PrinterDetailViewModel {
             let status = try await autoDispatchService.getStatus(
                 printerId: printerId
             )
-            guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter else { return false }
+            guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
             guard status.printerId == printerId else { throw NetworkError.invalidResponse }
             let baseline = try await ReadyDispatchFollowUp.baseline(for: status, using: jobService)
-            guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter else { return false }
+            guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
             readyBaseline = baseline
             reviewedReadyStatus = status
             showNFCReadyConfirmation = true
         } catch {
-            guard readyRequestID == requestID, !Task.isCancelled else { return false }
+            guard readyRequestID == requestID, !Task.isCancelled, isCurrent() else { return false }
             setOperationError(error.localizedDescription, source: .prepareReadyConfirmation)
         }
         return true
@@ -2348,7 +2349,7 @@ final class PrinterDetailViewModel {
 
     func startNextJob(_ reviewedJob: QueuedPrintJobResponse) async {
         guard !isShowingCachedPrinter else { return }
-        guard !isDispatching, !isPerformingAction, readyFollowUp.pendingMessage == nil else {
+        guard !isDispatching, !isPerformingAction, !readyBlocksStart else {
             dispatchError = "Wait for the current printer action to finish before starting a job."
             return
         }
@@ -2382,6 +2383,7 @@ final class PrinterDetailViewModel {
         }
         let authority = beginActionAuthority(for: printerService)
         isDispatching = true
+        readyFollowUp.reset()
         dispatchError = nil
         defer {
             isDispatching = false

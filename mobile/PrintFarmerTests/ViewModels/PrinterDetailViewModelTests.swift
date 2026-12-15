@@ -792,35 +792,6 @@ final class PrinterDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.reviewedReadyStatus?.state, "PendingReady")
     }
 
-    func testReadyBaselineFromReplacedServiceCannotStageAConfirmation() async throws {
-        let jobs = MockJobService()
-        let job = try TestData.decodePrintJob()
-        let started = expectation(description: "Review the previous attempt")
-        let gate = AsyncBarrier()
-        defer { gate.close() }
-        jobs.getHandler = { _ in
-            started.fulfill()
-            await gate.arriveAndWait()
-            return job
-        }
-        let vm = makeOperatorViewModel(jobService: jobs)
-        let service = MockAutoDispatchService()
-        service.statusToReturn = AutoDispatchStatus(
-            printerId: TestData.testUUID, enabled: true, queueDepth: 1, state: "PendingReady",
-            nextJobId: job.id, nextJobETag: job.rowVersion
-        )
-        vm.configureAutoDispatch(service)
-        let prepare = Task { await vm.prepareReadyConfirmation() }
-        await fulfillment(of: [started], timeout: 2)
-        vm.configureOperatorServices(jobService: MockJobService(), maintenanceService: MockMaintenanceService())
-        gate.release()
-        let staged = await prepare.value
-        XCTAssertFalse(staged)
-        XCTAssertFalse(vm.showNFCReadyConfirmation)
-        XCTAssertNil(vm.reviewedReadyStatus)
-        XCTAssertEqual(service.markReadyCallCount, 0)
-    }
-
     func testCanonicalUnknownStatusStateReplacesStaleReadyStateAndFailsClosed() async throws {
         var ready = try TestData.decodePrinter(from: TestJSON.printerMinimal)
         ready.state = "ready"

@@ -16,9 +16,9 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
-- **Mark Ready (#3945)** — Printer detail now follows a pending start for up
-  to a minute and shows failures or uncertainty instead of losing the result.
-  It never resends the start while checking.
+- **Mark Ready (#3945)** — Status and Queue now follow a pending start for
+  up to a minute. They show the job's latest failure or explain when the
+  outcome is uncertain. PrintFarmer never resends the start while checking.
 
 - **Live printer controls (#4068)** — Active users signed in to the same
   server can use supported live controls on visible printers without

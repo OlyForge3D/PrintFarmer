@@ -372,6 +372,53 @@ final class PrinterDetailPanelsTests: XCTestCase {
                        "R3528-H02/B07: the ready confirmation is prepared exactly once")
     }
 
+    func testInvalidatedReadyPreparationCannotReplayOnOrdinaryVisit() async throws {
+        let fixture = try detailHostFixture()
+        await fixture.services.awaitActiveServerSettled()
+        let printerID = fixture.printer.id
+        let router = AppRouter()
+        router.pendingNFCReadyPrinterId = printerID
+        let jobID = UUID()
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        let gate = AsyncBarrier()
+        defer { gate.close() }
+        fixture.api.asyncRequestHandler = { request in
+            switch request.url?.path {
+            case "/api/auto-dispatch/\(printerID)/status":
+                let status = """
+                {"printerId":"\(printerID)","printerName":"Studio","enabled":true,
+                 "isReady":false,"queueDepth":1,"readyGateChecks":[],"state":"PendingReady",
+                 "bedPreConfirmed":false,"nextJobId":"\(jobID)","nextJobETag":"before"}
+                """
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(status.utf8))
+            case "/api/job-queue/\(jobID)":
+                await gate.arriveAndWait()
+                return (TestData.httpResponse(url: request.url, statusCode: 403), Data())
+            default:
+                return try await existing(request)
+            }
+        }
+        let detail = PrinterDetailViewModel(printerId: printerID)
+        let controller = DetailHostingController(rootView: try host(
+            PrinterDetailView(viewModel: detail), services: fixture.services, registry: fixture.registry, router: router
+        ))
+        let window = show(controller)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForHost("The Ready baseline must be in flight", in: controller.view) {
+            fixture.api.capturedRequests.contains { $0.url?.path == "/api/job-queue/\(jobID)" }
+        }
+        router.invalidatePendingNavigation()
+        router.navigate(to: .printerDetail(id: printerID), capabilities: .defaults)
+        gate.release()
+        try await waitForHost("The invalidated preparation must finish", in: controller.view) {
+            !detail.readyBlocksStart && !router.printersPath.isEmpty
+        }
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertNil(detail.reviewedReadyStatus)
+        XCTAssertFalse(detail.showNFCReadyConfirmation)
+        XCTAssertFalse(fixture.api.capturedRequests.contains { $0.url?.path.hasSuffix("/ready") == true })
+    }
+
     func testConfirmedReadyFollowsOnlySubmittedJobWithoutRepeatingReady() async throws {
         let fixture = try detailHostFixture()
         await fixture.services.awaitActiveServerSettled()
@@ -379,6 +426,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         let jobID = UUID()
         let readyPath = "/api/auto-dispatch/\(printerID)/ready"
         let jobPath = "/api/job-queue/\(jobID)"
+        let queuedID = UUID()
         let status = """
         {"printerId":"\(printerID)","printerName":"\(fixture.printer.name)","enabled":true,
          "isReady":false,"queueDepth":1,"readyGateChecks":[],"state":"PendingReady",
@@ -391,6 +439,13 @@ final class PrinterDetailPanelsTests: XCTestCase {
         defer { observation.close() }
         fixture.api.asyncRequestHandler = { request in
             switch request.url?.path {
+            case "/api/job-queue-analytics/printer/\(printerID)":
+                let rows = """
+                [{"id":"\(queuedID)","name":"Phone stand","rowVersion":"AQIDBw==","status":"Queued",
+                  "assignedPrinterId":"\(printerID)","priority":"Normal","queuePosition":2,
+                  "createdAtUtc":"2025-07-17T09:00:00Z","copies":1,"remainingCopies":1,"completedCopies":0}]
+                """
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(rows.utf8))
             case "/api/auto-dispatch/\(printerID)/status":
                 return (TestData.httpResponse(url: request.url, statusCode: 200), Data(status.utf8))
             case readyPath:
@@ -433,7 +488,10 @@ final class PrinterDetailPanelsTests: XCTestCase {
         window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
         controller.view.frame = window.bounds
         controller.overrideUserInterfaceStyle = .light
-        func capture(_ state: String) {
+        func capture(_ state: String) async throws {
+            // The native selection indicator continues animating after the
+            // SwiftUI page and its accessible text have already changed.
+            try await Task.sleep(for: .milliseconds(500))
             controller.view.layoutIfNeeded()
             let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
                 controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
@@ -442,43 +500,113 @@ final class PrinterDetailPanelsTests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+        var submissions: [Task<Void, Never>] = []
+        defer { submissions.forEach { $0.cancel() } }
+        func chooseReadyAction(_ title: String) async throws {
+            let staged = await detail.prepareReadyConfirmation()
+            XCTAssertTrue(staged)
+            try await waitForHost("Present Mark Printer Ready?", in: controller.view) {
+                controller.presentedViewController?.view.window != nil
+                    && controller.presentedViewController?.isBeingPresented == false
+            }
+            let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+            XCTAssertEqual(alert.title, "Mark Printer Ready?")
+            XCTAssertEqual(Set(alert.actions.compactMap(\.title)), ["Cancel", "Mark Ready"])
+            // UIKit doesn't expose an activation API for UIAlertAction. Host the
+            // same SwiftUI buttons and trigger them through their accessible labels.
+            let buttons = UIHostingController(rootView: VStack {
+                PrinterDetailView.readyConfirmationActions(for: detail) { submissions.append($0) }
+            })
+            let buttonWindow = show(buttons)
+            defer { buttonWindow.isHidden = true; buttonWindow.rootViewController = nil }
+            let action = try XCTUnwrap(VisibleText.elements(in: buttons.view).first {
+                $0.accessibilityLabel == title && $0.accessibilityTraits.contains(.button)
+            }, "Missing alert action: \(title)")
+            XCTAssertTrue(action.accessibilityActivate())
+            detail.showNFCReadyConfirmation = false
+            try await waitForHost("Dismiss Ready alert", in: controller.view) {
+                controller.presentedViewController == nil && !detail.showNFCReadyConfirmation
+            }
+        }
+        func showPanel(_ panel: PrinterDetailPanel, notice: String?, startEnabled: Bool? = nil) async throws {
+            let selector = try XCTUnwrap(views(UISegmentedControl.self, in: controller.view).first {
+                $0.accessibilityIdentifier == "printer.detail.panel.selector"
+            })
+            let index = try XCTUnwrap(PrinterDetailPanel.allCases.firstIndex(of: panel))
+            UIView.performWithoutAnimation {
+                selector.selectedSegmentIndex = index
+                selector.sendActions(for: .valueChanged)
+                selector.layoutIfNeeded()
+            }
+            try await waitForHost("Render \(panel.title): \(notice ?? "no notice")", in: controller.view) {
+                guard selector.selectedSegmentIndex == index else { return false }
+                let elements = VisibleText.elements(in: controller.view)
+                let labels = elements.compactMap(\.accessibilityLabel)
+                if let notice, !labels.contains(notice) { return false }
+                if notice == nil, labels.contains(where: {
+                    $0.hasPrefix("Print sent") || $0.hasPrefix("Latest attempt")
+                }) { return false }
+                let start = elements.first {
+                    $0.accessibilityLabel == "Start Phone stand on this printer" && $0.accessibilityTraits.contains(.button)
+                }
+                if let startEnabled {
+                    return start?.accessibilityTraits.contains(.notEnabled) == !startEnabled
+                }
+                return start == nil && labels.contains("Status page")
+            }
+        }
         try await waitForHost("Load printer detail", in: controller.view) {
-            controller.hasAppeared && detail.printer != nil && detail.assignedQueue.isEmpty
+            controller.hasAppeared && detail.printer != nil && detail.nextQueuedJobs.first?.job.jobUUID == queuedID
         }
-        capture("before")
-        let staged = await detail.prepareReadyConfirmation()
-        XCTAssertTrue(staged)
-        XCTAssertTrue(detail.showNFCReadyConfirmation)
+        try await capture("before")
+        try await showPanel(.queue, notice: nil, startEnabled: true)
+        try await capture("queue-before")
+        try await showPanel(.status, notice: nil)
+        try await chooseReadyAction("Cancel")
+        XCTAssertTrue(submissions.isEmpty)
+        XCTAssertNil(detail.reviewedReadyStatus)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.url?.path == readyPath })
-        detail.showNFCReadyConfirmation = false
-        let submit = Task { await detail.markPrinterReady() }
-        defer { submit.cancel() }
+        try await chooseReadyAction("Mark Ready")
+        XCTAssertEqual(submissions.count, 1)
+        let pending = "Print sent to \(fixture.printer.name); waiting for the printer to confirm it started."
         try await waitForHost("The server handed off the start", in: controller.view) {
-            detail.readyFollowUp.pendingMessage != nil
+            detail.readyFollowUp.pendingMessage == pending
         }
-        XCTAssertEqual(detail.readyFollowUp.pendingMessage,
-                       "Print sent to \(fixture.printer.name); waiting for the printer to confirm it started.")
         XCTAssertFalse(detail.isPerformingAction, "Read-only follow-up must not block printer controls")
         await detail.prepareReadyConfirmation()
         await detail.markPrinterReady()
         XCTAssertNil(detail.reviewedReadyStatus)
         try await waitForHost("Observe the submitted job", in: controller.view) {
-            fixture.api.capturedRequests.filter { $0.url?.path == jobPath }.count == 2
+            fixture.api.capturedRequests.filter { $0.url?.path == jobPath }.count == 3
         }
-        capture("pending")
+        try await showPanel(.status, notice: pending)
+        try await capture("pending")
+        try await showPanel(.queue, notice: pending, startEnabled: false)
+        try await capture("queue-pending")
         observation.release()
-        await submit.value
+        try await waitForHost("Finish post-Ready refresh", in: controller.view) { !detail.readyBlocksStart }
         XCTAssertNil(detail.readyFollowUp.pendingMessage)
-        XCTAssertEqual(detail.readyFollowUp.warning, "Upload failed. Check the printer and queue.")
-        capture("failure")
+        let failure = "Latest attempt for Bracket: Upload failed. Check the printer and queue."
+        XCTAssertEqual(views(UISegmentedControl.self, in: controller.view).first?.selectedSegmentIndex,
+                       PrinterDetailPanel.allCases.firstIndex(of: .queue))
+        try await showPanel(.queue, notice: failure, startEnabled: true)
+        try await capture("queue-failure")
+        try await showPanel(.status, notice: failure)
+        try await capture("failure")
+        let dismiss = try XCTUnwrap(VisibleText.elements(in: controller.view).first {
+            $0.accessibilityLabel == "Dismiss print update" && $0.accessibilityTraits.contains(.button)
+        })
+        XCTAssertTrue(dismiss.accessibilityActivate())
+        try await showPanel(.status, notice: nil)
+        try await showPanel(.queue, notice: nil, startEnabled: true)
         let ready = fixture.api.capturedRequests.filter { $0.url?.path == readyPath }
         XCTAssertEqual(ready.map(\.httpMethod), ["POST"])
         XCTAssertEqual(ready.first?.value(forHTTPHeaderField: "If-Match"), "\"dispatch-v1\"")
         let checks = fixture.api.capturedRequests.filter {
             $0.url?.path.hasPrefix("/api/job-queue/") == true || $0.url?.path == readyPath
         }
-        XCTAssertEqual(checks.map(\.httpMethod), ["GET", "POST", "GET"])
-        XCTAssertEqual(checks.map(\.url?.path), [jobPath, readyPath, jobPath])
+        XCTAssertEqual(checks.map(\.httpMethod), ["GET", "GET", "POST", "GET"])
+        XCTAssertEqual(checks.map(\.url?.path), [jobPath, jobPath, readyPath, jobPath])
     }
 
     func testRuntimeReadbackResolvesAfterControlPageIsOffscreen() async throws {

@@ -30,7 +30,7 @@ final class AppRouter {
     var pendingExternalScanRequestID: UUID?
     var isScanFlowDismissing = false
     var notificationRoutingError: String?
-    private var navigationEpoch = 0
+    private(set) var navigationEpoch = 0
     @ObservationIgnored private let userDefaults: UserDefaults?
 
     init(userDefaults: UserDefaults? = nil) {

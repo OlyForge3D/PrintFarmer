@@ -98,7 +98,7 @@ final class ReadyDispatchFollowUp {
                 }
                 group.addTask {
                     try await self.poll(
-                        id: id, jobID: job.id, revision: revision, printerID: reviewed.printerId,
+                        id: id, job: job, revision: revision, printerID: reviewed.printerId,
                         baseline: baseline, jobService: jobService
                     )
                 }
@@ -115,17 +115,26 @@ final class ReadyDispatchFollowUp {
     }
 
     private func poll(
-        id: UUID, jobID: UUID, revision: String, printerID: UUID, baseline: Baseline?,
+        id: UUID, job: AutoDispatchNextJob, revision: String, printerID: UUID, baseline: Baseline?,
         jobService: any JobServiceProtocol
     ) async throws -> String? {
         var prior = baseline
         var attemptID: UUID?
-        for seconds in [2, 4, 8, 10, 12, 12, 10] {
+        for seconds in [2, 4, 6, 8, 10, 10, 12] {
             try await sleep(.seconds(seconds))
             guard observationID == id, !Task.isCancelled else { throw CancellationError() }
-            let current = try await jobService.get(id: jobID)
+            let current: PrintJob
+            do {
+                current = try await jobService.get(id: job.id)
+            } catch let error as NetworkError {
+                switch error {
+                case .noConnection, .timeout, .serverUnreachable, .serverError(500...599), .serverErrorMessage(500...599, _):
+                    continue
+                default: throw error
+                }
+            }
             guard observationID == id, !Task.isCancelled else { throw CancellationError() }
-            guard current.id == jobID,
+            guard current.id == job.id,
                   current.assignedPrinterId == nil || current.assignedPrinterId == printerID,
                   let currentRevision = current.rowVersion, !currentRevision.isEmpty else {
                 return Self.unconfirmed
@@ -144,11 +153,16 @@ final class ReadyDispatchFollowUp {
                   attemptID == nil || attemptID == latestID else { return Self.unconfirmed }
             attemptID = latestID
             if attempt.requiresReconciliation { continue }
-            if current.status == .cancelled { return "The print was cancelled." }
+            // A hand-off has no submission ID. Even N+1 could be a competing
+            // operator's claim, so describe the job, never ownership of a start.
+            let name = job.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let subject = name.isEmpty ? "this job" : name
+            if current.status == .cancelled { return "The job was cancelled: \(subject)." }
             switch attempt.outcome {
             case .failedBeforeStart, .rejected:
                 let detail = attempt.errorDetail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return detail.isEmpty ? "The print didn't start. Check the printer and queue." : detail
+                let reason = detail.isEmpty ? "The print didn't start. Check the printer and queue." : detail
+                return "Latest attempt for \(subject): \(reason)"
             case .operatorRecovered:
                 return Self.unconfirmed
             case .unknown, .inProgress:
@@ -156,7 +170,7 @@ final class ReadyDispatchFollowUp {
             case .accepted:
                 switch current.status {
                 case .printing, .paused, .completed: return nil
-                case .failed: return "The print failed. Check the printer and queue."
+                case .failed: return "Latest attempt for \(subject): The print failed. Check the printer and queue."
                 default: continue
                 }
             }
