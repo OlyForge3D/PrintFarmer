@@ -291,9 +291,10 @@ those same items in a `NavigationSplitView` sidebar, without Floor/Oversight
 sections or a duplicate Fleet destination.
 
 Compact tabs retain searches, filters and open details. A link or notification
-closes the Queue history list before presenting its destination. During editing,
-finish or dismiss the sheet first; only the newest link is kept. A server change
-discards that pending destination.
+closes Queue history, including a completed job's details, before presenting
+its destination. During editing, finish or dismiss the sheet first. If a link
+is waiting when you assign a spool, acknowledge the result before continuing.
+Only the newest link is kept. A server change discards that pending destination.
 
 Queue groups the active print, queued jobs and recent failures. For an eligible
 failed job, **Retry** rechecks its current status and row version before

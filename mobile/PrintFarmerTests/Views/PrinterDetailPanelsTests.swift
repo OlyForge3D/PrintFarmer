@@ -372,6 +372,133 @@ final class PrinterDetailPanelsTests: XCTestCase {
                        "R3528-H02/B07: the ready confirmation is prepared exactly once")
     }
 
+    func testDeferredReadyWaitsForActiveSpoolAcceptance() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: true)
+    }
+
+    func testDeferredReadyWaitsForToolheadRejection() async throws {
+        try await exerciseDeferredAssignment(toolhead: 2, accepted: false)
+    }
+
+    private func exerciseDeferredAssignment(toolhead: Int?, accepted: Bool) async throws {
+        let fixture = try detailHostFixture(printerJSON: TestJSON.printerMinimal)
+        await fixture.services.awaitActiveServerSettled()
+        let printerID = fixture.printer.id
+        let gate = AsyncBarrier()
+        defer { gate.close() }
+        let path = "/api/printers/\(printerID)/" + (toolhead.map { "toolheads/\($0)/spool" } ?? "active-spool")
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        fixture.api.asyncRequestHandler = { request in
+            guard request.url?.path == path else { return try await existing(request) }
+            await gate.arriveAndWait()
+            let response = accepted ? #"{"success":true}"# : #"{"success":false,"message":"Spool is unavailable."}"#
+            return (TestData.httpResponse(url: request.url, statusCode: 200), Data(response.utf8))
+        }
+        let router = AppRouter()
+        let detail = PrinterDetailViewModel(printerId: printerID)
+        let assignment = PrinterSpoolAssignment()
+        let content = try host(
+            PrinterDetailView(viewModel: detail, spoolAssignment: assignment),
+            services: fixture.services, registry: fixture.registry, router: router
+        )
+        let controller = DetailHostingController(rootView: content.environment(\.compactSheetRouter, router))
+        let window = show(controller)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        controller.view.frame = window.bounds
+        controller.overrideUserInterfaceStyle = .light
+        try await waitForHost("Loaded spool assignment target", in: controller.view) {
+            detail.printer != nil && detail.filamentCommandCapabilities != nil
+        }
+        let picker = UUID()
+        let destination = UUID()
+        router.tabSheetPresented(picker)
+        router.navigate(to: .printerReady(id: destination), capabilities: .defaults)
+        let task = assignment.submit(
+            try TestData.decodeSpoolmanSpool(), toolhead: toolhead, model: detail, router: router
+        )
+        router.tabSheetDismissed(picker)
+        try await waitForHost("Selected spool submitted", in: controller.view) {
+            fixture.api.capturedRequests.contains { $0.url?.path == path }
+        }
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertFalse(assignment.showsAcceptance)
+        gate.release()
+        await task.value
+        try await waitForHost("Assignment feedback presented", in: controller.view) {
+            controller.presentedViewController?.view.window != nil
+                && controller.presentedViewController?.isBeingPresented == false
+        }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.title, accepted ? "Spool Assignment" : "Action Failed")
+        XCTAssertEqual(alert.message, accepted ? "Spool assignment accepted." : "Spool is unavailable.")
+        XCTAssertEqual(alert.actions.compactMap(\.title), ["OK"])
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertTrue(router.hasDeferredRoute)
+        attachRouteState(window, name: accepted ? "Assignment-accepted" : "Assignment-rejected")
+        if accepted {
+            assignment.acknowledge(router)
+        } else {
+            detail.actionError = nil
+            assignment.acknowledgeError(router)
+        }
+        XCTAssertEqual(router.pendingNFCReadyPrinterId, destination)
+        XCTAssertEqual(fixture.api.capturedRequests.filter { $0.url?.path == path }.map(\.httpMethod),
+                       [toolhead == nil ? "POST" : "PUT"])
+    }
+
+    func testAcceptedJobControlShowsFailedRefreshAlongsideRetainedJob() async throws {
+        let fixture = try detailHostFixture()
+        await fixture.services.awaitActiveServerSettled()
+        let jobID = try TestData.decodePrintJob().id
+        let path = "/api/job-queue/\(jobID)"
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        let submitted = OSAllocatedUnfairLock(initialState: false)
+        fixture.api.asyncRequestHandler = { request in
+            switch request.url?.path {
+            case "\(path)/abort-print":
+                submitted.withLock { $0 = true }
+                let result = """
+                {"success":true,"status":"accepted","code":"accepted","jobId":"\(jobID)",
+                 "warningCode":"start_in_progress","printerName":"Workshop"}
+                """
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(result.utf8))
+            case path:
+                if submitted.withLock({ $0 }) {
+                    return (TestData.httpResponse(url: request.url, statusCode: 500), Data())
+                }
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(TestJSON.printJob.utf8))
+            default:
+                return try await existing(request)
+            }
+        }
+        let model = JobDetailViewModel(jobId: jobID)
+        let controller = DetailHostingController(rootView: JobDetailView(viewModel: model).environment(fixture.services))
+        let window = show(controller)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        controller.view.frame = window.bounds
+        controller.overrideUserInterfaceStyle = .light
+        try await waitForHost("Active job loaded", in: controller.view) { model.canAbort }
+        await model.abortJob()
+        try await waitForHost("Failed refresh is visible", in: controller.view) {
+            VisibleText.collect(in: controller.view).contains { $0.contains("Status may be out of date.") }
+        }
+        XCTAssertTrue(model.canAbort)
+        XCTAssertTrue(try XCTUnwrap(model.printControls.feedback.first).hasStartWarning)
+        attachRouteState(window, name: "Job-refresh-failed")
+    }
+
+    private func attachRouteState(_ window: UIWindow, name: String) {
+        window.layoutIfNeeded()
+        let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
+        })
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testUnconfirmedReadyIsParkedWhileItsRetainedTabIsHidden() async throws {
         let fixture = try detailHostFixture()
         await fixture.services.awaitActiveServerSettled()
@@ -1338,6 +1465,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
     }
     private func detailHostFixture(
+        printerJSON: String = TestJSON.printer,
         verifiedMaterial: Bool = false,
         capabilityBarrier: AsyncBarrier? = nil,
         printerBarrier: AsyncBarrier? = nil,
@@ -1365,7 +1493,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         let registry = ServerRegistry(userDefaults: defaults, migrateLegacyServerURL: false)
         let first = try registry.add(displayName: "A", baseURL: URL(string: "https://detail-a.example.com")!)
         let second = try registry.add(displayName: "B", baseURL: URL(string: "https://detail-b.example.com")!)
-        var printer = try TestData.decodePrinter()
+        var printer = try TestData.decodePrinter(from: printerJSON)
         printer.state = printerState
         printer.isOnline = isOnline
         printer.fanSpeedPercent = 25

@@ -87,6 +87,10 @@ final class JobDetailViewModelTests: XCTestCase {
         XCTAssertNotNil(viewModel.errorMessage)
         XCTAssertEqual(api.capturedRequests.map(\.httpMethod), ["POST", "GET"])
 
+        await viewModel.loadJob()
+        XCTAssertNil(viewModel.job, "A later failed tab refresh cannot reuse an old command response")
+        XCTAssertFalse(viewModel.hasAnyAction)
+
         viewModel.job = try TestData.decodePrintJob(from: TestJSON.printJobQueued)
         XCTAssertTrue(viewModel.canDispatch)
         await viewModel.loadJob()

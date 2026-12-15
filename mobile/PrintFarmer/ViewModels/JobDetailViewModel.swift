@@ -44,6 +44,10 @@ final class JobDetailViewModel {
     }
 
     func loadJob() async {
+        await loadJob(afterAcceptedControl: false)
+    }
+
+    private func loadJob(afterAcceptedControl: Bool) async {
         guard let jobService, isViewActive else { return }
         // Concurrent commands can finish and start refreshes in either order.
         loadGeneration += 1
@@ -62,7 +66,7 @@ final class JobDetailViewModel {
             guard isViewActive, generation == loadGeneration, !Task.isCancelled else { return }
             // Keep the direct-control response and Abort available even if
             // the follow-up read fails. A stale waiting row never authorizes edits.
-            if !canAbort || (printControls.feedback.isEmpty && printControls.pendingKinds.isEmpty) {
+            if !canAbort || (!afterAcceptedControl && printControls.pendingKinds.isEmpty) {
                 job = nil
             }
             errorMessage = error.localizedDescription
@@ -195,7 +199,7 @@ final class JobDetailViewModel {
         let feedback = PrintControlFeedback(kind, result: result)
         printControls.record(feedback)
         printControls.finish(kind)
-        if feedback.accepted { await loadJob() }
+        if feedback.accepted { await loadJob(afterAcceptedControl: true) }
     }
 
     private func performAction(

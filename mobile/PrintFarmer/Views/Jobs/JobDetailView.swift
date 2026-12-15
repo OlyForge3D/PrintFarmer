@@ -9,7 +9,11 @@ struct JobDetailView: View {
     @State private var activeTasks: [Task<Void, Never>] = []
 
     init(jobId: UUID) {
-        _viewModel = State(initialValue: JobDetailViewModel(jobId: jobId))
+        self.init(viewModel: JobDetailViewModel(jobId: jobId))
+    }
+
+    init(viewModel: JobDetailViewModel) {
+        _viewModel = State(initialValue: viewModel)
     }
 
     var body: some View {
@@ -97,6 +101,12 @@ struct JobDetailView: View {
 
                 // Status + Progress
                 statusSection(job)
+                if viewModel.errorMessage != nil {
+                    Label("Couldn’t refresh this job. Status may be out of date.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Color.pfError)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("job.detail.refreshFailed")
+                }
 
                 // Info
                 infoSection(job)

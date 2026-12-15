@@ -176,7 +176,7 @@ struct JobListView: View {
             }
             .accessibilityIdentifier("jobList.history")
             .onChange(of: router.hasDeferredRoute) { _, pending in
-                if pending && historyNavigationPath.isEmpty { showsJobHistory = false }
+                if pending { showsJobHistory = false }
             }
         }
         .accessibilityElement(children: .contain)

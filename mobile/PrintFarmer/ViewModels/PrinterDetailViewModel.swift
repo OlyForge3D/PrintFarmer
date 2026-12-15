@@ -428,7 +428,7 @@ final class PrinterDetailViewModel {
     /// on cancelling promptly — `activeTasks.forEach { $0.cancel() }` is
     /// cooperative and this method has an uncancellable network await in
     /// the middle of it.
-    func bindToolheadSpool(_ spool: SpoolmanSpool, at toolheadIndex: Int) async {
+    func bindToolheadSpool(_ spool: SpoolmanSpool, at toolheadIndex: Int, onAccepted: () -> Void = {}) async {
         guard !isShowingCachedPrinter else { return }
         guard isViewActive else { return }
         guard let printerService else {
@@ -439,13 +439,18 @@ final class PrinterDetailViewModel {
         clearOperationError(source: .bindToolheadSpool)
         defer { endBusyToken(authority.busyToken) }
         do {
-            _ = try await printerService.bindToolheadSpool(
+            let result = try await printerService.bindToolheadSpool(
                 printerId: printerId,
                 toolheadIndex: toolheadIndex,
                 request: ToolheadSpoolBindRequest(spoolId: spool.id),
                 idempotencyKey: UUID().uuidString
             )
             guard hasActionAuthority(authority) else { return }
+            guard result.success else {
+                setOperationError(result.message ?? "Spool assignment failed.", source: .bindToolheadSpool)
+                return
+            }
+            onAccepted()
             await loadPrinter()
         } catch {
             guard hasActionAuthority(authority) else { return }
@@ -1159,12 +1164,12 @@ final class PrinterDetailViewModel {
         }
     }
 
-    func setActiveSpool(_ spool: SpoolmanSpool) async {
+    func setActiveSpool(_ spool: SpoolmanSpool, onAccepted: () -> Void = {}) async {
         guard !isShowingCachedPrinter else { return }
         guard isViewActive else { return }
         showSpoolPicker = false
         guard let printerService else {
-            print("⚠️ setActiveSpool: printerService is nil")
+            setOperationError("Printer service not available.", source: .setActiveSpool)
             return
         }
         let authority = beginActionAuthority(for: printerService)
@@ -1173,12 +1178,17 @@ final class PrinterDetailViewModel {
         do {
             let rowVersion = try reviewedPrinterRowVersion()
             print("📡 setActiveSpool: printer=\(printerId) spool=\(spool.id)")
-            _ = try await printerService.setActiveSpool(
+            let result = try await printerService.setActiveSpool(
                 printerId: printerId,
                 spoolId: spool.id,
                 reviewedRowVersion: rowVersion
             )
             guard hasActionAuthority(authority) else { return }
+            guard result.success else {
+                setOperationError(result.message ?? "Spool assignment failed.", source: .setActiveSpool)
+                return
+            }
+            onAccepted()
             print("✅ setActiveSpool: success")
             lastSetSpoolInfo = PrinterSpoolInfo(
                 hasActiveSpool: true,

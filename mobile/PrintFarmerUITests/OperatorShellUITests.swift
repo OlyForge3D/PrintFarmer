@@ -159,10 +159,29 @@ final class OperatorShellUITests: QueueUITestBase {
     func testReadyLinkDismissesQueueHistoryBeforePresentingConfirmation() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         openJobHistoryMenuAndSelect()
+        try verifyReadyLinkFromHistory()
+    }
+
+    func testReadyLinkDismissesNestedHistoryDetailBeforePresentingConfirmation() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        openJobHistoryMenuAndSelect()
+        let completed = "30000000-0003-0000-0000-000000000007"
+        let row = app.buttons["job.row.\(completed)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let detail = app.descendants(matching: .any)["job.detail.destination.\(completed)"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        try verifyReadyLinkFromHistory()
+        XCTAssertFalse(detail.exists)
+    }
+
+    private func verifyReadyLinkFromHistory() throws {
         let history = app.descendants(matching: .any)["jobList.history"]
         let printer = "10000000-0001-0000-0000-000000000003"
         let link = try XCTUnwrap(URL(string: "printfarmer://printer/\(printer)/ready"))
         XCUIDevice.shared.system.open(link)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Open"]
+        if open.waitForExistence(timeout: 2) { open.tap() }
         let alert = app.alerts["Mark Printer Ready?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 8))
         XCTAssertTrue(alert.buttons["Mark Ready"].isHittable)

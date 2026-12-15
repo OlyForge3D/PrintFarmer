@@ -43,6 +43,62 @@ struct PrinterDetailSafetyRefreshCadence {
     }
 }
 
+/// A picker closes on selection, before its assignment has completed. Keep
+/// the tab's route barrier until the operator can see the response.
+@MainActor @Observable
+final class PrinterSpoolAssignment {
+    private var barrier: UUID?
+    private(set) var showsAcceptance = false
+    private var awaitingError = false
+
+    func submit(
+        _ spool: SpoolmanSpool, toolhead: Int?, model: PrinterDetailViewModel, router: AppRouter?
+    ) -> Task<Void, Never> {
+        if barrier != nil {
+            model.actionError = "Wait for the current spool assignment to finish."
+            return Task {}
+        }
+        let id = UUID()
+        barrier = id
+        router?.tabSheetPresented(id)
+        return Task {
+            guard barrier == id, !Task.isCancelled else { return }
+            var accepted = false
+            if let toolhead {
+                await model.bindToolheadSpool(spool, at: toolhead) { accepted = true }
+            } else {
+                await model.setActiveSpool(spool) { accepted = true }
+            }
+            guard barrier == id else { return }
+            guard !Task.isCancelled, model.isViewActive, let router else {
+                release(router)
+                return
+            }
+            awaitingError = model.actionError != nil
+            showsAcceptance = accepted && router.hasDeferredRoute
+            if !awaitingError && !showsAcceptance { release(router) }
+        }
+    }
+
+    func acknowledgeError(_ router: AppRouter?) {
+        guard awaitingError else { return }
+        awaitingError = false
+        if !showsAcceptance { release(router) }
+    }
+
+    func acknowledge(_ router: AppRouter?) {
+        if showsAcceptance && !awaitingError { release(router) }
+    }
+
+    func release(_ router: AppRouter?) {
+        guard let barrier else { return }
+        self.barrier = nil
+        showsAcceptance = false
+        awaitingError = false
+        router?.tabSheetDismissed(barrier)
+    }
+}
+
 struct PrinterDetailView: View {
     private static let logger = Logger(subsystem: "com.printfarmer.ios", category: "PrinterDetail")
     @Environment(ServiceContainer.self) private var services
@@ -53,6 +109,7 @@ struct PrinterDetailView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.shellTab) private var shellTab
+    @Environment(\.compactSheetRouter) private var compactSheetRouter
     @Environment(\.isShellTabSelected) private var isShellTabSelected
     @State private var viewModel: PrinterDetailViewModel
     @State private var coverageViewModel: PrinterFilamentCoverageViewModel
@@ -60,6 +117,8 @@ struct PrinterDetailView: View {
     @State private var activeTasks: [Task<Void, Never>] = []
     @State private var readyVisit: (epoch: Int, generation: Int)?
     @State private var guidedSwapTarget: AppRouter.FilamentSwapDeepLink?
+    @State private var pickedSpool: (spool: SpoolmanSpool, toolhead: Int?, generation: Int)?
+    @State private var spoolAssignment: PrinterSpoolAssignment
     @State private var showsEjectConfirmation = false
     @State private var showsFilamentLoadConfirmation = false
     @State private var showsFilamentUnloadConfirmation = false
@@ -140,8 +199,9 @@ struct PrinterDetailView: View {
         self.init(viewModel: PrinterDetailViewModel(printerId: printerId))
     }
 
-    init(viewModel: PrinterDetailViewModel) {
+    init(viewModel: PrinterDetailViewModel, spoolAssignment: PrinterSpoolAssignment? = nil) {
         self.printerId = viewModel.printerId
+        _spoolAssignment = State(initialValue: spoolAssignment ?? PrinterSpoolAssignment())
         _viewModel = State(initialValue: viewModel)
         _coverageViewModel = State(initialValue: PrinterFilamentCoverageViewModel(printerId: viewModel.printerId))
     }
@@ -152,18 +212,32 @@ struct PrinterDetailView: View {
 
     private var finalContent: some View {
         lifecycleContent
-            .tabFullScreenSheet(isPresented: $viewModel.showSpoolPicker) {
+            .tabFullScreenSheet(isPresented: $viewModel.showSpoolPicker, onDismiss: {
+                defer { guidedSwapTarget = nil }
+                guard let pickedSpool else { return }
+                self.pickedSpool = nil
+                guard pickedSpool.generation == services.activeServerGeneration,
+                      pickedSpool.toolhead == nil || guidedSwapEnabled else { return }
+                activeTasks.append(spoolAssignment.submit(
+                    pickedSpool.spool, toolhead: pickedSpool.toolhead,
+                    model: viewModel, router: compactSheetRouter
+                ))
+            }) {
                 SpoolPickerView { spool in
-                    let task = Task {
-                        if let target = guidedSwapTarget {
-                            await viewModel.bindToolheadSpool(spool, at: target.toolheadIndex)
-                            guidedSwapTarget = nil
-                        } else {
-                            await viewModel.setActiveSpool(spool)
-                        }
+                    if compactSheetRouter != nil {
+                        pickedSpool = (spool, guidedSwapTarget?.toolheadIndex, services.activeServerGeneration)
+                    } else {
+                        activeTasks.append(spoolAssignment.submit(
+                            spool, toolhead: guidedSwapTarget?.toolheadIndex, model: viewModel, router: nil
+                        ))
+                        guidedSwapTarget = nil
                     }
-                    activeTasks.append(task)
                 }
+            }
+            .alert("Spool Assignment", isPresented: .constant(spoolAssignment.showsAcceptance && viewModel.actionError == nil)) {
+                Button("OK") { spoolAssignment.acknowledge(compactSheetRouter) }
+            } message: {
+                Text("Spool assignment accepted.")
             }
             .tabFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
                 if let data = viewModel.nfcScannedData {
@@ -234,6 +308,7 @@ struct PrinterDetailView: View {
                 spoolLookup.invalidate()
                 activeTasks.forEach { $0.cancel() }
                 activeTasks.removeAll()
+                spoolAssignment.release(compactSheetRouter)
                 safetyObservationTask?.cancel()
                 safetyObservationTask = nil
                 safetyObservationPanel = nil
@@ -292,7 +367,10 @@ struct PrinterDetailView: View {
                 Text(action.message)
             }
             .alert("Action Failed", isPresented: .constant(viewModel.actionError != nil)) {
-                Button("OK") { viewModel.actionError = nil }
+                Button("OK") {
+                    viewModel.actionError = nil
+                    spoolAssignment.acknowledgeError(compactSheetRouter)
+                }
             } message: {
                 if let error = viewModel.actionError {
                     Text(error)
