@@ -156,9 +156,9 @@ export function assertReachableProvenance(root, report, base) {
   for (const commit of new Set([report.inspectedCommit, report.provenance.config.inspectedCommit])) {
     try {
       readGit(root, ['merge-base', '--is-ancestor', commit, base]);
-    } catch {
+    } catch (error) {
       throw new Error(`Baseline inspectedCommit ${commit} is not an ancestor of ${base}; ` +
-        'refresh the baseline at a commit already on the base branch.');
+        `refresh the baseline at a commit already on the base branch. (${error.message})`, { cause: error });
     }
   }
 }

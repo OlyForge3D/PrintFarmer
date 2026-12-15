@@ -173,7 +173,7 @@ test('a baseline pinned to an orphaned or missing commit fails before reproducti
     });
     f.git(['checkout', '--quiet', '--detach', head]);
     assert.throws(() => runCountRatchet({ root: f.directory, trustedBase: head, head }),
-      /inspectedCommit [a-f0-9]{40} is not an ancestor of/);
+      /inspectedCommit [a-f0-9]{40} is not an ancestor of [a-f0-9]{40}; .*\(Git snapshot read failed: .+\)/);
     f.git(['checkout', '--quiet', '--detach', f.base]);
   }
 });
