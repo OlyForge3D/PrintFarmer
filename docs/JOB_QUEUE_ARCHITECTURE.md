@@ -704,14 +704,18 @@ management service no longer exposes those enqueue methods. Unleased active
 jobs can receive synthetic ownership after delivery. An overlapping Abort
 can follow that ownership only when the synthetic claim captured the same
 job revision, printer configuration and print identity as the original
-snapshot. A replacement attempt is not eligible.
+snapshot. A replacement attempt is not eligible. If an orphan check
+already completed the job, uncertain delivery cannot reclaim it.
 
 For a confirmed attempt with a history UID, Abort first tries to register
 a non-sendable observation so it can retain a matching Moonraker cancellation
 even before the reply. Registration failure does not veto delivery. Neither
 the observation nor its recovery acquires a physical control barrier.
 Registration alone never authorizes requeue, including after a disconnect
-before delivery. If an overlapping Abort is rejected or its sender exits
+before delivery. An interrupted printer lookup ends the request without
+invoking the provider, even if the lookup later finishes. Only a lost
+reply after provider invocation counts as uncertain delivery.
+If an overlapping Abort is rejected or its sender exits
 without recording a result, a matching cancellation stays with the other
 unresolved request. Without one, an abandoned registration restores the
 ordinary cancellation failure only for an idle or offline printer with a
@@ -730,7 +734,8 @@ idle or offline. An online printer still reporting an active print keeps
 its lease. Time alone never requeues or fails a print; the receipt expires
 for manual review. While it still identifies the active attempt, cached
 orphan checks and history imports cannot override that decision. Retention
-keeps the manual receipt until ownership ends. Explicit terminal callbacks
+keeps the manual receipt and its dispatch attempt until ownership ends,
+even when dispatch acceptance predates the retention window. Explicit terminal callbacks
 and new operator controls remain available.
 
 Provider history UIDs and provider file identities are stored separately; file

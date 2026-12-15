@@ -185,17 +185,7 @@ public sealed class OperatorPrintControlService(
             }
         }
 
-        if (await SendAsync(printerId, operation, ct) is not { } outcome)
-        {
-            // Nothing was invoked. Leave any registration for non-delivery recovery,
-            // not the worker that can confirm an uncertain send from history.
-            if (!requestedJobId.HasValue)
-            {
-                ct.ThrowIfCancellationRequested();
-            }
-
-            return new(503, $"Could not send Abort to {printer.Name}.", PrinterName: requestedJobId.HasValue ? printer.Name : null);
-        }
+        BackendControlOutcome outcome = await SendAsync(printerId, operation, ct);
 
         try
         {
@@ -221,6 +211,11 @@ public sealed class OperatorPrintControlService(
             {
                 outcome = BackendControlOutcome.Unknown("Could not reconcile the backend response.");
             }
+        }
+
+        if (outcome.ErrorCode == "abort_not_sent" && requestedJobId.HasValue)
+        {
+            return new(503, $"Could not send Abort to {printer.Name}.", PrinterName: printer.Name);
         }
 
         if (requestedJobId.HasValue && ct.IsCancellationRequested)
@@ -257,13 +252,13 @@ public sealed class OperatorPrintControlService(
         };
     }
 
-    private async Task<BackendControlOutcome?> SendAsync(Guid printerId, BackendControlOperation operation, CancellationToken ct)
+    private async Task<BackendControlOutcome> SendAsync(Guid printerId, BackendControlOperation operation, CancellationToken ct)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20), _clock);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         if (operation == BackendControlOperation.Abort && deadline.IsCancellationRequested)
         {
-            return null;
+            return BackendControlOutcome.Rejected("abort_not_sent", "Abort cancelled before delivery.");
         }
 
         try
@@ -280,7 +275,10 @@ public sealed class OperatorPrintControlService(
                 return accepted ? BackendControlOutcome.Accepted() : BackendControlOutcome.Unknown("Stop not confirmed.");
             }
 
-            return await printers.ExecuteControlAsync(printerId, operation, deadline.Token).WaitAsync(deadline.Token);
+            // Abort bounds both stages inside the service. Racing its lookup with another
+            // WaitAsync here would turn a known unsent result into an uncertain delivery.
+            Task<BackendControlOutcome> send = printers.ExecuteControlAsync(printerId, operation, deadline.Token);
+            return await (operation == BackendControlOperation.Abort ? send : send.WaitAsync(deadline.Token));
         }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or HttpRequestException
             or IOException or System.Data.Common.DbException or PrinterControlException or PrinterBackendBusyException)
@@ -402,7 +400,7 @@ public sealed class OperatorPrintControlService(
                     JsonSerializer.Deserialize<BackendControlPayload>(receipt.PayloadJson, PayloadOptions)?.CancellationObserved == true)
                 {
                     // Let the worker restore ordinary failure handling, never infer Abort from a rejection.
-                    receipt.FailureCode = "abort_rejected_cancelled";
+                    receipt.FailureCode = outcome.ErrorCode == "abort_not_sent" ? "abort_in_flight" : "abort_rejected_cancelled";
                     receipt.LastAttemptedAtUtc = DateTime.UnixEpoch;
                 }
                 else
@@ -411,7 +409,7 @@ public sealed class OperatorPrintControlService(
                     if (outcome.Status == BackendControlStatus.Rejected)
                     {
                         receipt.FailureCode = outcome.ErrorCode ?? "control_rejected";
-                        receipt.LastError = "Backend rejected Abort.";
+                        receipt.LastError = outcome.ErrorCode == "abort_not_sent" ? "Abort not sent." : "Backend rejected Abort.";
                     }
                 }
             }
@@ -431,6 +429,18 @@ public sealed class OperatorPrintControlService(
 
         DateTime now = _clock.GetUtcNow().UtcDateTime;
         await using QueueOutboxTransactionScope transaction = await QueueOutboxTransactionScope.BeginAsync(db, ct);
+        if (operation == BackendControlOperation.Abort && state?.ActiveDispatchAttemptId is null)
+        {
+            // Unknown delivery creates ownership without updating the job, so EF won't
+            // check its revision. Recheck after serializing with orphan and history writers.
+            await BackendControlCommandConsumerService.LockObservationWritesAsync(db, ct);
+            if (!await db.PrintJobs.WhereOccupiesPrinter().AnyAsync(
+                j => j.Id == job.Id && j.AssignedPrinterId == printerId && j.Revision == job.Revision, ct))
+            {
+                throw new DbUpdateConcurrencyException("Active job changed during Abort settlement.");
+            }
+        }
+
         if (state is null)
         {
             state = new PrinterDispatchState { PrinterId = printerId, Revision = 1 };

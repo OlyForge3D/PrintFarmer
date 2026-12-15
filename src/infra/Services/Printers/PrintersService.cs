@@ -4053,22 +4053,38 @@ public class PrintersService(
         BackendControlOperation operation,
         CancellationToken ct)
     {
-        Printer? printer = await FindByIdAsync(id, ct).ConfigureAwait(false);
-        if (printer is null)
+        // Bound lookup separately from delivery: a late read must never continue into CancelAsync.
+        Printer? printer;
+        ISupportsControlOperations? controlClient;
+        try
         {
-            return BackendControlOutcome.Rejected(
-                "printer_not_found",
-                "The printer was not found.");
+            Task<Printer?> lookup = FindByIdAsync(id, ct);
+            printer = await (operation == BackendControlOperation.Abort ? lookup.WaitAsync(ct) : lookup).ConfigureAwait(false);
+            if (printer is null)
+            {
+                return BackendControlOutcome.Rejected(
+                    "printer_not_found",
+                    "The printer was not found.");
+            }
+
+            if (!_capabilityFactory.TryGetControlOperationsClientTyped((PrinterBackend)printer.Backend, out controlClient))
+            {
+                return BackendControlOutcome.Rejected(
+                    "control_unsupported",
+                    "The printer backend does not support lifecycle control.");
+            }
+        }
+        catch (Exception ex) when (operation == BackendControlOperation.Abort &&
+            ex is OperationCanceledException or TimeoutException or System.Data.Common.DbException or IOException or HttpRequestException
+                or PrinterControlException or PrinterBackendBusyException)
+        {
+            _logger.LogWarning(ex, "Printer lookup failed before Abort on {PrinterId}", id);
+            return BackendControlOutcome.Rejected("abort_not_sent", "Printer lookup failed before delivery.");
         }
 
-        var backend = (PrinterBackend)printer.Backend;
-        if (!_capabilityFactory.TryGetControlOperationsClientTyped(
-                backend,
-                out ISupportsControlOperations? controlClient))
+        if (operation == BackendControlOperation.Abort && ct.IsCancellationRequested)
         {
-            return BackendControlOutcome.Rejected(
-                "control_unsupported",
-                "The printer backend does not support lifecycle control.");
+            return BackendControlOutcome.Rejected("abort_not_sent", "Abort cancelled before delivery.");
         }
 
         try
@@ -4085,7 +4101,10 @@ public class PrintersService(
                         printer.BackendUrl,
                         printer.Credential,
                         ct).ConfigureAwait(false),
-                BackendControlOperation.Cancel or BackendControlOperation.Abort =>
+                BackendControlOperation.Abort =>
+                    await controlClient!.CancelAsync(printer.BackendUrl, printer.Credential, ct)
+                        .WaitAsync(ct).ConfigureAwait(false),
+                BackendControlOperation.Cancel =>
                     await controlClient!.CancelAsync(
                         printer.BackendUrl,
                         printer.Credential,

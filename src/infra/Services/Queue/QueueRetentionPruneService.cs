@@ -123,17 +123,19 @@ public sealed class QueueRetentionPruneService(
     private Task<int> PruneDispatchAttemptsAsync(AppDbContext db, DateTime now, CancellationToken ct)
     {
         DateTime cutoff = now.AddDays(-_settings.DispatchAttemptRetentionDays);
+
+        // Acceptance ends dispatch, not the physical print. Its active owner still
+        // supplies the provider identity for callback and history reconciliation.
+        var eligible = db.QueueDispatchAttempts.Where(a =>
+            !a.RequiresReconciliation && a.TerminalAtUtc != null && a.TerminalAtUtc < cutoff &&
+            !db.PrinterDispatchStates.Any(s => s.PrinterId == a.PrinterId && s.ActiveDispatchAttemptId == a.Id));
         return PruneBatchedAsync<Guid>(
-            take => db.QueueDispatchAttempts
-                .Where(a =>
-                    !a.RequiresReconciliation &&
-                    a.TerminalAtUtc != null &&
-                    a.TerminalAtUtc < cutoff)
+            take => eligible
                 .OrderBy(a => a.Id)
                 .Select(a => a.Id)
                 .Take(take)
                 .ToListAsync(ct),
-            ids => db.QueueDispatchAttempts.Where(a => ids.Contains(a.Id)).ExecuteDeleteAsync(ct),
+            ids => eligible.Where(a => ids.Contains(a.Id)).ExecuteDeleteAsync(ct),
             ct);
     }
 

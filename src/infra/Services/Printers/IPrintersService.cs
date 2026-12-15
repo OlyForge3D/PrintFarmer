@@ -540,6 +540,8 @@ public interface IPrintersService
     /// <summary>
     /// Executes a lifecycle command with a typed result suitable for durable queue control.
     /// A false provider response is unknown unless the command was rejected before I/O.
+    /// Abort bounds both lookup and provider waits by <paramref name="ct"/> and rejects
+    /// interrupted lookup as unsent, distinct from cancellation after provider invocation.
     /// </summary>
     Task<BackendControlOutcome> ExecuteControlAsync(
         Guid id,
