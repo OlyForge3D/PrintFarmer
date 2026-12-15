@@ -833,6 +833,20 @@ struct PrinterDetailView: View {
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                    if let message = viewModel.readyFollowUp.pendingMessage ?? viewModel.readyFollowUp.warning {
+                        Label {
+                            Text(message)
+                                .foregroundStyle(Color.pfTextPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: viewModel.readyFollowUp.pendingMessage == nil
+                                  ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
+                                .foregroundStyle(Color.pfWarning)
+                        }
+                        .font(.subheadline)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("printer.detail.ready.notice")
+                    }
                     cameraSection(
                         printer,
                         maxMediaHeight: PrinterDetailCameraLayout.maximumHeight(containerHeight: geometry.size.height)
@@ -1279,6 +1293,7 @@ struct PrinterDetailView: View {
             .tint(Color.pfSuccess)
             .disabled(!printer.isOnline || !viewModel.isIdle
                       || viewModel.isDispatching || viewModel.isPerformingAction
+                      || viewModel.readyFollowUp.pendingMessage != nil
                       || viewModel.isShowingCachedPrinter
                       || job.job.rowVersion?.isEmpty != false)
             .disabled(!(authViewModel.currentUser?.permissions.contains("queue:start") == true

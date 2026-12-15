@@ -372,6 +372,115 @@ final class PrinterDetailPanelsTests: XCTestCase {
                        "R3528-H02/B07: the ready confirmation is prepared exactly once")
     }
 
+    func testConfirmedReadyFollowsOnlySubmittedJobWithoutRepeatingReady() async throws {
+        let fixture = try detailHostFixture()
+        await fixture.services.awaitActiveServerSettled()
+        let printerID = fixture.printer.id
+        let jobID = UUID()
+        let readyPath = "/api/auto-dispatch/\(printerID)/ready"
+        let jobPath = "/api/job-queue/\(jobID)"
+        let status = """
+        {"printerId":"\(printerID)","printerName":"\(fixture.printer.name)","enabled":true,
+         "isReady":false,"queueDepth":1,"readyGateChecks":[],"state":"PendingReady",
+         "bedPreConfirmed":false,"dispatchStateETag":"dispatch-v1","nextJobId":"\(jobID)",
+         "nextJobETag":"before","nextJobName":"Bracket"}
+        """
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        let observation = AsyncBarrier()
+        let submitted = OSAllocatedUnfairLock(initialState: false)
+        defer { observation.close() }
+        fixture.api.asyncRequestHandler = { request in
+            switch request.url?.path {
+            case "/api/auto-dispatch/\(printerID)/status":
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(status.utf8))
+            case readyPath:
+                submitted.withLock { $0 = true }
+                let response = """
+                {"status":\(status),"nextJob":{"id":"\(jobID)","name":"Bracket","jobKind":"Standard","jobETag":"before"},
+                 "dispatchInitiated":true,"requiresFilamentOverride":false,"filamentOverrideApplied":false,
+                 "filamentCheckChanged":false,"dispatchOutcome":null,"dispatchReconciliationPending":true}
+                """
+                return (TestData.httpResponse(url: request.url, statusCode: 202), Data(response.utf8))
+            case jobPath:
+                if !submitted.withLock({ $0 }) {
+                    let before = """
+                    {"id":"\(jobID)","assignedPrinterId":"\(printerID)","rowVersion":"before","status":"Assigned",
+                     "priority":"Normal","queuePosition":1,"gcodeFileName":"bracket.gcode","copies":1,
+                     "remainingCopies":1,"completedCopies":0}
+                    """
+                    return (TestData.httpResponse(url: request.url, statusCode: 200), Data(before.utf8))
+                }
+                await observation.arriveAndWait()
+                let response = """
+                {"id":"\(jobID)","assignedPrinterId":"\(printerID)","rowVersion":"after","status":"Assigned",
+                 "queuePosition":1,"priority":"Normal","gcodeFileName":"bracket.gcode","copies":1,
+                 "remainingCopies":1,"completedCopies":0,"dispatchResult":{"attemptId":"\(UUID())",
+                 "attemptNumber":1,"outcome":"FailedBeforeStart","errorDetail":"Upload failed. Check the printer and queue.",
+                 "isRetryable":true,"requiresReconciliation":false,"jobRevision":"after"}}
+                """
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(response.utf8))
+            default:
+                return try await existing(request)
+            }
+        }
+
+        let detail = PrinterDetailViewModel(printerId: printerID)
+        let controller = DetailHostingController(rootView: try host(
+            PrinterDetailView(viewModel: detail), services: fixture.services, registry: fixture.registry
+        ))
+        let window = show(controller)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        controller.view.frame = window.bounds
+        controller.overrideUserInterfaceStyle = .light
+        func capture(_ state: String) {
+            controller.view.layoutIfNeeded()
+            let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
+                controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
+            })
+            attachment.name = "Ready-\(state)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        try await waitForHost("Load printer detail", in: controller.view) {
+            controller.hasAppeared && detail.printer != nil && detail.assignedQueue.isEmpty
+        }
+        capture("before")
+        let staged = await detail.prepareReadyConfirmation()
+        XCTAssertTrue(staged)
+        XCTAssertTrue(detail.showNFCReadyConfirmation)
+        XCTAssertFalse(fixture.api.capturedRequests.contains { $0.url?.path == readyPath })
+        detail.showNFCReadyConfirmation = false
+        let submit = Task { await detail.markPrinterReady() }
+        defer { submit.cancel() }
+        try await waitForHost("The server handed off the start", in: controller.view) {
+            detail.readyFollowUp.pendingMessage != nil
+        }
+        XCTAssertEqual(detail.readyFollowUp.pendingMessage,
+                       "Print sent to \(fixture.printer.name); waiting for the printer to confirm it started.")
+        XCTAssertFalse(detail.isPerformingAction, "Read-only follow-up must not block printer controls")
+        await detail.prepareReadyConfirmation()
+        await detail.markPrinterReady()
+        XCTAssertNil(detail.reviewedReadyStatus)
+        try await waitForHost("Observe the submitted job", in: controller.view) {
+            fixture.api.capturedRequests.filter { $0.url?.path == jobPath }.count == 2
+        }
+        capture("pending")
+        observation.release()
+        await submit.value
+        XCTAssertNil(detail.readyFollowUp.pendingMessage)
+        XCTAssertEqual(detail.readyFollowUp.warning, "Upload failed. Check the printer and queue.")
+        capture("failure")
+        let ready = fixture.api.capturedRequests.filter { $0.url?.path == readyPath }
+        XCTAssertEqual(ready.map(\.httpMethod), ["POST"])
+        XCTAssertEqual(ready.first?.value(forHTTPHeaderField: "If-Match"), "\"dispatch-v1\"")
+        let checks = fixture.api.capturedRequests.filter {
+            $0.url?.path.hasPrefix("/api/job-queue/") == true || $0.url?.path == readyPath
+        }
+        XCTAssertEqual(checks.map(\.httpMethod), ["GET", "POST", "GET"])
+        XCTAssertEqual(checks.map(\.url?.path), [jobPath, readyPath, jobPath])
+    }
+
     func testRuntimeReadbackResolvesAfterControlPageIsOffscreen() async throws {
         // Tune is only selectable while printing or paused (#3496).
         let fixture = try detailHostFixture(printerState: "printing")

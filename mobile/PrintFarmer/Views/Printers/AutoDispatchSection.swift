@@ -42,29 +42,23 @@ struct AutoDispatchSection: View {
                             .font(.subheadline)
                     }
 
-                    if viewModel.isEnabled == true {
-                        if let dispatchMessage = viewModel.dispatchMessage {
-                            Label(
-                                dispatchMessage,
-                                systemImage: viewModel.readyResult?
-                                    .dispatchReconciliationPending == true
-                                    ? "clock.arrow.circlepath"
-                                    : "checkmark.circle.fill"
-                            )
+                    if let warning = viewModel.followUp.warning {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
-                            .foregroundStyle(
-                                viewModel.readyResult?
-                                    .dispatchReconciliationPending == true
-                                    ? Color.pfWarning
-                                    : Color.pfSuccess
-                            )
-                        }
+                            .foregroundStyle(Color.pfTextPrimary)
+                    } else if let dispatchMessage = viewModel.dispatchMessage {
+                        let pending = viewModel.followUp.pendingMessage != nil
+                        Label(dispatchMessage, systemImage: pending ? "clock.arrow.circlepath" : "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(pending ? Color.pfTextPrimary : Color.pfSuccess)
+                    }
 
+                    if viewModel.isEnabled == true, viewModel.followUp.pendingMessage == nil {
                         // State-specific UI
                         if viewModel.parsedState == .pendingReady {
                             pendingReadyView
                             actionButtons
-                        } else if viewModel.parsedState == .ready {
+                        } else if viewModel.parsedState == .ready, viewModel.followUp.warning == nil {
                             readyView
                         } else {
                             idleView
@@ -81,7 +75,7 @@ struct AutoDispatchSection: View {
         }
         .task {
             viewModel.isViewActive = true
-            viewModel.configure(autoDispatchService: services.autoPrintService)
+            viewModel.configure(autoDispatchService: services.autoPrintService, jobService: services.jobService)
             await viewModel.loadStatus(printerId: printerId)
         }
         .onDisappear {

@@ -203,13 +203,24 @@ final class AutoDispatchViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.dispatchMessage)
     }
 
-    func testConfirmFilamentOverrideUsesAuthoritativeReconciliationResult() async {
+    func testConfirmFilamentOverrideUsesAuthoritativeReconciliationResult() async throws {
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        let jobs = MockJobService()
+        let confirmed = try observedJob(outcome: "Accepted", status: "Printing")
+        let prior = try priorFailure()
+        let reads = ScriptedCanonicalResult<PrintJob>([.value(prior), .value(prior), .value(confirmed)])
+        jobs.getHandler = { _ in try await reads.next() }
+        viewModel = AutoDispatchViewModel(followUp: ReadyDispatchFollowUp { _ in await barrier.arriveAndWait() })
+        viewModel.configure(autoDispatchService: mockAutoDispatchService, jobService: jobs)
         let pendingStatus = AutoDispatchStatus(
             printerId: testPrinterId,
             enabled: true,
             queueDepth: 1,
             state: "PendingReady",
-            dispatchStateETag: "dispatch-v1"
+            dispatchStateETag: "dispatch-v1",
+            nextJobId: confirmed.id,
+            nextJobETag: "before"
         )
         let challenge = AutoDispatchReadyResult(
             status: pendingStatus,
@@ -231,25 +242,177 @@ final class AutoDispatchViewModelTests: XCTestCase {
         mockAutoDispatchService.statusToReturn = pendingStatus
         viewModel.status = pendingStatus
         await viewModel.markReady(printerId: testPrinterId)
-        mockAutoDispatchService.readyResultToReturn = AutoDispatchReadyResult(
-            status: pendingStatus,
-            nextJob: nil,
-            filamentCheck: challenge.filamentCheck,
-            dispatchInitiated: true,
-            filamentOverrideApplied: true,
-            dispatchOutcome: "Unknown",
-            dispatchReconciliationPending: true
-        )
+        var pending = pendingResult(status: pendingStatus)
+        pending.filamentOverrideApplied = true
+        pending.dispatchOutcome = "Unknown"
+        mockAutoDispatchService.readyResultToReturn = pending
+        mockAutoDispatchService.statusToReturn?.state = "Printing"
 
-        await viewModel.confirmFilamentOverride(printerId: testPrinterId)
+        let task = Task { await viewModel.confirmFilamentOverride(printerId: testPrinterId) }
+        await barrier.waitUntilArrived()
 
         XCTAssertTrue(mockAutoDispatchService.confirmFilamentOverrideCalled)
         XCTAssertNil(viewModel.filamentChallenge)
-        XCTAssertEqual(viewModel.status?.state, "PendingReady")
-        XCTAssertEqual(
-            viewModel.dispatchMessage,
-            "Dispatch submitted; awaiting printer reconciliation."
+        XCTAssertEqual(viewModel.dispatchMessage, "Print sent; waiting for the printer to confirm it started.")
+        barrier.release()
+        await task.value
+        XCTAssertEqual(jobs.getJobCalledWith, confirmed.id)
+        XCTAssertNil(viewModel.dispatchMessage)
+        XCTAssertNil(viewModel.error)
+        XCTAssertEqual(viewModel.status?.state, "Printing")
+    }
+
+    func testHandOffIgnoresOldAttemptAndReportsDelayedUploadFailure() async throws {
+        let old = UUID()
+        let active = UUID()
+        let script = ScriptedCanonicalResult<PrintJob>([
+            .value(try priorFailure(attempt: old)),
+            .value(try priorFailure(attempt: old, revision: "edited")),
+            .value(try observedJob(attempt: active, outcome: "InProgress", status: "Starting")),
+            .value(try observedJob(attempt: active, outcome: "FailedBeforeStart", status: "Assigned", detail: "Upload failed."))
+        ])
+        configurePending(script)
+        await viewModel.markReady(printerId: testPrinterId)
+        let count = await script.callCount
+        XCTAssertEqual(count, 4)
+        XCTAssertEqual(viewModel.error, "Upload failed.")
+        XCTAssertNil(viewModel.dispatchMessage)
+        XCTAssertFalse(viewModel.isMarkingReady)
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 1)
+    }
+
+    func testHandOffNeverFollowsAReplacementAttemptOrAnotherPrinter() async throws {
+        let starting = try observedJob(outcome: "Unknown", status: "Starting")
+        for replacement in [
+            try observedJob(outcome: "Accepted", status: "Printing"),
+            try observedJob(printer: UUID(), attempt: XCTUnwrap(starting.dispatchResult?.attemptId),
+                            outcome: "Accepted", status: "Printing")
+        ] {
+            let script = ScriptedCanonicalResult<PrintJob>([.value(try priorFailure()), .value(starting), .value(replacement)])
+            configurePending(script)
+            await viewModel.markReady(printerId: testPrinterId)
+            XCTAssertNil(viewModel.dispatchMessage)
+            XCTAssertEqual(viewModel.error, ReadyDispatchFollowUp.unconfirmed)
+        }
+    }
+
+    func testHandOffDoesNotAttributeALaterRetryOrAnUnverifiedFailureToReady() async throws {
+        let failure = try observedJob(outcome: "FailedBeforeStart", status: "Assigned")
+        let retry = try observedJob(number: 3, outcome: "Accepted", status: "Printing")
+        for steps: [CanonicalLoadStep<PrintJob>] in [
+            [.value(try priorFailure()), .value(retry)],
+            [.failure(.forced("No baseline")), .value(failure)]
+        ] {
+            configurePending(ScriptedCanonicalResult(steps))
+            await viewModel.markReady(printerId: testPrinterId)
+            XCTAssertEqual(viewModel.error, ReadyDispatchFollowUp.unconfirmed)
+            XCTAssertNil(viewModel.dispatchMessage)
+        }
+    }
+
+    func testDeniedJobReadDoesNotPreventReadyOrImplyAStart() async {
+        let jobs = MockJobService()
+        jobs.errorToThrow = NetworkError.forbidden
+        configurePending(jobs: jobs)
+        await viewModel.markReady(printerId: testPrinterId)
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 1)
+        XCTAssertEqual(viewModel.error, "You don't have permission to check this job. Check the printer before trying again.")
+        XCTAssertNil(viewModel.dispatchMessage)
+    }
+
+    func testReadyDoesNotSubmitAfterJobOrSessionChangesDuringReview() async throws {
+        let jobs = MockJobService()
+        jobs.jobToReturn = try priorFailure(revision: "edited")
+        configurePending(jobs: jobs)
+        await viewModel.markReady(printerId: testPrinterId)
+        XCTAssertEqual(viewModel.error, "The job changed after review. Refresh and confirm again.")
+        for error in [NetworkError.unauthorized, .staleServerResponse] {
+            jobs.errorToThrow = error
+            await viewModel.markReady(printerId: testPrinterId)
+            XCTAssertEqual(viewModel.error, error.localizedDescription)
+        }
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 0)
+    }
+
+    func testPendingDispatchIsBoundedAndDoesNotTreatAcceptanceAloneAsPrinting() async throws {
+        let starting = try observedJob(outcome: "Accepted", status: "Starting")
+        let script = ScriptedCanonicalResult<PrintJob>(
+            [.value(try priorFailure())] + Array(repeating: .value(starting), count: 8)
         )
+        configurePending(script)
+        await viewModel.markReady(printerId: testPrinterId)
+        let count = await script.callCount
+        XCTAssertEqual(count, 8, "One baseline and seven bounded follow-up reads")
+        XCTAssertNil(viewModel.dispatchMessage)
+        XCTAssertEqual(viewModel.error, ReadyDispatchFollowUp.unconfirmed)
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 1)
+    }
+
+    func testCancelledHandOffDoesNotPublishALateFailure() async throws {
+        let gate = ShiftTaskResultGate<PrintJob>()
+        let script = ScriptedCanonicalResult<PrintJob>([.value(try priorFailure()), .gated(gate)])
+        configurePending(script)
+        let task = Task { await viewModel.markReady(printerId: testPrinterId) }
+        await script.waitForCallCount(2)
+        XCTAssertEqual(viewModel.dispatchMessage, "Print sent to Workshop; waiting for the printer to confirm it started.")
+        task.cancel()
+        viewModel.isViewActive = false
+        await gate.succeed(try observedJob(outcome: "FailedBeforeStart", status: "Assigned"))
+        await task.value
+        XCTAssertNil(viewModel.dispatchMessage)
+        XCTAssertNil(viewModel.error)
+        XCTAssertFalse(viewModel.isMarkingReady)
+    }
+
+    private let jobID = UUID()
+
+    private func pendingResult(status: AutoDispatchStatus) -> AutoDispatchReadyResult {
+        AutoDispatchReadyResult(
+            status: status,
+            nextJob: AutoDispatchNextJob(
+                id: jobID, name: "Bracket", estimatedFilamentUsageG: nil,
+                requiredMaterialType: nil, estimatedPrintTime: nil, jobETag: "before"
+            ),
+            filamentCheck: nil, dispatchInitiated: true, dispatchReconciliationPending: true
+        )
+    }
+
+    private func configurePending(_ script: ScriptedCanonicalResult<PrintJob>) {
+        let jobs = MockJobService()
+        jobs.getHandler = { _ in try await script.next() }
+        configurePending(jobs: jobs)
+    }
+
+    private func configurePending(jobs: MockJobService) {
+        let status = AutoDispatchStatus(
+            printerId: testPrinterId, printerName: "Workshop", enabled: true, queueDepth: 1,
+            state: "PendingReady", nextJobId: jobID, nextJobETag: "before"
+        )
+        mockAutoDispatchService.statusToReturn = status
+        mockAutoDispatchService.readyResultToReturn = pendingResult(status: status)
+        viewModel = AutoDispatchViewModel(followUp: ReadyDispatchFollowUp { _ in })
+        viewModel.configure(autoDispatchService: mockAutoDispatchService, jobService: jobs)
+        viewModel.status = status
+    }
+
+    private func priorFailure(attempt: UUID = UUID(), revision: String = "before") throws -> PrintJob {
+        try observedJob(attempt: attempt, number: 1, revision: revision, outcome: "FailedBeforeStart", status: "Assigned")
+    }
+
+    private func observedJob(
+        printer: UUID? = nil, attempt: UUID = UUID(), number: Int = 2, revision: String = "after",
+        outcome: String, status: String, detail: String = "Previous failure"
+    ) throws -> PrintJob {
+        try TestData.decodePrintJob(from: """
+        {
+          "id":"\(jobID)", "assignedPrinterId":"\(printer ?? testPrinterId)", "rowVersion":"\(revision)",
+          "status":"\(status)", "priority":"Normal", "queuePosition":1, "gcodeFileName":"bracket.gcode",
+          "copies":1, "remainingCopies":1, "completedCopies":0,
+          "dispatchResult":{"attemptId":"\(attempt)", "attemptNumber":\(number),
+            "outcome":"\(outcome)", "errorDetail":"\(detail)",
+            "isRetryable":false, "requiresReconciliation":\(outcome == "Unknown"), "jobRevision":"\(revision)"}
+        }
+        """)
     }
 
     func testMarkReadyHandlesError() async {
