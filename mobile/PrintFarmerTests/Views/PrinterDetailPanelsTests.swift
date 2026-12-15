@@ -519,11 +519,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
         let controller = DetailHostingController(rootView: content
             .environment(\.shellTab, inHistory ? .queue : .farm)
             .environment(\.compactSheetRouter, router))
-        let window = show(controller)
-        defer { window.isHidden = true; window.rootViewController = nil }
-        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
-        controller.view.frame = window.bounds
-        controller.overrideUserInterfaceStyle = .light
+        let (window, restore) = try showRouteState(controller)
+        defer { restore() }
         try await waitForHost("Loaded spool assignment target", in: controller.view) {
             detail.printer != nil && detail.filamentCommandCapabilities != nil
         }
@@ -554,6 +551,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
                         controller.presentedViewController?.isBeingPresented == false
                 }
                 let error = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+                guard error.view.window === window else { return XCTFail("Scan error is outside the capture window") }
                 XCTAssertEqual(error.title, "Scan Error")
                 XCTAssertNotNil(detail.nfcScanError)
                 XCTAssertEqual(error.message, detail.nfcScanError)
@@ -591,6 +589,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 && controller.presentedViewController?.isBeingPresented == false
         }
         let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        guard alert.view.window === window else { return XCTFail("Assignment alert is outside the capture window") }
         XCTAssertEqual(alert.title, accepted ? "Spool Assignment" : "Action Failed")
         XCTAssertEqual(alert.message, accepted ? "Spool assignment accepted." : "Spool is unavailable.")
         XCTAssertEqual(alert.actions.compactMap(\.title), ["OK"])
@@ -647,11 +646,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
         let model = JobDetailViewModel(jobId: jobID)
         let controller = DetailHostingController(rootView: JobDetailView(viewModel: model).environment(fixture.services))
-        let window = show(controller)
-        defer { window.isHidden = true; window.rootViewController = nil }
-        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
-        controller.view.frame = window.bounds
-        controller.overrideUserInterfaceStyle = .light
+        let (window, restore) = try showRouteState(controller)
+        defer { restore() }
         try await waitForHost("Active job loaded", in: controller.view) { model.canAbort }
         await model.abortJob()
         try await waitForHost("Failed refresh is visible", in: controller.view) {
@@ -704,11 +700,38 @@ final class PrinterDetailPanelsTests: XCTestCase {
         attachRouteState(window, name: "Job-read-error-late-rejection")
     }
 
-    private func attachRouteState(_ window: UIWindow, name: String) {
+    private func showRouteState(_ controller: UIViewController) throws -> (UIWindow, @MainActor () -> Void) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
         window.layoutIfNeeded()
-        let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
+        return (window, {
+            controller.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+            window.windowScene = nil
+            previousKey?.makeKey()
         })
+    }
+
+    private func attachRouteState(_ window: UIWindow, name: String) {
+        guard window.isKeyWindow, window.windowScene?.activationState == .foregroundActive else {
+            return XCTFail("Missing foreground key window for \(name)")
+        }
+        window.layoutIfNeeded()
+        var rendered = false
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            rendered = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        XCTAssertTrue(rendered, "Incomplete window capture for \(name)")
+        guard rendered else { return }
+        let attachment = XCTAttachment(image: image)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
