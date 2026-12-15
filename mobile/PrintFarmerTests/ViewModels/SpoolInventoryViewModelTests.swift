@@ -56,6 +56,48 @@ final class SpoolInventoryViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.errorMessage)
     }
 
+    func testInventoryRefreshKeepsLoadedFilterButUpdatesAssignments() async throws {
+        let printers = MockPrinterService()
+        var printer = try TestData.decodePrinter()
+        printer.spoolInfo = PrinterSpoolInfo(hasActiveSpool: true, activeSpoolId: 1)
+        printers.printersToReturn = [printer]
+        viewModel.configure(printerService: printers)
+        viewModel.selectedStatus = .inUse
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA", inUse: true)], totalCount: 1
+        )
+        await viewModel.loadSpools()
+        XCTAssertEqual(viewModel.assignedPrinterName(for: 1), printer.name)
+        XCTAssertEqual(viewModel.filteredSpools.map(\.id), [1])
+
+        printers.printersToReturn = []
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA", inUse: false)], totalCount: 1
+        )
+        await viewModel.loadSpools()
+        XCTAssertNil(viewModel.assignedPrinterName(for: 1))
+        XCTAssertEqual(viewModel.selectedStatus, .inUse)
+        XCTAssertTrue(viewModel.filteredSpools.isEmpty)
+    }
+
+    func testExplicitSpoolRouteRevealsFilteredTargetBeyondFirstPage() async {
+        let loaded = makeSpool(id: 1, material: "PLA", inUse: true)
+        let scanned = makeSpool(id: 501, material: "PETG", inUse: false)
+        mockService.spoolsPagesToReturn = [
+            SpoolmanPagedResult(items: [loaded], totalCount: 2),
+            SpoolmanPagedResult(items: [loaded, scanned], totalCount: 2)
+        ]
+        viewModel.selectedStatus = .inUse
+        viewModel.selectedMaterial = "PETG"
+        viewModel.searchText = "pet"
+        await viewModel.loadSpools(revealing: scanned.id)
+        XCTAssertEqual(viewModel.highlightedSpoolId, scanned.id)
+        XCTAssertEqual(viewModel.filteredSpools.map(\.id), [scanned.id])
+        XCTAssertEqual(viewModel.selectedMaterial, "PETG")
+        XCTAssertEqual(viewModel.searchText, "pet")
+        viewModel.clearHighlight()
+    }
+
     func testLoadSpoolsEmpty() async {
         mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [], totalCount: 0)
 

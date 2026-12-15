@@ -57,6 +57,18 @@ final class JobDetailViewModelTests: XCTestCase {
         XCTAssertFalse(viewModel.isLoading)
     }
 
+    func testFailedRefreshDoesNotLeavePrintingActionsAvailable() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob(from: TestJSON.printJob)
+        await viewModel.loadJob()
+        XCTAssertTrue(viewModel.canPause)
+
+        mockJobService.errorToThrow = NetworkError.notFound
+        await viewModel.loadJob()
+
+        XCTAssertFalse(viewModel.hasAnyAction)
+        XCTAssertNotNil(viewModel.errorMessage)
+    }
+
     func testLoadWithoutConfigureDoesNotCrash() async {
         let unconfigured = JobDetailViewModel(jobId: testJobId)
         await unconfigured.loadJob()

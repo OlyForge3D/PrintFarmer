@@ -74,7 +74,9 @@ final class PrinterDetailHeaderUITests: PrinterDetailPanelsUITests.Issue3259Mock
         XCTAssertTrue(switchMedia.waitForExistence(timeout: 8))
         XCTAssertEqual(model.label, "Current print preview")
         XCTAssertEqual(switchMedia.label, "Show camera")
-        XCTAssertGreaterThanOrEqual(switchMedia.frame.height, 44)
+        // XCUI subtracts fractional screen edges; a 44pt frame can read as 43.99999999999997.
+        let minimumHeight: CGFloat = 44
+        XCTAssertGreaterThanOrEqual(switchMedia.frame.height, minimumHeight - 4 * minimumHeight.ulp)
         let status = app.descendants(matching: .any)["printer.detail.panel.status"]
         for label in ["Hotend, measured 215°C, target 215°C", "Bed, measured 60°C, target 60°C"] {
             XCTAssertTrue(status.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label))

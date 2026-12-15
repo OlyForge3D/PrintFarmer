@@ -3,6 +3,7 @@ import SwiftUI
 
 struct JobDetailView: View {
     @Environment(ServiceContainer.self) private var services
+    @Environment(\.isShellTabSelected) private var isShellTabSelected
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: JobDetailViewModel
     @State private var activeTasks: [Task<Void, Never>] = []
@@ -65,7 +66,11 @@ struct JobDetailView: View {
                 Text(notice)
             }
         }
-        .task {
+        .task(id: isShellTabSelected) {
+            guard isShellTabSelected else {
+                viewModel.showCancelConfirmation = false
+                return
+            }
             viewModel.isViewActive = true
             viewModel.configure(jobService: services.jobService)
             await viewModel.loadJob()
@@ -420,7 +425,7 @@ struct JobDetailView: View {
                 .buttonStyle(.bordered)
             }
         }
-        .disabled(viewModel.isPerformingAction)
+        .disabled(viewModel.isPerformingAction || viewModel.isLoading)
     }
 
     // MARK: - Helpers

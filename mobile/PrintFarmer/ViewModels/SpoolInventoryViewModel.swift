@@ -63,6 +63,7 @@ final class SpoolInventoryViewModel {
 
     private let logger = Logger(subsystem: "com.printfarmer.ios", category: "SpoolInventory")
     @ObservationIgnored private var spoolService: (any SpoolServiceProtocol)?
+    @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var printerService: (any PrinterServiceProtocol)?
     @ObservationIgnored private var nfcScanner: (any SpoolScannerProtocol)?
 
@@ -156,27 +157,41 @@ final class SpoolInventoryViewModel {
         searchText = ""
     }
 
-    func loadSpools() async {
+    func loadSpools(revealing spoolId: Int? = nil) async {
         guard let spoolService else {
             errorMessage = "Spool service not available"
             return
         }
 
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         errorMessage = nil
+        defer {
+            if generation == loadGeneration { isLoading = false }
+        }
 
         do {
             let result = try await spoolService.listSpools(limit: 200, offset: 0)
-            spools = result.items
+            var items = result.items
+            if let spoolId, !items.contains(where: { $0.id == spoolId }),
+               result.totalCount > items.count, let target = try await spoolService.spool(id: spoolId) {
+                items.append(target)
+            }
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            spools = items
         } catch {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             logger.warning("Failed to load spools: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
+            if spoolId != nil { scanError = error.localizedDescription }
         }
 
         if let printerService {
             printerAssignmentsLoaded = false
             do {
                 let printers = try await printerService.list()
+                guard generation == loadGeneration, !Task.isCancelled else { return }
                 printerAssignments = Dictionary(
                     printers.compactMap { printer in
                         guard printer.spoolInfo?.hasActiveSpool == true,
@@ -187,6 +202,7 @@ final class SpoolInventoryViewModel {
                 )
                 printerAssignmentsLoaded = true
             } catch {
+                guard generation == loadGeneration, !Task.isCancelled else { return }
                 printerAssignments = [:]
                 logger.warning("Failed to load printer spool assignments: \(error.localizedDescription)")
             }
@@ -194,7 +210,16 @@ final class SpoolInventoryViewModel {
             printerAssignmentsLoaded = false
         }
 
-        isLoading = false
+        guard let spoolId, errorMessage == nil else { return }
+        guard let target = findSpool(byId: spoolId) else {
+            scanError = "Spool #\(spoolId) not found in inventory."
+            return
+        }
+        if let selectedStatus, !matches(target, status: selectedStatus) { self.selectedStatus = nil }
+        if let selectedMaterial, selectedMaterial != target.material { self.selectedMaterial = nil }
+        if target.hasNfcTag == true { showOnlyMissingNFC = false }
+        if filterSpoolsBySearchMaterialAndNFC([target]).isEmpty { searchText = "" }
+        setHighlight(spoolId: spoolId)
     }
 
     // MARK: - NFC Scanning

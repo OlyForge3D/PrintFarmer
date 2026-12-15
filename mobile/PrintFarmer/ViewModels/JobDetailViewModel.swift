@@ -14,6 +14,7 @@ final class JobDetailViewModel {
 
     let jobId: UUID
     private var jobService: (any JobServiceProtocol)?
+    @ObservationIgnored private var loadGeneration = 0
 
     init(jobId: UUID) {
         self.jobId = jobId
@@ -25,26 +26,29 @@ final class JobDetailViewModel {
 
     func loadJob() async {
         guard let jobService, isViewActive else { return }
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         errorMessage = nil
+        defer {
+            if generation == loadGeneration { isLoading = false }
+        }
 
         do {
             let result = try await jobService.get(id: jobId)
-            guard isViewActive else { return }
+            guard isViewActive, generation == loadGeneration, !Task.isCancelled else { return }
             job = result
         } catch {
-            guard isViewActive else { return }
+            guard isViewActive, generation == loadGeneration, !Task.isCancelled else { return }
+            job = nil
             errorMessage = error.localizedDescription
         }
-
-        guard isViewActive else { return }
-        isLoading = false
     }
 
     // MARK: - Actions
 
     func dispatchJob() async {
-        guard isViewActive else { return }
+        guard isViewActive, !isLoading, !isPerformingAction else { return }
         guard let jobService,
               let reviewedRowVersion = job?.rowVersion,
               !reviewedRowVersion.isEmpty else {
@@ -168,7 +172,7 @@ final class JobDetailViewModel {
     private func performAction(
         _ action: @escaping (any JobServiceProtocol, String) async throws -> Void
     ) async {
-        guard isViewActive else { return }
+        guard isViewActive, !isLoading, !isPerformingAction else { return }
         guard let jobService,
               let reviewedRowVersion = job?.rowVersion,
               !reviewedRowVersion.isEmpty else {

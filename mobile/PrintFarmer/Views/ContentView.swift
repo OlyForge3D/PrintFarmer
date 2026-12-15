@@ -1,6 +1,10 @@
 import SwiftUI
 import OSLog
 
+extension EnvironmentValues {
+    @Entry var isShellTabSelected = true
+}
+
 struct ContentView: View {
     private static let logger = Logger(subsystem: "com.printfarmer.ios", category: "SidebarCounts")
     static let sidebarRowMinimumHeight: CGFloat = 44
@@ -118,6 +122,7 @@ struct ContentView: View {
                                     // for the session, including across cancelled swipes.
                                     if visible || mountedTabs.contains(tab) {
                                         tabContentView(for: tab)
+                                            .environment(\.isShellTabSelected, selected)
                                             .environment(\.scenePhase, !selected && scenePhase == .active ? .inactive : scenePhase)
                                             .opacity(visible ? 1 : 0)
                                             .accessibilityHidden(!selected)
@@ -139,6 +144,11 @@ struct ContentView: View {
                     if router.isAtRoot(router.selectedTab) {
                         compactShellDock
                     }
+                }
+                .onChange(of: router.selectedTab) {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                    )
                 }
             }
         }

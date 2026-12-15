@@ -405,6 +405,79 @@ final class AutoDispatchViewModelTests: XCTestCase {
         }
     }
 
+    func testRetainedTabRefreshCannotBypassReadyOrDismissItsNotice() async throws {
+        var printer = try TestData.decodePrinter()
+        printer.isOnline = true
+        printer.state = "idle"
+        let queued = try queuedJob(printer: printer.id)
+        let service = MockPrinterService()
+        service.printerToReturn = printer
+        let jobs = MockJobService()
+        jobs.queuedJobResponsesToReturn = [queued]
+        jobs.jobToReturn = try priorFailure(printer: printer.id)
+        let status = AutoDispatchStatus(printerId: printer.id, enabled: true, queueDepth: 1,
+                                        state: "PendingReady", nextJobId: jobID, nextJobETag: "before")
+        mockAutoDispatchService.statusToReturn = status
+        mockAutoDispatchService.readyResultToReturn = pendingResult(status: status)
+        let detail = PrinterDetailViewModel(printerId: printer.id)
+        defer { detail.isViewActive = false }
+        detail.configure(printerService: service)
+        detail.configureOperatorServices(jobService: jobs, maintenanceService: MockMaintenanceService())
+        detail.configureAutoDispatch(mockAutoDispatchService)
+        await detail.loadPrinter()
+        await detail.prepareReadyConfirmation()
+
+        let post = AsyncBarrier()
+        defer { post.close() }
+        let submitted = expectation(description: "Ready POST started")
+        mockAutoDispatchService.beforeMarkReady = {
+            submitted.fulfill()
+            await post.arriveAndWait()
+        }
+        let observation = ShiftTaskResultGate<PrintJob>()
+        let observing = expectation(description: "Confirmation read started")
+        jobs.getHandler = { _ in
+            observing.fulfill()
+            return try await observation.wait()
+        }
+        let ready = Task { await detail.markPrinterReady() }
+        await fulfillment(of: [submitted], timeout: 3)
+        detail.refreshAfterTabReturn()
+        await detail.waitForCanonicalLoadToBecomeIdle()
+        XCTAssertTrue(detail.isSubmittingReady)
+        await detail.startNextJob(queued)
+        XCTAssertNil(jobs.dispatchCalledWith)
+
+        post.release()
+        await fulfillment(of: [observing], timeout: 6)
+        let pending = try XCTUnwrap(detail.readyFollowUp.pendingMessage)
+        detail.refreshAfterTabReturn()
+        await detail.waitForCanonicalLoadToBecomeIdle()
+        XCTAssertEqual(detail.readyFollowUp.pendingMessage, pending)
+        XCTAssertTrue(detail.readyBlocksStart)
+        await detail.startNextJob(queued)
+        XCTAssertNil(jobs.dispatchCalledWith)
+
+        jobs.errorToThrow = NetworkError.timeout
+        let rejected = try observedJob(printer: printer.id, outcome: "Rejected", status: "Assigned")
+        await observation.succeed(rejected)
+        await ready.value
+        let warning = try XCTUnwrap(detail.readyFollowUp.warning)
+        detail.refreshAfterTabReturn()
+        await detail.waitForCanonicalLoadToBecomeIdle()
+        XCTAssertTrue(detail.readyBlocksStart)
+        XCTAssertTrue(detail.queueNeedsRefresh)
+        await detail.startNextJob(queued)
+        XCTAssertNil(jobs.dispatchCalledWith)
+        jobs.errorToThrow = nil
+        detail.refreshAfterTabReturn()
+        await detail.waitForCanonicalLoadToBecomeIdle()
+        XCTAssertFalse(detail.readyBlocksStart)
+        XCTAssertFalse(detail.queueNeedsRefresh)
+        XCTAssertEqual(detail.readyFollowUp.warning, warning)
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 1)
+    }
+
     func testRefreshWhileInterruptedReadyPostIsOutstandingCannotReleaseStart() async throws {
         let printer = try TestData.decodePrinter()
         let service = MockPrinterService()

@@ -52,6 +52,7 @@ struct PrinterDetailView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isShellTabSelected) private var isShellTabSelected
     @State private var viewModel: PrinterDetailViewModel
     @State private var coverageViewModel: PrinterFilamentCoverageViewModel
     @State private var spoolLookup = PrinterDetailSpoolLookup()
@@ -237,6 +238,10 @@ struct PrinterDetailView: View {
             }
             .onChange(of: viewModel.currentJobThumbnailUrl) { _, path in
                 if cameraSelectionForPath != path { cameraSelectionForPath = nil }
+            }
+            .onChange(of: isShellTabSelected) { _, selected in
+                guard selected, viewModel.isViewActive else { return }
+                viewModel.refreshAfterTabReturn()
             }
             .onChange(of: scenePhase) { _, newPhase in
                 handleScenePhaseChange(newPhase)
@@ -1368,7 +1373,7 @@ struct PrinterDetailView: View {
             .tint(Color.pfSuccess)
             .disabled(!printer.isOnline || !viewModel.isIdle
                       || viewModel.isDispatching || viewModel.isPerformingAction
-                      || viewModel.readyBlocksStart
+                      || viewModel.readyBlocksStart || viewModel.queueNeedsRefresh
                       || viewModel.isShowingCachedPrinter
                       || job.job.rowVersion?.isEmpty != false)
             .disabled(!(authViewModel.currentUser?.permissions.contains("queue:start") == true

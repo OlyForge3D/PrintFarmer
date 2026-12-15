@@ -25,6 +25,7 @@ final class AppRouter {
     var sidebarVisibility: NavigationSplitViewVisibility = .automatic
     var pendingNFCReadyPrinterId: UUID?
     var pendingSpoolHighlightId: Int?
+    private(set) var spoolHighlightRevision = 0
     var pendingNeedsAttentionFilter = false
     var pendingFilamentSwap: FilamentSwapDeepLink?
     var pendingExternalScanRequestID: UUID?
@@ -67,6 +68,7 @@ final class AppRouter {
             selectedTab = .filament
             inventoryPath = NavigationPath()
             pendingSpoolHighlightId = id
+            spoolHighlightRevision &+= 1
         case .printerDetail(let id), .printerReady(let id):
             selectedTab = .farm
             printersPath = NavigationPath()

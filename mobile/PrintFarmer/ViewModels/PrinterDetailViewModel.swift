@@ -205,6 +205,7 @@ final class PrinterDetailViewModel {
     /// Next jobs explicitly assigned to this printer (current + queued), capped
     /// downstream to three for the operator queue section.
     var assignedQueue: [QueuedPrintJobResponse] = []
+    private(set) var queueNeedsRefresh = false
     /// Cumulative odometer reading for the maintenance section.
     var printerStatistics: PrinterMaintenanceStatistics?
     /// Upcoming/overdue maintenance tasks scoped to this printer.
@@ -1222,6 +1223,15 @@ final class PrinterDetailViewModel {
         detailSource = .none
     }
 
+    func refreshAfterTabReturn() {
+        guard canLoadPrinter else { return }
+        // The global Queue may have changed while this detail was offscreen.
+        // Only a successful queue read can reauthorize the retained Start row.
+        assignedQueueRequestID = nil
+        queueNeedsRefresh = true
+        requestCanonicalLoad(isRecovery: true)
+    }
+
     func loadPrinter() async {
         guard canLoadPrinter else {
             if isViewActive, printerService == nil {
@@ -1568,6 +1578,7 @@ final class PrinterDetailViewModel {
         failureDetectionStatus = snapshot.failureDetectionStatus
         if let details = snapshot.details { applyPrinterDetails(details) }
         assignedQueue = snapshot.assignedQueue
+        if snapshot.printer.id == printerId, snapshot.queueRefreshed { queueNeedsRefresh = false }
         printerStatistics = snapshot.printerStatistics
         upcomingMaintenance = snapshot.upcomingMaintenance
         history = snapshot.history
@@ -2383,6 +2394,10 @@ final class PrinterDetailViewModel {
         guard !isShowingCachedPrinter else { return }
         guard !isDispatching, !isPerformingAction, !readyBlocksStart else {
             dispatchError = "Wait for the current printer action to finish before starting a job."
+            return
+        }
+        guard !queueNeedsRefresh else {
+            dispatchError = "Refresh the queue and review the new head before starting a job."
             return
         }
         guard isOnline else {

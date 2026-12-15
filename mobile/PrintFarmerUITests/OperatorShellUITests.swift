@@ -100,9 +100,10 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
-        field.typeText("Prusa\n")
+        field.typeText("Prusa")
 
         app.buttons["tab.filament"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         let loaded = app.buttons["inventory.filter.loaded"]
         XCTAssertTrue(loaded.waitForExistence(timeout: 8))
         let rows = app.descendants(matching: .any)
@@ -151,6 +152,24 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         app.buttons["account.destination.settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["settings.navigation"].exists)
+    }
+
+    func testTabletAccountWithFilamentSelectedPassesNativeAudit() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-pf_theme_mode", "dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+        ])
+        app.buttons["sidebar.queue"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["jobList.section.queued"].waitForExistence(timeout: 8))
+        let filament = app.buttons["sidebar.filament"]
+        filament.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["inventory.spool.1"].waitForExistence(timeout: 8))
+        app.buttons["navigation.account"].tap()
+        XCTAssertTrue(app.buttons["account.destination.settings"].waitForExistence(timeout: 8))
+        XCTAssertTrue(filament.isSelected)
+        try app.performAccessibilityAudit(for: .all)
     }
 
     func testSettingsRespondToLiveTextSizeChangesInLightAppearance() throws {

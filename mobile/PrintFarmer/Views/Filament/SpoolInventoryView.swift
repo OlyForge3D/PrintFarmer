@@ -30,7 +30,7 @@ struct SpoolInventoryView: View {
                         Text(error)
                     } actions: {
                         Button("Retry") {
-                            let task = Task { await viewModel.loadSpools() }
+                            let task = Task { await reloadInventory() }
                             activeTasks.append(task)
                         }
                     }
@@ -78,7 +78,7 @@ struct SpoolInventoryView: View {
             #endif
             .rootNavigationChrome(for: .filament)
             .refreshable {
-                await viewModel.loadSpools()
+                await reloadInventory()
             }
             .navigationDestination(for: AppDestination.self) { destination in
                 destinationView(for: destination)
@@ -103,14 +103,14 @@ struct SpoolInventoryView: View {
             .iPadFullScreenSheet(isPresented: $showAddSpool) {
                 AddSpoolView()
                     .onDisappear {
-                        let task = Task { await viewModel.loadSpools() }
+                        let task = Task { await reloadInventory() }
                         activeTasks.append(task)
                     }
             }
             .iPadFullScreenSheet(isPresented: $showBarcodeIntake) {
                 BarcodeIntakeView()
                     .onDisappear {
-                        let task = Task { await viewModel.loadSpools() }
+                        let task = Task { await reloadInventory() }
                         activeTasks.append(task)
                     }
             }
@@ -118,7 +118,7 @@ struct SpoolInventoryView: View {
                 if let data = viewModel.scannedSpoolData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {
-                            let task = Task { await viewModel.loadSpools() }
+                            let task = Task { await reloadInventory() }
                             activeTasks.append(task)
                         }
                 }
@@ -137,7 +137,8 @@ struct SpoolInventoryView: View {
                     await viewModel.writeNFCTag(for: target.spool)
                 }
             }
-            .task {
+            .task(id: router.selectedTab == .filament ? router.spoolHighlightRevision : nil) {
+                guard router.selectedTab == .filament else { return }
                 viewModel.configure(spoolService: services.spoolService)
                 viewModel.configure(printerService: services.printerService)
                 #if canImport(UIKit)
@@ -145,24 +146,24 @@ struct SpoolInventoryView: View {
                     viewModel.configureNFC(scanner: nfc)
                 }
                 #endif
-                await viewModel.loadSpools()
-                if let spoolId = router.pendingSpoolHighlightId {
-                    router.pendingSpoolHighlightId = nil
-                    viewModel.setHighlight(spoolId: spoolId)
-                }
+                await reloadInventory()
             }
             .onAppear { viewModel.isViewActive = true }
-            .onChange(of: router.pendingSpoolHighlightId) { _, spoolId in
-                guard let spoolId else { return }
-                router.pendingSpoolHighlightId = nil
-                viewModel.setHighlight(spoolId: spoolId)
-            }
             .onDisappear {
                 viewModel.isViewActive = false
                 viewModel.invalidateHighlightOwnership()
                 activeTasks.forEach { $0.cancel() }
             }
         }
+    }
+
+    private func reloadInventory() async {
+        guard router.selectedTab == .filament, !Task.isCancelled else { return }
+        let revision = router.spoolHighlightRevision
+        await viewModel.loadSpools(revealing: router.pendingSpoolHighlightId)
+        guard !Task.isCancelled, !viewModel.isLoading, router.selectedTab == .filament,
+              revision == router.spoolHighlightRevision else { return }
+        router.pendingSpoolHighlightId = nil
     }
 
     private var inventoryFilters: some View {
@@ -376,12 +377,12 @@ struct SpoolInventoryView: View {
                 .scrollContentBackground(.hidden)
                 .accessibilityIdentifier("inventory.spoolList")
             }
-            .onChange(of: viewModel.highlightedSpoolId) { _, newId in
+            .onChange(of: viewModel.highlightGeneration, initial: true) {
                 // Scroll animation only. Highlight expiry is owned synchronously
                 // by the view model inside `setHighlight`, so no expiry task is
                 // spawned here — this avoids the assignment-to-authority gap
                 // that previously let a stale timer clear a newer highlight.
-                if let newId {
+                if let newId = viewModel.highlightedSpoolId {
                     withAnimation {
                         proxy.scrollTo(newId, anchor: .center)
                     }
