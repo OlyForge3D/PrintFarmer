@@ -22,7 +22,8 @@ even if the host hasn't changed. A disabled or unreachable relay doesn't
 block the save. When the stream changes, a failed registration clears the
 old relay snapshot so the preview cannot show the previous host. An
 independent snapshot URL is preserved. Once go2rtc is available, submit
-the same host again to restore the relay preview.
+the same host again to restore the relay preview. If the printer revision
+or camera link changed during the edit, reload the printer before retrying.
 
 ## RTSP relay (go2rtc)
 
@@ -41,8 +42,9 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   keep or supply an independent snapshot URL, or replace the stream.
   Otherwise the edit is rejected before the relay changes.
 - The API serializes edits to the same camera within one server process.
-  If saving fails after registration, PrintFarmer attempts to restore the
-  previous source before the next edit and logs unconfirmed rollbacks.
+  If saving fails after a registration attempt, even when the relay's
+  response was lost, PrintFarmer tries to restore the previous source
+  before the next edit and logs unconfirmed rollbacks.
 - Replacing an RTSP stream with an HTTP(S) one removes it from the relay and clears the snapshot URL
   the relay had supplied. If go2rtc cannot confirm a removal (including when the camera is deleted),
   PrintFarmer logs a warning and carries on; the source may then stay registered until go2rtc restarts.

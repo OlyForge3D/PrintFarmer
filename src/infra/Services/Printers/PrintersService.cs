@@ -6874,13 +6874,22 @@ public class PrintersService(
         string trimmedIp = buddyCameraIp.Trim();
         Domain.Camera? existing = printer.Cameras.FirstOrDefault(PrinterCameraSynchronizer.IsBuddyCamera);
         using IDisposable? write = existing is null ? null : await CameraRelayWrites.Gate.AcquireAsync(existing.Id, ct);
+
+        // Even a same-host retry can change only the camera. Include the bound printer
+        // revision in the same database save so a stale split-query read cannot win.
+        var revision = _db.Entry(printer).Property(p => p.Revision);
+        revision.IsModified = true;
         if (existing is not null)
         {
             // The printer edit loaded its cameras before taking the relay gate.
             string? loadedStream = existing.StreamUrl;
             var entry = _db.Entry(existing);
             await entry.ReloadAsync(ct);
-            if (entry.State == EntityState.Detached || existing.StreamUrl != loadedStream || !PrinterCameraSynchronizer.IsBuddyCamera(existing))
+            if (entry.State == EntityState.Detached || existing.StreamUrl != loadedStream ||
+                !PrinterCameraSynchronizer.IsBuddyCamera(existing) ||
+                !await _db.Set<CameraPrinter>().AnyAsync(
+                    link => link.CameraId == existing.Id && link.PrinterId == printer.Id && link.Printer.Revision == revision.OriginalValue,
+                    ct))
             {
                 throw new DbUpdateConcurrencyException("The Buddy camera changed during the printer edit.");
             }
@@ -6933,7 +6942,8 @@ public class PrintersService(
         }
 
         // A stored frame URL does not prove that the relay still has its in-memory registration.
-        string? snapshot = await _go2RtcService.AddStreamAsync(camera.Id, rtspUrl, ct);
+        RelayRegistration registration = await _go2RtcService.AddStreamAsync(camera.Id, rtspUrl, ct);
+        string? snapshot = registration.SnapshotUrl;
         if ((snapshot is not null || changed) &&
             (!camera.HasConfiguredSnapshot() || Go2RtcService.IsRelaySnapshotUrl(camera.SnapshotUrl, camera.Id)))
         {
@@ -6941,7 +6951,7 @@ public class PrintersService(
             camera.SnapshotUrl = snapshot;
         }
 
-        RelayUndo? undo = changed && snapshot is not null ? new RelayUndo(_go2RtcService, camera.Id, previousStream) : null;
+        RelayUndo? undo = changed && registration.Attempted ? new RelayUndo(_go2RtcService, camera.Id, previousStream) : null;
         await _unitOfWork.SaveWithRelayUndoAsync(undo, _logger, ct);
         _logger.LogInformation("[BuddyCamera] Saved Buddy camera {CameraId} for printer {PrinterId}", camera.Id, printer.Id);
     }

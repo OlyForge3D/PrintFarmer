@@ -4,6 +4,7 @@ using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Cameras;
+using Farm.Infrastructure.Services.Printers;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,6 +32,7 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
         _factory.Relay.Available = false;
         _factory.Relay.Sources.Clear();
         _factory.Relay.AfterRegistration = null;
+        _factory.Relay.LoseNextResponse = false;
         await _factory.ResetDataAsync();
         _client = await _factory.CreateAdminClientAsync();
     }
@@ -595,8 +597,11 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
         _factory.Relay.Sources[camera.Id].Should().Be("rtsp://new.example:554/live");
     }
 
-    [Fact]
-    public async Task UpdatePrinter_RevisionConflictAfterBuddyRegistration_RestoresCommittedSource()
+    [Theory]
+    [InlineData("rejected.example", false)]
+    [InlineData("rejected.example", true)]
+    [InlineData("old.example", false)]
+    public async Task UpdatePrinter_RevisionConflictAfterBuddyRegistration_RestoresCommittedSource(string host, bool loseResponse)
     {
         Guid printerId = await SeedPrinterAsync();
         BuddyRelay relay = _factory.Relay;
@@ -604,6 +609,7 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
         using HttpResponseMessage setup = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "old.example"));
         setup.EnsureSuccessStatusCode();
         Guid cameraId = relay.Sources.Single().Key;
+        relay.LoseNextResponse = loseResponse;
         relay.AfterRegistration = async () =>
         {
             await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
@@ -612,13 +618,89 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
                 .ExecuteUpdateAsync(set => set.SetProperty(p => p.Revision, p => p.Revision + 1));
         };
 
-        using HttpResponseMessage response = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "rejected.example"));
+        using HttpResponseMessage response = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: host));
 
         response.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
+        (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("printer_revision_conflict");
         await using AsyncServiceScope verify = _factory.Services.CreateAsyncScope();
         Camera saved = await verify.ServiceProvider.GetRequiredService<AppDbContext>().Cameras.SingleAsync(c => c.Id == cameraId);
         saved.StreamUrl.Should().Be("rtsp://old.example:554/live");
         relay.Sources[cameraId].Should().Be(saved.StreamUrl);
+    }
+
+    [Fact]
+    public async Task SaveWithBuddyCameraAsync_StalePrinterAndFreshCamera_RejectsRetryOfPreviousHost()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        BuddyRelay relay = _factory.Relay;
+        relay.Available = true;
+        using HttpResponseMessage setup = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "old.example"));
+        setup.EnsureSuccessStatusCode();
+        Guid cameraId = relay.Sources.Single().Key;
+        await using AsyncServiceScope pending = _factory.Services.CreateAsyncScope();
+        AppDbContext db = pending.ServiceProvider.GetRequiredService<AppDbContext>();
+        Printer printer = await db.Printers.SingleAsync(p => p.Id == printerId);
+
+        // A second writer commits between the printer and camera parts of the tracked split query.
+        using HttpResponseMessage update = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "new.example"));
+        update.EnsureSuccessStatusCode();
+        await db.Entry(printer).Collection(p => p.Cameras).LoadAsync();
+        IPrintersService service = pending.ServiceProvider.GetRequiredService<IPrintersService>();
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
+            service.SaveWithBuddyCameraAsync(printer, "old.example", CancellationToken.None));
+
+        (await db.Printers.AsNoTracking().SingleAsync(p => p.Id == printerId)).BuddyCameraIp.Should().Be("new.example");
+        Camera saved = await db.Cameras.AsNoTracking().SingleAsync(c => c.Id == cameraId);
+        saved.StreamUrl.Should().Be("rtsp://new.example:554/live");
+        relay.Sources[cameraId].Should().Be(saved.StreamUrl);
+    }
+
+    [Fact]
+    public async Task SaveWithBuddyCameraAsync_ReassignedCamera_RejectsStalePrinterEdit()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid other = await SeedPrinterAsync();
+        BuddyRelay relay = _factory.Relay;
+        relay.Available = true;
+        using HttpResponseMessage setup = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "old.example"));
+        setup.EnsureSuccessStatusCode();
+        Guid cameraId = relay.Sources.Single().Key;
+        await using AsyncServiceScope pending = _factory.Services.CreateAsyncScope();
+        IPrintersService service = pending.ServiceProvider.GetRequiredService<IPrintersService>();
+        Printer printer = (await service.FindByIdForTemplateUpdateAsync(printerId, CancellationToken.None))!;
+        using HttpResponseMessage move = await _client!.PutAsJsonAsync($"/api/cameras/{cameraId}", new { printerIds = new[] { other } });
+        move.EnsureSuccessStatusCode();
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
+            service.SaveWithBuddyCameraAsync(printer, "rejected.example", CancellationToken.None));
+
+        AppDbContext db = pending.ServiceProvider.GetRequiredService<AppDbContext>();
+        Camera saved = await db.Cameras.AsNoTracking().Include(c => c.PrinterLinks).SingleAsync(c => c.Id == cameraId);
+        saved.PrinterLinks.Should().ContainSingle().Which.PrinterId.Should().Be(other);
+        saved.StreamUrl.Should().Be("rtsp://old.example:554/live");
+        relay.Sources[cameraId].Should().Be(saved.StreamUrl);
+    }
+
+    [Fact]
+    public async Task SaveWithBuddyCameraAsync_CancelledAfterLostResponse_RestoresPreviousSource()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        BuddyRelay relay = _factory.Relay;
+        relay.Available = true;
+        using HttpResponseMessage setup = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "old.example"));
+        setup.EnsureSuccessStatusCode();
+        Guid cameraId = relay.Sources.Single().Key;
+        await using AsyncServiceScope pending = _factory.Services.CreateAsyncScope();
+        IPrintersService service = pending.ServiceProvider.GetRequiredService<IPrintersService>();
+        Printer printer = (await service.FindByIdForTemplateUpdateAsync(printerId, CancellationToken.None))!;
+        using var cancel = new CancellationTokenSource();
+        relay.LoseNextResponse = true;
+        relay.AfterRegistration = cancel.CancelAsync;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.SaveWithBuddyCameraAsync(printer, "rejected.example", cancel.Token));
+
+        relay.Sources[cameraId].Should().Be("rtsp://old.example:554/live");
     }
 
     public sealed class BuddyFactory : CustomWebApplicationFactory
@@ -642,15 +724,16 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
         internal static readonly byte[] Frame = [0xff, 0xd8, 0xff, 0xd9];
         internal Dictionary<Guid, string> Sources { get; } = [];
         internal bool Available { get; set; }
+        internal bool LoseNextResponse { get; set; }
         internal Func<Task>? AfterRegistration { get; set; }
         public bool IsEnabled => true;
         public string GetSnapshotUrl(Guid cameraId) => $"http://192.0.2.8:1984/api/frame.jpeg?src={cameraId}";
 
-        public async Task<string?> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct)
+        public async Task<RelayRegistration> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct)
         {
-            if (!Available)
+            if (!Available || ct.IsCancellationRequested)
             {
-                return null;
+                return new(false, null);
             }
 
             Sources[cameraId] = rtspUrl;
@@ -660,7 +743,13 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
                 await callback();
             }
 
-            return GetSnapshotUrl(cameraId);
+            if (LoseNextResponse)
+            {
+                LoseNextResponse = false;
+                return new(true, null);
+            }
+
+            return new(true, GetSnapshotUrl(cameraId));
         }
 
         public Task<bool> RemoveStreamAsync(Guid cameraId, CancellationToken ct) =>

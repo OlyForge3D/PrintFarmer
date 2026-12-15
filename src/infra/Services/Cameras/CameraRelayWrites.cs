@@ -3,7 +3,31 @@ using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Cameras;
 
-internal sealed record RelayUndo(IGo2RtcService Relay, Guid CameraId, string? PreviousRtspUrl);
+internal sealed record RelayUndo(IGo2RtcService Relay, Guid CameraId, string? PreviousRtspUrl)
+{
+    internal async Task RestoreAsync(ILogger logger)
+    {
+        // A lost response or cancelled request can leave the new stream registered.
+        try
+        {
+            if (PreviousRtspUrl is null)
+            {
+                if (!await Relay.RemoveStreamAsync(CameraId, CancellationToken.None))
+                {
+                    logger.LogWarning("go2rtc did not confirm rollback removal of camera {CameraId}; its source may remain registered until go2rtc restarts", CameraId);
+                }
+            }
+            else if ((await Relay.AddStreamAsync(CameraId, PreviousRtspUrl, CancellationToken.None)).SnapshotUrl is null)
+            {
+                logger.LogWarning("go2rtc could not restore the previous stream for camera {CameraId}", CameraId);
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            logger.LogWarning(ex, "go2rtc rollback failed for camera {CameraId}", CameraId);
+        }
+    }
+}
 
 /// <summary>Coordinates the camera editor and Buddy printer saves that share a go2rtc stream name.</summary>
 internal static class CameraRelayWrites
@@ -20,19 +44,7 @@ internal static class CameraRelayWrites
         }
         catch when (undo is not null)
         {
-            // The request may already be cancelled, which is often why the save failed.
-            if (undo.PreviousRtspUrl is null)
-            {
-                if (!await undo.Relay.RemoveStreamAsync(undo.CameraId, CancellationToken.None))
-                {
-                    logger.LogWarning("go2rtc did not confirm rollback removal of camera {CameraId}; its source may remain registered until go2rtc restarts", undo.CameraId);
-                }
-            }
-            else if (await undo.Relay.AddStreamAsync(undo.CameraId, undo.PreviousRtspUrl, CancellationToken.None) is null)
-            {
-                logger.LogWarning("go2rtc could not restore the previous stream for camera {CameraId} after a failed save", undo.CameraId);
-            }
-
+            await undo.RestoreAsync(logger);
             throw;
         }
     }

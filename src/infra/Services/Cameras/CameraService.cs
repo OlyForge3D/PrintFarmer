@@ -92,9 +92,18 @@ public class CameraService : ICameraService
             return null;
         }
 
-        string? snapshotUrl = await _go2RtcService.AddStreamAsync(camera.Id, camera.StreamUrl!, ct);
-        if (snapshotUrl is null)
+        RelayRegistration registration = await _go2RtcService.AddStreamAsync(camera.Id, camera.StreamUrl!, ct);
+        RelayUndo? undo = changed && registration.Attempted
+            ? new RelayUndo(_go2RtcService, camera.Id, IsRtsp(previousStreamUrl) ? previousStreamUrl : null)
+            : null;
+        if (registration.SnapshotUrl is null)
         {
+            if (undo is not null)
+            {
+                await undo.RestoreAsync(_logger);
+            }
+
+            ct.ThrowIfCancellationRequested();
             if (changed)
             {
                 throw new CameraRelayException("The go2rtc relay could not register this RTSP stream.");
@@ -106,10 +115,10 @@ public class CameraService : ICameraService
 
         if (!camera.HasConfiguredSnapshot() || Go2RtcService.IsRelaySnapshotUrl(camera.SnapshotUrl, camera.Id))
         {
-            camera.SnapshotUrl = snapshotUrl;
+            camera.SnapshotUrl = registration.SnapshotUrl;
         }
 
-        return changed ? new RelayUndo(_go2RtcService, camera.Id, IsRtsp(previousStreamUrl) ? previousStreamUrl : null) : null;
+        return undo;
     }
 
     private async Task<Camera?> FindForWriteAsync(Guid id, CancellationToken ct)
@@ -306,6 +315,10 @@ public class CameraService : ICameraService
         try
         {
             using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(id, ct);
+
+            // Forms round-trip scalar fields even on a rename. Don't replay unchanged values
+            // over a competing edit when refreshing the source used for relay rollback.
+            Camera? loaded = (Camera?)_db.Cameras.Local.FindEntry(id)?.OriginalValues.ToObject();
             Camera? camera = await FindForWriteAsync(id, ct);
             if (camera == null)
             {
@@ -315,20 +328,21 @@ public class CameraService : ICameraService
             string? previousStreamUrl = camera.StreamUrl;
             string? stream = dto.StreamUrl is null ? previousStreamUrl : CameraContractClassifier.NormalizeTarget(dto.StreamUrl);
             string? snapshot = dto.SnapshotUrl is null ? camera.SnapshotUrl : CameraContractClassifier.NormalizeTarget(dto.SnapshotUrl);
-            if (IsRtsp(previousStreamUrl) && !IsRtsp(stream) && Go2RtcService.IsRelaySnapshotUrl(snapshot, id))
+            bool editingEndpoints = dto.StreamUrl is not null || dto.SnapshotUrl is not null;
+            if (editingEndpoints && !IsRtsp(stream) && Go2RtcService.IsRelaySnapshotUrl(snapshot, id))
             {
-                // An omitted or round-tripped relay frame depends on the stream being removed.
+                // A stale frame may outlive an earlier switch from RTSP to HTTP.
                 snapshot = null;
             }
 
-            if ((dto.StreamUrl is not null || dto.SnapshotUrl is not null) &&
-                string.IsNullOrWhiteSpace(stream) && string.IsNullOrWhiteSpace(snapshot))
+            if (editingEndpoints && string.IsNullOrWhiteSpace(stream) && string.IsNullOrWhiteSpace(snapshot))
             {
                 throw new CameraRelayException("Provide a stream URL or an independent snapshot URL.");
             }
 
             // Check for duplicate name if name is being changed
             if (!string.IsNullOrWhiteSpace(dto.Name) &&
+                dto.Name.Trim() != loaded?.Name &&
                 !dto.Name.Equals(camera.Name, StringComparison.OrdinalIgnoreCase))
             {
                 if (await ExistsByNameAsync(dto.Name, ct))
@@ -339,7 +353,7 @@ public class CameraService : ICameraService
                 camera.Name = dto.Name.Trim();
             }
 
-            if (dto.Description != null)
+            if (dto.Description is not null && (loaded is null || dto.Description.Trim() != (loaded.Description ?? string.Empty)))
             {
                 camera.Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim();
             }
@@ -347,27 +361,27 @@ public class CameraService : ICameraService
             camera.StreamUrl = stream;
             camera.SnapshotUrl = snapshot;
 
-            if (dto.IsEnabled.HasValue)
+            if (dto.IsEnabled.HasValue && dto.IsEnabled != loaded?.IsEnabled)
             {
                 camera.IsEnabled = dto.IsEnabled.Value;
             }
 
-            if (dto.SortOrder.HasValue)
+            if (dto.SortOrder.HasValue && dto.SortOrder != loaded?.SortOrder)
             {
                 camera.SortOrder = dto.SortOrder.Value;
             }
 
-            if (dto.Location != null)
+            if (dto.Location is not null && (loaded is null || dto.Location.Trim() != (loaded.Location ?? string.Empty)))
             {
                 camera.Location = string.IsNullOrWhiteSpace(dto.Location) ? null : dto.Location.Trim();
             }
 
-            if (dto.Source.HasValue)
+            if (dto.Source.HasValue && dto.Source != loaded?.Source)
             {
                 camera.Source = dto.Source.Value;
             }
 
-            if (dto.CameraType.HasValue)
+            if (dto.CameraType.HasValue && dto.CameraType != loaded?.CameraType)
             {
                 camera.CameraType = dto.CameraType.Value;
             }
@@ -390,7 +404,8 @@ public class CameraService : ICameraService
                 await ApplyPrinterLinksAsync(camera, [printer.Id], dto.IsPrimary == true, preservedPrinterIds, ct);
             }
 
-            await ApplyLocationRuleAsync(camera, dto.LocationId, dto.ClearLocationId == true, previousEffectiveLocationId, ct);
+            Guid? locationId = dto.LocationId == loaded?.LocationId ? null : dto.LocationId;
+            await ApplyLocationRuleAsync(camera, locationId, dto.ClearLocationId == true, previousEffectiveLocationId, ct);
 
             // Last step that can reject the save, so a rejected save never touches the relay.
             RelayUndo? relayUndo = await ApplyRelayAsync(camera, previousStreamUrl, ct);
@@ -476,7 +491,8 @@ public class CameraService : ICameraService
 
         try
         {
-            Camera? camera = await FindByIdAsync(id, ct);
+            using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(id, ct);
+            Camera? camera = await FindForWriteAsync(id, ct);
             if (camera == null)
             {
                 return null;
@@ -647,6 +663,7 @@ public class CameraService : ICameraService
     /// <inheritdoc />
     public async Task<CameraDto?> LinkToPrinterAsync(Guid cameraId, Guid printerId, bool? isPrimary, CancellationToken ct)
     {
+        using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(cameraId, ct);
         Camera? camera = await FindByIdAsync(cameraId, ct);
         if (camera is null)
         {
@@ -693,6 +710,7 @@ public class CameraService : ICameraService
     /// <inheritdoc />
     public async Task<CameraPrinterRemovalResult> UnlinkFromPrinterAsync(Guid cameraId, Guid printerId, CancellationToken ct)
     {
+        using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(cameraId, ct);
         Camera? camera = await FindByIdAsync(cameraId, ct);
         if (camera is null)
         {
@@ -713,6 +731,7 @@ public class CameraService : ICameraService
     /// <inheritdoc />
     public async Task<CameraPrinterRemovalResult> RemoveFromPrinterAsync(Guid printerId, Guid cameraId, CancellationToken ct)
     {
+        using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(cameraId, ct);
         Camera? camera = await FindByIdAsync(cameraId, ct);
         if (camera is null)
         {
