@@ -170,8 +170,11 @@ function trustedBlob(root, commit, file) {
   return readGit(root, ['cat-file', 'blob', match[2]]);
 }
 
-export function runCountRatchet({ root = repositoryRoot, trustedBase, head } = {}) {
+export function runCountRatchet({ root = repositoryRoot, trustedBase, head, provenanceBase } = {}) {
   if (!sha(trustedBase) || !sha(head)) throw new Error('Trusted base and head must be full immutable commit SHAs.');
+  if (provenanceBase !== undefined && !sha(provenanceBase)) {
+    throw new Error('Provenance base must be a full immutable commit SHA.');
+  }
   if (readGit(root, ['rev-parse', 'HEAD']).toString().trim() !== trustedBase) {
     throw new Error('Executing checkout is not the requested trusted base.');
   }
@@ -179,7 +182,9 @@ export function runCountRatchet({ root = repositoryRoot, trustedBase, head } = {
   const approved = parseJson(bytes, 'approved baseline');
   const policy = parseJson(trustedBlob(root, trustedBase, allowancePath), 'trusted-base allowance');
   validateAllowance(policy, bytes, approved);
-  assertReachableProvenance(root, approved, trustedBase);
+  // Opt-in: only the squash-merged canonical line (development) must contain the pin.
+  // Squash promotions to other lines (main) legitimately carry a development pin.
+  if (provenanceBase !== undefined) assertReachableProvenance(root, approved, provenanceBase);
   const tooling = baselineToolingFiles(root);
   if (JSON.stringify(approved.provenance.tooling.files.map(file => file.file)) !== JSON.stringify(tooling)) {
     throw new Error('Invalid baseline tooling enumeration/provenance.');

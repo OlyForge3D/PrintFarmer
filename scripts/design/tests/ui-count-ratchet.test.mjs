@@ -162,8 +162,18 @@ test('committed repository baseline and allowance match their pinned tooling', (
   }
 });
 
-test('a baseline pinned to an orphaned or missing commit fails before reproduction', t => {
+test('provenance base rejects orphaned or missing pins while squash promotions still reproduce', t => {
   const f = fixture(t);
+  // A squash promotion onto a line without development history (as on main) keeps its pin.
+  const promoted = f.git(['commit-tree', `${f.base}^{tree}`, '-m', 'Squash promotion']);
+  f.git(['checkout', '--quiet', '--detach', promoted]);
+  assert.equal(runCountRatchet({ root: f.directory, trustedBase: promoted, head: promoted }).status, 'pass');
+  assert.throws(() => runCountRatchet({ root: f.directory, trustedBase: promoted, head: promoted,
+    provenanceBase: promoted }), /is not an ancestor of/);
+  assert.throws(() => runCountRatchet({ root: f.directory, trustedBase: promoted, head: promoted,
+    provenanceBase: 'development' }), /Provenance base must be a full immutable/);
+  f.git(['checkout', '--quiet', '--detach', f.base]);
+
   const orphan = f.git(['commit-tree', `${f.source}^{tree}`, '-m', 'Pre-squash orphan']);
   const orphanBytes = serializeBaseline(runBaseline({ root: f.directory, commit: orphan }));
   for (const bytes of [orphanBytes, orphanBytes.replaceAll(orphan, 'a'.repeat(40))]) {
@@ -172,7 +182,7 @@ test('a baseline pinned to an orphaned or missing commit fails before reproducti
       [allowancePath]: JSON.stringify({ ...f.policy, baselineSha256: hash(bytes) }),
     });
     f.git(['checkout', '--quiet', '--detach', head]);
-    assert.throws(() => runCountRatchet({ root: f.directory, trustedBase: head, head }),
+    assert.throws(() => runCountRatchet({ root: f.directory, trustedBase: head, head, provenanceBase: f.base }),
       /inspectedCommit [a-f0-9]{40} is not an ancestor of [a-f0-9]{40}; .*\(Git snapshot read failed: .+\)/);
     f.git(['checkout', '--quiet', '--detach', f.base]);
   }
