@@ -41,7 +41,7 @@ struct ContentView: View {
                                             .font(.system(size: 18, weight: .semibold))
                                             .frame(width: 24)
                                         Text(tab.title)
-                                            .font(.subheadline)
+                                            .font(.subheadline.weight(router.selectedTab == tab ? .semibold : .regular))
                                             .fixedSize(horizontal: false, vertical: true)
                                             .frame(minHeight: Self.sidebarRowMinimumHeight, alignment: .leading)
                                         Spacer(minLength: 8)
@@ -79,7 +79,7 @@ struct ContentView: View {
                                     .foregroundStyle(Color.pfTextPrimary)
                                 if !dynamicTypeSize.isAccessibilitySize {
                                     Text("& servers")
-                                        .font(.caption)
+                                        .font(.subheadline)
                                         .foregroundStyle(Color.pfTextSecondary)
                                 }
                                 Spacer()
@@ -102,19 +102,31 @@ struct ContentView: View {
                 }
                 .navigationSplitViewStyle(.balanced)
             } else {
-                TabView(selection: $router.selectedTab) {
-                    ForEach(AppTab.allCases, id: \.self) { tab in
-                        tabContentView(for: tab)
-                            .tabItem {
-                                Label(tab.title, systemImage: tab.systemImage)
+                // A page-style TabView around the navigation stacks stops
+                // forwarding live Dynamic Type changes to their destinations.
+                VStack(spacing: 0) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 0) {
+                            ForEach(AppTab.allCases, id: \.self) { tab in
+                                GeometryReader { page in
+                                    // Also mount the incoming page during a swipe, but
+                                    // never leave a second offscreen navigation tree.
+                                    let x = page.frame(in: .scrollView(axis: .horizontal)).minX
+                                    if tab == router.selectedTab || abs(x) < page.size.width {
+                                        tabContentView(for: tab)
+                                    }
+                                }
+                                .containerRelativeFrame(.horizontal)
+                                .id(tab)
                             }
-                            .tag(tab)
-                            .badge(tab == .farm ? router.pendingReadyCount : 0)
+                        }
+                        .scrollTargetLayout()
                     }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .toolbar(.hidden, for: .tabBar)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    .scrollTargetBehavior(.paging)
+                    .scrollPosition(id: Binding<AppTab?>(
+                        get: { router.selectedTab },
+                        set: { if let tab = $0 { router.selectedTab = tab } }
+                    ), anchor: .center)
                     if router.isAtRoot(router.selectedTab) {
                         compactShellDock
                     }
@@ -238,6 +250,7 @@ struct ContentView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .badge(tab == .farm ? router.pendingReadyCount : 0)
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(router.selectedTab == tab ? .isSelected : [])
                 .accessibilityIdentifier(tab.tabAccessibilityIdentifier)

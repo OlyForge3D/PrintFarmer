@@ -21,6 +21,13 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   `queue:start` or administrator access. Saving Z-offset calibration and
   starting queued jobs still require their existing permissions.
 
+- **Text size and visibility (#4075, #4076, #4077)** — Printer controls
+  and account screens respond to text-size changes without relaunching.
+  On iPhone, the camera header, queue and spool rows use less vertical
+  space at standard text sizes. On iPad, the queued count and Settings
+  caption use larger type. Offline Farm cards now keep their last confirmed
+  values until the live fleet loads.
+
 - **Unknown scan filament selection (#3783)** — Choose an existing filament
   through alphabetically sorted material, matching vendor, and matching
   filament name, rather than a flat list. Changing an earlier selection clears

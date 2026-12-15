@@ -356,7 +356,8 @@ struct SpoolInventoryView: View {
                     inventoryActions
                 }
                 .padding(.horizontal)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, horizontalSizeClass == .compact && dynamicTypeSize <= .large ? 7 : 8)
 
                 List {
                     ForEach(viewModel.filteredSpools) { spool in
@@ -465,6 +466,7 @@ struct SpoolInventoryRowView: View {
     var assignedPrinterName: String? = nil
     var assignmentsLoaded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var weightPercent: Double? {
         guard let remaining = spool.remainingWeightG,
@@ -506,7 +508,7 @@ struct SpoolInventoryRowView: View {
                 }
             }
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, sizeClass == .compact && dynamicTypeSize <= .large ? 3 : 7)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("inventory.spool.\(spool.id)")
         .accessibilityLabel(spoolAccessibilityLabel)

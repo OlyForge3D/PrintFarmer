@@ -99,6 +99,31 @@ final class PrinterDetailHeaderUITests: PrinterDetailPanelsUITests.Issue3259Mock
         XCTAssertFalse(refresh.exists, "Snapshot controls belong to the camera, not to the model")
     }
 
+    func testLandscapeSnapshotKeepsRunActionsAboveStatusPageEdge() {
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "--uitesting-issue3496-camera-snapshot",
+            "-cameraRotation-10000000-0001-0000-0000-000000000001", "0"
+        ])
+        let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        card.tap()
+        let switchMedia = app.buttons["printer.detail.media.switch"]
+        XCTAssertTrue(switchMedia.waitForExistence(timeout: 8))
+        switchMedia.tap()
+        let snapshot = app.images["Printer camera snapshot"]
+        XCTAssertTrue(snapshot.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(snapshot.frame.width, snapshot.frame.height)
+        XCTAssertGreaterThanOrEqual(switchMedia.frame.height, 44)
+        let status = app.descendants(matching: .any)["printer.detail.panel.status"]
+        for action in ["pause", "cancel"] {
+            let button = status.buttons["printer.detail.control.\(action)"]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            XCTAssertTrue(button.isHittable, action)
+            XCTAssertLessThanOrEqual(button.frame.maxY, status.frame.maxY + 1, action)
+        }
+    }
+
     func testUnavailableModelCanBeRetriedOnStatusAtLargestTextSize() {
         app.launchArguments.removeAll {
             $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL"

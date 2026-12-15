@@ -39,8 +39,49 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
             XCTAssertTrue(scan.waitForExistence(timeout: 8))
             XCTAssertGreaterThanOrEqual(scan.frame.height, 44)
             XCTAssertTrue(app.buttons["navigation.account"].waitForExistence(timeout: 8))
+            XCTAssertEqual(app.buttons.matching(identifier: "navigation.account").count, 1)
             XCTAssertFalse(app.buttons["navigation.serverSwitcher"].exists)
         }
+    }
+
+    func testQueueAndInventoryRowsClearScanFooter() {
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"
+        ])
+        let scan = app.buttons["navigation.scan"]
+        shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8).tap()
+        let job = app.buttons["job.row.32590000-0000-0000-0000-000000000106"]
+        XCTAssertTrue(job.waitForExistence(timeout: 8))
+        XCTAssertTrue(job.isHittable)
+        XCTAssertLessThanOrEqual(job.frame.maxY, scan.frame.minY - 8)
+
+        shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8).tap()
+        let rows = app.descendants(matching: .any)
+        let spool = rows["inventory.spool.6"]
+        XCTAssertTrue(spool.waitForExistence(timeout: 8))
+        XCTAssertTrue(spool.label.contains("Hatchbox ABS"))
+        XCTAssertLessThanOrEqual(spool.frame.maxY, scan.frame.minY - 8)
+        let last = rows["inventory.spool.8"]
+        let list = rows["inventory.spoolList"]
+        for _ in 0..<4 where !last.exists || last.frame.maxY > scan.frame.minY - 8 {
+            list.swipeUp()
+        }
+        XCTAssertTrue(last.isHittable)
+        XCTAssertLessThanOrEqual(last.frame.maxY, scan.frame.minY - 8)
+    }
+
+    func testCompactRootSwipeUpdatesSelectedDestination() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let list = app.scrollViews["farm.printerList"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        list.swipeLeft()
+        let queue = app.buttons["tab.queue"]
+        XCTAssertTrue(queue.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["jobList.root"].waitForExistence(timeout: 8))
+        app.buttons["tab.farm"].tap()
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["tab.farm"].isSelected)
     }
 
     func testAvatarOpensSettingsAndServers() {
@@ -53,5 +94,19 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         app.buttons["account.destination.settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["settings.navigation"].exists)
+    }
+
+    func testSettingsRespondToLiveTextSizeChangesInLightAppearance() throws {
+        relaunchAppForTest(additionalArguments: ["-pf_theme_mode", "light"])
+        app.buttons["navigation.account"].tap()
+        app.buttons["account.destination.settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let settings = XCTAttachment(screenshot: app.screenshot())
+        settings.name = "settings-light"
+        settings.lifetime = .keepAlways
+        add(settings)
+        try app.performAccessibilityAudit(for: .all)
+        XCTAssertTrue(app.staticTexts["Theme"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Write Format"].exists)
     }
 }

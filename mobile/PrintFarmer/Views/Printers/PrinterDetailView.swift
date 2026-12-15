@@ -50,6 +50,7 @@ struct PrinterDetailView: View {
     @Environment(AuthViewModel.self) private var authViewModel
     @Environment(ServerRegistry.self) private var serverRegistry
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var viewModel: PrinterDetailViewModel
     @State private var coverageViewModel: PrinterFilamentCoverageViewModel
@@ -831,10 +832,14 @@ struct PrinterDetailView: View {
             let columns = PrinterDetailLayout.usesColumns(
                 width: geometry.size.width, dynamicTypeSize: dynamicTypeSize
             )
+            let compactCamera = sizeClass == .compact && geometry.size.width >= 375
+                && dynamicTypeSize <= .large && cameraSelectionForPath != nil
+                && cameraSelectionForPath == viewModel.currentJobThumbnailUrl
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     cameraSection(
                         printer,
+                        compactCamera: compactCamera,
                         maxMediaHeight: PrinterDetailCameraLayout.maximumHeight(containerHeight: geometry.size.height)
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -853,7 +858,9 @@ struct PrinterDetailView: View {
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding()
+                .padding(.horizontal)
+                .padding(.top, compactCamera ? 8 : nil)
+                .padding(.bottom)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("printer.detail.status.content")
             }
@@ -1328,13 +1335,25 @@ struct PrinterDetailView: View {
         let retry: Int
     }
 
-    private func cameraSection(_ printer: Printer, maxMediaHeight: CGFloat) -> some View {
+    private func cameraSection(_ printer: Printer, compactCamera: Bool, maxMediaHeight: CGFloat) -> some View {
         let hasCamera = hasUsableCamera(for: printer)
         let previewPath = viewModel.currentJobThumbnailUrl
         let previewImage = printPreviewPath == previewPath ? printPreviewImage : nil
         let previewPending = previewPath != nil && printPreviewPath != previewPath
         let offersPreview = previewPending || previewImage != nil
         let showsPreview = offersPreview && (!hasCamera || cameraSelectionForPath != previewPath)
+        let inlineSwitch = compactCamera && hasCamera && offersPreview && !showsPreview
+        let mediaSwitch = Button {
+            cameraSelectionForPath = showsPreview ? previewPath : nil
+        } label: {
+            Label(showsPreview ? "Show camera" : "Show model",
+                  systemImage: showsPreview ? "video" : "cube")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: inlineSwitch ? nil : .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(Color.pfTextPrimary)
+        .accessibilityIdentifier("printer.detail.media.switch")
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(showsPreview ? "Print preview" : "Camera")
@@ -1345,6 +1364,10 @@ struct PrinterDetailView: View {
                     .accessibilityIdentifier("printer.detail.camera.title")
 
                 Spacer(minLength: 0)
+
+                if inlineSwitch {
+                    mediaSwitch
+                }
 
                 if !hasCamera, !showsPreview {
                     // Collapsed: no empty media card when there is nothing to show.
@@ -1423,17 +1446,9 @@ struct PrinterDetailView: View {
                     .overlay(alignment: .bottomTrailing) { cameraModeToggle() }
             }
             if hasCamera, offersPreview {
-                Button {
-                    cameraSelectionForPath = showsPreview ? previewPath : nil
-                } label: {
-                    Label(showsPreview ? "Show camera" : "Show model",
-                          systemImage: showsPreview ? "video" : "cube")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
+                if !inlineSwitch {
+                    mediaSwitch
                 }
-                .foregroundStyle(Color.pfTextPrimary)
-                .accessibilityIdentifier("printer.detail.media.switch")
             } else if previewPath != nil, !offersPreview {
                 Button {
                     cameraSelectionForPath = nil

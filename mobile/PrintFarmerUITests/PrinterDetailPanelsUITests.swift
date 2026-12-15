@@ -1682,7 +1682,8 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         XCTAssertTrue(selector.waitForExistence(timeout: 8))
         selector.buttons["Filament"].tap()
         let change = app.buttons.matching(NSPredicate(format: "identifier CONTAINS %@", "/printer/change")).firstMatch
-        let scroll = app.scrollViews.firstMatch
+        let scroll = app.scrollViews["printer.detail.panel.filament"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 8))
         for _ in 0..<40 where !change.isHittable {
             let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
             let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
@@ -1739,8 +1740,9 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
             XCTAssertTrue(selector.waitForExistence(timeout: 8))
             selector.buttons["Control"].tap()
         }
-        let scroll = app.scrollViews.containing(.other, identifier: "printer.controls.instrument-panel").firstMatch
+        let scroll = app.scrollViews["printer.detail.panel.control"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 8))
+        XCTAssertTrue(scroll.otherElements["printer.controls.instrument-panel"].waitForExistence(timeout: 8))
         func scrollDown() {
             let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
             let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

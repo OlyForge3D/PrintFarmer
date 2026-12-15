@@ -34,6 +34,9 @@ struct JobListView: View {
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(Color.pfBorder, lineWidth: 1)
             }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
     }
 
     var body: some View {
@@ -280,7 +283,7 @@ struct JobListView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 Text(viewModel.queueSectionCountText(for: viewModel.queuedJobs.count))
-                                    .font(.caption.monospacedDigit())
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(Color.pfTextSecondary)
                             }
                             if viewModel.canReorderQueue && !viewModel.reorderableQueuedJobs.isEmpty {
@@ -300,8 +303,7 @@ struct JobListView: View {
                                     .foregroundStyle(Color.pfTextSecondary)
                             }
                             Text(viewModel.queueSectionCountText(for: viewModel.queuedJobs.count))
-                                .font(.caption.monospacedDigit())
-                                .monospacedDigit()
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(Color.pfTextSecondary)
                         }
                     }
@@ -348,9 +350,6 @@ struct JobListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
         .contentMargins(.bottom, 112, for: .scrollContent)
         .environment(
             \.editMode,
@@ -438,7 +437,7 @@ struct JobListView: View {
                             HStack {
                                 Text(item.displayName)
                                     .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 StatusBadge(jobStatus: item.job.jobStatus)
                             }
@@ -624,7 +623,7 @@ struct JobListView: View {
             Text(Self.queuedJobMetadata(item))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

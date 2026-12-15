@@ -347,7 +347,10 @@ is follow-on work in #3235.
 
 Printer detail opens on **Status**. While printing or paused, it shows the
 current model thumbnail. If a camera is also available, use **Show camera**
-and **Show model** to switch. Status keeps the camera ready while it is in
+and **Show model** to switch. On compact screens with room at standard
+text sizes, **Show model** sits in the camera header so the print actions
+stay closer to the camera. At larger sizes it has its own row below the
+image. Status keeps the camera ready while it is in
 the foreground and remembers your selection when you visit another panel
 during the same job. Without a usable thumbnail, Status falls back to the
 camera; **Retry model preview** loads the thumbnail again without leaving
