@@ -30,6 +30,7 @@ DEVELOPER_DIR = Path(os.environ.get(
 API_URL = os.environ.get("PRINTFARM_SENSOR_E2E_API_URL", "http://localhost:5245")
 MOONRAKER_URL = os.environ.get("PRINTFARM_SENSOR_E2E_MOONRAKER_URL", "http://127.0.0.1:7125")
 DEFAULT_PROOF = "backend-ui"
+XCODE_BUDGET_SECONDS = 1440
 PROOFS = {
     "backend-ui": {
         "test_plan": "PrintFarmerLiveSensorE2E",
@@ -88,15 +89,39 @@ def verify_named_test_succeeded(timing_path, expected_test_id):
     )
 
 
-def build_test_command(proof_name, simulator_id, result_bundle):
+def xcode_arguments(proof_name, simulator_id):
     proof = PROOFS[proof_name]
     return [
-        sys.executable, "scripts/run-tests.py", "--",
-        "test", "-project", "PrintFarmer.xcodeproj", "-scheme", "PrintFarmer",
+        "-project", "PrintFarmer.xcodeproj", "-scheme", "PrintFarmer",
         "-testPlan", proof["test_plan"],
         "-destination", f"platform=iOS Simulator,id={simulator_id}",
         "-only-testing:" + proof["test_name"],
         "-parallel-testing-enabled", "NO",
+    ]
+
+
+def prepare_test(proof_name, simulator_id, run_dir, env):
+    # Keep the disposable SQLite writers idle until compilation and cold boot finish.
+    arguments = xcode_arguments(proof_name, simulator_id)
+    deadline = time.monotonic() + XCODE_BUDGET_SECONDS
+    run_logged(
+        ["xcodebuild", "build-for-testing", *arguments],
+        MOBILE, env, run_dir / "ios-build.log", timeout=XCODE_BUDGET_SECONDS,
+    )
+    run_logged(
+        ["xcrun", "simctl", "bootstatus", simulator_id, "-b"],
+        MOBILE, env, run_dir / "ios-boot.log", timeout=deadline - time.monotonic(),
+    )
+    remaining = deadline - time.monotonic()
+    if remaining <= 10:
+        raise RuntimeError("No XCTest time left after build and boot, including the 10s flush window.")
+    return remaining
+
+
+def build_test_command(proof_name, simulator_id, result_bundle, remaining):
+    return [
+        sys.executable, "scripts/run-tests.py", "--invocation-timeout", str(remaining), "--",
+        "test-without-building", *xcode_arguments(proof_name, simulator_id),
         "-resultBundlePath", str(result_bundle),
     ]
 
@@ -399,7 +424,7 @@ def create_moonraker_printer(token, database_path, moonraker_port):
     return printer
 
 
-def run_logged(command, cwd, env, log_path, display_command=None):
+def run_logged(command, cwd, env, log_path, display_command=None, *, timeout=None):
     shown_command = display_command or command
     print(f"$ {' '.join(str(part) for part in shown_command)}", flush=True)
     with log_path.open("w", encoding="utf-8") as log:
@@ -409,6 +434,7 @@ def run_logged(command, cwd, env, log_path, display_command=None):
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
+            timeout=timeout,
         )
     lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     for line in lines[-45:]:
@@ -639,6 +665,7 @@ def main(argv=None):
             run_dir / "runtimes.json",
             run_dir,
         )
+        remaining = prepare_test(proof_name, test_simulator_id, run_dir, env)
         moonraker.start()
         wait_http(f"{MOONRAKER_URL}/__emulator/printer", moonraker.process, moonraker.log_path)
         api.start()
@@ -686,7 +713,7 @@ def main(argv=None):
             }, configuration)
 
         result_bundle = run_dir / "SensorsLive.xcresult"
-        command = build_test_command(proof_name, test_simulator_id, result_bundle)
+        command = build_test_command(proof_name, test_simulator_id, result_bundle, remaining)
         run_logged(command, MOBILE, env, run_dir / "test.log")
         verify_named_test_succeeded(
             result_bundle.with_suffix(".timing.json"),
@@ -708,6 +735,6 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"LIVE_SENSOR_E2E: {error}", file=sys.stderr, flush=True)
         sys.exit(1)

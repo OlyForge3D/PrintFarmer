@@ -449,6 +449,12 @@ Xcode 26.6 build 17F113). The catalog and release workflows stay on `macos-26`;
 release signing and SDK qualification are separate from test CI. Neither
 profile falls back to the other.
 
+Both live-sensor proofs build for testing and boot their fresh simulator
+before starting the disposable API and emulator. This keeps SQLite background
+writes out of the native build and cold boot. `ios-build.log` and `ios-boot.log`
+separate those failures from login and sensor assertions in `test.log`.
+Build, boot and the named `test-without-building` share the 1,440-second budget.
+
 The simulator jobs use the shared resolver's approved iOS 26.5 (23F77) runtime.
 CI downloads iOS 26.5 with `xcodebuild` when build 23F77 is absent and creates the preferred
 device for that runtime when needed; the resolver then validates the exact

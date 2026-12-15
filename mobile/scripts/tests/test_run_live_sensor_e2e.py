@@ -86,14 +86,35 @@ class SimulatorPreflightTests(unittest.TestCase):
             run_dir = next((mobile / "build").iterdir())
             self.assertEqual((run_dir / "destination.log").read_text(), "no destination\n")
 
-    def test_successful_resolver_precedes_inventory_and_preserves_evidence(self):
-        responses = [
+    def approved_responses(self):
+        return [
             subprocess.CompletedProcess([], 0, stdout="Xcode 27.2\nBuild version 27B52\n"),
             subprocess.CompletedProcess([], 0, stdout="SIMULATOR-UDID\n", stderr="approved\n"),
             subprocess.CompletedProcess([], 0, stdout=b'{"runtimes": []}'),
             subprocess.CompletedProcess([], 0, stdout=b'{"devices": {}}'),
         ]
-        with self.stubbed_main(responses) as (mobile, run):
+
+    def test_boot_failure_does_not_start_fixture_and_deletes_only_isolated_device(self):
+        def fail_boot(command, *args, **kwargs):
+            if command[:3] == ["xcrun", "simctl", "bootstatus"]:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+        with (
+            self.stubbed_main(self.approved_responses()) as (mobile, _),
+            patch.object(harness, "create_isolated_simulator", return_value="ISOLATED"),
+            patch.object(harness, "delete_isolated_simulator") as delete,
+            patch.object(harness.LocalBackend, "start") as start,
+            patch.object(harness, "run_logged", side_effect=fail_boot),
+            patch.object(harness, "wait_http", side_effect=AssertionError("fixture started before boot")),
+        ):
+            with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                harness.main([])
+            self.assertEqual(failure.exception.cmd[3], "ISOLATED")
+            start.assert_not_called()
+            delete.assert_called_once_with("ISOLATED", next((mobile / "build").iterdir()))
+
+    def test_successful_resolver_precedes_inventory_and_preserves_evidence(self):
+        with self.stubbed_main(self.approved_responses()) as (mobile, run):
             with self.assertRaisesRegex(RuntimeError, "preflight complete"):
                 harness.main([])
             commands = [entry.args[0] for entry in run.call_args_list]
@@ -214,13 +235,27 @@ class VerifyNamedTestSucceededTests(unittest.TestCase):
             references["container:PrintFarmerLiveSensorStateE2E.xctestplan"],
         )
 
-    def test_runner_command_selects_only_the_matching_plan_and_test(self):
+    def test_build_boot_and_named_test_share_destination_and_budget(self):
         for proof_name, proof in harness.PROOFS.items():
+            with (
+                patch.object(harness, "run_logged") as run,
+                patch.object(harness.time, "monotonic", side_effect=[0, 310, 430]),
+            ):
+                remaining = harness.prepare_test(proof_name, "SIMULATOR-UDID", Path("/tmp"), {})
+            build, boot = run.call_args_list
+            self.assertEqual(build.args[0][:2], ["xcodebuild", "build-for-testing"])
+            self.assertEqual(build.kwargs["timeout"], 1440)
+            self.assertEqual(boot.args[0], ["xcrun", "simctl", "bootstatus", "SIMULATOR-UDID", "-b"])
+            self.assertEqual(boot.kwargs["timeout"], 1130)
             command = harness.build_test_command(
                 proof_name,
                 "SIMULATOR-UDID",
                 Path("/tmp/SensorsLive.xcresult"),
+                remaining,
             )
+            self.assertEqual(float(command[command.index("--invocation-timeout") + 1]), 1010)
+            self.assertEqual(command[command.index("--") + 1], "test-without-building")
+            self.assertEqual(command[command.index("--") + 2:command.index("-resultBundlePath")], build.args[0][2:])
             self.assertEqual(
                 command[command.index("-testPlan") + 1],
                 proof["test_plan"],
