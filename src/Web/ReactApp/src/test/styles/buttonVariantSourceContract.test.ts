@@ -909,9 +909,8 @@ describe('Button caller contract — unmasked callers gate hover on :enabled (#1
    * That still passes AA, but the margin is 0.15 rather than the 0.49 an earlier
    * revision of this comment claimed from a surface those sites do not sit on.
    *
-   * The count is 5 sites / 6 tokens lexically; all five are reachable at
-   * runtime. The unreferenced TagInput component that contained a sixth,
-   * unreachable accent branch has been removed.
+   * A lexical source count can include mutually exclusive className branches;
+   * this check inspects the union of their utility tokens at each call site.
    *
    * Matching is per token via `bareUtility`, not by regex over the raw string:
    * that is what makes it see `!text-pf-error`, `text-pf-error!` and a token
