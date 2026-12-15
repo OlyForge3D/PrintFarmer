@@ -26,10 +26,15 @@ function degreesCelsius(value: number) {
   return `${Number(value.toFixed(1))} degrees Celsius`;
 }
 
+function stale(series: ChartSeries, reference: number) {
+  return reference - series.latest.at > PRINTER_TEMPERATURE_STALE_AFTER_MS;
+}
+
 function describe(model: FocusChartModel, reference: number) {
   const gaps = model.gaps.map(gap => `${gap.offline ? 'Printer offline' : 'No data'} between ${clock.format(gap.start)} and ${clock.format(gap.end)}.`);
-  const readings = model.series.map(({ label, latest }) => {
-    if (reference - latest.at > PRINTER_TEMPERATURE_STALE_AFTER_MS) {
+  const readings = model.series.map(series => {
+    const { label, latest } = series;
+    if (stale(series, reference)) {
       return `${label}: last reported ${latest.temperature.toFixed(1)} degrees Celsius at ${clock.format(latest.at)}, no longer current.`;
     }
     const target = latest.target === null ? 'no target reported'
@@ -116,10 +121,11 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
   const ticks = span >= 20 * 60_000 ? 4 : 3;
 
   const ends = model.series.flatMap(series => {
-    if (reference - series.latest.at > PRINTER_TEMPERATURE_STALE_AFTER_MS) return [];
-    const measured = { series, target: false, value: series.latest.temperature, cy: y(series.latest.temperature) };
+    const measured = { series, target: false, stale: stale(series, reference), value: series.latest.temperature, cy: y(series.latest.temperature) };
+    // A stalled sensor keeps its name and last value, dimmed; like the gauges, it no longer shows a target.
+    if (measured.stale) return [measured];
     const target = series.latest.target;
-    return target !== null && target > 0 ? [measured, { series, target: true, value: target, cy: y(target) }] : [measured];
+    return target !== null && target > 0 ? [measured, { series, target: true, stale: false, value: target, cy: y(target) }] : [measured];
   });
   const labels = layoutEndLabels(ends, bottom);
   const labelStart = x1 + (narrow ? 23 : 36);
@@ -186,22 +192,25 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
         <g key={series.id} data-series={series.id} className={tone(series)}>
           {series.measured.map(run => run.length > 1
             ? <path key={run[0].at} d={line(run)} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round" />
-            : !first && <circle key={run[0].at} cx={x(run[0].at)} cy={y(run[0].value)} r="2.4" fill="currentColor" />)}
+            : <circle key={run[0].at} cx={x(run[0].at)} cy={y(run[0].value)} r="2.4" fill="currentColor" />)}
           {series.targets.map(run => run.length > 1 &&
             <path key={run[0].at} d={steps(run)} fill="none" strokeWidth="1.6" strokeDasharray="7 6" strokeLinejoin="round"
               style={{ stroke: 'color-mix(in srgb, currentColor 42%, var(--pf-text-primary))' }} />)}
         </g>
       ))}
       {labels.map(label => {
-        const { series, target, value, cy, ly } = label;
-        const joint = labels.some(other => other !== label && Math.abs(other.cy - cy) < 4);
+        const { series, target, stale: dimmed, value, cy, ly } = label;
+        // Live markers keep their own pairing; a stalled reading is never joined with them.
+        const joint = !dimmed && labels.some(other => other !== label && !other.stale && Math.abs(other.cy - cy) < 4);
         const at = x(series.latest.at);
+        const ink = target || dimmed ? 'fill-pf-text-secondary' : 'fill-pf-text-primary font-semibold';
         return (
-          <g key={`${series.id}:${target ? 'target' : 'measured'}`} className={tone(series)} data-end-label={target ? 'target' : 'measured'}>
+          <g key={`${series.id}:${target ? 'target' : 'measured'}`} className={tone(series)} data-end-label={target ? 'target' : 'measured'}
+            data-stale={dimmed || undefined}>
             <line x1={at + 5} x2={labelStart - 6} y1={cy} y2={ly} stroke="currentColor" strokeWidth="1.4" strokeDasharray={target ? '4 3' : undefined} />
             {target ? <Diamond x={labelStart} y={ly} r={4.5} /> : <circle cx={labelStart} cy={ly} r="3.5" fill="currentColor" />}
-            <text x={labelStart + 9} y={ly + 4} className={`text-[13px] ${target ? 'fill-pf-text-secondary' : 'fill-pf-text-primary font-semibold'}`}>{series.label}</text>
-            <text x={width - 1} y={ly + 4} textAnchor="end" className={`text-[13px] tabular-nums ${target ? 'fill-pf-text-secondary' : 'fill-pf-text-primary font-semibold'}`}>
+            <text x={labelStart + 9} y={ly + 4} className={`text-[13px] ${ink}`}>{series.label}</text>
+            <text x={width - 1} y={ly + 4} textAnchor="end" className={`text-[13px] tabular-nums ${ink}`}>
               {target ? degrees(value) : `${value.toFixed(1)}°`}
             </text>
             {(!joint || !target) && (target ? <Diamond x={at} y={cy} r={5.5} />

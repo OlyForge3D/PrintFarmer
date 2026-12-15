@@ -121,9 +121,43 @@ describe('FocusTemperatureChart', () => {
     expect(within(screen.getByRole('img')).getByText('Now')).toBeVisible();
 
     rerender(view(model.end + 45_000));
-    expect(container.querySelectorAll('[data-end-label]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-end-label="measured"][data-stale]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-end-label="target"]')).toHaveLength(0);
     expect(within(screen.getByRole('img')).queryByText('Now')).not.toBeInTheDocument();
     expect(screen.getByRole('img')).toHaveAccessibleName(/Hotend: last reported 248\.0 degrees Celsius at .*, no longer current\./);
+  });
+
+  it('keeps a stalled sensor named with its last value, dimmed, beside an unchanged live one', () => {
+    const live = [
+      ...run([hotend], { extruder: [248, 250] }),
+      ...run([bed], { heater_bed: [60, 60] }, 60),
+    ];
+    const { container } = chart(buildFocusChart({ sensors: [hotend, bed], live }));
+    const plot = screen.getByRole('img');
+    expect(container.querySelectorAll('[data-end-label="target"]')).toHaveLength(1);
+    expect(within(plot).queryByText('60°')).not.toBeInTheDocument();
+    expect(plot).toHaveAccessibleName(/Bed: last reported 60\.0 degrees Celsius at .*, no longer current\./);
+
+    const stalled = within(container.querySelector('[data-end-label="measured"][data-stale]') as HTMLElement);
+    for (const text of [stalled.getByText('Bed'), stalled.getByText('60.0°')]) {
+      expect(text).toHaveClass('fill-pf-text-secondary');
+      expect(text).not.toHaveClass('fill-pf-text-primary');
+      expect(text).not.toHaveClass('font-semibold');
+    }
+
+    const current = within(container.querySelector('[data-end-label="measured"]:not([data-stale])') as HTMLElement);
+    expect(current.getByText('Hotend')).toHaveClass('fill-pf-text-primary', 'font-semibold');
+    expect(current.getByText('248.0°')).toHaveClass('fill-pf-text-primary', 'font-semibold');
+  });
+
+  it('marks a stale first sample with a dot and its dimmed label', () => {
+    const { container } = chart(buildFocusChart({ sensors: [hotend, bed], live: [sample('extruder', t0, 137.6, 215), sample('heater_bed', t0 - 60_000, 41, 60)] }));
+    expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
+    expect(container.querySelectorAll('[data-series="heater_bed"] circle')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-end-label="target"]')).toHaveLength(1);
+    const stalled = within(container.querySelector('[data-end-label="measured"][data-stale]') as HTMLElement);
+    expect(stalled.getByText('Bed')).toHaveClass('fill-pf-text-secondary');
+    expect(stalled.getByText('41.0°')).toHaveClass('fill-pf-text-secondary');
   });
 
   it('announces a target of zero as off, and keeps "no target reported" for a heater that reports none', () => {
