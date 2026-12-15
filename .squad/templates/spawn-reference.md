@@ -113,7 +113,9 @@ prompt: |
   - All file operations should be relative to this path
   - Do NOT switch branches — the worktree IS your branch (`{branch_name}`)
   - Build and test in the worktree, not the main repo
-  - Commit and push from the worktree
+  - Commit and push from the worktree; once the branch has an open PR, push only
+    after every required reviewer approves the exact local head (`.github/copilot-instructions.md`
+    § "Open-PR Push Hold")
   {% endif %}
 
   STATE_BACKEND: {state_backend}

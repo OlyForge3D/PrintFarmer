@@ -7,7 +7,12 @@ from the main checkout. Before dispatching any BEHIND base-sync work, run
 and yields one global (not per-base) oldest-first sync order. If it reports an
 active sync lease, stand down: do not dispatch or start another sync. Otherwise,
 dispatch only its single next PR; the owning author claims the lease with
-`npm run plan:behind-sync-order -- --claim` immediately before pushing. This
+`npm run plan:behind-sync-order -- --claim` when it starts the local sync merge,
+not at push time, and holds it through rereview and the approved push. A base
+sync is a change to an open PR: the author commits the merge locally and pushes
+only after every required reviewer approves that exact local head, per
+[Open-PR Push Hold](../../../../.github/copilot-instructions.md#open-pr-push-hold).
+Never sync with GitHub's update-branch, which pushes an unreviewed commit. This
 procedure is advisory for scheduling only, never authorization: re-fetch the
 selected PR's live state immediately before every action.
 
@@ -17,8 +22,9 @@ reviewer path, including the existing one-reviewer documentation-only rule,
 and `APPROVED` preserves direct owner approval. Exit 2 is a change request;
 exits 3/4 are missing, invalid, superseded, or not-applicable and refuse
 unattended merge. Preserve the existing authentication, current-SHA,
-carry-forward, required-check, and hold controls. Conflict review is
-exceptional and limited to resolved combined-diff hunks—never a broad re-review.
+carry-forward, required-check, and hold controls. For conflict resolutions,
+review each reviewer's complete local delta, not just the resolved hunks or
+the unchanged original PR. See [Delta-Only Panel Rereview](../../../../.github/copilot-instructions.md#delta-only-panel-rereview).
 
 ## Verifying a merge landed
 

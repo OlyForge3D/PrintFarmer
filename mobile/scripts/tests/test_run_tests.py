@@ -222,7 +222,7 @@ class EventTests(unittest.TestCase):
         matrix = workflow.split("  xcui-shards:\n", 1)[1].split("    defaults:", 1)[0]
         self.assertIn("needs: [select, test]", matrix)
         self.assertIn(
-            "if: ${{ !cancelled() && needs.test.result == 'success' && "
+            "if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.test.result == 'success' && "
             "needs.select.outputs.should_run != 'false' }}",
             matrix,
         )
