@@ -358,6 +358,19 @@ not zero. A printer configured without a heated bed omits the bed reading.
 At accessibility text sizes the readings stack vertically.
 Navigation remains Farm grid → pushed printer detail.
 
+After **Mark Ready** from a bed-clear notification or ready link, **Status**
+and **Queue** show when the printer has not yet confirmed the start. PrintFarmer
+checks that job for up to a minute without sending another start. The server
+reports the job's latest attempt, which may have been started by another
+operator. If it fails or the outcome is uncertain, check the printer and queue
+before trying again. On that same printer detail screen, **Start next job**
+stays disabled from submission until fresh printer and queue data arrive,
+including when you return from a child screen. PrintFarmer refreshes even
+if the request fails, unless the connection has changed. Until fresh data
+arrive, Queue does not claim there are no jobs. If the connection changed
+or the refresh failed, **Retry** reads the latest state without sending
+another command. Leaving printer detail stops the checks, not the print.
+
 Both **Status** and **Control** remain visible, through the segmented selector
 or a swipe, even offline or with setup controls disabled. Controls explains the
 restriction (for example, the printer is offline or does not support an action).
