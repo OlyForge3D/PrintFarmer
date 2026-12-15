@@ -1073,9 +1073,19 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             additionalArguments: idle ? ["--uitesting-issue3259-control-idle"] : []
         )
         let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
+        let scan = app.buttons["navigation.scan"]
+        try require(scan)
         let printerList = app.scrollViews["farm.printerList"]
         let list = printerList.exists ? printerList : app.scrollViews["farm.root"]
-        for _ in 0..<12 where !card.isHittable { list.swipeUp() }
+        // XCTest taps the card's frame centre, and hittability ignores the opaque Scan
+        // footer because only its button is accessible. A card partly beneath the footer
+        // therefore reports hittable while the tap lands on the footer (#4103).
+        let isClearOfScan = { card.isHittable && card.frame.maxY <= scan.frame.minY }
+        for _ in 0..<12 where !isClearOfScan() { list.swipeUp() }
+        guard isClearOfScan() else {
+            XCTFail("Printer card is still beneath the Scan footer.\n\(app.debugDescription)")
+            throw CatalogNavigationError.missingElement
+        }
         try tapRequired(card)
         let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
         try tapRequired(selector.buttons["Control"])
