@@ -269,6 +269,20 @@ class VerifyNamedTestSucceededTests(unittest.TestCase):
                 command,
             )
 
+    def test_swiftpm_allowance_is_scoped_to_build_not_boot_or_fixture(self):
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository",
+               "GIT_CONFIG_VALUE_0": "explicit"}
+        original = env.copy()
+        with patch.object(harness, "run_logged") as run:
+            harness.prepare_test("backend-ui", "ISOLATED", Path("/tmp"), env)
+        build, boot = run.call_args_list
+        self.assertEqual(build.args[2], {
+            **original, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "safe.bareRepository",
+            "GIT_CONFIG_VALUE_1": "all",
+        })
+        self.assertEqual(boot.args[2], original)
+        self.assertEqual(env, original)
+
     def test_workflow_defaults_to_backend_and_offers_explicit_state_mode(self):
         workflow = MOBILE.parent / ".github/workflows/ios-live-sensor-e2e.yml"
         source = workflow.read_text(encoding="utf-8")

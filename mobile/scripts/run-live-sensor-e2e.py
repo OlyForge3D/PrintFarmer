@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import runpy
 import secrets
 import socket
 import sqlite3
@@ -22,6 +23,8 @@ from urllib.parse import urlsplit
 REPO = Path(__file__).resolve().parents[2]
 MOBILE = REPO / "mobile"
 SRC = REPO / "src"
+# Load the runner's child-only SwiftPM policy without invoking its CLI.
+xcodebuild_environment = runpy.run_path(str(MOBILE / "scripts/run-tests.py"))["xcodebuild_environment"]
 # Local installations can override the bundle path, not the approved build.
 DEVELOPER_DIR = Path(os.environ.get(
     "PRINTFARM_SENSOR_E2E_DEVELOPER_DIR",
@@ -106,7 +109,7 @@ def prepare_test(proof_name, simulator_id, run_dir, env):
     deadline = time.monotonic() + XCODE_BUDGET_SECONDS
     run_logged(
         ["xcodebuild", "build-for-testing", *arguments],
-        MOBILE, env, run_dir / "ios-build.log", timeout=XCODE_BUDGET_SECONDS,
+        MOBILE, xcodebuild_environment(env), run_dir / "ios-build.log", timeout=XCODE_BUDGET_SECONDS,
     )
     run_logged(
         ["xcrun", "simctl", "bootstatus", simulator_id, "-b"],
