@@ -28,6 +28,19 @@ export interface EditPrinterModalProps {
   onSuccess?: () => void;
 }
 
+function getBuddyCameraPreview(address?: string) {
+  const host = address?.trim();
+  if (!host || /[/\\@?#\s]/.test(host)) return null;
+  const authority = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  const url = `rtsp://${authority}:554/live`;
+  try {
+    new URL(url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: EditPrinterModalProps) {
   const showHints = usePrinterControlsMode().mode === 'guided';
   const { data: printerDetails } = usePrinterDetails(printerId || '');
@@ -507,6 +520,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
   );
   const canToggleObico = hasMonitoringCamera || !!formData.obicoEnabled;
   const canTogglePrintGuard = hasMonitoringCamera || !!formData.printGuardEnabled;
+  const buddyCameraPreview = getBuddyCameraPreview(formData.buddyCameraIp);
 
   const filteredModels = models || [];
 
@@ -1070,9 +1084,9 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                       placeholder="192.168.1.100"
                       title="IP address of the Prusa Buddy board camera"
                     />
-                    {formData.buddyCameraIp && (
+                    {buddyCameraPreview && (
                       <p className="mt-1 text-xs text-pf-text-secondary">
-                        RTSP URL: <code className="bg-pf-bg-1 px-1 rounded">rtsp://{formData.buddyCameraIp}:554/live/</code>
+                        RTSP URL: <code className="bg-pf-bg-1 px-1 rounded break-all">{buddyCameraPreview}</code>
                       </p>
                     )}
                   </FormField>

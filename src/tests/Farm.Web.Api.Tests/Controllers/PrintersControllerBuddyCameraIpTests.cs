@@ -252,7 +252,7 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<CustomWebAppli
 
         cameras.Should().ContainSingle(because: "a single Buddy camera row must be created for the printer");
         Camera cam = cameras[0];
-        cam.StreamUrl.Should().Be($"rtsp://{ip}:554/live/",
+        cam.StreamUrl.Should().Be($"rtsp://{ip}:554/live",
             because: "the RTSP stream URL must encode the supplied IP on the standard buddy port");
         cam.IsEnabled.Should().BeTrue(because: "newly created Buddy cameras must be enabled by default");
 
@@ -343,7 +343,7 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<CustomWebAppli
             .ToListAsync();
 
         camerasA.Should().ContainSingle(because: "printer A's Buddy camera must not be touched when printer B is updated");
-        camerasA[0].StreamUrl.Should().Be("rtsp://172.16.0.1:554/live/",
+        camerasA[0].StreamUrl.Should().Be("rtsp://172.16.0.1:554/live",
             because: "printer A's stream URL must remain unchanged after printer B is updated");
     }
 
@@ -394,7 +394,7 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<CustomWebAppli
 
         cameras.Should().ContainSingle(because: "the existing disabled row must be updated in place — not duplicated");
         Camera cam = cameras[0];
-        cam.StreamUrl.Should().Be("rtsp://10.0.0.2:554/live/",
+        cam.StreamUrl.Should().Be("rtsp://10.0.0.2:554/live",
             because: "the stream URL must reflect the new IP");
         cam.IsEnabled.Should().BeTrue(
             because: "a stale disabled Buddy camera must be re-enabled when a new IP is assigned");
@@ -429,8 +429,70 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<CustomWebAppli
             .ToListAsync();
 
         cameras.Should().ContainSingle(because: "changing the IP must update the existing row, not create a duplicate");
-        cameras[0].StreamUrl.Should().Be("rtsp://10.0.0.2:554/live/",
+        cameras[0].StreamUrl.Should().Be("rtsp://10.0.0.2:554/live",
             because: "the stream URL must be updated to reflect the new IP");
+    }
+
+    [Fact]
+    public async Task UpdatePrinter_BuddyCameraIp_WhenExistingUrlHasTrailingSlash_UpdatesSameCamera()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid cameraId = Guid.NewGuid();
+        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Cameras.Add(new Camera
+            {
+                Id = cameraId,
+                Name = "Buddy Camera",
+                Source = CameraSource.PrusaLink,
+                StreamUrl = "rtsp://camera.example:554/live/",
+                PrinterLinks = { new CameraPrinter { PrinterId = printerId, IsPrimary = true } },
+            });
+            Printer printer = (await db.Printers.FindAsync(printerId))!;
+            printer.BuddyCameraIp = "camera.example";
+            await db.SaveChangesAsync();
+        }
+
+        HttpResponseMessage response = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "camera.example"));
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        await using AsyncServiceScope verifyScope = _factory.Services.CreateAsyncScope();
+        AppDbContext verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Camera camera = await verifyDb.Cameras.SingleAsync(c => c.Id == cameraId);
+        camera.StreamUrl.Should().Be("rtsp://camera.example:554/live");
+    }
+
+    [Fact]
+    public async Task UpdatePrinter_BuddyCameraIp_WhenHostChangesWithoutRelay_DropsTheRelaySnapshotOfTheOldHost()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid cameraId = Guid.NewGuid();
+        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Cameras.Add(new Camera
+            {
+                Id = cameraId,
+                Name = "Buddy Camera",
+                Source = CameraSource.PrusaLink,
+                StreamUrl = "rtsp://old.example:554/live",
+                SnapshotUrl = $"http://go2rtc:1984/api/frame.jpeg?src={cameraId}",
+                PrinterLinks = { new CameraPrinter { PrinterId = printerId, IsPrimary = true } },
+            });
+            Printer printer = (await db.Printers.FindAsync(printerId))!;
+            printer.BuddyCameraIp = "old.example";
+            await db.SaveChangesAsync();
+        }
+
+        // The test host has no relay, so registering the new host cannot succeed.
+        HttpResponseMessage response = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "new.example"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, "saving the printer must not depend on the relay");
+        await using AsyncServiceScope verifyScope = _factory.Services.CreateAsyncScope();
+        AppDbContext verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Camera camera = await verifyDb.Cameras.SingleAsync(c => c.Id == cameraId);
+        camera.StreamUrl.Should().Be("rtsp://new.example:554/live");
+        camera.SnapshotUrl.Should().BeNull("the relay may still serve the old host under this camera's name");
     }
 
     // Bishop blocker B: bracketed IPv4 must be rejected (#428)
