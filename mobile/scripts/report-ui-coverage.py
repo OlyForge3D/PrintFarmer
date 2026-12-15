@@ -22,8 +22,17 @@ SOURCE_SNAPSHOT = "fce568d72a78600ecb845749a6f0bf6544d7b5d8"
 SOURCE_HASH = "c19d17d5a6f18898126127fd766e0d2fed14fe7c5142443906ac61155b2373ee"
 
 
+def _reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
 def read_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_reject_duplicate_keys)
 
 
 def validate_catalog(catalog):
@@ -147,15 +156,20 @@ def report(catalog, attachments, family, head, blocked_reason=None):
                 raise ValueError(f"Unexpected native {field} for {scenario}")
         if not receipt["device"].startswith(family):
             raise ValueError(f"Unexpected simulator device for {scenario}")
+        issues = receipt.get("auditIssues")
+        if not isinstance(issues, str):
+            raise ValueError(f"Receipt needs typed auditIssues for {scenario}")
         if receipt["audit"] == "failed":
-            if not receipt["auditIssues"]:
+            if not issues.strip():
                 raise ValueError(f"Failed audit needs concrete findings for {scenario}")
             results[scenario] = {"status": "accessibility-failure", "sha256": digest,
                                  "device": receipt["device"], "image": image_path.name,
-                                 "audit": "failed", "reason": receipt["auditIssues"]}
+                                 "audit": "failed", "reason": issues}
             continue
         if receipt["audit"] != "passed":
             raise ValueError(f"Invalid accessibility audit status for {scenario}")
+        if issues:
+            raise ValueError(f"Passed audit cannot carry findings for {scenario}")
         results[scenario] = {"status": "captured-audit-passed", "sha256": digest, "device": receipt["device"],
                              "image": image_path.name, "audit": "passed"}
     entries = []

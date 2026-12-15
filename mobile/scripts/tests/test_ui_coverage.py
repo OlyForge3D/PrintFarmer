@@ -31,7 +31,7 @@ class CoverageReportTests(unittest.TestCase):
         image.write_bytes(b"synthetic-image-contract-test-not-native-evidence")
         receipt = self.root / f"receipt-{scenario}.json"
         receipt.write_text(json.dumps({
-            "scenarioId": scenario, "audit": "passed",
+            "scenarioId": scenario, "audit": "passed", "auditIssues": "",
             "sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
             "appearance": profile["appearance"], "themeMode": profile["themeMode"],
             "contentSize": profile["contentSize"],
@@ -97,6 +97,29 @@ class CoverageReportTests(unittest.TestCase):
         self.assertEqual(result["summary"]["exercisedScenarios"], 1)
         self.assertEqual(result["summary"]["fullyCoveredRows"], 0)
         self.assertIn(receipt["auditIssues"], result["entries"][8]["reason"])
+
+    def test_contradictory_or_malformed_audit_receipts_are_rejected(self):
+        attachments = self.candidate()
+        path = attachments["catalog.01-farm.json"]
+        original = MODULE.read_json(path)
+        for changes, message in (
+            ({"auditIssues": "Contrast failed"}, "Passed audit cannot carry findings"),
+            ({"audit": "failed", "auditIssues": "  "}, "concrete findings"),
+            ({"auditIssues": None}, "typed auditIssues"),
+        ):
+            path.write_text(json.dumps({**original, **changes}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, message):
+                MODULE.report(self.catalog, attachments, "iPhone", "a" * 40)
+        missing = dict(original)
+        del missing["auditIssues"]
+        path.write_text(json.dumps(missing), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "typed auditIssues"):
+            MODULE.report(self.catalog, attachments, "iPhone", "a" * 40)
+        # A repeated key must not let a later "passed" override an earlier "failed".
+        text = json.dumps({**original, "audit": "failed", "auditIssues": "Contrast failed"})
+        path.write_text(text[:-1] + ', "audit": "passed"}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Duplicate JSON key: audit"):
+            MODULE.report(self.catalog, attachments, "iPhone", "a" * 40)
 
     def test_catalog_requires_all_rows_and_unique_scenarios(self):
         malformed = copy.deepcopy(self.catalog)
@@ -199,11 +222,15 @@ class CoverageReportTests(unittest.TestCase):
         self.assertIn("deadline = ProcessInfo.processInfo.systemUptime + 20", restoration)
         self.assertIn("identicalFrames = 0", restoration)
         self.assertIn("continue", restoration)
-        self.assertIn('issues.name = "catalog-unsettled-\\(name)-audit-issues"', capture)
+        audit = capture.split("try app.performAccessibilityAudit(for: .all)")[1]
+        persisted = audit.split("try restoreAfterAccessibilityAudit(for: name)")[0]
+        self.assertIn('issues.name = "catalog-audit-issues-\\(name)"', persisted)
+        self.assertIn('catalogAuditFailures.append(contentsOf: auditIssues.map', persisted)
+        capture_body = capture.split("\n    func captureAnimated(")[0]
+        self.assertEqual(capture_body.count('catalogAuditFailures.append(contentsOf: auditIssues.map'), 1)
         failure = capture.split('for (label, data) in [("audited", auditedFrame)')[1]
         self.assertIn('("previous", penultimate), ("last", previous)', failure)
         catalog_failure = failure.split('\n        }\n        let stage')[0]
-        self.assertIn('catalogAuditFailures.append(contentsOf: auditIssues.map', catalog_failure)
         self.assertIn('catalogAuditFailures.append("\\(name) did not settle', catalog_failure)
         self.assertIn("\n            return", catalog_failure)
         self.assertNotIn("XCTFail", catalog_failure)

@@ -230,7 +230,7 @@ struct ContentView: View {
                     }
                     .foregroundStyle(
                         router.selectedTab == tab
-                            ? Color.adaptive(light: "#047857", dark: "#10b981")
+                            ? Color.pfTabSelected
                             : Color.pfTextSecondary
                     )
                     .frame(maxWidth: .infinity, minHeight: 50)

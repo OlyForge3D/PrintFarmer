@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-ui-coverage-${{ github.head_ref || github.ref }}
+  group: ios-ui-coverage-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -52,7 +52,7 @@ jobs:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -99,11 +99,18 @@ jobs:
             --preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" < build/ui-coverage/device-types.json)"
           device="$(printf '%s\n' "$selected" | jq -er '.identifier')"
           name="$(printf '%s\n' "$selected" | jq -er '.name')"
-          xcrun simctl create "$name" "$device" "$runtime"
+          created_udid="$(xcrun simctl create "$name" "$device" "$runtime")"
           export IOS_SIMULATOR_DEVICE_PREFERENCE="$name"
-          ../scripts/ci/resolve-ios-simulator.sh --udid > build/ui-coverage/simulator-udid.txt
+          # The resolver still enforces the approved runtime, but the UUID returned
+          # by create is authoritative: a preinstalled device can share the name.
+          ../scripts/ci/resolve-ios-simulator.sh --udid > /dev/null
+          printf '%s\n' "$created_udid" > build/ui-coverage/simulator-udid.txt
+          echo "SIMULATOR_UDID=$created_udid" >> "$GITHUB_ENV"
           xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
           xcrun simctl list devices available -j > build/ui-coverage/devices.json
+          jq -e --arg id "$runtime" --arg udid "$created_udid" \
+            '.devices[$id] // [] | any(.udid == $udid and .isAvailable)' \
+            build/ui-coverage/devices.json > /dev/null
       - name: Boot isolated hosted simulator and stabilize system chrome
         run: |
           ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
@@ -192,7 +199,7 @@ jobs:
             --output build/ui-coverage/report.json
       - name: Retain evidence and blockers
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: ios-ui-coverage-${{ matrix.family }}
           path: mobile/build/ui-coverage

@@ -437,6 +437,15 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                     auditIssues.append("\(issue.compactDescription): \(issue.detailedDescription)\n\(element)")
                     return true
                 }
+                // Persist findings before restoration, so a restoration failure
+                // that stops the test cannot discard what the audit already found.
+                if !auditIssues.isEmpty {
+                    let issues = XCTAttachment(string: auditIssues.joined(separator: "\n"))
+                    issues.name = "catalog-audit-issues-\(name)"
+                    issues.lifetime = .keepAlways
+                    add(issues)
+                    catalogAuditFailures.append(contentsOf: auditIssues.map { "\(name): \($0)" })
+                }
                 try restoreAfterAccessibilityAudit(for: name)
                 // The audit changes Dynamic Type temporarily. Require the original
                 // bytes to settle again, without re-running the audit during restoration.
@@ -480,7 +489,6 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                 receiptAttachment.name = "catalog-receipt-\(name)"
                 receiptAttachment.lifetime = .keepAlways
                 add(receiptAttachment)
-                catalogAuditFailures.append(contentsOf: auditIssues.map { "\(name): \($0)" })
             } else {
                 let attachment = XCTAttachment(screenshot: confirmed)
                 attachment.name = "app-store-\(name)"
@@ -502,14 +510,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             tree.name = "catalog-unsettled-\(name)-accessibility-tree"
             tree.lifetime = .keepAlways
             add(tree)
-            if !auditIssues.isEmpty {
-                let issues = XCTAttachment(string: auditIssues.joined(separator: "\n"))
-                issues.name = "catalog-unsettled-\(name)-audit-issues"
-                issues.lifetime = .keepAlways
-                add(issues)
-            }
             let stage = auditedFrame == nil ? "initial rendering" : "restoration of the audited rendering"
-            catalogAuditFailures.append(contentsOf: auditIssues.map { "\(name): \($0)" })
             catalogAuditFailures.append("\(name) did not settle within 20 seconds for \(stage).")
             return
         }

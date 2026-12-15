@@ -109,7 +109,7 @@ struct CertificateTrustView: View {
         onDecision(true)
       }
       .buttonStyle(.borderedProminent)
-      .tint(Color.pfButtonPrimary)
+      .tint(Color.pfErrorFill)
       .accessibilityLabel("Trust this certificate for \(request.endpoint)")
       .accessibilityIdentifier("certificateTrustAcceptButton")
 
