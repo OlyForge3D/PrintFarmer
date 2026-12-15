@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PrinterTemperatureHistorySample } from '../../hooks/usePrinterTemperatureHistory';
 import { buildFocusChart, type ChartSensor, type FocusChartModel } from '../../utils/focusTemperatureChart';
+import { PRINTER_TEMPERATURE_STALE_AFTER_MS } from '../../utils/printerTemperatureTelemetry';
 import { FocusTemperatureChart } from '../FocusTemperatureChart';
 
 const t0 = Date.UTC(2026, 0, 5, 11, 30);
@@ -158,6 +159,30 @@ describe('FocusTemperatureChart', () => {
     const stalled = within(container.querySelector('[data-end-label="measured"][data-stale]') as HTMLElement);
     expect(stalled.getByText('Bed')).toHaveClass('fill-pf-text-secondary');
     expect(stalled.getByText('41.0°')).toHaveClass('fill-pf-text-secondary');
+  });
+
+  it('never pairs a stalled reading with a live one at the same temperature', () => {
+    const live = [
+      ...run([hotend], { extruder: [60, null] }, 60),
+      ...run([bed], { heater_bed: [60, null] }),
+    ];
+    const { container } = chart(buildFocusChart({ sensors: [hotend, bed], live }));
+    for (const selector of ['[data-end-label="measured"]:not([data-stale])', '[data-end-label="measured"][data-stale]']) {
+      const markers = [...container.querySelector(selector)!.querySelectorAll('circle')].map(circle => circle.getAttribute('r'));
+      expect(markers).toEqual(['3.5', '3.6']);
+    }
+  });
+
+  it('keeps a reading exactly at the stale limit current', () => {
+    const model = buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) });
+    const view = (now: number) => <FocusTemperatureChart model={model} live idleTools={false} now={now} />;
+    const { container, rerender } = render(view(model.end + PRINTER_TEMPERATURE_STALE_AFTER_MS));
+    expect(container.querySelectorAll('[data-end-label]:not([data-stale])')).toHaveLength(2);
+    expect(within(screen.getByRole('img')).getByText('Now')).toBeVisible();
+
+    rerender(view(model.end + PRINTER_TEMPERATURE_STALE_AFTER_MS + 1));
+    expect(container.querySelectorAll('[data-end-label="measured"][data-stale]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-end-label="target"]')).toHaveLength(0);
   });
 
   it('announces a target of zero as off, and keeps "no target reported" for a heater that reports none', () => {
