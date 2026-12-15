@@ -2142,16 +2142,27 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
                 ]
             )
         }
-        try replaceText(in: firstServerName, with: "Sensor E2E Local API")
+        let serverName = "Sensor E2E Local API"
+        try replaceText(in: firstServerName, with: serverName)
+        firstServerName.typeText("\n")
         let firstServerURL = app.textFields["serverURLField"]
-        guard firstServerURL.waitForExistence(timeout: 5) else {
+        guard firstServerURL.waitForExistence(timeout: 5),
+              firstServerURL.waitForKeyboardFocus() == .completed else {
             throw NSError(
                 domain: "PrinterSensorsLiveBackendUITests",
                 code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "The first-server form did not expose its URL field."]
+                userInfo: [NSLocalizedDescriptionKey: "Next did not focus the first-server URL field."]
             )
         }
-        try replaceText(in: firstServerURL, with: credentials.apiURL.absoluteString)
+        firstServerURL.typeText(credentials.apiURL.absoluteString)
+        guard firstServerName.value as? String == serverName,
+              firstServerURL.value as? String == credentials.apiURL.absoluteString else {
+            throw NSError(
+                domain: "PrinterSensorsLiveBackendUITests",
+                code: 20,
+                userInfo: [NSLocalizedDescriptionKey: "The first-server form did not retain the expected name and URL."]
+            )
+        }
         let saveServer = app.buttons["saveServerButton"]
         guard saveServer.waitForExistence(timeout: 5), saveServer.isEnabled else {
             throw NSError(

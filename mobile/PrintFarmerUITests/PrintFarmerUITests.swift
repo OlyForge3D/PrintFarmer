@@ -3,15 +3,20 @@ import notify
 
 extension XCUIElement {
     @MainActor
+    func waitForKeyboardFocus() -> XCTWaiter.Result {
+        let focused = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hasKeyboardFocus == true"),
+            object: self
+        )
+        return XCTWaiter.wait(for: [focused], timeout: 3)
+    }
+
+    @MainActor
     func tapAndWaitForKeyboardFocus() -> XCTWaiter.Result {
         var result: XCTWaiter.Result = .timedOut
         for _ in 0..<3 {
             tap()
-            let focused = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "hasKeyboardFocus == true"),
-                object: self
-            )
-            result = XCTWaiter.wait(for: [focused], timeout: 3)
+            result = waitForKeyboardFocus()
             if result == .completed { break }
         }
         return result
