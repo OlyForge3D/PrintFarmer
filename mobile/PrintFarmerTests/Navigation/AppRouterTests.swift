@@ -27,6 +27,37 @@ final class AppRouterTests: XCTestCase {
         XCTAssertEqual(AppTab.allCases.map(\.sidebarAccessibilityIdentifier), ["sidebar.farm", "sidebar.queue", "sidebar.filament"])
     }
 
+    func testCompactPagerCommitsOnlyAnArrivingSwipe() {
+        let router = AppRouter()
+        var paging = CompactTabPaging()
+        XCTAssertNil(paging.align(.farm, router: router))
+        XCTAssertNil(paging.align(nil, router: router))
+        XCTAssertNil(paging.align(.farm, router: router))
+        XCTAssertEqual(router.selectedTab, .farm)
+
+        XCTAssertNil(paging.align(nil, router: router))
+        XCTAssertEqual(router.selectedTab, .farm)
+        XCTAssertNil(paging.align(.queue, router: router))
+        XCTAssertEqual(router.selectedTab, .queue)
+    }
+
+    func testCompactPagerRejectsLateArrivalsAfterTapOrSameTabRoute() {
+        let router = AppRouter()
+        var paging = CompactTabPaging()
+        XCTAssertNil(paging.align(.farm, router: router))
+        XCTAssertNil(paging.align(nil, router: router))
+        router.selectedTab = .filament
+        XCTAssertEqual(paging.align(.queue, router: router), .filament)
+        XCTAssertEqual(router.selectedTab, .filament)
+
+        XCTAssertNil(paging.align(.filament, router: router))
+        XCTAssertNil(paging.align(nil, router: router))
+        router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+        XCTAssertEqual(paging.align(.queue, router: router), .filament)
+        XCTAssertEqual(router.selectedTab, .filament)
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+    }
+
     func testAttentionPushRoutesToFarmFilterEvenWhenAttentionIsDisabled() {
         var disabled = capabilities
         disabled.attentionEnabled = false

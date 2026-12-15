@@ -83,6 +83,8 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         let queue = app.buttons["tab.queue"]
         XCTAssertTrue(queue.wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["jobList.root"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["navigation.account"].isHittable)
+        XCTAssertFalse(list.exists)
         app.buttons["tab.farm"].tap()
         XCTAssertTrue(list.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["tab.farm"].isSelected)

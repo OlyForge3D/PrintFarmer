@@ -396,6 +396,24 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
         XCTAssertNil(detail.reviewedReadyStatus)
         XCTAssertTrue(detail.isViewActive)
+
+        let queueDetail = PrinterDetailViewModel(printerId: printerID)
+        let queueContent = try host(
+            PrinterDetailView(viewModel: queueDetail), services: fixture.services,
+            registry: fixture.registry, router: router
+        )
+        let queueController = DetailHostingController(rootView: queueContent.environment(\.shellTab, .queue))
+        let queueWindow = show(queueController)
+        defer { queueWindow.isHidden = true; queueWindow.rootViewController = nil }
+        try await waitForHost("Queue opened the same printer", in: queueController.view) {
+            queueDetail.printer != nil && queueDetail.filamentCommandCapabilities != nil
+        }
+        XCTAssertFalse(queueDetail.showNFCReadyConfirmation)
+        queueWindow.isHidden = true
+        queueWindow.rootViewController = nil
+        try await waitForHost("Pop the Queue detail", in: queueController.view) { !queueDetail.isViewActive }
+        XCTAssertEqual(router.pendingNFCReadyPrinterId, printerID)
+
         router.selectedTab = .farm
         controller.rootView = content.environment(\.isShellTabSelected, true)
         try await waitForHost("Visible printer rechecks the confirmation", in: controller.view) {

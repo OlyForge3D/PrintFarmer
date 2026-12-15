@@ -2,7 +2,37 @@ import SwiftUI
 import OSLog
 
 extension EnvironmentValues {
+    @Entry var shellTab: AppTab = .farm
     @Entry var isShellTabSelected = true
+}
+
+private struct AlignedTabKey: PreferenceKey {
+    static let defaultValue: AppTab? = nil
+
+    static func reduce(value: inout AppTab?, nextValue: () -> AppTab?) {
+        if let tab = nextValue() { value = tab }
+    }
+}
+
+/// A swipe owns selection only until the next tap or explicit route,
+/// including a route back to the same tab while the pager decelerates.
+struct CompactTabPaging {
+    private var alignedTab: AppTab?
+    private var swipeRevision: Int?
+
+    @MainActor
+    mutating func align(_ tab: AppTab?, router: AppRouter) -> AppTab? {
+        defer { alignedTab = tab }
+        guard let tab else {
+            swipeRevision = alignedTab == router.selectedTab ? router.tabSelectionRevision : nil
+            return nil
+        }
+        defer { swipeRevision = nil }
+        guard tab != router.selectedTab else { return nil }
+        guard swipeRevision == router.tabSelectionRevision else { return router.selectedTab }
+        router.selectedTab = tab
+        return nil
+    }
 }
 
 struct ContentView: View {
@@ -13,9 +43,11 @@ struct ContentView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(ServerRegistry.self) private var serverRegistry
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var mountedTabs: Set<AppTab> = []
+    @State private var paging = CompactTabPaging()
     @State private var showScan = false
     @State private var scanSessionActive = false
     @State private var externalScanRequestID: UUID?
@@ -47,7 +79,7 @@ struct ContentView: View {
                                             .font(.system(size: 18, weight: .semibold))
                                             .frame(width: 24)
                                         Text(tab.title)
-                                            .font(.subheadline.weight(router.selectedTab == tab ? .semibold : .regular))
+                                            .font(.subheadline.weight(tab == .queue || router.selectedTab == tab ? .semibold : .regular))
                                             .fixedSize(horizontal: false, vertical: true)
                                             .frame(minHeight: Self.sidebarRowMinimumHeight, alignment: .leading)
                                         Spacer(minLength: 8)
@@ -100,6 +132,7 @@ struct ContentView: View {
                     }
                 } detail: {
                     tabContentView(for: router.selectedTab)
+                        .environment(\.shellTab, router.selectedTab)
                         .safeAreaInset(edge: .bottom, alignment: .trailing) {
                             if router.isAtRoot(router.selectedTab) { scanFooter }
                         }
@@ -111,36 +144,7 @@ struct ContentView: View {
                 // A page-style TabView around the navigation stacks stops
                 // forwarding live Dynamic Type changes to their destinations.
                 VStack(spacing: 0) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 0) {
-                            ForEach(AppTab.allCases, id: \.self) { tab in
-                                GeometryReader { page in
-                                    let x = page.frame(in: .scrollView(axis: .horizontal)).minX
-                                    let selected = tab == router.selectedTab
-                                    let visible = selected || abs(x) < page.size.width
-                                    // A tab owns its navigation stack and pending commands
-                                    // for the session, including across cancelled swipes.
-                                    if visible || mountedTabs.contains(tab) {
-                                        tabContentView(for: tab)
-                                            .environment(\.isShellTabSelected, selected)
-                                            .environment(\.scenePhase, !selected && scenePhase == .active ? .inactive : scenePhase)
-                                            .opacity(visible ? 1 : 0)
-                                            .accessibilityHidden(!selected)
-                                            .allowsHitTesting(selected)
-                                            .onAppear { mountedTabs.insert(tab) }
-                                    }
-                                }
-                                .containerRelativeFrame(.horizontal)
-                                .id(tab)
-                            }
-                        }
-                        .scrollTargetLayout()
-                    }
-                    .scrollTargetBehavior(.paging)
-                    .scrollPosition(id: Binding<AppTab?>(
-                        get: { router.selectedTab },
-                        set: { if let tab = $0 { router.selectedTab = tab } }
-                    ), anchor: .center)
+                    compactPages
                     if router.isAtRoot(router.selectedTab) {
                         compactShellDock
                     }
@@ -169,6 +173,48 @@ struct ContentView: View {
             presentPendingExternalScan()
         }) {
             ScanFlowView(externalScanRequestID: externalScanRequestID)
+        }
+    }
+
+    private var compactPages: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(AppTab.allCases, id: \.self) { tab in
+                        GeometryReader { page in
+                            let x = page.frame(in: .scrollView(axis: .horizontal)).minX
+                            let selected = tab == router.selectedTab
+                            let visible = selected || abs(x) < page.size.width
+                            let aligned = page.size.width > 0 && (x * displayScale).rounded() == 0
+                            // Keep each visited stack and pending command, even on a cancelled swipe.
+                            if visible || mountedTabs.contains(tab) {
+                                tabContentView(for: tab)
+                                    .environment(\.shellTab, tab)
+                                    .environment(\.isShellTabSelected, selected)
+                                    .environment(\.scenePhase, !selected && scenePhase == .active ? .inactive : scenePhase)
+                                    .opacity(visible ? 1 : 0)
+                                    .accessibilityHidden(!selected)
+                                    .allowsHitTesting(selected)
+                                    .onAppear { mountedTabs.insert(tab) }
+                                    .preference(key: AlignedTabKey.self, value: aligned ? tab : nil)
+                            }
+                        }
+                        .containerRelativeFrame(.horizontal)
+                        .id(tab)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .onChange(of: router.tabSelectionRevision, initial: true) {
+                proxy.scrollTo(router.selectedTab, anchor: .center)
+            }
+            // scrollPosition can omit the ID when the destination mounts mid-swipe.
+            .onPreferenceChange(AlignedTabKey.self) { tab in
+                if let target = paging.align(tab, router: router) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
         }
     }
 

@@ -14,9 +14,11 @@ final class AppRouter {
 
     var selectedTab: AppTab {
         didSet {
+            tabSelectionRevision &+= 1
             userDefaults?.set(selectedTab.rawValue, forKey: Self.selectedTabDefaultsKey)
         }
     }
+    private(set) var tabSelectionRevision = 0
     var printersPath = NavigationPath()
     var jobsPath = NavigationPath()
     var inventoryPath = NavigationPath()

@@ -52,6 +52,7 @@ struct PrinterDetailView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.shellTab) private var shellTab
     @Environment(\.isShellTabSelected) private var isShellTabSelected
     @State private var viewModel: PrinterDetailViewModel
     @State private var coverageViewModel: PrinterFilamentCoverageViewModel
@@ -212,7 +213,10 @@ struct PrinterDetailView: View {
     private var lifecycleContent: some View {
         commandContent
             .task {
-                readyVisit = (router.navigationEpoch, services.activeServerGeneration)
+                // Queue can push this same printer without changing the Farm visit.
+                if shellTab == .farm {
+                    readyVisit = (router.navigationEpoch, services.activeServerGeneration)
+                }
                 await configureDetail()
             }
             .task(id: filamentCoverageEnabled) {
@@ -530,7 +534,7 @@ struct PrinterDetailView: View {
     /// Deep-link intents stay parked on the router until the printer is
     /// confirmed; the confirmation transition replays them (#3528 B02/B06).
     private func consumePendingRouterIntents() async {
-        guard !Task.isCancelled, viewModel.isViewActive,
+        guard shellTab == .farm, !Task.isCancelled, viewModel.isViewActive,
               !viewModel.isShowingCachedPrinter, viewModel.printer != nil else { return }
         if let pendingId = router.pendingNFCReadyPrinterId, pendingId == viewModel.printerId {
             // An outgoing detail can finish its operator reads after another
