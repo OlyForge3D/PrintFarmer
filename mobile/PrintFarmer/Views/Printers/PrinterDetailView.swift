@@ -55,6 +55,7 @@ struct PrinterDetailView: View {
     @State private var coverageViewModel: PrinterFilamentCoverageViewModel
     @State private var spoolLookup = PrinterDetailSpoolLookup()
     @State private var activeTasks: [Task<Void, Never>] = []
+    @State private var readyVisit: (epoch: Int, generation: Int)?
     @State private var guidedSwapTarget: AppRouter.FilamentSwapDeepLink?
     @State private var showsEjectConfirmation = false
     @State private var showsFilamentLoadConfirmation = false
@@ -209,6 +210,7 @@ struct PrinterDetailView: View {
     private var lifecycleContent: some View {
         commandContent
             .task {
+                readyVisit = (router.navigationEpoch, services.activeServerGeneration)
                 await configureDetail()
             }
             .task(id: filamentCoverageEnabled) {
@@ -218,6 +220,10 @@ struct PrinterDetailView: View {
                 await loadActiveSpoolLookup(activeSpoolLookupAuthority)
             }
             .onDisappear {
+                if readyVisit?.epoch == router.navigationEpoch, router.pendingNFCReadyPrinterId == printerId {
+                    router.pendingNFCReadyPrinterId = nil
+                }
+                readyVisit = nil
                 spoolLookup.invalidate()
                 activeTasks.forEach { $0.cancel() }
                 activeTasks.removeAll()
@@ -496,15 +502,16 @@ struct PrinterDetailView: View {
     /// Deep-link intents stay parked on the router until the printer is
     /// confirmed; the confirmation transition replays them (#3528 B02/B06).
     private func consumePendingRouterIntents() async {
-        guard !viewModel.isShowingCachedPrinter, viewModel.printer != nil else { return }
+        guard !Task.isCancelled, viewModel.isViewActive,
+              !viewModel.isShowingCachedPrinter, viewModel.printer != nil else { return }
         if let pendingId = router.pendingNFCReadyPrinterId, pendingId == viewModel.printerId {
-            // Clear before awaiting so a concurrent replay cannot stage twice;
-            // never put the intent back into a superseding navigation session.
-            let epoch = router.navigationEpoch
-            let generation = services.activeServerGeneration
+            // An outgoing detail can finish its operator reads after another
+            // notification for this printer has already parked a new intent.
+            guard let visit = readyVisit else { return }
             func isCurrent() -> Bool {
-                router.navigationEpoch == epoch && services.activeServerGeneration == generation
+                router.navigationEpoch == visit.epoch && services.activeServerGeneration == visit.generation
             }
+            guard isCurrent() else { return }
             router.pendingNFCReadyPrinterId = nil
             let staged = await viewModel.prepareReadyConfirmation(isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent(), viewModel.isViewActive else { return }
@@ -841,6 +848,30 @@ struct PrinterDetailView: View {
     @ViewBuilder
     private var readyNotice: some View {
         let followUp = viewModel.readyFollowUp
+        if viewModel.readyNeedsRefresh {
+            HStack {
+                if viewModel.isLoading {
+                    Label("Refreshing printer and queue…", systemImage: "arrow.triangle.2.circlepath")
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Label(
+                        "Refresh the printer and queue before starting another job.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button {
+                        activeTasks.append(Task { await viewModel.loadPrinter() })
+                    } label: {
+                        Text("Retry")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Retry printer and queue refresh")
+                }
+            }
+            .font(.subheadline)
+        }
         if let message = followUp.pendingMessage ?? followUp.warning {
             HStack(alignment: .top) {
                 Label {

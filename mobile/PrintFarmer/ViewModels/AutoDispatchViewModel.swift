@@ -130,6 +130,9 @@ final class ReadyDispatchFollowUp {
                 switch error {
                 case .noConnection, .timeout, .serverUnreachable, .serverError(500...599), .serverErrorMessage(500...599, _):
                     continue
+                case .transportError(let cause) where
+                    [URLError.Code.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(cause.code):
+                    continue
                 default: throw error
                 }
             }

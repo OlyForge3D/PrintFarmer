@@ -30,7 +30,9 @@ final class AppRouter {
     var pendingExternalScanRequestID: UUID?
     var isScanFlowDismissing = false
     var notificationRoutingError: String?
-    private(set) var navigationEpoch = 0
+    private(set) var navigationEpoch = 0 {
+        didSet { pendingNFCReadyPrinterId = nil }
+    }
     @ObservationIgnored private let userDefaults: UserDefaults?
 
     init(userDefaults: UserDefaults? = nil) {
@@ -68,7 +70,7 @@ final class AppRouter {
         case .printerDetail(let id), .printerReady(let id):
             selectedTab = .farm
             printersPath = NavigationPath()
-            pendingNFCReadyPrinterId = destination == .printerReady(id: id) ? id : nil
+            if destination == .printerReady(id: id) { pendingNFCReadyPrinterId = id }
             pushPrinter(id, epoch: capturedEpoch)
         case .filamentSwap(let printerId, let toolheadIndex, let jobId):
             selectedTab = .farm
@@ -94,7 +96,6 @@ final class AppRouter {
         jobsPath = NavigationPath()
         inventoryPath = NavigationPath()
         isScanFlowDismissing = false
-        pendingNFCReadyPrinterId = nil
         pendingSpoolHighlightId = nil
         pendingNeedsAttentionFilter = false
         pendingFilamentSwap = nil
