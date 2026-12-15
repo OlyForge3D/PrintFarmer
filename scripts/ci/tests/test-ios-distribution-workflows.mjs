@@ -38,6 +38,7 @@ test('both distribution paths select pinned Xcode and validate device SDK before
 
 test('TestFlight fails closed before export/upload while preserving publication policy', () => {
   const job = beta.jobs['build-and-upload'];
+  assert.ok(stepIndex(job, 'verify-distribution-sdk.py selected') < stepIndex(job, 'git tag -a'));
   assert.ok(stepIndex(job, 'verify-distribution-sdk.py archive') < stepIndex(job, '-exportArchive'));
   assert.ok(stepIndex(job, '-exportArchive') < stepIndex(job, 'fastlane pilot upload'));
   assert.match(job.steps[stepIndex(job, '-configuration Release')].run, /CODE_SIGN_STYLE=Manual/);
@@ -60,7 +61,16 @@ test('unsigned qualification cannot sign, export, tag or upload and retains evid
   assert.equal(evidence.with.name, 'ios-distribution-qualification');
   assert.match(evidence.with.path, /PrintFarmerScanWidgets\.appex\/Info\.plist/);
   assert.match(commands, /git rev-parse HEAD/);
+  const toolCheckout = job.steps.find(step => step.name === 'Checkout distribution qualification tools');
+  assert.equal(toolCheckout.with.ref, '${{ github.workflow_sha }}');
+  assert.equal(toolCheckout.with.path, '.ios-distribution-tools');
+  assert.equal(toolCheckout.with['persist-credentials'], false);
+  for (const step of job.steps.filter(step => step.run?.includes('verify-distribution-sdk.py'))) {
+    assert.match(step.run, /python3 \.\.\/\.ios-distribution-tools\/mobile\/scripts\/verify-distribution-sdk\.py/);
+  }
+  assert.match(commands, /git -C \.\.\/\.ios-distribution-tools rev-parse HEAD/);
   assert.match(commands, /tee build\/distribution-evidence\/archive-sdk\.txt/);
+  assert.match(commands, /2>&1 \| tee build\/distribution-evidence\/archive-sdk\.txt/);
 });
 
 test('archive-only dispatch is opt-in and cannot replace full canonical checks', () => {
@@ -68,6 +78,7 @@ test('archive-only dispatch is opt-in and cannot replace full canonical checks',
   assert.equal(ci.on.workflow_call.inputs.ios_archive_only, undefined);
   assert.match(ci.jobs['canonical-ios-build'].name, /qualification only/);
   assert.match(ci.jobs.summary.name, /iOS distribution qualification summary/);
+  assert.match(ci.concurrency.group, /inputs\.ios_archive_only && '-ios-archive-only'/);
   for (const name of ['select', 'ci-tools']) {
     assert.equal(ci.jobs[name].if, "github.event_name != 'workflow_dispatch' || !inputs.ios_archive_only");
   }

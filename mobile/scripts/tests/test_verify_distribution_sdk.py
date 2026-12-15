@@ -133,6 +133,19 @@ class DistributionSdkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sdk.verify_archive(self.archive)
 
+    def test_one_architecture_cannot_supply_another_architectures_metadata(self):
+        self.command.return_value = (
+            "executable (architecture arm64):\n" + binary_metadata() + binary_metadata()
+            + "executable (architecture arm64e):\n"
+        )
+        with self.assertRaisesRegex(ValueError, "each architecture"):
+            sdk.verify_archive(self.archive)
+        self.command.return_value = (
+            "executable (architecture arm64):\n" + binary_metadata()
+            + "executable (architecture arm64e):\n" + binary_metadata()
+        )
+        sdk.verify_archive(self.archive)
+
     def test_tool_failure_and_cli_failure_are_not_success(self):
         self.command.side_effect = subprocess.CalledProcessError(1, ["xcrun"], stderr="SDK missing")
         with self.assertRaises(subprocess.CalledProcessError):

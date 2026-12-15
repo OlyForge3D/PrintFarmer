@@ -53,22 +53,25 @@ def verify_bundle(bundle):
         raise ValueError(f"{bundle}: executable is missing: {executable_name}")
 
     output = command("xcrun", "vtool", "-show-build", str(executable))
-    build_commands = []
-    for block in re.split(r"(?m)^\s*Load command [0-9]+\s*$", output):
-        if re.search(r"(?m)^\s*cmd LC_BUILD_VERSION\s*$", block):
+    sections = re.split(r"(?m)^.*\(architecture [^)]+\):\s*$", output)
+    if len(sections) > 1:
+        sections = sections[1:]
+    binary_sdks = []
+    for section in sections:
+        build_commands = [
+            block for block in re.split(r"(?m)^\s*Load command [0-9]+\s*$", section)
+            if re.search(r"(?m)^\s*cmd LC_BUILD_VERSION\s*$", block)
+        ]
+        if len(build_commands) != 1:
+            raise ValueError(f"{executable}: each architecture must have exactly one LC_BUILD_VERSION")
+        for block in build_commands:
             platforms = re.findall(r"(?m)^\s*platform (\S+)\s*$", block)
             versions = re.findall(r"(?m)^\s*sdk (\S+)\s*$", block)
             if platforms != ["IOS"] or len(versions) != 1:
                 raise ValueError(f"{executable}: malformed or non-iOS binary build metadata")
             sdk_version(versions[0])
-            build_commands.append(versions[0])
-    if not build_commands:
-        raise ValueError(f"{executable}: missing LC_BUILD_VERSION SDK metadata")
-    # Every architecture must report a supported device SDK.
-    architectures = re.findall(r"(?m)^.*\(architecture [^)]+\):\s*$", output)
-    if architectures and len(architectures) != len(build_commands):
-        raise ValueError(f"{executable}: missing build metadata for an architecture")
-    print(f"{bundle.name}: DTSDKName={sdk_name}; binary SDK={','.join(build_commands)}")
+            binary_sdks.append(versions[0])
+    print(f"{bundle.name}: DTSDKName={sdk_name}; binary SDK={','.join(binary_sdks)}")
 
 
 def verify_archive(archive):

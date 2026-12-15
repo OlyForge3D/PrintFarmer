@@ -490,6 +490,10 @@ the full canonical release matrix or PR checks. The ordinary `ci.yml` release
 qualification still runs the same guarded archive alongside the other gates.
 The `ios-distribution-qualification` artifact retains source SHA, host/Xcode/
 selected SDK, archive log, bundle plists and binary SDK verification output.
+The verifier and its tests come from the immutable workflow revision (also
+recorded), not the selected application revision, so eligible historical release
+sources that predate the guard remain qualifiable. Archive-only concurrency is
+isolated from ordinary CI; qualifying a branch does not cancel its full matrix.
 It uses no signing secrets, creates no release tags, exports no IPA and never
 uploads to Apple. Signed packaging and App Store acceptance remain separate
 release evidence; distribution triggers, signing and versioning are unchanged.

@@ -5,15 +5,21 @@ description: "Diagnose PrintFarmer iOS builds, simulator selection, snapshots, a
 
 ## Pinned evidence
 
-- The authoritative toolchain is Xcode **26.6 (17F113)**, iOS **26.5
+- The authoritative simulator toolchain is Xcode **26.6 (17F113)**, iOS **26.5
   (23F77)**, on macOS **26.2-26.x**. CI uses the explicit `macos-26` runner
   and verifies the Xcode version and build.
 - Xcode 26.6 is unsupported on macOS 27 or later. The resolver documents a
   possible DTServiceHub rejection before XCTest connects; treat this as a host
   compatibility problem, not an app failure.
-- Xcode **27.2 (27B52)** on macOS 27 is a local-exploration path only. It is
-  not CI, release, or snapshot-acceptance evidence. Do not use it to replace
-  the pinned workflow or refresh snapshot baselines.
+- For simulator tests, Xcode **27.2 (27B52)** on macOS 27 is a local-exploration
+  path only, not pinned simulator CI or snapshot-acceptance evidence. Do not
+  use it to refresh snapshot baselines.
+- Distribution is separate: TestFlight and canonical unsigned Release device
+  archives use hosted **xcode-27**, Xcode **27.2 (27B52)**, with iPhoneOS SDK
+  **27+**. The guard validates the selected SDK and actual app/Scan Widgets
+  plist and binary SDKs before export/upload. iOS **17.0** remains supported.
+  Qualify without publishing via `ci.yml` input `ios_archive_only=true`; retain
+  its source/tooling SHAs and SDK evidence. See [release eligibility](../../../docs/CI.md#release-eligibility).
 
 ## Procedure
 

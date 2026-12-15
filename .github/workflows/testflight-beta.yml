@@ -78,6 +78,29 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Select distribution Xcode 27.2
+        run: |
+          set -euo pipefail
+          XCODE_PATH="/Applications/Xcode_27.2.app"
+          if [ ! -d "$XCODE_PATH" ]; then
+            echo "::error::Xcode 27.2 is missing from the xcode-27 runner at $XCODE_PATH."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
+          XCODE_VERSION="$(xcodebuild -version)"
+          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 27.2" ]; then
+            echo "::error::Expected Xcode 27.2 at $XCODE_PATH, found: $XCODE_VERSION"
+            exit 1
+          fi
+          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "27B52" ]; then
+            echo "::error::Expected Xcode build 27B52 at $XCODE_PATH, found: $XCODE_VERSION"
+            exit 1
+          fi
+          printf '%s\n' "$XCODE_VERSION"
+
+      - name: Verify selected distribution SDK
+        run: python3 scripts/verify-distribution-sdk.py selected
+
       - name: Resolve version and build metadata
         id: version
         env:
@@ -210,29 +233,6 @@ jobs:
           echo "build_number=$BUILD_NUMBER" >> $GITHUB_OUTPUT
           echo "tag_name=$TAG_NAME" >> $GITHUB_OUTPUT
           echo "📦 Version: $VERSION | Build: $BUILD_NUMBER | Tag: $TAG_NAME"
-
-      - name: Select distribution Xcode 27.2
-        run: |
-          set -euo pipefail
-          XCODE_PATH="/Applications/Xcode_27.2.app"
-          if [ ! -d "$XCODE_PATH" ]; then
-            echo "::error::Xcode 27.2 is missing from the xcode-27 runner at $XCODE_PATH."
-            exit 1
-          fi
-          sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
-          XCODE_VERSION="$(xcodebuild -version)"
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 27.2" ]; then
-            echo "::error::Expected Xcode 27.2 at $XCODE_PATH, found: $XCODE_VERSION"
-            exit 1
-          fi
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "27B52" ]; then
-            echo "::error::Expected Xcode build 27B52 at $XCODE_PATH, found: $XCODE_VERSION"
-            exit 1
-          fi
-          printf '%s\n' "$XCODE_VERSION"
-
-      - name: Verify selected distribution SDK
-        run: python3 scripts/verify-distribution-sdk.py selected
 
       - name: Install fastlane
         run: |
