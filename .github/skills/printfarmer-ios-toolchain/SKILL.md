@@ -8,8 +8,8 @@ description: "Diagnose PrintFarmer iOS builds, simulator selection, snapshots, a
 - PR, live-sensor and snapshot tests require Xcode **27.2 (27B52)**, iOS **26.5
   (23F77)**, on macOS **27.x**. CI uses the explicit `xcode-27` runner
   and verifies the Xcode version and build.
-- Xcode 26.6 is unsupported on macOS 27 or later. The resolver documents a
-  possible DTServiceHub rejection before XCTest connects; treat this as a host
+- Xcode 26.6 is unsupported on macOS 27 or later. If DTServiceHub rejects
+  that combination before XCTest connects (#3627), treat it as a host
   compatibility problem, not an app failure.
 - The catalog and App Store captures keep `--xcode-26-udid` for their render
   profile. Those captures and releases use Xcode 26.6 (17F113) on macOS

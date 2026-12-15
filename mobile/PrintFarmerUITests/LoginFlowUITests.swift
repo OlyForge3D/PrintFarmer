@@ -1,22 +1,5 @@
 import XCTest
 
-extension XCUIElement {
-    @MainActor
-    func tapAndWaitForKeyboardFocus() -> XCTWaiter.Result {
-        var result: XCTWaiter.Result = .timedOut
-        for _ in 0..<3 {
-            tap()
-            let focused = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "hasKeyboardFocus == true"),
-                object: self
-            )
-            result = XCTWaiter.wait(for: [focused], timeout: 3)
-            if result == .completed { break }
-        }
-        return result
-    }
-}
-
 /// UI tests for the login → dashboard flow.
 ///
 /// These tests verify the login screen appears, accepts input, and transitions

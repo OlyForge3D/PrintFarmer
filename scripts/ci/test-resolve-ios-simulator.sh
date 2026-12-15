@@ -187,15 +187,15 @@ test_xcode_build_policy() {
   assert_contains "$output" "Build version 27B52a"
 }
 
-test_archive_and_capture_policy() {
-  local marker="$TEMP_DIR/verify.simctl" output
+test_toolchain_and_capture_policy() {
+  local marker="$TEMP_DIR/verify.simctl" output version github_env="$TEMP_DIR/capture.env"
   output="$(env PATH="$MOCK_BIN:$PATH" SIMCTL_CALL_MARKER="$marker" \
     "$RESOLVER" --verify-toolchain 2>"$TEMP_DIR/verify.log")"
-  [[ -z "$output" && ! -e "$marker" ]] || fail "Archive preflight attempted simulator selection"
+  [[ -z "$output" && ! -e "$marker" ]] || fail "Toolchain preflight attempted simulator selection"
   assert_contains "$(cat "$TEMP_DIR/verify.log")" "Xcode 27.2 (Build version 27B52)"
   if env PATH="$MOCK_BIN:$PATH" XCODE_BUILD_FIXTURE=27B53 \
     "$RESOLVER" --verify-toolchain 2>"$TEMP_DIR/verify.log"; then
-    fail "Archive preflight accepted an unapproved build"
+    fail "Toolchain preflight accepted an unapproved build"
   fi
   assert_contains "$(cat "$TEMP_DIR/verify.log")" "Xcode 27.2 build 27B52 is required"
 
@@ -210,6 +210,20 @@ test_archive_and_capture_policy() {
   fi
   [[ ! -e "$marker" ]] || fail "Rejected capture toolchain reached simulator discovery"
   assert_contains "$(cat "$TEMP_DIR/capture.log")" "Xcode 26.6 build 17F113 is required"
+
+  for version in 25.7 26.0 26.1 27.0 27.2 28.0; do
+    printf '%s\n' "EXISTING=value" > "$github_env"
+    if output="$(
+      env PATH="$MOCK_BIN:$PATH" SIMCTL_CALL_MARKER="$marker" GITHUB_ENV="$github_env" \
+        XCODE_VERSION_FIXTURE=26.6 XCODE_BUILD_FIXTURE=17F113 MACOS_VERSION_FIXTURE="$version" \
+        SIMCTL_FIXTURE="$FIXTURE_MIXED" "$RESOLVER" --xcode-26-udid 2>"$TEMP_DIR/capture.log"
+    )"; then
+      fail "Capture profile accepted macOS $version"
+    fi
+    [[ -z "$output" && ! -e "$marker" ]] || fail "Rejected capture host reached simulator selection"
+    [[ "$(cat "$github_env")" == "EXISTING=value" ]] || fail "Rejected capture host modified CI environment"
+    assert_contains "$(cat "$TEMP_DIR/capture.log")" "macOS 26.2-26.x"
+  done
 }
 
 test_macos_version_policy() {
@@ -604,7 +618,7 @@ PY
 test_default_iphone
 test_xcode_version_policy
 test_xcode_build_policy
-test_archive_and_capture_policy
+test_toolchain_and_capture_policy
 test_macos_version_policy
 test_app_store_caller_reports_unsupported_host
 test_explicit_ipad_with_quoted_names

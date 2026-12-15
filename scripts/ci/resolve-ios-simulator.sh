@@ -74,7 +74,7 @@ if [[ "$OUTPUT_MODE" == "--verify-toolchain" ]]; then
   log_info "Verified macOS $MACOS_VERSION, $XCODE_VERSION ($XCODE_BUILD)" >&2
   exit 0
 elif [[ "$OUTPUT_MODE" == "--local-exploratory-udid" ]]; then
-  log_warn "LOCAL EXPLORATORY ONLY: Xcode 27.2 on macOS $MACOS_VERSION is not pinned CI, release, or snapshot-acceptance evidence." >&2
+  log_warn "LOCAL EXPLORATORY ONLY: a run using --local-exploratory-udid is not pinned CI, release, or snapshot-acceptance evidence." >&2
 fi
 
 readonly DEVICE_FAMILY="${IOS_SIMULATOR_DEVICE_FAMILY:-iPhone}"

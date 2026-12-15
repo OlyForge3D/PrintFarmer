@@ -267,8 +267,8 @@ Destination discovery timeouts and Actions step ceilings serve different purpose
 
 From `mobile/`, use an explicit stable simulator UDID approved through the
 shared resolver. Invoking `run-tests.py` directly does not run the resolver or
-check host compatibility. The [local-only Xcode 27.2 workflow](../README.md#local-exploration-on-macos-27)
-is exploratory and does not qualify as pinned evidence:
+check host compatibility. The [explicit exploratory mode](../README.md#local-exploration-on-macos-27)
+uses the same Xcode build but does not qualify as pinned evidence:
 
 ```bash
 set -o pipefail

@@ -106,9 +106,9 @@ the shared resolver approves only iOS 26.5 (23F77). Install that runtime in Xcod
 Settings > Components and create an available matching simulator. It fails
 before tests if no approved destination exists. The visual catalog, App Store
 captures and releases retain Xcode 26.6 (17F113) on macOS 26.2-26.x. Python 3 is
-required; no GitHub Actions state is needed locally. A separate
-[local-only Xcode 27.2 workflow](../mobile/README.md#local-exploration-on-macos-27)
-is exploratory and cannot replace pinned CI, release, or snapshot evidence.
+required; no GitHub Actions state is needed locally. The
+[exploratory mode](../mobile/README.md#local-exploration-on-macos-27)
+uses the same test toolchain but marks the run as ineligible for acceptance.
 
 ```bash
 cd mobile

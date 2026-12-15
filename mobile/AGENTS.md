@@ -29,8 +29,8 @@ Components and create a matching available simulator in Window > Devices and
 Simulators. The default resolver requires macOS 27.x before simulator discovery.
 The catalog and App Store capture scripts explicitly retain Xcode 26.6 (17F113)
 on macOS 26.2-26.x via `--xcode-26-udid` for render-profile consistency.
-For explicitly local exploration on macOS 27, see the separate
-[Xcode 27.2 workflow](README.md#local-exploration-on-macos-27); it cannot
+The [explicit exploratory mode](README.md#local-exploration-on-macos-27)
+uses the same test toolchain, but evidence from that mode cannot
 replace CI, release, or snapshot-acceptance evidence. `xcrun` and Python 3 are
 required. `GITHUB_ENV` is optional; `--udid` emits only the local destination
 on stdout and diagnostics on stderr.
