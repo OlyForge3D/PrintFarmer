@@ -330,7 +330,7 @@
         "path": "mobile/PrintFarmerTests/ViewModels/PrinterDetailViewModelTests.swift",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "a28b8176f57374f4f478f28ad1530d57fff8e37cdb58a74e5146350154124e29",
-        "contentSha256": "21e971b6354a6d85171214da0a2f6e45f048c05385ee286c6c13676596264c00",
+        "contentSha256": "85bead45fb79d7b6eb1e0c43d74f7b2bd7761479fbc988b16ae9cba9e0410084",
         "reason": "Synthetic printer URL tests the iOS native web link rejects embedded credentials."
       }
     ]

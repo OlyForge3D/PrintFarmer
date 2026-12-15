@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { Button, ProgressBar, Select } from "@/common/components/ui";
+import { ProgressBar, Select } from "@/common/components/ui";
 import clsx from "clsx";
 import { AlertTriangle, Clock, DollarSign, FolderOpen, Layers, Palette, Timer } from "lucide-react";
 import type { QueuedPrintJobWithFileMetaDto } from "@/services/printQueueService";
 import { PrintJobPriority, type DispatchUploadProgressDto } from "@/types/api";
 import { QueueJobReorderControls } from "@/features/queue/components/QueueJobReorderControls";
-import { QueueJobActionButton } from "@/features/queue/components/QueueJobActionButton";
+import { QueueJobActionButton, type IsJobControlPending } from "@/features/queue/components/QueueJobActionButton";
 import type { QueueReorderInteractions } from "@/features/queue/components/QueueJobReorderControls";
 
 const DUE_SOON_HOURS = 24;
@@ -13,7 +13,7 @@ const DUE_SOON_HOURS = 24;
 interface QueueJobsCollectionViewProps extends QueueReorderInteractions {
   jobs: QueuedPrintJobWithFileMetaDto[];
   dispatchingJobId?: string | null;
-  cancelingJobId?: string | null;
+  isJobControlPending?: IsJobControlPending;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   /** Live print progress (0-100) keyed by assigned printer id, from SignalR printer status. */
   printProgressByPrinterId?: Record<string, number>;
@@ -83,7 +83,7 @@ function QueueJobActions({
   status,
   hasAssignedPrinter,
   dispatchingJobId,
-  cancelingJobId,
+  isJobControlPending,
   dispatchUploadProgressByJobId,
   onPause,
   onResume,
@@ -97,7 +97,7 @@ function QueueJobActions({
   status: string;
   hasAssignedPrinter: boolean;
   dispatchingJobId: string | null;
-  cancelingJobId: string | null;
+  isJobControlPending?: IsJobControlPending;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   onPause?: (jobId: string) => void;
   onResume?: (jobId: string) => void;
@@ -131,45 +131,24 @@ function QueueJobActions({
         <QueueJobActionButton action="Schedule" jobContext={jobContext} onActivate={() => onSchedule(jobId)} />
       )}
       {status === "Printing" && (
-        <Button
-          onClick={(e) => {
-            e.stopPropagation();
-            onPause?.(jobId);
-          }}
-          variant="subtle"
-          size="sm"
-        >
-          Pause
-        </Button>
+        <QueueJobActionButton action="Pause" onActivate={() => onPause?.(jobId)}
+          busy={isJobControlPending?.(jobId, "pause")}
+        />
       )}
       {status === "Paused" && (
-        <Button
-          onClick={(e) => {
-            e.stopPropagation();
-            onResume?.(jobId);
-          }}
-          variant="subtle"
-          size="sm"
-        >
-          Resume
-        </Button>
+        <QueueJobActionButton action="Resume" onActivate={() => onResume?.(jobId)}
+          busy={isJobControlPending?.(jobId, "resume")}
+        />
       )}
       {(status === "Printing" || status === "Starting" || status === "Paused") && (
-        <Button
-          onClick={(e) => {
-            e.stopPropagation();
-            onAbortPrint?.(jobId);
-          }}
-          variant="subtle"
-          size="sm"
-        >
-          Abort
-        </Button>
+        <QueueJobActionButton action="Abort" onActivate={() => onAbortPrint?.(jobId)}
+          busy={isJobControlPending?.(jobId, "abort")}
+        />
       )}
       {status !== "Completed" && status !== "Cancelled" && (
         <QueueJobActionButton action="Cancel" jobContext={jobContext}
           onActivate={() => onCancel?.(jobId)}
-          disabled={cancelingJobId === jobId}
+          busy={isJobControlPending?.(jobId, "cancel")}
         />
       )}
     </div>
@@ -187,7 +166,7 @@ function QueueJobActions({
 function QueueJobCommon({
   jobWrapper,
   dispatchingJobId = null,
-  cancelingJobId = null,
+  isJobControlPending,
   dispatchUploadProgressByJobId,
   printProgressByPrinterId,
   printThumbnailByPrinterId,
@@ -391,7 +370,7 @@ function QueueJobCommon({
               status={status}
               hasAssignedPrinter={Boolean(jobWrapper.assignedPrinter)}
               dispatchingJobId={dispatchingJobId}
-              cancelingJobId={cancelingJobId}
+              isJobControlPending={isJobControlPending}
               dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
               onPause={onPause}
               onResume={onResume}

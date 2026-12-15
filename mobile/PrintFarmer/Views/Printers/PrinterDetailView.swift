@@ -117,6 +117,7 @@ struct PrinterDetailView: View {
                 emergencyStopFillsAvailableWidth: fillsWidth,
                 onSelect: { kind in handleRunAction(kind) }
             )
+            PrintControlFeedbackView(feedback: viewModel.printControls.feedback.filter { $0.kind == .emergencyStop })
         }
         .frame(maxWidth: .infinity, alignment: fillsWidth ? .center : .trailing)
         .padding(.horizontal)
@@ -1055,10 +1056,8 @@ struct PrinterDetailView: View {
             isOnline: printer.isOnline,
             isPrinting: viewModel.isPrinting,
             isPaused: viewModel.isPaused,
-            // #3507: run actions wait for canonical data; Emergency Stop
-            // ignores this input and stays available.
-            isPerformingAction: viewModel.isPerformingAction || viewModel.isShowingCachedPrinter,
-            pendingKinds: viewModel.pendingRunActionKinds
+            isShowingCachedPrinter: viewModel.isShowingCachedPrinter,
+            pendingKinds: viewModel.printControls.pendingKinds
         )
     }
 
@@ -1140,6 +1139,7 @@ struct PrinterDetailView: View {
                 presentation: statusActions(for: printer),
                 onSelect: { kind in handleRunAction(kind) }
             )
+            PrintControlFeedbackView(feedback: viewModel.printControls.feedback)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("printer.detail.job")

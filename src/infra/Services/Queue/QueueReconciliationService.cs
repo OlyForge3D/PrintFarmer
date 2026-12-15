@@ -945,11 +945,13 @@ public sealed class QueueReconciliationService(
 
         List<QueueDispatchOutbox> commands = await db.QueueDispatchOutbox
             .Where(command =>
-                command.EventType == BackendControlCommandConsumerService.EventType &&
-                command.Status == QueueOutboxEventStatus.Pending &&
+                ((command.EventType == BackendControlCommandConsumerService.EventType &&
+                  command.Status == QueueOutboxEventStatus.Pending) ||
+                 (command.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+                  command.Status == QueueOutboxEventStatus.Processing)) &&
                 command.AttemptId == attempt.Id &&
                 command.AggregateId == attempt.PrintJobId.Value)
-            .OrderBy(command => command.Sequence)
+            .OrderByDescending(command => command.Sequence)
             .ToListAsync(ct);
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         FinalizedBackendControlIntent? intent = null;
@@ -966,11 +968,11 @@ public sealed class QueueReconciliationService(
                             "operation",
                             out JsonElement operationElement) &&
                         operationElement.ValueKind == JsonValueKind.String &&
-                        operationElement.GetString() is "cancel" or "abort")
+                        operationElement.GetString() is "cancel" or "abort" or "emergencystop")
                     {
                         intent = new FinalizedBackendControlIntent(
                             command.Id,
-                            operationElement.GetString()!);
+                            operationElement.GetString() == "abort" ? "abort" : "cancel");
                     }
                 }
                 catch (JsonException)

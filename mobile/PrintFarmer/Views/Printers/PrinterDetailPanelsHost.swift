@@ -283,60 +283,34 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
 /// is never blanket-disabled by another pending action — is unit-testable
 /// without hosting a view or a live view model.
 enum PrinterDetailRunActionMapping {
-    /// - Parameters:
-    ///   - isOnline: Per-action gate restoring the ORIGINAL, pre-#2522 parity
-    ///     (Hicks review finding 13): the old `primaryControlsRow` (header)
-    ///     exposed Pause/Resume/Cancel purely from `isPrinting`/`isPaused`/
-    ///     `isPerformingAction`, with NO online check at all, while only the
-    ///     old `actionSection`'s Stop and Emergency Stop lived behind `if
-    ///     printer.isOnline`. A blanket `isOnline` gate over every
-    ///     descriptor (an earlier revision of this mapping) was stricter
-    ///     than either original surface for Pause/Resume/Cancel. So: Pause,
-    ///     Resume and Cancel are gated ONLY on print state and the pending
-    ///     guard; Stop and Emergency Stop additionally require `isOnline`.
-    ///   - isPrinting: Mirrors `PrinterDetailViewModel.isPrinting`.
-    ///   - isPaused: Mirrors `PrinterDetailViewModel.isPaused`.
-    ///   - isPerformingAction: Mirrors `PrinterDetailViewModel.isPerformingAction`,
-    ///     the single-flight guard the view model already applies uniformly
-    ///     to Pause/Resume/Cancel/Stop. Emergency Stop deliberately ignores
-    ///     this input — it must never be blanket-disabled because another
-    ///     action is pending (epic #2518 acceptance criterion).
-    ///   - pendingKinds: Mirrors `PrinterDetailViewModel.pendingRunActionKinds`
-    ///     (issue #2522, Vasquez review finding). Every descriptor previously
-    ///     used the `isPending` default of `false` unconditionally, so
-    ///     `PrinterRunActionBar`'s own re-entrant-tap guard — which keys off
-    ///     `isPending`, not `isEnabled` — never actually engaged, and
-    ///     VoiceOver never announced a "Pending" value/hint on the specific
-    ///     button genuinely in flight. Each descriptor now marks itself
-    ///     `isPending` exactly when ITS OWN kind is a member of this set —
-    ///     including Emergency Stop, whose `isEnabled` stays unconditionally
-    ///     `true` (per the acceptance criterion above) but whose `isPending`
-    ///     must still reflect its OWN in-flight state.
+    /// A pending command blocks only its own repeat tap. Cached printers
+    /// remain read-only except for Emergency Stop. Only Stop and Emergency
+    /// Stop additionally require online status.
     static func presentation(
         isOnline: Bool,
         isPrinting: Bool,
         isPaused: Bool,
-        isPerformingAction: Bool,
+        isShowingCachedPrinter: Bool,
         pendingKinds: Set<PrinterRunActionKind> = []
     ) -> PrinterRunActionPresentation {
         var descriptors: [PrinterRunActionDescriptor] = []
         if isPrinting {
             descriptors.append(.init(
-                kind: .pause, isEnabled: !isPerformingAction, isPending: pendingKinds.contains(.pause)
+                kind: .pause, isEnabled: !isShowingCachedPrinter, isPending: pendingKinds.contains(.pause)
             ))
         }
         if isPaused {
             descriptors.append(.init(
-                kind: .resume, isEnabled: !isPerformingAction, isPending: pendingKinds.contains(.resume)
+                kind: .resume, isEnabled: !isShowingCachedPrinter, isPending: pendingKinds.contains(.resume)
             ))
         }
         if isPrinting || isPaused {
             descriptors.append(.init(
-                kind: .cancel, isEnabled: !isPerformingAction, isPending: pendingKinds.contains(.cancel)
+                kind: .cancel, isEnabled: !isShowingCachedPrinter, isPending: pendingKinds.contains(.cancel)
             ))
             if isOnline {
                 descriptors.append(.init(
-                    kind: .stop, isEnabled: !isPerformingAction, isPending: pendingKinds.contains(.stop)
+                    kind: .stop, isEnabled: !isShowingCachedPrinter, isPending: pendingKinds.contains(.stop)
                 ))
             }
         }

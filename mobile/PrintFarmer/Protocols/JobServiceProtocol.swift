@@ -65,9 +65,9 @@ protocol JobServiceProtocol: Sendable {
     ) async throws -> JobDispatchResult
     func rerun(id: UUID, reviewedRowVersion: String) async throws
     func cancel(id: UUID, reviewedRowVersion: String) async throws
-    func abort(id: UUID, reviewedRowVersion: String) async throws
-    func pause(id: UUID, reviewedRowVersion: String) async throws
-    func resume(id: UUID, reviewedRowVersion: String) async throws
+    func abort(id: UUID) async throws -> CommandResult
+    func pause(id: UUID) async throws -> CommandResult
+    func resume(id: UUID) async throws -> CommandResult
     func acknowledgeBedClearAndStart(
         job: PrintJob,
         printerId: UUID,

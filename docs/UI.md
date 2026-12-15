@@ -129,13 +129,13 @@ only when the backend reports a timestamp for the current outage.
 Focus shows the camera, job, filament, precise temperatures and up to 30 minutes
 of readings observed while the fleet page was open. Gaps are not measurements.
 **View recorded readings** lists the observations and reported targets by
-sensor and time. **Emergency Stop** is separate from **Cancel print** and
-remains available for eligible online out-of-service printers. In Focus, you can
-send a Stop request even if Pause has not returned. Repeated presses do not
-send another Stop while that request is pending. Blocked print commands are
-discarded, not queued.
-Sending the request does not confirm the printer has stopped. Controls depend on
-state, permissions and backend capabilities.
+sensor and time. **Emergency Stop** is separate from **Cancel print**.
+Signed-in users can send supported print controls to visible printers.
+Cancel still asks for confirmation. Cancel and Stop do not wait for Pause
+or Resume to return. A fresh action targets the printer's current print,
+even if the job shown on an older page has been replaced.
+Acceptance is not physical confirmation. If a response is lost, check the
+printer before retrying; PrintFarmer does not replay the request.
 
 ### Printer service status
 
@@ -162,8 +162,8 @@ Within each group, names sort A-Z ignoring case, with printer ID breaking ties.
 An offline printer stays in the offline group regardless of service status.
 Pending takes precedence over active, and maintenance over error, matching mobile.
 Explicit saved sort choices remain in effect.
-Emergency stop remains available for an online Out of Service printer when
-its backend supports control operations. Service status is not a physical
+Pause, Resume, Cancel and Emergency Stop remain available on Out of Service
+printers when applicable. Service status is not a physical
 safety interlock, and a sent stop command does not prove the printer has stopped.
 
 A printer with an assigned or active job cannot be moved Out of Service. The

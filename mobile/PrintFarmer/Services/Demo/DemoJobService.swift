@@ -244,9 +244,15 @@ class DemoJobService: JobServiceProtocol, @unchecked Sendable {
         throw ServiceError.notImplemented("rerun jobs in demo mode")
     }
 
-    func abort(id: UUID, reviewedRowVersion: String) async throws {}
-    func pause(id: UUID, reviewedRowVersion: String) async throws {}
-    func resume(id: UUID, reviewedRowVersion: String) async throws {}
+    func abort(id: UUID) async throws -> CommandResult {
+        CommandResult(success: true, message: nil)
+    }
+    func pause(id: UUID) async throws -> CommandResult {
+        CommandResult(success: true, message: nil)
+    }
+    func resume(id: UUID) async throws -> CommandResult {
+        CommandResult(success: true, message: nil)
+    }
 
     func acknowledgeBedClearAndStart(
         job: PrintJob,

@@ -1695,7 +1695,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
     func testEmergencyAndRoutinePresentationsPartitionWithoutChangingGates() {
         let presentation = PrinterDetailRunActionMapping.presentation(
             isOnline: true, isPrinting: true, isPaused: false,
-            isPerformingAction: true, pendingKinds: [.pause]
+            isShowingCachedPrinter: false, pendingKinds: [.pause]
         )
         XCTAssertEqual(presentation.routineActions.visibleKinds, [.pause, .cancel, .stop])
         XCTAssertEqual(presentation.emergencyAction.visibleKinds, [.emergencyStop])
@@ -1763,28 +1763,28 @@ final class PrinterDetailPanelsTests: XCTestCase {
 
     func testRunActionMappingWhilePrintingShowsPauseCancelStopAndEmergency() {
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: true, isPrinting: true, isPaused: false, isPerformingAction: false
+            isOnline: true, isPrinting: true, isPaused: false, isShowingCachedPrinter: false
         )
         XCTAssertEqual(presentation.visibleKinds, [.pause, .cancel, .stop, .emergencyStop])
     }
 
     func testRunActionMappingWhilePausedShowsResumeCancelStopAndEmergency() {
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: true, isPrinting: false, isPaused: true, isPerformingAction: false
+            isOnline: true, isPrinting: false, isPaused: true, isShowingCachedPrinter: false
         )
         XCTAssertEqual(presentation.visibleKinds, [.resume, .cancel, .stop, .emergencyStop])
     }
 
     func testRunActionMappingWhileIdleOnlineShowsOnlyEmergencyStop() {
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: true, isPrinting: false, isPaused: false, isPerformingAction: false
+            isOnline: true, isPrinting: false, isPaused: false, isShowingCachedPrinter: false
         )
         XCTAssertEqual(presentation.visibleKinds, [.emergencyStop])
     }
 
     func testRunActionMappingExplainsUnavailableEmergencyStopWhenOffline() {
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: false, isPrinting: false, isPaused: false, isPerformingAction: false
+            isOnline: false, isPrinting: false, isPaused: false, isShowingCachedPrinter: false
         )
         XCTAssertTrue(presentation.visibleKinds.contains(.emergencyStop))
         XCTAssertFalse(presentation.shouldFireCallback(for: .emergencyStop))
@@ -1804,7 +1804,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         // this mapping) was stricter than either original surface for
         // Pause/Resume/Cancel.
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: false, isPrinting: true, isPaused: false, isPerformingAction: false
+            isOnline: false, isPrinting: true, isPaused: false, isShowingCachedPrinter: false
         )
         XCTAssertEqual(presentation.visibleKinds, [.pause, .cancel, .emergencyStop])
         XCTAssertNil(presentation.descriptor(for: .stop))
@@ -1817,7 +1817,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
 
     func testRunActionMappingWhileOfflineAndPausedKeepsResumeAndCancelButHidesStopAndEmergency() {
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: false, isPrinting: false, isPaused: true, isPerformingAction: false
+            isOnline: false, isPrinting: false, isPaused: true, isShowingCachedPrinter: false
         )
         XCTAssertEqual(presentation.visibleKinds, [.resume, .cancel, .emergencyStop])
         XCTAssertNil(presentation.descriptor(for: .stop))
@@ -1826,27 +1826,25 @@ final class PrinterDetailPanelsTests: XCTestCase {
 
     func testRunActionMappingWhileOfflineAndPausedResumeAndCancelStillFireCallbacks() {
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: false, isPrinting: false, isPaused: true, isPerformingAction: false
+            isOnline: false, isPrinting: false, isPaused: true, isShowingCachedPrinter: false
         )
         XCTAssertTrue(presentation.shouldFireCallback(for: .resume))
         XCTAssertTrue(presentation.shouldFireCallback(for: .cancel))
         XCTAssertFalse(presentation.shouldFireCallback(for: .stop))
     }
 
-    func testRunActionMappingDisablesPauseCancelStopWhilePerformingAction() {
+    func testRunActionMappingDisablesPauseCancelStopWhileShowingCachedPrinter() {
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: true, isPrinting: true, isPaused: false, isPerformingAction: true
+            isOnline: true, isPrinting: true, isPaused: false, isShowingCachedPrinter: true
         )
         XCTAssertFalse(presentation.descriptor(for: .pause)?.isEnabled ?? true)
         XCTAssertFalse(presentation.descriptor(for: .cancel)?.isEnabled ?? true)
         XCTAssertFalse(presentation.descriptor(for: .stop)?.isEnabled ?? true)
     }
 
-    func testRunActionMappingNeverDisablesEmergencyStopWhilePerformingAction() {
-        // Epic #2518 acceptance criterion: do not blanket-disable Emergency
-        // Stop because another action is pending.
+    func testRunActionMappingDoesNotDisableEmergencyStopOnCachedPrinter() {
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: true, isPrinting: true, isPaused: false, isPerformingAction: true
+            isOnline: true, isPrinting: true, isPaused: false, isShowingCachedPrinter: true
         )
         XCTAssertEqual(presentation.descriptor(for: .emergencyStop)?.isEnabled, true)
         XCTAssertTrue(presentation.shouldFireCallback(for: .emergencyStop))
@@ -1856,13 +1854,29 @@ final class PrinterDetailPanelsTests: XCTestCase {
 
     func testRunActionMappingMarksOnlyTheInFlightKindAsPending() {
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: true, isPrinting: true, isPaused: false, isPerformingAction: true,
+            isOnline: true, isPrinting: true, isPaused: false, isShowingCachedPrinter: false,
             pendingKinds: [.pause]
         )
         XCTAssertEqual(presentation.descriptor(for: .pause)?.isPending, true)
         XCTAssertEqual(presentation.descriptor(for: .cancel)?.isPending, false)
         XCTAssertEqual(presentation.descriptor(for: .stop)?.isPending, false)
         XCTAssertEqual(presentation.descriptor(for: .emergencyStop)?.isPending, false)
+        XCTAssertFalse(presentation.shouldFireCallback(for: .pause))
+        XCTAssertTrue(presentation.shouldFireCallback(for: .cancel))
+        XCTAssertTrue(presentation.shouldFireCallback(for: .stop))
+        XCTAssertTrue(presentation.shouldFireCallback(for: .emergencyStop))
+    }
+
+    func testRunActionMappingAllowsStopDuringCancellationAndCancellationDuringStop() {
+        for pending in [PrinterRunActionKind.cancel, .stop] {
+            let presentation = PrinterDetailRunActionMapping.presentation(
+                isOnline: true, isPrinting: false, isPaused: true, isShowingCachedPrinter: false,
+                pendingKinds: [pending]
+            )
+            XCTAssertFalse(presentation.shouldFireCallback(for: pending))
+            XCTAssertTrue(presentation.shouldFireCallback(for: pending == .cancel ? .stop : .cancel))
+            XCTAssertTrue(presentation.shouldFireCallback(for: .resume))
+        }
     }
 
     func testRunActionMappingMarksEmergencyStopPendingWhileItselfInFlightEvenThoughAlwaysEnabled() {
@@ -1871,7 +1885,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         // still announce its OWN in-flight state and reject re-entrant taps
         // while genuinely dispatched.
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: true, isPrinting: true, isPaused: false, isPerformingAction: true,
+            isOnline: true, isPrinting: true, isPaused: false, isShowingCachedPrinter: false,
             pendingKinds: [.emergencyStop]
         )
         let emergencyStop = presentation.descriptor(for: .emergencyStop)
@@ -1888,7 +1902,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         // written before this parameter existed keeps compiling with
         // unchanged behavior.
         let presentation = PrinterDetailRunActionMapping.presentation(
-            isOnline: true, isPrinting: true, isPaused: false, isPerformingAction: false
+            isOnline: true, isPrinting: true, isPaused: false, isShowingCachedPrinter: false
         )
         XCTAssertEqual(presentation.descriptor(for: .pause)?.isPending, false)
         XCTAssertEqual(presentation.descriptor(for: .emergencyStop)?.isPending, false)

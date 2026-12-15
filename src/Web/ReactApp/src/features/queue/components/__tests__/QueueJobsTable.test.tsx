@@ -13,6 +13,7 @@ import type {
   FleetFilamentCoverage,
 } from "@/features/filament-coverage/types";
 import { QueueJobsTable } from "../QueueJobsTable";
+import { QueueJobsCardView, QueueJobsListView } from "../QueueJobsCollectionViews";
 import { QueuedPrintJobWithFileMetaDto } from "@/services/printQueueService";
 import { PrintJobPriority } from "@/types/api";
 import { getQueueMoveNeighbors } from "@/features/queue/utils/queueReordering";
@@ -404,6 +405,44 @@ describe("QueueJobsTable Component", () => {
 
     expect(handlers[handler]).toHaveBeenCalledWith("job-1");
     expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    { view: "table", View: QueueJobsTable },
+    { view: "cards", View: QueueJobsCardView },
+    { view: "list", View: QueueJobsListView },
+  ])("$view pending controls", ({ View }) => {
+    it.each(["pause", "resume", "abort", "cancel"] as const)(
+      "marks only the requested job's %s busy until settlement",
+      (action) => {
+        const status = action === "resume" ? "Paused" : "Printing";
+        const jobs = mockJobs.map(entry => ({ ...entry, job: { ...entry.job, status } }));
+        const activate = vi.fn();
+        const props = { jobs, onPause: activate, onResume: activate, onAbortPrint: activate, onCancel: activate };
+        const { rerender } = rtlRender(
+          <View {...props} isJobControlPending={(id, control) => id === "job-1" && control === action} />,
+        );
+        const [pending, otherJob] = screen.getAllByRole("button", { name: new RegExp(`^${action}\\b`, "i") });
+        expect(pending).toBeDisabled();
+        expect(pending).toHaveAttribute("aria-busy", "true");
+        expect(pending.querySelector("svg.animate-spin")).toBeVisible();
+        for (const button of screen.getAllByRole("button")) {
+          if (button === pending) continue;
+          expect(button).toBeEnabled();
+          expect(button).not.toHaveAttribute("aria-busy", "true");
+        }
+        fireEvent.click(pending);
+        fireEvent.click(otherJob);
+        expect(activate).toHaveBeenCalledExactlyOnceWith("job-2");
+
+        rerender(<View {...props} isJobControlPending={() => false} />);
+        expect(pending).toBeEnabled();
+        expect(pending).not.toHaveAttribute("aria-busy", "true");
+        expect(pending.querySelector("svg.animate-spin")).toBeNull();
+        fireEvent.click(pending);
+        expect(activate).toHaveBeenLastCalledWith("job-1");
+      },
+    );
   });
 
   it("explains on focus that Abort keeps the job queued while Cancel removes it", () => {

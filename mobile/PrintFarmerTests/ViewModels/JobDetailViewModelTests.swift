@@ -179,16 +179,133 @@ final class JobDetailViewModelTests: XCTestCase {
         await viewModel.abortJob()
 
         XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.message),
+                       ["Abort request accepted for the printer. Check the printer to confirm."])
     }
 
-    func testAbortJobSetsActionError() async {
-        mockJobService.jobToReturn = try? TestData.decodePrintJob()
-        await viewModel.loadJob()
-        mockJobService.actionErrorToThrow = NetworkError.serverError(500)
+    func testAcceptedAbortWarnsForRespondingPrinterDespiteStaleAssignmentWithoutReplay() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(jobService: JobService(apiClient: api.apiClient))
+        viewModel.job = try TestData.decodePrintJob()
+        let path = "/api/job-queue/\(testJobId)"
+        for (code, expected) in [
+            ("start_in_progress", "Workshop accepted Abort, but a print may still start. Check the printer."),
+            ("other_warning", "Abort request accepted for Workshop. Check the printer to confirm.")
+        ] {
+            api.reset()
+            api.stubResponses([
+                "\(path)/abort-print": (200, """
+                    {"success":true,"status":"accepted","code":"accepted","jobId":"\(testJobId)",
+                     "warningCode":"\(code)","printerName":"Workshop","message":"Prusa MK4 accepted Cancel, but a print may still start. Check the printer."}
+                    """),
+                path: (200, TestJSON.printJob)
+            ])
+            XCTAssertEqual(viewModel.job?.assignedPrinterName, "Prusa MK4")
+            await viewModel.abortJob()
+            XCTAssertEqual(api.capturedRequests.filter { $0.httpMethod == "GET" }.compactMap { $0.url?.path }, [path])
+            let feedback = try XCTUnwrap(viewModel.printControls.feedback.first)
+            XCTAssertTrue(feedback.accepted)
+            XCTAssertEqual(feedback.hasStartWarning, code == "start_in_progress")
+            XCTAssertEqual(viewModel.printControls.feedback.map(\.message), [expected])
+            XCTAssertEqual(api.capturedRequests.filter { $0.httpMethod == "POST" }.compactMap { $0.url?.path },
+                           ["\(path)/abort-print"])
+        }
+    }
 
+    func testAbortWarningDoesNotGuessFromCachedAssignmentWhenRespondingNameIsUnavailable() {
+        for name: String? in [nil, "  ", UUID().uuidString] {
+            let response = CommandResult(success: true, message: nil, warningCode: "start_in_progress", printerName: name)
+            let feedback = PrintControlFeedback(JobPrintControlKind.abort(testJobId), result: .success(response))
+            XCTAssertEqual(feedback.message, "The printer accepted Abort, but a print may still start. Check the printer.")
+        }
+    }
+
+    func testAbortDistinguishesRejectionFromUnknownAndHiddenWithoutReplay() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(jobService: JobService(apiClient: api.apiClient))
+        viewModel.job = try TestData.decodePrintJob()
+        for (code, message) in [
+            (200, "The abort request was rejected on Workshop. Check the printer before retrying."),
+            (502, "The abort request was rejected on Workshop. Check the printer before retrying."),
+            (503, "Couldn’t confirm abort on Workshop. Check the printer before retrying."),
+            (404, "Couldn’t send the abort request to the printer. Refresh and check printer access.")
+        ] {
+            api.reset()
+            api.stubResponse(json: #"{"success":false,"printerName":"Workshop","message":"Internal lease detail"}"#, statusCode: code)
+            await viewModel.abortJob()
+            XCTAssertEqual(viewModel.printControls.feedback.map(\.message), [message])
+            XCTAssertEqual(api.capturedRequests.compactMap { $0.url?.path },
+                           ["/api/job-queue/\(testJobId)/abort-print"])
+        }
+    }
+
+    func testAbortWithNoResponseNeverGuessesTheCachedPrinterOrReplays() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(jobService: JobService(apiClient: api.apiClient))
+        viewModel.job = try TestData.decodePrintJob()
+        api.stubError(.timedOut)
         await viewModel.abortJob()
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.message),
+                       ["Couldn’t confirm abort on the printer. Check the printer before retrying."])
+        XCTAssertEqual(api.capturedRequests.map(\.httpMethod), ["POST"])
+    }
 
-        XCTAssertNotNil(viewModel.actionError)
+    func testActiveResumeDoesNotRequireAQueueRevision() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob(from: TestJSON.printJob
+            .replacingOccurrences(of: "\"Printing\"", with: "\"Paused\"")
+            .replacingOccurrences(of: "\"rowVersion\": \"AQIDBQ==\"", with: "\"rowVersion\": null"))
+        await viewModel.loadJob()
+        XCTAssertNil(viewModel.job?.rowVersion)
+        XCTAssertTrue(viewModel.canResume)
+        await viewModel.resumeJob()
+        XCTAssertEqual(mockJobService.resumeCalledWith, testJobId)
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "Resume request accepted for the printer. Check the printer to confirm.")
+    }
+
+    func testActiveAbortDoesNotWaitForPause() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob()
+        await viewModel.loadJob()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockJobService.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await viewModel.pauseJob() }
+        await barrier.waitUntilArrived()
+
+        mockJobService.actionErrorToThrow = NetworkError.serverError(502)
+        await viewModel.abortJob()
+        XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
+        XCTAssertNil(mockJobService.cancelCalledWith)
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+        XCTAssertTrue(viewModel.isPerformingAction)
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "The abort request was rejected on the printer. Check the printer before retrying.")
+
+        mockJobService.actionErrorToThrow = nil
+        barrier.release()
+        await pause.value
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.abort(testJobId), .pause])
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.accepted), [false, true])
+        XCTAssertTrue(viewModel.printControls.pendingKinds.isEmpty)
+        XCTAssertFalse(viewModel.isPerformingAction)
+    }
+
+    func testControlReplyDoesNotRefreshJobOnReplacementServer() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob()
+        await viewModel.loadJob()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockJobService.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await viewModel.pauseJob() }
+        await barrier.waitUntilArrived()
+        let replacement = MockJobService()
+        viewModel.configure(jobService: replacement)
+        barrier.release()
+        await pause.value
+
+        XCTAssertNil(replacement.getJobCalledWith)
+        XCTAssertNil(viewModel.job)
+        XCTAssertTrue(viewModel.printControls.feedback.isEmpty)
     }
 
     // MARK: - Computed Properties

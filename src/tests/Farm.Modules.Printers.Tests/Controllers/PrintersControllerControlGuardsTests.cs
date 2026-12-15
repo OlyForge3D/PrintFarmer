@@ -735,7 +735,8 @@ public class PrintersControllerControlGuardsTests
         Mock<IPrinterBackendCapabilitiesService>? capabilitiesService = null,
         IBackendClientFactory? backendClients = null,
         TimeProvider? timeProvider = null,
-        IPrinterPhysicalActuationService? realActuation = null)
+        IPrinterPhysicalActuationService? realActuation = null,
+        OperatorPrintControlService? operatorControls = null)
     {
         telemetry = new Mock<IPrintFarmerTelemetryService>();
 
@@ -846,6 +847,7 @@ public class PrintersControllerControlGuardsTests
             telemetryService: telemetry.Object,
             bedTypeService: Mock.Of<Farm.Infrastructure.Services.BedTypes.IBedTypeService>(),
             physicalActuationService: realActuation ?? actuation.Object,
+            operatorControls: operatorControls,
             queueResourceAuthorization: resourceAuthorization.Object,
             printerSafetyGuard:
                 safetyGuard?.Object ?? CreatePermissiveSafetyGuard(),
@@ -1423,37 +1425,6 @@ public class PrintersControllerControlGuardsTests
         Assert.False(Assert.IsType<CommandResult>(conflict.Value).Success);
         printersService.Verify(service => service.FindByIdAsync(id, It.IsAny<CancellationToken>()), Times.Once);
         printersService.VerifyNoOtherCalls();
-    }
-
-    [Fact]
-    public async Task EmergencyStopAsync_IdlePrinter_ExecutesDirectBackendControl()
-    {
-        Guid id = Guid.NewGuid();
-        var printersService = new Mock<IPrintersService>();
-        printersService.Setup(service => service.FindByIdAsync(
-                id,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(SamplePrinter(id));
-        printersService.Setup(service => service.EmergencyStopAsync(
-                id,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-        var statusCache = new Mock<IPrinterStatusCacheReader>();
-        statusCache.Setup(cache => cache.GetStatus(id))
-            .Returns(new PrinterStatusDto(id, IsOnline: true, State: "Idle"));
-        PrintersController controller = CreateController(
-            printersService,
-            statusCache,
-            out _);
-
-        ActionResult<CommandResult> result = await controller.EmergencyStopAsync(
-            id,
-            CancellationToken.None);
-
-        Assert.True(result.Value?.Success);
-        printersService.Verify(service => service.EmergencyStopAsync(
-            id,
-            It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]

@@ -16,6 +16,13 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Active print controls (#4065)** — An unrelated request no longer blocks
+  cancellation. Printer and job details distinguish backend acceptance,
+  rejection and unknown outcomes without replaying commands. Emergency Stop
+  reports the named printer's response. Abort feedback no longer describes
+  requeueing a job as cancellation. Accepted Cancel and Abort requests warn
+  when a print may still start.
+
 - **Mark Ready (#3945)** — Status and Queue now follow a pending start for
   up to a minute. They show the job's latest failure or explain when the
   outcome is uncertain. Start next job waits for fresh printer and queue

@@ -62,9 +62,11 @@ and credentials through capability interfaces; they must not select Moonraker
 ports, build firmware commands, or infer supported controls from backend names.
 The redundant `PrinterBackendEndpointResolver` is removed.
 
-`PrintersService` coordinates lookup and application results. Direct printer
-routes retain authorization and database physical-actuation fencing against
-concurrent controls and print dispatch. Plugins provide command translation,
+`PrintersService` coordinates lookup and application results.
+`OperatorPrintControlService` checks printer visibility, sends interactive
+print controls without waiting for dispatch or physical-actuation locks,
+and reconciles only a matching job and attempt. Manual motion and new starts
+retain database fencing. Plugins provide command translation,
 transport, supported-operation facts, and fresh backend safety evidence.
 Manual motion uses one ordinary authenticated HTTP send and returns backend
 acceptance, not proof of physical completion. There is no tracked-motion worker,

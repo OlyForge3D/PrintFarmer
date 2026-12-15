@@ -1295,24 +1295,8 @@ public class PrintJobManagementService(
         }
     }
 
-    /// <summary>
-    /// Pause a printing job
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user pausing the job.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    public async Task<QueuedPrintJobDto> PauseJobAsync(
-        string jobId,
-        string userId,
-        CancellationToken cancellationToken = default) =>
-        await PauseJobAsync(
-            jobId,
-            userId,
-            ifMatchJobRowVersion: null,
-            cancellationToken);
-
-    /// <inheritdoc />
-    public async Task<QueuedPrintJobDto> PauseJobAsync(
+    // Legacy durable producers are internal for upgrade-drain tests. Live controls use OperatorPrintControlService.
+    internal async Task<QueuedPrintJobDto> PauseJobAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,
@@ -1366,24 +1350,7 @@ public class PrintJobManagementService(
         }
     }
 
-    /// <summary>
-    /// Resume a paused job
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user resuming the job.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    public async Task<QueuedPrintJobDto> ResumeJobAsync(
-        string jobId,
-        string userId,
-        CancellationToken cancellationToken = default) =>
-        await ResumeJobAsync(
-            jobId,
-            userId,
-            ifMatchJobRowVersion: null,
-            cancellationToken);
-
-    /// <inheritdoc />
-    public async Task<QueuedPrintJobDto> ResumeJobAsync(
+    internal async Task<QueuedPrintJobDto> ResumeJobAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,
@@ -2541,18 +2508,32 @@ public class PrintJobManagementService(
     /// <param name="jobId">The unique identifier of the print job.</param>
     /// <param name="userId">The unique identifier of the user cancelling the job.</param>
     /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    public async Task CancelJobAsync(
+    internal async Task CancelJobAsync(
         string jobId,
         string userId,
         CancellationToken cancellationToken = default) =>
         await CancelJobAsync(jobId, userId, ifMatchJobRowVersion: null, cancellationToken);
 
-    /// <inheritdoc />
-    public async Task CancelJobAsync(
+    internal Task CancelJobAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        CancelJobCoreAsync(jobId, userId, ifMatchJobRowVersion, queueOnly: false, cancellationToken);
+
+    public Task CancelWaitingJobAsync(
+        string jobId,
+        string userId,
+        string? ifMatchJobRowVersion,
+        CancellationToken cancellationToken = default) =>
+        CancelJobCoreAsync(jobId, userId, ifMatchJobRowVersion, queueOnly: true, cancellationToken);
+
+    private async Task CancelJobCoreAsync(
+        string jobId,
+        string userId,
+        string? ifMatchJobRowVersion,
+        bool queueOnly,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -2576,6 +2557,11 @@ public class PrintJobManagementService(
             if ((job.Status == PrintJobStatus.Printing || job.Status == PrintJobStatus.Paused || job.Status == PrintJobStatus.Starting)
                 && job.AssignedPrinterId.HasValue)
             {
+                if (queueOnly)
+                {
+                    throw new QueueSemanticConflictException("The job started. Refresh the queue before cancelling the print.");
+                }
+
                 if (_appDbContext is null)
                 {
                     throw new InvalidOperationException(
@@ -2694,14 +2680,13 @@ public class PrintJobManagementService(
     /// <param name="jobId">The unique identifier of the print job.</param>
     /// <param name="userId">The unique identifier of the user aborting the print.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public async Task AbortPrintAsync(
+    internal async Task AbortPrintAsync(
         string jobId,
         string userId,
         CancellationToken cancellationToken = default) =>
         await AbortPrintAsync(jobId, userId, ifMatchJobRowVersion: null, cancellationToken);
 
-    /// <inheritdoc />
-    public async Task AbortPrintAsync(
+    internal async Task AbortPrintAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,
@@ -2847,7 +2832,7 @@ public class PrintJobManagementService(
                 {
                     string? etag = null;
                     _ = jobEtags?.TryGetValue(jobId, out etag);
-                    await CancelJobAsync(jobId, userId, etag, cancellationToken);
+                    await CancelWaitingJobAsync(jobId, userId, etag, cancellationToken);
                     result.SuccessfulCount++;
                 }
                 catch (Exception ex) when (ex is not QueuePreconditionRequiredException and
