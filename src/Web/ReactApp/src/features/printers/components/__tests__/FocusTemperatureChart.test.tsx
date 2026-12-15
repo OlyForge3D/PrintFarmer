@@ -340,18 +340,21 @@ describe('FocusTemperatureChart', () => {
     chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) }));
     const slider = screen.getByRole('slider');
     const tooltip = () => screen.queryByTestId('chart-tooltip');
+    // A browser delivers a mouse's enter and its first move together, before React re-renders.
+    const enter = (clientX: number) => act(() => {
+      fireEvent.pointerEnter(slider, { pointerType: 'mouse' });
+      fireEvent.pointerMove(slider, { clientX, pointerType: 'mouse' });
+    });
     // Tab in with the mouse elsewhere, Escape, then hover.
     act(() => slider.focus());
     fireEvent.keyDown(slider, { key: 'Escape' });
     expect(tooltip()).not.toBeInTheDocument();
-    fireEvent.pointerEnter(slider, { pointerType: 'mouse' });
-    fireEvent.pointerMove(slider, { clientX: 39, pointerType: 'mouse' });
+    enter(39);
     expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
     fireEvent.keyDown(slider, { key: 'Escape' });
     // ...or tab away before the mouse arrives.
     act(() => slider.blur());
-    fireEvent.pointerEnter(slider, { pointerType: 'mouse' });
-    fireEvent.pointerMove(slider, { clientX: 39, pointerType: 'mouse' });
+    enter(39);
     expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
 
     // Escape a hover, then click without leaving: the click's time, not the newest.

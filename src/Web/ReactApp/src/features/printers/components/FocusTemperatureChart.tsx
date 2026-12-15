@@ -153,8 +153,9 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
   const [selectedAt, setSelectedAt] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [focused, setFocused] = useState(false);
-  // After Escape, hovering stays quiet until the mouse leaves, comes back in or clicks.
-  const [muted, setMuted] = useState(false);
+  // After Escape, hovering stays quiet until the mouse leaves, comes back in or clicks. A ref, because a mouse's
+  // enter and first move arrive together, before React re-renders.
+  const muted = useRef(false);
   const times = useMemo(
     () => [...new Set(model.series.flatMap(series => series.measured.flat().map(point => point.at)))].sort((a, b) => a - b),
     [model.series],
@@ -188,7 +189,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
     const dismiss = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       setSelectedAt(null);
-      setMuted(true);
+      muted.current = true;
     };
     document.addEventListener('keydown', dismiss);
     return () => document.removeEventListener('keydown', dismiss);
@@ -222,7 +223,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
       if (selectedAt !== null) {
         event.preventDefault();
         setSelectedAt(null);
-        setMuted(true);
+        muted.current = true;
       }
       return;
     }
@@ -320,12 +321,12 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
         onKeyDown={step}
         onPointerEnter={event => {
           // Escape quiets only the hover it put away; a mouse coming back in is a new hover.
-          if (event.pointerType === 'mouse') setMuted(false);
+          if (event.pointerType === 'mouse') muted.current = false;
         }}
         onPointerDown={event => {
           if (event.pointerType === 'mouse') {
             // A click chooses the time under the pointer, even after Escape quieted the hover.
-            setMuted(false);
+            muted.current = false;
             pick(event);
             return;
           }
@@ -334,7 +335,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
           pick(event);
         }}
         onPointerMove={event => {
-          if (event.pointerType === 'mouse' ? !muted : dragging) pick(event);
+          if (event.pointerType === 'mouse' ? !muted.current : dragging) pick(event);
         }}
         onPointerUp={event => {
           if (event.pointerType === 'mouse' || !dragging) return;
@@ -350,7 +351,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
         }}
         onPointerLeave={event => {
           if (event.pointerType !== 'mouse') return;
-          setMuted(false);
+          muted.current = false;
           // A reading the keyboard or a click put up stays until Escape or focus moves.
           if (!focused) setSelectedAt(null);
         }}
