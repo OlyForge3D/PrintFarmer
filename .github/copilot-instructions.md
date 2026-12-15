@@ -507,10 +507,11 @@ requesting review, run the closest local validation, including refreshed local
 rendered UI. Do not push speculative or "try CI" commits to an open PR. When
 anyone finds a defect in the already-pushed head (a reviewer, CI, the author's
 local validation, an automated review, or a human comment), first make the live
-head fail closed: return a ready PR to draft (`gh pr ready --undo`) and, unless a
-red required check already blocks merge, have a required reviewer confirm the
-defect and post a canonical `REQUEST_CHANGES` naming the live SHA. Draft state
-alone is not enough, because only the verdict status blocks integration. Then fix
+head fail closed: return a ready PR to draft (`gh pr ready --undo`) and have a
+required reviewer confirm the defect and post a canonical `REQUEST_CHANGES` naming
+the live SHA. That record may be skipped only while a red required check on the
+live SHA blocks merge; post it if that check turns green with the defect still
+present. Draft state does not block integration; the verdict status does. Then fix
 it through the same loop: commit locally, obtain delta-only rereview, and push
 after unanimous approval.
 
