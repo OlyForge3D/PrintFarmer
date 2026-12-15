@@ -544,10 +544,12 @@ final class PrinterDetailPanelsTests: XCTestCase {
          "nextJobETag":"before","nextJobName":"Bracket"}
         """
         let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        let submission = AsyncBarrier()
         let observation = AsyncBarrier()
         let refresh = AsyncBarrier()
         let submitted = OSAllocatedUnfairLock(initialState: false)
-        defer { observation.close(); refresh.close() }
+        let overlappingFailure = OSAllocatedUnfairLock(initialState: false)
+        defer { submission.close(); observation.close(); refresh.close() }
         fixture.api.asyncRequestHandler = { request in
             switch request.url?.path {
             case "/api/printers/\(printerID)" where printerFailure.withLock({ $0 }):
@@ -555,6 +557,9 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 return try await existing(request)
             case queuePath:
                 if emptyQueue {
+                    if overlappingFailure.withLock({ $0 }) {
+                        return (TestData.httpResponse(url: request.url, statusCode: 500), Data())
+                    }
                     if queueFailure.withLock({ $0 }) {
                         await refresh.arriveAndWait()
                         return (TestData.httpResponse(url: request.url, statusCode: 500), Data())
@@ -571,6 +576,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 return (TestData.httpResponse(url: request.url, statusCode: 200), Data(status.utf8))
             case readyPath:
                 submitted.withLock { $0 = true }
+                if completed { await submission.arriveAndWait() }
                 let response = """
                 {"status":\(status),"nextJob":{"id":"\(jobID)","name":"Bracket","jobKind":"Standard","jobETag":"before"},
                  "dispatchInitiated":true,"requiresFilamentOverride":false,"filamentOverrideApplied":false,
@@ -658,6 +664,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 controller.presentedViewController == nil && !detail.showNFCReadyConfirmation
             }
         }
+        let submitting = "Submitting Ready request…"
+        let retryMessage = "Refresh the printer and queue before starting another job."
         func showPanel(_ panel: PrinterDetailPanel, notice: String?, startEnabled: Bool? = nil) async throws {
             let selector = try XCTUnwrap(views(UISegmentedControl.self, in: controller.view).first {
                 $0.accessibilityIdentifier == "printer.detail.panel.selector"
@@ -673,6 +681,11 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 let elements = VisibleText.elements(in: controller.view)
                 let labels = elements.compactMap(\.accessibilityLabel)
                 if let notice, !labels.contains(notice) { return false }
+                if labels.contains(submitting) != (notice == submitting) { return false }
+                if labels.contains("Retry printer and queue refresh") != (notice == retryMessage) { return false }
+                if notice == submitting, labels.contains(where: {
+                    $0.hasPrefix("Print sent") || $0.hasPrefix("Refreshing printer") || $0 == retryMessage
+                }) { return false }
                 if notice == nil, labels.contains(where: {
                     $0.hasPrefix("Print sent") || $0.hasPrefix("Latest attempt")
                         || $0.hasPrefix("Refreshing printer") || $0.hasPrefix("Refresh the printer and queue")
@@ -706,6 +719,28 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.url?.path == readyPath })
         try await chooseReadyAction("Mark Ready")
         XCTAssertEqual(submissions.count, 1)
+        if completed {
+            try await waitForHost("Hold the original Ready POST", in: controller.view) {
+                submitted.withLock { $0 } && detail.isSubmittingReady
+            }
+            if emptyQueue {
+                let beforeLoad = fixture.api.capturedRequests.count
+                overlappingFailure.withLock { $0 = true }
+                await detail.loadPrinter()
+                overlappingFailure.withLock { $0 = false }
+                XCTAssertTrue(fixture.api.capturedRequests.dropFirst(beforeLoad).contains {
+                    $0.httpMethod == "GET" && $0.url?.path == queuePath
+                })
+                XCTAssertTrue(detail.isSubmittingReady)
+                XCTAssertTrue(detail.readyBlocksStart)
+                XCTAssertFalse(detail.readyNeedsRefresh)
+            }
+            try await showPanel(.status, notice: submitting)
+            if !emptyQueue { try await capture("submitting") }
+            try await showPanel(.queue, notice: submitting, startEnabled: false)
+            try await capture(emptyQueue ? "queue-submitting-unavailable" : "queue-submitting")
+            submission.release()
+        }
         let pending = "Print sent to \(fixture.printer.name); waiting for the printer to confirm it started."
         try await waitForHost("The server handed off the start", in: controller.view) {
             detail.readyFollowUp.pendingMessage == pending
@@ -736,7 +771,6 @@ final class PrinterDetailPanelsTests: XCTestCase {
             }
             refresh.release()
             await submissions.first?.value
-            let retryMessage = "Refresh the printer and queue before starting another job."
             try await showPanel(.status, notice: retryMessage)
             if !emptyQueue { try await capture("retry") }
             try await showPanel(.queue, notice: retryMessage, startEnabled: false)

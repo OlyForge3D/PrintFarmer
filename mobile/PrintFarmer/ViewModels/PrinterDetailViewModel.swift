@@ -265,11 +265,13 @@ final class PrinterDetailViewModel {
     // Unlike the visit's request, this obligation survives deactivation. A
     // pass started during submission or observation cannot discharge it.
     private var readyRefreshID: UUID?
-    var readyNeedsRefresh: Bool {
+    var readyAwaitingQueue: Bool { readyRefreshID != nil }
+    var isSubmittingReady: Bool {
         guard let readyRefreshID else { return false }
-        return readyRequestID == nil && !activeActionTokens.contains(readyRefreshID)
+        return activeActionTokens.contains(readyRefreshID)
     }
-    var readyBlocksStart: Bool { readyRequestID != nil || readyRefreshID != nil }
+    var readyNeedsRefresh: Bool { readyAwaitingQueue && readyRequestID == nil && !isSubmittingReady }
+    var readyBlocksStart: Bool { readyRequestID != nil || readyAwaitingQueue }
     @ObservationIgnored private var assignedQueueRequestID: UUID?
 
     private var nfcScanner: (any SpoolScannerProtocol)?
@@ -775,27 +777,35 @@ final class PrinterDetailViewModel {
         defer { if readyRequestID == requestID { readyRequestID = nil } }
         readyFollowUp.reset()
         clearOperationError(source: .markPrinterReady)
-        let result: AutoDispatchReadyResult
+        let printerIdentity = Self.identity(printerService)
+        let jobIdentity = Self.identity(jobService)
+        let result: AutoDispatchReadyResult?
         do {
             defer { endBusyToken(requestID) }
             result = try await autoDispatchService.markReady(status: reviewedReadyStatus)
         } catch {
-            guard readyRequestID == requestID, !Task.isCancelled else { return }
-            setOperationError(error.localizedDescription, source: .markPrinterReady)
+            if readyRequestID == requestID, !Task.isCancelled {
+                setOperationError(error.localizedDescription, source: .markPrinterReady)
+            }
+            result = nil
+        }
+        guard let result, readyRequestID == requestID, !Task.isCancelled else {
+            // A retained screen may have reappeared before the POST returned.
+            // Refresh its reads without inheriting cancellation or replaying the command.
+            if readyRefreshID == requestID, Self.identical(self.autoDispatchService, autoDispatchService),
+               Self.identity(printerService) == printerIdentity, Self.identity(jobService) == jobIdentity {
+                readyRequestID = nil
+                requestCanonicalLoad(isRecovery: true)
+            }
             return
         }
-        guard readyRequestID == requestID, !Task.isCancelled else { return }
         if result.dispatchReconciliationPending {
             await readyFollowUp.observe(
                 result, reviewed: reviewedReadyStatus, baseline: baseline, jobService: jobService
             )
             guard readyRequestID == requestID, !Task.isCancelled else { return }
         }
-        if result.dispatchInitiated || result.dispatchReconciliationPending {
-            readyRequestID = nil
-        } else {
-            readyRefreshID = nil
-        }
+        readyRequestID = nil
         await loadPrinter()
     }
 

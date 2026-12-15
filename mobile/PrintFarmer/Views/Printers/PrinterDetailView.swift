@@ -848,7 +848,11 @@ struct PrinterDetailView: View {
     @ViewBuilder
     private var readyNotice: some View {
         let followUp = viewModel.readyFollowUp
-        if viewModel.readyNeedsRefresh {
+        if viewModel.isSubmittingReady {
+            Label("Submitting Ready request…", systemImage: "arrow.up.circle")
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if viewModel.readyNeedsRefresh {
             HStack {
                 if viewModel.isLoading {
                     Label("Refreshing printer and queue…", systemImage: "arrow.triangle.2.circlepath")
@@ -1220,7 +1224,7 @@ struct PrinterDetailView: View {
             let queued = viewModel.nextQueuedJobs
 
             if active.isEmpty && assigned.isEmpty && queued.isEmpty {
-                if !viewModel.readyNeedsRefresh, viewModel.readyFollowUp.pendingMessage == nil {
+                if !viewModel.readyAwaitingQueue {
                     operatorEmptyState(icon: "tray", message: "No active or queued jobs for this printer")
                 }
             } else {

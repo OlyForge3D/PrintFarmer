@@ -362,11 +362,12 @@ and **Queue** show when the printer has not yet confirmed the start. PrintFarmer
 checks that job for up to a minute without sending another start. The server
 reports the job's latest attempt, which may have been started by another
 operator. If it fails or the outcome is uncertain, check the printer and queue
-before trying again. **Start next job** stays disabled while the printer and
-queue refresh, even when you return after leaving the screen. If the refresh
-fails, **Retry** reads the latest state without sending another command.
-An unavailable queue is not treated as empty. Leaving printer detail stops
-the checks, not the print.
+before trying again. On that same printer detail screen, **Start next job**
+stays disabled from submission until fresh printer and queue data arrive,
+including when you return from a child screen. PrintFarmer refreshes even
+if the request fails. Until then, Queue does not claim there are no jobs.
+If the refresh fails, **Retry** reads the latest state without sending another
+command. Leaving printer detail stops the checks, not the print.
 
 Both **Status** and **Control** remain visible, through the segmented selector
 or a swipe, even offline or with setup controls disabled. Controls explains the

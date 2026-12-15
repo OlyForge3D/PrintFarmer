@@ -425,12 +425,93 @@ final class AutoDispatchViewModelTests: XCTestCase {
         detail.isViewActive = false
         detail.isViewActive = true
         await detail.loadPrinter()
+        XCTAssertTrue(detail.isSubmittingReady)
+        XCTAssertTrue(detail.readyAwaitingQueue)
+        XCTAssertFalse(detail.readyNeedsRefresh)
+        let recovery = ShiftTaskResultGate<Printer>()
+        let refreshing = expectation(description: "Refresh automatically after the late POST")
+        service.getHandler = { _ in
+            refreshing.fulfill()
+            return try await recovery.wait()
+        }
         gate.release()
         await ready.value
+        await fulfillment(of: [refreshing], timeout: 3)
         XCTAssertFalse(detail.isPerformingAction)
+        XCTAssertFalse(detail.isSubmittingReady)
         XCTAssertTrue(detail.readyBlocksStart, "A read before the POST returned is not fresh enough")
+        await recovery.succeed(printer)
+        await detail.waitForCanonicalLoadToBecomeIdle()
+        XCTAssertFalse(detail.readyBlocksStart)
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 1)
+        detail.isViewActive = false
+    }
+
+    func testLateReadyDoesNotRequestRecoveryAgainstReplacedServices() async throws {
+        let detail = PrinterDetailViewModel(printerId: testPrinterId)
+        let original = MockPrinterService()
+        let replacement = MockPrinterService()
+        let jobs = MockJobService()
+        detail.configure(printerService: original)
+        detail.configureOperatorServices(jobService: jobs, maintenanceService: MockMaintenanceService())
+        detail.configureAutoDispatch(mockAutoDispatchService)
+        let status = AutoDispatchStatus(printerId: testPrinterId, enabled: true, queueDepth: 1, state: "PendingReady")
+        mockAutoDispatchService.statusToReturn = status
+        mockAutoDispatchService.readyResultToReturn = pendingResult(status: status)
+        let gate = AsyncBarrier()
+        defer { gate.close() }
+        let submitted = expectation(description: "Ready against original service")
+        mockAutoDispatchService.beforeMarkReady = {
+            submitted.fulfill()
+            await gate.arriveAndWait()
+        }
+        await detail.prepareReadyConfirmation()
+        let ready = Task { await detail.markPrinterReady() }
+        await fulfillment(of: [submitted], timeout: 3)
+        detail.configure(printerService: replacement)
+        gate.release()
+        await ready.value
+        await detail.waitForCanonicalLoadToBecomeIdle()
+        XCTAssertEqual(original.getPrinterCallCount, 0)
+        XCTAssertEqual(replacement.getPrinterCallCount, 0)
+        XCTAssertNil(jobs.listPrinterQueueCalledWith)
+        XCTAssertNil(detail.readyFollowUp.pendingMessage)
+        XCTAssertTrue(detail.readyBlocksStart)
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 1)
+        detail.isViewActive = false
+    }
+
+    func testRejectedReadyPreservesErrorAndRefreshesWithoutResubmission() async throws {
+        let printer = try TestData.decodePrinter()
+        let service = MockPrinterService()
+        service.printerToReturn = printer
+        let jobs = MockJobService()
+        let detail = PrinterDetailViewModel(printerId: printer.id)
+        detail.configure(printerService: service)
+        detail.configureOperatorServices(jobService: jobs, maintenanceService: MockMaintenanceService())
+        detail.configureAutoDispatch(mockAutoDispatchService)
+        mockAutoDispatchService.statusToReturn = AutoDispatchStatus(
+            printerId: printer.id, enabled: true, queueDepth: 1, state: "PendingReady"
+        )
+        await detail.prepareReadyConfirmation()
+        let rejection = BedClearAcknowledgementError.stale(code: "dispatch_revision_conflict", detail: nil)
+        mockAutoDispatchService.errorToThrow = rejection
+        jobs.errorToThrow = NetworkError.timeout
+        await detail.markPrinterReady()
+        await detail.waitForCanonicalLoadToBecomeIdle()
+        XCTAssertEqual(service.getPrinterCallCount, 1)
+        XCTAssertEqual(jobs.listPrinterQueueCalledWith, printer.id)
+        XCTAssertEqual(detail.actionError, rejection.localizedDescription)
+        XCTAssertNil(detail.readyFollowUp.pendingMessage)
+        XCTAssertFalse(detail.isSubmittingReady)
+        XCTAssertTrue(detail.readyNeedsRefresh)
+        XCTAssertTrue(detail.readyAwaitingQueue)
+        XCTAssertTrue(detail.readyBlocksStart)
+        jobs.errorToThrow = nil
         await detail.loadPrinter()
         XCTAssertFalse(detail.readyBlocksStart)
+        XCTAssertFalse(detail.readyAwaitingQueue)
+        XCTAssertEqual(detail.actionError, rejection.localizedDescription)
         XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 1)
         detail.isViewActive = false
     }
@@ -475,6 +556,8 @@ final class AutoDispatchViewModelTests: XCTestCase {
         await gate.fail(.forced("Left during observation"))
         await ready.value
         XCTAssertNil(detail.readyFollowUp.pendingMessage)
+        XCTAssertFalse(detail.isSubmittingReady)
+        XCTAssertTrue(detail.readyAwaitingQueue)
         XCTAssertTrue(detail.readyNeedsRefresh)
         XCTAssertTrue(detail.isIdle)
         XCTAssertEqual(detail.nextQueuedJobs.first?.id, queued.id)
