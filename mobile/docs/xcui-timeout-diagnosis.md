@@ -14,6 +14,13 @@ unique text predicates. It checks that the introduction is hittable between
 the form's top and Save, then exercises Reachability and URL entry. The
 separate `34-first-server` audit runs at Large, not maximum text size.
 
+The [iPhone control](https://github.com/OlyForge3D/PrintFarmer/issues/4099#issuecomment-7750266504)
+failed **after** finding the label. From identical frames, an 85.2 pt drag
+with no hold scrolled the introduction anywhere from 281 to 344 pt, sometimes
+past the top of the form. A slow drag with a brief hold before release limits
+momentum. The test stops dragging once the label clears Save and still checks
+both edges and hittability.
+
 ### Scan shard invocation capacity (#3730)
 
 Run `49326573887` exhausted the unchanged 1440-second invocation budget on

@@ -1898,11 +1898,12 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let save = app.buttons["saveServerButton"]
         XCTAssertTrue(introduction.waitForExistence(timeout: 10))
         XCTAssertTrue(save.waitForExistence(timeout: 10))
-        for _ in 0..<8 where introduction.frame.maxY > save.frame.minY {
-            form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-                .press(forDuration: 0.1, thenDragTo: form.coordinate(
-                    withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)
-                ))
+        for _ in 0..<8 {
+            guard introduction.frame.maxY > save.frame.minY else { break }
+            // Stop before lifting so momentum cannot carry the first line past the form's top.
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+            let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
         }
         XCTAssertGreaterThanOrEqual(introduction.frame.minY, form.frame.minY)
         XCTAssertLessThanOrEqual(introduction.frame.maxY, save.frame.minY)
