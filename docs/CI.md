@@ -471,6 +471,12 @@ runtime list, then retry or repair the runner's runtime installation; do not
 substitute iOS 27.0 or change the approved resolver build without a separate
 decision.
 
+For a missing destination or runtime bundle, compare the `simctl runtime list`
+entries for 23F77 after setup and on failure in unit, XCUI and live-sensor job
+logs. A `Ready` state alone does not prove the mount stayed available. Record
+the image version, mount paths, device UDID and last completed test before
+classifying a failure. See [the hosted runtime investigation](https://github.com/actions/runner-images/issues/15374).
+
 ### Release eligibility
 
 Checked on 2026-10-09, Apple's

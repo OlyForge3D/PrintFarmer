@@ -446,7 +446,9 @@ jobs:
           IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
           IOS_SIMULATOR_DEVICE_PREFIX: ${{ matrix.prefix }}
           IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
-        run: ../scripts/ci/resolve-ios-simulator.sh
+        run: |
+          ../scripts/ci/resolve-ios-simulator.sh
+          xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
 
       - name: Boot ${{ matrix.family }} simulator
         run: ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
@@ -537,6 +539,11 @@ jobs:
             -disable-concurrent-destination-testing \
             -resultBundlePath "build-${{ matrix.key }}/XCUIShard.xcresult" \
             2>&1 | tee "build-${{ matrix.key }}/XCUIShard.log"
+
+      - name: Diagnose simulator runtime loss
+        if: failure()
+        timeout-minutes: 1
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
 
       - name: Upload XCUI shard results
         if: always()
