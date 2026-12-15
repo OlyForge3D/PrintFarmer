@@ -16,7 +16,14 @@ final class SpoolPickerViewModel {
     var selectedStatus: SpoolStatus?
     var isLoading = false
     var errorMessage: String?
-    var isViewActive = true
+    var isViewActive = true {
+        didSet {
+            #if DEBUG
+            UITestSheetLifecycleProbe.set("picker-active", value: isViewActive ? 2 : 1)
+            if !isViewActive { UITestSheetLifecycleProbe.increment("picker-deactivations") }
+            #endif
+        }
+    }
 
     // Scanning state
     var isQRScannerPresented = false
@@ -177,6 +184,10 @@ final class SpoolPickerViewModel {
     // MARK: - QR Scanning
 
     func handleQRScan(qrText: String) {
+        #if DEBUG
+        UITestSheetLifecycleProbe.set("qr-callback", value: UInt64(qrText) ?? 0)
+        UITestSheetLifecycleProbe.set("qr-callback-active", value: isViewActive ? 2 : 1)
+        #endif
         isQRScannerPresented = false
 
         // Try to parse a spool ID from the QR text

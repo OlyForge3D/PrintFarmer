@@ -5,7 +5,7 @@ import XCTest
 /// both sit directly below the top safe area on iPhone (compact header) and
 /// at the root navigation bar's position on iPad.
 @MainActor
-final class PrinterDetailHeaderUITests: PrintFarmerUITestCase {
+final class PrinterDetailHeaderUITests: PrinterDetailPanelsUITests.Issue3259MockupTestBase {
     override var waitsForNavigationReadiness: Bool { true }
     override var additionalLaunchArguments: [String] {
         ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
@@ -108,14 +108,12 @@ final class PrinterDetailHeaderUITests: PrintFarmerUITestCase {
             "--uitesting-retry-model-preview", "-pf_theme_mode", "dark",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
         ])
-        let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
-        let farmList = app.scrollViews.matching(
-            NSPredicate(format: "identifier IN %@", ["farm.printerList", "farm.root"])
-        ).firstMatch
-        XCTAssertTrue(farmList.waitForExistence(timeout: 8))
-        for _ in 0..<12 where !card.isHittable { farmList.swipeUp(velocity: .slow) }
-        XCTAssertTrue(card.isHittable, "At AX5 the primary fixture printer starts below the fold")
-        card.tap()
+        openFarmCard("10000000-0001-0000-0000-000000000001")
+        XCTAssertTrue(
+            app.descendants(matching: .any)["printer.detail.root.10000000-0001-0000-0000-000000000001"]
+                .waitForExistence(timeout: 8),
+            "The dock-aware Farm tap must reach the requested printer before checking its preview."
+        )
 
         let retry = app.buttons["printer.detail.media.retry"]
         XCTAssertTrue(retry.waitForExistence(timeout: 8))
@@ -126,8 +124,9 @@ final class PrinterDetailHeaderUITests: PrintFarmerUITestCase {
             let control = app.buttons[id]
             XCTAssertTrue(control.isHittable)
             XCTAssertGreaterThanOrEqual(control.frame.minX, title.frame.maxX)
-            XCTAssertGreaterThanOrEqual(control.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+            // XCUI frame subtraction can report a 44pt edge as 43.99999999999994.
+            XCTAssertGreaterThanOrEqual(control.frame.width + 1e-9, 44)
+            XCTAssertGreaterThanOrEqual(control.frame.height + 1e-9, 44)
         }
         attach("largest-text-camera-header")
         let status = app.descendants(matching: .any)["printer.detail.panel.status"]

@@ -109,9 +109,10 @@ final class PreheatSubgroupTests: XCTestCase {
             }
             if type.isAccessibilitySize {
                 let visible = try recognizedTexts(controller)
-                XCTAssertTrue(visible.contains { $0.contains("/") && $0.contains("215") },
+                let compactReadings = visible.joined().filter { !$0.isWhitespace && $0 != "°" }
+                XCTAssertTrue(compactReadings.contains("192.5/215"),
                               "Accessibility-size hotend readout stays compact: \(visible)")
-                XCTAssertTrue(visible.contains { $0.contains("/") && $0.contains("60") },
+                XCTAssertTrue(compactReadings.contains("37/60"),
                               "Accessibility-size measured/target readouts stay compact: \(visible)")
                 XCTAssertFalse(visible.contains { $0.localizedCaseInsensitiveContains("target:") },
                                "Accessibility-size readouts do not add a separate target caption: \(visible)")
@@ -824,6 +825,40 @@ final class PreheatSubgroupTests: XCTestCase {
         .fixedSize(horizontal: false, vertical: true)
         .background(Color.pfCard)
         .ignoresSafeArea()
+    }
+
+    func test_segmentedButtonTitleHasRoomAtDynamicTypeSizes() async throws {
+        let controller = UIHostingController(rootView:
+            ControlActionButton(title: "Tune", identifier: "segment", compact: true, segmented: true) {}
+                .frame(width: 150)
+                .fixedSize(horizontal: false, vertical: true)
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 150, height: 300))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            controller.traitOverrides.preferredContentSizeCategory = category
+            try await settle(controller)
+            let button = try XCTUnwrap(try control("segment", in: controller) as? UIButton)
+            button.setNeedsLayout()
+            button.layoutIfNeeded()
+            let label = try XCTUnwrap(button.titleLabel)
+            let textSize = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+            XCTAssertGreaterThan(label.bounds.width, button.bounds.width / 2)
+            XCTAssertLessThanOrEqual(textSize.height, label.bounds.height + 1)
+            XCTAssertTrue(button.bounds.contains(label.convert(label.bounds, to: button)))
+            var ancestor = label.superview
+            while let view = ancestor, view !== button {
+                if view.clipsToBounds {
+                    XCTAssertTrue(view.bounds.contains(label.convert(label.bounds, to: view)))
+                }
+                ancestor = view.superview
+            }
+            XCTAssertTrue(ancestor === button)
+        }
     }
 
     /// #3496 N09 / R3514-H07: a pending → settled round-trip must keep the same

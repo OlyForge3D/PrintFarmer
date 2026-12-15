@@ -58,9 +58,26 @@ struct AccountView: View {
             offlineQueueEnabled: services.capabilitiesService.resolved.offlineWriteReplayEnabled
         )
 
-        List(rows) { row in
+        List {
+            destinationRows(rows)
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Account")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.large)
+        #endif
+        .accessibilityIdentifier(RootNavigationChrome.accountContainerIdentifier)
+        .task {
+            await services.capabilitiesService.refresh()
+        }
+    }
+
+    @ViewBuilder
+    private func destinationRows(_ rows: [AccountDestinationRow]) -> some View {
+        ForEach(rows) { row in
             NavigationLink(value: row.destination) {
                 Label(row.title, systemImage: row.systemImage)
+                    .font(.body)
                     .frame(
                         maxWidth: .infinity,
                         minHeight: RootNavigationChrome.minimumTouchTarget,
@@ -70,15 +87,6 @@ struct AccountView: View {
             .accessibilityLabel(row.title)
             .accessibilityHint(row.accessibilityHint)
             .accessibilityIdentifier(row.accessibilityIdentifier)
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle("Account")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .accessibilityIdentifier(RootNavigationChrome.accountContainerIdentifier)
-        .task {
-            await services.capabilitiesService.refresh()
         }
     }
 }
