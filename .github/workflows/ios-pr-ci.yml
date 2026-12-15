@@ -1,9 +1,6 @@
 name: iOS PR CI
 
 on:
-  push:
-    branches: [jpapiez-squad-3685-ios-ci-runner-migration]
-    paths: [.github/workflows/ios-pr-ci.yml]
   pull_request:
     types: [opened, synchronize, reopened]
     # No `paths:` filter — every PR must produce the required "Build (iOS)"
@@ -267,20 +264,6 @@ jobs:
               "$SIMULATOR_FAMILY" "$SIMULATOR_NAME" "$SIMULATOR_RUNTIME" "$SIMULATOR_UDID"
           } > build/FilamentAttachments/destination.txt
 
-      - name: Qualify retained iPad snapshot for 3685
-        if: matrix.family == 'iPad' && github.event_name == 'push'
-        timeout-minutes: 25
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py -- \
-            -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerTests/PrinterDetailControlsSnapshotTests \
-            -resultBundlePath build/Snapshots.xcresult 2>&1 | tee build/Snapshots.log
-
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -292,7 +275,6 @@ jobs:
             mobile/build/TestResults.events.jsonl
             mobile/build/TestResults.timing.json
             mobile/build/FilamentAttachments/
-            mobile/build/Snapshots.*
           retention-days: 7
 
   xcui-shards:
