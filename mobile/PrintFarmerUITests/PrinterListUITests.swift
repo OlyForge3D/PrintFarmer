@@ -101,10 +101,10 @@ final class PrinterListUITests: PrintFarmerUITestCase {
             searchButton.waitForExistence(timeout: 5),
             "Farm should expose search from the toolbar"
         )
-        // Resolve from hierarchy snapshots, not `.firstMatch`: First Match walks
-        // the tree element by element in one app main-run-loop block and reaches
-        // this field last, after the keyboard once it is up (#4102). `.element`
-        // fails on duplicates instead of choosing one.
+        // Resolve from hierarchy snapshots, not `.firstMatch`: First Match fetches
+        // and logs element by element in one app main-run-loop block, reaching
+        // this field last (after the keyboard once it is up), which exposed it
+        // to the 20s watchdog (#4102). `.element` fails on duplicates.
         let searchFields = app.searchFields
         XCTAssertEqual(
             searchFields.count, 0,

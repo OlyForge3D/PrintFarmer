@@ -116,12 +116,17 @@ walk also crossed the keyboard windows. The collapsed check has no match, so it
 walks the whole tree; PID 40525 took 5.87s for it.
 
 While search and the keyboard were presenting, single fetches or log writes took
-0.3-9.5s. PID 40525 entered the block at 08:58:03.226604 and was aborted at
-08:58:26.687335. PID 42944 entered at 21:12:25.398848, computed 46 element types
-and was aborted at 21:12:47.118442. Bulk hierarchy captures in those processes
-took 0.01-0.79s, with matching and logging off the main thread. In the passing
-retries, keyboard-up First Match lookups took 2.73s and 3.61s; bulk captures
-after the keyboard appeared took 0.06-0.60s.
+0.3-9.5s. PID 42944 entered the block at 21:12:25.398848, crossed the keyboard
+windows, computed 46 element types and was aborted at 21:12:47.118442. PID 40525
+entered at 08:58:03.226604 and was aborted at 08:58:26.687335 after only three
+element types. Its App children, Window type and Window children fetches took
+4.2s, 5.8s and 9.5s, so per-call latency, not walk length, dominated that abort.
+
+Bulk hierarchy captures in those processes took 0.01-0.79s. Each spends one
+main-thread block on the capture and a few log writes; matching and per-element
+logging run off the main thread. In the passing retries, keyboard-up First Match
+lookups took 2.73s and 3.61s; bulk captures after the keyboard appeared took
+0.06-0.60s.
 
 The test now checks that no search field exists while collapsed, waits the same
 5s for `app.searchFields.element`, and asserts exactly one field before the real
@@ -129,12 +134,14 @@ tap, `typeText("Prusa")` and stable-card check. `.element` resolution fails on
 duplicates instead of choosing one. Watchdog, timeouts, retries, selection and
 product UI are unchanged.
 
-Limits: no bulk capture was observed during the slowest fetches of the failing
-attempts. If the accessibility runtime itself stalls during keyboard
-presentation, a snapshot can still be slow. The flake is intermittent, so
-passing hosted runs reduce rather than disprove it. The shared `searchFarm`
-helper and `FarmScrollControlUITests` keep `searchFields.firstMatch`; these
-artifacts attribute no failure to them.
+Limits: the change removes the per-element walk in which PID 42944's abort
+accumulated, but only reduces PID 40525's exposure. No bulk capture was
+observed during the slowest fetches. Accessibility or log-write latency like
+PID 40525's can still slow the main-thread capture. The flake is intermittent;
+passing hosted runs cannot prove it is gone, and the corrected test still needs
+confirmation on the approved hosted toolchain. The shared `searchFarm` helper
+and `FarmScrollControlUITests` keep `searchFields.firstMatch`; these artifacts
+attribute no failure to them.
 
 ### Harvest queue failures (#3265)
 
