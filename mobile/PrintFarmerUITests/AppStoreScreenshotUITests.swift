@@ -1889,11 +1889,12 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
         relaunchCatalogRoot("first-server")
         XCTAssertTrue(app.staticTexts["Add Your First Server"].waitForExistence(timeout: 10))
-        let form = app.collectionViews.firstMatch
+        // These elements are unique. A lazy firstMatch walk stalled the app's main run loop (#4099).
+        let form = app.collectionViews.element
         XCTAssertTrue(form.waitForExistence(timeout: 10))
         let introduction = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "Register a PrintFarmer server before signing in.")
-        ).firstMatch
+        ).element
         let save = app.buttons["saveServerButton"]
         XCTAssertTrue(introduction.waitForExistence(timeout: 10))
         XCTAssertTrue(save.waitForExistence(timeout: 10))
@@ -1905,6 +1906,7 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         }
         XCTAssertGreaterThanOrEqual(introduction.frame.minY, form.frame.minY)
         XCTAssertLessThanOrEqual(introduction.frame.maxY, save.frame.minY)
+        XCTAssertTrue(introduction.isHittable)
         let reachability = app.staticTexts["Reachability"]
         for _ in 0..<5 where !reachability.isHittable {
             form.swipeUp()
@@ -1913,7 +1915,7 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertGreaterThan(reachability.frame.height, 30)
         let reachabilityHelp = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "PrintFarmer checks /health and /healthz.")
-        ).firstMatch
+        ).element
         for _ in 0..<5 where !reachabilityHelp.isHittable {
             form.swipeUp()
         }
