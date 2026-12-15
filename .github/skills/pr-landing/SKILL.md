@@ -65,7 +65,8 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
    fix, as that section requires: return a ready PR to draft
    (`gh pr ready --undo`) and have a required reviewer confirm the defect and
    post a canonical `REQUEST_CHANGES` for the live SHA, unless a red required
-   check on the live SHA still blocks merge. Follow
+   check on the live SHA still blocks merge. If that check turns green while
+   the defect remains, have the reviewer post the rejection immediately. Follow
    [delta-only panel rereview](../../copilot-instructions.md#delta-only-panel-rereview):
    each reviewer checks the complete delta from their own last reviewed SHA to
    the new head, with prior findings and closure evidence, not the original

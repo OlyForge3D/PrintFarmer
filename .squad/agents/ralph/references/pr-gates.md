@@ -22,8 +22,9 @@ reviewer path, including the existing one-reviewer documentation-only rule,
 and `APPROVED` preserves direct owner approval. Exit 2 is a change request;
 exits 3/4 are missing, invalid, superseded, or not-applicable and refuse
 unattended merge. Preserve the existing authentication, current-SHA,
-carry-forward, required-check, and hold controls. Conflict review is
-exceptional and limited to resolved combined-diff hunks—never a broad re-review.
+carry-forward, required-check, and hold controls. For conflict resolutions,
+review each reviewer's complete local delta, not just the resolved hunks or
+the unchanged original PR. See [Delta-Only Panel Rereview](../../../../.github/copilot-instructions.md#delta-only-panel-rereview).
 
 ## Verifying a merge landed
 
