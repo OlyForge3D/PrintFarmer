@@ -405,6 +405,36 @@ final class AutoDispatchViewModelTests: XCTestCase {
         }
     }
 
+    func testReturningToPrinterRequiresAnAuthoritativeQueueBeforeStarting() async throws {
+        var printer = try TestData.decodePrinter()
+        printer.isOnline = true
+        printer.state = "idle"
+        let service = MockPrinterService()
+        service.printerToReturn = printer
+        let jobs = MockJobService()
+        let reviewed = try queuedJob(printer: printer.id)
+        jobs.queuedJobResponsesToReturn = [reviewed]
+        let detail = PrinterDetailViewModel(printerId: printer.id)
+        defer { detail.isViewActive = false }
+        detail.configure(printerService: service)
+        detail.configureOperatorServices(jobService: jobs, maintenanceService: MockMaintenanceService())
+        await detail.loadPrinter()
+        XCTAssertEqual(detail.nextQueuedJobs.first?.id, reviewed.id)
+        jobs.errorToThrow = NetworkError.noConnection
+        detail.refreshAfterTabReturn()
+        XCTAssertTrue(detail.queueNeedsRefresh)
+        await detail.waitForCanonicalLoadToBecomeIdle()
+        XCTAssertTrue(detail.queueNeedsRefresh)
+        await detail.startNextJob(reviewed)
+        XCTAssertNil(jobs.dispatchCalledWith)
+
+        jobs.errorToThrow = nil
+        jobs.queuedJobResponsesToReturn = []
+        await detail.loadPrinter()
+        XCTAssertFalse(detail.queueNeedsRefresh)
+        XCTAssertTrue(detail.nextQueuedJobs.isEmpty)
+    }
+
     func testRetainedTabRefreshCannotBypassReadyOrDismissItsNotice() async throws {
         var printer = try TestData.decodePrinter()
         printer.isOnline = true

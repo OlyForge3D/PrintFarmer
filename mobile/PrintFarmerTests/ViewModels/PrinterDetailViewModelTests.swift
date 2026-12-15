@@ -3719,33 +3719,6 @@ extension PrinterDetailViewModelTests {
 
     // MARK: Dispatch-to action
 
-    func testReturningToPrinterRequiresAnAuthoritativeQueueBeforeStarting() async throws {
-        let service = MockJobService()
-        let vm = makeOperatorViewModel(jobService: service)
-        defer { vm.isViewActive = false }
-        var printer = try TestData.decodePrinter()
-        printer.isOnline = true
-        printer.state = "idle"
-        mockService.printerToReturn = printer
-        let reviewed = makeQueuedJob(
-            id: UUID().uuidString, assignedTo: printer.id, status: "Queued", position: 1, revision: "first"
-        )
-        vm.assignedQueue = [reviewed]
-        service.errorToThrow = NetworkError.noConnection
-        vm.refreshAfterTabReturn()
-        XCTAssertTrue(vm.queueNeedsRefresh)
-        await vm.waitForCanonicalLoadToBecomeIdle()
-        XCTAssertTrue(vm.queueNeedsRefresh)
-        await vm.startNextJob(reviewed)
-        XCTAssertNil(service.dispatchCalledWith)
-
-        service.errorToThrow = nil
-        service.queuedJobResponsesToReturn = []
-        await vm.loadPrinter()
-        XCTAssertFalse(vm.queueNeedsRefresh)
-        XCTAssertTrue(vm.nextQueuedJobs.isEmpty)
-    }
-
     func testPrinterScopedServerHeadWinsWhenTimestampAndPositionDisagree() async throws {
         for reorderedServer in [false, true] {
             let service = MockJobService()

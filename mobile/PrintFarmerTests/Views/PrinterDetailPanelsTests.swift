@@ -372,6 +372,39 @@ final class PrinterDetailPanelsTests: XCTestCase {
                        "R3528-H02/B07: the ready confirmation is prepared exactly once")
     }
 
+    func testUnconfirmedReadyIsParkedWhileItsRetainedTabIsHidden() async throws {
+        let fixture = try detailHostFixture()
+        await fixture.services.awaitActiveServerSettled()
+        let router = AppRouter()
+        let printerID = fixture.printer.id
+        router.pendingNFCReadyPrinterId = printerID
+        let detail = PrinterDetailViewModel(printerId: printerID)
+        let content = try host(
+            PrinterDetailView(viewModel: detail), services: fixture.services,
+            registry: fixture.registry, router: router
+        )
+        let controller = DetailHostingController(rootView: content.environment(\.isShellTabSelected, true))
+        let window = show(controller)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForHost("Ready confirmation staged", in: controller.view) {
+            detail.showNFCReadyConfirmation
+        }
+        router.selectedTab = .queue
+        controller.rootView = content.environment(\.isShellTabSelected, false)
+        try await waitForHost("Hidden tab parked the intent", in: controller.view) {
+            !detail.showNFCReadyConfirmation && router.pendingNFCReadyPrinterId == printerID
+        }
+        XCTAssertNil(detail.reviewedReadyStatus)
+        XCTAssertTrue(detail.isViewActive)
+        router.selectedTab = .farm
+        controller.rootView = content.environment(\.isShellTabSelected, true)
+        try await waitForHost("Visible printer rechecks the confirmation", in: controller.view) {
+            detail.showNFCReadyConfirmation && router.pendingNFCReadyPrinterId == nil
+        }
+        let requests = fixture.api.capturedRequests.filter { $0.url?.path.hasPrefix("/api/auto-dispatch/") == true }
+        XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET"])
+    }
+
     func testLeavingFailedVisitExpiresParkedReadyBeforeOrdinaryReturn() async throws {
         let failing = OSAllocatedUnfairLock(initialState: true)
         let fixture = try detailHostFixture(printerFailure: failing)

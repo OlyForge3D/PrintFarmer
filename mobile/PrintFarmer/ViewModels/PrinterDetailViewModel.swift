@@ -187,6 +187,8 @@ final class PrinterDetailViewModel {
             guard oldValue != isViewActive else { return }
             actionLifecycleEpoch &+= 1
             if oldValue && !isViewActive {
+                if !assignedQueue.isEmpty { queueNeedsRefresh = true }
+                assignedQueueRequestID = nil
                 invalidateCanonicalLoad()
                 invalidateReadyFlow()
                 tearDownSignalR()
@@ -723,10 +725,14 @@ final class PrinterDetailViewModel {
 
     private func invalidateReadyFlow() {
         readyRequestID = nil
+        dismissReadyConfirmation()
+        readyFollowUp.reset()
+    }
+
+    func dismissReadyConfirmation() {
         readyBaseline = nil
         reviewedReadyStatus = nil
         showNFCReadyConfirmation = false
-        readyFollowUp.reset()
     }
 
     /// Only the same active visit may retry an unstaged intent. A server

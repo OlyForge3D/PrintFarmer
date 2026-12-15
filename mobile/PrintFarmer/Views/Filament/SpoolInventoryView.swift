@@ -137,7 +137,7 @@ struct SpoolInventoryView: View {
                     await viewModel.writeNFCTag(for: target.spool)
                 }
             }
-            .task(id: router.selectedTab == .filament ? router.spoolHighlightRevision : nil) {
+            .task(id: router.selectedTab == .filament ? router.navigationEpoch : nil) {
                 guard router.selectedTab == .filament else { return }
                 viewModel.configure(spoolService: services.spoolService)
                 viewModel.configure(printerService: services.printerService)
@@ -158,11 +158,17 @@ struct SpoolInventoryView: View {
     }
 
     private func reloadInventory() async {
-        guard router.selectedTab == .filament, !Task.isCancelled else { return }
-        let revision = router.spoolHighlightRevision
-        await viewModel.loadSpools(revealing: router.pendingSpoolHighlightId)
-        guard !Task.isCancelled, !viewModel.isLoading, router.selectedTab == .filament,
-              revision == router.spoolHighlightRevision else { return }
+        await Self.reloadInventory(viewModel: viewModel, router: router)
+    }
+
+    static func reloadInventory(viewModel: SpoolInventoryViewModel, router: AppRouter) async {
+        let epoch = router.navigationEpoch
+        func isCurrent() -> Bool {
+            !Task.isCancelled && router.selectedTab == .filament && router.navigationEpoch == epoch
+        }
+        guard isCurrent() else { return }
+        await viewModel.loadSpools(revealing: router.pendingSpoolHighlightId, isCurrent: isCurrent)
+        guard isCurrent(), !viewModel.isLoading, viewModel.errorMessage == nil else { return }
         router.pendingSpoolHighlightId = nil
     }
 

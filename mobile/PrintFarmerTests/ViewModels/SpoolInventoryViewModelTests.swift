@@ -80,22 +80,52 @@ final class SpoolInventoryViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.filteredSpools.isEmpty)
     }
 
-    func testExplicitSpoolRouteRevealsFilteredTargetBeyondFirstPage() async {
+    func testFailedTargetLookupRetainsRouteUntilFilteredSpoolIsRevealedOnRetry() async {
+        let router = AppRouter()
         let loaded = makeSpool(id: 1, material: "PLA", inUse: true)
         let scanned = makeSpool(id: 501, material: "PETG", inUse: false)
+        router.navigate(to: .spoolDetail(id: scanned.id), capabilities: .defaults)
+        let firstPage = SpoolmanPagedResult(items: [loaded], totalCount: 2)
         mockService.spoolsPagesToReturn = [
-            SpoolmanPagedResult(items: [loaded], totalCount: 2),
+            firstPage, firstPage, firstPage,
             SpoolmanPagedResult(items: [loaded, scanned], totalCount: 2)
         ]
+        mockService.onListSpools = { [weak service = mockService] in
+            if service?.listSpoolsCallHistory.count == 1 { service?.errorToThrow = NetworkError.timeout }
+        }
         viewModel.selectedStatus = .inUse
         viewModel.selectedMaterial = "PETG"
         viewModel.searchText = "pet"
-        await viewModel.loadSpools(revealing: scanned.id)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNotNil(viewModel.scanError)
+        XCTAssertEqual(viewModel.spools.map(\.id), [loaded.id])
+        XCTAssertEqual(router.pendingSpoolHighlightId, scanned.id)
+        XCTAssertNil(viewModel.highlightedSpoolId)
+
+        mockService.errorToThrow = nil
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertNil(viewModel.scanError)
         XCTAssertEqual(viewModel.highlightedSpoolId, scanned.id)
         XCTAssertEqual(viewModel.filteredSpools.map(\.id), [scanned.id])
         XCTAssertEqual(viewModel.selectedMaterial, "PETG")
         XCTAssertEqual(viewModel.searchText, "pet")
         viewModel.clearHighlight()
+    }
+
+    func testFailedSpoolRouteDoesNotReplayAfterAnotherDestination() async {
+        let router = AppRouter()
+        router.navigate(to: .spoolDetail(id: 501), capabilities: .defaults)
+        mockService.errorToThrow = NetworkError.timeout
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(router.pendingSpoolHighlightId, 501)
+        router.navigate(to: .farm, capabilities: .defaults)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        router.navigate(to: .spoolDetail(id: 502), capabilities: .defaults)
+        mockService.errorToThrow = nil
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.scanError, "Spool #502 not found in inventory.")
     }
 
     func testLoadSpoolsEmpty() async {

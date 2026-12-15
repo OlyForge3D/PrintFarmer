@@ -25,14 +25,16 @@ final class AppRouter {
     var sidebarVisibility: NavigationSplitViewVisibility = .automatic
     var pendingNFCReadyPrinterId: UUID?
     var pendingSpoolHighlightId: Int?
-    private(set) var spoolHighlightRevision = 0
     var pendingNeedsAttentionFilter = false
     var pendingFilamentSwap: FilamentSwapDeepLink?
     var pendingExternalScanRequestID: UUID?
     var isScanFlowDismissing = false
     var notificationRoutingError: String?
     private(set) var navigationEpoch = 0 {
-        didSet { pendingNFCReadyPrinterId = nil }
+        didSet {
+            pendingNFCReadyPrinterId = nil
+            pendingSpoolHighlightId = nil
+        }
     }
     @ObservationIgnored private let userDefaults: UserDefaults?
 
@@ -68,7 +70,6 @@ final class AppRouter {
             selectedTab = .filament
             inventoryPath = NavigationPath()
             pendingSpoolHighlightId = id
-            spoolHighlightRevision &+= 1
         case .printerDetail(let id), .printerReady(let id):
             selectedTab = .farm
             printersPath = NavigationPath()
@@ -98,7 +99,6 @@ final class AppRouter {
         jobsPath = NavigationPath()
         inventoryPath = NavigationPath()
         isScanFlowDismissing = false
-        pendingSpoolHighlightId = nil
         pendingNeedsAttentionFilter = false
         pendingFilamentSwap = nil
         notificationRoutingError = nil

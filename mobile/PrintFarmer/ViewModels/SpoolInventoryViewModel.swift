@@ -157,7 +157,7 @@ final class SpoolInventoryViewModel {
         searchText = ""
     }
 
-    func loadSpools(revealing spoolId: Int? = nil) async {
+    func loadSpools(revealing spoolId: Int? = nil, isCurrent: () -> Bool = { true }) async {
         guard let spoolService else {
             errorMessage = "Spool service not available"
             return
@@ -165,23 +165,27 @@ final class SpoolInventoryViewModel {
 
         loadGeneration &+= 1
         let generation = loadGeneration
+        func canPublish() -> Bool {
+            generation == loadGeneration && !Task.isCancelled && isCurrent()
+        }
         isLoading = true
         errorMessage = nil
+        if spoolId != nil { scanError = nil }
         defer {
             if generation == loadGeneration { isLoading = false }
         }
 
         do {
             let result = try await spoolService.listSpools(limit: 200, offset: 0)
-            var items = result.items
-            if let spoolId, !items.contains(where: { $0.id == spoolId }),
-               result.totalCount > items.count, let target = try await spoolService.spool(id: spoolId) {
-                items.append(target)
+            guard canPublish() else { return }
+            spools = result.items
+            if let spoolId, findSpool(byId: spoolId) == nil, result.totalCount > spools.count {
+                let target = try await spoolService.spool(id: spoolId)
+                guard canPublish() else { return }
+                if let target { spools.append(target) }
             }
-            guard generation == loadGeneration, !Task.isCancelled else { return }
-            spools = items
         } catch {
-            guard generation == loadGeneration, !Task.isCancelled else { return }
+            guard canPublish() else { return }
             logger.warning("Failed to load spools: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
             if spoolId != nil { scanError = error.localizedDescription }
@@ -191,7 +195,7 @@ final class SpoolInventoryViewModel {
             printerAssignmentsLoaded = false
             do {
                 let printers = try await printerService.list()
-                guard generation == loadGeneration, !Task.isCancelled else { return }
+                guard canPublish() else { return }
                 printerAssignments = Dictionary(
                     printers.compactMap { printer in
                         guard printer.spoolInfo?.hasActiveSpool == true,
@@ -202,7 +206,7 @@ final class SpoolInventoryViewModel {
                 )
                 printerAssignmentsLoaded = true
             } catch {
-                guard generation == loadGeneration, !Task.isCancelled else { return }
+                guard canPublish() else { return }
                 printerAssignments = [:]
                 logger.warning("Failed to load printer spool assignments: \(error.localizedDescription)")
             }

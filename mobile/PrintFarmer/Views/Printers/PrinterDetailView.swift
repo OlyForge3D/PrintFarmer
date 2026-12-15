@@ -202,7 +202,7 @@ struct PrinterDetailView: View {
         for model: PrinterDetailViewModel, track: @escaping (Task<Void, Never>) -> Void
     ) -> some View {
         Button("Cancel", role: .cancel) {
-            model.reviewedReadyStatus = nil
+            model.dismissReadyConfirmation()
         }
         Button("Mark Ready") {
             track(Task { await model.markPrinterReady() })
@@ -240,8 +240,7 @@ struct PrinterDetailView: View {
                 if cameraSelectionForPath != path { cameraSelectionForPath = nil }
             }
             .onChange(of: isShellTabSelected) { _, selected in
-                guard selected, viewModel.isViewActive else { return }
-                viewModel.refreshAfterTabReturn()
+                handleTabSelection(selected)
             }
             .onChange(of: scenePhase) { _, newPhase in
                 handleScenePhaseChange(newPhase)
@@ -451,6 +450,29 @@ struct PrinterDetailView: View {
         }
     }
 
+    private func handleTabSelection(_ selected: Bool) {
+        guard viewModel.isViewActive else { return }
+        if selected {
+            viewModel.refreshAfterTabReturn()
+            activeTasks.append(Task { await consumePendingRouterIntents() })
+            return
+        }
+        showsFilamentLoadConfirmation = false
+        showsFilamentUnloadConfirmation = false
+        showsEjectConfirmation = false
+        viewModel.showConfirmation = false
+        // Only park a prompt that has not been confirmed. A submitted Ready
+        // and its observation remain owned by this same detail.
+        if viewModel.showNFCReadyConfirmation {
+            viewModel.dismissReadyConfirmation()
+            if readyVisit?.epoch == router.navigationEpoch,
+               readyVisit?.generation == services.activeServerGeneration,
+               router.pendingNFCReadyPrinterId == nil {
+                router.pendingNFCReadyPrinterId = printerId
+            }
+        }
+    }
+
     private func configureDetail() async {
         let generation = services.activeServerGeneration
         await services.awaitActiveServerSettled()
@@ -514,18 +536,20 @@ struct PrinterDetailView: View {
             // An outgoing detail can finish its operator reads after another
             // notification for this printer has already parked a new intent.
             guard let visit = readyVisit else { return }
-            func isCurrent() -> Bool {
+            func sameVisit() -> Bool {
                 router.navigationEpoch == visit.epoch && services.activeServerGeneration == visit.generation
             }
-            guard isCurrent() else { return }
+            guard sameVisit(), router.selectedTab == .farm else { return }
             router.pendingNFCReadyPrinterId = nil
-            let staged = await viewModel.prepareReadyConfirmation(isCurrent: isCurrent)
-            guard !Task.isCancelled, isCurrent(), viewModel.isViewActive else { return }
+            let staged = await viewModel.prepareReadyConfirmation {
+                sameVisit() && router.selectedTab == .farm
+            }
+            guard !Task.isCancelled, sameVisit(), viewModel.isViewActive else { return }
             if !staged, router.pendingNFCReadyPrinterId == nil {
                 router.pendingNFCReadyPrinterId = pendingId
             }
         }
-        if let target = router.pendingFilamentSwap, target.printerId == viewModel.printerId {
+        if router.selectedTab == .farm, let target = router.pendingFilamentSwap, target.printerId == viewModel.printerId {
             router.pendingFilamentSwap = nil
             if guidedSwapEnabled {
                 guidedSwapTarget = target
