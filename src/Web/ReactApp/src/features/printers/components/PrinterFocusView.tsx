@@ -24,7 +24,7 @@ import { DispatchRecoveryControl } from './DispatchRecoveryBanner';
 import { FailureDetectionMonitoringBadge } from './FailureDetectionMonitoringBadge';
 import { FailureDetectionMonitoringSummary } from './FailureDetectionMonitoringSummary';
 import { FocusMedia } from './FocusMedia';
-import { FocusSkipObject } from './FocusSkipObject';
+import { SkipObjectEntry } from './skip-object/SkipObjectEntry';
 import { FocusJob, FocusTemperatures } from './FocusTelemetry';
 import { MovementControlSection } from './MovementControlSection';
 import { PrinterOverflowMenu } from './PrinterOverflowMenu';
@@ -105,7 +105,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
   const showMove = !claim && !starting && (ready || isActive);
   const canTroubleshoot = !claim && !outOfService && (offline || state.isFault);
   if (troubleshoot && !canTroubleshoot) setTroubleshoot(false);
-  const jobKey = JSON.stringify([printer.fileName, printer.jobName]);
+  const jobKey = JSON.stringify([printer.id, printer.fileName, printer.jobName]);
   // The shared hook already invalidates consent on printer/job/capability changes.
   // Focus also gates on permission and an indeterminate dispatch claim.
   if ((!canCancel || !supportsCommands || claim) && controls.cancelConfirmation.isOpen) {
@@ -192,7 +192,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
             {small && menuButton}
           </div>
           {!claim && isActive && <div className="pf-focus-extra">
-            <FocusSkipObject key={jobKey} printer={printer}
+            <SkipObjectEntry key={jobKey} printer={printer}
               blockedReason={!skipAllowed ? 'Object exclusion is not supported on this printer.' : undefined} />
           </div>}
           {showMove && <div className="pf-focus-extra">

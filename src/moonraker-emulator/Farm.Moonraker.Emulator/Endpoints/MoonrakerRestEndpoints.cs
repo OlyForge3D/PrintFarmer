@@ -512,6 +512,7 @@ public static class MoonrakerRestEndpoints
             {
                 ["name"] = o.Name,
                 ["center"] = o.Center,
+                ["polygon"] = o.Polygon,
             }).ToArray(),
         };
     }

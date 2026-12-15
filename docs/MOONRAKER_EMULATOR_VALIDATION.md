@@ -504,6 +504,18 @@ virtual time and existing fault rules. Its real subscription-service integration
 also proves a sensor-only temperature delta reaches both cache and lowercase
 `printerupdated` broadcasts with Celsius units and bounded writable descriptors.
 
+### Object exclusion
+
+The printing and paused Benchy fixtures expose `benchy_hull` and
+`benchy_cabin` with centres and outlines in `exclude_object.objects` and
+file metadata. The `printer-details.spec.ts` object-exclusion cases check
+that **Skip object…** sends the confirmed name and does not mark a rejected
+skip as successful. The seeded print has no active PrintFarmer queue job,
+so the existing control guard returns HTTP 409. A separate case simulates
+another operator skipping the selected hull on the emulator and checks
+that the open dialog drops the selection live. Run only against the isolated
+validation stack. This does not establish physical print-head behaviour.
+
 ## Scenarios, virtual time, and fault controls
 
 | Scenario | Initial observable state |

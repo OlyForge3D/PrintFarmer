@@ -1673,6 +1673,26 @@ public class PrintersControllerControlGuardsTests
     }
 
     [Fact]
+    public async Task ExcludePrintJobObjectAsync_ChangedRunIsAConfirmedRejectionNotAnUnknownCommand()
+    {
+        Guid id = Guid.NewGuid();
+        var request = new ExcludePrintJobObjectRequest("cube", "plate.gcode", Guid.NewGuid());
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(s => s.ExcludePrintJobObjectAsync(id, request, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrintJobRunChangedResult());
+        var actuation = new Mock<IPrinterPhysicalActuationService>();
+        PrintersController controller = CreateController(printers, new Mock<IPrinterStatusCacheReader>(), out _, actuation: actuation);
+
+        ActionResult<CommandResult> result = await controller.ExcludePrintJobObjectAsync(id, request, CancellationToken.None);
+
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        actuation.Verify(s => s.CompleteDirectAsync(
+            It.IsAny<PrinterActuationLease>(), false, "print_run_changed", CancellationToken.None), Times.Once);
+        actuation.Verify(s => s.MarkDirectUnknownAsync(
+            It.IsAny<PrinterActuationLease>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task ExcludePrintJobObjectAsync_ReturnsOk_WhenServiceSucceeds()
     {
         Guid id = Guid.NewGuid();
