@@ -1332,17 +1332,21 @@ enum VisibleText {
     }()
 
     static func collect(in view: UIView) -> [String] {
+        elements(in: view).flatMap { object in
+            [object.accessibilityLabel, object.accessibilityValue].compactMap { $0 }.filter { !$0.isEmpty }
+        }
+    }
+
+    static func elements(in view: UIView) -> [NSObject] {
         XCTAssertTrue(automationEnabled, "Accessibility automation must be enabled to read SwiftUI text")
         view.setNeedsLayout()
         view.layoutIfNeeded()
         var seen = Set<ObjectIdentifier>()
-        var output: [String] = []
+        var output: [NSObject] = []
         func visit(_ object: NSObject) {
             guard seen.insert(ObjectIdentifier(object)).inserted else { return }
             if let view = object as? UIView, view.isHidden || view.alpha == 0 { return }
-            for text in [object.accessibilityLabel, object.accessibilityValue] {
-                if let text, !text.isEmpty { output.append(text) }
-            }
+            output.append(object)
             if let elements = object.accessibilityElements as? [NSObject] {
                 elements.forEach(visit)
             } else {
