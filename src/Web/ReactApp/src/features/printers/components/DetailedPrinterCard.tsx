@@ -226,6 +226,8 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
     setShowHistory(true);
   };
 
+  const skipObjectEntryKey = JSON.stringify([printer.id, printer.fileName, printer.jobName]);
+
   return (
     <article
       data-pf-card
@@ -476,7 +478,7 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
         <div className="mb-3">
           <CollapsibleSection title="Objects" expanded={true}>
             <SkipObjectEntry
-              key={JSON.stringify([printer.id, printer.fileName, printer.jobName])}
+              key={skipObjectEntryKey}
               printer={printer}
               showCounts
               blockedReason={canExcludeObjectNow ? undefined : 'Printer is disabled.'}

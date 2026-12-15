@@ -375,6 +375,7 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
   };
 
   const showExternalSpool = displayPrinter?.showExternalSpool ?? printerDetails?.showExternalSpool ?? false;
+  const skipObjectEntryKey = JSON.stringify([printer.id, printer.fileName, printer.jobName]);
 
   return (
     <div
@@ -561,7 +562,7 @@ export function PrinterDetailsSidebar({ printerId, printer: printerProp, backend
         {support.supportsObjectExclusion && isActivePrintForObjectQuery && (
           <CollapsibleSection title="Objects" expanded={true}>
             <SkipObjectEntry
-              key={JSON.stringify([printer.id, printer.fileName, printer.jobName])}
+              key={skipObjectEntryKey}
               printer={printer}
               showCounts
               blockedReason={canExcludeObjectNow ? undefined : 'Printer is disabled.'}
