@@ -55,6 +55,7 @@ struct PrinterDetailView: View {
     @State private var coverageViewModel: PrinterFilamentCoverageViewModel
     @State private var spoolLookup = PrinterDetailSpoolLookup()
     @State private var activeTasks: [Task<Void, Never>] = []
+    @State private var readyVisit: (epoch: Int, generation: Int)?
     @State private var guidedSwapTarget: AppRouter.FilamentSwapDeepLink?
     @State private var showsEjectConfirmation = false
     @State private var showsFilamentLoadConfirmation = false
@@ -186,13 +187,7 @@ struct PrinterDetailView: View {
                 }
             }
             .alert("Mark Printer Ready?", isPresented: $viewModel.showNFCReadyConfirmation) {
-                Button("Cancel", role: .cancel) {
-                    viewModel.reviewedReadyStatus = nil
-                }
-                Button("Mark Ready") {
-                    let task = Task { await viewModel.markPrinterReady() }
-                    activeTasks.append(task)
-                }
+                Self.readyConfirmationActions(for: viewModel) { activeTasks.append($0) }
             } message: {
                 Text(
                     "Clear the bed and confirm \(viewModel.reviewedReadyStatus?.nextJobName ?? "the reviewed next job")?"
@@ -200,9 +195,22 @@ struct PrinterDetailView: View {
             }
     }
 
+    @ViewBuilder
+    static func readyConfirmationActions(
+        for model: PrinterDetailViewModel, track: @escaping (Task<Void, Never>) -> Void
+    ) -> some View {
+        Button("Cancel", role: .cancel) {
+            model.reviewedReadyStatus = nil
+        }
+        Button("Mark Ready") {
+            track(Task { await model.markPrinterReady() })
+        }
+    }
+
     private var lifecycleContent: some View {
         commandContent
             .task {
+                readyVisit = (router.navigationEpoch, services.activeServerGeneration)
                 await configureDetail()
             }
             .task(id: filamentCoverageEnabled) {
@@ -212,6 +220,10 @@ struct PrinterDetailView: View {
                 await loadActiveSpoolLookup(activeSpoolLookupAuthority)
             }
             .onDisappear {
+                if readyVisit?.epoch == router.navigationEpoch, router.pendingNFCReadyPrinterId == printerId {
+                    router.pendingNFCReadyPrinterId = nil
+                }
+                readyVisit = nil
                 spoolLookup.invalidate()
                 activeTasks.forEach { $0.cancel() }
                 activeTasks.removeAll()
@@ -490,12 +502,19 @@ struct PrinterDetailView: View {
     /// Deep-link intents stay parked on the router until the printer is
     /// confirmed; the confirmation transition replays them (#3528 B02/B06).
     private func consumePendingRouterIntents() async {
-        guard !viewModel.isShowingCachedPrinter, viewModel.printer != nil else { return }
+        guard !Task.isCancelled, viewModel.isViewActive,
+              !viewModel.isShowingCachedPrinter, viewModel.printer != nil else { return }
         if let pendingId = router.pendingNFCReadyPrinterId, pendingId == viewModel.printerId {
-            // Clear before awaiting so a concurrent replay cannot stage twice;
-            // restore it if preparation could not be staged.
+            // An outgoing detail can finish its operator reads after another
+            // notification for this printer has already parked a new intent.
+            guard let visit = readyVisit else { return }
+            func isCurrent() -> Bool {
+                router.navigationEpoch == visit.epoch && services.activeServerGeneration == visit.generation
+            }
+            guard isCurrent() else { return }
             router.pendingNFCReadyPrinterId = nil
-            let staged = await viewModel.prepareReadyConfirmation()
+            let staged = await viewModel.prepareReadyConfirmation(isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent(), viewModel.isViewActive else { return }
             if !staged, router.pendingNFCReadyPrinterId == nil {
                 router.pendingNFCReadyPrinterId = pendingId
             }
@@ -826,6 +845,65 @@ struct PrinterDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private var readyNotice: some View {
+        let followUp = viewModel.readyFollowUp
+        if viewModel.isSubmittingReady {
+            Label("Submitting Ready request…", systemImage: "arrow.up.circle")
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if viewModel.readyNeedsRefresh {
+            HStack {
+                if viewModel.isLoading {
+                    Label("Refreshing printer and queue…", systemImage: "arrow.triangle.2.circlepath")
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Label(
+                        "Refresh the printer and queue before starting another job.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button {
+                        activeTasks.append(Task { await viewModel.loadPrinter() })
+                    } label: {
+                        Text("Retry")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Retry printer and queue refresh")
+                }
+            }
+            .font(.subheadline)
+        }
+        if let message = followUp.pendingMessage ?? followUp.warning {
+            HStack(alignment: .top) {
+                Label {
+                    Text(message)
+                        .foregroundStyle(Color.pfTextPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: followUp.pendingMessage == nil
+                          ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
+                        .foregroundStyle(Color.pfWarning)
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("printer.detail.ready.notice")
+                if followUp.warning != nil {
+                    Spacer(minLength: 0)
+                    Button {
+                        if followUp.warning == message { followUp.reset() }
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Dismiss print update")
+                }
+            }
+        }
+    }
+
     private func statusPage(_ printer: Printer) -> some View {
         GeometryReader { geometry in
             let columns = PrinterDetailLayout.usesColumns(
@@ -833,6 +911,7 @@ struct PrinterDetailView: View {
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                    readyNotice
                     cameraSection(
                         printer,
                         maxMediaHeight: PrinterDetailCameraLayout.maximumHeight(containerHeight: geometry.size.height)
@@ -1135,6 +1214,7 @@ struct PrinterDetailView: View {
 
     private func queueSection(_ printer: Printer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            readyNotice
             let active = viewModel.displayedQueueJobs.filter {
                 ["starting", "printing", "paused"].contains($0.job.status.lowercased())
             }
@@ -1144,7 +1224,9 @@ struct PrinterDetailView: View {
             let queued = viewModel.nextQueuedJobs
 
             if active.isEmpty && assigned.isEmpty && queued.isEmpty {
-                operatorEmptyState(icon: "tray", message: "No active or queued jobs for this printer")
+                if !viewModel.readyAwaitingQueue {
+                    operatorEmptyState(icon: "tray", message: "No active or queued jobs for this printer")
+                }
             } else {
                 if let next = queued.first {
                     VStack(alignment: .leading, spacing: 10) {
@@ -1279,6 +1361,7 @@ struct PrinterDetailView: View {
             .tint(Color.pfSuccess)
             .disabled(!printer.isOnline || !viewModel.isIdle
                       || viewModel.isDispatching || viewModel.isPerformingAction
+                      || viewModel.readyBlocksStart
                       || viewModel.isShowingCachedPrinter
                       || job.job.rowVersion?.isEmpty != false)
             .disabled(!(authViewModel.currentUser?.permissions.contains("queue:start") == true
