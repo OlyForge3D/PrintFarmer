@@ -63,6 +63,42 @@ enum UITestBootstrap {
         "--uitesting-network-permission-complete"
     static let navigationChromeLaunchArgument = "--uitesting-navigation-chrome"
     #if DEBUG
+    enum CatalogRootState: String, CaseIterable {
+        case splash
+        case firstServer = "first-server"
+        case loading
+        case snapshot
+        case certificate
+    }
+
+    nonisolated static func catalogRootState(in arguments: [String]) -> CatalogRootState? {
+        guard arguments.contains("--uitesting"),
+              arguments.contains("--uitesting-catalog-root") else { return nil }
+        let states = CatalogRootState.allCases.filter {
+            arguments.contains("--uitesting-catalog-root-\($0.rawValue)")
+        }
+        return states.count == 1 ? states[0] : nil
+    }
+
+    static var catalogRootState: CatalogRootState? {
+        catalogRootState(in: CommandLine.arguments)
+    }
+
+    static func catalogCertificateRequest(in arguments: [String]) -> CertificateTrustRequest? {
+        guard catalogRootState(in: arguments) == .certificate else { return nil }
+        return CertificateTrustRequest(
+            id: UUID(uuidString: "37290000-0000-0000-0000-000000000001")!,
+            endpoint: "synthetic.printfarmer.invalid:5245",
+            fingerprint: String(repeating: "AB", count: 32),
+            subjectCommonName: "synthetic.printfarmer.invalid",
+            issuerCommonName: "Synthetic UI Test CA",
+            notBefore: Date(timeIntervalSince1970: 1_767_225_600),
+            notAfter: Date(timeIntervalSince1970: 1_798_761_600),
+            subjectAlternativeNames: ["synthetic.printfarmer.invalid"],
+            warning: "This synthetic certificate is for UI testing only."
+        )
+    }
+
     static let shiftTaskMutationErrorLaunchArgument =
         "--uitesting-shift-task-mutation-error"
     static let shiftTaskInitialLoadFailureLaunchArgument =
@@ -307,7 +343,12 @@ enum UITestBootstrap {
             migrateLegacyServerURL: false
         )
 
-        if registry.servers.isEmpty {
+        #if DEBUG
+        let seedsServer = catalogRootState(in: arguments) != .firstServer
+        #else
+        let seedsServer = true
+        #endif
+        if registry.servers.isEmpty && seedsServer {
             let baseURL = URL(string: "http://uitest.printfarmer.local")!
             // `add(...)` is throwing but with the wiped suite + fixed URL
             // it cannot fail here; treat any failure as programmer error.
@@ -410,6 +451,19 @@ enum UITestBootstrap {
             services.barcodeIntakeService = BarcodeIntakeService(apiClient: client)
             services.spoolService = SpoolService(apiClient: client)
         }
+        if let scanner = catalogBarcodeScanner(arguments: arguments) {
+            services.barcodeScannerService = scanner
+            services.partsInventoryService = DemoPartsInventoryService(
+                fixtureDate: appStoreScreenshotDate(in: arguments)
+            )
+        }
+        if let fixture = catalogReadOnlyFixture(in: arguments),
+           let date = appStoreScreenshotDate(in: arguments) {
+            if fixture == .history {
+                services.jobService = DemoJobService(dispatchEnabled: false, fixtureDate: date)
+                services.jobAnalyticsService = DemoJobAnalyticsService(fixtureDate: date)
+            }
+        }
         if mode == .authenticatedQueueReorder {
             services.jobService = QueueReorderUITestJobService()
         }
@@ -464,6 +518,20 @@ enum UITestBootstrap {
             services.spoolService = DemoSpoolService(
                 spoolOverrides: spoolOverrides
             )
+            if arguments.contains("--uitesting-add-spool-lifecycle") {
+                services.spoolService = UITestSpoolCreationService(base: services.spoolService)
+                let data = ScannedSpoolData(
+                    material: "PLA", colorHex: "FF6600", vendor: "Prusa Research",
+                    weight: 1000, diameter: 1.75, temperature: 210, spoolmanId: nil
+                )
+                let result: SpoolScanResult = arguments.contains("--uitesting-add-spool-unlinked-nfc")
+                    ? .nfcTag(ScannedNFCTag(
+                        uid: UITestSpoolCreationService.tagUID, technology: .iso14443,
+                        openPrintTagPayload: nil, legacyContent: .newSpoolData(data)
+                    ))
+                    : .newSpoolData(data)
+                services.nfcService = NFCService(uiTestScanResult: result)
+            }
             services.signalRService = DemoSignalRService(simulatesProgress: false)
             services.filamentCoverageService = StubFilamentCoverageService(
                 fleet: Self.issue3259VisualAcceptanceCoverage()
@@ -523,6 +591,9 @@ enum UITestBootstrap {
         #endif
         }
 
+        #if DEBUG
+        auth.holdCatalogRootState(arguments: arguments, user: testUser)
+        #endif
         return Environment(
             serverRegistry: registry,
             services: services,
@@ -1193,6 +1264,9 @@ enum UITestBootstrap {
                     if let progress = printerObjects[index]["progress"] as? Double {
                         printerObjects[index]["progress"] = progress * 100
                     }
+                    if UITestSheetLifecycleProbe.isEnabled {
+                        printerObjects[index]["rowVersion"] = "AQIDBA=="
+                    }
                 }
                 var printersByID: [String: Data] = [:]
                 for printer in printerObjects {
@@ -1834,6 +1908,14 @@ enum UITestBootstrap {
                     ?? (404, "application/json", Data(#"{"error":"not-found"}"#.utf8))
             case ("POST", "/api/printers/\(printerID)/cancel"):
                 result = cancelPrint(&fixture)
+            case ("POST", let path)
+                where path.lowercased() == "/api/printers/\(printerID)/active-spool"
+                    && UITestSheetLifecycleProbe.isEnabled:
+                result = updateDiagnosticSpool(&fixture, request: request, toolheadIndex: nil)
+            case ("PUT", let path)
+                where path.lowercased() == "/api/printers/\(printerID)/toolheads/0/spool"
+                    && UITestSheetLifecycleProbe.isEnabled:
+                result = updateDiagnosticSpool(&fixture, request: request, toolheadIndex: 0)
             case ("POST", "/api/printers/\(printerID)/temps"):
                 result = updateTemperatures(&fixture, request: request)
             case ("POST", "/api/printers/\(printerID)/fan"):
@@ -1867,6 +1949,65 @@ enum UITestBootstrap {
             }
             fixtureState = fixture
             return result
+        }
+
+        private static func updateDiagnosticSpool(
+            _ fixture: inout FixtureState, request: URLRequest, toolheadIndex: Int?
+        ) -> (Int, String, Data) {
+            UITestSheetLifecycleProbe.increment("request-count")
+            do {
+                guard let body = requestBodyData(request),
+                      let object = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let spoolID = object["spoolId"] as? Int,
+                      spoolID == 3,
+                      let printerData = fixture.printersByID[printerID],
+                      let printer = try JSONSerialization.jsonObject(with: printerData) as? [String: Any] else {
+                    return (400, "application/json", Data(#"{"error":"invalid-diagnostic-spool-request"}"#.utf8))
+                }
+                if let toolheadIndex {
+                    guard let key = request.value(forHTTPHeaderField: "Idempotency-Key"),
+                          UUID(uuidString: key) != nil else {
+                        return (400, "application/json", Data(#"{"error":"missing-idempotency-key"}"#.utf8))
+                    }
+                    UITestSheetLifecycleProbe.set("bound-toolhead", value: UInt64(toolheadIndex + 1))
+                    UITestSheetLifecycleProbe.set("bound-spool", value: UInt64(spoolID))
+                } else {
+                    guard let version = printer["rowVersion"] as? String,
+                          request.value(forHTTPHeaderField: "If-Match") == "\"\(version)\"" else {
+                        return (412, "application/json", Data(#"{"error":"invalid-diagnostic-row-version"}"#.utf8))
+                    }
+                    UITestSheetLifecycleProbe.set("active-spool", value: UInt64(spoolID))
+                }
+                let info: [String: Any] = [
+                    "hasActiveSpool": true, "activeSpoolId": spoolID, "spoolName": "eSun PETG",
+                    "material": "PETG", "colorHex": "#FFFFFF", "filamentName": "eSun PETG",
+                    "vendor": "eSun", "remainingWeightG": 620, "spoolInUse": true
+                ]
+                func updated(_ data: Data) throws -> Data {
+                    guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        throw URLError(.cannotParseResponse)
+                    }
+                    object["spoolInfo"] = info
+                    if var heads = object["toolheads"] as? [[String: Any]] {
+                        for index in heads.indices where (heads[index]["index"] as? Int) == 0 {
+                            heads[index]["currentSpoolId"] = spoolID
+                            heads[index]["currentMaterial"] = "PETG"
+                            heads[index]["currentFilamentColor"] = "#FFFFFF"
+                        }
+                        object["toolheads"] = heads
+                    }
+                    return try JSONSerialization.data(withJSONObject: object)
+                }
+                fixture.printersByID[printerID] = try updated(printerData)
+                fixture.statusData = try updated(fixture.statusData)
+                if let details = fixture.detailsDataByID[printerID] {
+                    fixture.detailsDataByID[printerID] = try updated(details)
+                }
+                UITestSheetLifecycleProbe.set("response-status", value: 200)
+                return (200, "application/json", Data(#"{"success":true,"message":"Diagnostic spool assignment accepted."}"#.utf8))
+            } catch {
+                return (500, "application/json", Data(#"{"error":"diagnostic-spool-fixture-failed"}"#.utf8))
+            }
         }
 
         private static func updateTemperatures(
@@ -2382,6 +2523,43 @@ enum UITestBootstrap {
     }
     #endif
 
+    #if DEBUG
+    enum CatalogReadOnlyFixture: String, CaseIterable {
+        case history
+    }
+
+    nonisolated static func catalogReadOnlyFixture(in arguments: [String]) -> CatalogReadOnlyFixture? {
+        guard appStoreScreenshotDate(in: arguments) != nil,
+              arguments.contains("--uitesting-catalog-read-only") else { return nil }
+        let fixtures = CatalogReadOnlyFixture.allCases.filter {
+            arguments.contains("--uitesting-catalog-\($0.rawValue)")
+        }
+        return fixtures.count == 1 ? fixtures[0] : nil
+    }
+
+    static func catalogBarcodeScanner(arguments: [String]) -> (any BarcodeScannerProtocol)? {
+        guard arguments.contains(launchArgument),
+              arguments.contains("--uitesting-catalog-scanner") else { return nil }
+        guard arguments.contains("--uitesting-catalog-scan-error") else {
+            preconditionFailure("Catalog scanner requires a fixed synthetic scan scenario.")
+        }
+        return CatalogBarcodeScanner(result: .error(.permissionDenied))
+    }
+
+    private final class CatalogBarcodeScanner: BarcodeScannerProtocol {
+        nonisolated let result: BarcodeScanResult
+        nonisolated let isAvailable = true
+
+        init(result: BarcodeScanResult) {
+            self.result = result
+        }
+
+        nonisolated func scanBarcode() async -> BarcodeScanResult {
+            result
+        }
+    }
+    #endif
+
     private static func seedNavigationChromeServerIfRequested(
         arguments: [String],
         registry: ServerRegistry
@@ -2786,6 +2964,107 @@ enum UITestBootstrap {
         func purge(serverID: UUID) async -> FarmSnapshotPurgeResult { .purged }
     }
 }
+
+#if DEBUG
+private actor UITestSpoolCreationService: SpoolServiceProtocol {
+    static let tagUID = "04AABBCCDDEEFF"
+    private let base: any SpoolServiceProtocol
+    private var created: [SpoolmanSpool] = []
+
+    init(base: any SpoolServiceProtocol) {
+        self.base = base
+    }
+
+    func listSpools(limit: Int, offset: Int, search: String?, material: String?, vendor: String?) async throws -> SpoolmanPagedResult<SpoolmanSpool> {
+        let initial = try await base.listSpools(limit: 500, offset: 0, search: search, material: material, vendor: vendor)
+        guard initial.totalCount == initial.items.count else {
+            throw ServiceError.notImplemented("UI-test spool fixture exceeded its page")
+        }
+        let added = created.filter { spool in
+            if let search, !search.isEmpty, !spool.name.localizedCaseInsensitiveContains(search) { return false }
+            if let material, !material.isEmpty, spool.material != material { return false }
+            if let vendor, !vendor.isEmpty, spool.vendor != vendor { return false }
+            return true
+        }
+        let items = initial.items + added
+        return SpoolmanPagedResult(items: Array(items.dropFirst(offset).prefix(limit)), totalCount: items.count)
+    }
+
+    func createSpool(_ request: SpoolmanSpoolRequest) async throws -> SpoolmanSpool {
+        guard let id = request.filamentId,
+              let filament = try await base.listFilaments().first(where: { $0.id == id }) else {
+            throw ServiceError.notImplemented("Unknown UI-test filament")
+        }
+        let spool = SpoolmanSpool(
+            id: 9001 + created.count, filamentId: id, name: filament.name ?? "Filament",
+            material: filament.material ?? "", colorHex: filament.colorHex, inUse: false,
+            filamentName: filament.name, vendor: filament.vendor, registeredAt: nil,
+            firstUsedAt: nil, lastUsedAt: nil, remainingWeightG: request.remainingWeight,
+            initialWeightG: request.initialWeight, usedWeightG: nil, spoolWeightG: request.spoolWeight,
+            remainingLengthMm: nil, usedLengthMm: nil, location: request.location,
+            lotNumber: request.lotNumber, archived: request.archived, price: request.price,
+            comment: request.comment, hasNfcTag: request.hasNfcTag, usedPercent: nil, remainingPercent: nil
+        )
+        created.append(spool)
+        UITestSheetLifecycleProbe.set("spool-created-count", value: UInt64(created.count))
+        UITestSheetLifecycleProbe.set("spool-created-id", value: UInt64(spool.id))
+        UITestSheetLifecycleProbe.set("spool-created-filament", value: UInt64(id))
+        return spool
+    }
+
+    func updateSpool(id: Int, _ request: SpoolmanSpoolRequest) async throws -> SpoolmanSpool { try await base.updateSpool(id: id, request) }
+    func deleteSpool(id: Int) async throws { try await base.deleteSpool(id: id) }
+    func listFilaments() async throws -> [SpoolmanFilament] { try await base.listFilaments() }
+    func createFilament(_ request: SpoolmanFilamentRequest) async throws -> SpoolmanFilament { try await base.createFilament(request) }
+    func listVendors() async throws -> [SpoolmanVendor] { try await base.listVendors() }
+    func listMaterials() async throws -> [SpoolmanMaterial] { try await base.listMaterials() }
+    func listAvailableMaterials() async throws -> [String] { try await base.listAvailableMaterials() }
+    func scanTag(uid: String, format: String?, payloadB64: String?) async throws -> SpoolmanTagScanResponse {
+        if uid == Self.tagUID {
+            return SpoolmanTagScanResponse(
+                matchedSpoolId: nil, matchedFilamentId: nil, spool: nil, filament: nil, created: false
+            )
+        }
+        return try await base.scanTag(uid: uid, format: format, payloadB64: payloadB64)
+    }
+    func linkTag(uid: String, toSpoolID spoolID: Int) async throws {
+        guard uid == Self.tagUID else {
+            return try await base.linkTag(uid: uid, toSpoolID: spoolID)
+        }
+        guard created.contains(where: { $0.id == spoolID }) else {
+            throw ServiceError.notImplemented("UI-test tag must link to the created spool")
+        }
+        UITestSheetLifecycleProbe.increment("nfc-link-count")
+        UITestSheetLifecycleProbe.set("nfc-link-spool", value: UInt64(spoolID))
+    }
+    func unlinkTag(uid: String, fromSpoolID spoolID: Int) async throws { try await base.unlinkTag(uid: uid, fromSpoolID: spoolID) }
+}
+
+enum UITestSheetLifecycleProbe {
+    nonisolated static var isEnabled: Bool {
+        CommandLine.arguments.contains("--uitesting")
+            && CommandLine.arguments.contains("--uitesting-sheet-lifecycle")
+    }
+
+    nonisolated static func set(_ name: String, value: UInt64) {
+        guard isEnabled else { return }
+        var token: Int32 = NOTIFY_TOKEN_INVALID
+        precondition(notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.\(name)", &token) == NOTIFY_STATUS_OK)
+        defer { notify_cancel(token) }
+        precondition(notify_set_state(token, value) == NOTIFY_STATUS_OK)
+    }
+
+    nonisolated static func increment(_ name: String) {
+        guard isEnabled else { return }
+        var token: Int32 = NOTIFY_TOKEN_INVALID
+        precondition(notify_register_check("com.olyforge3d.printfarmer.sheet-lifecycle.\(name)", &token) == NOTIFY_STATUS_OK)
+        defer { notify_cancel(token) }
+        var value: UInt64 = 0
+        precondition(notify_get_state(token, &value) == NOTIFY_STATUS_OK)
+        precondition(notify_set_state(token, value + 1) == NOTIFY_STATUS_OK)
+    }
+}
+#endif
 
 /// UI-test-only main-run-loop liveness signal and watchdog (#3013).
 ///

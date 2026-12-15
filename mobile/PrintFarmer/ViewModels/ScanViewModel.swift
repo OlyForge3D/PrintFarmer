@@ -12,7 +12,7 @@ import os
 /// scanning.
 @MainActor @Observable
 final class ScanViewModel {
-    /// A resolved scan outcome that the view presents as a sheet. Existing
+    /// A resolved scan outcome that the view presents modally. Existing
     /// spools navigate via `pendingDeepLinkDestination` instead.
     enum ScanOutcome: Identifiable {
         case unknownCode(String)
@@ -36,6 +36,13 @@ final class ScanViewModel {
             case .addSpoolManually(let code): "manual-\(code)"
             case .unknownNFCTag(let tag, _): "nfc-\(tag.uid)"
             case .staleNFCLink(let tag, let spoolID): "nfc-stale-\(tag.uid)-\(spoolID)"
+            }
+        }
+
+        var isSpoolCreation: Bool {
+            switch self {
+            case .newSpool, .addSpoolManually: true
+            default: false
             }
         }
     }
