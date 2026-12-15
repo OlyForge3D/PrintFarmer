@@ -2819,6 +2819,14 @@ export interface CommandResult {
   success: boolean;
   error?: string;
   message?: string;
+  warningCode?: string;
+  printerName?: string;
+}
+
+export interface ActiveJobCommandResult extends CommandResult {
+  jobId: string;
+  status: 'accepted';
+  code: 'accepted';
 }
 
 /** A point on the build plate, in printer millimetres. */
@@ -3365,6 +3373,7 @@ export interface QueueBulkOperationResultDto {
   successfulCount: number;
   failedCount: number;
   failures: QueueOperationFailureDto[];
+  warnings?: Array<{ itemId: string; warningCode: string; message: string }>;
   completedAtUtc: string;
 }
 

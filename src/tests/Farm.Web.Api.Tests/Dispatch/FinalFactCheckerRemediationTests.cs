@@ -967,11 +967,6 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
     {
         var expected = new Dictionary<string, string>
         {
-            [nameof(PrintersController.PauseAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.ResumeAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.CancelAsync)] = PrintFarmerPermissions.Queue.Cancel,
-            [nameof(PrintersController.EmergencyStopAsync)] = PrintFarmerPermissions.Queue.Cancel,
-            [nameof(PrintersController.StopAsync)] = PrintFarmerPermissions.Queue.Cancel,
             [nameof(PrintersController.SaveZOffsetAsync)] = PrintFarmerPermissions.Queue.Start,
             [nameof(PrintersController.SetActiveSpoolAsync)] = PrintFarmerPermissions.Queue.Write,
             [nameof(PrintersController.SetToolheadSpoolAsync)] = PrintFarmerPermissions.Queue.Write,
@@ -983,6 +978,22 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
             [nameof(PrintersController.DisableCameraAsync)] = PrintFarmerPermissions.Queue.Write,
             [nameof(PrintersController.DeleteHistoryJobAsync)] = PrintFarmerPermissions.Queue.Write,
         };
+
+        var controls = new Dictionary<string, string>
+        {
+            [nameof(PrintersController.PauseAsync)] = PrintFarmerPermissions.Queue.Start,
+            [nameof(PrintersController.ResumeAsync)] = PrintFarmerPermissions.Queue.Start,
+            [nameof(PrintersController.CancelAsync)] = PrintFarmerPermissions.Queue.Cancel,
+            [nameof(PrintersController.EmergencyStopAsync)] = PrintFarmerPermissions.Queue.Cancel,
+            [nameof(PrintersController.StopAsync)] = PrintFarmerPermissions.Queue.Cancel,
+        };
+        foreach ((string methodName, string scope) in controls)
+        {
+            var method = typeof(PrintersController).GetMethod(methodName)!;
+            method.GetCustomAttributes(typeof(RequirePermissionAttribute), true).Should().BeEmpty(methodName);
+            method.GetCustomAttributes(typeof(OperatorControlAttribute), true)
+                .Cast<OperatorControlAttribute>().Single().KeyPermission.Should().Be(scope, methodName);
+        }
 
         foreach ((string methodName, string permission) in expected)
         {
@@ -1032,12 +1043,6 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(denied);
         actuation.Setup(service => service.AcquireActiveAsync(
-                printerId,
-                It.IsAny<string>(),
-                It.IsAny<string>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(denied);
-        actuation.Setup(service => service.QueueLifecycleAsync(
                 printerId,
                 It.IsAny<string>(),
                 It.IsAny<string>(),

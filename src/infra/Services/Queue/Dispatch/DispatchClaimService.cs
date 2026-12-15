@@ -1827,11 +1827,13 @@ public sealed class DispatchClaimService(
 
         List<QueueDispatchOutbox> commands = await _db.QueueDispatchOutbox
             .Where(command =>
-                command.EventType == BackendControlCommandConsumerService.EventType &&
-                command.Status == QueueOutboxEventStatus.Pending &&
+                ((command.EventType == BackendControlCommandConsumerService.EventType &&
+                  command.Status == QueueOutboxEventStatus.Pending) ||
+                 (command.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+                  command.Status == QueueOutboxEventStatus.Processing)) &&
                 command.AttemptId == attempt.Id &&
                 command.AggregateId == attempt.PrintJobId.Value)
-            .OrderBy(command => command.Sequence)
+            .OrderByDescending(command => command.Sequence)
             .ToListAsync(ct);
         foreach (QueueDispatchOutbox command in commands)
         {
@@ -1849,9 +1851,9 @@ public sealed class DispatchClaimService(
                 }
 
                 string? operation = operationElement.GetString();
-                if (operation is "cancel" or "abort")
+                if (operation is "cancel" or "abort" or "emergencystop")
                 {
-                    return new PendingControlIntent(command, operation);
+                    return new PendingControlIntent(command, operation == "emergencystop" ? "cancel" : operation);
                 }
             }
             catch (System.Text.Json.JsonException)

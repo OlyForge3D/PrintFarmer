@@ -1,6 +1,7 @@
 import { apiClient } from '@/services/api';
 import { PrintJobPriority } from '@/types/api';
 import type {
+  ActiveJobCommandResult,
   JobQueuePrintJob,
   QueuedPrintJobDto,
   QueuedPrintJobWithFileMetaDto,
@@ -67,20 +68,24 @@ export const jobQueueService = {
 
   // ── Job State Control ─────────────────────────────────────────────────
 
-  async pauseJob(jobId: string, reviewedRowVersion: string): Promise<unknown> {
-    return apiClient.pauseJob(jobId, reviewedRowVersion);
+  async pauseJob(jobId: string): Promise<ActiveJobCommandResult> {
+    return apiClient.pauseJob(jobId);
   },
 
-  async resumeJob(jobId: string, reviewedRowVersion: string): Promise<unknown> {
-    return apiClient.resumeJob(jobId, reviewedRowVersion);
+  async resumeJob(jobId: string): Promise<ActiveJobCommandResult> {
+    return apiClient.resumeJob(jobId);
+  },
+
+  async cancelActiveJob(jobId: string): Promise<ActiveJobCommandResult> {
+    return apiClient.cancelActiveJob(jobId);
   },
 
   async cancelPrintQueueJob(jobId: string, reviewedRowVersion: string): Promise<void> {
     return apiClient.cancelPrintQueueJob(jobId, reviewedRowVersion);
   },
 
-  async abortPrint(jobId: string, reviewedRowVersion: string): Promise<void> {
-    return apiClient.abortPrint(jobId, reviewedRowVersion);
+  async abortPrint(jobId: string): Promise<ActiveJobCommandResult> {
+    return apiClient.abortPrint(jobId);
   },
 
   async rerunPrintQueueJob(jobId: string, reviewedRowVersion: string): Promise<unknown> {

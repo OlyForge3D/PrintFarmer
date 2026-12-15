@@ -25,6 +25,7 @@ using FluentValidation.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using BackendControlOperation = Farm.Infrastructure.Services.Printers.BackendControlOperation;
 using IPrinterConnectionHealthProvider = Farm.Infrastructure.Services.Printers.IPrinterConnectionHealthProvider;
 using IPrinterMonitoringReader = Farm.Infrastructure.Services.Printers.IPrinterMonitoringReader;
 using IPrinterVersionCache = Farm.Infrastructure.Services.Printers.IPrinterVersionCache;
@@ -73,7 +74,8 @@ public partial class PrintersController(
     AppDbContext? appDbContext = null,
     Farm.Infrastructure.Services.Printers.IPrinterCacheInvalidator? printerCacheInvalidator = null,
     Farm.Infrastructure.Services.Printers.IPrinterSafetyGuard? printerSafetyGuard = null,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null,
+    OperatorPrintControlService? operatorControls = null)
     : ControllerBase
 {
     private const int MaxHistoryQueryEntries = 2000;
@@ -3369,31 +3371,32 @@ public partial class PrintersController(
                 ["code"] = result.Code,
             });
 
-    private async Task<ActionResult<CommandResult>> QueueLifecycleControlAsync(
+    private async Task<ActionResult<CommandResult>> ExecuteLifecycleControlAsync(
         Guid printerId,
-        string operation,
+        BackendControlOperation operation,
         string telemetryOperation,
         CancellationToken ct)
     {
-        if (_physicalActuationService is null)
+        if (operatorControls is null)
         {
             return StatusCode(
                 StatusCodes.Status503ServiceUnavailable,
-                new CommandResult(false, "The physical actuation service is unavailable."));
+                new CommandResult(false, "Printer controls are unavailable. Check the printer."));
         }
 
-        PrinterActuationResult queued = await _physicalActuationService.QueueLifecycleAsync(
-            printerId,
-            QueueActorIdentity.Resolve(User),
-            operation,
-            ct);
-        _telemetryService.RecordPrinterOperation(
-            telemetryOperation,
-            printerId.ToString(),
-            queued.Success);
-        return queued.Success
-            ? Accepted(new CommandResult(true, "Attempt-bound control command queued."))
-            : MapActuationDenial(queued);
+        OperatorControlResult result = await operatorControls.ExecuteAsync(User, printerId, operation, ct);
+        _telemetryService.RecordPrinterOperation(telemetryOperation, printerId.ToString(), result.Accepted);
+        var response = new CommandResult(result.Accepted, result.Message)
+        {
+            WarningCode = result.WarningCode,
+            PrinterName = result.PrinterName,
+        };
+        return result.StatusCode switch
+        {
+            200 => response,
+            404 => NotFound(response),
+            _ => StatusCode(result.StatusCode, response),
+        };
     }
 
     private ActionResult<CommandResult> MapActuationDenial(PrinterActuationResult result) =>
@@ -3491,109 +3494,51 @@ public partial class PrintersController(
     }
 
     [HttpPost("{id:guid}/pause")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Start)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> PauseAsync(Guid id, CancellationToken ct)
     {
-        return await QueueLifecycleControlAsync(id, "pause", "pause", ct);
+        return await ExecuteLifecycleControlAsync(id, BackendControlOperation.Pause, "pause", ct);
     }
 
     [HttpPost("{id:guid}/resume")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Start)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> ResumeAsync(Guid id, CancellationToken ct)
     {
-        return await QueueLifecycleControlAsync(id, "resume", "resume", ct);
+        return await ExecuteLifecycleControlAsync(id, BackendControlOperation.Resume, "resume", ct);
     }
 
     [HttpPost("{id:guid}/cancel")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> CancelAsync(Guid id, CancellationToken ct)
     {
-        return await QueueLifecycleControlAsync(id, "cancel", "cancel", ct);
+        return await ExecuteLifecycleControlAsync(id, BackendControlOperation.Cancel, "cancel", ct);
     }
 
     [HttpPost("{id:guid}/emergency-stop")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> EmergencyStopAsync(Guid id, CancellationToken ct)
     {
-        PrinterActuationResult direct = await BeginPhysicalControlAsync(id, "emergencystop", ct);
-        if (direct.Code == PrinterActuationResultCode.PrinterBusy)
-        {
-            return await QueueLifecycleControlAsync(
-                id,
-                "emergencystop",
-                "emergency_stop",
-                ct);
-        }
-
-        if (direct.Code is PrinterActuationResultCode.FenceConflict or PrinterActuationResultCode.ConcurrencyConflict)
-        {
-            return await StopSelectedPrinterAsync(id, ct);
-        }
-
-        return await ExecuteDirectBooleanControlAsync(
-            id,
-            "emergencystop",
-            "emergency_stop",
-            token => _printersService.EmergencyStopAsync(id, token),
-            ct,
-            direct);
-    }
-
-    private async Task<ActionResult<CommandResult>> StopSelectedPrinterAsync(Guid id, CancellationToken ct)
-    {
-        if (_queueResourceAuthorization is null)
-        {
-            return StatusCode(503, new CommandResult(false, "Printer authorization is unavailable."));
-        }
-
-        if (!await _queueResourceAuthorization.CanActorAccessPrinterAsync(
-                QueueActorIdentity.Resolve(User), id, PrinterGroupAccessLevel.Submit, ct) ||
-            await _printersService.FindByIdAsync(id, ct) is null)
-        {
-            return NotFound(new CommandResult(false, "Printer not found."));
-        }
-
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20), timeProvider ?? TimeProvider.System);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-        const string unknown = "The emergency-stop outcome is unknown. Check the printer; do not assume it has stopped.";
-        try
-        {
-            deadline.Token.ThrowIfCancellationRequested();
-
-            // Stop targets the printer even if ownership changes; it never settles another command's fence.
-            bool accepted = await _printersService.EmergencyStopAsync(id, deadline.Token).WaitAsync(deadline.Token);
-            _telemetryService.RecordPrinterOperation("emergency_stop", id.ToString(), accepted);
-            return accepted
-                ? new CommandResult(true, "Emergency-stop command accepted; physical stationarity is not confirmed.")
-                : StatusCode(503, new CommandResult(false, unknown));
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            _logger.LogWarning("Emergency stop cancelled with unknown outcome for printer {PrinterId}", id);
-            throw;
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-        {
-            _logger.LogWarning("Emergency stop timed out with unknown outcome for printer {PrinterId}", id);
-            return StatusCode(503, new CommandResult(false, unknown));
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning(exception, "Emergency stop failed with unknown outcome for printer {PrinterId}", id);
-            return StatusCode(503, new CommandResult(false, unknown));
-        }
+        return await ExecuteLifecycleControlAsync(id, BackendControlOperation.EmergencyStop, "emergency_stop", ct);
     }
 
     /// <summary>
@@ -3610,8 +3555,10 @@ public partial class PrintersController(
     /// Both endpoints execute the same emergency-stop operation.
     /// </remarks>
     [HttpPost("{id:guid}/stop")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> StopAsync(Guid id, CancellationToken ct)

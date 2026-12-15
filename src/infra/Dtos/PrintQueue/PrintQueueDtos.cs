@@ -495,8 +495,13 @@ public class QueueBulkOperationResultDto
 
     public List<QueueOperationFailureDto> Failures { get; set; } = new();
 
+    public List<QueueOperationWarningDto>? Warnings { get; set; }
+
     public DateTime CompletedAtUtc { get; set; }
 }
+
+/// <summary>Advisory on an accepted bulk operation, not a failed item.</summary>
+public sealed record QueueOperationWarningDto(string ItemId, string WarningCode, string Message);
 
 /// <summary>
 /// Details of a single operation failure
