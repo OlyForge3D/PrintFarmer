@@ -22,6 +22,7 @@ final class JobDetailViewModel {
     private var jobService: (any JobServiceProtocol)?
     private var sessionGeneration = 0
     private var loadGeneration = 0
+    private var retainedForPendingControl = false
 
     init(jobId: UUID) {
         self.jobId = jobId
@@ -39,6 +40,7 @@ final class JobDetailViewModel {
     private func invalidatePrintControls() {
         sessionGeneration += 1
         loadGeneration += 1
+        retainedForPendingControl = false
         isLoading = false
         printControls = PrintControlState()
     }
@@ -53,7 +55,7 @@ final class JobDetailViewModel {
         loadGeneration += 1
         let generation = loadGeneration
         isLoading = true
-        errorMessage = nil
+        if job == nil { errorMessage = nil }
         defer {
             if generation == loadGeneration { isLoading = false }
         }
@@ -61,12 +63,15 @@ final class JobDetailViewModel {
         do {
             let result = try await jobService.get(id: jobId)
             guard isViewActive, generation == loadGeneration, !Task.isCancelled else { return }
+            retainedForPendingControl = false
+            errorMessage = nil
             job = result
         } catch {
             guard isViewActive, generation == loadGeneration, !Task.isCancelled else { return }
             // Keep the direct-control response and Abort available even if
             // the follow-up read fails. A stale waiting row never authorizes edits.
-            if !canAbort || (!afterAcceptedControl && printControls.pendingKinds.isEmpty) {
+            retainedForPendingControl = canAbort && !afterAcceptedControl && !printControls.pendingKinds.isEmpty
+            if !canAbort || (!afterAcceptedControl && !retainedForPendingControl) {
                 job = nil
             }
             errorMessage = error.localizedDescription
@@ -199,7 +204,13 @@ final class JobDetailViewModel {
         let feedback = PrintControlFeedback(kind, result: result)
         printControls.record(feedback)
         printControls.finish(kind)
-        if feedback.accepted { await loadJob(afterAcceptedControl: true) }
+        if feedback.accepted {
+            retainedForPendingControl = false
+            await loadJob(afterAcceptedControl: true)
+        } else if retainedForPendingControl && printControls.pendingKinds.isEmpty {
+            retainedForPendingControl = false
+            self.job = nil
+        }
     }
 
     private func performAction(

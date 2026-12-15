@@ -66,11 +66,15 @@ struct ContentView: View {
     @State private var externalScanRequestID: UUID?
     @State private var sidebarCounts: [AppTab: Int] = [:]
 
+    // Replacing the navigation container would tear down the active sheet
+    // or its submitting detail before the operator sees the outcome.
+    private var useSidebar: Bool { router.shouldUseSidebar(for: sizeClass) }
+
     var body: some View {
         @Bindable var router = router
 
         Group {
-            if sizeClass == .regular {
+            if useSidebar {
                 NavigationSplitView(columnVisibility: $router.sidebarVisibility) {
                     List {
                         ForEach(AppTab.allCases, id: \.self) { tab in
@@ -175,11 +179,11 @@ struct ContentView: View {
             }
         }
         .task { presentPendingExternalScan() }
-        .onChange(of: sizeClass) { _, width in
-            if width == .regular { router.compactShellRemoved() }
+        .onChange(of: useSidebar) { _, regular in
+            if regular { router.compactShellRemoved() }
         }
         .task(id: sidebarCountTaskKey) {
-            guard sizeClass == .regular else { return }
+            guard useSidebar else { return }
             await loadSidebarCounts()
         }
         .onChange(of: router.pendingExternalScanRequestID) { presentPendingExternalScan() }
@@ -360,7 +364,7 @@ struct ContentView: View {
     }
 
     private var sidebarCountTaskKey: String {
-        let layout = sizeClass == .regular ? "regular" : "compact"
+        let layout = useSidebar ? "regular" : "compact"
         return "\(layout):\(services.activeServerGeneration)"
     }
 

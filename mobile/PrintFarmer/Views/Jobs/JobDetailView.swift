@@ -25,6 +25,7 @@ struct JobDetailView: View {
                     Label("Error", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(error)
+                    PrintControlFeedbackView(feedback: viewModel.printControls.feedback)
                 } actions: {
                     Button("Retry") {
                         let task = Task { await viewModel.loadJob() }

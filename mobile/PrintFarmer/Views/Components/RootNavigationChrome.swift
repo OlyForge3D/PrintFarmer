@@ -7,8 +7,8 @@ enum RootNavigationChrome {
     static let accountContainerIdentifier = "account.root"
 }
 
-/// Only the outermost sheet inside a retained tab owns the route barrier.
-/// Global Scan and regular-width presentations have no compact sheet router.
+/// Nested sheets normally share the outer barrier. History explicitly
+/// restores the compact router for editable destinations in its stack.
 private struct TabSheetHost<Presented: View>: View {
     @Environment(\.compactSheetRouter) private var router
     @State private var id = UUID()

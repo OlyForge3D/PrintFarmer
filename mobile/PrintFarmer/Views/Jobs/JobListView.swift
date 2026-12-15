@@ -4,6 +4,7 @@ import OSLog
 struct JobListView: View {
     @Environment(AuthViewModel.self) private var authViewModel
     @Environment(AppRouter.self) private var router
+    @Environment(\.compactSheetRouter) private var compactSheetRouter
     @Environment(ServiceContainer.self) private var services
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let ownsNavigationStack: Bool
@@ -165,6 +166,7 @@ struct JobListView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationDestination(for: AppDestination.self) { destination in
                     destinationView(for: destination)
+                        .environment(\.compactSheetRouter, compactSheetRouter)
                 }
                 .toolbar {
                     if !dynamicTypeSize.isAccessibilitySize {
@@ -175,12 +177,19 @@ struct JobListView: View {
                 }
             }
             .accessibilityIdentifier("jobList.history")
-            .onChange(of: router.hasDeferredRoute) { _, pending in
-                if pending { showsJobHistory = false }
+            .onChange(of: Self.shouldDismissHistory(path: historyNavigationPath, router: router), initial: true) { _, dismiss in
+                if dismiss { showsJobHistory = false }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("jobList.root")
+    }
+
+    static func shouldDismissHistory(path: [AppDestination], router: AppRouter) -> Bool {
+        router.hasDeferredRoute && path.allSatisfy {
+            if case .jobDetail = $0 { return true }
+            return false
+        }
     }
 
     @ViewBuilder

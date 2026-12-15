@@ -304,6 +304,26 @@ final class JobDetailViewModelTests: XCTestCase {
                        "Resume request accepted for the printer. Check the printer to confirm.")
     }
 
+    func testRejectedPauseExpiresJobRetainedOnlyForAnInFlightCommand() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob()
+        await viewModel.loadJob()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockJobService.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await viewModel.pauseJob() }
+        await barrier.waitUntilArrived()
+        mockJobService.errorToThrow = NetworkError.notFound
+        await viewModel.loadJob()
+        XCTAssertTrue(viewModel.canAbort)
+        XCTAssertNotNil(viewModel.errorMessage)
+        mockJobService.actionErrorToThrow = NetworkError.serverError(502)
+        barrier.release()
+        await pause.value
+        XCTAssertNil(viewModel.job)
+        XCTAssertFalse(viewModel.hasAnyAction)
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.accepted), [false])
+    }
+
     func testActiveAbortDoesNotWaitForPause() async throws {
         mockJobService.jobToReturn = try TestData.decodePrintJob()
         await viewModel.loadJob()

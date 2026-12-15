@@ -380,7 +380,11 @@ final class PrinterDetailPanelsTests: XCTestCase {
         try await exerciseDeferredAssignment(toolhead: 2, accepted: false)
     }
 
-    private func exerciseDeferredAssignment(toolhead: Int?, accepted: Bool) async throws {
+    func testHistoryPrinterStaysMountedThroughAssignmentAcknowledgment() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: true, inHistory: true)
+    }
+
+    private func exerciseDeferredAssignment(toolhead: Int?, accepted: Bool, inHistory: Bool = false) async throws {
         let fixture = try detailHostFixture(printerJSON: TestJSON.printerMinimal)
         await fixture.services.awaitActiveServerSettled()
         let printerID = fixture.printer.id
@@ -395,13 +399,22 @@ final class PrinterDetailPanelsTests: XCTestCase {
             return (TestData.httpResponse(url: request.url, statusCode: 200), Data(response.utf8))
         }
         let router = AppRouter()
+        let history = UUID()
+        let historyJob = AppDestination.jobDetail(id: UUID())
+        let nestedPath = [historyJob, .printerDetail(id: printerID)]
+        if inHistory {
+            router.selectedTab = .queue
+            router.tabSheetPresented(history)
+        }
         let detail = PrinterDetailViewModel(printerId: printerID)
         let assignment = PrinterSpoolAssignment()
         let content = try host(
             PrinterDetailView(viewModel: detail, spoolAssignment: assignment),
             services: fixture.services, registry: fixture.registry, router: router
         )
-        let controller = DetailHostingController(rootView: content.environment(\.compactSheetRouter, router))
+        let controller = DetailHostingController(rootView: content
+            .environment(\.shellTab, inHistory ? .queue : .farm)
+            .environment(\.compactSheetRouter, router))
         let window = show(controller)
         defer { window.isHidden = true; window.rootViewController = nil }
         window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
@@ -422,6 +435,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
             fixture.api.capturedRequests.contains { $0.url?.path == path }
         }
         XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertFalse(router.shouldUseSidebar(for: .regular))
+        if inHistory { XCTAssertFalse(JobListView.shouldDismissHistory(path: nestedPath, router: router)) }
         XCTAssertFalse(assignment.showsAcceptance)
         gate.release()
         await task.value
@@ -435,13 +450,21 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertEqual(alert.actions.compactMap(\.title), ["OK"])
         XCTAssertNil(router.pendingNFCReadyPrinterId)
         XCTAssertTrue(router.hasDeferredRoute)
-        attachRouteState(window, name: accepted ? "Assignment-accepted" : "Assignment-rejected")
+        XCTAssertFalse(router.shouldUseSidebar(for: .regular))
+        if !inHistory { attachRouteState(window, name: accepted ? "Assignment-accepted" : "Assignment-rejected") }
         if accepted {
             assignment.acknowledge(router)
         } else {
             detail.actionError = nil
             assignment.acknowledgeError(router)
         }
+        if inHistory {
+            XCTAssertNil(router.pendingNFCReadyPrinterId)
+            XCTAssertFalse(JobListView.shouldDismissHistory(path: nestedPath, router: router))
+            XCTAssertTrue(JobListView.shouldDismissHistory(path: [historyJob], router: router))
+            router.tabSheetDismissed(history)
+        }
+        XCTAssertTrue(router.shouldUseSidebar(for: .regular))
         XCTAssertEqual(router.pendingNFCReadyPrinterId, destination)
         XCTAssertEqual(fixture.api.capturedRequests.filter { $0.url?.path == path }.map(\.httpMethod),
                        [toolhead == nil ? "POST" : "PUT"])
@@ -487,6 +510,48 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertTrue(model.canAbort)
         XCTAssertTrue(try XCTUnwrap(model.printControls.feedback.first).hasStartWarning)
         attachRouteState(window, name: "Job-refresh-failed")
+
+        await model.loadJob()
+        XCTAssertNil(model.job)
+        XCTAssertFalse(model.hasAnyAction)
+        try await waitForHost("A later read error keeps the start warning without stale controls", in: controller.view) {
+            let labels = VisibleText.collect(in: controller.view)
+            return labels.contains { $0.contains("a print may still start") } && labels.contains("Retry")
+        }
+        attachRouteState(window, name: "Job-read-error-with-feedback")
+        submitted.withLock { $0 = false }
+        let retry = try XCTUnwrap(VisibleText.elements(in: controller.view).first {
+            $0.accessibilityLabel == "Retry" && $0.accessibilityTraits.contains(.button)
+        })
+        XCTAssertTrue(retry.accessibilityActivate())
+        try await waitForHost("Retry restores the authoritative job", in: controller.view) {
+            model.canAbort && model.errorMessage == nil
+        }
+        XCTAssertEqual(fixture.api.capturedRequests.filter {
+            $0.url?.path.hasPrefix(path) == true
+        }.map(\.httpMethod), ["GET", "POST", "GET", "GET", "GET"])
+
+        let service = MockJobService()
+        service.jobToReturn = try TestData.decodePrintJob()
+        model.configure(jobService: service)
+        await model.loadJob()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        service.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await model.pauseJob() }
+        await barrier.waitUntilArrived()
+        service.errorToThrow = NetworkError.serverError(500)
+        await model.loadJob()
+        XCTAssertTrue(model.canAbort)
+        service.actionErrorToThrow = NetworkError.serverError(502)
+        barrier.release()
+        await pause.value
+        XCTAssertNil(model.job)
+        XCTAssertFalse(model.hasAnyAction)
+        try await waitForHost("Failed read retains the late rejection", in: controller.view) {
+            VisibleText.collect(in: controller.view).contains { $0.contains("pause request was rejected") }
+        }
+        attachRouteState(window, name: "Job-read-error-late-rejection")
     }
 
     private func attachRouteState(_ window: UIWindow, name: String) {

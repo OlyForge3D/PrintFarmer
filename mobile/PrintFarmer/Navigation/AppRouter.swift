@@ -33,7 +33,7 @@ final class AppRouter {
     var pendingExternalScanRequestID: UUID?
     var isScanFlowDismissing = false
     var notificationRoutingError: String?
-    @ObservationIgnored private var tabSheets: Set<UUID> = []
+    private var tabSheets: Set<UUID> = []
     private var deferredRoute: (destination: DeepLinkDestination, capabilities: ResolvedSystemCapabilities)?
     var hasDeferredRoute: Bool { deferredRoute != nil }
     private(set) var navigationEpoch = 0 {
@@ -59,6 +59,10 @@ final class AppRouter {
         case "jobs": .queue
         default: persistedRawValue.flatMap(AppTab.init(rawValue:)) ?? .farm
         }
+    }
+
+    func shouldUseSidebar(for width: UserInterfaceSizeClass?) -> Bool {
+        width == .regular && tabSheets.isEmpty
     }
 
     func tabSheetPresented(_ id: UUID) {
