@@ -15,18 +15,31 @@ struct QRScannerView: View {
                 if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
                     QRDataScannerRepresentable(onScan: onScan)
                         .ignoresSafeArea()
+                    scanOverlay
                 } else {
                     scannerUnavailableView
                 }
-
-                scanOverlay
             }
             .navigationTitle("Scan QR Code")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onCancel() }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    Button(action: onCancel) {
+                        Text("Cancel")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("qrScanner.cancel")
+                    Spacer()
+                    #if DEBUG
+                    if UITestSheetLifecycleProbe.isEnabled {
+                        Button("Simulate spool QR") { onScan("3") }
+                            .accessibilityIdentifier("diagnostic.qr.spool")
+                    }
+                    #endif
                 }
+                .padding(.horizontal)
+                .background(Color.pfBackground)
             }
             .alert("Camera Access Required", isPresented: $showPermissionAlert) {
                 Button("Open Settings") {

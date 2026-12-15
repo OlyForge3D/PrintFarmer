@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "mode": "total-unsuppressed-count",
   "baseline": "docs/design/ui-source-baseline.json",
-  "baselineSha256": "654067cc45319c3e5fc0edce13de654942d38164f3c98999e3a561f4faf50c49",
-  "ceiling": 51,
+  "baselineSha256": "3858837f30381d3d689330b94e8681cb773ad7c5a00350ce81a3455fd6a5d1d8",
+  "ceiling": 47,
   "snapshot": {
-    "blockers": 17,
-    "advisories": 34,
-    "suppressed": 0,
-    "total": 51
+    "blockers": 14,
+    "advisories": 33,
+    "suppressed": 3,
+    "total": 47
   }
 }
