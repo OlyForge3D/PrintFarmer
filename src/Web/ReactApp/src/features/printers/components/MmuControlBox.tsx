@@ -2,7 +2,6 @@ import { useState, useCallback, useMemo, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { MmuStatus, ToolheadDto } from '@/types/api';
 import { usePrinterSpoolInventory } from '@/features/printers/hooks/usePrinterSpoolInventory';
-import { useAuth } from '@/features/auth/hooks/useAuth';
 import { SpoolPickerModal } from '@/features/printers/components/SpoolPickerModal';
 import {
   useSlotSpoolAssignment,
@@ -72,8 +71,6 @@ function mmuGateId(index: number): string {
   return `${Math.floor(index / 4) + 1}${String.fromCharCode(65 + (index % 4))}`;
 }
 
-const NO_PERMISSION_REASON = 'You do not have permission to operate filament controls';
-
 /**
  * Materials module for MMU / AFC / QidiBox units, rendered through the shared
  * Option 4 filament slots. Each gate's panel carries both the inventory
@@ -94,8 +91,6 @@ export function MmuControlBox({
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const queryClient = useQueryClient();
-  const { hasPermission } = useAuth();
-  const canOperate = hasPermission('queue', 'start');
 
   const loadout = useMemo(
     () => resolveMaterialLoadout(mmuStatus, toolheads, undefined, modelName),
@@ -260,10 +255,9 @@ export function MmuControlBox({
   };
 
   const commandReason = !isOnline ? 'Printer is offline'
-    : !canOperate ? NO_PERMISSION_REASON
-      : !mmuStatus.enabled ? 'The filament unit is disabled'
-        : pendingAction ? `${pendingAction} in progress`
-          : undefined;
+    : !mmuStatus.enabled ? 'The filament unit is disabled'
+      : pendingAction ? `${pendingAction} in progress`
+        : undefined;
 
   // Load, Unload and Eject per protocol. QidiBox and AFC address a gate
   // directly; Happy Hare loads by tool change and unloads whatever is loaded,
@@ -290,9 +284,8 @@ export function MmuControlBox({
       : [{ kind: 'assign', label: slotActionLabel('assign', target, view.id), onClick: () => openAssignPicker(slot), disabledReason: assignReason, busy }];
 
     if (!mmuStatus.enabled && filamentControl) {
-      const macroReason = !canOperate ? NO_PERMISSION_REASON
-        : filamentControl.blockedReason
-          ?? (filamentControl.pending ? 'Another filament command is running' : undefined);
+      const macroReason = filamentControl.blockedReason
+        ?? (filamentControl.pending ? 'Another filament command is running' : undefined);
       for (const kind of ['load', 'unload'] as const) {
         actions.push({
           kind,
@@ -360,8 +353,7 @@ export function MmuControlBox({
 
   const homeReason = commandReason;
   const recoverReason = !isOnline ? 'Printer is offline'
-    : !canOperate ? NO_PERMISSION_REASON
-      : !mmuStatus.enabled ? 'The filament unit is disabled' : undefined;
+    : !mmuStatus.enabled ? 'The filament unit is disabled' : undefined;
 
   return (
     <section className={className} aria-label="Materials" data-testid="mmu-control-box">

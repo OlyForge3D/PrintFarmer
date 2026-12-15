@@ -4,7 +4,6 @@ import { Button, InfoTooltip, MovementInput } from '@/common/components/ui';
 import type { MoveRequest } from '@/types/api';
 import { useMotionAction } from '@/features/printers/hooks/use-motion-action';
 import { usePrinterControlsMode } from '@/features/printers/hooks/use-printer-controls-mode';
-import { useAuth } from '@/features/auth/hooks/useAuth';
 import { mutationErrorMessage } from '@/common/utils/mutationError';
 import { knownHomedAxes } from '@/features/printers/utils/homedAxes';
 
@@ -27,14 +26,13 @@ interface PrinterCoordinateRowProps {
 
 export function PrinterCoordinateRow({ values, positions, homedAxes, onChange, onMove, onMoveTo, disabled }: PrinterCoordinateRowProps) {
   const { mode: helpMode } = usePrinterControlsMode();
-  const { hasPermission } = useAuth();
   const action = useMotionAction();
   const messageId = useId();
   const [mode, setMode] = useState<CoordinateMode>(onMoveTo ? 'absolute' : 'relative');
   const [invalid, setInvalid] = useState<Axis | null>(null);
   const dirty = useRef<Partial<Record<Axis, boolean>>>({});
   const initial = useRef<Partial<Record<Axis, Coordinate>>>({});
-  const blocked = disabled || action.pending || !hasPermission('queue', 'start');
+  const blocked = disabled || action.pending;
   const homed = knownHomedAxes(homedAxes) ?? '';
   const coordinateBlocked = (axis: Axis) => blocked || !homed.includes(axis.toLowerCase());
 

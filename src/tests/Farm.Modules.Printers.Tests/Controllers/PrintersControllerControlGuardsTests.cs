@@ -77,6 +77,46 @@ public class PrintersControllerControlGuardsTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirmwareRestartAsync_InvalidatesSafetyOnlyAtAuthorizedDispatch(bool visible)
+    {
+        Guid id = Guid.NewGuid();
+        var printers = new Mock<IPrintersService>();
+        var capabilities = new Mock<IPrinterBackendCapabilitiesService>();
+        var actuation = new Mock<IPrinterPhysicalActuationService>();
+        PrintersController controller = CreateController(
+            printers, new Mock<IPrinterStatusCacheReader>(), out _,
+            actuation: actuation, capabilitiesService: capabilities);
+        printers.Setup(service => service.FindByIdAsync(id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SamplePrinter(id));
+        printers.Setup(service => service.FirmwareRestartAsync(id, It.IsAny<CancellationToken>()))
+            .Callback(() => capabilities.Verify(service => service.InvalidateVerifiedSafety(id), Times.Once))
+            .ReturnsAsync(true);
+        if (!visible)
+        {
+            actuation.Setup(service => service.AcquireDirectAsync(
+                    id, It.IsAny<string>(), "firmware_restart", It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new PrinterActuationResult(PrinterActuationResultCode.PrinterNotFound));
+        }
+
+        ActionResult<CommandResult> response = await controller.FirmwareRestartAsync(id, default);
+
+        if (visible)
+        {
+            Assert.True(GetCommandResult(response).Success);
+        }
+        else
+        {
+            Assert.IsType<NotFoundObjectResult>(response.Result);
+        }
+
+        Times expected = visible ? Times.Once() : Times.Never();
+        capabilities.Verify(service => service.InvalidateVerifiedSafety(id), expected);
+        printers.Verify(service => service.FirmwareRestartAsync(id, It.IsAny<CancellationToken>()), expected);
+    }
+
+    [Theory]
     [InlineData("idle", false)]
     [InlineData("printing", true)]
     [InlineData("paused", true)]
@@ -142,7 +182,7 @@ public class PrintersControllerControlGuardsTests
     }
 
     [Fact]
-    public async Task SetFanSpeedAsync_WithoutReadback_DispatchesButStillRequiresSubmitAccess()
+    public async Task SetFanSpeedAsync_WithoutReadback_DispatchesButStillRequiresViewAccess()
     {
         Guid id = Guid.NewGuid();
         var printers = new Mock<IPrintersService>();
@@ -182,7 +222,7 @@ public class PrintersControllerControlGuardsTests
         deniedAuthorization.Setup(service => service.CanAccessPrinterAsync(
                 It.IsAny<ClaimsPrincipal>(),
                 id,
-                PrinterGroupAccessLevel.Submit,
+                PrinterGroupAccessLevel.View,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         controller = CreateController(
@@ -195,7 +235,7 @@ public class PrintersControllerControlGuardsTests
         deniedAuthorization.Setup(service => service.CanAccessPrinterAsync(
                 It.IsAny<ClaimsPrincipal>(),
                 id,
-                PrinterGroupAccessLevel.Submit,
+                PrinterGroupAccessLevel.View,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
 
@@ -457,13 +497,13 @@ public class PrintersControllerControlGuardsTests
     }
 
     [Fact]
-    public async Task SetSensorValueAsync_DeniedSubmitAccess_Returns404WithoutDispatch()
+    public async Task SetSensorValueAsync_DeniedViewAccess_Returns404WithoutDispatch()
     {
         Guid id = Guid.NewGuid();
         var printers = new Mock<IPrintersService>();
         var denied = new Mock<IQueueResourceAuthorizationService>();
         denied.Setup(service => service.CanAccessPrinterAsync(
-                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         PrintersController controller = CreateController(
             printers,

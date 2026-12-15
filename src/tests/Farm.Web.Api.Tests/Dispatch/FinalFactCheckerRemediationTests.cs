@@ -23,6 +23,7 @@ using Farm.Infrastructure.Tests.Dispatch;
 using Farm.Modules.Printers.Controllers;
 using Farm.Modules.Printers.Controllers.Requests;
 using FluentValidation;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
@@ -920,34 +921,58 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
     }
 
     [Fact]
+    public void LiveControls_RequireAuthenticationAndDesktopScopeWithoutQueuePermission()
+    {
+        string[] liveControls =
+        [
+            nameof(PrintersController.ExcludePrintJobObjectAsync),
+            nameof(PrintersController.HomeAsync),
+            nameof(PrintersController.HomeXYAsync),
+            nameof(PrintersController.HomeZAsync),
+            nameof(PrintersController.SetTempsAsync),
+            nameof(PrintersController.MoveAsync),
+            nameof(PrintersController.MoveToAsync),
+            nameof(PrintersController.SetFanSpeedAsync),
+            nameof(PrintersController.TurnOffHeatersAsync),
+            nameof(PrintersController.SetSensorValueAsync),
+            nameof(PrintersController.SetSpeedFactorAsync),
+            nameof(PrintersController.SetFlowFactorAsync),
+            nameof(PrintersController.AdjustZOffsetAsync),
+            nameof(PrintersController.FirmwareRestartAsync),
+            nameof(PrintersController.DisableMotorsAsync),
+            nameof(PrintersController.LoadFilamentAsync),
+            nameof(PrintersController.UnloadFilamentAsync),
+            nameof(PrintersController.ChangeFilamentAsync),
+            nameof(PrintersController.ExtrudeFilamentAsync),
+            nameof(PrintersController.MmuChangeToolAsync),
+            nameof(PrintersController.MmuEjectAsync),
+            nameof(PrintersController.MmuLoadAsync),
+            nameof(PrintersController.MmuHomeAsync),
+            nameof(PrintersController.MmuSelectToolAsync),
+            nameof(PrintersController.MmuRecoverAsync),
+            nameof(PrintersController.MmuGateActionAsync),
+        ];
+
+        foreach (string name in liveControls)
+        {
+            var method = typeof(PrintersController).GetMethod(name)!;
+            method.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true)
+                .Cast<AuthorizeAttribute>().Select(attribute => attribute.Policy)
+                .Should().Equal([nameof(ApiKeyScope.QueueStart)], $"{name} is a live control");
+        }
+    }
+
+    [Fact]
     public void PhysicalRoutes_HaveExactQueuePermissionMatrix()
     {
         var expected = new Dictionary<string, string>
         {
-            [nameof(PrintersController.ExcludePrintJobObjectAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.HomeAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.HomeXYAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.HomeZAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.SetTempsAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MoveAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MoveToAsync)] = PrintFarmerPermissions.Queue.Start,
             [nameof(PrintersController.PauseAsync)] = PrintFarmerPermissions.Queue.Start,
             [nameof(PrintersController.ResumeAsync)] = PrintFarmerPermissions.Queue.Start,
             [nameof(PrintersController.CancelAsync)] = PrintFarmerPermissions.Queue.Cancel,
             [nameof(PrintersController.EmergencyStopAsync)] = PrintFarmerPermissions.Queue.Cancel,
             [nameof(PrintersController.StopAsync)] = PrintFarmerPermissions.Queue.Cancel,
-            [nameof(PrintersController.FirmwareRestartAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.DisableMotorsAsync)] = PrintFarmerPermissions.Queue.Start,
             [nameof(PrintersController.SaveZOffsetAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.LoadFilamentAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.UnloadFilamentAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.ChangeFilamentAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuChangeToolAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuEjectAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuLoadAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuHomeAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuSelectToolAsync)] = PrintFarmerPermissions.Queue.Start,
-            [nameof(PrintersController.MmuRecoverAsync)] = PrintFarmerPermissions.Queue.Start,
             [nameof(PrintersController.SetActiveSpoolAsync)] = PrintFarmerPermissions.Queue.Write,
             [nameof(PrintersController.SetToolheadSpoolAsync)] = PrintFarmerPermissions.Queue.Write,
             [nameof(PrintersController.ClearToolheadSpoolAsync)] = PrintFarmerPermissions.Queue.Write,

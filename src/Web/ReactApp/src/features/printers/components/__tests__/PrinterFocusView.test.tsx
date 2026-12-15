@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   claim: false, objectsJob: 'parts/case.gcode', objects: ['left', 'right'], jobStartTime: 100, runId: 'dispatch-1',
 }));
 vi.mock('@/services/api', () => ({ apiClient: {
+  get: vi.fn().mockResolvedValue({ data: { printerControlMode: 'Guided' } }),
   excludePrintJobObject: mocks.skip, cancelPrint: mocks.cancel, pausePrint: mocks.pause,
   emergencyStop: mocks.emergencyStop, resumePrint: mocks.resume, firmwareRestart: mocks.firmwareRestart,
   getPrinterTemperatureHistory: mocks.storedHistory,
@@ -402,8 +403,23 @@ describe('PrinterFocusView', () => {
     expect(mocks.cancel).not.toHaveBeenCalled();
   });
 
-  it('requires an explicit labelled-object choice and confirms it against the displayed run', async () => {
+  it('allows Move without queue:start but still gates print start and respects printer state', () => {
+    mocks.permissions.delete('start');
+    const caps = { ...capabilities, supportsHoming: true };
+    const { rerender } = render(page({ ...printer, state: 'Idle' }, caps), { wrapper: Wrapper });
+    expect(screen.getByRole('button', { name: 'Print a file…' })).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Move axes' }));
+    expect(screen.getByRole('button', { name: 'Home all axes' })).toBeEnabled();
+    rerender(page(printer, caps));
+    expect(screen.getByRole('button', { name: 'Home all axes' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pause print' })).toBeDisabled();
+  });
+
+  it('allows Skip object without queue:start only after choosing a labelled object and confirming the displayed run', async () => {
+    mocks.permissions.clear();
     render(page(), { wrapper: Wrapper });
+    expect(screen.getByRole('button', { name: 'Cancel print…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Emergency Stop' })).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Skip object…' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Skip object' }));
     expect(dialog.getByRole('button', { name: 'Skip object' })).toHaveAttribute('aria-disabled', 'true');
@@ -439,9 +455,12 @@ describe('PrinterFocusView', () => {
     rerender(page());
     expect(screen.getByRole('button', { name: 'Skip object…' })).toHaveAccessibleDescription('Object metadata does not match the current job.');
     mocks.permissions.delete('start');
+    mocks.objectsJob = printer.jobName!;
     rerender(page());
     expect(screen.getByRole('button', { name: 'Pause print' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel print…' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Skip object…' })).not.toHaveAttribute('aria-disabled', 'true');
+    rerender(page(printer, { ...capabilities, supportsObjectExclusion: false }));
     expect(screen.getByRole('button', { name: 'Skip object…' })).toHaveAttribute('aria-disabled', 'true');
     rerender(page(printer, { ...capabilities, supportsControlOperations: false }));
     expect(screen.getByRole('button', { name: 'Cancel print…' })).toBeDisabled();
@@ -457,6 +476,9 @@ describe('PrinterFocusView', () => {
     expect(banner.getByRole('button', { name: 'Confirm bed clear for North' })).toBeEnabled();
     expect(banner.getByRole('button', { name: 'Skip next queued job' })).toBeDisabled();
     expect(banner.getByRole('button', { name: 'Cancel auto-dispatch' })).toBeDisabled();
+    mocks.permissions.delete('start');
+    rerender(page(idle));
+    expect(banner.getByRole('button', { name: 'Confirm bed clear for North' })).toBeDisabled();
     mocks.dispatch = { ...mocks.dispatch, state: 'Starting' };
     mocks.claim = true;
     rerender(page(idle));

@@ -23,13 +23,19 @@ enum PrinterControlsAccess {
         sameServer: Bool
     ) -> String? {
         guard sameServer else { return "Server changed. Reopen this printer." }
+        return sessionBlockedReason(authenticated: authenticated, ready: ready, user: user)
+    }
+
+    static func sessionBlockedReason(authenticated: Bool, ready: Bool, user: UserDTO?) -> String? {
         guard authenticated, ready, let user, user.isActive else {
             return "Sign in and wait for this server to be ready."
         }
-        guard user.permissions.contains("queue:start") || user.roles.contains("farm_admin") else {
-            return "Printer controls require Queue.Start permission."
-        }
         return nil
+    }
+
+    static func canSaveCalibration(user: UserDTO?) -> Bool {
+        guard let user, user.isActive else { return false }
+        return user.permissions.contains("queue:start") || user.roles.contains("farm_admin")
     }
 }
 
@@ -65,7 +71,9 @@ struct PrinterControlsAccessLifecycle: ViewModifier {
         let serverID = viewModel.registeredServerID
         let userID = auth.currentUser?.id
         let authEpoch = services.authOperationEpoch.current
-        viewModel.configureAccess(serverID: serverID) { [weak viewModel, registry, services, auth] in
+        viewModel.configureAccess(serverID: serverID, canSaveCalibration: { [auth] in
+            PrinterControlsAccess.canSaveCalibration(user: auth.currentUser)
+        }) { [weak viewModel, registry, services, auth] in
             PrinterControlsAccess.blockedReason(
                 authenticated: auth.isAuthenticated,
                 ready: !auth.snapshotActivationPending,

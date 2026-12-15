@@ -150,6 +150,15 @@ web client claims before auto-opening a tour in Guided mode and opens it only on
 only the user and tour identifiers, without timestamps, and deletes them with
 the account.
 
+## Live printer access
+
+Signed-in sessions need printer-group **View**, not Submit or `queue:start`,
+for [live printer controls](PERMISSION_MODEL.md#live-printer-controls).
+Hidden printers return `404`. Desktop API-key exchange tokens still need
+`QueueStart`; a read-only key receives `403`. Device capabilities, validation
+and command coordination still apply. Starting prints and changing settings
+retain their existing permissions.
+
 ## Direct Manual Motion
 
 Use `POST /api/printers/{id}/home`, `/homexy`, `/homez`, `/move`, or `/moveto`
@@ -188,8 +197,8 @@ fields and jog buttons require affirmative homing telemetry for the selected
 axis. Unknown, malformed, or missing homing telemetry disables movement; known
 X/Y homing does not enable Z. Neither position coordinates nor Home acceptance
 prove homing. Home itself remains available when the native endpoint supports
-it, even before axes are homed. Offline/disabled printers, missing queue/start
-permission, unsupported or unresolved movement capabilities, and a pending
+it, even before axes are homed. Offline/disabled printers,
+unsupported or unresolved movement capabilities, and a pending
 command also disable entry. Escape and mode changes discard drafts.
 Enter followed by blur never repeats a move. Submitted fields clear, so another
 relative move requires a deliberate new edit; commands are never replayed.
@@ -216,9 +225,10 @@ See [direct-motion coordination and upgrades](JOB_QUEUE_ARCHITECTURE.md#direct-m
 `POST /api/printers/{id}/fan` accepts `{"speedPercent": 0}` through
 `{"speedPercent": 100}`. `POST /api/printers/{id}/z-offset/adjust` accepts a
 non-zero `offsetMm` from `-0.2` through `0.2`. Both use the existing
-`CommandResult` response, require `Queue.Start` permission and printer Submit
-access, and are capability-gated. The Z-offset command is transient;
-it does not save firmware configuration.
+`CommandResult` response and require live printer access and backend support.
+Adjustment is transient. Saving via `POST /api/printers/{id}/z-offset` still
+requires `queue:start` even for a database-only save. Firmware saves also
+require printer Submit access.
 
 Check `supportsFanControl` or `supportsZOffsetAdjustment` before enabling each
 control. Readback flags describe telemetry, not permission to send a command;
@@ -262,8 +272,8 @@ machine. Klipper accepts positive percentages without an upper bound. Readback
 may legitimately exceed the application's write range after an external change;
 do not clamp it or infer a default. No profile/configuration is saved.
 
-Writes require authenticated `Queue.Start` permission and printer **Submit**
-access. Non-printing states use the existing direct actuation barrier; `printing`
+Writes require live printer access. Non-printing states use the existing
+direct actuation barrier; `printing`
 and `paused` use the active-print barrier. Existing queue ownership/fence checks
 still apply, including rejection of an externally started job without a local
 active attempt. The UI retains enabled/non-maintenance affordances.
@@ -276,7 +286,7 @@ there is no atomic two-factor update or claim that both succeeded.
 | Status | Meaning |
 | --- | --- |
 | `400` | Missing, malformed, non-finite, out-of-range or over-precision percent; no command |
-| `401` / `403` | Authentication / `Queue.Start` denied; no command |
+| `401` / `403` | Not signed in / missing Desktop `QueueStart` scope; no command |
 | `404` | Missing printer or insufficient resource access; no command |
 | `409` | Ownership/fence conflict; no command |
 | `501` | Unsupported operation; no command |
@@ -321,9 +331,9 @@ pipeline; command submission itself never fabricates telemetry.
 The detailed printer card and printer sidebar expose independent **Speed %**
 and **Flow %** sliders in a collapsible **Tuning** group only when their respective operation capability is
 explicitly true for that printer. Older servers and unsupported backends hide
-them. Queue.Start permission and online, enabled/non-maintenance status are required;
+them. Online, enabled/non-maintenance status is required;
 printing state and live readback are not prerequisites. The server remains authoritative
-for printer Submit access and active-print queue ownership/fences.
+for printer visibility and active-print queue ownership/fences.
 
 Each row separates **Observed** readback from the selected slider value.
 Unknown or explicitly cleared telemetry displays **Unknown**, never an assumed
@@ -428,7 +438,7 @@ targeted API contract are unchanged.
 Writable sensor numbers apply a valid changed value on Tab/blur or Enter.
 Enter followed by blur sends one command; Escape cancels. Invalid, unchanged and
 disabled values do not send commands. Errors roll back optimistic values and show
-an explicit notification. Sensor writes require queue/start permission,
+an explicit notification. Sensor writes require live printer access,
 sensor-control capability, an enabled online printer and an available sensor with
 a writable descriptor. `Enabled` writes use JSON booleans, not numeric 0/1;
 other writable quantities use numbers. Empty optional sections are hidden,
@@ -490,7 +500,7 @@ Both default to `false` and are only `true` for backends that opt in.
 ### `POST /api/printers/{id}/sensors/{sensorId}`
 
 Sets one writable quantity: `{"quantity": "FanSpeed", "value": 40}`. Requires
-`Queue.Start` permission and printer Submit access. It uses the same lease rules
+live printer access. It uses the same lease rules
 as `/fan`: cached offline/unknown status does not block the command. The
 request is checked against the sensor's advertised `writable` descriptors
 before any command is sent:
@@ -585,7 +595,7 @@ readback/online status is not an additional API admission requirement.
 
 ### `POST /api/printers/{id}/heaters/off`
 
-Requires `Queue.Start`, printer Submit access and `supportsHeaterShutdown`.
+Requires live printer access and `supportsHeaterShutdown`.
 Moonraker sends `TURN_OFF_HEATERS`, including all extruders, the bed and generic
 chamber heaters. It does not turn off automatic cooling fans or temperature fans.
 This operation is available while printing or paused, using the active command

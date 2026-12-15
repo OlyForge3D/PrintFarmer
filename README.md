@@ -87,6 +87,13 @@ it reports which filaments must be reviewed individually. See the
 [filament deletion contract](./docs/API_REFERENCE.md#spoolman-filament-deletion)
 for confirmation, concurrency and partial-failure behavior.
 
+### Live printer access
+
+Anyone signed in can use [live controls](docs/PERMISSION_MODEL.md#live-printer-controls)
+on printers visible to them. On shared farms, use printer groups to restrict
+visibility. Read-only API keys stay read-only. Starting prints and saving
+settings, including Z offsets, keep their existing permissions.
+
 ### Skip an object on a Moonraker print
 
 In Focus, the detailed card or the printer sidebar, choose **Skip object…**

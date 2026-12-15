@@ -385,6 +385,21 @@ public class DesktopScopeRouteMatrixIntegrationTests : IClassFixture<DesktopScop
     #region Queue start boundary
 
     [Fact]
+    public async Task LivePrinterControls_RequireSignInAndRespectSelectedKeyScopes()
+    {
+        using HttpClient start = await ScopedClientAsync(ApiKeyScope.QueueRead | ApiKeyScope.QueueStart);
+        using HttpClient readOnly = await ScopedClientAsync(ApiKeyScope.QueueRead);
+        string route = $"/api/printers/{Guid.NewGuid()}/home";
+
+        using HttpResponseMessage anonymous = await _anonymousClient.PostAsync(route, null);
+        anonymous.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        using HttpResponseMessage denied = await readOnly.PostAsync(route, null);
+        ShouldBeDenied(denied, "a read-only key must not inherit its owner's control access");
+        using HttpResponseMessage authorized = await start.PostAsync(route, null);
+        authorized.StatusCode.Should().Be(HttpStatusCode.NotFound, "only the scoped key reaches the missing printer check");
+    }
+
+    [Fact]
     public async Task QueueStartScope_ClearsDispatchButIsDeniedCancelAndWrite()
     {
         using HttpClient client = await ScopedClientAsync(ApiKeyScope.QueueRead | ApiKeyScope.QueueStart);
