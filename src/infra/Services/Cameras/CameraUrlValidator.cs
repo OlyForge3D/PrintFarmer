@@ -33,8 +33,8 @@ internal static class CameraUrlValidator
 
         string host = uri.Host;
 
-        // Block loopback hostnames
-        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+        // Block loopback hostnames (a trailing dot is the same name)
+        if (string.Equals(host.TrimEnd('.'), "localhost", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(host, "127.0.0.1", StringComparison.Ordinal) ||
             string.Equals(host, "::1", StringComparison.Ordinal) ||
             string.Equals(host, "[::1]", StringComparison.Ordinal))
@@ -136,6 +136,12 @@ internal static class CameraUrlValidator
 
         // Block IPv4 loopback range (127.0.0.0/8)
         if (bytes[0] == 127)
+        {
+            return true;
+        }
+
+        // Block "this host" (0.0.0.0/8): 0.0.0.0 connects to the local machine on Linux
+        if (bytes[0] == 0)
         {
             return true;
         }
