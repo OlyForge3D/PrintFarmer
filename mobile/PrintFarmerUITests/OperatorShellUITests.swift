@@ -133,9 +133,16 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
             XCUIDevice.shared.orientation = orientation
             XCTAssertTrue(app.buttons["navigation.account"].wait(for: \.isHittable, toEqual: true, timeout: 8))
-            XCTAssertTrue(queue.isSelected)
             XCTAssertTrue(root.exists)
-            XCTAssertEqual(root.frame.midX, app.frame.midX, accuracy: 1)
+            let sidebarQueue = app.buttons["sidebar.queue"]
+            if orientation == .landscapeLeft && sidebarQueue.exists {
+                XCTAssertTrue(sidebarQueue.isSelected)
+                XCTAssertFalse(queue.exists)
+                XCTAssertFalse(root.frame.intersects(sidebarQueue.frame))
+            } else {
+                XCTAssertTrue(queue.isSelected)
+                XCTAssertEqual(root.frame.midX, app.frame.midX, accuracy: 1)
+            }
         }
     }
 
