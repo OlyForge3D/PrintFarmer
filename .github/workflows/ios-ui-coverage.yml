@@ -103,7 +103,7 @@ jobs:
           export IOS_SIMULATOR_DEVICE_PREFERENCE="$name"
           # The resolver still enforces the approved runtime, but the UUID returned
           # by create is authoritative: a preinstalled device can share the name.
-          ../scripts/ci/resolve-ios-simulator.sh --udid > /dev/null
+          ../scripts/ci/resolve-ios-simulator.sh --xcode-26-udid > /dev/null
           printf '%s\n' "$created_udid" > build/ui-coverage/simulator-udid.txt
           echo "SIMULATOR_UDID=$created_udid" >> "$GITHUB_ENV"
           xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json

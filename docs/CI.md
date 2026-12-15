@@ -432,25 +432,22 @@ may not be. These checks reduce omissions, not guarantee good design.
 
 ## iOS toolchain
 
-All iOS build, test, and release jobs use GitHub's explicit `macos-26` arm64
-runner label and select `/Applications/Xcode_26.6.app`, failing if it is missing
-or does not report Xcode 26.6 build 17F113. This is the owner-directed containment
-rollback of #3285/#3286, not a universal fix for XCUI failures. GitHub's
-[available labels](https://github.com/actions/runner-images#available-images)
-and [software manifest](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md)
-were checked on 2026-10-09: image `20260907.0351.1` lists that exact Xcode and
-iOS 26.5. Historical [run 37266273713](https://github.com/OlyForge3D/PrintFarmer/actions/runs/37266273713)
-also reports `macos-26-arm64`, Xcode 26.6 (17F113), and runtime 23F77.
-The OS label does not freeze weekly image updates; exact version/build
-checks remain mandatory and there is no unpinned fallback.
+The iOS PR build, unit and XCUI jobs and both live-sensor proofs use GitHub's
+[`xcode-27` arm64 image](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md).
+They select `/Applications/Xcode_27.2.app` explicitly, then run the shared
+resolver with `--verify-toolchain` to require macOS 27.x and Xcode 27.2
+(27B52) before building. The label does not freeze the installed Xcode.
+[Hosted inventory](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49456630536)
+confirmed image `20261123.0387.2`, macOS 27.0.1, that exact Xcode, and
+iPhone 15 and iPad Pro 13-inch (M5) boots after installing iOS 26.5.
 
-For local simulator testing, Xcode 26.6 is unsupported on macOS 27 or later;
-use macOS 26.2-26.x for pinned evidence. The shared resolver stops before
-simulator discovery in its default mode on macOS 27+, but directly invoking
-`run-tests.py` with a UDID bypasses that preflight. A separate
-[local-only Xcode 27.2 workflow](../mobile/README.md#local-exploration-on-macos-27)
-is available for development; it is not qualified as a replacement for pinned
-CI, release, or snapshot-acceptance evidence.
+Use `resolve-ios-simulator.sh --udid` locally for the same test policy.
+Passing a UDID directly to `run-tests.py` bypasses that preflight.
+The visual accessibility catalog and App Store screenshots explicitly use
+`--xcode-26-udid` to preserve their existing render profile (macOS 26.2-26.x,
+Xcode 26.6 build 17F113). The catalog and release workflows stay on `macos-26`;
+release signing and SDK qualification are separate from test CI. Neither
+profile falls back to the other.
 
 The simulator jobs use the shared resolver's approved iOS 26.5 (23F77) runtime.
 CI downloads iOS 26.5 with `xcodebuild` when build 23F77 is absent and creates the preferred
@@ -474,15 +471,10 @@ announce the iOS/iPadOS 27 SDK minimum for App Store Connect uploads starting
 April 2027. Xcode 26.6's iOS 26.5 SDK is not excluded by that future requirement
 today; App Store Connect uploads include TestFlight. Requalify the release
 toolchain before that announced deadline. Apple's month-only announcement does
-not establish a precise effective day; do not infer one. This rollback adds no
-new release policy or submission automation.
+not establish a precise effective day; do not infer one.
 
-The rollback retains current snapshot PNGs and strict comparisons. Six iPad
-Controls references were changed by #3286; validation under the selected
-toolchain must compare the retained images before any historical restoration
-or intentional re-recording. Local Xcode 26.6 is unavailable on the containment
-author's host, so selected-toolchain build/tests and iPad baseline qualification
-remain required hosted CI evidence, not a claimed local pass.
+Keep [strict snapshot comparisons](../mobile/PrintFarmerTests/Views/__Snapshots__/README.md)
+on both host families. A toolchain change alone does not authorize new PNGs.
 
 ## Jobs
 

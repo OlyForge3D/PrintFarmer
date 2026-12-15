@@ -48,14 +48,21 @@ class SimulatorPreflightTests(unittest.TestCase):
             ):
                 yield mobile, run
 
+    def test_wrong_build_fails_before_resolver(self):
+        response = subprocess.CompletedProcess([], 0, stdout="Xcode 27.2\nBuild version 27B52a\n")
+        with self.stubbed_main([response]) as (_, run):
+            with self.assertRaisesRegex(RuntimeError, "Unexpected Xcode version"):
+                harness.main([])
+            self.assertEqual([entry.args[0] for entry in run.call_args_list], [["xcodebuild", "-version"]])
+
     def test_resolver_failure_is_reported_before_simulator_inventory(self):
-        diagnostic = "Xcode 26.6 is unsupported on macOS 27.2.\n"
+        diagnostic = "Xcode 27.2 requires macOS 27.x.\n"
         responses = [
-            subprocess.CompletedProcess([], 0, stdout="Xcode 26.6\nBuild version 17F113\n"),
+            subprocess.CompletedProcess([], 0, stdout="Xcode 27.2\nBuild version 27B52\n"),
             subprocess.CompletedProcess([], 1, stdout="", stderr=diagnostic),
         ]
         with self.stubbed_main(responses) as (mobile, run):
-            with self.assertRaisesRegex(RuntimeError, "unsupported on macOS 27.2"):
+            with self.assertRaisesRegex(RuntimeError, "requires macOS 27.x"):
                 harness.main([])
             commands = [entry.args[0] for entry in run.call_args_list]
             self.assertEqual(commands, [
@@ -69,7 +76,7 @@ class SimulatorPreflightTests(unittest.TestCase):
 
     def test_missing_resolver_udid_fails_before_simulator_inventory(self):
         responses = [
-            subprocess.CompletedProcess([], 0, stdout="Xcode 26.6\nBuild version 17F113\n"),
+            subprocess.CompletedProcess([], 0, stdout="Xcode 27.2\nBuild version 27B52\n"),
             subprocess.CompletedProcess([], 0, stdout="", stderr="no destination\n"),
         ]
         with self.stubbed_main(responses) as (mobile, run):
@@ -81,7 +88,7 @@ class SimulatorPreflightTests(unittest.TestCase):
 
     def test_successful_resolver_precedes_inventory_and_preserves_evidence(self):
         responses = [
-            subprocess.CompletedProcess([], 0, stdout="Xcode 26.6\nBuild version 17F113\n"),
+            subprocess.CompletedProcess([], 0, stdout="Xcode 27.2\nBuild version 27B52\n"),
             subprocess.CompletedProcess([], 0, stdout="SIMULATOR-UDID\n", stderr="approved\n"),
             subprocess.CompletedProcess([], 0, stdout=b'{"runtimes": []}'),
             subprocess.CompletedProcess([], 0, stdout=b'{"devices": {}}'),

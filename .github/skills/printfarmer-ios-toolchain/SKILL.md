@@ -5,15 +5,15 @@ description: "Diagnose PrintFarmer iOS builds, simulator selection, snapshots, a
 
 ## Pinned evidence
 
-- The authoritative toolchain is Xcode **26.6 (17F113)**, iOS **26.5
-  (23F77)**, on macOS **26.2-26.x**. CI uses the explicit `macos-26` runner
+- PR, live-sensor and snapshot tests require Xcode **27.2 (27B52)**, iOS **26.5
+  (23F77)**, on macOS **27.x**. CI uses the explicit `xcode-27` runner
   and verifies the Xcode version and build.
 - Xcode 26.6 is unsupported on macOS 27 or later. The resolver documents a
   possible DTServiceHub rejection before XCTest connects; treat this as a host
   compatibility problem, not an app failure.
-- Xcode **27.2 (27B52)** on macOS 27 is a local-exploration path only. It is
-  not CI, release, or snapshot-acceptance evidence. Do not use it to replace
-  the pinned workflow or refresh snapshot baselines.
+- The catalog and App Store captures keep `--xcode-26-udid` for their render
+  profile. Those captures and releases use Xcode 26.6 (17F113) on macOS
+  26.2-26.x. Never use `--local-exploratory-udid` for acceptance evidence.
 
 ## Procedure
 
@@ -28,7 +28,7 @@ description: "Diagnose PrintFarmer iOS builds, simulator selection, snapshots, a
    xcodebuild -version
    ```
 
-   For pinned local evidence, use macOS 26.2-26.x with Xcode 26.6 (17F113).
+   For pinned local test evidence, use macOS 27.x with Xcode 27.2 (27B52).
 3. Use the shared resolver rather than a name-only simulator destination:
 
    ```bash

@@ -22,11 +22,10 @@ from urllib.parse import urlsplit
 REPO = Path(__file__).resolve().parents[2]
 MOBILE = REPO / "mobile"
 SRC = REPO / "src"
-# CI runners install the same approved Xcode under a different bundle name;
-# main() still rejects anything other than Xcode 26.6 build 17F113.
+# Local installations can override the bundle path, not the approved build.
 DEVELOPER_DIR = Path(os.environ.get(
     "PRINTFARM_SENSOR_E2E_DEVELOPER_DIR",
-    "/Applications/Xcode-26.6.0.app/Contents/Developer",
+    "/Applications/Xcode_27.2.app/Contents/Developer",
 ))
 API_URL = os.environ.get("PRINTFARM_SENSOR_E2E_API_URL", "http://localhost:5245")
 MOONRAKER_URL = os.environ.get("PRINTFARM_SENSOR_E2E_MOONRAKER_URL", "http://127.0.0.1:7125")
@@ -581,7 +580,7 @@ def main(argv=None):
         capture_output=True, text=True,
     ).stdout
     (run_dir / "xcode.log").write_text(xcode_version, encoding="utf-8")
-    if "Xcode 26.6" not in xcode_version or "17F113" not in xcode_version:
+    if xcode_version.splitlines() != ["Xcode 27.2", "Build version 27B52"]:
         raise RuntimeError(f"Unexpected Xcode version; see {run_dir / 'xcode.log'}")
 
     resolver = subprocess.run(

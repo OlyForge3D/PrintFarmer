@@ -84,8 +84,8 @@ sensor contracts only. It has no reference directory.
 
 ## Regenerating
 
-Baselines are SDK-sensitive. Generate them with Xcode 26.6 build 17F113 and the approved
-iOS 26.5 (23F77) simulator runtime. CI uses the `macos-26` arm64 runner image and
+Baselines are SDK-sensitive. Generate them with Xcode 27.2 build 27B52 and the approved
+iOS 26.5 (23F77) simulator runtime. PR CI uses the `xcode-27` arm64 runner image and
 installs iOS 26.5 when it is not preinstalled. Select the simulator with the
 same workflow steps and preference variables used by
 `.github/workflows/ios-pr-ci.yml`, then run only the affected snapshot test
@@ -213,9 +213,9 @@ destructive-button reference is independent and remains unchanged.
 
 ## Xcode 26.6 containment rollback
 
-The active toolchain is again Xcode 26.6 (17F113), iOS 26.5 (23F77).
-The six iPad PNGs changed by #3286 are retained pending matching-environment
-validation; this rollback does not certify those PNGs under Xcode 26.6.
+The historical rollback restored Xcode 26.6 (17F113), iOS 26.5 (23F77).
+It retained the six iPad PNGs changed by #3286 pending matching-environment
+validation; the rollback did not certify those PNGs under Xcode 26.6.
 Do not restore historical images or re-record without comparing actual output
 at the exact approved Xcode/runtime, host family, scale, locale and appearance.
 Strict assertions, iPhone references and the destructive-button reference stay

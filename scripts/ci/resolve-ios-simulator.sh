@@ -9,8 +9,8 @@ readonly SCRIPT_DIR
 source "$SCRIPT_DIR/../common-utils.sh"
 
 OUTPUT_MODE="${1:-}"
-if [[ $# -gt 1 || ( -n "$OUTPUT_MODE" && "$OUTPUT_MODE" != "--udid" && "$OUTPUT_MODE" != "--local-exploratory-udid" ) ]]; then
-  log_error "Usage: $0 [--udid|--local-exploratory-udid]" >&2
+if [[ $# -gt 1 || ! "$OUTPUT_MODE" =~ ^(--udid|--verify-toolchain|--xcode-26-udid|--local-exploratory-udid)?$ ]]; then
+  log_error "Usage: $0 [--udid|--verify-toolchain|--xcode-26-udid|--local-exploratory-udid]" >&2
   exit 2
 fi
 readonly OUTPUT_MODE
@@ -20,11 +20,15 @@ if [[ "$OUTPUT_MODE" == "--local-exploratory-udid" ]]; then
     log_error "The local exploratory simulator mode cannot be used in CI or with GITHUB_ENV." >&2
     exit 1
   fi
-  EXPECTED_XCODE_VERSION="27.2"
-  EXPECTED_XCODE_BUILD="27B52"
-else
+fi
+
+# The visual catalog and App Store captures retain their existing render profile.
+if [[ "$OUTPUT_MODE" == "--xcode-26-udid" ]]; then
   EXPECTED_XCODE_VERSION="26.6"
   EXPECTED_XCODE_BUILD="17F113"
+else
+  EXPECTED_XCODE_VERSION="27.2"
+  EXPECTED_XCODE_BUILD="27B52"
 fi
 readonly EXPECTED_XCODE_VERSION EXPECTED_XCODE_BUILD
 
@@ -56,15 +60,21 @@ else
 fi
 readonly MACOS_MAJOR MACOS_MINOR
 
-if [[ "$OUTPUT_MODE" == "--local-exploratory-udid" ]]; then
-  if (( 10#$MACOS_MAJOR != 27 )); then
-    log_error "The local exploratory Xcode 27.2 workflow requires macOS 27.x; found macOS $MACOS_VERSION." >&2
+if [[ "$OUTPUT_MODE" == "--xcode-26-udid" ]]; then
+  if (( 10#$MACOS_MAJOR != 26 || 10#$MACOS_MINOR < 2 )); then
+    log_error "Xcode 26.6 build 17F113 is not supported on macOS $MACOS_VERSION. Run the capture workflow on macOS 26.2-26.x." >&2
     exit 1
   fi
-  log_warn "LOCAL EXPLORATORY ONLY: Xcode 27.2 on macOS $MACOS_VERSION is not pinned CI, release, or snapshot-acceptance evidence." >&2
-elif (( 10#$MACOS_MAJOR != 26 || 10#$MACOS_MINOR < 2 )); then
-  log_error "Xcode 26.6 build 17F113 is not supported on macOS $MACOS_VERSION. Run the pinned simulator workflow on macOS 26.2-26.x; macOS 27 can reject DTServiceHub before XCTest connects." >&2
+elif (( 10#$MACOS_MAJOR != 27 )); then
+  log_error "Xcode 27.2 build 27B52 is not supported on macOS $MACOS_VERSION by this test policy; it requires macOS 27.x." >&2
   exit 1
+fi
+
+if [[ "$OUTPUT_MODE" == "--verify-toolchain" ]]; then
+  log_info "Verified macOS $MACOS_VERSION, $XCODE_VERSION ($XCODE_BUILD)" >&2
+  exit 0
+elif [[ "$OUTPUT_MODE" == "--local-exploratory-udid" ]]; then
+  log_warn "LOCAL EXPLORATORY ONLY: Xcode 27.2 on macOS $MACOS_VERSION is not pinned CI, release, or snapshot-acceptance evidence." >&2
 fi
 
 readonly DEVICE_FAMILY="${IOS_SIMULATOR_DEVICE_FAMILY:-iPhone}"
@@ -220,6 +230,6 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
 fi
 
 log_info "Using iOS simulator: $SIMULATOR_NAME ($SIMULATOR_RUNTIME, $SIMULATOR_RUNTIME_BUILD; $DEVICE_FAMILY) [$SIMULATOR_UDID]" >&2
-if [[ "$OUTPUT_MODE" == "--udid" || "$OUTPUT_MODE" == "--local-exploratory-udid" ]]; then
+if [[ "$OUTPUT_MODE" == *-udid ]]; then
   printf '%s\n' "$SIMULATOR_UDID"
 fi

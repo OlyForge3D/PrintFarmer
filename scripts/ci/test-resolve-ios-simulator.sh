@@ -60,8 +60,8 @@ cat > "$MOCK_BIN/xcodebuild" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
 printf 'Xcode %s\nBuild version %s\n' \
-  "${XCODE_VERSION_FIXTURE:-26.6}" \
-  "${XCODE_BUILD_FIXTURE:-17F113}"
+  "${XCODE_VERSION_FIXTURE:-27.2}" \
+  "${XCODE_BUILD_FIXTURE:-27B52}"
 MOCK
 chmod +x "$MOCK_BIN/xcodebuild"
 
@@ -73,7 +73,7 @@ if [[ "${MACOS_VERSION_FAIL:-0}" == "1" ]]; then
   echo "sw_vers failed" >&2
   exit 1
 fi
-printf '%s\n' "${MACOS_VERSION_FIXTURE-26.6.2}"
+printf '%s\n' "${MACOS_VERSION_FIXTURE-27.0.1}"
 MOCK
 chmod +x "$MOCK_BIN/sw_vers"
 
@@ -167,7 +167,7 @@ test_xcode_version_policy() {
   )"; then
     fail "Expected an unsupported Xcode version to fail"
   fi
-  assert_contains "$output" "Xcode 26.6 build 17F113 is required to resolve iOS simulator destinations"
+  assert_contains "$output" "Xcode 27.2 build 27B52 is required to resolve iOS simulator destinations"
   assert_contains "$output" "found 'Xcode 27.0"
 }
 
@@ -176,20 +176,45 @@ test_xcode_build_policy() {
   if output="$(
     env \
       PATH="$MOCK_BIN:$PATH" \
-      XCODE_VERSION_FIXTURE="26.6" \
-      XCODE_BUILD_FIXTURE="17F114" \
+      XCODE_VERSION_FIXTURE="27.2" \
+      XCODE_BUILD_FIXTURE="27B52a" \
       SIMCTL_FIXTURE="$FIXTURE_MIXED" \
       "$RESOLVER" 2>&1
   )"; then
     fail "Expected an unsupported Xcode build to fail"
   fi
-  assert_contains "$output" "Xcode 26.6 build 17F113 is required"
-  assert_contains "$output" "Build version 17F114"
+  assert_contains "$output" "Xcode 27.2 build 27B52 is required"
+  assert_contains "$output" "Build version 27B52a"
+}
+
+test_archive_and_capture_policy() {
+  local marker="$TEMP_DIR/verify.simctl" output
+  output="$(env PATH="$MOCK_BIN:$PATH" SIMCTL_CALL_MARKER="$marker" \
+    "$RESOLVER" --verify-toolchain 2>"$TEMP_DIR/verify.log")"
+  [[ -z "$output" && ! -e "$marker" ]] || fail "Archive preflight attempted simulator selection"
+  assert_contains "$(cat "$TEMP_DIR/verify.log")" "Xcode 27.2 (Build version 27B52)"
+  if env PATH="$MOCK_BIN:$PATH" XCODE_BUILD_FIXTURE=27B53 \
+    "$RESOLVER" --verify-toolchain 2>"$TEMP_DIR/verify.log"; then
+    fail "Archive preflight accepted an unapproved build"
+  fi
+  assert_contains "$(cat "$TEMP_DIR/verify.log")" "Xcode 27.2 build 27B52 is required"
+
+  output="$(env -u GITHUB_ENV -u IOS_SIMULATOR_DEVICE_FAMILY -u IOS_SIMULATOR_DEVICE_PREFERENCE \
+    -u IOS_SIMULATOR_DEVICE_PREFIX PATH="$MOCK_BIN:$PATH" SIMCTL_FIXTURE="$FIXTURE_MIXED" \
+    XCODE_VERSION_FIXTURE=26.6 XCODE_BUILD_FIXTURE=17F113 MACOS_VERSION_FIXTURE=26.2 \
+    "$RESOLVER" --xcode-26-udid 2>"$TEMP_DIR/capture.log")"
+  [[ "$output" == PHONE-15-UDID ]] || fail "Invalid capture destination: $output"
+  if env PATH="$MOCK_BIN:$PATH" SIMCTL_CALL_MARKER="$marker" \
+    "$RESOLVER" --xcode-26-udid 2>"$TEMP_DIR/capture.log"; then
+    fail "Capture profile accepted the PR test toolchain"
+  fi
+  [[ ! -e "$marker" ]] || fail "Rejected capture toolchain reached simulator discovery"
+  assert_contains "$(cat "$TEMP_DIR/capture.log")" "Xcode 26.6 build 17F113 is required"
 }
 
 test_macos_version_policy() {
   local version mode output github_env marker log_file
-  for version in 26.2 26.6.2; do
+  for version in 27.0.1 27.2; do
     output="$(
       env -u GITHUB_ENV -u IOS_SIMULATOR_DEVICE_FAMILY -u IOS_SIMULATOR_DEVICE_PREFIX \
         -u IOS_SIMULATOR_DEVICE_PREFERENCE -u IOS_SIMULATOR_RUNTIME_PREFERENCE \
@@ -199,7 +224,7 @@ test_macos_version_policy() {
     [[ "$output" == PHONE-15-UDID ]] || fail "Supported macOS $version selected '$output'"
   done
 
-  for version in 25.7 26.0 26.1 27.0 27.2 28.0; do
+  for version in 25.7 26.0 26.1 26.6.2 28.0; do
     for mode in local ci; do
       github_env="$TEMP_DIR/macos-$version-$mode.env"
       marker="$TEMP_DIR/macos-$version-$mode.simctl"
@@ -226,7 +251,7 @@ test_macos_version_policy() {
       [[ ! -e "$marker" ]] || fail "Rejected macOS called xcrun"
       [[ "$(cat "$github_env")" == "EXISTING=value" ]] || fail "Rejected macOS modified CI environment"
       assert_contains "$(cat "$log_file")" "not supported on macOS $version"
-      assert_contains "$(cat "$log_file")" "macOS 26.2-26.x"
+      assert_contains "$(cat "$log_file")" "requires macOS 27.x"
     done
   done
 
@@ -249,7 +274,7 @@ test_macos_version_policy() {
     [[ -z "$output" ]] || fail "Invalid macOS detection emitted stdout: $output"
     [[ ! -e "$marker" ]] || fail "Invalid macOS detection called xcrun"
     [[ "$(cat "$github_env")" == "EXISTING=value" ]] || fail "Invalid macOS detection modified CI environment"
-    assert_contains "$(cat "$TEMP_DIR/macos-$version.log")" "cannot check Xcode 26.6 compatibility"
+    assert_contains "$(cat "$TEMP_DIR/macos-$version.log")" "cannot check Xcode 27.2 compatibility"
   done
   unset MACOS_VERSION_FIXTURE MACOS_VERSION_FAIL
 }
@@ -259,6 +284,7 @@ test_app_store_caller_reports_unsupported_host() {
   local marker="$TEMP_DIR/app-store.simctl"
   if output="$(
     env -u APP_STORE_IPHONE_SIMULATOR -u APP_STORE_IPAD_SIMULATOR \
+      XCODE_VERSION_FIXTURE=26.6 XCODE_BUILD_FIXTURE=17F113 \
       PATH="$MOCK_BIN:$PATH" MACOS_VERSION_FIXTURE="27.2" \
       SIMCTL_FIXTURE="$FIXTURE_MIXED" SIMCTL_CALL_MARKER="$marker" \
       python3 -B "$REPO_ROOT/mobile/scripts/app-store-screenshots.py" \
@@ -535,7 +561,18 @@ root = pathlib.Path(sys.argv[1])
 for workflow in (root / '.github/workflows').glob('*.y*ml'):
     assert '--local-exploratory-udid' not in workflow.read_text(), workflow.name
 
-for name, count in [('ios-pr-ci', 3), ('ios-live-sensor-e2e', 1), ('ci', 1), ('testflight-beta', 1)]:
+for name, count in [('ios-pr-ci', 3), ('ios-live-sensor-e2e', 1)]:
+    text = (root / f'.github/workflows/{name}.yml').read_text()
+    assert text.count('runs-on: xcode-27') == count, name
+    assert text.count('sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer') == count, name
+    assert text.count('scripts/ci/resolve-ios-simulator.sh --verify-toolchain') == count, name
+    assert text.count('-buildVersion 23F77') == (2 if name == 'ios-pr-ci' else 1), name
+    assert '--xcode-26-udid' not in text and 'macos-26' not in text, name
+
+catalog = (root / '.github/workflows/ios-ui-coverage.yml').read_text()
+assert 'runs-on: macos-26' in catalog and 'resolve-ios-simulator.sh --xcode-26-udid' in catalog
+
+for name, count in [('ci', 1), ('testflight-beta', 1)]:
     text = (root / f'.github/workflows/{name}.yml').read_text()
     assert text.count('runs-on: macos-26') == count, name
     assert text.count('XCODE_PATH="/Applications/Xcode_26.6.app"') == count, name
@@ -567,6 +604,7 @@ PY
 test_default_iphone
 test_xcode_version_policy
 test_xcode_build_policy
+test_archive_and_capture_policy
 test_macos_version_policy
 test_app_store_caller_reports_unsupported_host
 test_explicit_ipad_with_quoted_names

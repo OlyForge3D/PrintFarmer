@@ -42,7 +42,7 @@ jobs:
   live-sensor-e2e:
     name: Live sensor E2E (iOS)
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'ios-live-sensor-e2e'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - name: Checkout
@@ -56,25 +56,11 @@ jobs:
       - name: Verify selected SDK
         run: python3 scripts/dotnet-sdk.py verify
 
-      - name: Select Xcode 26.6
+      - name: Select and verify Xcode 27.2
         run: |
-          XCODE_PATH="/Applications/Xcode_26.6.app"
-          if [ ! -d "$XCODE_PATH" ]; then
-            echo "::error::Xcode 26.6 is missing from the macos-26 runner at $XCODE_PATH."
-            exit 1
-          fi
-          sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
-          XCODE_VERSION="$(xcodebuild -version)"
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 26.6" ]; then
-            echo "::error::Expected Xcode 26.6 at $XCODE_PATH, found: $XCODE_VERSION"
-            exit 1
-          fi
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "17F113" ]; then
-            echo "::error::Expected Xcode build 17F113 at $XCODE_PATH, found: $XCODE_VERSION"
-            exit 1
-          fi
-          printf '%s\n' "$XCODE_VERSION"
-          echo "PRINTFARM_SENSOR_E2E_DEVELOPER_DIR=$XCODE_PATH/Contents/Developer" >> "$GITHUB_ENV"
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          scripts/ci/resolve-ios-simulator.sh --verify-toolchain
+          echo "PRINTFARM_SENSOR_E2E_DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
 
       - name: Install approved iOS 26.5 simulator runtime
         timeout-minutes: 30
