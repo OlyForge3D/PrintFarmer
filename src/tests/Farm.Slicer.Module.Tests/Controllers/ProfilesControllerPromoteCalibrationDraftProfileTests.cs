@@ -1,10 +1,7 @@
-﻿using System;
-using System.Linq;
-using System.Reflection;
+﻿using System.Reflection;
 using Farm.Infrastructure.Security;
 using Farm.Slicer.Module.Api.Controllers.Slicing;
 using Farm.Slicer.Module.Api.Filters;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Controllers;
 

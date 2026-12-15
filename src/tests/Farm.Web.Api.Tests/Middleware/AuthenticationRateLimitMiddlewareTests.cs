@@ -6,7 +6,6 @@ using Farm.Web.Api.Tests.TestInfrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Middleware;
 

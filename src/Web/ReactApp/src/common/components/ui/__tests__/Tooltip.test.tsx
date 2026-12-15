@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Button } from '@/common/components/ui';
 import { Tooltip } from '../Tooltip';
 
 describe('Tooltip', () => {
@@ -8,6 +9,7 @@ describe('Tooltip', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -261,6 +263,30 @@ describe('Tooltip', () => {
   });
 
   describe('accessibility (WCAG 1.4.13)', () => {
+    it.each([
+      { coarse: true, touchTarget: true, retained: true },
+      { coarse: false, touchTarget: true, retained: false },
+      { coarse: true, touchTarget: false, retained: false },
+    ])('retains focused touch help only when opted in ($coarse, $touchTarget)', async ({ coarse, touchTarget, retained }) => {
+      const media = window.matchMedia('(any-pointer: coarse)');
+      vi.spyOn(window, 'matchMedia').mockReturnValue({ ...media, matches: coarse });
+      render(
+        <Tooltip content="Exact scan timestamp" touchTarget={touchTarget}>
+          <Button type="button">Scan age</Button>
+        </Tooltip>
+      );
+      const button = screen.getByRole('button', { name: 'Scan age' });
+      fireEvent.pointerDown(button, { pointerType: 'touch' });
+      act(() => button.focus());
+      fireEvent.pointerUp(button, { pointerType: 'touch' });
+      fireEvent.mouseLeave(button.parentElement!);
+      await act(async () => { vi.advanceTimersByTime(200); });
+      if (retained) expect(screen.getByRole('tooltip')).toHaveTextContent('Exact scan timestamp');
+      else expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+      act(() => button.blur());
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+
     it('shows immediately on keyboard focus, ignoring the hover delay', () => {
       render(
         <Tooltip content="Unload filament" delay={500}>

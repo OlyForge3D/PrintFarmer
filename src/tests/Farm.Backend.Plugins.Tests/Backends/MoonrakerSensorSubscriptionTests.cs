@@ -5,7 +5,6 @@ using Farm.Backend.Plugin.Moonraker;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.Moonraker;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Diagnostics;
@@ -14,12 +13,10 @@ using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 
@@ -112,6 +109,112 @@ public sealed class MoonrakerSensorSubscriptionTests : IAsyncDisposable
 
     private Task ProcessMessageAsync(string message) =>
         _service.ProcessJsonRpcMessageAsync(message, Printer, null, _cts.Token);
+
+    [Theory]
+    [InlineData("printing", """{"display_status":{"progress":0.99}}""")]
+    [InlineData("paused", """{"print_stats":{"print_duration":480}}""")]
+    public async Task ProcessStatusUpdateAsync_ActiveJobDeltaWithoutState_PreservesThumbnailInCacheAndBroadcast(
+        string activity, string delta)
+    {
+        _configuration.Body = """
+            {"result":{"size":78123,"modified":1700000000,"thumbnails":[
+                {"width":300,"height":300,"relative_path":".thumbs/calibration-cube-300x300.png"}]}}
+            """;
+        await ProcessStatusAsync($$$"""
+            {"print_stats":{"state":"{{{activity}}}","filename":"calibration-cube.gcode"}}
+            """);
+        string preview = Assert.IsType<string>(_cached[^1].CurrentJobThumbnailUrl);
+        _cached.Clear();
+        _broadcasts.Clear();
+
+        await ProcessStatusAsync(delta);
+
+        PrinterStatusDto cached = Assert.Single(_cached);
+        PrinterStatusUpdate broadcast = Assert.IsType<PrinterStatusUpdate>(Assert.Single(_broadcasts));
+        Assert.Equal(preview, cached.CurrentJobThumbnailUrl);
+        Assert.Equal(preview, broadcast.CurrentJobThumbnailUrl);
+        Assert.Single(_configuration.Requests, r => r.Path.StartsWith("/server/files/metadata?", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"print_stats":{"filename":"no-preview.gcode"}}""")]
+    [InlineData("""{"print_stats":{"filename":""}}""")]
+    [InlineData("""{"print_stats":{"state":"complete"}}""")]
+    public async Task ProcessStatusUpdateAsync_JobEndsOrFileChanges_DiscardsPreviousThumbnail(string delta)
+    {
+        _configuration.Body = """{"result":{"thumbnails":[{"width":300,"height":300,"relative_path":".thumbs/first.png"}]}}""";
+        await ProcessStatusAsync("""{"print_stats":{"state":"printing","filename":"first.gcode","start_time":123}}""");
+        Assert.NotNull(_cached[^1].CurrentJobThumbnailUrl);
+
+        _configuration.Body = """{"result":{"thumbnails":[]}}""";
+        await ProcessStatusAsync(delta);
+
+        Assert.Null(_cached[^1].ThumbnailCacheIdentity);
+        Assert.Null(_cached[^1].ThumbnailUrl);
+        Assert.Null(_cached[^1].CurrentJobThumbnailUrl);
+        Assert.Null(Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]).CurrentJobThumbnailUrl);
+    }
+
+    [Fact]
+    public async Task ProcessStatusUpdateAsync_StalledThumbnailMetadata_KeepsPreviewAndPublishesNextProgress()
+    {
+        await ProcessStatusAsync("""{"print_stats":{"filename":"cube.gcode"}}""");
+        CancellationToken metadataToken = default;
+        _configuration.Respond = async (_, token) =>
+        {
+            metadataToken = token;
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException("Expected the metadata request to time out.");
+        };
+        _cts.CancelAfter(TimeSpan.FromSeconds(10));
+        using JsonDocument active = JsonDocument.Parse("""{"print_stats":{"state":"printing"}}""");
+        await _service.ProcessStatusUpdateAsync(
+            active.RootElement, _printerId, "http://sensor.invalid", null, null,
+            "http://sensor.invalid/server/files/gcodes/.thumbs/cube.png", null, _cts.Token);
+
+        Assert.True(metadataToken.IsCancellationRequested);
+        Assert.False(_cts.IsCancellationRequested);
+        string preview = Assert.IsType<string>(_cached[^1].CurrentJobThumbnailUrl);
+        await ProcessStatusAsync("""{"display_status":{"progress":0.75}}""");
+
+        PrinterStatusUpdate broadcast = Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]);
+        Assert.Equal(75, broadcast.Progress);
+        Assert.Equal(preview, broadcast.CurrentJobThumbnailUrl);
+        Assert.Equal(preview, _cached[^1].CurrentJobThumbnailUrl);
+        Assert.Single(_configuration.Requests, r => r.Path.StartsWith("/server/files/metadata?", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ProcessStatusUpdateAsync_CallerCancelsThumbnailRefresh_PropagatesCancellation()
+    {
+        _configuration.Respond = (_, token) =>
+        {
+            _cts.Cancel();
+            return Task.FromCanceled<HttpResponseMessage>(token);
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ProcessStatusAsync("""{"print_stats":{"state":"printing","filename":"cube.gcode"}}"""));
+        Assert.Empty(_broadcasts);
+    }
+
+    [Fact]
+    public async Task SendOfflineStatusAsync_AfterObservedOnline_PublishesSameOutageAsReplayAndFleet()
+    {
+        await _service.SendOfflineStatusAsync(_printerId, Printer.Name, "Initially offline", _cts.Token);
+        Assert.Null(Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]).LastDisconnectedUtc);
+        Assert.Null(_cached[^1].LastDisconnectedUtc);
+
+        await ProcessStatusAsync("""{"webhooks":{"state":"ready"},"print_stats":{"state":"standby"}}""");
+        Assert.True(_cached[^1].IsOnline);
+        await _service.SendOfflineStatusAsync(_printerId, Printer.Name, "Connection lost", _cts.Token);
+
+        DateTime disconnected = Assert.IsType<DateTime>(_service.GetConnectionHealth()[_printerId].LastDisconnectedUtc);
+        Assert.Equal(disconnected, Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]).LastDisconnectedUtc);
+        Assert.Equal(disconnected, _cached[^1].LastDisconnectedUtc);
+        await _service.SendOfflineStatusAsync(_printerId, Printer.Name, "Still offline", _cts.Token);
+        Assert.Equal(disconnected, Assert.IsType<PrinterStatusUpdate>(_broadcasts[^1]).LastDisconnectedUtc);
+    }
 
     private static Dictionary<string, PrinterSensorDto> ById(IReadOnlyList<PrinterSensorDto> sensors) =>
         sensors.ToDictionary(s => s.Id, StringComparer.Ordinal);
@@ -471,6 +574,60 @@ public sealed class MoonrakerSensorSubscriptionTests : IAsyncDisposable
         PrinterStatusUpdate update = _broadcasts.OfType<PrinterStatusUpdate>().Last();
         Assert.Equal(speed, update.SpeedFactorPercent);
         Assert.Equal(flow, update.FlowFactorPercent);
+    }
+
+    [Fact]
+    public async Task ProcessJsonRpcMessageAsync_SteadySubscribedHeaters_AdvancesDisplayButNotSafetyEvidence()
+    {
+        _configuration.Body = HeaterSettings;
+        await InitializeHeatersAsync();
+        string printing = HeaterSubscriptionStatus.Replace("standby", "printing", StringComparison.Ordinal);
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","id":101,"result":{"eventtime":100,"status":""" + printing + "}}");
+        PrinterStatusDto before = _cached[^1];
+        var initial = ById(before.Sensors);
+
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","method":"notify_status_update","params":[{"toolhead":{"position":[1,2,3,0]}},105]}""");
+
+        PrinterStatusDto after = _cached[^1];
+        PrinterStatusUpdate update = _broadcasts.OfType<PrinterStatusUpdate>().Last();
+        var sensors = ById(after.Sensors);
+        foreach (string id in new[] { "extruder", "extruder1", "extruder2", "extruder3", "heater_bed" })
+        {
+            sensors[id].Readings.Should().BeEquivalentTo(initial[id].Readings);
+            Assert.True(sensors[id].LastUpdated > initial[id].LastUpdated, id);
+        }
+
+        Assert.Equal(initial["fan"].LastUpdated, sensors["fan"].LastUpdated);
+        Assert.Equal(sensors["extruder2"].LastUpdated, after.HotendObservedAtUtc);
+        Assert.Equal(sensors["heater_bed"].LastUpdated, after.BedObservedAtUtc);
+        Assert.Equal(after.HotendObservedAtUtc, update.HotendObservedAtUtc);
+        Assert.Equal(after.BedObservedAtUtc, update.BedObservedAtUtc);
+        update.Sensors.Should().BeEquivalentTo(after.Sensors);
+        Assert.Equal(before.SafetyTelemetry!.MeasuredHotendTemperatureC, after.SafetyTelemetry!.MeasuredHotendTemperatureC);
+        Assert.Equal(before.SafetyTelemetry.TargetHotendTemperatureC, after.SafetyTelemetry.TargetHotendTemperatureC);
+
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","method":"notify_status_update","params":[{"fan":{"speed":0.7}},105]}""");
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","method":"notify_status_update","params":[{"toolhead":{"position":[0,2,3,0]}},99]}""");
+        Assert.Equal(after.HotendObservedAtUtc, _cached[^1].HotendObservedAtUtc);
+        Assert.Equal(after.BedObservedAtUtc, _cached[^1].BedObservedAtUtc);
+    }
+
+    [Fact]
+    public async Task ProcessJsonRpcMessageAsync_PartialReconnect_DoesNotConfirmPreDisconnectTemperatures()
+    {
+        _configuration.Body = HeaterSettings;
+        await InitializeHeatersAsync();
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","id":101,"result":{"eventtime":100,"status":""" + HeaterSubscriptionStatus + "}}");
+        Assert.NotNull(_cached[^1].HotendObservedAtUtc);
+        await ProcessMessageAsync("""{"method":"notify_klippy_disconnected"}""");
+        await InitializeHeatersAsync();
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","id":101,"result":{"eventtime":1,"status":{"webhooks":{"state":"ready"},"toolhead":{"extruder":"extruder2"},"extruder2":{"target":0}}}}""");
+        await ProcessMessageAsync("""{"jsonrpc":"2.0","method":"notify_status_update","params":[{"fan":{"speed":0.7}},10]}""");
+
+        Assert.Null(_cached[^1].HotendObservedAtUtc);
+        Assert.Null(_cached[^1].HotendTemp);
+        Assert.DoesNotContain(ById(_cached[^1].Sensors)["extruder2"].Readings, r => r.Quantity == PrinterSensorQuantity.Temperature);
+        Assert.False(ById(_cached[^1].Sensors)["heater_bed"].Available);
     }
 
     [Fact]

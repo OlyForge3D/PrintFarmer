@@ -265,7 +265,7 @@ export function CameraManagementPanel({ onCamerasChanged }: CameraManagementPane
 
             <div>
               <label htmlFor="streamUrl" className="block text-sm font-medium text-pf-text-primary">
-                Stream URL (MJPEG/HLS)
+                Stream URL (MJPEG/HLS/RTSP)
               </label>
               <input
                 id="streamUrl"
@@ -276,7 +276,7 @@ export function CameraManagementPanel({ onCamerasChanged }: CameraManagementPane
                 className="mt-1 block w-full rounded-md shadow-xs py-2 px-3 focus:outline-hidden bg-pf-bg-0 text-pf-text-primary border border-pf-border"
               />
               <p className="mt-1 text-xs text-pf-text-tertiary">
-                MJPEG or HLS stream URL. For RTSP cameras, use a transcoding service like go2rtc.
+                MJPEG or HLS stream URL, or an RTSP URL when the go2rtc relay is enabled.
               </p>
             </div>
 

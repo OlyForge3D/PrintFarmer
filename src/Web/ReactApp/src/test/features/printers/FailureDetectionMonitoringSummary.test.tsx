@@ -248,11 +248,8 @@ describe('FailureDetectionMonitoringSummary', () => {
     expect(screen.getByText('Idle')).toBeInTheDocument();
   });
 
-  // Card-level visibility: both CompactPrinterCard and DetailedPrinterCard
-  // only mount this component when the printer is actively printing or paused.
-  // The header badge remains the sole failure-detection indicator at rest.
-  describe('card-level visibility contract', () => {
-    it('renders nothing when not enabled, no status, and no events (card omits mount)', () => {
+  describe('monitoring summary visibility', () => {
+    it('renders nothing when not enabled, with no status or events', () => {
       const { container } = render(
         <FailureDetectionMonitoringSummary
           enabled={false}

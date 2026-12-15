@@ -1,0 +1,68 @@
+# Camera Streams
+
+## Stream and snapshot URLs
+
+| Field | Accepted schemes |
+|---|---|
+| Stream URL | `http`, `https`, `rtsp` |
+| Snapshot URL | `http`, `https` |
+
+Browsers cannot play RTSP. An RTSP stream is therefore carried by the optional
+[go2rtc](https://github.com/AlexxIT/go2rtc) relay, and the camera preview shows the
+frames the relay serves (a refreshed JPEG, not continuous video).
+
+## Prusa Buddy camera
+
+Setting a printer's **Buddy camera IP** creates (or updates) a camera whose stream URL is
+`rtsp://<host>:554/live`. The path is exactly `/live`: the firmware does not answer `/live/`.
+IPv6 hosts are bracketed. Saving the printer again rewrites a stale `/live/` URL.
+
+Saving the printer never fails because of the relay. When the relay is enabled, the Buddy stream is
+registered with it and the camera gets the relay's snapshot URL. When it is disabled or unreachable,
+the camera is still saved (its RTSP health check works without the relay) but has no relay snapshot:
+changing the host clears a snapshot URL the relay supplied earlier, and the preview stays empty until
+the relay is available and the printer is saved again.
+
+## RTSP relay (go2rtc)
+
+Enable the sidecar with `--include-go2rtc` (or `DEPLOY_GO2RTC=yes`), which also sets
+`PFARM__Go2Rtc__Enabled=true` and `PFARM__Go2Rtc__BaseUrl=http://go2rtc:1984`.
+
+When a camera is saved with an RTSP stream URL, PrintFarmer registers it with go2rtc under the
+camera id and, if no snapshot URL was given, uses the relay's snapshot URL for the preview.
+
+- With the relay disabled, a **new or changed** RTSP stream URL on the camera editor or camera API is
+  rejected with an error on the Stream URL field. An existing RTSP camera stays editable.
+- If the relay cannot register a new or changed stream (unreachable, or the address is not allowed
+  for probing: loopback, link-local and `0.0.0.0/8`), the save is rejected the same way. The probe check
+  is best effort: it does not resolve DNS names.
+- The relay is changed only after other checks pass. If saving then fails, PrintFarmer attempts to
+  restore the previous relay state and logs a warning if it cannot confirm the rollback.
+- Replacing an RTSP stream with an HTTP(S) one removes it from the relay and clears the snapshot URL
+  the relay had supplied. If go2rtc cannot confirm a removal (including when the camera is deleted),
+  PrintFarmer logs a warning and carries on; the source may then stay registered until go2rtc restarts.
+  Cleanup is attempted even when the relay is disabled, if its address is still configured.
+- Registrations live in go2rtc's memory only. After go2rtc restarts, save the camera again (or the
+  printer, for a Buddy camera) to register its stream again.
+- The relay's preview refresh is a snapshot refresh; it is not a continuous video stream.
+
+## Security and deployment assumptions
+
+PrintFarmer is meant to run on a trusted internal network. Do not read that as "the relay is private":
+
+- The camera's RTSP URL, including any `user:password@`, is sent to go2rtc and is held in its
+  memory. go2rtc's API has no authentication in the shipped compose file and lists every
+  registered source, so anyone who can reach it can read those credentials.
+- The shipped compose file therefore publishes go2rtc's ports on `127.0.0.1` only.
+  PrintFarmer reaches it over the compose network. Set `GO2RTC_BIND_ADDRESS=0.0.0.0` only on a
+  network where every reachable client may see the credentials.
+- PrintFarmer never logs or returns these credentials: the stream URL is redacted from its logs, the
+  `go2rtc` HTTP client's request logging is removed, and the `src` query of the registration request is
+  stripped from traces. go2rtc itself may log the source URL when a camera connection fails.
+- go2rtc connects to the camera directly. PrintFarmer's egress guard applies to the snapshot it
+  proxies to browsers, not to the relay-to-camera connection; any user allowed to manage cameras can
+  point the relay at any address that passes the probe check above, including private LAN hosts.
+- go2rtc treats an RTSP source whose path equals an existing stream name as an alias of that stream.
+  A user allowed to manage cameras who knows another camera's id could register a source such as
+  `rtsp://host/<camera id>` and read or replace that camera's relay stream. Camera ids are random GUIDs,
+  but the camera API returns them to anyone who can list cameras.

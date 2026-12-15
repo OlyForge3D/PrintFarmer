@@ -17,7 +17,7 @@ namespace Farm.Migrations.PostgreSQL.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -406,6 +406,12 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<DateTime?>("CapturedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("ConfirmedAfterPrintJobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("ConfirmsPrinterBedClear")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -482,6 +488,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
 
                     b.HasIndex("State")
                         .HasDatabaseName("IX_BedClearEvaluations_State");
+
+                    b.HasIndex("PrinterId", "ConfirmsPrinterBedClear", "AcknowledgedAtUtc")
+                        .HasDatabaseName("IX_BedClearEvaluations_PrinterConfirmation");
 
                     b.HasIndex("PrinterId", "CameraId", "BedTypeId", "IsActiveReference", "GroundTruth")
                         .HasDatabaseName("IX_BedClearEvaluations_ReferenceScope");
@@ -6061,9 +6070,6 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<string>("CurrentMaterial")
                         .HasColumnType("text");
 
-                    b.Property<int?>("CurrentSpoolId")
-                        .HasColumnType("integer");
-
                     b.Property<DateTime?>("DateAcquired")
                         .HasColumnType("timestamp with time zone");
 
@@ -7329,6 +7335,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                 {
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("CatalogUpdateKeptValuesJson")
+                        .HasColumnType("text");
 
                     b.Property<DateTime>("LastCapabilityUpdate")
                         .HasColumnType("timestamp with time zone");
@@ -8610,6 +8619,20 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                         .IsUnique();
 
                     b.ToTable("UserBalances");
+                });
+
+            modelBuilder.Entity("Farm.Infrastructure.Domain.UserPageTourView", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TourId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("UserId", "TourId");
+
+                    b.ToTable("UserPageTourViews");
                 });
 
             modelBuilder.Entity("Farm.Infrastructure.Domain.UserPasskeyCredential", b =>
@@ -10472,6 +10495,17 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                 });
 
             modelBuilder.Entity("Farm.Infrastructure.Domain.UserBalance", b =>
+                {
+                    b.HasOne("Farm.Infrastructure.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Farm.Infrastructure.Domain.UserPageTourView", b =>
                 {
                     b.HasOne("Farm.Infrastructure.Domain.User", "User")
                         .WithMany()

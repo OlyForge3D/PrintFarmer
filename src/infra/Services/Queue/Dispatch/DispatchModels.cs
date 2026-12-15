@@ -33,7 +33,23 @@ public record DispatchScore(
     double TotalScore,
     Dictionary<string, FactorScore> ScoreBreakdown,
     bool Eliminated,
-    List<string> EliminationReasons);
+    List<string> EliminationReasons)
+{
+    /// <summary>
+    /// Weighted score excluding advisory material, loaded-spool and material-driven hardware
+    /// factors. Null when the producer did not compute it (falls back to <see cref="TotalScore"/>).
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double? EligibilityScore { get; init; }
+
+    /// <summary>
+    /// Score compared against <c>DispatchSettings.MinimumScoreThreshold</c>. Material and
+    /// spool factors still rank printers through <see cref="TotalScore"/> but never decide
+    /// eligibility (issue #3947).
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double ThresholdScore => EligibilityScore ?? TotalScore;
+}
 
 /// <summary>
 /// Dispatch scores with the watermark captured before their required observations.

@@ -1,12 +1,7 @@
 ﻿using System.Diagnostics;
 using System.Text;
-using Farm.Infrastructure.Domain;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Tests.TestInfrastructure;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Xunit;
 using Xunit.Abstractions;
 
 namespace Farm.Slicer.Module.Tests.Data;

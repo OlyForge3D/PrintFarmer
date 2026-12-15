@@ -1,10 +1,7 @@
 ﻿using System.Diagnostics;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Infrastructure.Telemetry;
 using Farm.Web.Api.Middleware;
 using Microsoft.AspNetCore.Http;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Middleware;
 

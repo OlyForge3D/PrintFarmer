@@ -11,6 +11,7 @@ import { Modal } from '@/common/components/modals/Modal';
 import { useManufacturers, useModels } from '@/common/hooks/useApi';
 import { isApiError, getErrorMessage } from '@/common/utils/apiErrors';
 import { useAuth } from '@/features/auth/hooks/useAuth';
+import { usePrinterControlsMode } from '@/features/printers/hooks/use-printer-controls-mode';
 import { cameraService } from '@/services/cameraService';
 import { ManualCameraEntries } from '@/features/printers/components/ManualCameraEntries';
 import {
@@ -133,6 +134,10 @@ function AddPrinterModalContent({
   const [error, setError] = useState<string>('');
   const [validationErrors, setValidationErrors] = useState<Record<string, string[]>>({});
   const { hasPermission } = useAuth();
+  const showHints = usePrinterControlsMode().mode === 'guided';
+  const costId = React.useId();
+  const wattageDescription = `${costId}-wattage`;
+  const hourlyRateDescription = `${costId}-hourly-rate`;
   const canAddCameras = hasPermission('cameras', 'admin');
   const [manualCameras, setManualCameras] = useState<ManualCameraDraft[]>([]);
   const [manualCameraErrors, setManualCameraErrors] = useState<Record<string, ManualCameraDraftErrors>>({});
@@ -706,7 +711,9 @@ function AddPrinterModalContent({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <FormField
                   label="Wattage (W)"
-                  helper="Power consumption in watts. Leave blank to use model default or global setting."
+                  helperId={wattageDescription}
+                  errorId={wattageDescription}
+                  helper={showHints && 'Power consumption in watts. Leave blank to use model default or global setting.'}
                   error={validationErrors.wattage?.[0]}
                 >
                   <Input
@@ -717,11 +724,14 @@ function AddPrinterModalContent({
                     min={0}
                     step={1}
                     aria-label="Wattage"
+                    aria-describedby={showHints || validationErrors.wattage?.[0] ? wattageDescription : undefined}
                   />
                 </FormField>
                 <FormField
                   label="Machine Hourly Rate ($)"
-                  helper="Hourly operating cost. Leave blank to use the global default."
+                  helperId={hourlyRateDescription}
+                  errorId={hourlyRateDescription}
+                  helper={showHints && 'Hourly operating cost. Leave blank to use the global default.'}
                   error={validationErrors.machineHourlyRate?.[0]}
                 >
                   <Input
@@ -732,6 +742,7 @@ function AddPrinterModalContent({
                     min={0}
                     step={0.01}
                     aria-label="Machine hourly rate"
+                    aria-describedby={showHints || validationErrors.machineHourlyRate?.[0] ? hourlyRateDescription : undefined}
                   />
                 </FormField>
               </div>

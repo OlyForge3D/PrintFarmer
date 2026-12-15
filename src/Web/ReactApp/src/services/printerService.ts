@@ -17,6 +17,7 @@ import type {
   PrinterFileDto,
   PrinterVersionInfo,
   PrintJobObjectListDto,
+  ExcludePrintJobObjectRequest,
   PrintJobStatusDto,
   SpoolmanSpool,
   StartDiscoveryRequest,
@@ -206,8 +207,8 @@ export const printerService = {
     return apiClient.getPrintJobObjects(printerId);
   },
 
-  async excludePrintJobObject(printerId: string, name: string): Promise<CommandResult> {
-    return apiClient.excludePrintJobObject(printerId, name);
+  async excludePrintJobObject(printerId: string, request: ExcludePrintJobObjectRequest | string): Promise<CommandResult> {
+    return apiClient.excludePrintJobObject(printerId, request);
   },
 
   // ── Filament ──────────────────────────────────────────────────────────

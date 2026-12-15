@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-
-namespace Farm.Infrastructure.Domain;
+﻿namespace Farm.Infrastructure.Domain;
 
 /// <summary>
 /// Defines which print-job states physically reserve a printer.

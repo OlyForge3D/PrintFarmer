@@ -1,8 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.Diagnostics.CodeAnalysis;
-using System.Text.Json.Serialization;
-using Farm.Infrastructure.Annotations;
-using Farm.Infrastructure.Domain;
+﻿using System.Text.Json.Serialization;
 using Farm.Infrastructure.Services.Printers;
 
 namespace Farm.Infrastructure;
@@ -43,7 +39,10 @@ public record PrinterStatusDto(
     double? LiveZOffsetMm = null,
     string? ActiveExtruderId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? SpeedFactorPercent = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
+    DateTime? LastDisconnectedUtc = null,
+    DateTime? HotendObservedAtUtc = null,
+    DateTime? BedObservedAtUtc = null)
 {
     /// <summary>Unnormalized backend activity evidence for metadata-scan gating.</summary>
     [JsonIgnore]
@@ -52,6 +51,16 @@ public record PrinterStatusDto(
     /// <summary>Producer evidence captured before a live backend observation, never on cache replay.</summary>
     [JsonIgnore]
     public DateTime? ObservationStartedAtUtc { get; init; }
+
+    /// <summary>
+    /// Wall-clock seconds the active job had been running when the backend reported it, including
+    /// pauses and pre-print heating, measured as of <see cref="ObservationStartedAtUtc"/> or later.
+    /// Adapters populate this only from a backend metric verified to have those semantics; a metric
+    /// that excludes pause time would make an older job look newer and must leave this null.
+    /// Queue reconciliation uses it to prove an active same-name job started after a dispatch claim.
+    /// </summary>
+    [JsonIgnore]
+    public double? ActiveJobElapsedSeconds { get; init; }
 
     /// <summary>
     /// Backend-neutral sensors and fans (issue #3406), bounded and deduplicated by

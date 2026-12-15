@@ -151,23 +151,26 @@ public sealed class EmulatedPrinterState
 
     public double HotendFanRpm { get; set; }
 
-    public IReadOnlyList<PrinterSensorDto> GetSensors(double hotendTemp, double bedTemp)
+    public IReadOnlyList<PrinterSensorDto> GetSensors(double hotendTemp, double bedTemp, DateTime? observedAtUtc = null)
     {
         bool printing = State is EmulatorPrinterState.Printing or EmulatorPrinterState.Paused;
         IReadOnlyList<PrinterSensorDto> sensors = PrinterSensorNormalizer.Normalize(
         [
             new PrinterSensorDto("nozzle", "Nozzle", PrinterSensorKind.Nozzle)
             {
+                LastUpdated = observedAtUtc,
                 Readings = [Reading(PrinterSensorQuantity.Temperature, hotendTemp, PrinterSensorUnit.Celsius),
                     Reading(PrinterSensorQuantity.TargetTemperature, printing ? TargetHotendTemp : 0, PrinterSensorUnit.Celsius)],
             },
             new PrinterSensorDto("bed", "Bed", PrinterSensorKind.Bed)
             {
+                LastUpdated = observedAtUtc,
                 Readings = [Reading(PrinterSensorQuantity.Temperature, bedTemp, PrinterSensorUnit.Celsius),
                     Reading(PrinterSensorQuantity.TargetTemperature, printing ? TargetBedTemp : 0, PrinterSensorUnit.Celsius)],
             },
             new PrinterSensorDto("chamber", "Chamber", PrinterSensorKind.Chamber)
             {
+                LastUpdated = observedAtUtc,
                 Readings = [Reading(PrinterSensorQuantity.Temperature, ChamberTemp, PrinterSensorUnit.Celsius),
                     Reading(PrinterSensorQuantity.TargetTemperature, ChamberTarget, PrinterSensorUnit.Celsius)],
                 Writable = [new(PrinterSensorQuantity.TargetTemperature, 0, 60, 1, PrinterSensorUnit.Celsius)],

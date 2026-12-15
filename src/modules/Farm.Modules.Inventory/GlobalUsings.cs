@@ -5,6 +5,5 @@
 // moved inventory controllers actually need.
 global using Farm.Infrastructure;
 global using Farm.Infrastructure.Dtos;
-global using Farm.Settings;
 global using Microsoft.AspNetCore.Http;
 global using Microsoft.Extensions.Logging;

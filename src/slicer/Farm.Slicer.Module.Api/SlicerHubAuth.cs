@@ -1,6 +1,4 @@
-﻿using Microsoft.AspNetCore.Http;
-
-namespace Farm.Slicer.Module.Api;
+﻿namespace Farm.Slicer.Module.Api;
 
 /// <summary>
 /// Helpers for authenticating SignalR hub connections served by the slicer host.

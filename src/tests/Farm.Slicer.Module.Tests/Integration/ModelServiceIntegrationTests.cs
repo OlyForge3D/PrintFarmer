@@ -1,12 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Services.StorageManagement;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
+﻿using Farm.Infrastructure.Services.StorageManagement;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -14,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Integration;
 

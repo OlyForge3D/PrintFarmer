@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure.Contracts.Printers.Sdcp;
-using Farm.Infrastructure.Discovery;
+﻿using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 

@@ -1,6 +1,5 @@
 ﻿using System.Net;
 using Farm.Infrastructure.Services.RateLimiting;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Web.Api.Middleware;
 

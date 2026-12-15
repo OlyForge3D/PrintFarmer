@@ -222,7 +222,7 @@ class EventTests(unittest.TestCase):
         matrix = workflow.split("  xcui-shards:\n", 1)[1].split("    defaults:", 1)[0]
         self.assertIn("needs: [select, test]", matrix)
         self.assertIn(
-            "if: ${{ !cancelled() && needs.test.result == 'success' && "
+            "if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.test.result == 'success' && "
             "needs.select.outputs.should_run != 'false' }}",
             matrix,
         )
@@ -257,9 +257,8 @@ class EventTests(unittest.TestCase):
         shared = [
             "PrintFarmerUITests/LoginFlowUITests",
             "PrintFarmerUITests/OperatorShellUITests",
+            "PrintFarmerUITests/ScanSpoolLifecycleUITests",
             "PrintFarmerUITests/ScanStationUITests",
-            "PrintFarmerUITests/HarvestUITests",
-            "PrintFarmerUITests/PartsInventoryUITests",
             "PrintFarmerUITests/PrinterListUITests",
             "PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter",
             "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset",
@@ -268,6 +267,8 @@ class EventTests(unittest.TestCase):
             "PrintFarmerUITests/ColdOfflineShellUITests",
             "PrintFarmerUITests/UIWaitBudgetTests",
             "PrintFarmerUITests/PrinterDetailHeaderUITests",
+            "PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests",
+            "PrintFarmerUITests/SheetLifecycleInteractionUITests",
         ]
         self.assertEqual(Counter(selectors_by_family["iPhone"]), Counter(shared))
         self.assertEqual(
@@ -282,10 +283,19 @@ class EventTests(unittest.TestCase):
             login_step,
         )
         self.assertIn("test-without-building", login_step)
+        lifecycle_step = workflow.split("      - name: Run scan lifecycle XCUI\n", 1)[1]
+        lifecycle_step = lifecycle_step.split("\n      - name:", 1)[0]
+        self.assertIn("if: matrix.shard == 2", lifecycle_step)
+        self.assertIn(
+            "-only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests",
+            lifecycle_step,
+        )
+        self.assertIn("timeout-minutes: 25", lifecycle_step)
         shard_step = workflow.split("      - name: Run XCUI shard\n", 1)[1]
         shard_step = shard_step.split("\n      - name:", 1)[0]
         self.assertIn(
-            "if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure') }}",
+            "if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' "
+            "|| steps.scan-lifecycle.conclusion == 'failure') }}",
             shard_step,
         )
         self.assertIn(
@@ -304,6 +314,15 @@ class EventTests(unittest.TestCase):
                         "PrintFarmerUITests/OperatorShellUITests",
                     ],
                 )
+
+        for key in ("iphone-2", "ipad-2"):
+            self.assertEqual(
+                selectors_by_shard[key],
+                [
+                    "PrintFarmerUITests/ScanSpoolLifecycleUITests",
+                    "PrintFarmerUITests/ScanStationUITests",
+                ],
+            )
 
         declarations = set()
         sources_by_suite = {}
@@ -915,6 +934,23 @@ class RunnerTests(unittest.TestCase):
                 0,
             ),
             (
+                "Run scan lifecycle XCUI",
+                "ipad-2",
+                "build-ipad-2/ScanLifecycle",
+                "-only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests",
+                "failed",
+                65,
+            ),
+            (
+                "Run XCUI shard",
+                "ipad-2",
+                "build-ipad-2/XCUIShard",
+                "-only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests "
+                "-only-testing:PrintFarmerUITests/ScanStationUITests",
+                "success",
+                0,
+            ),
+            (
                 "Run XCUI shard",
                 "iphone-4",
                 "build-iphone-4/XCUIShard",
@@ -985,9 +1021,9 @@ class RunnerTests(unittest.TestCase):
                         [arg for arg in args if arg.startswith("-only-testing:")],
                         expected_selectors,
                     )
-                if key is not None and key.endswith("-1") and step == "Run XCUI shard":
+                if key is not None and key.endswith(("-1", "-2")) and step == "Run XCUI shard":
                     self.assertNotIn(
-                        "-only-testing:PrintFarmerUITests/LoginFlowUITests",
+                        expected_selectors[0],
                         args,
                     )
                     expected_selectors = expected_selectors[1:]

@@ -135,6 +135,74 @@ admission, permissions, firmware limits, concurrent-command coordination, or
 emergency-stop behavior. Existing clients may ignore the additional response
 property; no mobile implementation change is required.
 
+## Page Tour Claims
+
+`POST /api/settings/user/tours/{tourId}/claim` (authenticated, no request body)
+records that the current account has been presented a page tour. `tourId` must
+be one of the case-sensitive values `dashboard`, `printers`, `print-queue` or
+`settings`; anything else returns `400` with `{ "message": "Unknown page tour." }`.
+
+The response is `{ "tourId": "printers", "claimed": true }` only for the request
+that creates the record. Every later or concurrent request for the same account
+and tour returns `claimed: false`, so the first claim wins across devices. The
+web client claims before auto-opening a tour in Guided mode and opens it only on
+`claimed: true`; replaying a tour never calls this endpoint. The server stores
+only the user and tour identifiers, without timestamps, and deletes them with
+the account.
+
+## Active print controls
+
+`POST /api/printers/{id}/pause`, `/resume`, `/cancel`, `/emergency-stop`
+and its alias `/stop` target the selected printer directly. Sign-in and
+printer visibility are required, including for Out of Service printers.
+Interactive users need no additional role, queue grant or Submit access.
+API keys retain their route scopes. Desktop exchange tokens also require
+Submit access for the key owner or an active farm-admin role in the database,
+including for bulk cancel. A hidden or missing printer returns `404`.
+
+The backend gets one request with a 20-second deadline. A `200` command
+result such as `{ "success": true, "message": "Workshop: cancellation accepted; physical completion is not confirmed." }`
+reports acceptance, not a physical observation. `502` indicates rejection;
+`503`, a timeout or a lost response means the action may have happened.
+This includes a failure to record the result after sending the command.
+Check the printer before retrying. Never replay on reconnect.
+
+If the backend accepts Cancel or Abort while a Start is still in flight,
+`200` and `success: true` still acknowledge the request. The additional
+`warningCode: "start_in_progress"` distinguishes this race from ordinary
+acceptance. Single-control responses include `printerName` on this warning.
+Show the named warning, for example: "Workshop accepted Cancel,
+but a print may still start. Check the printer." The job remains assigned
+until observation resolves the outcome. Bulk cancel counts the acceptance
+and includes `itemId`, `warningCode` and `message` in `warnings` for that item.
+
+The same delivery rules apply to active `POST /api/job-queue/{id}/cancel`
+and `/abort-print`, `POST /api/job-queue-analytics/jobs/{id}/pause` and
+`/resume`, and `DELETE /api/job-queue-analytics/jobs/{id}`. A fresh action
+from an old print page can affect the **current print on that printer**.
+For job controls, the `200`, `502` and `503` outcomes identify the targeted
+printer in `printerName`. Use that name, never a cached assignment. For
+missing or unusable names, lost responses and access denials, use "the
+printer". A hidden target is not identified.
+Single job results include `jobId`, `success`, `message`, `status` and `code`
+(`accepted`, `rejected` or `unknown` for a backend response). Bulk cancel
+reports per-item failures. Abort returns the matching job to the queue;
+Cancel does not.
+
+For a waiting job, send `X-Queue-Only: true` and the reviewed `If-Match`
+with `POST /api/job-queue/{id}/cancel`. This edit cannot send a hardware
+command even if the job starts in the meantime. Queue permission, resource
+access and revision checks still apply.
+
+## Live printer access
+
+Signed-in sessions need printer-group **View**, not Submit or `queue:start`,
+for [live printer controls](PERMISSION_MODEL.md#live-printer-controls).
+Hidden printers return `404`. Desktop API-key exchange tokens still need
+`QueueStart`; a read-only key receives `403`. Device capabilities, validation
+and command coordination still apply. Starting prints and changing settings
+retain their existing permissions.
+
 ## Direct Manual Motion
 
 Use `POST /api/printers/{id}/home`, `/homexy`, `/homez`, `/move`, or `/moveto`
@@ -173,18 +241,15 @@ fields and jog buttons require affirmative homing telemetry for the selected
 axis. Unknown, malformed, or missing homing telemetry disables movement; known
 X/Y homing does not enable Z. Neither position coordinates nor Home acceptance
 prove homing. Home itself remains available when the native endpoint supports
-it, even before axes are homed. Offline/disabled printers, missing queue/start
-permission, unsupported or unresolved movement capabilities, and a pending
+it, even before axes are homed. Offline/disabled printers,
+unsupported or unresolved movement capabilities, and a pending
 command also disable entry. Escape and mode changes discard drafts.
 Enter followed by blur never repeats a move. Submitted fields clear, so another
 relative move requires a deliberate new edit; commands are never replayed.
 
-Emergency Stop targets the selected printer even if manual motion has finished
-and new work has started. Existing active-print lifecycle handling remains.
-The direct-fence fallback authenticates printer access, sends once with a
-20-second bound, and leaves every owner's fence unchanged without tracking.
-Acceptance does not prove stationarity; failure or timeout means an unknown
-physical outcome. Inspect the printer; never automatically retry.
+[Emergency Stop](#active-print-controls) targets the selected printer even
+if manual motion has finished and new work has started. It does not release
+the manual motion owner's fence.
 
 **Removed contract:** every `/api/printers/{id}/control-operations` admission,
 receipt, current-state, and recovery route returns `404`. Printer DTOs no longer
@@ -201,9 +266,10 @@ See [direct-motion coordination and upgrades](JOB_QUEUE_ARCHITECTURE.md#direct-m
 `POST /api/printers/{id}/fan` accepts `{"speedPercent": 0}` through
 `{"speedPercent": 100}`. `POST /api/printers/{id}/z-offset/adjust` accepts a
 non-zero `offsetMm` from `-0.2` through `0.2`. Both use the existing
-`CommandResult` response, require `Queue.Start` permission and printer Submit
-access, and are capability-gated. The Z-offset command is transient;
-it does not save firmware configuration.
+`CommandResult` response and require live printer access and backend support.
+Adjustment is transient. Saving via `POST /api/printers/{id}/z-offset` still
+requires `queue:start` even for a database-only save. Firmware saves also
+require printer Submit access.
 
 Check `supportsFanControl` or `supportsZOffsetAdjustment` before enabling each
 control. Readback flags describe telemetry, not permission to send a command;
@@ -247,8 +313,8 @@ machine. Klipper accepts positive percentages without an upper bound. Readback
 may legitimately exceed the application's write range after an external change;
 do not clamp it or infer a default. No profile/configuration is saved.
 
-Writes require authenticated `Queue.Start` permission and printer **Submit**
-access. Non-printing states use the existing direct actuation barrier; `printing`
+Writes require live printer access. Non-printing states use the existing
+direct actuation barrier; `printing`
 and `paused` use the active-print barrier. Existing queue ownership/fence checks
 still apply, including rejection of an externally started job without a local
 active attempt. The UI retains enabled/non-maintenance affordances.
@@ -261,7 +327,7 @@ there is no atomic two-factor update or claim that both succeeded.
 | Status | Meaning |
 | --- | --- |
 | `400` | Missing, malformed, non-finite, out-of-range or over-precision percent; no command |
-| `401` / `403` | Authentication / `Queue.Start` denied; no command |
+| `401` / `403` | Not signed in / missing Desktop `QueueStart` scope; no command |
 | `404` | Missing printer or insufficient resource access; no command |
 | `409` | Ownership/fence conflict; no command |
 | `501` | Unsupported operation; no command |
@@ -306,9 +372,9 @@ pipeline; command submission itself never fabricates telemetry.
 The detailed printer card and printer sidebar expose independent **Speed %**
 and **Flow %** sliders in a collapsible **Tuning** group only when their respective operation capability is
 explicitly true for that printer. Older servers and unsupported backends hide
-them. Queue.Start permission and online, enabled/non-maintenance status are required;
+them. Online, enabled/non-maintenance status is required;
 printing state and live readback are not prerequisites. The server remains authoritative
-for printer Submit access and active-print queue ownership/fences.
+for printer visibility and active-print queue ownership/fences.
 
 Each row separates **Observed** readback from the selected slider value.
 Unknown or explicitly cleared telemetry displays **Unknown**, never an assumed
@@ -341,6 +407,57 @@ and [Klipper status reference](https://www.klipper3d.org/Status_Reference.html#g
 Mocked transport/SignalR regression coverage does not replace real-printer
 verification; no hardware verification is claimed.
 
+## Print job objects
+
+`GET /api/printers/{id}/printjob/objects` returns the active print's labelled
+parts in report order. It requires printer view access. A missing or inaccessible
+printer returns `404`; unavailable metadata yields an empty `objects` list.
+
+```json
+{
+  "printerId": "6b68328f-6495-4d32-8a2d-784119e59a02",
+  "jobName": "benchy.gcode",
+  "runId": "49551fba-156e-4d34-bfa0-38fd83fad64e",
+  "jobStartTime": 123.5,
+  "printableArea": {
+    "source": "BuildVolume",
+    "polygon": [{"x":0,"y":0},{"x":300,"y":0},{"x":300,"y":300},{"x":0,"y":300}]
+  },
+  "objects": [
+    {
+      "name": "benchy_hull", "isCurrent": true, "isExcluded": false,
+      "center": {"x":50,"y":50},
+      "polygon": [{"x":25,"y":35},{"x":75,"y":35},{"x":75,"y":65},{"x":25,"y":65}]
+    }
+  ]
+}
+```
+
+`runId` is the managed dispatch attempt ID, or the active job ID for a
+legacy job without a dispatch attempt. `jobStartTime` is the printer's
+`print_stats.start_time` when reported. Discard the selection and skipped
+state when either changes, even when the file name is unchanged.
+`center` and `polygon` are optional XY coordinates in printer millimetres.
+Moonraker reports them via `exclude_object` or file metadata. Use a dot if
+only the centre is known and keep unpositioned objects in the list.
+`printableArea.source` is `PrintableArea` for a configured outline or
+`BuildVolume` for a rectangle with a known origin and positive dimensions.
+The rectangle is omitted if a point is more than 2 mm outside it. Without
+`printableArea`, fit the objects without implying a plate boundary.
+
+The map and list select only. Confirm with the full reported name and the
+identity from the original snapshot, not the map number or truncated label:
+`POST /api/printers/{id}/printjob/objects/exclude`
+
+```json
+{"name":"benchy_hull","jobName":"benchy.gcode","runId":"49551fba-156e-4d34-bfa0-38fd83fad64e","jobStartTime":123.5}
+```
+
+An identity mismatch or unverifiable run returns `409` without sending a
+skip. Reload the objects and select again. A printer-side print without
+an active PrintFarmer job still fails the existing active-print check.
+Legacy name-only requests remain supported but cannot detect stale choices.
+
 ## Printer Sensors and Fans
 
 Status DTOs (`GET /api/printers/{id}/status`) and every `printerupdated`
@@ -362,7 +479,7 @@ targeted API contract are unchanged.
 Writable sensor numbers apply a valid changed value on Tab/blur or Enter.
 Enter followed by blur sends one command; Escape cancels. Invalid, unchanged and
 disabled values do not send commands. Errors roll back optimistic values and show
-an explicit notification. Sensor writes require queue/start permission,
+an explicit notification. Sensor writes require live printer access,
 sensor-control capability, an enabled online printer and an available sensor with
 a writable descriptor. `Enabled` writes use JSON booleans, not numeric 0/1;
 other writable quantities use numbers. Empty optional sections are hidden,
@@ -424,7 +541,7 @@ Both default to `false` and are only `true` for backends that opt in.
 ### `POST /api/printers/{id}/sensors/{sensorId}`
 
 Sets one writable quantity: `{"quantity": "FanSpeed", "value": 40}`. Requires
-`Queue.Start` permission and printer Submit access. It uses the same lease rules
+live printer access. It uses the same lease rules
 as `/fan`: cached offline/unknown status does not block the command. The
 request is checked against the sensor's advertised `writable` descriptors
 before any command is sent:
@@ -519,7 +636,7 @@ readback/online status is not an additional API admission requirement.
 
 ### `POST /api/printers/{id}/heaters/off`
 
-Requires `Queue.Start`, printer Submit access and `supportsHeaterShutdown`.
+Requires live printer access and `supportsHeaterShutdown`.
 Moonraker sends `TURN_OFF_HEATERS`, including all extruders, the bed and generic
 chamber heaters. It does not turn off automatic cooling fans or temperature fans.
 This operation is available while printing or paused, using the active command
@@ -529,6 +646,38 @@ outcomes return `503`, and ownership/fence conflicts return `409`.
 This is distinct from `/temps` with zero targets: ordinary zero targets affect
 only the addressed primary heater/bed, never every heater. Successful commands
 report backend acceptance, not verified cooling or physical completion.
+
+### `GET /api/printers/{id}/temperature-history`
+
+Requires View access to the printer (`404` otherwise). Returns the recent nozzle,
+bed and chamber history the printer keeps itself, so the Focus chart is
+continuous when it opens. Moonraker supplies `server.temperature_store` (about 20
+minutes at one sample per second). Backends that keep no history, or a printer
+whose store cannot be read right now, return the empty result below, never an
+error. Responses are not cached.
+
+```json
+{
+  "latestSampleAtUtc": "2026-10-30T14:00:00Z",
+  "sampleIntervalMilliseconds": 1000,
+  "series": [
+    {
+      "sensorId": "extruder",
+      "displayName": "Extruder",
+      "kind": "Nozzle",
+      "temperatures": [212.4, 212.9, null],
+      "targets": [215, 215, null]
+    }
+  ]
+}
+```
+
+Each series is right-aligned on `latestSampleAtUtc`: sample `i` of `n` was taken
+`(n - 1 - i) * sampleIntervalMilliseconds` before it. `temperatures` and `targets`
+are oldest first; `null` marks a moment the printer recorded no value, and
+`targets` is empty for a sensor without one. `sensorId` and `displayName` match
+the live `sensors` entries. With no history the result is
+`{"latestSampleAtUtc": null, "sampleIntervalMilliseconds": 0, "series": []}`.
 
 ## API Contract and Calibration Capabilities
 
@@ -2360,16 +2509,52 @@ printer's audience. These queues remain in-memory and are lost on server restart
 
 ### Event Formats
 
+#### printobjectsupdated
+
+The printers hub sends changes to subscribed clients for that printer.
+Moonraker WebSocket updates and HTTP fallback use the same payload:
+
+```json
+{
+  "printerId": "6b68328f-6495-4d32-8a2d-784119e59a02",
+  "jobName": "benchy.gcode",
+  "currentObject": null,
+  "excludedObjects": ["benchy_hull"]
+}
+```
+
+`currentObject` can be `null` or omitted between objects. `jobStartTime`
+and `runId` are omitted when unavailable. The event does not include
+geometry. Merge by name for the same printer and job run; refetch the
+[object list](#print-job-objects) on reconnect, job changes or unknown names.
+Do not move the operator's selection with the head or silently substitute a
+different part when the selected one has already been skipped.
+
 #### printerupdated
+
+Backend status broadcasts include `isBackendUpdate: true`. A single-printer
+subscription or `RequestPrinterStatus` uses the same event for a **cached** DTO,
+without that marker. Bulk subscriptions deliver cached DTOs in
+`printerstatusesreplayed`. Sensor-change broadcasts can also send the updated cached
+DTO without that marker. Neither the event name nor the marker establishes that a
+heater was measured. For a sensor with a `Temperature` reading, `lastUpdated` is
+the measurement time; legacy scalars use `hotendObservedAtUtc` and `bedObservedAtUtc`.
+Progress, setpoint changes, other heaters, and replay do not refresh these times.
+A new measurement can have the same value as the previous one. An absent time
+means unknown age, not “just received.”
+
 ```json
 {
   "id": "printer-uuid",
   "name": "Printer 1",
   "isOnline": true,
+  "isBackendUpdate": true,
   "state": "Printing",
   "hotendTemp": 210.5,
+  "hotendObservedAtUtc": "2026-01-05T10:00:00Z",
   "hotendTarget": 210,
   "bedTemp": 60,
+  "bedObservedAtUtc": "2026-01-05T09:59:58Z",
   "bedTarget": 60,
   "progress": 45.5,
   "timeRemaining": 1800,

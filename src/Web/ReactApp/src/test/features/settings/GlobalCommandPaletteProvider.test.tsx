@@ -175,10 +175,12 @@ describe('GlobalCommandPaletteProvider', () => {
     },
   );
 
-  it('runs the switch-theme action inline and closes the palette', async () => {
+  it('runs the switch-theme action inline, closes the palette and puts focus back where it was opened', async () => {
     renderProvider();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open palette' }));
+    const opener = screen.getByRole('button', { name: 'Open palette' });
+    opener.focus();
+    fireEvent.click(opener);
     const input = await screen.findByRole('combobox', { name: 'Search settings command palette' });
     fireEvent.change(input, { target: { value: 'switch to light' } });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
@@ -188,6 +190,8 @@ describe('GlobalCommandPaletteProvider', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
     });
+    // Nothing follows the action to take focus, so it must not be left on the document.
+    expect(opener).toHaveFocus();
   });
 
   it('prompts before running a destructive action and cancels on decline', async () => {

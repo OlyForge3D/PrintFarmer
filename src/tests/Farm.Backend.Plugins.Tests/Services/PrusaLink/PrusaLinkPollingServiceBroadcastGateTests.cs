@@ -1,21 +1,15 @@
-﻿using System;
-using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using System.Reflection;
 using Farm.Backend.Plugin.PrusaLink;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.Spoolman;
-using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Services.PrusaLink;
 
@@ -96,7 +90,7 @@ public class PrusaLinkPollingServiceBroadcastGateTests : IDisposable
     private async Task RunPollLoopAsync(Guid printerId, params PrusaCompositeStatus[] statuses)
     {
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = printerId, Name = "Test Printer", ServerUrl = "http://prusa.local", Backend = (int)PrinterBackend.PrusaLink });
 
         using CancellationTokenSource cts = new();
@@ -170,7 +164,7 @@ public class PrusaLinkPollingServiceBroadcastGateTests : IDisposable
         // suppressed even though the offline broadcast was the most recent cached update.
         Guid pid = printerId;
         _printersRepository
-            .Setup(r => r.FindByIdAsync(pid, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(pid, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = pid, Name = "Test Printer", ServerUrl = "http://prusa.local", Backend = (int)PrinterBackend.PrusaLink });
 
         using CancellationTokenSource cts = new();

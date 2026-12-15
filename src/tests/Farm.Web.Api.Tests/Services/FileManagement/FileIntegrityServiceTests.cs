@@ -1,12 +1,6 @@
-﻿using System;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Services.FileManagement;
-using FluentAssertions;
+﻿using Farm.Infrastructure.Services.FileManagement;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.FileManagement;
 

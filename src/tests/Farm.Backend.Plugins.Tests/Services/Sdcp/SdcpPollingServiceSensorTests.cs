@@ -1,25 +1,17 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Net.WebSockets;
+﻿using System.Net.WebSockets;
 using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Backend.Plugin.Sdcp;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.Sdcp;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
-using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Services.Sdcp;
 
@@ -45,7 +37,7 @@ public sealed class SdcpPollingServiceSensorTests : IDisposable
     {
         _unitOfWork.Setup(u => u.Printers).Returns(_printersRepository.Object);
         _printersRepository
-            .Setup(r => r.FindByIdAsync(_printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(_printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Printer { Id = _printerId, Name = "Centauri", ServerUrl = "http://sdcp.local", Backend = (int)PrinterBackend.SDCP });
 
         Mock<IServiceProvider> serviceProvider = new(MockBehavior.Loose);
@@ -77,6 +69,33 @@ public sealed class SdcpPollingServiceSensorTests : IDisposable
     }
 
     public void Dispose() => _service.Dispose();
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PollPrinterAsync_ConfirmedDisconnect_MatchesLiveReplayAndFleet(bool consecutiveFailures)
+    {
+        static PrinterCompositeStatus Offline() => Online() with { IsOnline = false, State = "offline" };
+        static PrinterCompositeStatus Failed() => throw new WebSocketException("Fixture failure");
+
+        if (consecutiveFailures)
+        {
+            await RunPollsAsync(Offline, () => Online(), Failed, Failed, Failed);
+        }
+        else
+        {
+            await RunPollsAsync(Offline, () => Online(), Offline);
+        }
+
+        List<PrinterStatusUpdate> updates = Broadcasts();
+        Assert.False(updates[0].IsOnline);
+        Assert.Null(updates[0].LastDisconnectedUtc);
+        Assert.True(updates[1].IsOnline);
+        Assert.False(updates[^1].IsOnline);
+        DateTime disconnected = Assert.IsType<DateTime>(_service.GetConnectionHealth()[_printerId].LastDisconnectedUtc);
+        Assert.Equal(disconnected, updates[^1].LastDisconnectedUtc);
+        Assert.Equal(disconnected, CachedStatuses()[^1].LastDisconnectedUtc);
+    }
 
     [Fact]
     public async Task ChamberOnlyChange_IsBroadcastToAuthorizedGroupAndCached()
@@ -174,11 +193,19 @@ public sealed class SdcpPollingServiceSensorTests : IDisposable
 
         PrinterStatusUpdate last = Broadcasts()[^1];
         last.HotendTemp.Should().Be(210);
+        Assert.NotNull(last.HotendObservedAtUtc);
+        Assert.NotNull(last.BedObservedAtUtc);
+        Assert.Equal(Broadcasts()[0].HotendObservedAtUtc, last.HotendObservedAtUtc);
+        Assert.Equal(Broadcasts()[0].BedObservedAtUtc, last.BedObservedAtUtc);
+        Assert.Equal(Broadcasts()[0].Sensors.Single(s => s.Id == "TempOfNozzle").LastUpdated,
+            last.Sensors.Single(s => s.Id == "TempOfNozzle").LastUpdated);
         last.HotendTarget.Should().Be(215);
         last.BedTemp.Should().Be(60);
         last.BedTarget.Should().Be(65);
         PrinterStatusDto cached = CachedStatuses()[^1];
         cached.HotendTemp.Should().Be(210);
+        Assert.Equal(last.HotendObservedAtUtc, cached.HotendObservedAtUtc);
+        Assert.Equal(last.BedObservedAtUtc, cached.BedObservedAtUtc);
         cached.HotendTarget.Should().Be(215);
         cached.BedTemp.Should().Be(60);
         cached.BedTarget.Should().Be(65);

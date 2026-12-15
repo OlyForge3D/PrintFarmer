@@ -2,7 +2,6 @@
 using System.Text;
 using Farm.Modules.Gcode.Services.Gcode.Safety;
 using Farm.Web.Api.Services.Gcode.Safety;
-using Xunit;
 
 namespace Farm.Modules.Gcode.Tests.Services.Gcode.Safety;
 

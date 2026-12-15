@@ -276,7 +276,7 @@ public class MoonrakerClientBusyTests
                 {
                   "result": {
                     "status": {
-                      "print_stats": { "state": "paused", "filename": "plate.gcode" },
+                      "print_stats": { "state": "paused", "filename": "plate.gcode", "start_time": 1234.5 },
                       "exclude_object": {
                         "objects": [{ "name": "cube" }],
                         "excluded_objects": [],
@@ -294,6 +294,7 @@ public class MoonrakerClientBusyTests
 
         result.Should().NotBeNull();
         result!.JobName.Should().Be("plate.gcode");
+        result.JobStartTime.Should().Be(1234.5);
         PrintJobObjectDto objectState = result.Objects.Single();
         objectState.Name.Should().Be("cube");
         objectState.IsExcluded.Should().BeFalse();
@@ -353,5 +354,136 @@ public class MoonrakerClientBusyTests
         objectState.Name.Should().Be(" cube ");
         objectState.IsExcluded.Should().BeTrue();
         objectState.IsCurrent.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task GetCurrentJobObjectsAsync_ParsesLiveGeometryAndDropsOnlyInvalidShapes()
+    {
+        (MoonrakerClient client, _) = CreateClient(_ =>
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """
+                    {
+                      "result": {
+                        "status": {
+                          "print_stats": { "state": "printing", "filename": "plate.gcode" },
+                          "exclude_object": {
+                            "objects": [
+                              { "name": "good", "center": [10.5, 20], "polygon": [[5, 15], [16, 15], [16, 25], [5, 25]] },
+                              { "name": "two_points", "center": [30, 30], "polygon": [[29, 29], [31, 31]] },
+                              { "name": "far_away", "center": [1e6, 0], "polygon": [[0, 0], [1, 0], ["x", 1]] }
+                            ],
+                            "excluded_objects": [],
+                            "current_object": null
+                          }
+                        }
+                      }
+                    }
+                    """,
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+
+        PrintJobObjectListDto? result = await client.GetCurrentJobObjectsAsync("http://moonraker:7125");
+
+        result.Should().NotBeNull();
+        result!.Objects.Select(o => o.Name).Should().Equal("good", "two_points", "far_away");
+        result.Objects[0].Center.Should().Be(new PrintJobPointDto(10.5, 20));
+        result.Objects[0].Polygon.Should().Equal(
+            new PrintJobPointDto(5, 15), new PrintJobPointDto(16, 15), new PrintJobPointDto(16, 25), new PrintJobPointDto(5, 25));
+        result.Objects[1].Center.Should().Be(new PrintJobPointDto(30, 30));
+        result.Objects[1].Polygon.Should().BeNull();
+        result.Objects[2].Center.Should().BeNull();
+        result.Objects[2].Polygon.Should().BeNull();
+        result.Objects.Should().OnlyContain(o => !o.IsCurrent);
+    }
+
+    [Fact]
+    public async Task GetCurrentJobObjectsAsync_FillsMissingLiveGeometryFromFileMetadataPerObject()
+    {
+        int metadataReads = 0;
+        (MoonrakerClient client, _) = CreateClient(req =>
+        {
+            string pathAndQuery = req.RequestUri?.PathAndQuery ?? string.Empty;
+            if (pathAndQuery.StartsWith("/server/files/metadata", StringComparison.Ordinal))
+            {
+                metadataReads++;
+            }
+
+            string body = pathAndQuery.StartsWith("/printer/objects/query", StringComparison.Ordinal)
+                ? """
+                  {
+                    "result": {
+                      "status": {
+                        "print_stats": { "state": "printing", "filename": "plate.gcode" },
+                        "exclude_object": {
+                          "objects": [{ "name": "live", "center": [1, 2] }, { "name": "bare" }],
+                          "excluded_objects": [],
+                          "current_object": "bare"
+                        }
+                      }
+                    }
+                  }
+                  """
+                : """
+                  {
+                    "result": {
+                      "object_info": [
+                        { "name": "live", "center": [99, 99] },
+                        { "name": "bare", "center": [40, 41], "polygon": [[38, 39], [42, 39], [42, 43]] }
+                      ]
+                    }
+                  }
+                  """;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        });
+
+        PrintJobObjectListDto? result = await client.GetCurrentJobObjectsAsync("http://moonraker:7125");
+
+        result.Should().NotBeNull();
+        result!.Objects[0].Center.Should().Be(new PrintJobPointDto(1, 2), "live geometry wins over file metadata");
+        result.Objects[1].Center.Should().Be(new PrintJobPointDto(40, 41));
+        result.Objects[1].Polygon.Should().HaveCount(3);
+        result.Objects[1].IsCurrent.Should().BeTrue();
+
+        PrintJobObjectListDto? validation = await client.GetJobObjectsForValidationAsync("http://moonraker:7125", null, default);
+        validation!.Objects.Select(o => o.Name).Should().Equal("live", "bare");
+        PrintJobObjectsUpdate? poll = await client.GetPrintObjectsUpdateAsync("http://moonraker:7125", null, default);
+        poll!.CurrentObject.Should().Be("bare");
+        metadataReads.Should().Be(1, "neither live polling nor command validation needs a geometry lookup");
+    }
+
+    [Fact]
+    public async Task GetCurrentJobObjectsAsync_WhenReportIsImplausiblyLarge_KeepsNamesButDropsGeometry()
+    {
+        string objectsJson = string.Join(
+            ',',
+            Enumerable.Range(0, MoonrakerClient.MaxGeometryObjects + 1)
+                .Select(i => $$"""{ "name": "part_{{i}}", "center": [1, 1], "polygon": [[0, 0], [2, 0], [2, 2]] }"""));
+        (MoonrakerClient client, _) = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                $$"""
+                {
+                  "result": {
+                    "status": {
+                      "print_stats": { "state": "printing", "filename": "plate.gcode" },
+                      "exclude_object": { "objects": [{{objectsJson}}], "excluded_objects": [] }
+                    }
+                  }
+                }
+                """,
+                Encoding.UTF8,
+                "application/json")
+        });
+
+        PrintJobObjectListDto? result = await client.GetCurrentJobObjectsAsync("http://moonraker:7125");
+
+        result.Should().NotBeNull();
+        result!.Objects.Should().HaveCount(MoonrakerClient.MaxGeometryObjects + 1);
+        result.Objects.Should().OnlyContain(o => o.Center == null && o.Polygon == null);
     }
 }

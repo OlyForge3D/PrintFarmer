@@ -539,9 +539,13 @@ final class PrinterDetailViewModelTests: XCTestCase {
         viewModel.seedCachedPrinter(cached)
 
         await viewModel.pausePrinter()
+        await viewModel.resumePrinter()
+        await viewModel.stopPrinter()
         viewModel.requestCancel()
         await viewModel.toggleMaintenance()
         XCTAssertNil(mockService.pauseCalledWith, "Pause must not dispatch from cached state")
+        XCTAssertNil(mockService.resumeCalledWith)
+        XCTAssertNil(mockService.stopCalledWith)
         XCTAssertNil(viewModel.pendingAction, "Cancel must not be requested from cached state")
         XCTAssertEqual(
             viewModel.physicalFilamentCommandBlockedReason(for: .load), "Confirming printer status."
@@ -1434,6 +1438,128 @@ final class PrinterDetailViewModelTests: XCTestCase {
         XCTAssertEqual(mockService.stopCalledWith, TestData.testUUID)
     }
 
+    func testConfirmedCancelWarnsOnceWhenStartIsUnsettledAndLatePauseDoesNotEraseIt() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(printerService: PrinterService(apiClient: api.apiClient))
+        let printer = TestJSON.printer.replacingOccurrences(of: "Prusa MK4", with: "Workshop")
+        viewModel.printer = try TestData.decodePrinter(from: printer)
+        let path = "/api/printers/\(TestData.testUUID)"
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        api.asyncRequestHandler = { request in
+            let body: String
+            switch request.url?.path ?? "" {
+            case "\(path)/pause":
+                await barrier.arriveAndWait()
+                body = TestJSON.commandSuccess
+            case "\(path)/cancel":
+                body = #"{"success":true,"warningCode":"start_in_progress","printerName":"Workshop","message":"Accepted"}"#
+            case path:
+                body = printer
+            default:
+                return (TestData.httpResponse(url: request.url, statusCode: 404), Data())
+            }
+            return (TestData.httpResponse(url: request.url, statusCode: 200), Data(body.utf8))
+        }
+        let pause = Task { await viewModel.pausePrinter() }
+        await barrier.waitUntilArrived()
+        viewModel.requestCancel()
+        XCTAssertTrue(viewModel.showConfirmation)
+        XCTAssertFalse(api.capturedRequests.contains { $0.url?.path == "\(path)/cancel" })
+        await viewModel.confirmAction()
+
+        let warning = "Workshop accepted Cancel, but a print may still start. Check the printer."
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.message), [warning])
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+        barrier.release()
+        await pause.value
+        let responses = viewModel.printControls.feedback
+        XCTAssertEqual(responses.map(\.message), [warning, "Pause request accepted for Workshop. Check the printer to confirm."])
+        XCTAssertEqual(responses.map(\.hasStartWarning), [true, false])
+        XCTAssertEqual(responses.map(\.accepted), [true, true])
+        XCTAssertEqual(api.capturedRequests.filter { $0.httpMethod == "POST" }.compactMap { $0.url?.path },
+                       ["\(path)/pause", "\(path)/cancel"])
+    }
+
+    func testOnlyAcceptedCancelWithStructuredStartWarningChangesPrinterFeedback() {
+        let warning = "Workshop accepted Cancel, but a print may still start. Check the printer."
+        let normal = PrintControlFeedback(
+            PrinterRunActionKind.cancel, printerName: "Workshop", result: .success(CommandResult(success: true, message: warning))
+        )
+        XCTAssertEqual(normal.message, "Cancel request accepted for Workshop. Check the printer to confirm.")
+        XCTAssertFalse(normal.hasStartWarning)
+        let rejected = PrintControlFeedback(
+            PrinterRunActionKind.cancel, printerName: "Workshop",
+            result: .success(CommandResult(success: false, message: warning, warningCode: "start_in_progress"))
+        )
+        XCTAssertEqual(rejected.message, "The cancellation request was rejected on Workshop. Check the printer before retrying.")
+        XCTAssertFalse(rejected.hasStartWarning)
+        let stop = PrintControlFeedback(
+            PrinterRunActionKind.stop, printerName: "Workshop",
+            result: .success(CommandResult(success: true, message: warning, warningCode: "start_in_progress"))
+        )
+        XCTAssertEqual(stop.message, "Stop request accepted for Workshop. Check the printer to confirm.")
+        XCTAssertFalse(stop.hasStartWarning)
+    }
+
+    func testConfirmedCancelAndStopReachOutOfServicePrinterDuringPauseWithoutLosingFeedback() async throws {
+        mockService.printerToReturn = try TestData.decodePrinter(from: TestJSON.printer
+            .replacingOccurrences(of: "\"isEnabled\": true", with: "\"isEnabled\": false")
+            .replacingOccurrences(of: "Prusa MK4", with: "Workshop"))
+        await viewModel.loadPrinter()
+        XCTAssertEqual(viewModel.printer?.isEnabled, false)
+        XCTAssertTrue(viewModel.isPrinting)
+
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockService.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await viewModel.pausePrinter() }
+        await barrier.waitUntilArrived()
+
+        viewModel.requestCancel()
+        XCTAssertTrue(viewModel.showConfirmation)
+        XCTAssertNil(mockService.cancelCalledWith)
+        mockService.errorToThrow = NetworkError.serverErrorMessage(503, "Internal lease detail")
+        await viewModel.confirmAction()
+        XCTAssertEqual(mockService.cancelCalledWith, TestData.testUUID)
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "Couldn’t confirm cancellation on Workshop. Check the printer before retrying.")
+        mockService.errorToThrow = NetworkError.serverError(502)
+        await viewModel.stopPrinter()
+        XCTAssertEqual(mockService.stopCalledWith, TestData.testUUID)
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+
+        mockService.errorToThrow = nil
+        barrier.release()
+        await pause.value
+        let responses = viewModel.printControls.feedback
+        XCTAssertEqual(responses.map(\.kind), [.cancel, .stop, .pause])
+        XCTAssertEqual(responses.map(\.accepted), [false, false, true])
+        XCTAssertTrue(responses.first(where: { $0.kind == .stop })?.message.contains("rejected on Workshop") == true)
+        XCTAssertEqual(responses.last?.message, "Pause request accepted for Workshop. Check the printer to confirm.")
+        XCTAssertTrue(viewModel.printControls.pendingKinds.isEmpty)
+    }
+
+    func testCancelConfirmationAndInFlightResponseDoNotMoveToAnotherServer() async throws {
+        mockService.printerToReturn = try TestData.decodePrinter()
+        await viewModel.loadPrinter()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockService.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await viewModel.pausePrinter() }
+        await barrier.waitUntilArrived()
+        viewModel.requestCancel()
+        let replacement = MockPrinterService()
+        viewModel.configure(printerService: replacement)
+        await viewModel.confirmAction()
+        barrier.release()
+        await pause.value
+
+        XCTAssertNil(replacement.cancelCalledWith)
+        XCTAssertNil(replacement.getPrinterCalledWith)
+        XCTAssertTrue(viewModel.printControls.feedback.isEmpty)
+    }
+
     // MARK: - Filament Assignment (issue #2522, Vasquez review finding 7)
 
     /// `clearActiveSpoolAssignment()` must be assignment-only: it dispatches
@@ -2031,9 +2157,14 @@ final class PrinterDetailViewModelTests: XCTestCase {
             viewModel.isPerformingAction,
             "Pause's own completion must not clear busy while Emergency Stop is still genuinely in flight"
         )
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.emergencyStop])
+        mockService.emergencyStopErrorToThrow = NetworkError.serverError(503)
 
         await stopRelease.succeed(())
         await stopTask.value
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.pause])
+        XCTAssertEqual(viewModel.actionError,
+                       "Couldn’t confirm Emergency Stop on Ender 3. Check the printer before retrying.")
         XCTAssertFalse(
             viewModel.isPerformingAction,
             "Busy must clear once every overlapping operation has completed"
@@ -2077,9 +2208,14 @@ final class PrinterDetailViewModelTests: XCTestCase {
             viewModel.isPerformingAction,
             "Emergency Stop's own completion must not clear busy while Pause is still genuinely in flight"
         )
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.message),
+                       ["Emergency Stop request accepted for Ender 3. Check the printer to confirm."])
+        XCTAssertNil(viewModel.actionError)
 
         await pauseRelease.succeed(())
         await pauseTask.value
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.emergencyStop, .pause])
         XCTAssertFalse(
             viewModel.isPerformingAction,
             "Busy must clear once every overlapping operation has completed"
@@ -2419,7 +2555,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
         // `errorToThrow`; Emergency Stop fails via its OWN dedicated error
         // so the two produce DISTINGUISHABLE messages.
         mockService.errorToThrow = NetworkError.invalidResponse
-        mockService.emergencyStopErrorToThrow = ShiftTaskProofError.forced("Emergency Stop rejected by printer")
+        mockService.emergencyStopErrorToThrow = NetworkError.serverErrorMessage(502, "Internal detail")
 
         let ejectEntered = ShiftTaskResultGate<Void>()
         let ejectRelease = ShiftTaskResultGate<Void>()
@@ -2458,7 +2594,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
             "Eject's error must survive Emergency Stop completing second: \(combined)"
         )
         XCTAssertTrue(
-            combined.contains("Emergency Stop rejected by printer"),
+            combined.contains("The Emergency Stop request was rejected on Ender 3."),
             "Emergency Stop's own error must also be present, not lost: \(combined)"
         )
     }
@@ -2471,7 +2607,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
         mockService.printerToReturn = printer
         await viewModel.loadPrinter()
         mockService.errorToThrow = NetworkError.invalidResponse
-        mockService.emergencyStopErrorToThrow = ShiftTaskProofError.forced("Emergency Stop rejected by printer")
+        mockService.emergencyStopErrorToThrow = NetworkError.serverErrorMessage(502, "Internal detail")
 
         let ejectEntered = ShiftTaskResultGate<Void>()
         let ejectRelease = ShiftTaskResultGate<Void>()
@@ -2497,7 +2633,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
         await stopTask.value
         let afterStop = try XCTUnwrap(viewModel.actionError)
         XCTAssertTrue(
-            afterStop.contains("Emergency Stop rejected by printer"),
+            afterStop.contains("The Emergency Stop request was rejected on Ender 3."),
             "Emergency Stop's own error must be visible immediately after it completes: \(afterStop)"
         )
 
@@ -2506,7 +2642,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
         await ejectTask.value
         let combined = try XCTUnwrap(viewModel.actionError)
         XCTAssertTrue(
-            combined.contains("Emergency Stop rejected by printer"),
+            combined.contains("The Emergency Stop request was rejected on Ender 3."),
             "Emergency Stop's error must survive eject completing second: \(combined)"
         )
         XCTAssertTrue(
@@ -2585,6 +2721,46 @@ final class PrinterDetailViewModelTests: XCTestCase {
         }
     }
 
+    func testConfirmedEmergencyStopReportsNegativeRejectedUnknownAndAccessFailuresWithoutReplay() async throws {
+        let api = MockAPIClient()
+        viewModel.configure(printerService: PrinterService(apiClient: api.apiClient))
+        viewModel.printer = try TestData.decodePrinter()
+        let rejection = "The Emergency Stop request was rejected on Prusa MK4. Check the printer before retrying."
+        let access = "Couldn’t send the Emergency Stop request to Prusa MK4. Refresh and check printer access."
+        for (code, message) in [
+            (200, rejection),
+            (502, rejection),
+            (503, "Couldn’t confirm Emergency Stop on Prusa MK4. Check the printer before retrying."),
+            (403, access),
+            (404, access)
+        ] {
+            api.reset()
+            api.stubResponse(json: #"{"success":false,"message":"Internal detail"}"#, statusCode: code)
+            viewModel.requestEmergencyStop()
+            XCTAssertTrue(viewModel.showConfirmation)
+            XCTAssertTrue(api.capturedRequests.isEmpty)
+            await viewModel.confirmAction()
+
+            XCTAssertEqual(api.capturedRequests.compactMap { $0.url?.path },
+                           ["/api/printers/\(TestData.testUUID)/emergency-stop"])
+            XCTAssertEqual(viewModel.actionError, message, "HTTP \(code)")
+            XCTAssertTrue(viewModel.printControls.feedback.isEmpty)
+            XCTAssertTrue(viewModel.printControls.pendingKinds.isEmpty)
+            XCTAssertFalse(viewModel.isPerformingAction)
+            viewModel.actionError = nil
+        }
+    }
+
+    func testEmergencyStopConfirmationDoesNotTransferToAnotherServer() async {
+        viewModel.requestEmergencyStop()
+        let replacement = MockPrinterService()
+        viewModel.configure(printerService: replacement)
+        await viewModel.confirmAction()
+
+        XCTAssertFalse(viewModel.showConfirmation)
+        XCTAssertNil(replacement.emergencyStopCalledWith)
+    }
+
     func testDestructiveActionTitles() {
         XCTAssertEqual(PrinterDetailViewModel.DestructiveAction.cancelPrint.title, "Cancel Print")
         XCTAssertEqual(PrinterDetailViewModel.DestructiveAction.emergencyStop.title, "Emergency Stop")
@@ -2597,7 +2773,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
 
     // MARK: - Command Error Handling
 
-    func testCommandErrorSetsActionError() async throws {
+    func testCommandFailureDoesNotClaimPhysicalCompletionOrExposeBackendDetails() async throws {
         let printer = try TestData.decodePrinter()
         mockService.printerToReturn = printer
         await viewModel.loadPrinter()
@@ -2605,8 +2781,14 @@ final class PrinterDetailViewModelTests: XCTestCase {
         mockService.errorToThrow = NetworkError.serverError(500)
         await viewModel.pausePrinter()
 
-        XCTAssertNotNil(viewModel.actionError)
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "Couldn’t confirm pause on Prusa MK4. Check the printer before retrying.")
         XCTAssertFalse(viewModel.isPerformingAction)
+        mockService.errorToThrow = nil
+        mockService.commandResultToReturn = CommandResult(success: false, message: "Internal lease detail")
+        await viewModel.resumePrinter()
+        XCTAssertEqual(viewModel.printControls.feedback.first?.message,
+                       "The resume request was rejected on Prusa MK4. Check the printer before retrying.")
     }
 
     // MARK: - Not Configured
@@ -2757,9 +2939,9 @@ final class PrinterDetailViewModelTests: XCTestCase {
                 x: nil,
                 y: nil,
                 z: nil,
-                hotendTemp: nil,
+                hotendTemp: 207,
                 bedTemp: nil,
-                hotendTarget: nil,
+                hotendTarget: 0,
                 bedTarget: nil,
                 homedAxes: nil,
                 spoolInfo: nil,
@@ -2769,6 +2951,8 @@ final class PrinterDetailViewModelTests: XCTestCase {
         await callbackQueue.waitForCount(1)
         await callbackQueue.runNext()
         XCTAssertEqual(vm.printer?.sensors, liveSensors)
+        XCTAssertNil(vm.printer?.bedTemp)
+        XCTAssertNil(vm.statusDetail?.bedTarget)
 
         await staleStatusGate.succeed(
             PrinterStatusDetail(
@@ -2784,10 +2968,10 @@ final class PrinterDetailViewModelTests: XCTestCase {
                 x: nil,
                 y: nil,
                 z: nil,
-                hotendTemp: nil,
-                bedTemp: nil,
-                hotendTarget: nil,
-                bedTarget: nil,
+                hotendTemp: 190,
+                bedTemp: 62,
+                hotendTarget: 205,
+                bedTarget: 65,
                 spoolInfo: nil,
                 mmuStatus: nil
             )
@@ -2800,13 +2984,76 @@ final class PrinterDetailViewModelTests: XCTestCase {
             "A stale reconnect snapshot must not erase a sensor update received while it loaded."
         )
         XCTAssertEqual(vm.statusDetail?.sensors, liveSensors)
+        XCTAssertEqual(vm.printer?.hotendTemp, 207)
+        XCTAssertEqual(vm.statusDetail?.hotendTarget, 0)
+        XCTAssertNil(vm.printer?.bedTemp, "A REST value must not restore a cleared Moonraker measurement")
+        XCTAssertNil(vm.statusDetail?.bedTarget)
+        vm.stopSnapshotPolling()
+    }
+
+    func testMoonrakerThermalClearBeforeFirstPrinterResponseSurvivesPartialAndFinalLoad() async throws {
+        let queue = ShiftTaskCallbackQueue()
+        let printerStarted = ShiftTaskResultGate<Bool>(), printerResponse = ShiftTaskResultGate<Printer>()
+        let statusStarted = ShiftTaskResultGate<Bool>(), statusResponse = ShiftTaskResultGate<PrinterStatusDetail>()
+        let service = MockPrinterService()
+        service.getHandler = { _ in
+            await printerStarted.succeed(true)
+            return try await printerResponse.wait()
+        }
+        service.statusHandler = { _ in
+            await statusStarted.succeed(true)
+            return try await statusResponse.wait()
+        }
+        let printer = try TestData.decodePrinter()
+        var staleStatus = makeLayerStatusDetail(currentLayer: nil, totalLayers: nil)
+        staleStatus.bedTemp = 62
+        staleStatus.bedTarget = 65
+        let vm = PrinterDetailViewModel(printerId: printer.id, callbackEnqueuer: queue.enqueuer)
+        vm.configure(printerService: service)
+        vm.isViewActive = true
+        let signalR = MockSignalRService()
+        vm.configureSignalR(signalR)
+
+        let load = Task { await vm.loadPrinter() }
+        _ = try await printerStarted.wait()
+        XCTAssertNil(vm.printer)
+        signalR.simulatePrinterUpdate(PrinterStatusUpdate(
+            id: printer.id, isOnline: true, state: "printing", progress: nil, sensors: [],
+            jobName: nil, fileName: nil, thumbnailUrl: nil, cameraStreamUrl: nil, x: nil, y: nil, z: nil,
+            hotendTemp: 209, bedTemp: nil, hotendTarget: 0, bedTarget: nil, homedAxes: nil,
+            spoolInfo: nil, mmuStatus: nil
+        ))
+        await queue.waitForCount(1)
+        await queue.runNext()
+        XCTAssertNotNil(printer.bedTemp)
+        await printerResponse.succeed(printer)
+        _ = try await statusStarted.wait()
+        XCTAssertEqual(vm.printer?.hotendTemp, 209, "The first visible printer must use the live reading")
+        XCTAssertNil(vm.printer?.bedTemp, "A Moonraker clear must apply as soon as the backend is known")
+        await statusResponse.succeed(staleStatus)
+        await load.value
+        XCTAssertEqual(vm.printer?.hotendTarget, 0)
+        XCTAssertNil(vm.printer?.bedTemp)
+        XCTAssertNil(vm.statusDetail?.bedTarget)
         vm.stopSnapshotPolling()
     }
 
     func testInitialCanonicalLoadDoesNotOverwriteNewerLiveSensorSnapshot() async throws {
         let callbackQueue = ShiftTaskCallbackQueue()
         let service = MockPrinterService()
-        service.printerToReturn = try TestData.decodePrinter()
+        service.printerToReturn = try TestData.decodePrinter(from: TestJSON.printer.replacingOccurrences(
+            of: "\"Moonraker\"", with: "\"OctoPrint\""
+        ))
+        service.cameraUrlToReturn = PrinterCameraUrl(
+            streamUrl: nil, snapshotUrl: nil, accessMode: .snapshotOnly,
+            snapshotStrategy: .snapmakerU1MonitorJpeg
+        )
+        let partialStatusPublished = ShiftTaskResultGate<Bool>()
+        let finishSnapshot = ShiftTaskResultGate<Data>()
+        service.snapshotHandler = { _ in
+            await partialStatusPublished.succeed(true)
+            return try await finishSnapshot.wait()
+        }
         let vm = PrinterDetailViewModel(
             printerId: TestData.testUUID,
             callbackEnqueuer: callbackQueue.enqueuer
@@ -2850,10 +3097,10 @@ final class PrinterDetailViewModelTests: XCTestCase {
                 x: nil,
                 y: nil,
                 z: nil,
-                hotendTemp: nil,
+                hotendTemp: 209,
                 bedTemp: nil,
                 hotendTarget: nil,
-                bedTarget: nil,
+                bedTarget: 0,
                 homedAxes: nil,
                 spoolInfo: nil,
                 mmuStatus: nil
@@ -2877,14 +3124,20 @@ final class PrinterDetailViewModelTests: XCTestCase {
                 x: nil,
                 y: nil,
                 z: nil,
-                hotendTemp: nil,
-                bedTemp: nil,
-                hotendTarget: nil,
-                bedTarget: nil,
+                hotendTemp: 180,
+                bedTemp: 59,
+                hotendTarget: 210,
+                bedTarget: 60,
                 spoolInfo: nil,
                 mmuStatus: nil
             )
         )
+        _ = try await partialStatusPublished.wait()
+        XCTAssertEqual(vm.printer?.hotendTemp, 209)
+        XCTAssertEqual(vm.statusDetail?.bedTarget, 0)
+        XCTAssertEqual(vm.printer?.bedTemp, 59, "An omitted sparse field must use the fresh REST reading")
+        XCTAssertEqual(vm.statusDetail?.hotendTarget, 210)
+        await finishSnapshot.succeed(Data([1]))
         await loadTask.value
 
         XCTAssertEqual(
@@ -2893,6 +3146,10 @@ final class PrinterDetailViewModelTests: XCTestCase {
             "A stale initial snapshot must not erase a sensor update received while it loaded."
         )
         XCTAssertEqual(vm.statusDetail?.sensors, liveSensors)
+        XCTAssertEqual(vm.statusDetail?.hotendTemp, 209)
+        XCTAssertEqual(vm.printer?.bedTarget, 0)
+        XCTAssertEqual(vm.statusDetail?.bedTemp, 59)
+        XCTAssertEqual(vm.printer?.hotendTarget, 210)
         vm.stopSnapshotPolling()
     }
 
@@ -3088,6 +3345,21 @@ final class PrinterDetailViewModelTests: XCTestCase {
             printTimeLeftSeconds: nil,
             currentJobThumbnailUrl: nil
         )
+    }
+
+    func testStatusThumbnailIsEligibleWhilePrintingOrPausedButNotIdle() throws {
+        var printer = try TestData.decodePrinter()
+        printer.state = "printing"
+        printer.currentJobThumbnailUrl = "/current-thumbnail"
+        viewModel.printer = printer
+        XCTAssertEqual(viewModel.currentJobThumbnailUrl, "/current-thumbnail")
+
+        viewModel.snapshotData = Data([1])
+        viewModel.printer?.state = "paused"
+        XCTAssertEqual(viewModel.currentJobThumbnailUrl, "/current-thumbnail")
+
+        viewModel.printer?.state = "idle"
+        XCTAssertNil(viewModel.currentJobThumbnailUrl, "An idle printer can retain the previous file")
     }
 
     func testConfigureSignalRAppliesAndClearsCurrentJobThumbnailAcrossJobChanges() async throws {
@@ -3591,7 +3863,9 @@ extension PrinterDetailViewModelTests {
         maintenance.upcomingTasksToReturn = [makeUpcoming(name: "Lube", hoursUntilDue: 10)]
         mockService.detailsToReturn = PrinterDetails(
             id: TestData.testUUID, name: "Prusa MK4", backend: .moonraker,
-            toolheads: [makeToolhead(index: 0, material: "PLA")]
+            toolheads: [makeToolhead(index: 0, material: "PLA")],
+            capabilities: .init(maxBuildVolumeX: nil, maxBuildVolumeY: nil, maxBuildVolumeZ: nil,
+                                maxHotendTemp: nil, maxBedTemp: nil, hasHeatedBed: false)
         )
         mockService.historyToReturn = PrinterHistoryList(count: 1, jobs: [makeHistoryJob(id: "h1", status: "completed", end: 500)])
 
@@ -3599,6 +3873,7 @@ extension PrinterDetailViewModelTests {
         await vm.loadOperatorSections()
 
         XCTAssertEqual(vm.toolheads.count, 1)
+        XCTAssertEqual(vm.hasHeatedBed, false, "Bed visibility uses read-only details, not heater-control permission")
         XCTAssertEqual(vm.assignedQueue.count, 1)
         XCTAssertEqual(vm.printerStatistics?.totalPrintHours, 88)
         XCTAssertEqual(vm.upcomingMaintenance.count, 1)

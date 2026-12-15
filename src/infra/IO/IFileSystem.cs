@@ -1,6 +1,4 @@
-﻿using System.IO;
-
-namespace Farm.Infrastructure.IO;
+﻿namespace Farm.Infrastructure.IO;
 
 /// <summary>
 /// Abstraction for file system operations to enable testability and platform independence.

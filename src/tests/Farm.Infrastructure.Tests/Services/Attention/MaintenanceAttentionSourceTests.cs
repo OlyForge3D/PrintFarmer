@@ -3,9 +3,7 @@ using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Repositories.Maintenance;
 using Farm.Infrastructure.Services.Attention.Sources;
 using Farm.Infrastructure.Services.OperatorFeatures;
-using FluentAssertions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Attention;
 

@@ -121,6 +121,14 @@ export function getItemKind(item: SettingsCommandItem): SettingsCommandItemKind 
   return item.kind ?? 'settings-nav';
 }
 
+/**
+ * True for an `action` that runs where the user is: no page to open and no confirmation to ask for first.
+ * Selecting any other item hands focus on to the page it opens or the confirmation that follows.
+ */
+export function isInPlaceAction(item: SettingsCommandItem): boolean {
+  return getItemKind(item) === 'action' && !!item.onExecute && !item.confirmMessage;
+}
+
 export function normalizeSearchQuery(value: string): string {
   return value.trim().toLowerCase();
 }

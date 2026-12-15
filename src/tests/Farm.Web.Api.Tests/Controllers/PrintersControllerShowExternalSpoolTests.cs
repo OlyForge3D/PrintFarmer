@@ -1,17 +1,10 @@
-﻿using System;
-using System.Linq;
-using System.Net;
-using System.Net.Http;
-using System.Net.Http.Json;
+﻿using System.Net;
 using System.Text.Json;
-using System.Threading.Tasks;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 
@@ -124,7 +117,6 @@ public class PrintersControllerShowExternalSpoolTests : IClassFixture<CustomWebA
     }
 
     private sealed record Snapshot(
-        int? PrinterSpoolId,
         string? PrinterMaterial,
         long ConfigurationRevision,
         (int Index, int? SpoolId, string? Material, string? Color)[] Toolheads,
@@ -147,7 +139,6 @@ public class PrintersControllerShowExternalSpoolTests : IClassFixture<CustomWebA
         toolheads.Should().NotBeEmpty();
         spools.Should().NotBeEmpty();
         return new Snapshot(
-            printer.CurrentSpoolId,
             printer.CurrentMaterial,
             printer.ConfigurationRevision,
             toolheads,
@@ -184,7 +175,6 @@ public class PrintersControllerShowExternalSpoolTests : IClassFixture<CustomWebA
         };
         if (withSpoolAssignments)
         {
-            printer.CurrentSpoolId = 41;
             printer.CurrentMaterial = "PLA";
         }
 

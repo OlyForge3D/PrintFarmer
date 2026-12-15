@@ -1,7 +1,6 @@
 ﻿using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Dtos;
 using Farm.Modules.Administration.Services.Admin;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 

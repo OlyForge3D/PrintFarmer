@@ -1671,7 +1671,7 @@
   buildVolume:
     x: 300
     y: 300
-    z: 300
+    z: 330
   defaultBackend: PrusaLink
   motionType: CoreXY
   hasHeatedBed: true

@@ -2,12 +2,14 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { ArrowRightIcon, CloseIcon, SearchIcon } from '@/common/components/icons/MdiIcons';
+import { lockBodyScroll, registerModalRoot, unlockBodyScroll, unregisterModalRoot } from '@/common/components/modals/modalStack';
 import { Button, Input } from '@/common/components/ui';
 import { commandPaletteShortcutLabel } from '@/features/settings/components/commandPaletteShortcut';
 import { HighlightedFuzzyText } from '@/features/settings/components/HighlightedFuzzyText';
 import {
   getSettingsCategoryIcon,
   groupRankedResults,
+  isInPlaceAction,
   rankSettingsCommandItems,
   type FuzzyGroup,
   type SettingsCommandItem,
@@ -53,6 +55,7 @@ export function CommandPalette({ isOpen, items, onClose, onSelect }: CommandPale
   const [isRendered, setIsRendered] = useState(isOpen);
   const [isVisible, setIsVisible] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(() => getReducedMotionPreference());
+  const rootRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -125,12 +128,24 @@ export function CommandPalette({ isOpen, items, onClose, onSelect }: CommandPale
       return undefined;
     }
 
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
+    // Shared with Modal and the maximized camera, so overlapping locks cannot leave the page stuck hidden.
+    lockBodyScroll();
+    return unlockBodyScroll;
   }, [isRendered]);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!isOpen || !isRendered || !root) {
+      return undefined;
+    }
+
+    // On the shared stack like Modal, the page behind the palette is inert, a Modal or maximized camera under it
+    // leaves Escape and Tab to it, and code waiting for it to close is told when it has. It leaves the stack as
+    // closing starts rather than when the fade ends: the page has to be interactive again for focus to return
+    // to where the palette was opened from.
+    registerModalRoot(root);
+    return () => unregisterModalRoot(root);
+  }, [isOpen, isRendered]);
 
   useEffect(() => {
     const activeItem = filteredItems[activeIndex];
@@ -157,7 +172,9 @@ export function CommandPalette({ isOpen, items, onClose, onSelect }: CommandPale
   }, [onClose]);
 
   const handleSelect = useCallback((item: SettingsCommandItem) => {
-    shouldRestoreFocusRef.current = false;
+    // Opening a page, or asking for confirmation first, hands focus on to what comes next. An action that runs in
+    // place has nothing to hand it to, so it goes back to where the palette was opened, as it does on Escape.
+    shouldRestoreFocusRef.current = isInPlaceAction(item);
     onSelect(item);
   }, [onSelect]);
 
@@ -189,6 +206,9 @@ export function CommandPalette({ isOpen, items, onClose, onSelect }: CommandPale
 
     if (event.key === 'Escape') {
       event.preventDefault();
+      // Closing leaves the modal stack straight away, so a Modal or drawer listening on the document would find
+      // itself on top when this same keypress reaches it, and close along with the palette.
+      event.stopPropagation();
       handleDismiss();
     }
   }, [handleDismiss]);
@@ -244,6 +264,7 @@ export function CommandPalette({ isOpen, items, onClose, onSelect }: CommandPale
 
   return createPortal(
     <div
+      ref={rootRef}
       data-print-hidden
       className={clsx(
         // Symmetric top/bottom padding (instead of a fixed 12vh top-only

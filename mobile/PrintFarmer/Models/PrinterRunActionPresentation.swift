@@ -17,6 +17,126 @@ public enum PrinterRunActionKind: String, CaseIterable, Sendable, Equatable, Has
     case emergencyStop
 }
 
+protocol PrintControlKind: Hashable {
+    var requestTitle: String { get }
+    var requestName: String { get }
+    var supportsStartWarning: Bool { get }
+}
+
+extension PrinterRunActionKind: PrintControlKind {
+    var supportsStartWarning: Bool { self == .cancel }
+    var requestTitle: String { PrinterRunActionLabels.title(for: self) }
+    var requestName: String {
+        switch self {
+        case .cancel: "cancellation"
+        case .emergencyStop: requestTitle
+        default: rawValue
+        }
+    }
+}
+
+/// Abort requeues a job; it is not the printer bar's Cancel command.
+enum JobPrintControlKind: PrintControlKind {
+    case pause
+    case resume
+    case abort(UUID)
+
+    var supportsStartWarning: Bool {
+        if case .abort = self { return true }
+        return false
+    }
+
+    var requestTitle: String {
+        switch self {
+        case .pause: "Pause"
+        case .resume: "Resume"
+        case .abort: "Abort"
+        }
+    }
+
+    var requestName: String { requestTitle.lowercased() }
+}
+
+/// Keep overlapping replies separate. A later tap must not consume another
+/// command's pending state or replace its still-relevant outcome.
+struct PrintControlState<Kind: PrintControlKind> {
+    private(set) var pendingKinds: Set<Kind> = []
+    private(set) var feedback: [PrintControlFeedback<Kind>] = []
+
+    mutating func begin(_ kind: Kind, preservingFeedback: Bool = false) -> Bool {
+        guard !pendingKinds.contains(kind) else { return false }
+        if pendingKinds.isEmpty && !preservingFeedback {
+            feedback.removeAll()
+        } else {
+            feedback.removeAll { $0.kind == kind }
+        }
+        pendingKinds.insert(kind)
+        return true
+    }
+
+    mutating func record(_ response: PrintControlFeedback<Kind>) {
+        feedback.append(response)
+    }
+
+    mutating func finish(_ kind: Kind) {
+        pendingKinds.remove(kind)
+    }
+}
+
+struct PrintControlFeedback<Kind: PrintControlKind> {
+    let kind: Kind
+    let accepted: Bool
+    let hasStartWarning: Bool
+    let message: String
+
+    private static func displayName(_ value: String?) -> String? {
+        guard let name = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty, UUID(uuidString: name) == nil else { return nil }
+        return name
+    }
+
+    init(_ kind: Kind, printerName: String? = nil, result: Result<CommandResult, Error>) {
+        self.kind = kind
+        // Only direct controls have a known target when the response has no name.
+        let target: String?
+        switch result {
+        case .success(let response): target = response.printerName
+        case .failure(let error): target = (error as? PrintCommandFailure)?.printerName
+        }
+        let name = Self.displayName(target) ?? Self.displayName(printerName)
+        let printer = name ?? "the printer"
+        let action = kind.requestName
+        let rejected = "The \(action) request was rejected on \(printer). Check the printer before retrying."
+        switch result {
+        case .success(let response):
+            accepted = response.success
+            hasStartWarning = response.success && kind.supportsStartWarning && response.warningCode == "start_in_progress"
+            if hasStartWarning {
+                let subject = name ?? "The printer"
+                message = "\(subject) accepted \(kind.requestTitle), but a print may still start. Check the printer."
+            } else {
+                message = response.success
+                    ? "\(kind.requestTitle) request accepted for \(printer). Check the printer to confirm."
+                    : rejected
+            }
+        case .failure(let error):
+            accepted = false
+            hasStartWarning = false
+            let failure = error as? PrintCommandFailure
+            switch failure.map({ NetworkError.serverError($0.statusCode) }) ?? (error as? NetworkError) {
+            case .serverError(502), .serverErrorMessage(502, _):
+                message = rejected
+            case .notFound, .forbidden, .unauthorized:
+                message = "Couldn’t send the \(action) request to \(printer). Refresh and check printer access."
+            case .preconditionRequired, .preconditionFailed, .conflict:
+                message = "Couldn’t send the \(action) request to \(printer). Refresh and review the current print."
+            default:
+                message = "Couldn’t confirm \(action) on \(printer). Check the printer before retrying."
+            }
+        }
+    }
+}
+
 // MARK: - Descriptor
 
 /// Immutable per-action presentation the host supplies to `PrinterRunActionBar`.

@@ -56,7 +56,7 @@ export function mountPrinterCards(element: HTMLElement) {
             mode={mode}
             renderPrinter={printer => mode === 'detailed'
               ? <DetailedPrinterCard printer={printer} />
-              : <CompactPrinterCard printer={printer} onExpand={() => {}} />}
+              : <CompactPrinterCard printer={printer} />}
           />
         </main>
       </div>

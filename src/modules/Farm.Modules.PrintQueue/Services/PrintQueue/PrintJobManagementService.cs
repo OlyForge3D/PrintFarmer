@@ -4,7 +4,6 @@ using System.Data;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Repositories.Queue;
@@ -1296,24 +1295,8 @@ public class PrintJobManagementService(
         }
     }
 
-    /// <summary>
-    /// Pause a printing job
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user pausing the job.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    public async Task<QueuedPrintJobDto> PauseJobAsync(
-        string jobId,
-        string userId,
-        CancellationToken cancellationToken = default) =>
-        await PauseJobAsync(
-            jobId,
-            userId,
-            ifMatchJobRowVersion: null,
-            cancellationToken);
-
-    /// <inheritdoc />
-    public async Task<QueuedPrintJobDto> PauseJobAsync(
+    // Legacy durable producers are internal for upgrade-drain tests. Live controls use OperatorPrintControlService.
+    internal async Task<QueuedPrintJobDto> PauseJobAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,
@@ -1367,24 +1350,7 @@ public class PrintJobManagementService(
         }
     }
 
-    /// <summary>
-    /// Resume a paused job
-    /// </summary>
-    /// <param name="jobId">The unique identifier of the print job.</param>
-    /// <param name="userId">The unique identifier of the user resuming the job.</param>
-    /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    public async Task<QueuedPrintJobDto> ResumeJobAsync(
-        string jobId,
-        string userId,
-        CancellationToken cancellationToken = default) =>
-        await ResumeJobAsync(
-            jobId,
-            userId,
-            ifMatchJobRowVersion: null,
-            cancellationToken);
-
-    /// <inheritdoc />
-    public async Task<QueuedPrintJobDto> ResumeJobAsync(
+    internal async Task<QueuedPrintJobDto> ResumeJobAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,
@@ -1608,6 +1574,26 @@ public class PrintJobManagementService(
 
             if (!claimResult.Success || claimResult.Attempt is null)
             {
+                if (claimResult.ErrorCode == "printer_physical_control_in_flight" && _appDbContext is not null)
+                {
+                    var owner = await (
+                        from state in _appDbContext.PrinterDispatchStates.AsNoTracking()
+                        join attempt in _appDbContext.QueueDispatchAttempts.AsNoTracking()
+                            on state.ActiveDispatchAttemptId equals attempt.Id
+                        where state.PrinterId == job.AssignedPrinterId && attempt.PrinterId == state.PrinterId &&
+                              state.PhysicalControlOperation == "start" && state.PhysicalControlCommandId == attempt.Id &&
+                              state.PhysicalControlAttemptId == attempt.Id && state.ActiveJobId == attempt.PrintJobId &&
+                              attempt.PrintJobId.HasValue && attempt.Outcome == DispatchAttemptOutcome.Unknown &&
+                              attempt.RequiresReconciliation
+                        select new { attempt.PrintJobId, AttemptId = attempt.Id })
+                        .SingleOrDefaultAsync(cancellationToken);
+                    if (owner?.PrintJobId is Guid ownerJobId)
+                    {
+                        throw new QueueDispatchReconciliationRequiredException(
+                            ownerJobId, job.AssignedPrinterId.Value, job.AssignedPrinter.Name, owner.AttemptId);
+                    }
+                }
+
                 if (claimResult.CurrentFilamentCheck is not null &&
                     claimResult.CurrentFilamentCheckVersion is { Length: > 0 })
                 {
@@ -1624,7 +1610,10 @@ public class PrintJobManagementService(
                         claimResult.CurrentDispatchStateRowVersion);
                 }
 
-                throw new InvalidOperationException($"{claimResult.ErrorCode} {claimResult.ErrorDetail}".Trim());
+                throw new DispatchClaimDeniedException(
+                    claimResult.ErrorCode ?? "claim_denied",
+                    claimResult.ErrorDetail,
+                    claimResult.ObservedPrinterState);
             }
 
             dispatchAttempt = claimResult.Attempt;
@@ -2519,18 +2508,32 @@ public class PrintJobManagementService(
     /// <param name="jobId">The unique identifier of the print job.</param>
     /// <param name="userId">The unique identifier of the user cancelling the job.</param>
     /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
-    public async Task CancelJobAsync(
+    internal async Task CancelJobAsync(
         string jobId,
         string userId,
         CancellationToken cancellationToken = default) =>
         await CancelJobAsync(jobId, userId, ifMatchJobRowVersion: null, cancellationToken);
 
-    /// <inheritdoc />
-    public async Task CancelJobAsync(
+    internal Task CancelJobAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        CancelJobCoreAsync(jobId, userId, ifMatchJobRowVersion, queueOnly: false, cancellationToken);
+
+    public Task CancelWaitingJobAsync(
+        string jobId,
+        string userId,
+        string? ifMatchJobRowVersion,
+        CancellationToken cancellationToken = default) =>
+        CancelJobCoreAsync(jobId, userId, ifMatchJobRowVersion, queueOnly: true, cancellationToken);
+
+    private async Task CancelJobCoreAsync(
+        string jobId,
+        string userId,
+        string? ifMatchJobRowVersion,
+        bool queueOnly,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -2554,6 +2557,11 @@ public class PrintJobManagementService(
             if ((job.Status == PrintJobStatus.Printing || job.Status == PrintJobStatus.Paused || job.Status == PrintJobStatus.Starting)
                 && job.AssignedPrinterId.HasValue)
             {
+                if (queueOnly)
+                {
+                    throw new QueueSemanticConflictException("The job started. Refresh the queue before cancelling the print.");
+                }
+
                 if (_appDbContext is null)
                 {
                     throw new InvalidOperationException(
@@ -2672,14 +2680,13 @@ public class PrintJobManagementService(
     /// <param name="jobId">The unique identifier of the print job.</param>
     /// <param name="userId">The unique identifier of the user aborting the print.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public async Task AbortPrintAsync(
+    internal async Task AbortPrintAsync(
         string jobId,
         string userId,
         CancellationToken cancellationToken = default) =>
         await AbortPrintAsync(jobId, userId, ifMatchJobRowVersion: null, cancellationToken);
 
-    /// <inheritdoc />
-    public async Task AbortPrintAsync(
+    internal async Task AbortPrintAsync(
         string jobId,
         string userId,
         string? ifMatchJobRowVersion,
@@ -2825,7 +2832,7 @@ public class PrintJobManagementService(
                 {
                     string? etag = null;
                     _ = jobEtags?.TryGetValue(jobId, out etag);
-                    await CancelJobAsync(jobId, userId, etag, cancellationToken);
+                    await CancelWaitingJobAsync(jobId, userId, etag, cancellationToken);
                     result.SuccessfulCount++;
                 }
                 catch (Exception ex) when (ex is not QueuePreconditionRequiredException and
@@ -4023,7 +4030,7 @@ public class PrintJobManagementService(
         // Moonraker uses "estimated_time" in seconds
         string[] keys = ["estimated_time", "print_time", "EstimatedTime", "printTime"];
 
-        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out object? value)))
+        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out _)))
         {
             object? value = metadata[key];
             double? seconds = value switch
@@ -4060,7 +4067,7 @@ public class PrintJobManagementService(
         // Moonraker uses "filament_total" for total filament in mm
         string[] keys = ["filament_total", "filament_used", "FilamentTotal", "filamentTotal"];
 
-        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out object? value)))
+        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out _)))
         {
             object? value = metadata[key];
             double? mm = value switch
@@ -4455,6 +4462,28 @@ public class PrintJobManagementService(
             {
                 throw new QueueSemanticConflictException(
                     "The persisted active dispatch ownership is inconsistent.");
+            }
+
+            // An indeterminate start without a backend job id can never be closed by history
+            // reconciliation, only by the operator recovery escape hatch. A cancel queued behind
+            // its start barrier would just time out, so tell the caller to recover instead of
+            // persisting a doomed command. With a backend job id, reconciliation can still settle
+            // the start, so the control intent is queued as before.
+            if (operation is "cancel" or "abort" &&
+                attempt.Outcome == DispatchAttemptOutcome.Unknown &&
+                attempt.RequiresReconciliation &&
+                (string.IsNullOrWhiteSpace(attempt.BackendJobId) || attempt.BackendSenderSettledAtUtc is null))
+            {
+                string? printerName = await _appDbContext.Printers
+                    .AsNoTracking()
+                    .Where(printer => printer.Id == attempt.PrinterId)
+                    .Select(printer => printer.Name)
+                    .SingleOrDefaultAsync(cancellationToken);
+                throw new QueueDispatchReconciliationRequiredException(
+                    job.Id,
+                    attempt.PrinterId,
+                    printerName,
+                    attempt.Id);
             }
         }
         else
@@ -5455,7 +5484,7 @@ public class PrintJobManagementService(
                 statusFilter = status;
             }
 
-            List<PrintJob> jobs = await _repository.GetTimelineJobsAsync(
+            List<PrintJobTimelineRow> jobs = await _repository.GetTimelineJobsAsync(
                 dateFrom,
                 dateTo,
                 printerGuid,
@@ -5466,8 +5495,8 @@ public class PrintJobManagementService(
             var events = jobs.Select(job => new TimelineEventDto
             {
                 JobId = job.Id.ToString(),
-                JobName = job.GcodeFile?.Name ?? job.Name,
-                PrinterName = job.AssignedPrinter?.Name ?? "Unassigned",
+                JobName = job.GcodeFileName ?? job.Name,
+                PrinterName = job.AssignedPrinterName ?? "Unassigned",
                 State = job.Status.ToString(),
                 EnteredAtUtc = job.Status == PrintJobStatus.Queued ? job.CreatedAt : job.ActualStartTime ?? job.CreatedAt,
                 ExitedAtUtc = job.Status == PrintJobStatus.Completed || job.Status == PrintJobStatus.Failed || job.Status == PrintJobStatus.Cancelled

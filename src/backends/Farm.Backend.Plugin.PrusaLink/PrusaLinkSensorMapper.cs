@@ -30,7 +30,7 @@ internal static class PrusaLinkSensorMapper
         AddHeater(sensors, BedId, "Bed", PrinterSensorKind.Bed, printer.TempBed, printer.TargetBed);
         AddFan(sensors, PrintFanId, "Print Fan", PrinterFanRole.PartCooling, printer.FanPrint);
         AddFan(sensors, HotendFanId, "Hotend Fan", PrinterFanRole.Hotend, printer.FanHotend);
-        return PrinterSensorNormalizer.Normalize(sensors);
+        return PrinterSensorNormalizer.Normalize(PrinterSensorNormalizer.ObserveTemperatures(sensors, DateTime.UtcNow));
     }
 
     private static void AddHeater(

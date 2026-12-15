@@ -17,6 +17,8 @@ repository are intentionally omitted.
   playbook for extracting a `Farm.Modules.*` vertical-slice assembly out of
   `Farm.Web.Api`, worked through the `Farm.Modules.SmartPlug` pilot (#2036)
 - [Features](./FEATURES.md) - User-facing feature overview
+- [Camera Streams](./CAMERAS.md) - Stream URL formats, the Prusa Buddy camera, and
+  the go2rtc RTSP relay
 - [Troubleshooting](./TROUBLESHOOTING.md) - Common problems and remedies
 
 ## API And Data Contracts

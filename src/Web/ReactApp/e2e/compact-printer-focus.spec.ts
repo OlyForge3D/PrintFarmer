@@ -1,0 +1,180 @@
+import { expect, test } from '@playwright/test';
+import { compactFleet, mountCompactFleet } from './fixtures/compact-fleet';
+import { installPrintersHub } from './fixtures/printers-hub';
+
+const hideDevelopmentChrome = '.tsqd-parent-container { visibility: hidden !important; }';
+
+test('Focus keeps adjacent gauge targets clear of the next reading while resizing', async ({ page }) => {
+  const printer = compactFleet[0];
+  const [nozzle, bed, chamber] = printer.sensors;
+  const heaters = [
+    ['extruder', 259, 260], ['extruder1', 233, 235], ['extruder2', 213, 215], ['extruder3', 198, 200],
+    ['heater_bed', 109.9, 110],
+  ] as const;
+  const sensors = heaters.map(([id, current, target]) => ({
+    ...(id === 'heater_bed' ? bed : nozzle), id, displayName: id,
+    readings: [
+      { quantity: 'Temperature', value: current, unit: 'Celsius' },
+      { quantity: 'TargetTemperature', value: target, unit: 'Celsius' },
+    ],
+  }));
+  let hub!: Awaited<ReturnType<typeof installPrintersHub>>;
+  await mountCompactFleet(page, async () => { hub = await installPrintersHub(page); });
+  await expect.poll(hub.isConnected).toBe(true);
+  await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+  const temperatures = page.getByRole('region', { name: 'Temperatures', exact: true });
+  await expect(temperatures).toBeVisible();
+  hub.emit('printerupdated', {
+    id: printer.id, isOnline: true, state: printer.state, activeExtruderId: 'extruder',
+    sensors: [...sensors, chamber],
+  });
+  const readings = temperatures.locator('[data-temperature-state] > svg + span');
+  await expect(readings).toHaveCount(6);
+  await expect(readings.first()).toHaveText('259.0°/260.0');
+  await expect(readings.nth(1)).toHaveText('233.0°/235.0');
+  await page.evaluate(() => document.fonts.ready);
+
+  for (const [width, columns] of [[390, 2], [320, 2], [1712, 3]]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await temperatures.evaluate(section => section.scrollWidth <= section.clientWidth)).toBe(true);
+    const boxes = await readings.evaluateAll(elements => elements.map(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const { top, left, right } = range.getBoundingClientRect();
+      return { top, left, right };
+    }));
+    for (const [index, box] of boxes.entries()) {
+      const previous = boxes[index - 1];
+      if (index % columns === 0) {
+        if (previous) expect(box.top, `new row at ${width}px`).toBeGreaterThan(previous.top);
+      } else {
+        expect(box.top).toBeCloseTo(previous.top, 0);
+        expect(box.left - previous.right, `gap before gauge ${index + 1} at ${width}px`).toBeGreaterThanOrEqual(8);
+      }
+    }
+  }
+});
+
+test('a same-file rerun stays separate even when its intermediate frames are batched', async ({ page }) => {
+  const printer = compactFleet[0];
+  let hub!: Awaited<ReturnType<typeof installPrintersHub>>;
+  const requests = await mountCompactFleet(page, async () => { hub = await installPrintersHub(page); });
+  await expect.poll(hub.isConnected).toBe(true);
+  await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+  const job = page.getByRole('region', { name: 'Job', exact: true });
+  const model = page.getByRole('region', { name: 'Model preview' });
+  await expect(model.getByRole('img', { name: /Model preview for/ })).toBeVisible();
+  let previewFetches = 0;
+  page.on('request', request => { if (request.url().includes('/current-job/thumbnail')) previewFetches++; });
+  const send = (state: string) => hub.emit('printerupdated', { id: printer.id, isOnline: true, fileName: printer.fileName, state });
+  send('Paused');
+  await expect(page.getByRole('button', { name: 'Resume print', exact: true })).toBeVisible();
+  await expect(job).toContainText('Layer 118/281');
+  send('Printing');
+  await expect(page.getByRole('button', { name: 'Pause print', exact: true })).toBeVisible();
+  await expect(job.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42');
+
+  for (const state of ['Complete', 'Starting', 'Printing']) send(state);
+  await expect(job).toContainText('Progress not reported');
+  await expect(job).not.toContainText(/Layer|42%|ETA|left/);
+  await expect(model.getByRole('img', { name: 'No model preview' })).toBeVisible();
+  expect(previewFetches).toBe(0);
+  expect(requests.writes).toEqual([]);
+  expect(requests.external).toEqual([]);
+  expect(requests.errors).toEqual([]);
+});
+
+for (const viewport of [{ width: 1712, height: 1008 }, { width: 390, height: 844 }]) {
+  test(`compact fleet and Focus at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const requests = await mountCompactFleet(page);
+    const cards = page.locator('article[data-card-state]');
+    await expect(cards).toHaveCount(compactFleet.length);
+    await expect(cards.filter({ hasText: 'Rack A-03' })).toHaveAttribute('data-card-state', 'pending-ready');
+    expect(await cards.evaluateAll(elements => [...new Set(elements.map(el => el.getBoundingClientRect().height))])).toEqual([292]);
+    const card = cards.filter({ hasText: compactFleet[0].name });
+    await expect(card.getByRole('img', { name: /Model preview for/ })).toBeVisible();
+    await expect(card).toContainText('Layer 118/281 · 42%');
+    const name = card.getByTitle(compactFleet[0].name, { exact: true });
+    expect(await name.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await expect(card.getByRole('list', { name: 'Additional nozzle readings' })).toContainText('Tool 1');
+    await expect(card.getByText('Nozzle · active', { exact: true })).toBeVisible();
+    const updateIcon = card.getByRole('button', { name: `Review catalog update for ${compactFleet[0].name}` });
+    await expect(updateIcon).toBeVisible();
+    await expect(updateIcon).toHaveAttribute('title', 'Catalog update available');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath(`fleet-${viewport.width}.png`), style: hideDevelopmentChrome });
+    await card.screenshot({ path: info.outputPath(`card-${viewport.width}.png`), style: hideDevelopmentChrome });
+    await updateIcon.click();
+    const catalogDialog = page.getByRole('dialog', { name: 'Review catalog update' });
+    await expect(catalogDialog.getByRole('button', { name: 'Save choices' })).toBeDisabled();
+    await expect(catalogDialog.getByRole('button', { name: 'Use template' })).toHaveAttribute('aria-pressed', 'false');
+    await catalogDialog.getByRole('button', { name: 'Cancel' }).click();
+    await card.getByRole('button', { name: 'Show camera preview' }).click();
+    await expect(card).toContainText('Layer 118/281 · 42%');
+    await expect(card.getByRole('list', { name: 'Additional nozzle readings' })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Maximize camera' })).toBeVisible();
+    expect((await card.boundingBox())!.height).toBe(292);
+    await card.screenshot({ path: info.outputPath(`camera-${viewport.width}.png`), style: hideDevelopmentChrome });
+    await card.getByRole('button', { name: 'Hide camera preview' }).click();
+    const link = card.getByRole('link', { name: /Open printer/ });
+    await link.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new RegExp(`/printers/${compactFleet[0].id}/focus$`));
+    await expect(page.getByRole('heading', { name: compactFleet[0].name, exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Emergency Stop', exact: true })).toBeInViewport();
+    if (viewport.width >= 1024) await expect(page.getByRole('link', { name: 'Printers', exact: true }).filter({ visible: true }).first()).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByText('Layer 118/281', { exact: false }).first()).toBeVisible();
+    await expect(page.getByRole('complementary', { name: /printer details/i })).toHaveCount(0);
+    expect(await page.locator('main[data-main-content]').evaluate(main => main.scrollWidth <= main.clientWidth + 1)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`focus-${viewport.width}.png`), style: hideDevelopmentChrome });
+    await page.goBack();
+    await expect(link).toBeFocused();
+    const recovery = cards.filter({ hasText: compactFleet[5].name });
+    await expect(recovery.getByRole('button', { name: `Resolve ${compactFleet[5].name}` })).toBeVisible();
+    await recovery.screenshot({ path: info.outputPath(`recovery-${viewport.width}.png`), style: hideDevelopmentChrome });
+    expect(requests.errors).toEqual([]);
+    expect(requests.external).toEqual([]);
+    expect(requests.writes).toEqual([]);
+  });
+
+  test(`Focus can request Emergency Stop while Pause is unanswered at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const requests = await mountCompactFleet(page);
+    const printer = compactFleet[0];
+    const commands: string[] = [];
+    let acknowledgePause!: () => void;
+    let acknowledgeStop!: () => void;
+    const pauseReply = new Promise<void>(resolve => { acknowledgePause = resolve; });
+    const stopReply = new Promise<void>(resolve => { acknowledgeStop = resolve; });
+    for (const [command, reply] of [['pause', pauseReply], ['emergency-stop', stopReply]] as const) {
+      await page.route(`**/api/printers/${printer.id}/${command}`, async route => {
+        commands.push(`${route.request().method()} ${command}`);
+        await reply;
+        await route.fulfill({ json: { success: true } });
+      });
+    }
+    await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+    const pause = page.getByRole('button', { name: 'Pause print', exact: true });
+    const stop = page.getByRole('button', { name: 'Emergency Stop', exact: true });
+    try {
+      await pause.click();
+      await expect.poll(() => commands).toEqual(['POST pause']);
+      await expect(pause).toBeDisabled();
+      await expect(stop).toBeEnabled();
+      await page.screenshot({ path: info.outputPath(`focus-pause-pending-${viewport.width}.png`), style: hideDevelopmentChrome });
+      await stop.click();
+      await expect.poll(() => commands).toEqual(['POST pause', 'POST emergency-stop']);
+      await expect(stop).toBeDisabled();
+      await expect(pause).toBeDisabled();
+    } finally {
+      acknowledgeStop();
+      acknowledgePause();
+    }
+    await expect(pause).toBeEnabled();
+    expect(commands).toEqual(['POST pause', 'POST emergency-stop']);
+    expect(requests.errors).toEqual([]);
+    expect(requests.external).toEqual([]);
+    expect(requests.writes).toEqual([]); // Only the two intercepted fixture commands above.
+  });
+}

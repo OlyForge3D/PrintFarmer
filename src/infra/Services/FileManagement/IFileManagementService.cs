@@ -1,5 +1,4 @@
-﻿using System.Security.Cryptography;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Services.FileManagement;
 

@@ -1,13 +1,6 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Api.Controllers;
-using Farm.Slicer.Module.Contracts;
-using FluentAssertions;
+﻿using Farm.Slicer.Module.Api.Controllers;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests;
 

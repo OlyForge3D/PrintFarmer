@@ -1,6 +1,4 @@
 ﻿using Farm.Backend.Plugin.Moonraker;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Cameras;
@@ -9,6 +7,7 @@ using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -16,6 +15,28 @@ namespace Farm.Infrastructure.Tests.Services.Printers;
 
 public class PrintersServiceSnapmakerU1CameraTests
 {
+    [Fact]
+    public async Task SyncBuddyCameraAsync_WhenRelayRemovalFails_LogsWarningAndRemovesCamera()
+    {
+        Printer printer = CreatePrinter("Prusa", "Buddy");
+        Camera camera = new() { Id = Guid.NewGuid(), Name = "Buddy", Source = CameraSource.PrusaLink, StreamUrl = "rtsp://camera.example/live" };
+        printer.Cameras.Add(camera);
+        var relay = new Mock<IGo2RtcService>();
+        relay.Setup(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        var logger = new Mock<ILogger<PrintersService>>();
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db, printer, [], CreateDetectionClient((null, null)).Object, relay: relay.Object, logger: logger.Object);
+
+        await service.SyncBuddyCameraAsync(printer, "", CancellationToken.None);
+
+        relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
+        printer.BuddyCameraIp.Should().BeNull();
+        logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((value, _) => value.ToString()!.Contains("did not confirm removal")),
+            It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
+    }
+
     [Fact]
     public async Task GetCameraSnapshotAsync_PluginUnavailable_RetainsStoredDirectCameraFallback()
     {
@@ -127,7 +148,9 @@ public class PrintersServiceSnapmakerU1CameraTests
         List<Camera> cameras,
         ISupportsConfiguredCameraDetection detectionClient,
         IBackendClientFactory? backendClients = null,
-        IHttpClientFactory? httpClients = null)
+        IHttpClientFactory? httpClients = null,
+        IGo2RtcService? relay = null,
+        ILogger<PrintersService>? logger = null)
     {
         db.Printers.Add(printer);
         await db.SaveChangesAsync();
@@ -181,7 +204,7 @@ public class PrintersServiceSnapmakerU1CameraTests
             capabilityFactory.Object,
             Mock.Of<Farm.Infrastructure.Services.Catalog.ICatalogService>(),
             httpClients ?? Mock.Of<IHttpClientFactory>(),
-            NullLogger<PrintersService>.Instance,
+            logger ?? NullLogger<PrintersService>.Instance,
             Mock.Of<IPrinterStatusBroadcaster>(),
             Mock.Of<IMultiPrinterStatusCoordinator>(),
             statusFactory.Object,
@@ -189,7 +212,7 @@ public class PrintersServiceSnapmakerU1CameraTests
             Mock.Of<Farm.Infrastructure.Services.Locations.ILocationService>(),
             Mock.Of<Farm.Infrastructure.Services.Security.ISensitiveDataProtector>(),
             Mock.Of<Farm.Infrastructure.Services.Interfaces.ISpoolmanService>(),
-            Mock.Of<IGo2RtcService>(),
+            relay ?? Mock.Of<IGo2RtcService>(),
             Mock.Of<Farm.Infrastructure.Services.StorageManagement.IStoragePathService>(),
             Mock.Of<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageSpoolResolver>());
     }

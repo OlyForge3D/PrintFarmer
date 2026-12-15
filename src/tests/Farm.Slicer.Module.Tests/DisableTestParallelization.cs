@@ -1,6 +1,4 @@
-﻿using Xunit;
-
-// Enable parallel test execution at the assembly level.
+﻿// Enable parallel test execution at the assembly level.
 // CollectionPerClass means every test class is its own collection by default, so different
 // classes run in parallel with each other (bounded by MaxParallelThreads) while tests within a
 // single class run sequentially. WebApplicationFactory-backed integration tests rely on that

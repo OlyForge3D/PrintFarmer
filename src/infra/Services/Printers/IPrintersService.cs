@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Discovery;
+﻿using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Services.Printers;
@@ -46,6 +41,13 @@ public interface IPrintersService
     /// <param name="ct">Cancellation token</param>
     /// <returns>List of all printers in the database</returns>
     Task<List<Printer>> GetAllAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Retrieves the IDs of all printers without loading printer rows or credentials.
+    /// </summary>
+    /// <param name="ct">Cancellation token</param>
+    /// <returns>All printer IDs</returns>
+    Task<List<Guid>> GetAllIdsAsync(CancellationToken ct);
 
     /// <summary>
     /// Retrieves all printers with related entities loaded (includes manufacturer, model, etc.).
@@ -286,6 +288,28 @@ public interface IPrintersService
     /// <param name="ct">Cancellation token</param>
     /// <returns>True if any values were updated, false if no changes were made</returns>
     Task<bool> ApplyModelTemplateAsync(Printer printer, bool forceOverwrite, CancellationToken ct);
+
+    /// <summary>
+    /// Fills only null template-managed values, respecting saved keep decisions.
+    /// Existing values, including false, zero and empty collections, require explicit review.
+    /// </summary>
+    /// <param name="printer">Tracked printer with its model, toolheads and service state loaded.</param>
+    /// <returns>True when a missing value was filled; false leaves the entity unchanged.</returns>
+    bool ApplyMissingModelTemplateValues(Printer printer);
+
+    /// <summary>
+    /// Applies or keeps the currently differing catalog values selected by the operator.
+    /// </summary>
+    /// <param name="printer">Tracked printer with its model and toolheads loaded.</param>
+    /// <param name="acceptedFields">Field keys whose template values should be applied.</param>
+    /// <param name="keptFields">Field keys whose current printer values should be retained.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>True when a printer hardware value was changed.</returns>
+    Task<bool> ApplyModelTemplateReviewAsync(
+        Printer printer,
+        IReadOnlyCollection<string> acceptedFields,
+        IReadOnlyCollection<string> keptFields,
+        CancellationToken ct);
 
     /// <summary>
     /// Resolves a printer hostname to its base URL and IP address.
@@ -577,6 +601,13 @@ public interface IPrintersService
     /// </summary>
     Task<bool> SetSensorValueAsync(Guid id, string sensorId, PrinterSensorQuantity quantity, double value, CancellationToken ct);
 
+    /// <summary>
+    /// Reads the recent temperature history kept by the printer itself through <see cref="ISupportsTemperatureHistory"/>.
+    /// Returns null when the printer does not exist; an empty result when its backend keeps no history
+    /// or the history cannot be read right now.
+    /// </summary>
+    Task<PrinterTemperatureHistoryDto?> GetTemperatureHistoryAsync(Guid id, CancellationToken ct);
+
     /// <summary>Applies a bounded transient relative Z-offset adjustment through a semantic backend capability.</summary>
     Task<bool> AdjustZOffsetAsync(Guid id, decimal offsetMm, CancellationToken ct);
 
@@ -612,6 +643,12 @@ public interface IPrintersService
     /// <returns>Command result indicating success or validation/backend failure.</returns>
     Task<CommandResult> ExcludePrintJobObjectAsync(Guid id, string objectName, CancellationToken ct);
 
+    /// <summary>Checks the confirmed run against the current dispatch and printer before excluding the object.</summary>
+    Task<CommandResult> ExcludePrintJobObjectAsync(Guid id, ExcludePrintJobObjectRequest request, CancellationToken ct);
+
+    /// <summary>Returns the current managed dispatch identity, or null for an unmanaged print.</summary>
+    Task<Guid?> GetActivePrintRunIdAsync(Guid id, CancellationToken ct);
+
     /// <summary>
     /// Loads filament into the extruder via the backend's filament control capability.
     /// </summary>
@@ -629,8 +666,8 @@ public interface IPrintersService
     /// <param name="toolheadIndex">
     /// Optional zero-based toolhead / lane index whose spool should be treated as the
     /// outgoing spool for residual-weight capture. When <c>null</c>, the source of truth
-    /// is <see cref="Printer.CurrentSpoolId"/> falling back to the primary toolhead's
-    /// <see cref="Toolhead.CurrentSpoolId"/> (legacy single-tool behaviour). Provided so
+    /// is the printer's active spool toolhead (<see cref="PrinterLoadedSpoolResolver"/>)
+    /// falling back to the primary toolhead's <see cref="Toolhead.CurrentSpoolId"/>. Provided so
     /// the guided swap flow can target a specific MMU gate / U1 lane without breaking
     /// existing callers.
     /// </param>

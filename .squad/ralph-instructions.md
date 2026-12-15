@@ -99,7 +99,10 @@ claim but holds no slot.
   The other category may still work up to its own limit.
 - When a category has a free slot, resume its highest-priority paused session
   first by messaging it (`send_session_message`). Under `squad watch --execute`,
-  spawn one agent that continues from the issue's existing branch or PR. Start a
+  spawn one agent that continues from the issue's existing branch or PR, except
+  for an open PR whose previous session is not confirmed gone with no unpushed
+  commits: that session may hold commits under the open-PR push hold in
+  `.github/copilot-instructions.md`, so report it for the owner instead. Start a
   new issue in that category only when it has no resumable paused sessions. A
   session awaiting user input or plan approval must not be resumed by you: do
   not answer it or approve its plan for the owner (`answer_session_input`,
@@ -109,7 +112,9 @@ claim but holds no slot.
 - Over the limit (for example after a crash): message nothing beyond the limit;
   the extra sessions become paused when their turn ends. Report the
   over-subscription and the sessions involved in your round report.
-- A paused session with an open PR keeps its claim; comment once "Paused on
+- A paused session with an open PR keeps its claim and its worktree, including
+  any commits held locally under the open-PR push hold in
+  `.github/copilot-instructions.md`; comment once "Paused on
   <machine>: waiting for a slot". A paused session with no open PR is released:
   push any commits to its branch, unassign the issue, and comment "Released by
   <machine>: no slot; continue from branch `<branch>`" (or "nothing pushed").

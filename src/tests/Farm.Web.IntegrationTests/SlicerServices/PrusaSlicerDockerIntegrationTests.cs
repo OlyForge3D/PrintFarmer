@@ -1,8 +1,4 @@
-﻿using System;
-using System.IO;
-using System.Threading.Tasks;
-using Farm.Web.IntegrationTests.Util;
-using Microsoft.Extensions.Logging;
+﻿using Farm.Web.IntegrationTests.Util;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -12,14 +8,12 @@ namespace Farm.Web.IntegrationTests.SlicerServices;
 public class PrusaSlicerDockerIntegrationTests : IAsyncLifetime
 {
     private readonly ITestOutputHelper _output;
-    private readonly ILogger<PrusaSlicerDockerIntegrationTests> _logger;
     private readonly string _dockerComposeFile;
     private readonly string _baseDirectory;
 
     public PrusaSlicerDockerIntegrationTests(ITestOutputHelper output)
     {
         _output = output;
-        _logger = CreateLogger();
         _baseDirectory = DockerTestHelpers.GetRepositoryRoot();
         _dockerComposeFile = Path.Join(_baseDirectory, "docker-compose.yml");
     }
@@ -68,12 +62,4 @@ public class PrusaSlicerDockerIntegrationTests : IAsyncLifetime
         _output.WriteLine($"Build output: {result.Output}");
     }
 
-    // ... other tests kept identical (omitted for brevity in patch)
-
-    private static ILogger<PrusaSlicerDockerIntegrationTests> CreateLogger()
-    {
-        using ILoggerFactory loggerFactory = LoggerFactory.Create(builder =>
-            builder.AddConsole().SetMinimumLevel(LogLevel.Information));
-        return loggerFactory.CreateLogger<PrusaSlicerDockerIntegrationTests>();
-    }
 }

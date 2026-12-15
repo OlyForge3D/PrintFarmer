@@ -1,22 +1,11 @@
 import Foundation
 import SwiftUI
 
-/// Dispute C (#714): a completed job may be harvested at most once. Kept as
-/// a free function (mirrored 1:1 in `actionSection` below) so the gating
-/// rule has deterministic unit coverage independent of view rendering.
-func canHarvestToInventory(job: PrintJob, partsInventoryEnabled: Bool) -> Bool {
-    job.status == .completed && partsInventoryEnabled && job.harvestedAt == nil
-}
-
 struct JobDetailView: View {
     @Environment(ServiceContainer.self) private var services
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: JobDetailViewModel
     @State private var activeTasks: [Task<Void, Never>] = []
-    @State private var showingHarvestSheet = false
-
-    private var partsInventoryEnabled: Bool {
-        services.capabilitiesService.resolved.printedPartsInventoryEnabled
-    }
 
     init(jobId: UUID) {
         _viewModel = State(initialValue: JobDetailViewModel(jobId: jobId))
@@ -42,9 +31,9 @@ struct JobDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle(viewModel.job?.name ?? "Job")
+        .navigationTitle(viewModel.job == nil ? "Job" : "")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         #endif
         .refreshable {
             await viewModel.loadJob()
@@ -80,25 +69,11 @@ struct JobDetailView: View {
             viewModel.isViewActive = true
             viewModel.configure(jobService: services.jobService)
             await viewModel.loadJob()
-            await services.capabilitiesService.refresh()
-        }
-        .sheet(isPresented: $showingHarvestSheet) {
-            if let job = viewModel.job {
-                HarvestSheetView(job: job) {
-                    let task = Task { await viewModel.loadJob() }
-                    activeTasks.append(task)
-                }
-            }
         }
         .onDisappear {
             activeTasks.forEach { $0.cancel() }
             activeTasks.removeAll()
             viewModel.isViewActive = false
-        }
-        .onChange(of: partsInventoryEnabled) { _, isEnabled in
-            if !isEnabled {
-                showingHarvestSheet = false
-            }
         }
     }
 
@@ -107,6 +82,11 @@ struct JobDetailView: View {
     private func jobContent(_ job: PrintJob) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                Text(readableJobName(job.name))
+                    .font(.largeTitle.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("job.detail.title")
                 // Thumbnail
                 thumbnailSection(job)
 
@@ -119,11 +99,24 @@ struct JobDetailView: View {
                 // Timestamps
                 timestampsSection(job)
 
-                // Actions
-                actionSection(job)
+                if viewModel.hasAnyAction {
+                    actionSection(job)
+                }
+                PrintControlFeedbackView(feedback: viewModel.printControls.feedback)
             }
             .padding()
         }
+        .accessibilityIdentifier("job.detail.scroll")
+    }
+
+    private func readableJobName(_ name: String) -> String {
+        let fileURL = URL(fileURLWithPath: name)
+        let stem = fileURL.deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: "_", with: " ")
+        let fileType = fileURL.pathExtension.lowercased() == "gcode"
+            ? "G-code"
+            : fileURL.pathExtension
+        return fileType.isEmpty ? stem : "\(stem), \(fileType) file"
     }
 
     // MARK: - Thumbnail
@@ -207,13 +200,18 @@ struct JobDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Details")
                 .font(.headline)
-                .accessibilityLabel("\(job.name), job detail. Details")
+                .accessibilityValue(job.name)
                 .accessibilityIdentifier(
                     "job.detail.destination.\(job.id.uuidString.lowercased())"
                 )
 
             VStack(spacing: 0) {
-                infoRow(label: "File", value: job.gcodeFileName, icon: "doc")
+                infoRow(
+                    label: "File",
+                    value: job.gcodeFileName,
+                    icon: "doc",
+                    accessibilityLabel: readableJobName(job.gcodeFileName)
+                )
 
                 if let printerName = job.assignedPrinterName {
                     Divider()
@@ -242,12 +240,22 @@ struct JobDetailView: View {
 
                 if let filamentUsage = filamentUsageSummary(job) {
                     Divider()
-                    infoRow(label: "Filament Usage", value: filamentUsage, icon: "scalemass")
+                    infoRow(
+                        label: "Filament Usage",
+                        value: filamentUsage,
+                        icon: "scalemass",
+                        accessibilityLabel: filamentUsageAccessibilityLabel(job)
+                    )
                 }
 
                 if let cost = costSummary(job) {
                     Divider()
-                    infoRow(label: "Cost", value: cost, icon: "dollarsign.circle")
+                    infoRow(
+                        label: "Cost",
+                        value: cost,
+                        icon: "dollarsign.circle",
+                        accessibilityLabel: costAccessibilityLabel(job)
+                    )
                 }
 
                 if let eta = job.estimatedPrintTime {
@@ -313,6 +321,7 @@ struct JobDetailView: View {
                         .fontWeight(.semibold)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(viewModel.isPerformingAction)
             }
 
             // Printing: Pause + Abort side-by-side
@@ -328,6 +337,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfWarningFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.pause))
 
                     Button(role: .destructive) {
                         let task = Task { await viewModel.abortJob() }
@@ -338,6 +348,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
                 }
             } else {
                 if viewModel.canPause {
@@ -351,6 +362,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfWarningFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.pause))
                 }
             }
 
@@ -366,6 +378,7 @@ struct JobDetailView: View {
                             .fontWeight(.semibold)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.resume))
 
                     Button(role: .destructive) {
                         let task = Task { await viewModel.abortJob() }
@@ -376,6 +389,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
                 }
             } else {
                 if viewModel.canResume {
@@ -388,6 +402,7 @@ struct JobDetailView: View {
                             .fontWeight(.semibold)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.resume))
                 }
 
                 if viewModel.canAbort {
@@ -400,6 +415,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
+                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
                 }
             }
 
@@ -411,53 +427,35 @@ struct JobDetailView: View {
                         .fullWidthActionButton()
                 }
                 .buttonStyle(.bordered)
-            }
-
-            // Completed: offer to harvest printed parts into inventory
-            // (#714, F9). Gated on the shared feature flag (#725) so the
-            // action disappears cleanly if printed-parts inventory is
-            // disabled for this deployment, and (Dispute C) on
-            // `harvestedAt == nil` so an already-harvested job shows its
-            // harvested state instead of a stale action.
-            if canHarvestToInventory(job: job, partsInventoryEnabled: partsInventoryEnabled) {
-                Button {
-                    showingHarvestSheet = true
-                } label: {
-                    Label("Harvest to Inventory", systemImage: "shippingbox.fill")
-                        .fullWidthActionButton(prominence: .prominent)
-                        .fontWeight(.semibold)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.pfSuccess)
-                .accessibilityIdentifier("jobDetail.harvestToInventory")
-            } else if let harvestedAt = job.harvestedAt {
-                Label {
-                    Text("Harvested \(harvestedAt.formatted(date: .abbreviated, time: .shortened))")
-                } icon: {
-                    Image(systemName: "checkmark.seal.fill")
-                }
-                .font(.subheadline)
-                .foregroundStyle(Color.pfSuccess)
-                .accessibilityIdentifier("jobDetail.harvestedState")
+                .disabled(viewModel.isPerformingAction)
             }
         }
-        .disabled(viewModel.isPerformingAction)
     }
 
     // MARK: - Helpers
 
-    private func infoRow(label: String, value: String, icon: String) -> some View {
-        HStack {
+    private func infoRow(
+        label: String,
+        value: String,
+        icon: String,
+        accessibilityLabel: String? = nil
+    ) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout())
+        return layout {
             Label(label, systemImage: icon)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(width: 120, alignment: .leading)
+                .foregroundStyle(Color.pfTextPrimary)
+                .frame(width: dynamicTypeSize.isAccessibilitySize ? nil : 120, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
 
-            Spacer()
+            if !dynamicTypeSize.isAccessibilitySize { Spacer() }
 
             Text(value)
                 .font(.subheadline)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(accessibilityLabel ?? value)
         }
         .padding(.vertical, 6)
     }
@@ -472,12 +470,35 @@ struct JobDetailView: View {
         return nil
     }
 
+    private func filamentUsageAccessibilityLabel(_ job: PrintJob) -> String? {
+        if let actual = job.actualFilamentUsage, actual > 0 {
+            return String(format: "%.1f grams", actual)
+        }
+        if let estimated = job.estimatedFilamentUsage, estimated > 0 {
+            return String(format: "%.1f grams estimated", estimated)
+        }
+        return nil
+    }
+
     private func costSummary(_ job: PrintJob) -> String? {
         if let actual = job.actualCost, actual > 0 {
             return currencyString(actual)
         }
         if let estimated = job.estimatedCost, estimated > 0 {
             return "\(currencyString(estimated)) est."
+        }
+        return nil
+    }
+
+    private func costAccessibilityLabel(_ job: PrintJob) -> String? {
+        if let actual = job.actualCost, actual > 0 {
+            return String(format: "%.2f US dollars", NSDecimalNumber(decimal: actual).doubleValue)
+        }
+        if let estimated = job.estimatedCost, estimated > 0 {
+            return String(
+                format: "%.2f US dollars estimated",
+                NSDecimalNumber(decimal: estimated).doubleValue
+            )
         }
         return nil
     }

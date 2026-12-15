@@ -67,6 +67,102 @@ final class JogSubgroupTests: XCTestCase {
         XCTAssertNil(service.homeCalledWith, "Retaining the panel must never permit offline commands")
     }
 
+    func test_selectedInstrumentJogStepKeepsConfiguredFontAcrossDynamicType() async throws {
+        let service = MockPrinterService()
+        service.capabilitiesToReturn = Self.fullCaps
+        let model = PrinterControlsViewModel.configuredForTests(
+            printerService: service,
+            printer: try Self.idlePrinter()
+        )
+        await model.loadCapabilities()
+        defer { model.deactivate() }
+
+        func buttons(in view: UIView) -> [UIButton] {
+            (view as? UIButton).map { [$0] } ?? view.subviews.flatMap { buttons(in: $0) }
+        }
+
+        let controller = UIHostingController(rootView: InstrumentPanelHost(model: model))
+        controller.traitOverrides.preferredContentSizeCategory = .large
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 900, height: 2000))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.makeKeyAndVisible()
+        controller.view.frame = window.bounds
+        window.addSubview(controller.view)
+        defer {
+            controller.view.removeFromSuperview()
+            window.isHidden = true
+        }
+
+        func selectedJogStep() async throws -> UIButton {
+            var step: UIButton?
+            let deadline = ContinuousClock.now + .seconds(3)
+            repeat {
+                controller.view.setNeedsLayout()
+                controller.view.layoutIfNeeded()
+                step = buttons(in: controller.view).first {
+                    $0.accessibilityIdentifier == "printer.controls.jog.step.1"
+                }
+                if let step, step.isSelected { break }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+
+            let selectedStep = try XCTUnwrap(step, "The selected 1 mm jog step should be rendered")
+            XCTAssertTrue(selectedStep.isSelected)
+            return selectedStep
+        }
+
+        let normalStep = try await selectedJogStep()
+        let normalFont = try XCTUnwrap(normalStep.titleLabel?.font)
+        let expectedNormalFont = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: UIFont.systemFont(
+                ofSize: PrinterInstrumentPanelControls.jogStepTextSize,
+                weight: .semibold
+            ),
+            compatibleWith: normalStep.traitCollection
+        )
+
+        controller.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        let deadline = ContinuousClock.now + .seconds(3)
+        var accessibilityFont: UIFont?
+        repeat {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            if let font = normalStep.titleLabel?.font, font.pointSize > normalFont.pointSize {
+                accessibilityFont = font
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+
+        let scaledFont = try XCTUnwrap(
+            accessibilityFont,
+            "The same selected jog step should scale when Dynamic Type changes"
+        )
+        let expectedAccessibilityFont = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: UIFont.systemFont(
+                ofSize: PrinterInstrumentPanelControls.jogStepTextSize,
+                weight: .semibold
+            ),
+            compatibleWith: normalStep.traitCollection
+        )
+        for (font, expectedFont) in [
+            (normalFont, expectedNormalFont),
+            (scaledFont, expectedAccessibilityFont),
+        ] {
+            XCTAssertEqual(
+                font.pointSize,
+                expectedFont.pointSize,
+                accuracy: 0.5
+            )
+            XCTAssertEqual(font.fontName, expectedFont.fontName)
+        }
+        XCTAssertGreaterThan(
+            scaledFont.pointSize,
+            normalFont.pointSize * 1.5,
+            "The selected jog step font must scale with accessibility Dynamic Type"
+        )
+    }
+
     func test_motionButtonsFollowPerAxisHomingAcrossLayouts() async throws {
         var printer = try Self.idlePrinter()
         let service = MockPrinterService()

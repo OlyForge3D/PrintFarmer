@@ -42,7 +42,10 @@ vi.mock('@/common/utils/apiUrlHelpers', () => ({
 }));
 
 // Mock providers and components used by App to keep rendering lightweight
-vi.mock('@/contexts/ThemeContext', () => ({ ThemeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
+vi.mock('@/contexts/ThemeContext', () => ({
+  ThemeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  useTheme: () => ({ isDark: true }),
+}));
 vi.mock('@/common/contexts/AuthContext', () => ({
   AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   AuthContext: React.createContext({

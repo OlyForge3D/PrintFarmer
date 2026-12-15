@@ -34,10 +34,9 @@ describe("TableFiltersBar mobile control layout (issue #1754)", () => {
     // for the plain <input> model filter.
     const statusSelect = screen.getByLabelText("Filter by status");
     const materialSelect = screen.getByLabelText("Filter by material");
-    const sortSelect = screen.getByLabelText("Sort by");
     const modelInput = screen.getByLabelText("Filter by printer model");
 
-    for (const control of [statusSelect, materialSelect, sortSelect]) {
+    for (const control of [statusSelect, materialSelect]) {
       const wrapper = control.closest("div")?.parentElement;
       expect(wrapper).toHaveClass("w-full");
       expect(wrapper?.className).toMatch(/\bsm:w-(36|40)\b/);

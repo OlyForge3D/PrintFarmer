@@ -13,7 +13,8 @@ function createCamera(overrides: Partial<CameraDto> = {}): CameraDto {
   return {
     id: "1",
     name: "Camera 1",
-    streamUrl: "http://cam1.local",
+    streamConfigured: true,
+    snapshotConfigured: false,
     isEnabled: true,
     sortOrder: 0,
     createdAt: "2024-01-01T00:00:00Z",
@@ -79,7 +80,6 @@ describe("cameraService", () => {
         createCamera({
           id: "2",
           name: "Camera 2",
-          streamUrl: "http://cam2.local",
           isEnabled: false,
         }),
       ];

@@ -1,6 +1,5 @@
 ﻿using Farm.Slicer.Module.Api.Services;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services;
 

@@ -1,6 +1,4 @@
-﻿using System.Collections.Generic;
-
-namespace Farm.Infrastructure.Network;
+﻿namespace Farm.Infrastructure.Network;
 
 /// <summary>
 /// Configuration for the ASP.NET Core forwarded-headers middleware.

@@ -1,11 +1,33 @@
 ﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 
 public class PrinterConnectionHealthTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecordOfflineTransition_RetriesWithoutRecovery_DoNotStartAnotherOutage(bool hasPriorOutage)
+    {
+        DateTime? prior = hasPriorOutage ? DateTime.UnixEpoch : null;
+        var health = new PrinterConnectionHealth
+        {
+            PrinterId = Guid.NewGuid(),
+            PrinterName = "Test",
+            Backend = PrinterBackend.Moonraker,
+            LastDisconnectedUtc = prior,
+        };
+        health.RecordTransition(PrinterConnectionState.Reconnecting);
+        Assert.Equal(prior, health.RecordOfflineTransition("Still unreachable"));
+        health.RecordTransition(PrinterConnectionState.Connected);
+        health.RecordTransition(PrinterConnectionState.Reconnecting);
+        DateTime disconnected = Assert.IsType<DateTime>(health.RecordOfflineTransition("Connection lost"));
+        Assert.NotEqual(prior, disconnected);
+        health.RecordTransition(PrinterConnectionState.Reconnecting);
+        Assert.Equal(disconnected, health.RecordOfflineTransition("Retry failed"));
+    }
+
     [Fact]
     public void RecordTransition_SameState_NoTransitionRecorded()
     {

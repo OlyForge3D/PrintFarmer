@@ -89,7 +89,8 @@ export function formatLayerHeight(millimetres: number | null | undefined): strin
 
 /** Server reason codes are snake_case identifiers; show them as plain words. */
 export function describeReasonCode(code: string | null | undefined): string | null {
-  return code ? code.replaceAll('_', ' ') : null;
+  const reason = code?.trim();
+  return reason && reason.toLowerCase() !== 'none' ? reason.replaceAll('_', ' ') : null;
 }
 
 /** Calm, non-error copy for background capture that has not run yet. */

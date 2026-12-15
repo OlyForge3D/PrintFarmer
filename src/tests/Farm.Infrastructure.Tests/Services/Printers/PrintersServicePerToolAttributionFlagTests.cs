@@ -1,7 +1,5 @@
 ﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Printers;
 

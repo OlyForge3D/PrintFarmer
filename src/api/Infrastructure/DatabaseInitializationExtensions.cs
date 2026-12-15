@@ -1,14 +1,10 @@
 ﻿using System.Data.Common;
-using System.Globalization;
-using System.Linq;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Data.Migrations;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Startup;
 using Farm.Infrastructure.Settings;
-using Farm.Web.Api.Services;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Web.Api.Infrastructure;
 

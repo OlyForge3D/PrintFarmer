@@ -200,6 +200,8 @@ public sealed class RealMoonrakerSubscriptionServiceIntegrationTests : IClassFix
                     sensorUpdate.TrySetResult(dto);
                 }
             });
+        // Give the sensor a new event time without broadcasting a progress tick at that same time.
+        _host.Clock.Advance(TimeSpan.FromSeconds(1));
         using HttpResponseMessage sensorReading = await _host.ControlClient.PostAsync(
             "/__emulator/printer/sensor",
             TestRequests.Json("""{"objectName":"temperature_sensor endstop","fields":{"temperature":31.5}}"""));
@@ -344,6 +346,61 @@ public sealed class RealMoonrakerSubscriptionServiceIntegrationTests : IClassFix
         Assert.Equal(
             PrinterThumbnailUrl.Create(printer.Id, liveJob.PrintState, liveJob.JobName, liveJob.ThumbnailUrl, liveJob.ThumbnailCacheIdentity),
             broadcast.CurrentJobThumbnailUrl);
+    }
+
+    [Fact]
+    public async Task HttpPollingFallback_WhilePrinting_SendsPrintObjectsAndClientReadsEmulatorGeometry()
+    {
+        await _host.ResetAsync();
+        using HttpResponseMessage scenario = await _host.ControlClient.PostAsync(
+            "/__emulator/printer/scenario",
+            TestRequests.Json("""{"scenario":"Printing"}"""));
+        scenario.EnsureSuccessStatusCode();
+
+        Printer printer = BuildPrinterPointingAtEmulator();
+        var services = new ServiceCollection();
+        services.AddScoped<IMoonrakerClient>(
+            _ => new MoonrakerClient(new HttpClient(), NullLogger<MoonrakerClient>.Instance, new BackendTimeoutSettings()));
+        await using ServiceProvider provider = services.BuildServiceProvider();
+
+        List<(string Method, object? Payload)> sent = [];
+        var clientProxy = new Mock<IClientProxy>();
+        clientProxy
+            .Setup(proxy => proxy.SendCoreAsync(It.IsAny<string>(), It.IsAny<object?[]>(), It.IsAny<CancellationToken>()))
+            .Callback<string, object?[], CancellationToken>((method, args, _) => sent.Add((method, Assert.Single(args))))
+            .Returns(Task.CompletedTask);
+        var hubClients = new Mock<IHubClients>();
+        hubClients.Setup(clients => clients.Group(It.IsAny<string>())).Returns(clientProxy.Object);
+        var hubContext = new Mock<IHubContext<PrinterHub>>();
+        hubContext.SetupGet(hub => hub.Clients).Returns(hubClients.Object);
+        var httpClientFactory = new Mock<IHttpClientFactory>();
+        httpClientFactory.Setup(factory => factory.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient());
+
+        using var service = new MoonrakerSubscriptionService(
+            hubContext.Object,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new TestOutputLogger<MoonrakerSubscriptionService>(_output),
+            httpClientFactory.Object,
+            new Mock<IPrinterStatusCacheWriter>().Object);
+
+        await service.TriggerHttpPollingFallbackAsync(printer, CancellationToken.None);
+
+        PrintJobObjectsUpdate update = sent
+            .Where(s => s.Method == "printobjectsupdated")
+            .Select(s => s.Payload)
+            .Should().ContainSingle().Which.Should().BeOfType<PrintJobObjectsUpdate>().Subject;
+        update.PrinterId.Should().Be(printer.Id);
+        update.JobName.Should().Be("benchy.gcode");
+        update.CurrentObject.Should().BeNull();
+        update.ExcludedObjects.Should().BeEmpty();
+        hubClients.Verify(clients => clients.Group(Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printer.Id)), Times.AtLeastOnce());
+
+        ISupportsObjectExclusion objectClient = Assert.IsAssignableFrom<ISupportsObjectExclusion>(provider.GetRequiredService<IMoonrakerClient>());
+        PrintJobObjectListDto? objects = await objectClient.GetCurrentJobObjectsAsync(printer.BackendUrl, printer.Credential, CancellationToken.None);
+        objects.Should().NotBeNull();
+        objects!.Objects.Select(o => o.Name).Should().Equal("benchy_hull", "benchy_cabin");
+        objects.Objects[1].Center.Should().Be(new PrintJobPointDto(60, 60));
+        objects.Objects[1].Polygon.Should().HaveCount(4);
     }
 
     [Fact]

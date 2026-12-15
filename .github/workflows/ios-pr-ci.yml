@@ -1,6 +1,7 @@
 name: iOS PR CI
 
 on:
+  workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened]
     # No `paths:` filter — every PR must produce the required "Build (iOS)"
@@ -11,7 +12,7 @@ on:
     # "Build (iOS)" turn green quickly instead of never posting.
 
 concurrency:
-  group: ios-pr-${{ github.head_ref || github.ref }}
+  group: ios-pr-${{ github.event_name }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -31,10 +32,10 @@ jobs:
   # to skip work cheaply instead of never running.
   # ---------------------------------------------------------------------------
   select:
-    name: Select iOS build
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Select distribution archive qualification' || 'Select iOS build' }}
     runs-on: ubuntu-latest
     outputs:
-      should_run: ${{ steps.selector.outputs.should_run }}
+      should_run: ${{ steps.selector.outputs.should_run || steps.manual.outputs.should_run }}
       reason: ${{ steps.selector.outputs.reason }}
     steps:
       - name: Checkout
@@ -43,6 +44,7 @@ jobs:
           fetch-depth: 0
 
       - name: Determine whether iOS-relevant paths changed
+        if: github.event_name == 'pull_request'
         id: selector
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -54,8 +56,15 @@ jobs:
         # scripts/ci/compute-change-set.sh.
         run: bash scripts/ci/select-ios-build.sh
 
+      - name: Select manual unsigned device archive
+        id: manual
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+          echo "Manual distribution qualification always builds; no simulator jobs run."
+
   build:
-    name: Build (iOS)
+    name: ${{ github.event_name == 'workflow_dispatch' && 'iOS distribution archive qualification' || 'Build (iOS)' }}
     needs: select
     # `select` failing/being cancelled must NOT let this required check skip
     # (skip counts as a pass for branch protection) — so this job runs even
@@ -63,7 +72,7 @@ jobs:
     # a non-successful `select` the same as `should_run == 'true'`: fail safe
     # toward running the real build rather than silently passing unvalidated.
     if: ${{ !cancelled() }}
-    runs-on: macos-26
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: mobile
@@ -72,35 +81,68 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Report skip reason
-        if: needs.select.result == 'success' && needs.select.outputs.should_run != 'true'
+        if: needs.select.result == 'success' && needs.select.outputs.should_run == 'false'
         run: echo "Skipping iOS build — ${{ needs.select.outputs.reason }}"
 
       - name: Verify marketing version consistency
-        if: needs.select.result != 'success' || needs.select.outputs.should_run == 'true'
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
         run: ./scripts/verify-marketing-version.sh source 1.0
 
-      - name: Select Xcode 26.6
-        if: needs.select.result != 'success' || needs.select.outputs.should_run == 'true'
+      - name: Select distribution Xcode 27.2
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
         run: |
-          XCODE_PATH="/Applications/Xcode_26.6.app"
+          set -euo pipefail
+          XCODE_PATH="/Applications/Xcode_27.2.app"
           if [ ! -d "$XCODE_PATH" ]; then
-            echo "::error::Xcode 26.6 is missing from the macos-26 runner at $XCODE_PATH."
+            echo "::error::Xcode 27.2 is missing from the xcode-27 runner at $XCODE_PATH."
             exit 1
           fi
           sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
           XCODE_VERSION="$(xcodebuild -version)"
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 26.6" ]; then
-            echo "::error::Expected Xcode 26.6 at $XCODE_PATH, found: $XCODE_VERSION"
+          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 27.2" ]; then
+            echo "::error::Expected Xcode 27.2 at $XCODE_PATH, found: $XCODE_VERSION"
             exit 1
           fi
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "17F113" ]; then
-            echo "::error::Expected Xcode build 17F113 at $XCODE_PATH, found: $XCODE_VERSION"
+          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "27B52" ]; then
+            echo "::error::Expected Xcode build 27B52 at $XCODE_PATH, found: $XCODE_VERSION"
             exit 1
           fi
           printf '%s\n' "$XCODE_VERSION"
 
+      - name: Verify selected distribution SDK
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
+        run: python3 scripts/verify-distribution-sdk.py selected
+
+      - name: Set up distribution verification Node
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Test distribution SDK verification
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          python3 -B -m unittest discover -s mobile/scripts/tests -p test_verify_distribution_sdk.py
+          npm ci --ignore-scripts
+          node --test scripts/ci/tests/test-ios-distribution-workflows.mjs
+
+      - name: Record distribution toolchain
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
+        run: |
+          set -euo pipefail
+          mkdir -p build/distribution-evidence
+          git rev-parse HEAD | tee build/distribution-evidence/source-sha.txt
+          sw_vers | tee build/distribution-evidence/host.txt
+          xcodebuild -version | tee build/distribution-evidence/xcode.txt
+          xcrun --sdk iphoneos --show-sdk-version | tee build/distribution-evidence/device-sdk.txt
+
       - name: Resolve package dependencies
-        if: needs.select.result != 'success' || needs.select.outputs.should_run == 'true'
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
         run: |
           xcodebuild -project PrintFarmer.xcodeproj \
             -scheme PrintFarmer \
@@ -108,9 +150,10 @@ jobs:
             -clonedSourcePackagesDirPath build/SourcePackages
 
       - name: Archive future marketing version
-        if: needs.select.result != 'success' || needs.select.outputs.should_run == 'true'
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
         timeout-minutes: 20
         run: |
+          set -euo pipefail
           xcodebuild \
             -project PrintFarmer.xcodeproj \
             -scheme PrintFarmer \
@@ -123,16 +166,34 @@ jobs:
             MARKETING_VERSION=1.1 \
             SKIP_INSTALL=NO \
             SWIFT_STRICT_CONCURRENCY=minimal \
-            archive
+            archive 2>&1 | tee build/distribution-evidence/archive.log
+
+      - name: Verify archived distribution SDK
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-distribution-sdk.py archive build/MarketingVersion.xcarchive \
+            2>&1 | tee build/distribution-evidence/archive-sdk.txt
 
       - name: Verify future archived marketing version
-        if: needs.select.result != 'success' || needs.select.outputs.should_run == 'true'
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
         run: |
           ./scripts/verify-marketing-version.sh resolved 1.1 \
             build/MarketingVersion.xcarchive/Products/Applications/PrintFarmer.app/Info.plist
 
+      - name: Retain unsigned distribution evidence
+        if: always() && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false')
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: ios-distribution-qualification
+          path: |
+            mobile/build/distribution-evidence/
+            mobile/build/MarketingVersion.xcarchive/Products/Applications/PrintFarmer.app/Info.plist
+            mobile/build/MarketingVersion.xcarchive/Products/Applications/PrintFarmer.app/PlugIns/PrintFarmerScanWidgets.appex/Info.plist
+          if-no-files-found: error
+
   test:
-    name: ${{ matrix.name }}
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Simulator unit tests (not part of archive qualification)' || matrix.name }}
     runs-on: macos-26
     timeout-minutes: 120
     needs: [select, build]
@@ -160,7 +221,7 @@ jobs:
     # branch protection, so a bare `== 'true'` would turn a selector crash into
     # a silent green. Gated on `build` succeeding so a real build failure isn't
     # reported twice.
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.select.outputs.should_run != 'false' }}
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.build.result == 'success' && needs.select.outputs.should_run != 'false' }}
     defaults:
       run:
         working-directory: mobile
@@ -306,15 +367,15 @@ jobs:
           retention-days: 7
 
   xcui-shards:
-    name: XCUI (${{ matrix.family }}, shard ${{ matrix.shard }})
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Simulator UI tests (not part of archive qualification)' || format('XCUI ({0}, shard {1})', matrix.family, matrix.shard) }}
     runs-on: macos-26
     timeout-minutes: 120
     needs: [select, test]
     # Avoid allocating eight macOS runners until unit coverage passes; retain
     # the selector's fail-safe behavior by skipping only explicit false.
-    if: ${{ !cancelled() && needs.test.result == 'success' && needs.select.outputs.should_run != 'false' }}
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.test.result == 'success' && needs.select.outputs.should_run != 'false' }}
     # Retired Attention/Tasks/Two-modes screens have no shipping destinations.
-    # Shell, capability-gated parts, Scan/harvest and offline suites cover retained flows.
+    # Shell, Scan and offline suites cover retained flows.
     strategy:
       fail-fast: false
       matrix:
@@ -333,15 +394,14 @@ jobs:
             prefix: iPhone
             device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
             selectors: >-
+              -only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests
               -only-testing:PrintFarmerUITests/ScanStationUITests
-              -only-testing:PrintFarmerUITests/HarvestUITests
           - key: iphone-3
             family: iPhone
             shard: 3
             prefix: iPhone
             device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
             selectors: >-
-              -only-testing:PrintFarmerUITests/PartsInventoryUITests
               -only-testing:PrintFarmerUITests/PrinterListUITests
               -only-testing:PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
@@ -356,6 +416,8 @@ jobs:
               -only-testing:PrintFarmerUITests/ColdOfflineShellUITests
               -only-testing:PrintFarmerUITests/UIWaitBudgetTests
               -only-testing:PrintFarmerUITests/PrinterDetailHeaderUITests
+              -only-testing:PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests
+              -only-testing:PrintFarmerUITests/SheetLifecycleInteractionUITests
           - key: ipad-1
             family: iPad
             shard: 1
@@ -370,15 +432,14 @@ jobs:
             prefix: iPad
             device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
             selectors: >-
+              -only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests
               -only-testing:PrintFarmerUITests/ScanStationUITests
-              -only-testing:PrintFarmerUITests/HarvestUITests
           - key: ipad-3
             family: iPad
             shard: 3
             prefix: iPad
             device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
             selectors: >-
-              -only-testing:PrintFarmerUITests/PartsInventoryUITests
               -only-testing:PrintFarmerUITests/PrinterListUITests
               -only-testing:PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
@@ -393,6 +454,8 @@ jobs:
               -only-testing:PrintFarmerUITests/ColdOfflineShellUITests
               -only-testing:PrintFarmerUITests/UIWaitBudgetTests
               -only-testing:PrintFarmerUITests/PrinterDetailHeaderUITests
+              -only-testing:PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests
+              -only-testing:PrintFarmerUITests/SheetLifecycleInteractionUITests
               -only-testing:PrintFarmerUITests/JobDetailIPadNavigationUITests
     defaults:
       run:
@@ -522,15 +585,37 @@ jobs:
             -resultBundlePath "build-${{ matrix.key }}/Login.xcresult" \
             2>&1 | tee "build-${{ matrix.key }}/Login.log"
 
+      - name: Run scan lifecycle XCUI
+        id: scan-lifecycle
+        if: matrix.shard == 2
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          python3 scripts/run-tests.py --retry-failed-tests -- test-without-building \
+            -project PrintFarmer.xcodeproj \
+            -scheme PrintFarmer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -destination-timeout 90 \
+            -derivedDataPath "build-${{ matrix.key }}" \
+            -clonedSourcePackagesDirPath "build-${{ matrix.key }}/SourcePackages" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            -only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests \
+            -parallel-testing-enabled NO \
+            -disable-concurrent-destination-testing \
+            -resultBundlePath "build-${{ matrix.key }}/ScanLifecycle.xcresult" \
+            2>&1 | tee "build-${{ matrix.key }}/ScanLifecycle.log"
+
       - name: Run XCUI shard
-        if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure') }}
+        if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure') }}
         timeout-minutes: 25
         env:
           SELECTORS: ${{ matrix.selectors }}
         run: |
           set -o pipefail
           read -r -a selectors <<< "$SELECTORS"
-          if [[ "${{ matrix.shard }}" == "1" ]]; then
+          if [[ "${{ matrix.shard }}" == "1" || "${{ matrix.shard }}" == "2" ]]; then
             selectors=("${selectors[@]:1}")
           fi
           python3 scripts/run-tests.py --retry-failed-tests -- test-without-building \
@@ -563,6 +648,14 @@ jobs:
             mobile/build-${{ matrix.key }}/Login-retry.xcresult
             mobile/build-${{ matrix.key }}/Login-retry.events.jsonl
             mobile/build-${{ matrix.key }}/Login-retry.timing.json
+            mobile/build-${{ matrix.key }}/ScanLifecycle.xcresult
+            mobile/build-${{ matrix.key }}/ScanLifecycle.log
+            mobile/build-${{ matrix.key }}/ScanLifecycle.events.jsonl
+            mobile/build-${{ matrix.key }}/ScanLifecycle.timing.json
+            mobile/build-${{ matrix.key }}/ScanLifecycle-first.timing.json
+            mobile/build-${{ matrix.key }}/ScanLifecycle-retry.xcresult
+            mobile/build-${{ matrix.key }}/ScanLifecycle-retry.events.jsonl
+            mobile/build-${{ matrix.key }}/ScanLifecycle-retry.timing.json
             mobile/build-${{ matrix.key }}/XCUIShard.xcresult
             mobile/build-${{ matrix.key }}/XCUIShard.log
             mobile/build-${{ matrix.key }}/XCUIShard.events.jsonl

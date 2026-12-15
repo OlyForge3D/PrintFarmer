@@ -1,13 +1,12 @@
 ﻿using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PartsInventory;
 using Farm.Infrastructure.Dtos.PrintQueue;
-using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Security;
+using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Idempotency;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.OperatorFeatures;
@@ -24,7 +23,6 @@ using Farm.Web.Api.Infrastructure.PartsInventory;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.PrintQueue.Controllers;
 
@@ -56,7 +54,8 @@ public class JobQueueController(
     IOperatorFeatureGate operatorFeatureGate,
     ILogger<JobQueueController> logger,
     AppDbContext? db = null,
-    IQueueResourceAuthorizationService? resourceAuthorization = null) : ControllerBase
+    IQueueResourceAuthorizationService? resourceAuthorization = null,
+    OperatorPrintControlService? operatorControls = null) : ControllerBase
 {
     /// <summary>
     /// Get queue overview with optional compatibility filtering.
@@ -344,7 +343,8 @@ public class JobQueueController(
 
         List<QueueDispatchOutbox> candidates = rawCandidates.Where(evt =>
             evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
-            evt.EventType != BackendControlCommandConsumerService.EventType).ToList();
+            evt.EventType != BackendControlCommandConsumerService.EventType &&
+            evt.EventType != BackendControlCommandConsumerService.ObservationEventType).ToList();
 
         Guid[] candidatePrinterIds = candidates
             .Where(evt =>
@@ -452,7 +452,8 @@ public class JobQueueController(
                 evt =>
                 evt.Sequence > nextSequence &&
                 evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
-                evt.EventType != BackendControlCommandConsumerService.EventType,
+                evt.EventType != BackendControlCommandConsumerService.EventType &&
+                evt.EventType != BackendControlCommandConsumerService.ObservationEventType,
                 ct);
         return Ok(new
         {
@@ -594,6 +595,17 @@ public class JobQueueController(
                 dispatchStateETag = rev.CurrentDispatchStateRowVersion is null
                     ? null
                     : Convert.ToBase64String(rev.CurrentDispatchStateRowVersion),
+            }),
+
+        QueueDispatchReconciliationRequiredException reconcile => Conflict(
+            new
+            {
+                error = QueueDispatchReconciliationRequiredException.ErrorCode,
+                detail = reconcile.Message,
+                jobId = reconcile.JobId,
+                printerId = reconcile.PrinterId,
+                printerName = reconcile.PrinterName,
+                dispatchAttemptId = reconcile.DispatchAttemptId,
             }),
 
         QueueSemanticConflictException sem => Conflict(
@@ -779,7 +791,7 @@ public class JobQueueController(
         {
             telemetryService.RecordPrinterOperation("dispatch", id.ToString(), false);
             logger.LogWarning("Cannot dispatch job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(DispatchRejectionBody(ex));
         }
         catch (Exception ex)
         {
@@ -794,24 +806,56 @@ public class JobQueueController(
     /// If the job is currently printing on a printer, this will send a cancel command to stop the print.
     /// </summary>
     /// <param name="id">The unique identifier of the job to cancel.</param>
+    /// <param name="queueOnly">Set X-Queue-Only to true to prohibit hardware I/O for a reviewed waiting-job edit.</param>
     [HttpPost("{id:guid}/cancel")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
+    [ProducesResponseType(200)]
+    [ProducesResponseType(502)]
+    [ProducesResponseType(503)]
     [ProducesResponseType(204)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
-    public async Task<IActionResult> CancelJobAsync(Guid id)
+    public async Task<IActionResult> CancelJobAsync(Guid id, [FromHeader(Name = "X-Queue-Only")] bool queueOnly = false)
     {
         try
         {
+            if (operatorControls is null)
+            {
+                return Problem("Printer controls are unavailable.", statusCode: 503);
+            }
+
+            if (queueOnly)
+            {
+                if (!await operatorControls.CanEditWaitingJobAsync(
+                        User, id, BackendControlOperation.Cancel, PrintFarmerPermissions.Queue.Cancel, HttpContext.RequestAborted))
+                {
+                    return StatusCode(403, new { code = "permission_denied" });
+                }
+            }
+            else
+            {
+                OperatorControlResult? result = await operatorControls.TryExecuteJobAsync(
+                    User, id, BackendControlOperation.Cancel, PrintFarmerPermissions.Queue.Cancel, HttpContext.RequestAborted);
+                if (result is not null)
+                {
+                    telemetryService.RecordPrinterOperation("cancel_job", id.ToString(), result.Accepted);
+                    return result.ToJobResponse(id);
+                }
+            }
+
             string userId = GetActorSubject();
-            await printJobManagementService.CancelJobAsync(
+            await printJobManagementService.CancelWaitingJobAsync(
                 id.ToString(),
                 userId,
                 ReadIfMatch() ?? string.Empty,
                 CancellationToken.None);
             telemetryService.RecordPrinterOperation("cancel_job", id.ToString(), true);
-            return Accepted(new { jobId = id, status = "control_command_queued" });
+            return NoContent();
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound(new { error = "job_not_found" });
         }
         catch (Exception ex) when (ex is QueuePreconditionRequiredException or
                                          QueueRevisionConflictException or
@@ -841,8 +885,10 @@ public class JobQueueController(
     /// </summary>
     /// <param name="id">The unique identifier of the job whose current print to abort.</param>
     [HttpPost("{id:guid}/abort-print")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
-    [ProducesResponseType(204)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
+    [ProducesResponseType(200)]
+    [ProducesResponseType(502)]
+    [ProducesResponseType(503)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
@@ -850,28 +896,20 @@ public class JobQueueController(
     {
         try
         {
-            string userId = GetActorSubject();
-            await printJobManagementService.AbortPrintAsync(
-                id.ToString(),
-                userId,
-                ReadIfMatch() ?? string.Empty,
-                CancellationToken.None);
-            telemetryService.RecordPrinterOperation("abort", id.ToString(), true);
-            return Accepted(new { jobId = id, status = "control_command_queued" });
+            if (operatorControls is null)
+            {
+                return Problem("Printer controls are unavailable.", statusCode: 503);
+            }
+
+            OperatorControlResult result = await operatorControls.TryExecuteJobAsync(
+                User, id, BackendControlOperation.Abort, PrintFarmerPermissions.Queue.Cancel, HttpContext.RequestAborted)
+                ?? throw new InvalidOperationException("Abort requires an active print.");
+            telemetryService.RecordPrinterOperation("abort", id.ToString(), result.Accepted);
+            return result.ToJobResponse(id);
         }
-        catch (Exception ex) when (ex is QueuePreconditionRequiredException or
-                                         QueueRevisionConflictException or
-                                         QueueSemanticConflictException or
-                                         Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
         {
-            telemetryService.RecordPrinterOperation("abort", id.ToString(), false);
-            return MapRevisionException(ex);
-        }
-        catch (InvalidOperationException ex)
-        {
-            telemetryService.RecordPrinterOperation("abort", id.ToString(), false);
-            logger.LogWarning("Cannot abort print for job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            throw;
         }
         catch (Exception ex)
         {
@@ -1137,7 +1175,7 @@ public class JobQueueController(
         catch (InvalidOperationException ex)
         {
             logger.LogWarning("Cannot dispatch job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(DispatchRejectionBody(ex));
         }
         catch (Exception ex)
         {
@@ -1277,7 +1315,7 @@ public class JobQueueController(
             });
         }
 
-        if (!PrintFarmerPermissions.TryGetUserId(User, out Guid userId))
+        if (!PrintFarmerPermissions.TryGetUserId(User, out _))
         {
             logger.LogWarning("AcknowledgeBedClear denied: unable to resolve user identity.");
             return StatusCode(
@@ -1294,7 +1332,8 @@ public class JobQueueController(
             IdempotencyKey: idempotencyKey,
             IfMatchDispatchState: ifMatchDispatchBytes,
             ExpectedPrinterConfigRevision: request.ExpectedPrinterConfigRevision,
-            IfMatchJob: ifMatchJobBytes);
+            IfMatchJob: ifMatchJobBytes,
+            RequireAutoDispatchEnabled: request.RequireAutoDispatchEnabled);
 
         try
         {
@@ -1317,6 +1356,9 @@ public class JobQueueController(
 
                 BedClearAckOutcome.PrinterBusy => Conflict(
                     new { error = "printer_busy", detail = result.ErrorDetail }),
+
+                BedClearAckOutcome.AutoDispatchDisabled => Conflict(
+                    new { error = AutoDispatchDisabledException.ErrorCode, detail = result.ErrorDetail }),
 
                 BedClearAckOutcome.JobNotDispatchable => Conflict(
                     new { error = "job_not_dispatchable", detail = result.ErrorDetail }),
@@ -1376,6 +1418,21 @@ public class JobQueueController(
             bedClearCommandId = result.BedClearCommandId,
             bedClearIdempotencyKeySha256 = result.BedClearIdempotencyKeySha256,
         };
+
+    /// <summary>
+    /// Builds the 400 body for a refused dispatch. The legacy <c>error</c> text is unchanged;
+    /// typed claim denials additionally expose their code, detail, and observed printer state.
+    /// </summary>
+    private static object DispatchRejectionBody(InvalidOperationException ex) =>
+        ex is DispatchClaimDeniedException denied
+            ? (object)new
+            {
+                error = ex.Message,
+                errorCode = denied.ErrorCode,
+                detail = denied.ErrorDetail,
+                observedPrinterState = denied.ObservedPrinterState,
+            }
+            : new { error = ex.Message };
 
     private ObjectResult MapDispatchResponse(QueuedPrintJobDto result) =>
         result.DispatchResult?.Outcome switch

@@ -1,7 +1,4 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.Authentication;
+﻿namespace Farm.Infrastructure.Services.Authentication;
 
 /// <summary>
 /// Exchanges a Desktop-purpose <see cref="Domain.ApiKey"/> for a short-lived, minimally

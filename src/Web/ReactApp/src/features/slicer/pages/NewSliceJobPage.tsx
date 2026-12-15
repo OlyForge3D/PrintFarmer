@@ -2539,10 +2539,17 @@ export const NewSliceJobPage: React.FC = () => {
 
     void Promise.all([loadModelResponse(resolvedUrl, signal), matchedModelPromise])
       .then(async ([response, matchedModel]) => {
-        if (signal?.aborted) return;
+        // Loading toasts have no timeout or close button, so dismiss on abort.
+        if (signal?.aborted) {
+          toast.dismiss(toastId);
+          return;
+        }
         const fileType = getSlicerViewerFileType(matchedModel?.originalFileName || matchedModel?.fileName || fileName);
         await validateModelResponse(response.data, fileType, response.contentType);
-        if (signal?.aborted) return;
+        if (signal?.aborted) {
+          toast.dismiss(toastId);
+          return;
+        }
         // Render exactly the validated bytes, not a second potentially different response.
         const viewerUrl = URL.createObjectURL(new Blob([response.data]));
         importedViewerUrls.current.add(viewerUrl);
@@ -2575,7 +2582,10 @@ export const NewSliceJobPage: React.FC = () => {
         toast.success(`Added "${fileName}" from URL.`, { id: toastId });
       })
       .catch((err: unknown) => {
-        if (signal?.aborted) return;
+        if (signal?.aborted) {
+          toast.dismiss(toastId);
+          return;
+        }
         toast.error(`Could not load model from URL: ${getErrorMessage(err, 'the file could not be reached')}`, { id: toastId });
       });
   }, [qc]);

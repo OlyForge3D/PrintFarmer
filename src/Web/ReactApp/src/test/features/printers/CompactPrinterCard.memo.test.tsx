@@ -1,834 +1,554 @@
-import '@testing-library/jest-dom';
-import { render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import {
-  areCompactPrinterCardPropsEqual,
-  type CompactPrinterCardMemoProps,
-} from '@/features/printers/utils/compactPrinterCardMemo';
-import type { PrinterFilamentCoverage } from '@/features/filament-coverage/types';
-import type { PrinterCoverageSummaryProps } from '@/features/filament-coverage/components/FilamentCoverageBadge';
+import { MemoryRouter, useLocation } from 'react-router';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { usePrinterDisplays, type PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
+import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
+import { printerSignalRService } from '@/services/printer-signalr';
+import { areCompactPrinterCardPropsEqual, type CompactPrinterCardMemoProps } from '@/features/printers/utils/compactPrinterCardMemo';
 import type { TagDto } from '@/services/tagService';
-import { PrinterBackend, type MmuStatus, type Printer, type PrinterBackendCapabilitiesDto } from '@/types/api';
-import type { PrinterQueueSummaryDto } from '@/types/api';
+import {
+  MmuGateStatus, PrinterBackend, type AutoDispatchStatus, type Printer, type PrinterBackendCapabilitiesDto,
+  type PrinterQueueSummaryDto, type PrinterSensor, type PrinterStatusUpdate,
+} from '@/types/api';
 
-vi.mock('@/features/auth/hooks/useAuth', () => ({
-  useAuth: () => ({ hasPermission: () => true }),
+const mocks = vi.hoisted(() => ({
+  statusFrame: new Map<string, (payload: PrinterStatusUpdate | PrinterStatusUpdate[]) => void>(),
+  hasPermission: vi.fn<(resource: string, action: string) => boolean>(),
+  queue: vi.fn((): { data?: PrinterQueueSummaryDto } => ({})),
+  tags: vi.fn((): { data: TagDto[]; isPending: boolean } => ({ data: [], isPending: false })),
+  polling: vi.fn(() => false),
+  monitoring: vi.fn(() => ({ printerStatus: undefined })),
+  dispatch: vi.fn((): { data?: AutoDispatchStatus } => ({})),
+  setDispatch: vi.fn(),
+  ready: vi.fn().mockResolvedValue(undefined),
+  coverage: vi.fn(),
+  tagDialog: vi.fn(),
+  catalogReview: {
+    canManage: true,
+    differences: [
+      { field: 'maxBuildVolumeX', label: 'Build volume X', currentValue: 250, templateValue: 300 },
+      { field: 'hasEnclosure', label: 'Enclosure', currentValue: false, templateValue: true },
+    ],
+  },
 }));
-
-const progressBarRender = vi.hoisted(() => vi.fn());
-const printerTagsFromFleetMock = vi.hoisted(() =>
-  vi.fn((): { data: TagDto[]; isPending: boolean; isError: boolean; error: null } => (
-    { data: [], isPending: false, isError: false, error: null }
-  ))
-);
-const queueSummaryFromFleetMock = vi.hoisted(() =>
-  vi.fn(() => ({ data: undefined as PrinterQueueSummaryDto | undefined, isPending: false, isError: false, error: null }))
-);
-const failureDetectionPollingEnabledMock = vi.hoisted(() => vi.fn(() => false));
-const usePrinterFailureDetectionStatusMock = vi.hoisted(() =>
-  vi.fn(() => ({ printerStatus: undefined as { state?: string; printerName?: string } | undefined, data: undefined, isLoading: false }))
-);
-const taggingModalRenderMock = vi.hoisted(() => vi.fn());
-
+vi.mock('@microsoft/signalr', async importOriginal => {
+  const signalr = await importOriginal<typeof import('@microsoft/signalr')>();
+  return { ...signalr, HubConnectionBuilder: class extends signalr.HubConnectionBuilder {
+    override build() {
+      this.withUrl('http://localhost/hubs/printers');
+      const connection = super.build();
+      vi.spyOn(connection, 'on').mockImplementation((name, handler) => { mocks.statusFrame.set(name, handler); });
+      vi.spyOn(connection, 'start').mockResolvedValue();
+      return connection;
+    }
+  } };
+});
+vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: mocks.hasPermission }) }));
+vi.mock('@/features/printers/hooks/usePrinterTagsFleet', () => ({ usePrinterTagsFromFleet: mocks.tags }));
+vi.mock('@/features/printers/hooks/useQueueSummariesFleet', () => ({ useQueueSummaryFromFleet: mocks.queue }));
+vi.mock('@/features/printers/hooks/useFailureDetectionPolling', () => ({ useFailureDetectionPollingEnabled: mocks.polling }));
+vi.mock('@/features/printers/hooks/usePrinterFailureDetectionStatus', () => ({ usePrinterFailureDetectionStatus: mocks.monitoring }));
+vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({ useFailureDetectionAlert: () => ({ recentEvents: [] }) }));
+vi.mock('@/features/filament-coverage/hooks', () => ({ usePrinterCoverageFromFleet: mocks.coverage }));
+vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
+  useAutoDispatchStatus: mocks.dispatch,
+  useSetAutoDispatchEnabled: () => ({ mutateAsync: mocks.setDispatch, isPending: false }),
+  useAutoDispatchReadyFlow: () => ({ confirmReady: mocks.ready, confirmation: {}, markBedClear: {} }),
+}));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: [], isLoading: false }),
+  useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
+    data: queryKey[0] === 'printers' && queryKey[1] === 'printer-1' && queryKey[2] === 'template-differences'
+      ? mocks.catalogReview : undefined,
+  }),
+  useMutation: () => ({ isPending: false }),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
-
-vi.mock('@/features/printers/hooks/usePrinterTagsFleet', () => ({
-  usePrinterTagsFromFleet: printerTagsFromFleetMock,
-}));
-
-vi.mock('@/features/printers/hooks/useQueueSummariesFleet', () => ({
-  useQueueSummaryFromFleet: queueSummaryFromFleetMock,
-}));
-
-vi.mock('@/features/printers/hooks/useFailureDetectionPolling', () => ({
-  useFailureDetectionPollingEnabled: failureDetectionPollingEnabledMock,
-}));
-
-vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
-  useAutoDispatchStatus: () => ({ data: null, isLoading: false }),
-  useSetAutoDispatchEnabled: () => ({ mutateAsync: vi.fn() }),
-}));
-
-const coverageHookMock = vi.hoisted(() => vi.fn((): { data: PrinterFilamentCoverage | undefined } => ({ data: undefined })));
-
-vi.mock('@/features/filament-coverage/hooks', () => ({
-  usePrinterCoverageFromFleet: coverageHookMock,
-}));
-
-const printerCoverageSummaryRenderMock = vi.hoisted(() => vi.fn());
-
-vi.mock('@/features/filament-coverage/components/FilamentCoverageBadge', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/features/filament-coverage/components/FilamentCoverageBadge')>();
-  return {
-    ...actual,
-    PrinterCoverageSummary: (props: PrinterCoverageSummaryProps) => {
-      printerCoverageSummaryRenderMock(props);
-      return <actual.PrinterCoverageSummary {...props} />;
-    },
-  };
-});
-
-vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({
-  useFailureDetectionAlert: () => ({ event: undefined, recentEvents: [] }),
-}));
-
-vi.mock('@/features/printers/hooks/usePrinterFailureDetectionStatus', () => ({
-  usePrinterFailureDetectionStatus: usePrinterFailureDetectionStatusMock,
-}));
-
 vi.mock('@/features/printers/components/PrinterHistoryModal', () => ({
   PrinterHistoryModal: ({ isOpen }: { isOpen: boolean }) => isOpen ? <div role="dialog" aria-label="Printer history" /> : null,
 }));
-
 vi.mock('@/features/printers/components/PrinterFilesModal', () => ({
   PrinterFilesModal: ({ isOpen }: { isOpen: boolean }) => isOpen ? <div role="dialog" aria-label="Printer files" /> : null,
 }));
+vi.mock('@/components/TaggingModal', () => ({ TaggingModal: (props: unknown) => { mocks.tagDialog(props); return null; } }));
 
-vi.mock('@/features/printers/components/PrintProgressBar', () => ({
-  PrintProgressBar: ({ progress, queueLabel }: { progress?: number; queueLabel?: string }) => {
-    progressBarRender(progress);
-    return (
-      <div data-testid="print-progress">
-        {progress ?? 0}
-        {queueLabel && <span>{queueLabel}</span>}
-      </div>
-    );
-  },
-}));
-
-vi.mock('@/features/printers/components/FailureDetectionBadge', () => ({
-  FailureDetectionBadge: () => null,
-}));
-
-vi.mock('@/features/printers/components/FailureDetectionMonitoringBadge', () => ({
-  FailureDetectionMonitoringBadge: () => null,
-}));
-
-vi.mock('@/features/printers/components/FailureDetectionMonitoringSummary', () => ({
-  FailureDetectionMonitoringSummary: ({ enabled, status, onReview }: { enabled?: boolean; status?: { state?: string }; onReview?: () => void }) =>
-    enabled && ['misconfigured', 'error'].includes(status?.state ?? '') && onReview ? (
-      <button type="button" onClick={onReview} aria-label="Review failure detection for Printer 1">Review</button>
-    ) : null,
-}));
-
-vi.mock('@/features/printers/components/OfflineTroubleshootingGuide', () => ({
-  OfflineTroubleshootingGuide: () => null,
-}));
-
-vi.mock('@/features/printers/components/PrinterCameraPreview', () => ({
-  PrinterCameraPreview: () => <div data-testid="camera-preview" />,
-}));
-
-vi.mock('@/features/printers/components/EstimatedCompletionBadge', () => ({
-  EstimatedCompletionBadge: () => null,
-}));
-
-vi.mock('@/features/printers/components/BedClearBanner', () => ({
-  BedClearBanner: () => null,
-}));
-
-vi.mock('@/components/TaggingModal', () => ({
-  TaggingModal: (props: Record<string, unknown>) => {
-    taggingModalRenderMock(props);
-    return null;
-  },
-}));
-
-vi.mock('sonner', () => ({
-  toast: {
-    success: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warning: vi.fn(),
-  },
-}));
-
-import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
-
-function createPrinter(overrides: Partial<Printer> = {}): Printer {
+function printer(overrides: Partial<Printer> = {}): Printer {
   return {
-    id: 'printer-1',
-    name: 'Printer 1',
-    backend: PrinterBackend.Moonraker,
-    backendUrl: 'http://printer-1.local',
-    frontendUrl: 'http://printer-1.local',
-    isOnline: true,
-    isEnabled: true,
-    isReachable: true,
-    state: 'Idle',
-    progress: 0,
-    ...overrides,
+    id: 'printer-1', name: 'Printer 1', backend: PrinterBackend.Moonraker,
+    backendUrl: 'http://printer-1.local', frontendUrl: 'http://printer-1.local',
+    isOnline: true, isEnabled: true, isReachable: true, state: 'Idle', ...overrides,
   } as Printer;
 }
 
-function createProps(
-  printer: Printer,
-  overrides: Partial<CompactPrinterCardMemoProps> = {},
-): CompactPrinterCardMemoProps {
-  return {
-    printer,
-    onExpand: vi.fn(),
-    onEdit: vi.fn(),
-    ...overrides,
-  };
+const bedStatus: AutoDispatchStatus = { printerId: 'printer-1', state: 'PendingReady', enabled: true, queueDepth: 2 };
+const rendering = (p = printer(), props: Partial<CompactPrinterCardMemoProps> = {}) =>
+  render(<CompactPrinterCard printer={p} {...props} />, { wrapper: MemoryRouter });
+
+function openMenu() {
+  fireEvent.click(screen.getByRole('button', { name: 'More actions for Printer 1' }));
+  return within(screen.getByRole('menu', { name: 'Actions for Printer 1' }));
 }
 
-function createCapabilities(
-  overrides: Partial<PrinterBackendCapabilitiesDto> = {},
-): PrinterBackendCapabilitiesDto {
-  return {
-    printerId: 'printer-1',
-    printerName: 'Printer 1',
-    backend: PrinterBackend.Moonraker,
-    supportsCamera: true,
-    supportsFileDownload: true,
-    supportsFileList: true,
-    supportsFileUpload: true,
-    supportsStartPrint: true,
-    supportsControlOperations: true,
-    supportsFileMetadata: true,
-    supportsMovement: true,
-    supportsTemperatureControl: true,
-    supportsPrinterInformation: true,
-    supportsHistory: true,
-    supportsFilamentControl: true,
-    supportsObjectExclusion: false,
-    ...overrides,
-  };
+function RouteProbe() {
+  const { pathname, state } = useLocation();
+  return <output aria-label="location">{pathname}{state?.fromFleet && ' from fleet'}</output>;
 }
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.queue.mockReturnValue({});
+  mocks.tags.mockReturnValue({ data: [], isPending: false });
+  mocks.polling.mockReturnValue(false);
+  mocks.dispatch.mockReturnValue({});
+  mocks.hasPermission.mockReturnValue(false);
+});
 
 describe('CompactPrinterCard memoization', () => {
-  beforeEach(() => {
-    progressBarRender.mockClear();
-    printerTagsFromFleetMock.mockClear();
-    printerTagsFromFleetMock.mockReturnValue({ data: [], isPending: false, isError: false, error: null });
-    queueSummaryFromFleetMock.mockClear();
-    queueSummaryFromFleetMock.mockReturnValue({ data: undefined, isPending: false, isError: false, error: null });
-    failureDetectionPollingEnabledMock.mockClear();
-    failureDetectionPollingEnabledMock.mockReturnValue(false);
-    usePrinterFailureDetectionStatusMock.mockClear();
-    usePrinterFailureDetectionStatusMock.mockReturnValue({ printerStatus: undefined, data: undefined, isLoading: false });
-    taggingModalRenderMock.mockClear();
+  it('skips unchanged snapshots, but renders new progress through the exported component', () => {
+    const print = { state: 'Printing', progress: 10 };
+    const { rerender } = rendering(printer(print));
+    const bar = screen.getByRole('progressbar', { name: 'Print progress' });
+    expect(bar).toHaveAttribute('aria-valuenow', '10');
+    const renders = mocks.queue.mock.calls.length;
+    rerender(<CompactPrinterCard printer={printer(print)} />);
+    expect(mocks.queue).toHaveBeenCalledTimes(renders);
+    rerender(<CompactPrinterCard printer={printer({ ...print, progress: 11 })} />);
+    expect(bar).toHaveAttribute('aria-valuenow', '11');
+    expect(mocks.queue.mock.calls.length).toBeGreaterThan(renders);
   });
 
-  it('skips rendering when parent recreates unchanged printer props with stable callbacks', () => {
-    const onExpand = vi.fn();
-    const onEdit = vi.fn();
-    const previous = createProps(createPrinter(), { onExpand, onEdit });
-    const next = createProps(createPrinter(), { onExpand, onEdit });
-
-    expect(areCompactPrinterCardPropsEqual(previous, next)).toBe(true);
+  it.each(['onOpenFocus', 'onEdit', 'onToggleEnabled'] as const)('does not retain an old %s callback', key => {
+    const previous = { printer: printer(), [key]: vi.fn() };
+    expect(areCompactPrinterCardPropsEqual(previous, { ...previous, [key]: vi.fn() })).toBe(false);
   });
 
-  it('renders when callbacks change', () => {
-    const previous = createProps(createPrinter(), { onExpand: vi.fn(), onEdit: vi.fn() });
-    const next = createProps(createPrinter(), { onExpand: vi.fn(), onEdit: previous.onEdit });
-
-    expect(areCompactPrinterCardPropsEqual(previous, next)).toBe(false);
+  it('treats changed optional keys, nested telemetry references and capabilities as new snapshots', () => {
+    const previous = { printer: printer({ fileName: undefined }) };
+    expect(areCompactPrinterCardPropsEqual(previous, { printer: printer({ jobName: undefined }) })).toBe(false);
+    const sensorProps = { printer: printer({ sensors: [] }) };
+    expect(areCompactPrinterCardPropsEqual(sensorProps, { printer: printer({ sensors: [] }) })).toBe(false);
+    const caps = { supportsHistory: true } as PrinterBackendCapabilitiesDto;
+    expect(areCompactPrinterCardPropsEqual({ ...previous, backendCapabilities: caps },
+      { ...previous, backendCapabilities: { ...caps, supportsHistory: false } })).toBe(false);
   });
+});
 
-  it('renders when optional own-key membership changes even when values are undefined', () => {
-    const onExpand = vi.fn();
-    const onEdit = vi.fn();
-    const previous = createProps(createPrinter({ jobName: undefined }), { onExpand, onEdit });
-    const next = createProps(createPrinter({ fileName: undefined }), { onExpand, onEdit });
-
-    expect(areCompactPrinterCardPropsEqual(previous, next)).toBe(false);
-  });
-
-  it('renders when backend capabilities change', () => {
-    const onExpand = vi.fn();
-    const previousCapabilities = createCapabilities();
-    const nextCapabilities = createCapabilities({ supportsHistory: false });
-    const previous = createProps(createPrinter(), { onExpand, backendCapabilities: previousCapabilities });
-    const next = createProps(createPrinter(), { onExpand, onEdit: previous.onEdit, backendCapabilities: nextCapabilities });
-
-    expect(areCompactPrinterCardPropsEqual(previous, next)).toBe(false);
-  });
-
-  it('renders when nested printer references change', () => {
-    const onExpand = vi.fn();
-    const onEdit = vi.fn();
-    const previousSpoolInfo = { hasActiveSpool: true, material: 'PLA' };
-    const nextSpoolInfo = { hasActiveSpool: true, material: 'PLA' };
-    const previousMmuStatus = { gates: [] } as unknown as MmuStatus;
-    const nextMmuStatus = { gates: [] } as unknown as MmuStatus;
-    const previous = createProps(
-      createPrinter({ spoolInfo: previousSpoolInfo, mmuStatus: previousMmuStatus } as Partial<Printer>),
-      { onExpand, onEdit },
-    );
-    const next = createProps(
-      createPrinter({ spoolInfo: nextSpoolInfo, mmuStatus: nextMmuStatus } as Partial<Printer>),
-      { onExpand, onEdit },
-    );
-
-    expect(areCompactPrinterCardPropsEqual(previous, next)).toBe(false);
-  });
-
-  it('renders when live printer status changes', () => {
-    const onExpand = vi.fn();
-    const onEdit = vi.fn();
-    const previous = createProps(createPrinter({ progress: 10, state: 'Printing' }), { onExpand, onEdit });
-    const next = createProps(createPrinter({ progress: 11, state: 'Printing' }), { onExpand, onEdit });
-
-    expect(areCompactPrinterCardPropsEqual(previous, next)).toBe(false);
-  });
-
-  it('wires the comparator into the exported memoized component', () => {
-    const onExpand = vi.fn();
-    const onEdit = vi.fn();
-    const { rerender } = render(
-      <CompactPrinterCard
-        printer={createPrinter({ progress: 10, state: 'Printing' })}
-        onExpand={onExpand}
-        onEdit={onEdit}
-      />,
-    );
-
-    expect(screen.getByTestId('print-progress')).toHaveTextContent('10');
-    expect(progressBarRender).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <CompactPrinterCard
-        printer={createPrinter({ progress: 10, state: 'Printing' })}
-        onExpand={onExpand}
-        onEdit={onEdit}
-      />,
-    );
-
-    expect(progressBarRender).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <CompactPrinterCard
-        printer={createPrinter({ progress: 11, state: 'Printing' })}
-        onExpand={onExpand}
-        onEdit={onEdit}
-      />,
-    );
-
-    expect(screen.getByTestId('print-progress')).toHaveTextContent('11');
-    expect(progressBarRender).toHaveBeenCalledTimes(2);
-  });
-
-  it('links Open in Browser from the header rather than the action group', () => {
-    render(
-      <CompactPrinterCard
-        printer={createPrinter()}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByRole('button', { name: 'More options' })).not.toBeInTheDocument();
-    const link = screen.getByRole('link', { name: /open in browser for printer printer 1 in new tab/i });
-    expect(link).toHaveAttribute('href', 'http://printer-1.local');
-    expect(link).toHaveAttribute('target', '_blank');
-    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-    expect(screen.getByText('Printer 1').parentElement).toContainElement(link);
-    expect(screen.getByRole('group', { name: 'Printer actions' })).not.toContainElement(link);
-  });
-
-  it('routes the compact Review action to printer setup when failure detection is misconfigured', async () => {
+describe('compact fleet controls', () => {
+  it('navigates through a real header link; opening the shield, menu or camera does not activate it', async () => {
     const user = userEvent.setup();
-    const printer = createPrinter({ state: 'Printing', obicoEnabled: true });
-    const onEdit = vi.fn();
-    const onExpand = vi.fn();
-    usePrinterFailureDetectionStatusMock.mockReturnValue({
-      printerStatus: { state: 'misconfigured', printerName: printer.name },
-      data: undefined,
-      isLoading: false,
-    });
-
-    render(<CompactPrinterCard printer={printer} onEdit={onEdit} onExpand={onExpand} />);
-    await user.click(screen.getByRole('button', { name: 'Review failure detection for Printer 1' }));
-    expect(onEdit).toHaveBeenCalledWith(printer);
-    expect(onExpand).not.toHaveBeenCalled();
+    const onOpenFocus = vi.fn();
+    render(<MemoryRouter initialEntries={['/printers']}>
+      <CompactPrinterCard printer={printer({ cameraStreamUrl: 'http://camera.invalid/stream' })} onOpenFocus={onOpenFocus} />
+      <RouteProbe />
+    </MemoryRouter>);
+    const link = screen.getByRole('link', { name: /Printer 1, Idle/ });
+    expect(link).toHaveAttribute('href', '/printers/printer-1/focus');
+    const shield = screen.getByRole('button', { name: /failure detection details for Printer 1/i });
+    const menu = screen.getByRole('button', { name: 'More actions for Printer 1' });
+    expect(link.parentElement).toContainElement(shield);
+    expect(link.parentElement).toContainElement(menu);
+    expect(link).not.toContainElement(shield);
+    expect(link).not.toContainElement(menu);
+    await user.click(shield);
+    expect(screen.getByRole('dialog', { name: 'Failure detection details' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await user.click(menu);
+    expect(screen.getByRole('menuitem', { name: 'Files' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(menu).toHaveFocus();
+    await user.click(screen.getByRole('button', { name: 'Show camera preview' }));
+    expect(screen.getByRole('button', { name: 'Hide camera preview' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('location')).toHaveTextContent(/^\/printers$/);
+    expect(onOpenFocus).not.toHaveBeenCalled();
+    link.focus();
+    await user.keyboard('{Enter}');
+    expect(onOpenFocus).toHaveBeenCalledExactlyOnceWith('printer-1');
+    expect(screen.getByLabelText('location')).toHaveTextContent('/printers/printer-1/focus from fleet');
   });
 
-  it('routes the compact Review action to printer details for a camera review', async () => {
-    const user = userEvent.setup();
-    const printer = createPrinter({ state: 'Printing', obicoEnabled: true });
-    const onEdit = vi.fn();
-    const onExpand = vi.fn();
-    usePrinterFailureDetectionStatusMock.mockReturnValue({
-      printerStatus: { state: 'error', printerName: printer.name },
-      data: undefined,
-      isLoading: false,
-    });
-
-    render(<CompactPrinterCard printer={printer} onEdit={onEdit} onExpand={onExpand} />);
-    await user.click(screen.getByRole('button', { name: 'Review failure detection for Printer 1' }));
-    expect(onExpand).toHaveBeenCalledWith(printer.id);
-    expect(onEdit).not.toHaveBeenCalled();
-  });
-
-  it('opens the details sidebar from the header immediately before Open in Browser', async () => {
-    const user = userEvent.setup();
-    const onExpand = vi.fn();
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter()}
-        onExpand={onExpand}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    const sidebar = screen.getByRole('button', { name: 'Open details sidebar' });
-    const browser = screen.getByRole('link', { name: /open in browser for printer printer 1 in new tab/i });
-    expect(screen.getByText('Printer 1').parentElement).toContainElement(sidebar);
-    expect(screen.getByRole('group', { name: 'Printer actions' })).not.toContainElement(sidebar);
-    expect(sidebar.nextElementSibling).toBe(browser);
-    await user.click(sidebar);
-
-    expect(onExpand).toHaveBeenCalledWith('printer-1');
-  });
-
-  it('exposes files, history, editing and tagging directly in the action group', async () => {
-    const user = userEvent.setup();
-    const printer = createPrinter();
-    const onEdit = vi.fn();
-    render(<CompactPrinterCard printer={printer} onExpand={vi.fn()} onEdit={onEdit} />);
-    const toolbar = within(screen.getByRole('group', { name: 'Printer actions' }));
-
-    await user.click(toolbar.getByRole('button', { name: 'View printer files' }));
+  it('exposes files, history, editing and tagging only from the menu, using the current callback and fleet tags', () => {
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'update');
+    const p = printer();
+    const oldEdit = vi.fn();
+    const newEdit = vi.fn();
+    mocks.tags.mockReturnValue({ data: [], isPending: true });
+    const { rerender } = rendering(p, { onEdit: oldEdit });
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
+    const browser = openMenu().getByRole('menuitem', { name: /open printer web ui/i });
+    expect(browser).toHaveAttribute('href', 'http://printer-1.local');
+    expect(browser).toHaveAttribute('target', '_blank');
+    expect(browser).toHaveAttribute('rel', 'noopener noreferrer');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Files' }));
     expect(screen.getByRole('dialog', { name: 'Printer files' })).toBeInTheDocument();
-    await user.click(toolbar.getByRole('button', { name: 'View print history' }));
+    fireEvent.click(openMenu().getByRole('menuitem', { name: 'History' }));
     expect(screen.getByRole('dialog', { name: 'Printer history' })).toBeInTheDocument();
-    await user.click(toolbar.getByRole('button', { name: 'Edit Printer' }));
-    expect(onEdit).toHaveBeenCalledWith(printer);
-    await user.click(toolbar.getByRole('button', { name: 'Manage Tags' }));
-    expect(taggingModalRenderMock).toHaveBeenLastCalledWith(expect.objectContaining({ isOpen: true }));
+    fireEvent.click(openMenu().getByRole('menuitem', { name: 'Tags' }));
+    expect(mocks.tags).toHaveBeenCalledWith(p.id);
+    expect(mocks.tagDialog).toHaveBeenLastCalledWith(expect.objectContaining({ isOpen: true, tagsLoading: true, initialTags: [] }));
+    const tags = [{ id: 'tag-1', name: 'Production' }];
+    mocks.tags.mockReturnValue({ data: tags, isPending: false });
+    rerender(<CompactPrinterCard printer={p} onEdit={newEdit} />);
+    expect(mocks.tagDialog).toHaveBeenLastCalledWith(expect.objectContaining({ isOpen: true, tagsLoading: false, initialTags: tags }));
+    fireEvent.click(openMenu().getByRole('menuitem', { name: 'Edit printer' }));
+    expect(newEdit).toHaveBeenCalledExactlyOnceWith(p);
+    expect(oldEdit).not.toHaveBeenCalled();
+  });
+
+  it('does not expose Edit to a read-only operator even when the fleet supplies an edit callback', () => {
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'read');
+    rendering(printer(), { onEdit: vi.fn() });
+    const menu = openMenu();
+    expect(menu.getByRole('menuitem', { name: 'Files' })).toBeInTheDocument();
+    expect(menu.queryByRole('menuitem', { name: 'Edit printer' })).not.toBeInTheDocument();
   });
 
   it.each([
-    { isOnline: false, isEnabled: true },
-    { isOnline: true, isEnabled: false },
-  ])('keeps direct file/history actions disabled when unavailable: %j', availability => {
-    render(<CompactPrinterCard printer={createPrinter(availability)} onExpand={vi.fn()} />);
-    expect(screen.getByRole('button', { name: 'View printer files' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'View print history' })).toBeDisabled();
+    ['ftp://printer.local', 'Printer browser URL is unavailable'],
+    ['http://testemulator-11111111-1111-1111-1111-111111111111', 'Not available for simulated test printers'],
+  ])('does not navigate to a non-browser target (%s)', (frontendUrl, reason) => {
+    rendering(printer({ frontendUrl }));
+    const action = openMenu().getByRole('menuitem', { name: /open printer web ui/i });
+    expect(action).not.toHaveAttribute('href');
+    expect(action).toHaveAccessibleName(expect.stringContaining(reason));
+    expect(action).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(action);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
   });
 
-  it('does not render an unsafe browser URL as a link', () => {
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ frontendUrl: 'javascript:alert(1)' })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
+  it.each([{ isOnline: false }, { isEnabled: false }])('explains unavailable file and history commands: %j', availability => {
+    rendering(printer(availability));
+    const menu = openMenu();
+    for (const name of [/^Files/, /^History/]) {
+      const item = menu.getByRole('menuitem', { name });
+      expect(item).toHaveAttribute('aria-disabled', 'true');
+      expect(item).toHaveAccessibleName(/offline|out of service/i);
+      fireEvent.click(item);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    }
+  });
 
-    expect(screen.queryByRole('link', { name: /open in browser/i })).not.toBeInTheDocument();
-    const fallbackButton = screen.getByRole('button', {
-      name: /open in browser unavailable for printer printer 1: printer browser url is unavailable/i,
+  it.each([
+    [PrinterBackend.PrusaLink, true], [PrinterBackend.Moonraker, true], [PrinterBackend.OctoPrint, true],
+    [PrinterBackend.SDCP, true], [PrinterBackend.FlashForge, false], [PrinterBackend.Unknown, false],
+  ] as const)('uses backend %s for History before capabilities hydrate', (backend, expected) => {
+    const p = printer({ backend });
+    const { rerender } = rendering(p);
+    const menu = openMenu();
+    expect(!!menu.queryByRole('menuitem', { name: 'History' })).toBe(expected);
+    rerender(<CompactPrinterCard printer={p} backendCapabilities={{ supportsHistory: !expected } as PrinterBackendCapabilitiesDto} />);
+    expect(!!menu.queryByRole('menuitem', { name: 'History' })).toBe(!expected);
+  });
+
+  it('keeps both catalog entry points hidden unless the operator is an admin and an update is pending', () => {
+    const catalogIcon = () => screen.queryByRole('button', { name: 'Review catalog update for Printer 1' });
+    const p = printer({ hasCatalogUpdate: true });
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'update');
+    const { rerender } = rendering(p);
+    const menu = openMenu();
+    expect(catalogIcon()).not.toBeInTheDocument();
+    expect(menu.queryByRole('menuitem', { name: 'Review catalog update' })).not.toBeInTheDocument();
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'admin');
+    rerender(<CompactPrinterCard printer={{ ...p, hasCatalogUpdate: false }} />);
+    expect(catalogIcon()).not.toBeInTheDocument();
+    expect(menu.queryByRole('menuitem', { name: 'Review catalog update' })).not.toBeInTheDocument();
+  });
+
+  it('puts a separate catalog icon beside More and opens the same per-field review from either entry', async () => {
+    mocks.hasPermission.mockImplementation((resource, action) => resource === 'printers' && action === 'admin');
+    const user = userEvent.setup();
+    const onOpenFocus = vi.fn();
+    rendering(printer({ hasCatalogUpdate: true }), { onOpenFocus });
+    const icon = screen.getByRole('button', { name: 'Review catalog update for Printer 1' });
+    const more = screen.getByRole('button', { name: 'More actions for Printer 1' });
+    expect(icon).toHaveAttribute('title', 'Catalog update available');
+    expect(more.closest('header')).toContainElement(icon);
+    expect(screen.getByRole('link', { name: /Printer 1, Idle/ })).not.toContainElement(icon);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await user.click(icon);
+    let dialog = within(screen.getByRole('dialog', { name: 'Review catalog update' }));
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Save choices' })).toBeDisabled();
+    await user.click(within(dialog.getByRole('group', { name: 'Choose Build volume X' })).getByRole('button', { name: 'Use template' }));
+    expect(dialog.getByRole('button', { name: 'Save choices' })).toBeDisabled();
+    await user.click(within(dialog.getByRole('group', { name: 'Choose Enclosure' })).getByRole('button', { name: 'Keep current' }));
+    expect(dialog.getByRole('button', { name: 'Save choices' })).toBeEnabled();
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await user.click(openMenu().getByRole('menuitem', { name: 'Review catalog update' }));
+    dialog = within(screen.getByRole('dialog', { name: 'Review catalog update' }));
+    expect(dialog.getByRole('group', { name: 'Choose Build volume X' })).toBeInTheDocument();
+    expect(dialog.getByRole('group', { name: 'Choose Enclosure' })).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Save choices' })).toBeDisabled();
+    expect(onOpenFocus).not.toHaveBeenCalled();
+  });
+
+  it('does not offer service/edit without callbacks and returns to service directly when permitted', async () => {
+    const p = printer({ hasCatalogUpdate: true, isEnabled: false });
+    const { rerender } = rendering(p);
+    const service = screen.getByRole('button', { name: 'Return to service' });
+    expect(service).toHaveAttribute('aria-disabled', 'true');
+    expect(service).toHaveAttribute('title', expect.stringMatching(/permission/i));
+    const menu = openMenu();
+    expect(menu.queryByRole('menuitem', { name: /edit printer|return to service/i })).not.toBeInTheDocument();
+    mocks.hasPermission.mockReturnValue(true);
+    const toggle = vi.fn();
+    rerender(<CompactPrinterCard printer={p} onToggleEnabled={toggle} />);
+    await userEvent.click(menu.getByRole('menuitem', { name: 'Return to service' }));
+    expect(toggle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: p.id }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('compact fleet telemetry and layout', () => {
+  it.each([
+    ['printing', 'Printing', { state: 'Printing', fileName: 'gear.gcode' }, 'gear.gcode'],
+    ['idle', 'Idle', {}, 'No active print'],
+    ['pending-ready', 'Pending ready', { fileName: 'gear.gcode' }, 'Bed not cleared · 2 queued'],
+    ['offline', 'Offline', { isOnline: false, state: 'Printing', fileName: 'gear.gcode' }, 'Last known: gear.gcode'],
+    ['out-of-service', 'Out of service', { isEnabled: false, isOnline: false }, 'Not monitored'],
+  ] as const)('keeps the fixed-height card and correct job context for %s', (kind, label, props, details) => {
+    if (kind !== 'idle') mocks.dispatch.mockReturnValue({ data: bedStatus });
+    rendering(printer({ hotendTemp: 247, ...props }));
+    const card = screen.getByRole('article');
+    expect(card).toHaveAttribute('data-card-state', kind);
+    // jsdom has no layout engine. Browser coverage measures the rendered bounding box.
+    expect(card).toHaveClass('h-[292px]');
+    expect(within(card).getByRole('link', { name: `Printer 1, ${label}. Open printer` })).toBeInTheDocument();
+    expect(within(card).getByText(details, { exact: true })).toBeInTheDocument();
+    if (kind === 'offline' || kind === 'out-of-service') {
+      expect(card).not.toHaveTextContent('247°');
+      expect(within(card).getByRole('button', { name: 'Show camera preview' })).toHaveAttribute('aria-disabled', 'true');
+    }
+  });
+
+  it('identifies the active tool and other nozzles; keeps only primary readings and job data on the same camera frame', () => {
+    const observedAt = new Date().toISOString();
+    const sensor = (id: string, kind: PrinterSensor['kind'], current: number): PrinterSensor => ({
+      id, kind, displayName: id, available: true, lastUpdated: observedAt,
+      readings: [{ quantity: 'Temperature', value: current, unit: 'Celsius' }],
     });
-    expect(fallbackButton).not.toBeDisabled();
-    expect(fallbackButton).toHaveAttribute('aria-disabled', 'true');
-    expect(screen.getByText('Printer 1').parentElement).toContainElement(fallbackButton);
+    const p = { ...printer({
+      state: 'Printing', currentLayer: 18, totalLayers: 90, progress: 20, printTimeLeftSeconds: 30 * 60,
+      sensors: [sensor('T0', 'Nozzle', 81), sensor('T1', 'Nozzle', 214), sensor('enclosure', 'Chamber', 39)],
+      activeExtruderId: 'T1', bedTemp: 62, hotendTemp: 112, cameraStreamUrl: 'http://camera.invalid/stream',
+    }), bedObservedAtUtc: observedAt };
+    const { rerender } = rendering(p);
+    expect(screen.getByText('Layer 18/90 · 20%')).toBeInTheDocument();
+    expect(screen.getByText('30m left')).toBeInTheDocument();
+    expect(screen.getByText(/^ETA - /)).toBeInTheDocument();
+    expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('T1 · active, 214 degrees Celsius, target unknown');
+    expect(screen.getByRole('list', { name: 'Additional nozzle readings' })).toHaveTextContent('T0 81°');
+    expect(screen.getByTestId('temperature-gauge-chamber')).toHaveTextContent('39 degrees Celsius');
+    fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+    expect(screen.queryByTestId('compact-printer-image')).not.toBeInTheDocument();
+    expect(screen.getByRole('article')).toHaveClass('h-[292px]');
+    const media = screen.getByRole('img', { name: /live camera feed/i });
+    expect(screen.getByText('Layer 18/90 · 20% · 30m left · T1 214° · Bed 62°')).toBeInTheDocument();
+    expect(screen.getByRole('article')).not.toHaveTextContent(/T0|81°|39°/);
+    fireEvent.click(screen.getByRole('button', { name: 'Maximize camera' }));
+    const full = screen.getByRole('dialog', { name: 'Printer 1 camera' });
+    expect(within(full).getByRole('img', { name: /live camera feed/i })).toBe(media);
+    fireEvent.click(within(full).getByRole('button', { name: 'Restore camera' }));
+    expect(within(screen.getByRole('article')).getByRole('img', { name: /live camera feed/i })).toBe(media);
+    const noLayers = { ...p, currentLayer: undefined, sensors: [], hotendTemp: undefined, bedTemp: undefined };
+    rerender(<CompactPrinterCard printer={noLayers} />);
+    expect(screen.getByText('20% · 30m left')).toBeInTheDocument();
+    expect(screen.queryByText(/Layer|Hotend|Chamber/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide camera preview' }));
+    expect(screen.getByText('20%')).toBeInTheDocument();
+    expect(screen.getByText('No temperature data reported')).toBeInTheDocument();
+    expect(screen.queryByTestId('temperature-gauge-chamber')).not.toBeInTheDocument();
   });
 
-  it('disables Open in Browser with an explanatory tooltip for a TestEmulator internal-only host (#1546)', () => {
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ frontendUrl: 'http://testemulator-11111111-1111-1111-1111-111111111111' })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByRole('link', { name: /open in browser/i })).not.toBeInTheDocument();
-    const disabledButton = screen.getByRole('button', {
-      name: /open in browser unavailable for printer printer 1: not available for simulated test printers/i,
-    });
-    expect(disabledButton).not.toBeDisabled();
-    expect(disabledButton).toHaveAttribute('aria-disabled', 'true');
-    expect(disabledButton).toHaveAttribute('title', 'Not available for simulated test printers');
-    expect(screen.getByText('Printer 1').parentElement).toContainElement(disabledButton);
-  });
-
-  it('reads the shared queue-summary fleet query by printer id instead of polling its own queue', () => {
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ state: 'Idle', isOnline: true })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    // #1146 item 9: no per-card `useJobQueue` call exists anymore — the card
-    // selects its row from the one shared fleet query instead.
-    expect(queueSummaryFromFleetMock).toHaveBeenCalledWith('printer-1');
-  });
-
-  it('renders the "X of Y" queue label for an Idle printer when the authoritative fleet summary reports queue depth (Dallas item-9: no online/printing display gate)', () => {
-    // Regression test: an earlier revision gated *display* behind
-    // `isOnline && (isPrinting || isPaused)`, which suppressed this label for
-    // an Idle printer that is legitimately queued (e.g. blocked on a
-    // bed-clear confirmation, or simply not yet dispatched). The fleet
-    // summary is itself the authoritative "does this printer have active
-    // queue depth" signal — a printer absent from the fleet response already
-    // renders no label (see the empty-tag-style test above), so no
-    // additional online/printing gate is needed, matching
-    // origin/development's pre-fleet behavior of showing the label for any
-    // printer state as long as queue depth > 1.
-    queueSummaryFromFleetMock.mockReturnValue({
-      data: { printerId: 'printer-1', queuedCount: 2, printingCount: 0, printingPosition: null },
-      isPending: false,
-      isError: false,
-      error: null,
-    });
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ state: 'Idle', isOnline: true })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByText('1 of 2')).toBeInTheDocument();
-  });
-
-  it('renders the "X of Y" queue label for an active printer from the fleet summary', () => {
-    queueSummaryFromFleetMock.mockReturnValue({
-      data: { printerId: 'printer-1', queuedCount: 1, printingCount: 1, printingPosition: 1 },
-      isPending: false,
-      isError: false,
-      error: null,
-    });
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ state: 'Printing', isOnline: true })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(queueSummaryFromFleetMock).toHaveBeenCalledWith('printer-1');
-    expect(screen.getByText('1 of 2')).toBeInTheDocument();
-  });
-
-  it('does not render a queue label when only the currently-printing job is active (no queue depth)', () => {
-    queueSummaryFromFleetMock.mockReturnValue({
-      data: { printerId: 'printer-1', queuedCount: 0, printingCount: 1, printingPosition: 1 },
-      isPending: false,
-      isError: false,
-      error: null,
-    });
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ state: 'Printing', isOnline: true })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByText('1 of 1')).not.toBeInTheDocument();
-  });
-
-  it('reads its tag list from the shared tags fleet query by printer id (#1146 item 1)', () => {
-    printerTagsFromFleetMock.mockReturnValue({
-      data: [{
-        id: 'tag-1',
-        name: 'Production',
-        color: '#ffff00',
-        description: 'Production-ready printer',
+  it('labels old sensor values as stale and omits them from the live camera readout', () => {
+    rendering(printer({
+      state: 'Printing', progress: 13, cameraStreamUrl: 'http://camera.invalid/stream',
+      sensors: [{ id: 'tool', displayName: 'T0', kind: 'Nozzle', available: true,
+        readings: [{ quantity: 'Temperature', value: 191, unit: 'Celsius' }],
+        lastUpdated: new Date(Date.now() - 3 * 60_000).toISOString(),
       }],
-      isPending: false,
-      isError: false,
-      error: null,
-    });
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ bedTypeId: 'textured', bedTypeName: 'Textured PEI', bedTypeColor: '#abcdef' })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(printerTagsFromFleetMock).toHaveBeenCalledWith('printer-1');
-    expect(screen.queryByText('Textured PEI')).not.toBeInTheDocument();
-    expect(screen.queryByTitle(/bed type/i)).not.toBeInTheDocument();
-    const tag = screen.getByText('Production').closest('[data-pf-radius="full"]');
-    expect(tag).toHaveClass('bg-black/70', 'text-white');
-    expect(tag).toHaveStyle({ borderColor: '#ffff00' });
-    expect(tag).toHaveAttribute('title', 'Production-ready printer');
+    }));
+    const hotend = screen.getByTestId('temperature-gauge-nozzle');
+    expect(hotend).toHaveTextContent(/191 degrees Celsius, stale · \d+m ago/);
+    fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+    expect(screen.getByText('13%')).toBeInTheDocument();
+    expect(screen.getByRole('article')).not.toHaveTextContent(/191|Hotend|Layer/);
   });
 
-  it('omits bed type and tag rows when a printer has a bed but no tags', () => {
-    printerTagsFromFleetMock.mockReturnValue({ data: [], isPending: false, isError: false, error: null });
-
-    const { container } = render(
-      <CompactPrinterCard
-        printer={createPrinter({ bedTypeId: 'textured', bedTypeName: 'Textured PEI', bedTypeColor: '#abcdef' })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByText('Production')).not.toBeInTheDocument();
-    expect(screen.queryByText('Textured PEI')).not.toBeInTheDocument();
-    expect(screen.queryByTitle(/bed type/i)).not.toBeInTheDocument();
-    expect(container.querySelector('.flex-wrap')).not.toBeInTheDocument();
+  it('lists every reported nozzle when the active identity is unknown without choosing one for the camera', () => {
+    const p = { ...printer({ state: 'Printing', progress: 13, activeExtruderId: null, hotendTemp: 111,
+      cameraStreamUrl: 'http://camera.invalid/stream', sensors: [81, 214].map((value, i) => ({
+        id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true, lastUpdated: new Date().toISOString(),
+        readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }],
+      })) }) };
+    rendering(p);
+    expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('Active tool, unknown');
+    const chips = screen.getByRole('list', { name: 'Additional nozzle readings' });
+    expect(chips).toHaveTextContent('T0 81°');
+    expect(chips).toHaveTextContent('T1 214°');
+    fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+    expect(screen.getByText('13%')).toBeVisible();
+    expect(screen.getByRole('article')).not.toHaveTextContent(/81°|214°|111°|T0|T1/);
   });
 
-  it('threads the fleet tags-fleet pending flag into TaggingModal as tagsLoading (true) — this card renders TaggingModal unconditionally, so the modal must know when initialTags is not resolved yet', () => {
-    printerTagsFromFleetMock.mockReturnValue({ data: [], isPending: true, isError: false, error: null });
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter()}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(taggingModalRenderMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ tagsLoading: true, initialTags: [] }),
-    );
+  it('ages scalar readings out of the camera chip without a new render and restores only a newly observed heater', () => {
+    vi.useFakeTimers();
+    try {
+      const observed = { ...printer({ hotendTemp: 193, bedTemp: 25, bedTarget: 0, state: 'Printing', progress: 8,
+        cameraStreamUrl: 'http://camera.invalid/stream' }), hotendObservedAtUtc: new Date().toISOString(), bedObservedAtUtc: new Date().toISOString() };
+      const { rerender } = rendering(observed);
+      expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('193 degrees Celsius, target unknown');
+      expect(screen.getByTestId('temperature-gauge-bed')).toHaveTextContent('25 degrees Celsius, target 0, off');
+      fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+      expect(screen.getByText('8% · Hotend 193° · Bed 25°')).toBeVisible();
+      act(() => vi.advanceTimersByTime(40_000));
+      expect(screen.getByText('8%')).toBeVisible();
+      expect(screen.getByRole('article')).not.toHaveTextContent(/193°|25°/);
+      const freshBed = { ...observed, bedObservedAtUtc: new Date().toISOString(), bedTemp: 24 };
+      rerender(<CompactPrinterCard printer={freshBed} />);
+      expect(screen.getByText('8% · Bed 24°')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Hide camera preview' }));
+      expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('193 degrees Celsius, stale · 40s ago');
+    } finally { vi.useRealTimers(); }
   });
 
-  it('threads the fleet tags-fleet pending flag into TaggingModal as tagsLoading (false) once tags resolve', () => {
-    printerTagsFromFleetMock.mockReturnValue({
-      data: [{ id: 'tag-1', name: 'Production' }],
-      isPending: false,
-      isError: false,
-      error: null,
-    });
+  it('keeps hub subscription replays out of the live gauges and camera until their actual heaters report', () => {
+    vi.useFakeTimers();
+    const connect = vi.spyOn(printerSignalRService, 'connect').mockResolvedValue();
+    try {
+      const p = printer({ id: 'replay-card', backend: PrinterBackend.PrusaLink,
+        hotendTemp: 194, bedTemp: 62, bedTarget: 65, state: 'Printing', progress: 13,
+        cameraStreamUrl: 'http://camera.invalid/stream' });
+      const fleet = [p, printer({ id: 'other' })];
+      function FleetCard() { return <CompactPrinterCard printer={usePrinterDisplays(fleet)[0]} />; }
+      render(<FleetCard />, { wrapper: MemoryRouter });
+      const send = (payload: PrinterStatusUpdate, batch = false) => act(() => {
+        const event = batch ? 'printerstatusesreplayed' : 'printerupdated';
+        mocks.statusFrame.get(event)!(batch ? [payload] : payload);
+        vi.advanceTimersByTime(1000); // fleet batching
+      });
+      const cached = { id: p.id, isOnline: true, state: 'Printing', progress: 13, hotendTemp: 194, bedTemp: 62, bedTarget: 65 };
+      send(cached, true);
+      const nozzle = () => screen.getByTestId('temperature-gauge-nozzle');
+      const bed = () => screen.getByTestId('temperature-gauge-bed');
+      expect(nozzle()).toHaveTextContent('194 degrees Celsius, age unknown');
+      expect(nozzle().querySelector('line')).toBeNull();
+      expect(bed().querySelector('line')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+      const card = screen.getByRole('article');
+      expect(card).not.toHaveTextContent(/194°|62°/);
+      send({ ...cached, isBackendUpdate: true });
+      expect(card).not.toHaveTextContent(/194°|62°/); // even a backend frame isn't evidence that either heater was measured
+      const measured = { ...cached, hotendObservedAtUtc: new Date().toISOString(), bedObservedAtUtc: new Date().toISOString() };
+      send({ ...measured, isBackendUpdate: true });
+      expect(card).toHaveTextContent('13% · Hotend 194° · Bed 62°');
+      act(() => vi.advanceTimersByTime(40_000));
+      send({ ...measured, progress: 14, isBackendUpdate: true }); // new progress, retained measurements
+      expect(card).not.toHaveTextContent(/194°|62°/);
+      send({ ...measured }, true); // reconnect, same cached measurements in new objects
+      send({ ...measured, id: 'other', hotendObservedAtUtc: new Date().toISOString(), isBackendUpdate: true });
+      send({ ...measured }); // single subscribe / RequestPrinterStatus reply
+      expect(card).not.toHaveTextContent(/194°|62°/);
+      fireEvent.click(screen.getByRole('button', { name: 'Hide camera preview' }));
+      expect(nozzle()).toHaveTextContent(/194 degrees Celsius, stale · \d+s ago/);
+      expect(bed()).toHaveTextContent(/62 degrees Celsius, stale · \d+s ago/);
+      expect(nozzle().querySelector('line')).toBeNull();
+      expect(bed().querySelector('line')).toBeNull();
+      const liveBed = { ...measured, bedObservedAtUtc: new Date().toISOString(), isBackendUpdate: true };
+      send(liveBed);
+      expect(nozzle().querySelector('line')).toBeNull();
+      expect(bed().querySelector('line')).not.toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
+      expect(card).toHaveTextContent('13% · Bed 62°');
+      expect(card).not.toHaveTextContent('194°');
+      act(() => vi.advanceTimersByTime(40_000));
+      expect(card).not.toHaveTextContent('62°');
+      send({ ...liveBed, bedObservedAtUtc: new Date().toISOString() }); // same-value measurement
+      expect(card).toHaveTextContent('13% · Bed 62°');
 
-    render(
-      <CompactPrinterCard
-        printer={createPrinter()}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(taggingModalRenderMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        tagsLoading: false,
-        initialTags: [{ id: 'tag-1', name: 'Production' }],
-      }),
-    );
+      const sensor = (id: string, kind: PrinterSensor['kind'], current: number, lastUpdated: string): PrinterSensor => ({
+        id, kind, displayName: id, available: true, lastUpdated, readings: [{ quantity: 'Temperature', value: current, unit: 'Celsius' }],
+      });
+      const old = measured.hotendObservedAtUtc;
+      const sensors = [sensor('T0', 'Nozzle', 194, old), sensor('bed', 'Bed', 62, old)];
+      send({ ...cached, progress: 14, sensors, isBackendUpdate: true }); // retained OctoPrint snapshot on a progress frame
+      expect(card).not.toHaveTextContent(/194°|62°/);
+      send({ ...cached, sensors: [sensors[0], { ...sensors[1], lastUpdated: new Date().toISOString() }] });
+      expect(card).toHaveTextContent('13% · Bed 62°');
+      expect(card).not.toHaveTextContent('194°');
+    } finally {
+      connect.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
-  it('renders the "X of Y" queue label for a Paused printer, not just Printing', () => {
-    // The label derives purely from the fleet summary's active-job total, so
-    // it must render identically regardless of which non-idle printer state
-    // the card is currently in.
-    queueSummaryFromFleetMock.mockReturnValue({
-      data: { printerId: 'printer-1', queuedCount: 1, printingCount: 1, printingPosition: 1 },
-      isPending: false,
-      isError: false,
-      error: null,
-    });
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ state: 'Paused', isOnline: true })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByText('1 of 2')).toBeInTheDocument();
-  });
-
-  it('renders the "X of Y" queue label for an Offline printer with a stale last-known state string (authoritative summary overrides local staleness)', () => {
-    // Regression test (Dallas item-9 / origin/development parity): the
-    // display predicate must not reintroduce an `isOnline` (or any other
-    // locally-cached printer field) check. The fleet queue-summary endpoint
-    // is the authoritative source of truth for queue depth; a printer's own
-    // `isOnline`/`state` fields can be momentarily stale (e.g. a dropped
-    // SignalR connection) without the backend's queue state having changed,
-    // so gating the label on those local fields would hide genuinely correct
-    // information behind unrelated staleness.
-    queueSummaryFromFleetMock.mockReturnValue({
-      data: { printerId: 'printer-1', queuedCount: 1, printingCount: 1, printingPosition: 1 },
-      isPending: false,
-      isError: false,
-      error: null,
-    });
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ state: 'Printing', isOnline: false })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByText('1 of 2')).toBeInTheDocument();
-  });
-
-  it('threads the fleet-wide failure-detection polling gate through as this printer\'s own enabled flag (true)', () => {
-    // #1146 item 3: the enabled flag passed to the shared status poll must
-    // come from the fleet-level context/hook, not be recomputed per-card
-    // from just this printer's own `obicoEnabled` field.
-    failureDetectionPollingEnabledMock.mockReturnValue(true);
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ obicoEnabled: false })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(usePrinterFailureDetectionStatusMock).toHaveBeenCalledWith('printer-1', true);
-  });
-
-  it('threads the fleet-wide failure-detection polling gate through as this printer\'s own enabled flag (false)', () => {
-    failureDetectionPollingEnabledMock.mockReturnValue(false);
-
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ obicoEnabled: true })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    // Even though *this* printer has obicoEnabled: true, the fleet-wide gate
-    // (mocked false here) is what must govern the poll now — proves the
-    // card no longer falls back to reading its own printer field.
-    expect(usePrinterFailureDetectionStatusMock).toHaveBeenCalledWith('printer-1', false);
-  });
-
-  it('rerenders when only onEdit changes while all other props stay equal', () => {
-    const onExpand = vi.fn();
-    const { rerender } = render(
-      <CompactPrinterCard
-        printer={createPrinter({ progress: 7, state: 'Printing' })}
-        onExpand={onExpand}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(progressBarRender).toHaveBeenCalledTimes(1);
-
-    // New onEdit reference; printer (compared by shallowEqualPrinter) and onExpand
-    // remain equal. The memoized component must rerender because onEdit changed.
-    // Deleting `previous.onEdit === next.onEdit` from areCompactPrinterCardPropsEqual
-    // causes the comparator to return true here, suppressing the rerender and
-    // failing the assertion below.
-    rerender(
-      <CompactPrinterCard
-        printer={createPrinter({ progress: 7, state: 'Printing' })}
-        onExpand={onExpand}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(progressBarRender).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('CompactPrinterCard omits filament coverage badges', () => {
-  beforeEach(() => {
-    printerCoverageSummaryRenderMock.mockClear();
-    coverageHookMock.mockReset();
-  });
-
-  for (const status of ['covers', 'unknown', 'runout'] as const) {
-    it.each([
-      ['idle', null, 0, 'Idle', true],
-      ['printing', 'job-1', 0, 'Printing', true],
-      ['queued', null, 1, 'Idle', true],
-      ['offline with demand', 'job-1', 0, 'Printing', false],
-    ] as const)(`never renders a ${status} verdict when %s, even with coverage data`, (_name, activeJobId, assignedQueuedJobCount, state, isOnline) => {
-      coverageHookMock.mockReturnValue({ data: {
-        printerId: 'printer-1', printerName: 'Alpha', status, toolheads: [],
-        activeJobId, activeJobName: null, activeJobProgress: null,
-        assignedQueuedJobCount,
-        earliestPredictedRunoutAt: new Date(Date.now() + 20 * 60_000).toISOString(),
-        evaluatedAtUtc: '',
-      } });
-      render(
-        <CompactPrinterCard
-          printer={createPrinter({ isOnline, state })}
-          onExpand={vi.fn()}
-          onEdit={vi.fn()}
-        />,
-      );
-      expect(screen.queryByTestId('printer-coverage-summary')).not.toBeInTheDocument();
-      expect(screen.queryByRole('status', { name: /Filament OK|Filament unknown|Runout risk|Runs out in/i })).not.toBeInTheDocument();
-      expect(printerCoverageSummaryRenderMock).not.toHaveBeenCalled();
-      expect(coverageHookMock).not.toHaveBeenCalled();
-    });
-  }
-});
-
-/**
- * #1584: the History action must be reachable for PrusaLink printers.
- *
- * `backendCapabilities` is fetched per-printer and is undefined on first paint, so
- * `getPrinterSupport` falls back to a client-side guess. That guess previously listed
- * only Moonraker and OctoPrint, which hid History for PrusaLink (and SDCP) until the
- * capability query resolved — and permanently whenever it never resolved.
- *
- * The fallback must mirror the server's own rule (`ISupportsHistory`, surfaced by
- * `PrinterBackendCapabilitiesService`), so these render with NO capabilities to pin the
- * pre-hydration behaviour specifically.
- */
-describe('CompactPrinterCard history action before capabilities hydrate', () => {
-  beforeEach(() => {
-    printerTagsFromFleetMock.mockReturnValue({ data: [], isPending: false, isError: false, error: null });
-    queueSummaryFromFleetMock.mockReturnValue({ data: undefined, isPending: false, isError: false, error: null });
-    failureDetectionPollingEnabledMock.mockReturnValue(false);
-    usePrinterFailureDetectionStatusMock.mockReturnValue({ printerStatus: undefined, data: undefined, isLoading: false });
+  it('reports the disconnect time only when supplied; never shows stale job progress or temperatures as live', () => {
+    const disconnected = new Date();
+    disconnected.setHours(7, 42, 0, 0);
+    const p = printer({ isOnline: false, state: 'Printing', jobName: 'yesterday.gcode', progress: 70, hotendTemp: 225 });
+    const { rerender } = rendering(p);
+    expect(screen.queryByText(/Offline since/)).not.toBeInTheDocument();
+    expect(screen.getByText('Last known: yesterday.gcode')).toBeInTheDocument();
+    rerender(<CompactPrinterCard printer={{ ...p, lastDisconnectedUtc: disconnected.toISOString() }} />);
+    const time = disconnected.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    expect(screen.getByText(`Offline since ${time}`)).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('no live data');
+    expect(screen.getByTestId('temperature-gauge-nozzle')).not.toHaveTextContent('225');
   });
 
   it.each([
-    ['PrusaLink', PrinterBackend.PrusaLink],
-    ['Moonraker', PrinterBackend.Moonraker],
-    ['OctoPrint', PrinterBackend.OctoPrint],
-    ['SDCP', PrinterBackend.SDCP],
-  ])('offers History for a history-capable %s printer with no capabilities loaded', (_name, backend) => {
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ backend })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByRole('button', { name: 'View print history' })).toBeEnabled();
+    ['Idle', true, 0, 3, null, '1 of 3'],
+    ['Printing', true, 1, 2, 2, '2 of 3'],
+    ['Paused', true, 1, 1, 1, '1 of 2'],
+    ['Printing', false, 1, 1, 1, '1 of 2'],
+    ['Printing', true, 1, 0, 1, null],
+  ] as const)('reads queue position from the shared fleet summary: %s online=%s printing=%s queued=%s', (state, isOnline, printingCount, queuedCount, printingPosition, label) => {
+    mocks.queue.mockReturnValue({ data: { printerId: 'printer-1', printingCount, queuedCount, printingPosition } });
+    rendering(printer({ state, isOnline }));
+    expect(mocks.queue).toHaveBeenCalledWith('printer-1');
+    if (label) expect(screen.getByText(label)).toBeInTheDocument();
+    else expect(screen.queryByText(/\d+ of \d+/)).not.toBeInTheDocument();
   });
 
-  it.each([
-    ['FlashForge', PrinterBackend.FlashForge],
-    ['Unknown', PrinterBackend.Unknown],
-  ])('still hides History for a non-history %s backend before hydration', (_name, backend) => {
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ backend })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByRole('button', { name: 'View print history' })).not.toBeInTheDocument();
+  it.each([true, false])('uses fleet-wide monitoring poll=%s rather than the individual printer setting', enabled => {
+    mocks.polling.mockReturnValue(enabled);
+    rendering(printer({ obicoEnabled: !enabled }));
+    expect(mocks.monitoring).toHaveBeenCalledWith('printer-1', enabled);
   });
 
-  it('lets the authoritative capability payload override the fallback', () => {
-    render(
-      <CompactPrinterCard
-        printer={createPrinter({ backend: PrinterBackend.PrusaLink })}
-        backendCapabilities={createCapabilities({ supportsHistory: false })}
-        onExpand={vi.fn()}
-        onEdit={vi.fn()}
-      />,
-    );
+  it('distinguishes an active spool, confirmed empty and unreported filament without fetching a coverage verdict', () => {
+    const { rerender } = rendering(printer({ spoolInfo: { hasActiveSpool: true, material: 'PETG', remainingWeightG: 265 } }));
+    expect(screen.getByText('PETG')).toBeInTheDocument();
+    expect(screen.getByText('265g')).toBeInTheDocument();
+    rerender(<CompactPrinterCard printer={printer({ spoolInfo: { hasActiveSpool: false } })} />);
+    expect(screen.getByText('No spool loaded')).toBeInTheDocument();
+    for (const spoolInfo of [undefined, {}]) {
+      rerender(<CompactPrinterCard printer={printer({ state: 'Printing', spoolInfo })} />);
+      expect(screen.getByText(/no filament data reported/i)).toBeVisible();
+      expect(screen.queryByText('No spool loaded')).not.toBeInTheDocument();
+    }
+    expect(mocks.coverage).not.toHaveBeenCalled();
+  });
 
-    expect(screen.queryByRole('button', { name: 'View print history' })).not.toBeInTheDocument();
+  it('distinguishes unknown, disabled, empty, and available MMU gates, ignoring old material for absent filament', () => {
+    const gates = [
+      { index: 0, status: MmuGateStatus.Unknown, spoolId: -1, material: 'ABS' },
+      { index: 1, status: MmuGateStatus.Disabled, spoolId: -1, material: 'Nylon' },
+      { index: 2, status: MmuGateStatus.Empty, spoolId: -1, material: 'PLA' },
+      { index: 3, status: MmuGateStatus.Available, spoolId: 7, material: 'PETG' },
+    ];
+    const mmu = { mmuType: 'HappyHare', enabled: true, gates, numGates: gates.length, activeGate: 3, activeTool: 3,
+      isHomed: true, hasBypass: false, endlessSpool: false, clogDetection: false };
+    const display: PrinterDisplay = { ...printer(), isRealtimeStatus: true, signalRStatus: undefined, mmuStatus: mmu };
+    const { rerender } = rendering(display);
+    for (const [gate, label] of [['G1', 'Unknown'], ['G2', 'Disabled'], ['G3', 'Empty'], ['G4', 'PETG']]) {
+      expect(screen.getByRole('img', { name: `${gate}: ${label}` })).toBeInTheDocument();
+      expect(screen.getByText(new RegExp(label))).toBeVisible();
+    }
+    expect(screen.queryByText(/ABS|Nylon|PLA/)).not.toBeInTheDocument();
+    rerender(<CompactPrinterCard printer={{ ...display, mmuStatus: { ...mmu, gates: gates.slice(0, 3), numGates: 3, activeGate: -1, activeTool: -1 } }} />);
+    expect(screen.queryByText(/no spools? loaded/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'G1: Unknown' })).toBeInTheDocument();
   });
 });

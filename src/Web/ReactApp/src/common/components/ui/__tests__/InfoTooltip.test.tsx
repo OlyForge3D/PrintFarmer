@@ -1,5 +1,5 @@
 import { act, render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { InfoTooltip } from '../InfoTooltip';
 
 let outerHandlerCalls = 0;
@@ -7,6 +7,10 @@ let outerHandlerCalls = 0;
 describe('InfoTooltip', () => {
   beforeEach(() => {
     outerHandlerCalls = 0;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('renders a trigger button and keeps the tooltip content in the document but hidden', () => {
@@ -19,6 +23,54 @@ describe('InfoTooltip', () => {
     expect(tooltip).toHaveTextContent('Helpful guidance text');
     expect(tooltip.className).toContain('hidden');
     expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(button).not.toHaveClass('any-pointer-coarse:min-h-11', 'any-pointer-coarse:min-w-11');
+  });
+
+  it('opts into a coarse-pointer target without switching to press activation', () => {
+    render(<InfoTooltip content="Touch guidance" touchTarget />);
+    const button = screen.getByRole('button', { name: 'More information' });
+    expect(button).toHaveClass('any-pointer-coarse:min-h-11', 'any-pointer-coarse:min-w-11');
+    expect(button).toHaveAttribute('type', 'button');
+    expect(button).not.toHaveAttribute('popovertarget');
+
+    fireEvent.mouseEnter(button.parentElement!);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.mouseLeave(button.parentElement!);
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.focus(button);
+    expect(button).toHaveAccessibleDescription('Touch guidance');
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(button, { key: 'Escape' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it.each([
+    { touchTarget: true, coarse: true, focused: true, staysOpen: true },
+    { touchTarget: false, coarse: true, focused: true, staysOpen: false },
+    { touchTarget: true, coarse: false, focused: true, staysOpen: false },
+    { touchTarget: true, coarse: true, focused: false, staysOpen: false },
+  ])('handles mouseleave with touchTarget=$touchTarget, coarse=$coarse, focused=$focused', ({
+    touchTarget, coarse, focused, staysOpen,
+  }) => {
+    const media = window.matchMedia('(any-pointer: coarse)');
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...media, matches: coarse });
+    render(<InfoTooltip content="Touch guidance" touchTarget={touchTarget} />);
+    const button = screen.getByRole('button', { name: 'More information' });
+
+    fireEvent.mouseEnter(button.parentElement!);
+    if (focused) act(() => button.focus());
+    fireEvent.mouseLeave(button.parentElement!);
+    expect(button).toHaveAttribute('aria-expanded', String(staysOpen));
+
+    if (staysOpen) {
+      fireEvent.keyDown(button, { key: 'Escape' });
+      expect(button).toHaveAttribute('aria-expanded', 'false');
+      act(() => button.blur());
+      act(() => button.focus());
+      expect(button).toHaveAttribute('aria-expanded', 'true');
+      act(() => button.blur());
+      expect(button).toHaveAttribute('aria-expanded', 'false');
+    }
   });
 
   it('wires the trigger to the tooltip content via aria-describedby', () => {

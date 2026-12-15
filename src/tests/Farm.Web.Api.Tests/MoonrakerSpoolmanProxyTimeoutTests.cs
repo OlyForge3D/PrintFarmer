@@ -1,6 +1,5 @@
 ﻿using Farm.Backend.Plugin.Moonraker;
 using Farm.Infrastructure.Settings;
-using Farm.Testing.Shared;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Moq.Protected;

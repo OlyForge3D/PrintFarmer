@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
+﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
@@ -445,6 +440,10 @@ public class CamerasController(
         {
             return InvalidCameraReference();
         }
+        catch (CameraRelayException ex)
+        {
+            return StreamRelayProblem(ex);
+        }
         catch (InvalidOperationException ex)
         {
             if (ex.Message.Contains("already exists"))
@@ -519,6 +518,10 @@ public class CamerasController(
         catch (ArgumentException)
         {
             return InvalidCameraReference();
+        }
+        catch (CameraRelayException ex)
+        {
+            return StreamRelayProblem(ex);
         }
         catch (InvalidOperationException ex)
         {
@@ -880,6 +883,12 @@ public class CamerasController(
                 "The camera is unavailable.",
                 StatusCodes.Status502BadGateway);
         }
+    }
+
+    private ActionResult StreamRelayProblem(CameraRelayException ex)
+    {
+        ModelState.AddModelError(nameof(CreateCameraDto.StreamUrl), ex.Message);
+        return ValidationProblem(ModelState);
     }
 
     private ObjectResult CameraProblem(

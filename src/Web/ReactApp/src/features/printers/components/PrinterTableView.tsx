@@ -15,6 +15,7 @@ import { renderUnknown } from '@/common/utils/renderUnknown';
 import { Button, ProgressBar } from '@/common/components/ui';
 import { OfflineTroubleshootingGuide } from '@/features/printers/components/OfflineTroubleshootingGuide';
 import { PrinterServiceStatus } from '@/features/printers/components/PrinterServiceStatus';
+import { PrinterCatalogUpdateReview } from '@/features/printers/components/PrinterCatalogUpdateReview';
 import { TableHeaderCell } from '@/common/components/ui/Table';
 import type { SortDirection } from '@/common/hooks/useTableSort';
 import { getBackendName, type PrinterSortMode } from '@/features/printers/utils/printerDisplaySort';
@@ -313,6 +314,9 @@ export function PrinterTableView({
                         <div className="text-xs text-pf-text-tertiary truncate">
                           {printer.ipAddress}
                         </div>
+                        {printer.hasCatalogUpdate && (
+                          <PrinterCatalogUpdateReview printerId={printer.id} printerName={printer.name} />
+                        )}
                       </div>
                     </div>
                   </td>

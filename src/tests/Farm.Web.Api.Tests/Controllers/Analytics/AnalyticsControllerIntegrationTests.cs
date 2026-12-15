@@ -1,8 +1,5 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using Farm.Infrastructure.Dtos;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers.Analytics;
 

@@ -47,6 +47,8 @@ vi.mock('@tanstack/react-query', () => ({
 
 vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchStatus: () => ({ data: null, isLoading: false }),
+  usePrinterBedClear: () => ({ data: undefined }),
+  useMarkPrinterBedClear: () => ({ mutate: vi.fn(), isPending: false }),
   useSetAutoDispatchEnabled: () => ({ mutateAsync: vi.fn() }),
 }));
 
@@ -151,7 +153,7 @@ describe('DetailedPrinterCard printerDetails gating (#1146 item 4)', () => {
 
   it.each([
     ['permitted', true, true, true, true, true],
-    ['no permission', false, true, true, true, true],
+    ['no queue:start', false, true, true, true, true],
     ['disabled', true, false, true, true, true],
     ['offline', true, true, false, true, true],
     ['unavailable', true, true, true, false, true],
@@ -182,12 +184,12 @@ describe('DetailedPrinterCard printerDetails gating (#1146 item 4)', () => {
     expect(screen.getByLabelText('Second Nozzle Temperature: 30°C')).toBeInTheDocument();
     expect(screen.getAllByRole('spinbutton', { name: /^Set / })).toHaveLength(2);
     for (const input of screen.getAllByRole('spinbutton', { name: /^Set / })) {
-      expect(input).toHaveProperty('disabled', !(allowed && enabled && online && control));
+      expect(input).toHaveProperty('disabled', !(enabled && online && control));
     }
     expect(screen.getByRole('spinbutton', { name: 'Set Heater Box1 Target' })).toBeInTheDocument();
     expect(screen.getAllByText('Temperatures')).toHaveLength(1);
     const primaryTarget = screen.getByRole('spinbutton', { name: 'Extruder target temperature' });
-    expect(primaryTarget).toHaveProperty('disabled', !(allowed && enabled && online));
+    expect(primaryTarget).toHaveProperty('disabled', !(enabled && online));
     expect(screen.getAllByRole('region', { name: 'Temperatures' })[0]).toContainElement(primaryTarget);
     expect(screen.getAllByRole('region', { name: 'Temperatures' })[0]).toContainElement(screen.getByTestId('sensor-extruder1'));
     expect(primaryTarget.compareDocumentPosition(screen.getByText('Miscellaneous')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

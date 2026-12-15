@@ -6,12 +6,14 @@ final class MockAutoDispatchService: AutoDispatchServiceProtocol, @unchecked Sen
     var getAllStatusHandler: (@Sendable () async throws -> AutoDispatchGlobalStatus)?
     var statusToReturn: AutoDispatchStatus?
     var readyResultToReturn: AutoDispatchReadyResult?
+    var beforeMarkReady: (@Sendable () async -> Void)?
     var errorToThrow: Error?
 
     // Call tracking
     var getAllStatusCalled = false
     var getStatusCalledWith: UUID?
     var markReadyCalledWith: UUID?
+    private(set) var markReadyCallCount = 0
     var confirmFilamentOverrideCalled = false
     var skipCalledWith: UUID?
     var cancelCalledWith: UUID?
@@ -32,7 +34,9 @@ final class MockAutoDispatchService: AutoDispatchServiceProtocol, @unchecked Sen
     }
 
     func markReady(status: AutoDispatchStatus) async throws -> AutoDispatchReadyResult {
+        markReadyCallCount += 1
         markReadyCalledWith = status.printerId
+        if let beforeMarkReady { await beforeMarkReady() }
         if let error = errorToThrow { throw error }
         return readyResultToReturn!
     }
