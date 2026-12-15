@@ -412,6 +412,24 @@ final class PrinterDetailPanelsTests: XCTestCase {
         try await exerciseDeferredAssignment(toolhead: nil, accepted: true, inHistory: true, nfc: true)
     }
 
+    func testCancelledNFCScanReleasesHistoryWithoutSubmitting() async {
+        let model = PrinterDetailViewModel(printerId: UUID())
+        model.isViewActive = true
+        let scanner = MockNFCService()
+        model.configureNFCScanner(scanner)
+        let router = AppRouter()
+        router.tabSheetPresented(UUID())
+        let assignment = PrinterSpoolAssignment()
+        let task = assignment.submit(.scanNFC, model: model, router: router)
+        router.navigate(to: .printerReady(id: UUID()), capabilities: .defaults)
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        await task.value
+        XCTAssertEqual(scanner.scanCallCount, 1)
+        XCTAssertTrue(router.canDismissHistoryForRoute)
+        XCTAssertNil(model.actionError)
+        XCTAssertNil(model.nfcScanError)
+    }
+
     func testNFCSelectionCannotSubmitIntoReplacementPrinterSession() async {
         let model = PrinterDetailViewModel(printerId: UUID())
         model.isViewActive = true
@@ -433,10 +451,16 @@ final class PrinterDetailPanelsTests: XCTestCase {
         await fixture.services.awaitActiveServerSettled()
         let printerID = fixture.printer.id
         let gate = AsyncBarrier()
-        defer { gate.close() }
+        let resolution = AsyncBarrier()
+        defer { gate.close(); resolution.close() }
+        let scanPath = "/api/spoolman/tags/scan"
         let path = "/api/printers/\(printerID)/" + (toolhead.map { "toolheads/\($0)/spool" } ?? "active-spool")
         let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
         fixture.api.asyncRequestHandler = { request in
+            if request.url?.path == scanPath {
+                await resolution.arriveAndWait()
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(#"{"matchedSpoolId":2}"#.utf8))
+            }
             guard request.url?.path == path else { return try await existing(request) }
             await gate.arriveAndWait()
             let response = accepted ? #"{"success":true}"# : #"{"success":false,"message":"Spool is unavailable."}"#
@@ -465,14 +489,31 @@ final class PrinterDetailPanelsTests: XCTestCase {
         try await waitForHost("Loaded spool assignment target", in: controller.view) {
             detail.printer != nil && detail.filamentCommandCapabilities != nil
         }
-        let picker = UUID()
         let destination = UUID()
-        router.tabSheetPresented(picker)
-        router.navigate(to: .printerReady(id: destination), capabilities: .defaults)
-        let spool = try TestData.decodeSpoolmanSpool()
-        let task = assignment.submit(nfc ? .nfc(spool.id) : .picker(spool, toolhead: toolhead),
+        let task: Task<Void, Never>
+        if nfc && accepted {
+            let scanner = MockNFCService()
+            scanner.resultToReturn = .nfcTag(ScannedNFCTag(
+                uid: "01020304", technology: .iso14443, openPrintTagPayload: nil, legacyContent: nil
+            ))
+            detail.configureNFCScanner(scanner)
+            task = assignment.submit(.scanNFC, model: detail, router: router)
+            try await waitForHost("Resolving tag", in: controller.view) {
+                fixture.api.capturedRequests.contains { $0.url?.path == scanPath }
+            }
+            router.navigate(to: .printerReady(id: destination), capabilities: .defaults)
+            XCTAssertFalse(router.canDismissHistoryForRoute)
+            XCTAssertFalse(fixture.api.capturedRequests.contains { $0.url?.path == path })
+            resolution.release()
+        } else {
+            let picker = UUID()
+            router.tabSheetPresented(picker)
+            router.navigate(to: .printerReady(id: destination), capabilities: .defaults)
+            let spool = try TestData.decodeSpoolmanSpool()
+            task = assignment.submit(nfc ? .nfc(spool.id) : .picker(spool, toolhead: toolhead),
                                      model: detail, router: router)
-        router.tabSheetDismissed(picker)
+            router.tabSheetDismissed(picker)
+        }
         try await waitForHost("Selected spool submitted", in: controller.view) {
             fixture.api.capturedRequests.contains { $0.url?.path == path }
         }

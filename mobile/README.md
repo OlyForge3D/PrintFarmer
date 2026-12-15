@@ -294,8 +294,9 @@ Compact tabs retain searches, filters and open details. A link or notification
 closes Queue history, including a completed job's details, before presenting
 its destination. During editing, including on a printer opened from History,
 finish or dismiss the sheet first. Farm also closes History before returning
-to the printer list. If a link is waiting when you assign a spool (including
-by NFC), acknowledge the result before continuing.
+to the printer list. If you tap Farm or open a link during a spool assignment
+(including NFC), navigation waits for the request to finish and for you to
+acknowledge the result.
 Only the newest link is kept. A server change discards that pending destination.
 
 Queue groups the active print, queued jobs and recent failures. For an eligible

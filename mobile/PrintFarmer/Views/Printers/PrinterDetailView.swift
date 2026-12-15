@@ -50,11 +50,13 @@ final class PrinterSpoolAssignment {
     enum Selection {
         case picker(SpoolmanSpool, toolhead: Int?)
         case nfc(Int)
+        case scanNFC
     }
 
     private var barrier: UUID?
     private(set) var showsAcceptance = false
     private var awaitingError = false
+    private var awaitingScanEditor = false
 
     func submit(
         _ selection: Selection, model: PrinterDetailViewModel, router: AppRouter?
@@ -81,6 +83,23 @@ final class PrinterSpoolAssignment {
                 await model.setActiveSpool(spool) { accepted = true }
             case .nfc(let id):
                 await model.loadSpoolById(id) { accepted = true }
+            case .scanNFC:
+                let match = await model.handleNFCScanToLoad()
+                guard barrier == id else { return }
+                guard !Task.isCancelled, model.isViewActive, model.actionLifecycleEpoch == epoch else {
+                    release(router)
+                    return
+                }
+                guard let match else {
+                    // Bridge the interval before the editor registers its own sheet.
+                    if router != nil && (model.pendingNFCTagLink != nil || model.showScannedDataSheet) {
+                        awaitingScanEditor = true
+                    } else {
+                        release(router)
+                    }
+                    return
+                }
+                await model.loadSpoolById(match) { accepted = true }
             }
             guard barrier == id else { return }
             guard !Task.isCancelled, model.isViewActive, model.actionLifecycleEpoch == epoch, let router else {
@@ -91,6 +110,10 @@ final class PrinterSpoolAssignment {
             showsAcceptance = accepted && router.hasDeferredRoute
             if !awaitingError && !showsAcceptance { release(router) }
         }
+    }
+
+    func scanEditorDismissed(_ router: AppRouter?) {
+        if awaitingScanEditor { release(router) }
     }
 
     func acknowledgeError(_ router: AppRouter?) {
@@ -106,6 +129,7 @@ final class PrinterSpoolAssignment {
     func release(_ router: AppRouter?) {
         guard let barrier else { return }
         self.barrier = nil
+        awaitingScanEditor = false
         showsAcceptance = false
         awaitingError = false
         router?.tabSheetDismissed(barrier)
@@ -254,7 +278,9 @@ struct PrinterDetailView: View {
             } message: {
                 Text("Spool assignment accepted.")
             }
-            .tabFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
+            .tabFullScreenSheet(isPresented: $viewModel.showScannedDataSheet, onDismiss: {
+                spoolAssignment.scanEditorDismissed(compactSheetRouter)
+            }) {
                 if let data = viewModel.nfcScannedData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {
@@ -263,7 +289,10 @@ struct PrinterDetailView: View {
                         }
                 }
             }
-            .tabSheet(item: $viewModel.pendingNFCTagLink, onDismiss: submitAfterDismissal) { tag in
+            .tabSheet(item: $viewModel.pendingNFCTagLink, onDismiss: {
+                spoolAssignment.scanEditorDismissed(compactSheetRouter)
+                submitAfterDismissal()
+            }) { tag in
                 NFCTagLinkView(
                     uid: tag.uid,
                     scannedData: viewModel.nfcTagLinkData,
@@ -777,9 +806,7 @@ struct PrinterDetailView: View {
             let task = Task { await viewModel.clearActiveSpoolAssignment() }
             activeTasks.append(task)
         case .scanNFC:
-            viewModel.handleNFCScanToLoad { id in
-                activeTasks.append(spoolAssignment.submit(.nfc(id), model: viewModel, router: compactSheetRouter))
-            }
+            activeTasks.append(spoolAssignment.submit(.scanNFC, model: viewModel, router: compactSheetRouter))
         case .guidedSwap:
             // Not offered from this surface (see PrinterDetailFilamentActionMapping);
             // only reachable via the existing NFC deep link.
