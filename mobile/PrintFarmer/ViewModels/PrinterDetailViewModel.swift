@@ -179,6 +179,7 @@ final class PrinterDetailViewModel {
             if oldValue && !isViewActive {
                 printControls = PrintControlState()
                 invalidateCanonicalLoad()
+                invalidateReadyFlow()
                 tearDownSignalR()
                 invalidateSnapshotLifecycle()
             }
@@ -249,6 +250,20 @@ final class PrinterDetailViewModel {
     var nfcTagLinkData: ScannedSpoolData?
     var showNFCReadyConfirmation = false
     var reviewedReadyStatus: AutoDispatchStatus?
+    let readyFollowUp = ReadyDispatchFollowUp()
+    private var readyBaseline: ReadyDispatchFollowUp.Baseline?
+    private var readyRequestID: UUID?
+    // Unlike the visit's request, this obligation survives deactivation. A
+    // pass started during submission or observation cannot discharge it.
+    private var readyRefreshID: UUID?
+    var readyAwaitingQueue: Bool { readyRefreshID != nil }
+    var isSubmittingReady: Bool {
+        guard let readyRefreshID else { return false }
+        return activeActionTokens.contains(readyRefreshID)
+    }
+    var readyNeedsRefresh: Bool { readyAwaitingQueue && readyRequestID == nil && !isSubmittingReady }
+    var readyBlocksStart: Bool { readyRequestID != nil || readyAwaitingQueue }
+    @ObservationIgnored private var assignedQueueRequestID: UUID?
 
     private var nfcScanner: (any SpoolScannerProtocol)?
     private var autoDispatchService: (any AutoDispatchServiceProtocol)?
@@ -347,6 +362,7 @@ final class PrinterDetailViewModel {
             clearOperationError(source: .runAction(.emergencyStop))
             invalidateCanonicalLoad()
             invalidateSnapshotLifecycle()
+            invalidateReadyFlow()
             filamentCommandCapabilities = nil
             filamentCommandCapabilitiesError = nil
             filamentCapabilitiesRequestID = nil
@@ -441,8 +457,9 @@ final class PrinterDetailViewModel {
         jobService: any JobServiceProtocol,
         maintenanceService: any MaintenanceServiceProtocol
     ) {
-        let changed = !Self.identical(self.jobService, jobService)
-            || !Self.identical(self.maintenanceService, maintenanceService)
+        let jobsChanged = !Self.identical(self.jobService, jobService)
+        if jobsChanged { invalidateReadyFlow() }
+        let changed = jobsChanged || !Self.identical(self.maintenanceService, maintenanceService)
         if changed {
             invalidateCanonicalLoad()
         }
@@ -455,6 +472,7 @@ final class PrinterDetailViewModel {
     }
 
     func configureAutoDispatch(_ service: any AutoDispatchServiceProtocol) {
+        if !Self.identical(autoDispatchService, service) { invalidateReadyFlow() }
         self.autoDispatchService = service
     }
 
@@ -699,49 +717,93 @@ final class PrinterDetailViewModel {
 
     // MARK: - Mark Ready (NFC Deep Link)
 
-    /// Returns `false` when the confirmation could not be staged (cached
-    /// printer, inactive view, or no auto-dispatch service) so the caller can
-    /// keep the deep-link intent for a later attempt. A server error is shown
-    /// to the user and counts as handled.
+    private func invalidateReadyFlow() {
+        readyRequestID = nil
+        readyBaseline = nil
+        reviewedReadyStatus = nil
+        showNFCReadyConfirmation = false
+        readyFollowUp.reset()
+    }
+
+    /// Only the same active visit may retry an unstaged intent. A server
+    /// error is shown to the user and counts as handled.
     @discardableResult
-    func prepareReadyConfirmation() async -> Bool {
+    func prepareReadyConfirmation(isCurrent: () -> Bool = { true }) async -> Bool {
         guard !isShowingCachedPrinter else { return false }
-        guard isViewActive, let autoDispatchService else { return false }
+        guard isViewActive, !Task.isCancelled, let autoDispatchService else { return false }
+        guard !readyBlocksStart, reviewedReadyStatus == nil else { return true }
+        let requestID = UUID()
+        readyRequestID = requestID
+        defer { if readyRequestID == requestID { readyRequestID = nil } }
+        clearOperationError(source: .prepareReadyConfirmation)
         do {
             let status = try await autoDispatchService.getStatus(
                 printerId: printerId
             )
-            guard isViewActive else { return false }
+            guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
+            guard status.printerId == printerId else { throw NetworkError.invalidResponse }
+            let baseline = try await ReadyDispatchFollowUp.baseline(for: status, using: jobService)
+            guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
+            readyBaseline = baseline
             reviewedReadyStatus = status
             showNFCReadyConfirmation = true
         } catch {
-            guard isViewActive else { return false }
+            guard readyRequestID == requestID, !Task.isCancelled, isCurrent() else { return false }
             setOperationError(error.localizedDescription, source: .prepareReadyConfirmation)
         }
         return true
     }
 
     func markPrinterReady() async {
-        guard !isShowingCachedPrinter else { return }
-        guard isViewActive else { return }
-        guard let autoDispatchService, let reviewedReadyStatus else {
+        guard !isShowingCachedPrinter, isViewActive, !Task.isCancelled, !readyBlocksStart else { return }
+        guard let autoDispatchService, let reviewedReadyStatus, reviewedReadyStatus.printerId == printerId else {
             setOperationError("Refresh the auto-dispatch status before confirming.", source: .markPrinterReady)
             return
         }
         self.reviewedReadyStatus = nil
-        let busyToken = beginBusyToken()
-        clearOperationError(source: .markPrinterReady)
-        defer { endBusyToken(busyToken) }
-        do {
-            _ = try await autoDispatchService.markReady(
-                status: reviewedReadyStatus
-            )
-            guard isViewActive else { return }
-            await loadPrinter()
-        } catch {
-            guard isViewActive else { return }
-            setOperationError(error.localizedDescription, source: .markPrinterReady)
+        let baseline = readyBaseline
+        readyBaseline = nil
+        guard !isDispatching, !isPerformingAction else {
+            setOperationError("Wait for the current printer action to finish before confirming.", source: .markPrinterReady)
+            return
         }
+        let requestID = beginBusyToken()
+        readyRequestID = requestID
+        readyRefreshID = requestID
+        assignedQueueRequestID = nil
+        defer { if readyRequestID == requestID { readyRequestID = nil } }
+        readyFollowUp.reset()
+        clearOperationError(source: .markPrinterReady)
+        let printerIdentity = Self.identity(printerService)
+        let jobIdentity = Self.identity(jobService)
+        let result: AutoDispatchReadyResult?
+        do {
+            defer { endBusyToken(requestID) }
+            result = try await autoDispatchService.markReady(status: reviewedReadyStatus)
+        } catch {
+            if readyRequestID == requestID, !Task.isCancelled {
+                setOperationError(error.localizedDescription, source: .markPrinterReady)
+            }
+            result = nil
+        }
+        guard let result, readyRequestID == requestID, !Task.isCancelled else {
+            // A retained screen may have reappeared before the POST returned.
+            // Refresh its reads without inheriting cancellation or replaying the command.
+            if readyRefreshID == requestID, Self.identical(self.autoDispatchService, autoDispatchService),
+               Self.identity(printerService) == printerIdentity, Self.identity(jobService) == jobIdentity {
+                readyRequestID = nil
+                requestCanonicalLoad(isRecovery: true)
+            }
+            return
+        }
+        if result.dispatchReconciliationPending {
+            await readyFollowUp.observe(
+                result, reviewed: reviewedReadyStatus, baseline: baseline, jobService: jobService
+            )
+            guard readyRequestID == requestID, !Task.isCancelled else { return }
+        }
+        readyRequestID = nil
+        await loadPrinter()
     }
 
     // MARK: - Filament / Spool
@@ -1290,6 +1352,10 @@ final class PrinterDetailViewModel {
                 preserved,
                 includesAuthoritativeSnapshot: isSnapshotRequestCurrent(snapshotAuthority)
             )
+            if let refreshID = authority.readyRefreshID, refreshID == readyRefreshID,
+               preserved.printer.id == printerId, preserved.queueRefreshed {
+                readyRefreshID = nil
+            }
         case .failure(let error):
             errorMessage = error.localizedDescription
         case .superseded:
@@ -1467,6 +1533,7 @@ final class PrinterDetailViewModel {
                 failureDetectionStatus: loadedFailureStatus,
                 details: operatorSnapshot.details,
                 assignedQueue: operatorSnapshot.assignedQueue ?? input.assignedQueue,
+                queueRefreshed: operatorSnapshot.assignedQueue != nil,
                 printerStatistics: operatorSnapshot.printerStatistics ?? input.printerStatistics,
                 upcomingMaintenance: operatorSnapshot.upcomingMaintenance ?? input.upcomingMaintenance,
                 history: operatorSnapshot.history ?? input.history,
@@ -1584,6 +1651,7 @@ final class PrinterDetailViewModel {
     private func makeCanonicalAuthority(token: UUID) -> CanonicalAuthority {
         CanonicalAuthority(
             token: token,
+            readyRefreshID: readyNeedsRefresh ? readyRefreshID : nil,
             lifecycleEpoch: canonicalLifecycleEpoch,
             liveSensorUpdateRevision: liveSensorUpdateRevision,
             liveConnectivityRevision: liveConnectivityRevision,
@@ -2045,6 +2113,7 @@ final class PrinterDetailViewModel {
 
     private struct CanonicalAuthority {
         let token: UUID
+        let readyRefreshID: UUID?
         let lifecycleEpoch: UInt64
         let liveSensorUpdateRevision: UInt64
         let liveConnectivityRevision: UInt64
@@ -2066,6 +2135,7 @@ final class PrinterDetailViewModel {
         let failureDetectionStatus: FailureDetectionPrinterStatus?
         let details: PrinterDetails?
         let assignedQueue: [QueuedPrintJobResponse]
+        let queueRefreshed: Bool
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]
         let history: [PrinterHistoryJob]
@@ -2239,10 +2309,12 @@ final class PrinterDetailViewModel {
     }
 
     private func loadAssignedQueue() async {
-        guard let jobService else { return }
+        guard let jobService, readyRefreshID == nil else { return }
+        let requestID = UUID()
+        assignedQueueRequestID = requestID
         do {
             let all = try await jobService.listPrinterQueue(printerId: printerId)
-            guard isViewActive else { return }
+            guard isViewActive, !Task.isCancelled, assignedQueueRequestID == requestID else { return }
             assignedQueue = Self.filterAssignedQueue(all, printerId: printerId)
         } catch {
             logger.warning("Failed to load assigned queue: \(error.localizedDescription)")
@@ -2306,7 +2378,7 @@ final class PrinterDetailViewModel {
 
     func startNextJob(_ reviewedJob: QueuedPrintJobResponse) async {
         guard !isShowingCachedPrinter else { return }
-        guard !isDispatching, !isPerformingAction else {
+        guard !isDispatching, !isPerformingAction, !readyBlocksStart else {
             dispatchError = "Wait for the current printer action to finish before starting a job."
             return
         }
@@ -2340,6 +2412,7 @@ final class PrinterDetailViewModel {
         }
         let authority = beginActionAuthority(for: printerService)
         isDispatching = true
+        readyFollowUp.reset()
         dispatchError = nil
         defer {
             isDispatching = false

@@ -6,6 +6,7 @@ final class MockJobService: JobServiceProtocol, @unchecked Sendable {
     var queuedJobResponsesToReturn: [QueuedPrintJobResponse] = []
     var queuedJobListMayHaveMore = false
     var jobToReturn: PrintJob?
+    var getHandler: (@Sendable (UUID) async throws -> PrintJob)?
     var errorToThrow: Error?
     var actionErrorToThrow: Error?
     var dispatchResultToReturn: JobDispatchResult?
@@ -78,6 +79,7 @@ final class MockJobService: JobServiceProtocol, @unchecked Sendable {
 
     func get(id: UUID) async throws -> PrintJob {
         getJobCalledWith = id
+        if let getHandler { return try await getHandler(id) }
         if let error = errorToThrow { throw error }
         guard let job = jobToReturn else { throw NetworkError.notFound }
         return job

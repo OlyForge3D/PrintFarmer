@@ -23,6 +23,11 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   requeueing a job as cancellation. Accepted Cancel and Abort requests warn
   when a print may still start.
 
+- **Mark Ready (#3945)** — Status and Queue now follow a pending start for
+  up to a minute. They show the job's latest failure or explain when the
+  outcome is uncertain. Start next job waits for fresh printer and queue
+  data. Retrying a failed refresh never resends the start.
+
 - **Live printer controls (#4068)** — Active users signed in to the same
   server can use supported live controls on visible printers without
   `queue:start` or administrator access. Saving Z-offset calibration and
