@@ -141,15 +141,22 @@ cd ../worktrees/{issue-number}
 
 ### 3. Implementation & Commit
 
-**Push early and often.** After the first meaningful commit, publish the feature
-branch with `git push -u origin <branch>`, and push again after each meaningful
-chunk of work. Do not wait for review approval to push. **Pushing is not merging**:
+**Push early and often until a PR is open.** While the branch has no open PR,
+publish it with `git push -u origin <branch>` after the first meaningful commit,
+and push again after each meaningful chunk of work. **Pushing is not merging**:
 it does not open or authorize a PR, request review, apply labels, authorize a
 merge, or bypass the readiness/merge review gate.
+
+**Once a PR is open, hold every push until every required reviewer approves.**
+Commit review fixes, CI fixes, conflict resolutions, base-branch syncs, and
+further work locally; push only after unanimous approval of that exact local
+head, per [Open-PR Push Hold](../../.github/copilot-instructions.md#open-pr-push-hold).
 
 A session's worktree is destroyed when it is archived. Before ending a session or
 archiving it, verify every intended commit is reachable from the remote branch
 and report that remote branch/ref. No push is required before a commit exists.
+A session holding unpushed commits for an open PR stays active until they are
+approved and pushed.
 
 Early publication does not relax the review-SHA rules in
 `.github/copilot-instructions.md` § "Repository verdict evidence"; rebases and
@@ -158,7 +165,8 @@ force-pushes still supersede recorded reviews.
 **Actions:**
 1. Agent makes code changes
 2. Commits reference the issue number
-3. Pushes meaningful chunks to remote without waiting for PR readiness
+3. Pushes meaningful chunks to remote while no PR is open; once a PR is open,
+   holds commits locally until every required reviewer approves
 
 **Commit message format:**
 ```
@@ -175,7 +183,7 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 
 **Commit types:** `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `perf`, `style`, `build`, `ci`
 
-**Final push command (repeat before ending the session):**
+**Push command (before a PR opens, and after unanimous approval once one is open):**
 ```bash
 git push -u origin squad/{issue-number}-{slug}
 ```
@@ -237,11 +245,14 @@ Working as {member} ({role})
 - **Changes requested** → `changesRequested`
 - **CI failure** → `ciFailure`
 
-**When changes are requested:**
-1. Agent addresses feedback
-2. Commits fixes to the same branch
-3. Pushes updates
-4. Requests re-review
+**When changes are requested** (or CI fails, a conflict needs resolving, or the
+base branch must be merged in), follow
+[Open-PR Push Hold](../../.github/copilot-instructions.md#open-pr-push-hold):
+1. Agent addresses the feedback or failure
+2. Commits the fix locally on the same branch, without pushing
+3. Requests delta-only re-review of the local head from every required reviewer
+4. Repeats steps 1-3 until every required reviewer approves the same local head
+5. Pushes that exact commit, then posts the approvals naming it
 
 **Update workflow:**
 ```bash
@@ -249,7 +260,10 @@ Working as {member} ({role})
 # ⚠️ NEVER use `git add .` or `git add -A` — only stage files you intentionally changed
 git add -- {specific files you modified}
 git commit -m "fix: address review feedback"
+# Do not push yet: request delta-only re-review of the local head.
+# Only after every required reviewer approves that exact SHA:
 git push
+git ls-remote origin refs/heads/squad/{issue-number}-{slug}  # must equal the approved SHA
 ```
 
 **Follow-on review:** use [Delta-Only Panel Rereview](../../.github/copilot-instructions.md#delta-only-panel-rereview)
@@ -332,16 +346,20 @@ When spawning an agent to work on an issue, include this context block:
 {specific directive to the agent}
 
 **While working:**
-Push early and often: run `git push -u origin squad/{issue-number}-{slug}` after
-the first meaningful commit and push again after each meaningful chunk of work.
-Do not wait for review approval to push. Pushing is not merging and does not open
+Until a PR is open, push early and often: run
+`git push -u origin squad/{issue-number}-{slug}` after the first meaningful commit
+and push again after each meaningful chunk of work. Once a PR is open, commit
+every further change locally and push only after every required reviewer
+approves that exact local head (`.github/copilot-instructions.md`
+§ "Open-PR Push Hold"). Pushing is not merging and does not open
 or authorize a PR, request review, apply labels, authorize a merge, or bypass the
 readiness/merge review gate. Rebases and force-pushes remain subject to the review-SHA rules
 in `.github/copilot-instructions.md` § "Repository verdict evidence".
 
 **After completing work:**
 1. Commit any remaining work with a message referencing the issue number
-2. Push branch and verify every intended commit is reachable from the remote
+2. Push branch (once a PR is open, only after unanimous required-reviewer
+   approval) and verify every intended commit is reachable from the remote
    branch before ending the session or archival
 3. Draft PR creation may precede review; before readiness/merge satisfy
    `.github/copilot-instructions.md` § "Readiness and Merge Review Gate"
