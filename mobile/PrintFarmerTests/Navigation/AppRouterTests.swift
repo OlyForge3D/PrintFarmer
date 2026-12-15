@@ -30,30 +30,42 @@ final class AppRouterTests: XCTestCase {
     func testCompactPagerCommitsOnlyAnArrivingSwipe() {
         let router = AppRouter()
         var paging = CompactTabPaging()
-        XCTAssertNil(paging.align(.farm, router: router))
-        XCTAssertNil(paging.align(nil, router: router))
-        XCTAssertNil(paging.align(.farm, router: router))
+        XCTAssertNil(paging.align(.farm, width: 402, router: router))
+        XCTAssertNil(paging.align(nil, width: 402, router: router))
+        XCTAssertNil(paging.align(.farm, width: 402, router: router))
         XCTAssertEqual(router.selectedTab, .farm)
 
-        XCTAssertNil(paging.align(nil, router: router))
+        XCTAssertNil(paging.align(nil, width: 402, router: router))
         XCTAssertEqual(router.selectedTab, .farm)
-        XCTAssertNil(paging.align(.queue, router: router))
+        XCTAssertNil(paging.align(.queue, width: 402, router: router))
         XCTAssertEqual(router.selectedTab, .queue)
+    }
+
+    func testCompactPagerRealignsQueueWhenRotationInterruptsASwipe() {
+        let router = AppRouter()
+        router.selectedTab = .queue
+        var paging = CompactTabPaging()
+        XCTAssertNil(paging.align(.queue, width: 402, router: router))
+        XCTAssertNil(paging.align(nil, width: 402, router: router))
+        XCTAssertEqual(paging.align(nil, width: 756, router: router), .queue)
+        XCTAssertEqual(paging.align(.farm, width: 756, router: router), .queue)
+        XCTAssertEqual(router.selectedTab, .queue)
+        XCTAssertNil(paging.align(.queue, width: 756, router: router))
     }
 
     func testCompactPagerRejectsLateArrivalsAfterTapOrSameTabRoute() {
         let router = AppRouter()
         var paging = CompactTabPaging()
-        XCTAssertNil(paging.align(.farm, router: router))
-        XCTAssertNil(paging.align(nil, router: router))
+        XCTAssertNil(paging.align(.farm, width: 402, router: router))
+        XCTAssertNil(paging.align(nil, width: 402, router: router))
         router.selectedTab = .filament
-        XCTAssertEqual(paging.align(.queue, router: router), .filament)
+        XCTAssertEqual(paging.align(.queue, width: 402, router: router), .filament)
         XCTAssertEqual(router.selectedTab, .filament)
 
-        XCTAssertNil(paging.align(.filament, router: router))
-        XCTAssertNil(paging.align(nil, router: router))
+        XCTAssertNil(paging.align(.filament, width: 402, router: router))
+        XCTAssertNil(paging.align(nil, width: 402, router: router))
         router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
-        XCTAssertEqual(paging.align(.queue, router: router), .filament)
+        XCTAssertEqual(paging.align(.queue, width: 402, router: router), .filament)
         XCTAssertEqual(router.selectedTab, .filament)
         XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
     }

@@ -123,6 +123,22 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "navigation.account").count, 1)
     }
 
+    func testCompactQueueStaysSelectedAcrossRotation() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let queue = app.buttons["tab.queue"]
+        queue.tap()
+        let root = app.descendants(matching: .any)["jobList.root"]
+        XCTAssertTrue(root.waitForExistence(timeout: 8))
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertTrue(app.buttons["navigation.account"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(queue.isSelected)
+            XCTAssertTrue(root.exists)
+            XCTAssertEqual(root.frame.midX, app.frame.midX, accuracy: 1)
+        }
+    }
+
     func testReturningToFilteredInventoryRetriesTheScannedSpoolWithoutRescanning() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         relaunchAppForTest(additionalArguments: [

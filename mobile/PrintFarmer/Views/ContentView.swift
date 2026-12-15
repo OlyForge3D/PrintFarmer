@@ -6,11 +6,14 @@ extension EnvironmentValues {
     @Entry var isShellTabSelected = true
 }
 
-private struct AlignedTabKey: PreferenceKey {
-    static let defaultValue: AppTab? = nil
+private struct CompactPagePosition: PreferenceKey, Equatable {
+    let width: CGFloat
+    let alignedTab: AppTab?
+    static let defaultValue = CompactPagePosition(width: 0, alignedTab: nil)
 
-    static func reduce(value: inout AppTab?, nextValue: () -> AppTab?) {
-        if let tab = nextValue() { value = tab }
+    static func reduce(value: inout Self, nextValue: () -> Self) {
+        let next = nextValue()
+        if next.alignedTab != nil || value.width == 0 { value = next }
     }
 }
 
@@ -18,11 +21,20 @@ private struct AlignedTabKey: PreferenceKey {
 /// including a route back to the same tab while the pager decelerates.
 struct CompactTabPaging {
     private var alignedTab: AppTab?
+    private var pageWidth: CGFloat?
     private var swipeRevision: Int?
 
     @MainActor
-    mutating func align(_ tab: AppTab?, router: AppRouter) -> AppTab? {
-        defer { alignedTab = tab }
+    mutating func align(_ tab: AppTab?, width: CGFloat, router: AppRouter) -> AppTab? {
+        guard width > 0 else { return nil }
+        defer {
+            alignedTab = tab
+            pageWidth = width
+        }
+        if width != pageWidth {
+            swipeRevision = nil
+            return tab == router.selectedTab ? nil : router.selectedTab
+        }
         guard let tab else {
             swipeRevision = alignedTab == router.selectedTab ? router.tabSelectionRevision : nil
             return nil
@@ -185,7 +197,7 @@ struct ContentView: View {
                             let x = page.frame(in: .scrollView(axis: .horizontal)).minX
                             let selected = tab == router.selectedTab
                             let visible = selected || abs(x) < page.size.width
-                            let aligned = page.size.width > 0 && (x * displayScale).rounded() == 0
+                            let aligned = page.size.width > 0 && abs(x * displayScale) <= 1
                             // Keep each visited stack and pending command, even on a cancelled swipe.
                             if visible || mountedTabs.contains(tab) {
                                 tabContentView(for: tab)
@@ -196,7 +208,9 @@ struct ContentView: View {
                                     .accessibilityHidden(!selected)
                                     .allowsHitTesting(selected)
                                     .onAppear { mountedTabs.insert(tab) }
-                                    .preference(key: AlignedTabKey.self, value: aligned ? tab : nil)
+                                    .preference(key: CompactPagePosition.self, value: CompactPagePosition(
+                                        width: page.size.width, alignedTab: aligned ? tab : nil
+                                    ))
                             }
                         }
                         .containerRelativeFrame(.horizontal)
@@ -210,8 +224,8 @@ struct ContentView: View {
                 proxy.scrollTo(router.selectedTab, anchor: .center)
             }
             // scrollPosition can omit the ID when the destination mounts mid-swipe.
-            .onPreferenceChange(AlignedTabKey.self) { tab in
-                if let target = paging.align(tab, router: router) {
+            .onPreferenceChange(CompactPagePosition.self) { position in
+                if let target = paging.align(position.alignedTab, width: position.width, router: router) {
                     proxy.scrollTo(target, anchor: .center)
                 }
             }
