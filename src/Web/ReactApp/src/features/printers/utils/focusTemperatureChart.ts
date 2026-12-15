@@ -30,8 +30,6 @@ export interface ChartSeries extends ChartSensor {
   points: ChartPoint[];
   /** Continuous runs of measured values; lines never bridge between runs. */
   measured: TracePoint[][];
-  /** Continuous runs of positive targets. A target of zero means the heater is off and is not drawn. */
-  targets: TracePoint[][];
   /** Newest measured reading and the target reported with it. */
   latest: { at: number; temperature: number; target: number | null };
 }
@@ -217,7 +215,7 @@ export function buildFocusChart({ sensors, stored, live, disconnectedAt = [] }: 
     const newestPoint = points.find(point => point.at === newest.at)!;
     usedStored ||= fromStored;
     series.push({
-      ...sensor, points, measured, targets: toSegments(points, point => point.temperature !== null && (point.target ?? 0) > 0 ? point.target : null),
+      ...sensor, points, measured,
       latest: { at: newest.at, temperature: newest.value, target: newestPoint.target },
     });
   }
@@ -245,28 +243,4 @@ export function listReadings(series: readonly ChartSeries[]): ReadingRow[] {
     target: point.target,
   }]));
   return rows.sort((a, b) => b.at - a.at || order.get(a.sensorId)! - order.get(b.sensorId)!);
-}
-
-export interface EndLabel { cy: number; target: boolean }
-
-/**
- * Vertical positions for direct labels at the plot's right edge. Labels closer than `spacing` are spread
- * about their shared centre so the text separates while the plotted readings stay where they are.
- */
-export function layoutEndLabels<T extends EndLabel>(ends: readonly T[], bottom: number, spacing = 21): (T & { ly: number })[] {
-  const sorted = ends.map(end => ({ ...end, ly: end.cy }))
-    .sort((a, b) => a.cy - b.cy || Number(b.target) - Number(a.target));
-  for (let from = 0; from < sorted.length; from++) {
-    let to = from;
-    while (to + 1 < sorted.length && sorted[to + 1].cy - sorted[to].cy < spacing) to++;
-    const start = (sorted[to].cy + sorted[from].cy - (to - from) * spacing) / 2;
-    for (let index = from; index <= to; index++) {
-      sorted[index].ly = Math.max(start + (index - from) * spacing, index ? sorted[index - 1].ly + spacing : 11);
-    }
-    from = to;
-  }
-  for (let index = sorted.length - 1; index >= 0; index--) {
-    sorted[index].ly = Math.min(sorted[index].ly, index === sorted.length - 1 ? bottom + 2 : sorted[index + 1].ly - spacing);
-  }
-  return sorted;
 }

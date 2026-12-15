@@ -1286,7 +1286,8 @@ color-scheme                     /* 'light' | 'dark' */
 ### Chart series
 
 Lines and dots for the extra tools and the chamber in the Focus temperature chart. T0 uses `--pf-warning` and
-the bed uses `--pf-info`. Every series is also named in text, so colour is never the only cue. Each theme
+the bed uses `--pf-info`. Every series is named in the legend below the chart and, with its value, in the shared
+tooltip and the recorded readings, so colour is never the only way to read a value. Each theme
 sets values that stay at least 3:1 against its own surfaces.
 
 ```text

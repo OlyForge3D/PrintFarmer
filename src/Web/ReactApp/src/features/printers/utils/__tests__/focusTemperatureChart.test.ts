@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { PrinterSensor, PrinterTemperatureHistory } from '@/types/api';
 import type { PrinterTemperatureHistorySample } from '../../hooks/usePrinterTemperatureHistory';
 import {
-  buildFocusChart, formatGapDuration, formatSpanTitle, layoutEndLabels, listReadings, selectChartSensors,
+  buildFocusChart, formatGapDuration, formatSpanTitle, listReadings, selectChartSensors,
   type ChartSensor,
 } from '../focusTemperatureChart';
 import { getNozzleNames } from '../nozzleNames';
@@ -99,7 +99,6 @@ describe('buildFocusChart', () => {
     expect(series.measured[0]).toHaveLength(1202);
     expect(series.measured[0].some(point => point.value === 999)).toBe(false);
     expect(series.latest).toEqual({ at: t0 + 2_000, temperature: 321, target: 260 });
-    expect(series.targets).toHaveLength(1);
   });
 
   it('keeps only the last 30 minutes', () => {
@@ -117,14 +116,14 @@ describe('buildFocusChart', () => {
       sample('heater_bed', t0 + offset, 80, 80, i === 11),
     ]);
     const unknown = buildFocusChart({ sensors: [nozzle, bed], live });
-    expect(unknown.series.every(series => series.measured.length === 2 && series.targets.length === 2)).toBe(true);
+    expect(unknown.series.every(series => series.measured.length === 2)).toBe(true);
     expect(unknown.gaps).toEqual([{ start: t0 + 10_000, end: t0 + 190_000, offline: false }]);
     expect(buildFocusChart({ sensors: [nozzle, bed], live, disconnectedAt: [t0 + 12_000] }).gaps[0].offline).toBe(true);
     expect(buildFocusChart({ sensors: [nozzle, bed], live, disconnectedAt: [t0 + 400_000] }).gaps[0].offline).toBe(false);
     expect(formatGapDuration(180_000)).toBe('3 min');
   });
 
-  it('breaks target lines wherever the printer recorded no temperature', () => {
+  it('breaks the trace wherever the printer recorded no temperature, even while it reported a target', () => {
     const history: PrinterTemperatureHistory = {
       latestSampleAtUtc: new Date(t0).toISOString(), sampleIntervalMilliseconds: 1_000,
       series: [{
@@ -135,7 +134,7 @@ describe('buildFocusChart', () => {
     };
     const [series] = buildFocusChart({ sensors: [nozzle], stored: history, live: [] }).series;
     expect(series.measured).toHaveLength(2);
-    expect(series.targets).toHaveLength(2);
+    expect(listReadings([series])).toHaveLength(80);
   });
 
   it('does not mark a gap in the printer’s record when only one sensor went quiet', () => {
@@ -148,11 +147,10 @@ describe('buildFocusChart', () => {
     expect(chart.gaps).toEqual([]);
   });
 
-  it('draws a target only while positive but still lists a target of zero as recorded', () => {
+  it('lists a target of zero as recorded', () => {
     const chart = buildFocusChart({
       sensors: [nozzle], live: [sample('extruder', t0, 61, 0), sample('extruder', t0 + 1_000, 60, 0), sample('extruder', t0 + 2_000, 59, null)],
     });
-    expect(chart.series[0].targets).toEqual([]);
     expect(listReadings(chart.series).map(row => row.target)).toEqual([null, 0, 0]);
   });
 
@@ -168,22 +166,4 @@ describe('formatSpanTitle', () => {
   it.each([
     [45_000, 'Last 45 seconds'], [1_000, 'Last second'], [59_600, 'Last minute'], [120_000, 'Last 2 minutes'], [1_199_000, 'Last 20 minutes'],
   ])('%d ms is %s', (span, title) => expect(formatSpanTitle(span)).toBe(title));
-});
-
-describe('layoutEndLabels', () => {
-  it('separates labels that would overlap about their shared centre without moving the readings', () => {
-    const labels = layoutEndLabels([
-      { cy: 105, target: false }, { cy: 100, target: false }, { cy: 100, target: true }, { cy: 190, target: false },
-    ], 200);
-    expect(labels.map(label => label.cy)).toEqual([100, 100, 105, 190]);
-    expect(labels.map(label => label.target)).toEqual([true, false, false, false]);
-    expect(labels.map(label => label.ly)).toEqual([81.5, 102.5, 123.5, 190]);
-  });
-
-  it('keeps labels inside the plot', () => {
-    const labels = layoutEndLabels([{ cy: 4, target: false }, { cy: 6, target: false }, { cy: 199, target: false }, { cy: 200, target: true }], 200);
-    expect(labels[0].ly).toBeGreaterThanOrEqual(11);
-    expect(labels[3].ly).toBeLessThanOrEqual(202);
-    expect(labels[3].ly - labels[2].ly).toBeGreaterThanOrEqual(21);
-  });
 });

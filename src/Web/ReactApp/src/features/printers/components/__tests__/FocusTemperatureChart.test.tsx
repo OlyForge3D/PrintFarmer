@@ -24,7 +24,21 @@ function chart(model: FocusChartModel, live = true) {
   return render(<FocusTemperatureChart model={model} live={live} idleTools={false} />);
 }
 
-afterEach(() => vi.unstubAllGlobals());
+const clockSeconds = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+
+function legendNames() {
+  return within(screen.getByRole('list', { name: 'Chart legend' })).getAllByRole('listitem').map(item => item.textContent);
+}
+
+/** The tooltip's time, then one "name + value" row per plotted sensor. */
+function tooltipRows() {
+  return [...screen.getByTestId('chart-tooltip').children].map(child => child.textContent);
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe('FocusTemperatureChart', () => {
   it('waits for the first report without drawing an empty plot', () => {
@@ -42,30 +56,37 @@ describe('FocusTemperatureChart', () => {
     const plot = screen.getByRole('img');
     expect(within(plot).getByText('First sample')).toBeVisible();
     expect(within(plot).queryByText('Now')).not.toBeInTheDocument();
-    expect(within(plot).getAllByText(/^(Hotend|Bed)$/)).toHaveLength(4);
+    expect(within(plot).queryByText(/^(Hotend|Bed)$/)).not.toBeInTheDocument();
+    expect(legendNames()).toEqual(['Hotend', 'Bed']);
     expect(plot).toHaveAccessibleName(/Hotend: 137\.6 degrees Celsius, target 215 degrees Celsius\. Bed: 60\.0 degrees Celsius, target 60 degrees Celsius\./);
   });
 
-  it('labels every trace at the right edge, omits an absent chamber target, and separates coinciding values', () => {
-    const live = run([hotend, bed, chamber], { extruder: [248, 250], heater_bed: [80, 80], chamber: [38, null] });
+  it('plots measurements only and names every sensor, stalled or not, in a legend below the plot', () => {
+    const live = [
+      ...run([hotend, bed], { extruder: [248, 250], heater_bed: [80, 80] }),
+      ...run([chamber], { chamber: [38, null] }, 60),
+    ];
     const { container } = chart(buildFocusChart({ sensors: [hotend, bed, chamber], live }));
     expect(screen.getByRole('heading', { name: 'Last 10 minutes' })).toBeVisible();
     const plot = screen.getByRole('img');
-    expect(within(plot).getByText('248.0°')).toBeVisible();
-    expect(within(plot).getByText('250°')).toBeVisible();
-    expect(within(plot).getByText('38.0°')).toBeVisible();
     expect(within(plot).getByText('Now')).toBeVisible();
-    expect(container.querySelectorAll('[data-end-label="measured"]')).toHaveLength(3);
-    expect(container.querySelectorAll('[data-end-label="target"]')).toHaveLength(2);
-    expect(container.querySelector('[data-series="chamber"] path[stroke-dasharray]')).toBeNull();
-    expect(plot).toHaveAccessibleName(/Chamber: 38\.0 degrees Celsius, no target reported\./);
+    expect(plot).toHaveAccessibleName(/Chamber: last reported 38\.0 degrees Celsius at .*, no longer current\./);
 
-    // Hotend and Bed targets differ by 170°, but Bed's measured and target sit on the same row: their labels are still apart.
-    const rows = [...container.querySelectorAll('[data-end-label] text:first-of-type')].map(text => Number(text.getAttribute('y')));
-    const sorted = [...rows].sort((a, b) => a - b);
-    sorted.slice(1).forEach((y, index) => expect(y - sorted[index]).toBeGreaterThanOrEqual(21));
+    const legend = screen.getByRole('list', { name: 'Chart legend' });
+    expect(legendNames()).toEqual(['Hotend', 'Bed', 'Chamber']);
+    expect(plot.compareDocumentPosition(legend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(legend.compareDocumentPosition(screen.getByRole('button', { name: 'View recorded readings' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // No targets, end labels or measured/target key: only the measured traces, which now reach the right edge.
+    expect(container.querySelectorAll('[data-series] path')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-series] path:not([stroke-width="2.8"])')).toHaveLength(0);
+    expect(container.querySelectorAll('svg[role="img"] path[stroke-dasharray]')).toHaveLength(0);
+    expect(within(plot).queryByText(/Hotend|Bed|Chamber|\d\.\d°/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Measured')).not.toBeInTheDocument();
+    expect(screen.queryByText('Target')).not.toBeInTheDocument();
+    expect(container.querySelector('[data-series-end="extruder"]')).toHaveAttribute('cx', '468');
+    expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
   });
-
   it('marks a known disconnect as Offline and an unexplained one as No data, never bridging either', () => {
     const live = [
       ...run([hotend], { extruder: [250, 250] }, 36),
@@ -117,82 +138,137 @@ describe('FocusTemperatureChart', () => {
   it('stops presenting values as current once a live feed stalls', () => {
     const model = buildFocusChart({ sensors: [hotend, bed], live: run([hotend, bed], { extruder: [248, 250], heater_bed: [80, 80] }) });
     const view = (now: number) => <FocusTemperatureChart model={model} live idleTools={false} now={now} />;
-    const { container, rerender } = render(view(model.end + 10_000));
-    expect(container.querySelectorAll('[data-end-label]')).toHaveLength(4);
+    const { rerender } = render(view(model.end + 10_000));
     expect(within(screen.getByRole('img')).getByText('Now')).toBeVisible();
+    expect(screen.getByRole('img')).toHaveAccessibleName(/Hotend: 248\.0 degrees Celsius, target 250 degrees Celsius\./);
 
     rerender(view(model.end + 45_000));
-    expect(container.querySelectorAll('[data-end-label="measured"][data-stale]')).toHaveLength(2);
-    expect(container.querySelectorAll('[data-end-label="target"]')).toHaveLength(0);
     expect(within(screen.getByRole('img')).queryByText('Now')).not.toBeInTheDocument();
     expect(screen.getByRole('img')).toHaveAccessibleName(/Hotend: last reported 248\.0 degrees Celsius at .*, no longer current\./);
-  });
-
-  it('keeps a stalled sensor named with its last value, dimmed, beside an unchanged live one', () => {
-    const live = [
-      ...run([hotend], { extruder: [248, 250] }),
-      ...run([bed], { heater_bed: [60, 60] }, 60),
-    ];
-    const { container } = chart(buildFocusChart({ sensors: [hotend, bed], live }));
-    const plot = screen.getByRole('img');
-    expect(container.querySelectorAll('[data-end-label="target"]')).toHaveLength(1);
-    expect(within(plot).queryByText('60°')).not.toBeInTheDocument();
-    expect(plot).toHaveAccessibleName(/Bed: last reported 60\.0 degrees Celsius at .*, no longer current\./);
-
-    const stalledLabel = container.querySelector('[data-end-label="measured"][data-stale]')!;
-    const stalled = within(stalledLabel as HTMLElement);
-    for (const text of [stalled.getByText('Bed'), stalled.getByText('60.0°')]) {
-      expect(text).toHaveClass('fill-pf-text-secondary', 'italic');
-      expect(text).not.toHaveClass('fill-pf-text-primary');
-      expect(text).not.toHaveClass('font-semibold');
-    }
-    expect(document.body).toHaveTextContent('A dimmed label shows the last value from a sensor that has stopped reporting.');
-
-    const currentLabel = container.querySelector('[data-end-label="measured"]:not([data-stale])')!;
-    const current = within(currentLabel as HTMLElement);
-    expect(current.getByText('Hotend')).toHaveClass('fill-pf-text-primary', 'font-semibold');
-    expect(current.getByText('248.0°')).toHaveClass('fill-pf-text-primary', 'font-semibold');
-    expect(current.getByText('Hotend')).not.toHaveClass('italic');
-
-    // Nothing is drawn across the silent stretch: the stalled connector starts in the margin, like the live one.
-    const connectorStart = (label: Element) => Number(label.querySelector('line')!.getAttribute('x1'));
-    const stalledEnd = Number(stalledLabel.querySelector('circle[r="3.6"]')!.getAttribute('cx'));
-    expect(connectorStart(stalledLabel)).toBe(connectorStart(currentLabel));
-    expect(connectorStart(stalledLabel) - stalledEnd).toBeGreaterThan(100);
-  });
-
-  it('marks a stale first sample with a dot and its dimmed label', () => {
-    const { container } = chart(buildFocusChart({ sensors: [hotend, bed], live: [sample('extruder', t0, 137.6, 215), sample('heater_bed', t0 - 60_000, 41, 60)] }));
-    expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
-    expect(container.querySelectorAll('[data-series="heater_bed"] circle')).toHaveLength(1);
-    expect(container.querySelectorAll('[data-end-label="target"]')).toHaveLength(1);
-    const stalled = within(container.querySelector('[data-end-label="measured"][data-stale]') as HTMLElement);
-    expect(stalled.getByText('Bed')).toHaveClass('fill-pf-text-secondary');
-    expect(stalled.getByText('41.0°')).toHaveClass('fill-pf-text-secondary');
-  });
-
-  it('never pairs a stalled reading with a live one at the same temperature', () => {
-    const live = [
-      ...run([hotend], { extruder: [60, null] }, 60),
-      ...run([bed], { heater_bed: [60, null] }),
-    ];
-    const { container } = chart(buildFocusChart({ sensors: [hotend, bed], live }));
-    for (const selector of ['[data-end-label="measured"]:not([data-stale])', '[data-end-label="measured"][data-stale]']) {
-      const markers = [...container.querySelector(selector)!.querySelectorAll('circle')].map(circle => circle.getAttribute('r'));
-      expect(markers).toEqual(['3.5', '3.6']);
-    }
+    expect(legendNames()).toEqual(['Hotend', 'Bed']);
   });
 
   it('keeps a reading exactly at the stale limit current', () => {
     const model = buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) });
     const view = (now: number) => <FocusTemperatureChart model={model} live idleTools={false} now={now} />;
-    const { container, rerender } = render(view(model.end + PRINTER_TEMPERATURE_STALE_AFTER_MS));
-    expect(container.querySelectorAll('[data-end-label]:not([data-stale])')).toHaveLength(2);
+    const { rerender } = render(view(model.end + PRINTER_TEMPERATURE_STALE_AFTER_MS));
     expect(within(screen.getByRole('img')).getByText('Now')).toBeVisible();
+    expect(screen.getByRole('img')).toHaveAccessibleName(/Hotend: 248\.0 degrees Celsius, target 250 degrees Celsius\./);
 
     rerender(view(model.end + PRINTER_TEMPERATURE_STALE_AFTER_MS + 1));
-    expect(container.querySelectorAll('[data-end-label="measured"][data-stale]')).toHaveLength(1);
-    expect(container.querySelectorAll('[data-end-label="target"]')).toHaveLength(0);
+    expect(within(screen.getByRole('img')).queryByText('Now')).not.toBeInTheDocument();
+    expect(screen.getByRole('img')).toHaveAccessibleName(/Hotend: last reported 248\.0 degrees Celsius/);
+  });
+
+  it('shows every sensor at one time in a shared tooltip, with a dash for one that stopped reporting', () => {
+    const live = [...run([hotend], { extruder: [248, 250] }), ...run([bed], { heater_bed: [60, 60] }, 60)];
+    const { container } = chart(buildFocusChart({ sensors: [hotend, bed], live }));
+    const slider = screen.getByRole('slider', { name: 'Readings at a time' });
+    expect(slider).toHaveAttribute('aria-valuenow', '119');
+
+    fireEvent.focus(slider);
+    expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 119 * 5_000), 'Hotend248.0 / 250°C', 'Bed—']);
+    expect(slider).toHaveAttribute('aria-valuetext', `${clockSeconds.format(t0 + 119 * 5_000)}. Hotend: 248.0 degrees Celsius, target 250 degrees Celsius. Bed: no reading.`);
+    expect(container.querySelectorAll('[data-testid="chart-guide"]')).toHaveLength(1);
+    expect(screen.getByTestId('chart-guide')).toHaveAttribute('x1', '468');
+
+    fireEvent.keyDown(slider, { key: 'Home' });
+    expect(tooltipRows()).toEqual([clockSeconds.format(t0), 'Hotend248.0 / 250°C', 'Bed60.0 / 60°C']);
+    expect(screen.getByTestId('chart-guide')).toHaveAttribute('x1', '39');
+  });
+
+  it('marks a stale first sample with a dot and reads each first sample at its own time', () => {
+    const { container } = chart(buildFocusChart({ sensors: [hotend, bed], live: [sample('extruder', t0, 137.6, 215), sample('heater_bed', t0 - 60_000, 41, 60)] }));
+    expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
+    expect(container.querySelectorAll('[data-series="heater_bed"] circle')).toHaveLength(1);
+    expect(container.querySelector('[data-series-end="heater_bed"]')).toBeInTheDocument();
+    const slider = screen.getByRole('slider');
+    fireEvent.focus(slider);
+    expect(tooltipRows()).toEqual([clockSeconds.format(t0), 'Hotend137.6 / 215°C', 'Bed—']);
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    expect(tooltipRows()).toEqual([clockSeconds.format(t0 - 60_000), 'Hotend—', 'Bed41.0 / 60°C']);
+  });
+
+  it('shows the target recorded with each reading, never the current one', () => {
+    const live = Array.from({ length: 120 }, (_, i) => sample('extruder', t0 + i * 5_000, i < 60 ? 190 : 248, i < 60 ? 200 : 250, i === 0));
+    chart(buildFocusChart({ sensors: [hotend], live }));
+    const slider = screen.getByRole('slider');
+    fireEvent.focus(slider);
+    expect(tooltipRows()[1]).toBe('Hotend248.0 / 250°C');
+    fireEvent.keyDown(slider, { key: 'Home' });
+    expect(tooltipRows()[1]).toBe('Hotend190.0 / 200°C');
+    expect(slider).toHaveAttribute('aria-valuetext', `${clockSeconds.format(t0)}. Hotend: 190.0 degrees Celsius, target 200 degrees Celsius.`);
+  });
+
+  it('never carries a reading across a sensor’s silence', () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 480 } as DOMRect);
+    const live = Array.from({ length: 31 }, (_, i) => i * 10_000).flatMap(offset => [
+      ...(offset > 60_000 && offset < 200_000 ? [] : [sample('extruder', t0 + offset, 250, 250)]),
+      sample('heater_bed', t0 + offset, 80, null),
+    ]);
+    chart(buildFocusChart({ sensors: [hotend, bed], live }));
+    // 130 s into a 300 s plot that runs from x 39 to x 468.
+    fireEvent.pointerMove(screen.getByRole('slider'), { clientX: 225, pointerType: 'mouse' });
+    expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 130_000), 'Hotend—', 'Bed80.0°C']);
+    // Within the stale limit of its last report, a reading still counts.
+    fireEvent.pointerMove(screen.getByRole('slider'), { clientX: 69, pointerType: 'mouse' });
+    expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 20_000), 'Hotend250.0 / 250°C', 'Bed80.0°C']);
+  });
+
+  it('moves the guide with the arrow, page, Home and End keys, and hides it on Escape and blur', () => {
+    chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) }));
+    const slider = screen.getByRole('slider');
+    const now = () => Number(slider.getAttribute('aria-valuenow'));
+    fireEvent.focus(slider);
+    expect(now()).toBe(119);
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(now()).toBe(119);
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyDown(slider, { key: 'ArrowDown' });
+    expect(now()).toBe(117);
+    fireEvent.keyDown(slider, { key: 'ArrowUp' });
+    expect(now()).toBe(118);
+    fireEvent.keyDown(slider, { key: 'PageDown' });
+    expect(now()).toBe(106);
+    fireEvent.keyDown(slider, { key: 'PageUp' });
+    fireEvent.keyDown(slider, { key: 'PageUp' });
+    expect(now()).toBe(119);
+    fireEvent.keyDown(slider, { key: 'Home' });
+    expect(now()).toBe(0);
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
+    fireEvent.keyDown(slider, { key: 'End' });
+    expect(now()).toBe(119);
+
+    fireEvent.keyDown(slider, { key: 'Escape' });
+    expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chart-guide')).not.toBeInTheDocument();
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    expect(now()).toBe(118);
+    fireEvent.blur(slider);
+    expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
+  });
+
+  it('follows a hovering mouse and a dragging finger, keeping a tapped reading until focus moves', () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 480 } as DOMRect);
+    chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) }));
+    const slider = screen.getByRole('slider');
+    fireEvent.pointerMove(slider, { clientX: 39, pointerType: 'mouse' });
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
+    fireEvent.pointerLeave(slider, { pointerType: 'mouse' });
+    expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
+
+    fireEvent.pointerMove(slider, { clientX: 39, pointerType: 'touch' });
+    expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
+    fireEvent.pointerDown(slider, { clientX: 468, pointerType: 'touch', pointerId: 2 });
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0 + 119 * 5_000));
+    fireEvent.pointerMove(slider, { clientX: 39, pointerType: 'touch', pointerId: 2 });
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
+    fireEvent.pointerUp(slider, { pointerType: 'touch', pointerId: 2 });
+    fireEvent.pointerLeave(slider, { pointerType: 'touch', pointerId: 2 });
+    fireEvent.pointerMove(slider, { clientX: 468, pointerType: 'touch', pointerId: 3 });
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
+    fireEvent.blur(slider);
+    expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
   });
 
   it('announces a target of zero as off, and keeps "no target reported" for a heater that reports none', () => {
@@ -200,16 +276,18 @@ describe('FocusTemperatureChart', () => {
     const plot = screen.getByRole('img');
     expect(plot).toHaveAccessibleName(/Hotend: 30\.0 degrees Celsius, target 0 degrees Celsius, heater off\./);
     expect(plot).toHaveAccessibleName(/Bed: 25\.0 degrees Celsius, no target reported\./);
+    fireEvent.focus(screen.getByRole('slider'));
+    expect(tooltipRows().slice(1)).toEqual(['Hotend30.0 / 0°C', 'Bed25.0°C']);
   });
 
   it('explains how to read the chart in an info tip', () => {
     chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [30, 0] }) }));
     const help = screen.getByRole('button', { name: 'How to read this chart' });
     expect(help).toBeVisible();
-    expect(document.body).toHaveTextContent('Solid lines and filled circles show measurements. Dashes and open diamonds show targets.');
+    expect(document.body).toHaveTextContent('Point at or tap the chart, or focus it and use the arrow keys, to read every sensor and its target at one time.');
+    expect(document.body).not.toHaveTextContent('Dashes and open diamonds');
     expect(document.body).not.toHaveTextContent('A dimmed label');
   });
-
   it('opens a fixed snapshot of every reading, paged newest first, and keeps focus when a pager button disables', () => {
     const live = run([hotend], { extruder: [248, null] }, 22);
     const { rerender } = chart(buildFocusChart({ sensors: [hotend], live }));
