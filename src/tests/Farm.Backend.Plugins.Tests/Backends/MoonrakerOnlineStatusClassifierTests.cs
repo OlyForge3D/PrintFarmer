@@ -1,7 +1,5 @@
 ﻿using System.Text.Json;
 using Farm.Backend.Plugin.Moonraker;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 

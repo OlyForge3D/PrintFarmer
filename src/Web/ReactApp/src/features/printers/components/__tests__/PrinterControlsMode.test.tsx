@@ -3,7 +3,7 @@ vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermissio
 import { act, cleanup, render as renderTree, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PrinterMotionHelp } from '@/features/printers/components/PrinterControlsMode';
+import { PrinterMotionHelpTip } from '@/features/printers/components/PrinterControlsMode';
 import { MovementControlSection } from '@/features/printers/components/MovementControlSection';
 import { USER_SETTINGS_KEY, useUpdateUserSettings } from '@/features/settings/hooks/useUserSettings';
 import { bumpAuthEpoch } from '@/common/auth/authEpoch';
@@ -43,7 +43,7 @@ function BothSurfaces() {
   return <>
     <SettingsSaver />
     <section aria-label="detail"><MotionControls /></section>
-    <section aria-label="sidebar"><PrinterMotionHelp /></section>
+    <section aria-label="sidebar"><PrinterMotionHelpTip /></section>
   </>;
 }
 const noLocalSelector = () => {
@@ -81,6 +81,17 @@ describe('User Settings printer control mode on printer surfaces', () => {
     expect(detail.getByText(/Jog moves by/)).toBeVisible();
     expect(sidebar.getByText(/Jog moves by/)).toBeVisible();
     noLocalSelector();
+  });
+
+  it('keeps motion help out of the inline layout and reveals it from a keyboard-reachable info button', async () => {
+    render(<MotionControls />);
+    const trigger = screen.getByRole('button', { name: 'Motion controls help' });
+    const tooltip = document.getElementById(trigger.getAttribute('aria-describedby')!)!;
+    expect(tooltip).toHaveTextContent(/Jog moves by.*Keep the motion area clear/);
+    expect(tooltip).toHaveClass('hidden');
+    expect(trigger).toHaveAccessibleDescription(/Keep the motion area clear/);
+    act(() => trigger.focus());
+    expect(tooltip).not.toHaveClass('hidden');
   });
 
   it('renders no motion help on either surface in Expert mode', async () => {

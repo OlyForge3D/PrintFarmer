@@ -1,7 +1,4 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.Attention.Sources;
+﻿namespace Farm.Infrastructure.Services.Attention.Sources;
 
 /// <summary>
 /// The evidence tier backing a filament-runout severity decision (issue #711, F6).

@@ -141,22 +141,20 @@ struct JobListView: View {
         .navigationDestination(for: AppDestination.self) { destination in
             destinationView(for: destination)
         }
-        .sheet(isPresented: $showsJobHistory) {
+        .iPadFullScreenSheet(isPresented: $showsJobHistory) {
             NavigationStack(path: $historyNavigationPath) {
                 Group {
-                    if viewModel.completedHistoryJobs.isEmpty {
-                        ContentUnavailableView(
-                            "No Job History",
-                            systemImage: "clock.arrow.circlepath",
-                            description: Text("Completed and cancelled jobs will appear here.")
-                        )
-                    } else {
-                        List {
-                            ForEach(viewModel.completedHistoryJobs) { item in
-                                recentJobRow(item)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(spacing: 0) {
+                            HStack {
+                                Spacer()
+                                jobHistoryDoneButton
                             }
+                            .padding(.horizontal)
+                            jobHistoryContent
                         }
-                        .listStyle(.plain)
+                    } else {
+                        jobHistoryContent
                     }
                 }
                 .navigationTitle("Job History")
@@ -165,9 +163,9 @@ struct JobListView: View {
                     destinationView(for: destination)
                 }
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") {
-                            showsJobHistory = false
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        ToolbarItem(placement: .confirmationAction) {
+                            jobHistoryDoneButton
                         }
                     }
                 }
@@ -176,6 +174,37 @@ struct JobListView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("jobList.root")
+    }
+
+    @ViewBuilder
+    private var jobHistoryContent: some View {
+        if viewModel.completedHistoryJobs.isEmpty {
+            ContentUnavailableView(
+                "No Job History",
+                systemImage: "clock.arrow.circlepath",
+                description: Text("Completed and cancelled jobs will appear here.")
+            )
+        } else {
+            List {
+                ForEach(viewModel.completedHistoryJobs) { item in
+                    recentJobRow(item)
+                }
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    private var jobHistoryDoneButton: some View {
+        Button {
+            showsJobHistory = false
+        } label: {
+            Text("Done")
+                .font(.body)
+                .foregroundStyle(Color.pfTextPrimary)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(ActionButtonStyle())
+        .accessibilityIdentifier("jobList.history.done")
     }
     
     // MARK: - Job List
@@ -248,10 +277,11 @@ struct JobListView: View {
                             HStack {
                                 Label("Queued", systemImage: "tray.full")
                                     .font(.subheadline.weight(.semibold))
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 Text(viewModel.queueSectionCountText(for: viewModel.queuedJobs.count))
                                     .font(.caption.monospacedDigit())
-                                    .foregroundStyle(Color.pfTextTertiary)
+                                    .foregroundStyle(Color.pfTextSecondary)
                             }
                             if viewModel.canReorderQueue && !viewModel.reorderableQueuedJobs.isEmpty {
                                 Text("Drag to reorder")
@@ -272,11 +302,10 @@ struct JobListView: View {
                             Text(viewModel.queueSectionCountText(for: viewModel.queuedJobs.count))
                                 .font(.caption.monospacedDigit())
                                 .monospacedDigit()
-                                .foregroundStyle(Color.pfTextTertiary)
+                                .foregroundStyle(Color.pfTextSecondary)
                         }
                     }
                 }
-                .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("jobList.section.queued")
             }
@@ -294,7 +323,6 @@ struct JobListView: View {
                             retryTask = Task { await viewModel.loadJobs() }
                         }
                     }
-                    .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
                 } header: {
                     recentFailuresHeader(count: 0)
                         .accessibilityIdentifier("jobList.section.recent-failures")
@@ -333,11 +361,15 @@ struct JobListView: View {
 
     private func recentFailuresHeader(count: Int) -> some View {
         HStack {
-            Label("Recent failures", systemImage: "exclamationmark.triangle")
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-            Spacer()
+            HStack {
+                Image(systemName: "exclamationmark.triangle")
+                    .accessibilityHidden(true)
+                DynamicTypeText(
+                    text: "Recent failures", weight: .semibold,
+                    textColor: .secondaryLabel, textStyle: .subheadline
+                )
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
                 Button {
                     historyNavigationPath = []
@@ -348,17 +380,14 @@ struct JobListView: View {
                 .accessibilityIdentifier("jobList.history.select")
             } label: {
                 Image(systemName: "ellipsis")
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Job history")
-            .accessibilityHint("Opens completed and cancelled jobs, including harvest actions.")
+            .accessibilityHint("Opens completed and cancelled jobs.")
             .accessibilityIdentifier("jobList.history.open")
-            Text("\(count)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(Color.pfTextTertiary)
+            DynamicTypeText(text: "\(count)", textColor: UIColor(Color.pfTextSecondary), textStyle: .caption1)
         }
-        .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
         .accessibilityElement(children: .contain)
     }
 
@@ -366,13 +395,13 @@ struct JobListView: View {
         HStack {
             Label(title, systemImage: systemImage)
                 .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Text(countText)
                 .font(.caption.monospacedDigit())
                 .monospacedDigit()
-                .foregroundStyle(Color.pfTextTertiary)
+                .foregroundStyle(Color.pfTextSecondary)
         }
-        .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
@@ -394,6 +423,7 @@ struct JobListView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(item.displayName)
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.pfTextPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                         StatusBadge(jobStatus: item.job.jobStatus)
                         HStack(alignment: .top, spacing: 12) {
@@ -532,7 +562,9 @@ struct JobListView: View {
                                 HStack {
                                     Text(item.displayName)
                                         .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
+                                        .foregroundStyle(Color.pfTextPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .layoutPriority(1)
                                     Spacer()
                                 }
                                 queuedJobDetails(item, stacksMetadata: false)
@@ -654,23 +686,12 @@ struct JobListView: View {
 
     private func recentFailureRow(_ item: QueueHistoryEntry) -> some View {
         let jobID = UUID(uuidString: item.id)
-        return Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                HStack(alignment: .top, spacing: 8) {
-                    recentFailureNavigationLink(item, id: jobID)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let jobID {
-                        rerunFailedJobButton(id: jobID)
-                    }
-                }
-            } else {
-                HStack(alignment: .top, spacing: 12) {
-                    recentFailureNavigationLink(item, id: jobID)
-                        .layoutPriority(1)
-                    if let jobID {
-                        rerunFailedJobButton(id: jobID)
-                    }
-                }
+        return HStack(alignment: .top, spacing: dynamicTypeSize.isAccessibilitySize ? 8 : 12) {
+            recentFailureNavigationLink(item, id: jobID)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
+            if let jobID {
+                rerunFailedJobButton(id: jobID)
             }
         }
     }
@@ -700,16 +721,14 @@ struct JobListView: View {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             Task { await viewModel.rerunFailedJob(id: id) }
         } label: {
-            Text("Retry")
-                .font(.subheadline.weight(.semibold))
-                .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
-                .foregroundStyle(Color.pfAccent)
+            DynamicTypeText(text: "Retry", weight: .semibold, textColor: UIColor(Color.pfTextPrimary))
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .fixedSize()
         .disabled(!viewModel.canRerunFailedJobs || viewModel.rerunningFailedJobIDs.contains(id))
         .accessibilityHint("Creates a new queued copy of this failed job.")
         .accessibilityIdentifier("job.retry.\(id.uuidString.lowercased())")
@@ -724,28 +743,26 @@ struct JobListView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.jobName)
                                 .font(.subheadline)
-                                .dynamicTypeSize(.xxxLarge)
-                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             StatusBadge(jobStatus: .failed)
-                                .dynamicTypeSize(.xxxLarge)
                         }
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(recentFailureSummary(item))
                             .font(.caption)
-                            .dynamicTypeSize(.xxxLarge)
                             .foregroundStyle(Color.pfError)
+                            .fixedSize(horizontal: false, vertical: true)
                         if let printerName = item.printerName {
                             Text(printerName)
                                 .font(.caption)
-                                .dynamicTypeSize(.xxxLarge)
                                 .foregroundStyle(Color.pfTextSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         if let completedAt = item.completedAt {
                             Text(completedAt.formatted(date: .omitted, time: .shortened))
                                 .font(.caption2)
-                                .dynamicTypeSize(.xxxLarge)
-                                .foregroundStyle(Color.pfTextTertiary)
+                                .foregroundStyle(Color.pfTextSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -775,7 +792,7 @@ struct JobListView: View {
                             if let completedAt = item.completedAt {
                                 Text(completedAt.formatted(date: .omitted, time: .shortened))
                                     .font(.caption2)
-                                    .foregroundStyle(Color.pfTextTertiary)
+                                    .foregroundStyle(Color.pfTextSecondary)
                                     .lineLimit(1)
                             }
                         }
@@ -834,25 +851,22 @@ struct JobListView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.job.name)
                                     .font(.subheadline)
-                                    .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
-                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 StatusBadge(jobStatus: item.job.jobStatus)
-                                    .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
                             }
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             if let printerName = item.job.printerName {
                                 Text(printerName)
                                     .font(.caption)
-                                    .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             if let endTime = item.job.actualEndTimeUtc {
                                 Text(endTime.relativeFormatted)
                                     .font(.caption2)
-                                    .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(Color.pfTextSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
@@ -877,7 +891,7 @@ struct JobListView: View {
                                 if let endTime = item.job.actualEndTimeUtc {
                                     Text(endTime.relativeFormatted)
                                         .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(Color.pfTextSecondary)
                                 }
                             }
                             if let reason = item.job.failureReason, item.job.jobStatus == .failed {

@@ -2,16 +2,10 @@ import Foundation
 
 // MARK: - Printed-Parts Inventory DTOs
 //
-// Mirrors the backend contract merged in PR #741 (issue #714, F9):
+// Mirrors the subset of the backend contract (PR #741, issue #714, F9) that
+// iOS still needs to review and replay queued offline writes:
 //   - Route: GET  /api/parts-inventory                       -> [PartInventoryResponse]
-//   - Route: GET  /api/parts-inventory/{sku}                 -> PartInventoryResponse
-//   - Route: GET  /api/parts-inventory/by-barcode/{sku}      -> PartInventoryResponse
 //   - Route: POST /api/parts-inventory/{sku}/adjust          -> PartAdjustmentResponse
-//   - Route: GET  /api/parts-inventory/reorder               -> [ReorderCandidateResponse]
-//   - Route: GET  /api/parts-inventory/mappings?sku=         -> [PartOutputMappingResponse]
-//   - Route: GET  /api/bins                                  -> [BinResponse]
-//   - Route: GET  /api/bins/by-barcode/{code}                -> BinResponse
-//   - Route: POST /api/bins/register                         -> BinResponse (200 or 201)
 //   - Route: POST /api/job-queue/{id}/harvest                -> HarvestJobResponse
 // Property names are camelCase; enum wire values follow each type's own
 // converter (see notes below) rather than a single global policy.
@@ -34,18 +28,6 @@ struct PartInventoryResponse: Codable, Sendable, Equatable, Identifiable {
     let onHand: Int
     let reorderPoint: Int
     let needsReorder: Bool
-    let isActive: Bool
-    let createdAt: Date
-    let updatedAt: Date
-}
-
-/// A printed-part storage bin. `code` doubles as the scannable barcode.
-struct BinResponse: Codable, Sendable, Equatable, Identifiable {
-    let id: UUID
-    let code: String
-    let name: String
-    let location: String?
-    let notes: String?
     let isActive: Bool
     let createdAt: Date
     let updatedAt: Date
@@ -79,19 +61,6 @@ struct PartAdjustmentResponse: Codable, Sendable, Equatable, Identifiable {
     let notes: String?
     let userId: String?
     let createdAt: Date
-}
-
-/// A job-output → SKU mapping (either a G-code file or a print-project file
-/// maps to a printed-part SKU with a per-output quantity).
-struct PartOutputMappingResponse: Codable, Sendable, Equatable, Identifiable {
-    let id: UUID
-    let partInventoryId: UUID
-    let sku: String
-    let gcodeFileId: UUID?
-    let printProjectFileId: UUID?
-    let quantity: Int
-    let createdAt: Date
-    let updatedAt: Date
 }
 
 /// Source used to resolve a final harvested output. Wire values are the
@@ -144,18 +113,6 @@ struct HarvestJobResponse: Codable, Sendable, Equatable {
     let alreadyHarvested: Bool
     let adjustments: [PartAdjustmentResponse]
     let outputs: [HarvestOutputResponse]
-}
-
-/// Reorder-evaluation entry: a SKU whose on-hand is below its reorder point.
-struct ReorderCandidateResponse: Codable, Sendable, Equatable, Identifiable {
-    let partInventoryId: UUID
-    let sku: String
-    let name: String
-    let onHand: Int
-    let reorderPoint: Int
-    let deficit: Int
-
-    var id: UUID { partInventoryId }
 }
 
 // MARK: - Typed 409 Conflict (wrongBin / partMappingRequired)
@@ -232,11 +189,4 @@ struct AdjustPartInventoryRequest: Codable, Sendable, Equatable {
     var binCode: String?
     var notes: String?
     var operationKey: String?
-}
-
-/// Request body for `POST /api/bins/register`.
-struct RegisterBinBarcodeRequest: Codable, Sendable, Equatable {
-    var code: String
-    var name: String?
-    var location: String?
 }

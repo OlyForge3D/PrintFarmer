@@ -22,6 +22,12 @@ public enum BedClearEvaluationState
     Complete
 }
 
+public static class BedClearEvaluationReasons
+{
+    /// <summary>The printer had no linked camera, so the confirmation is recorded without capture.</summary>
+    public const string NoCameraAttached = "no_camera_attached";
+}
+
 /// <summary>
 /// Shadow-mode detector evidence captured for one operator bed-clear acknowledgement.
 /// A sample is not a trusted reference until a different operator independently labels it Clear.

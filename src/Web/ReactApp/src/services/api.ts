@@ -50,6 +50,7 @@ import {
   PrinterDetails,
   PrinterFast,
   PrinterSummary,
+  PrinterTemperatureHistory,
   PrintJobPriority,
   PrintJobObjectListDto,
   PrinterFileDto,
@@ -62,6 +63,7 @@ import {
   QueuedPrintJobDto,
   MoveQueuedJobPositionRequest,
   DispatchClientResult,
+  DispatchReconciliationRequiredError,
   QueueHistoryPageDto,
   QueueOverviewDto,
   QueueStatsDto,
@@ -255,6 +257,7 @@ import type {
 } from "@/types/models";
 import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from "axios";
 import axios from "axios";
+import { isApiError } from "@/common/utils/apiErrors";
 import { client as sharedHttpClient, type PfRequestConfig } from "@/services/api/httpClient";
 import type {
   ModelCollection,
@@ -273,12 +276,16 @@ export type { PfRequestConfig } from "@/services/api/httpClient";
 /** Revision fields of GET /job-queue/{id} (backend JobQueuePrintJobDto). */
 export interface QueueJobRevisions {
   id: string;
+  status?: string;
+  blockedReasonCode?: string | null;
   rowVersion?: string | null;
   dispatchStateRowVersion?: string | null;
   assignedPrinterId?: string | null;
 }
 
 const AUTO_DISPATCH_API_BASE = "/auto-dispatch";
+const CURRENT_JOB_THUMBNAIL_PATH =
+  /^\/api\/printers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/current-job\/thumbnail\?v=[0-9A-Fa-f]{16}$/i;
 
 interface PrintablesModelSummaryApiDto {
   id: string;
@@ -927,6 +934,13 @@ export class ApiClient {
     return response.data;
   }
 
+  async getPrinterTemperatureHistory(printerId: string): Promise<PrinterTemperatureHistory> {
+    const response = await this.client.get<PrinterTemperatureHistory>(
+      `/printers/${printerId}/temperature-history`
+    );
+    return response.data;
+  }
+
   async getPrinterDetails(id: string): Promise<PrinterDetails> {
     const response = await this.client.get<PrinterDetails>(
       `/printers/${id}/details`
@@ -1136,13 +1150,28 @@ export class ApiClient {
     return response.data;
   }
 
-  async applyModelTemplate(id: string): Promise<void> {
-    await this.client.post(`/printers/${id}/apply-template`);
+  async getPrinterModelTemplateReview(id: string): Promise<import("@/types/api").PrinterModelTemplateReview> {
+    const response = await this.client.get<import("@/types/api").PrinterModelTemplateReview>(
+      `/printers/${id}/template-differences`
+    );
+    return response.data;
   }
 
-  async applyAllModelTemplates(): Promise<{ updated: number; total: number }> {
-    const response = await this.client.post<{ updated: number; total: number }>('/printers/apply-templates');
-    return response.data;
+  async applyModelTemplateReview(
+    id: string,
+    acceptedFields: string[],
+    keptFields: string[],
+    expectedRowVersion: string | null,
+    expectedModelUpdatedAt: string,
+    expectedReviewFingerprint: string
+  ): Promise<void> {
+    await this.client.post(`/printers/${id}/apply-template`, {
+      acceptedFields,
+      keptFields,
+      expectedRowVersion,
+      expectedModelUpdatedAt,
+      expectedReviewFingerprint,
+    });
   }
 
   async deletePrinter(id: string): Promise<void> {
@@ -1542,6 +1571,25 @@ export class ApiClient {
       responseType: "blob",
       signal,
     });
+    return response.data;
+  }
+
+  /**
+   * Fetches the active job's thumbnail through the authenticated printer proxy.
+   * Only the backend's relative `currentJobThumbnailUrl` shape is accepted, so a
+   * printer-reported URL can never redirect this request elsewhere.
+   */
+  async getPrinterCurrentJobThumbnail(
+    currentJobThumbnailUrl: string,
+    signal?: AbortSignal
+  ): Promise<Blob> {
+    if (!CURRENT_JOB_THUMBNAIL_PATH.test(currentJobThumbnailUrl)) {
+      throw new Error("Current job thumbnail requires the printer proxy route.");
+    }
+    const response = await this.client.get<Blob>(
+      currentJobThumbnailUrl.replace(/^\/api(?=\/)/, ""),
+      { responseType: "blob", signal }
+    );
     return response.data;
   }
 
@@ -2825,10 +2873,11 @@ export class ApiClient {
    * undefined so callers keep throwing them as before.
    */
   private static typedDispatchClaimDenial(error: unknown): DispatchClientResult | undefined {
-    if (!axios.isAxiosError(error) || error.response?.status !== 400) {
+    if (!isApiError(error) || error.statusCode !== 400) {
       return undefined;
     }
-    const body = error.response.data as {
+
+    const body = error.data as {
       errorCode?: unknown;
       detail?: unknown;
       observedPrinterState?: unknown;
@@ -2843,6 +2892,18 @@ export class ApiClient {
       detail: typeof body.detail === "string" ? body.detail : undefined,
       observedPrinterState:
         typeof body.observedPrinterState === "string" ? body.observedPrinterState : undefined,
+    };
+  }
+
+  private static recoveryConflict(response: AxiosResponse): DispatchClientResult | undefined {
+    const body: Partial<DispatchReconciliationRequiredError> | null = response.data;
+    if (response.status !== 409 || body?.error !== 'dispatch_reconciliation_required' ||
+        typeof body.printerId !== 'string' || typeof body.jobId !== 'string' ||
+        typeof body.dispatchAttemptId !== 'string' || typeof body.detail !== 'string') return undefined;
+    const { error, detail, jobId, printerId, dispatchAttemptId } = body;
+    return {
+      kind: 'conflict', httpStatus: 409, errorCode: error, detail,
+      recovery: { error, detail, jobId, printerId, dispatchAttemptId, printerName: body.printerName ?? null },
     };
   }
 
@@ -2932,6 +2993,38 @@ export class ApiClient {
     return response.data;
   }
 
+  /** Fetch a printer's dispatch reconciliation resource and its state ETag. */
+  async getDispatchReconciliation(
+    printerId: string
+  ): Promise<import("@/types/api").DispatchReconciliationSnapshot> {
+    const response = await this.client.get<import("@/types/api").DispatchReconciliation>(
+      `/dispatch/${encodeURIComponent(printerId)}/reconciliation`,
+      { headers: { "Cache-Control": "no-cache" } }
+    );
+    const etag = response.headers?.etag;
+    return {
+      reconciliation: response.data,
+      etag: typeof etag === "string" ? etag : "",
+    };
+  }
+
+  /** Record the operator's physical check and release an indeterminate dispatch claim. */
+  async recoverDispatchClaim(
+    printerId: string,
+    etag: string,
+    idempotencyKey: string,
+    request: import("@/types/api").DispatchRecoveryRequest
+  ): Promise<void> {
+    if (!etag.trim()) {
+      throw new Error("The reviewed printer does not have an ETag");
+    }
+    await this.client.post(
+      `/dispatch/${encodeURIComponent(printerId)}/reconciliation/recover`,
+      request,
+      { headers: { "If-Match": etag, "Idempotency-Key": idempotencyKey } }
+    );
+  }
+
   /**
    * Delete a print queue job from the queue.
    * Cannot delete jobs that are currently printing.
@@ -3017,6 +3110,8 @@ export class ApiClient {
       };
     }
 
+    const recovery = ApiClient.recoveryConflict(response);
+    if (recovery) return recovery;
     const body = response.data as {
       error?: string;
       detail?: string;
@@ -3092,6 +3187,8 @@ export class ApiClient {
       };
     }
 
+    const recovery = ApiClient.recoveryConflict(response);
+    if (recovery) return recovery;
     const body = response.data as {
       error?: string;
       detail?: string;
@@ -3122,11 +3219,20 @@ export class ApiClient {
 
   // ============ Dispatch history ============
 
-  async getDispatchHistory(page: number = 1, pageSize: number = 20, dateFrom?: Date, dateTo?: Date): Promise<DispatchHistoryPageDto> {
+  async getDispatchHistory(
+    page: number = 1,
+    pageSize: number = 20,
+    dateFrom?: Date,
+    dateTo?: Date,
+    sortBy: "time" | "job" | "printer" | "action" | "score" = "time",
+    sortDirection: "asc" | "desc" = "desc",
+  ): Promise<DispatchHistoryPageDto> {
     const response = await this.client.get<DispatchHistoryPageDto>('/dispatch/history', {
       params: {
         page,
         pageSize,
+        sortBy,
+        sortDirection,
         ...(dateFrom && { dateFrom: dateFrom.toISOString() }),
         ...(dateTo && { dateTo: dateTo.toISOString() }),
       },

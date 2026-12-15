@@ -1,5 +1,4 @@
 ﻿using Farm.Slicer.Worker.Core;
-using FluentAssertions;
 
 namespace Farm.Web.Api.Tests.Slicing;
 

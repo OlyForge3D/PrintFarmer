@@ -9,12 +9,15 @@ export interface ToggleProps extends Omit<React.InputHTMLAttributes<HTMLInputEle
   size?: 'sm' | 'md';
   /** Whether the toggle is in an invalid state */
   invalid?: boolean;
+  /** Keep the track compact but give touch users a full-size native checkbox target. */
+  touchTarget?: boolean;
 }
 
 export const Toggle: React.FC<ToggleProps> = ({
   label,
   size = 'md',
   invalid,
+  touchTarget,
   className,
   id,
   checked,
@@ -39,6 +42,7 @@ export const Toggle: React.FC<ToggleProps> = ({
   const toggle = (
     <label className={clsx(
       'relative inline-flex items-center cursor-pointer',
+      touchTarget && 'justify-center any-pointer-coarse:min-h-11 any-pointer-coarse:min-w-11',
       disabled && 'cursor-not-allowed opacity-50'
     )}>
       <input
@@ -46,7 +50,7 @@ export const Toggle: React.FC<ToggleProps> = ({
         id={inputId}
         checked={checked}
         disabled={disabled}
-        className="sr-only peer"
+        className={touchTarget ? 'peer absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0' : 'sr-only peer'}
         {...rest}
       />
       <div
@@ -55,6 +59,7 @@ export const Toggle: React.FC<ToggleProps> = ({
         data-pf-radius="full"
         className={clsx(
           'rounded-full transition-colors',
+          touchTarget && 'pointer-events-none relative',
           sizeClasses[size].track,
           'bg-pf-bg-2 peer-checked:bg-pf-accent',
           'peer-focus:outline-hidden peer-focus:ring-2 peer-focus:ring-pf-accent peer-focus:ring-offset-1 peer-focus:ring-offset-pf-bg-0',

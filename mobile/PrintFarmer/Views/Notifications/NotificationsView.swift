@@ -3,6 +3,7 @@ import SwiftUI
 struct NotificationsView: View {
     @Environment(AppRouter.self) private var router
     @Environment(ServiceContainer.self) private var services
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let ownsNavigationStack: Bool
     @State private var viewModel = NotificationsViewModel()
     @State private var activeTasks: [Task<Void, Never>] = []
@@ -47,10 +48,15 @@ struct NotificationsView: View {
                 } description: {
                     Text(error)
                 } actions: {
-                    Button("Retry") {
+                    Button {
                         let task = Task { await viewModel.loadNotifications() }
                         activeTasks.append(task)
+                    } label: {
+                        Text("Retry")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityIdentifier("notifications.retry")
                 }
             } else if viewModel.notifications.isEmpty {
                 EmptyStateView(
@@ -62,7 +68,21 @@ struct NotificationsView: View {
                 notificationList
             }
         }
-        .navigationTitle("Notifications")
+        .navigationTitle("")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Text("Notifications")
+                .font(dynamicTypeSize.isAccessibilitySize ? .largeTitle.weight(.bold) : .title2.weight(.bold))
+                .foregroundStyle(Color.pfTextPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("notifications.title")
+        }
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 if !viewModel.notifications.isEmpty {

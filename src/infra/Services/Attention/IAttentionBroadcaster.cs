@@ -1,6 +1,4 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Dtos.Attention;
+﻿using Farm.Infrastructure.Dtos.Attention;
 
 namespace Farm.Infrastructure.Services.Attention;
 

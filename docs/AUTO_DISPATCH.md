@@ -38,7 +38,10 @@ score for evaluation. **It never acknowledges readiness, blocks dispatch, or
 bypasses the human bed-clear gate.** Scores are not probabilities or confidence.
 There is no automatic printer movement, homing, or hosted model service.
 
-Open a printer's details sidebar and expand **Camera bed-clear evidence**.
+Open **Admin Control Center → Bed-clear evidence** (`/admin/bed-clear-evidence`)
+and choose a printer. Only enabled printers with an enabled linked camera are
+listed; evidence for other printers remains available through the
+`/api/bed-clear-detector/printers/{printerId}/evaluations` API.
 Queue-read permission and printer-group access are required. Operators with
 bed-clear-acknowledgement permission can request **Capture shadow sample (no
 dispatch)**; use this for occupied examples, not a Ready click. Another operator
@@ -50,7 +53,9 @@ and its evidence/reference record, after confirmation.
 ### Capture and Reference Scope
 
 After a bed-clear acknowledgement commits, a best-effort write creates a durable
-pending evaluation. Evidence-storage failures are logged and do not reject the
+pending evaluation. Printers without a linked camera skip capture: the
+confirmation is recorded with reason `no_camera_attached` and excluded from
+evidence listings and metrics. Evidence-storage failures are logged and do not reject the
 acknowledgement or prevent dispatch. A bounded background worker captures within
 five seconds or records `Unknown`, without waiting on the dispatch path. If
 dispatch has already started, the sample becomes
@@ -1036,7 +1041,18 @@ Returns current queue status: pending unassigned jobs, per-printer queue depth, 
 ```
 
 #### GET `/api/dispatch/history?page=1&pageSize=20`
-Returns paginated dispatch history log entries, most recent first.
+Returns paginated dispatch history log entries, most recent first by default.
+Optional inclusive UTC `dateFrom` / `dateTo` bounds filter the result before sorting
+and pagination. `sortBy` accepts `time`, `job`, `printer`, `action`, or `score`;
+`sortDirection` accepts `asc` or `desc` (default). Invalid sort values return 400.
+Job and printer names use the database's configured collation, so case and locale
+ordering can differ between deployments. Actions sort by their stored string names; missing scores sort last in both
+directions. Equal values use newest timestamp, then ascending log ID as stable
+tie-breakers. The response shape is unchanged.
+
+The Dispatch Log headers use these server sorts across the entire filtered result,
+not just the visible page. Changing a sort returns to page 1; clearing it restores
+newest-first. Reason is intentionally not sortable.
 
 **Response:**
 ```json

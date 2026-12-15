@@ -303,7 +303,10 @@ Flow:
    Keep it draft until review, required CI, and current-head evidence pass.
 6. Each required reviewer records their review as a PR comment in the
    canonical format below. The `squad-review-verdict.yml` workflow re-evaluates
-   automatically on every comment, review, and push. Verify before marking ready
+   automatically on every PR comment and review; a push or label change does not
+   trigger it (issue #4039). After moving the head, re-run it with a comment or
+   `gh workflow run squad-review-verdict.yml -f pr_number=<N>`; until then the
+   required status is missing for the new head, which blocks merge. Verify before marking ready
    and again before merge; merge with `--match-head-commit <reviewedHeadSha>`.
 
 An authenticated exact-head owner override can authorize readiness/merge without
@@ -669,8 +672,11 @@ authentication is therefore mandatory, not optional:
   laundering pattern rejected above.
 
 Reviewers record reviews as PR comments. `.github/workflows/squad-review-verdict.yml`
-re-evaluates on every PR comment, review, and push, and publishes the
-`squad/pre-pr-verdict` commit status on the PR's live head SHA. The canonical
+re-evaluates on every PR comment and review, or on manual dispatch
+(`gh workflow run squad-review-verdict.yml -f pr_number=<N>`), and publishes the
+`squad/pre-pr-verdict` commit status on the PR's live head SHA. Pushes and label
+changes do not trigger it, so a new head carries no status until the next
+evaluation. The canonical
 comment format is:
 
 ```text
@@ -750,8 +756,9 @@ Squad-Head-SHA: 0123456789abcdef0123456789abcdef01234567
 **What this record genuinely buys you**, despite being self-attested:
 
 - **SHA binding** — a record is valid only for the exact commit it names. Push again
-  and it goes stale and the gate fails. This really does prevent review-then-push-more,
-  and it is the strongest control here.
+  and the new head has no `squad/pre-pr-verdict` status, which blocks merge, until the
+  next comment, review or dispatch reports the record as stale. This really does
+  prevent review-then-push-more, and it is the strongest control here.
 - **Presence** — the gate fails when nothing reviewed the change at all, catching the
   real failure mode of a PR merging with zero examination.
 - **Audit trail** — which reviewer agent ran, which SHA it examined, what it concluded.

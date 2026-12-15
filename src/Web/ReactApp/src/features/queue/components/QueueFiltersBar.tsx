@@ -11,6 +11,7 @@ export interface TableFiltersBarProps {
   onRefresh: () => void;
   isLoading?: boolean;
   viewControls?: ReactNode;
+  scopeControls?: ReactNode;
 }
 
 // Terminal states (Completed/Failed/Cancelled) are intentionally excluded here: the Print
@@ -40,6 +41,7 @@ export function TableFiltersBar({
   onRefresh,
   isLoading = false,
   viewControls,
+  scopeControls,
 }: TableFiltersBarProps) {
   const [selectedStatus, setSelectedStatus] = useState<string | null>(null);
   const [selectedMaterial, setSelectedMaterial] = useState<string | null>(null);
@@ -94,16 +96,18 @@ export function TableFiltersBar({
   const activeFilterCount = [selectedStatus, selectedMaterial, selectedModel].filter(Boolean).length;
 
   return (
-    <Toolbar aria-label="Queue controls" className="bg-pf-bg-1 border border-pf-border rounded-lg px-3 py-2">
+    <Toolbar aria-label="Queue controls" className="mb-0! border-b border-pf-border px-3 py-2">
       <FiltersDisclosure activeCount={activeFilterCount} onReset={handleClearFilters}
         controls={trigger => (
           <Toolbar.Controls>
+            {scopeControls}
             {trigger}
-            <div className="w-full sm:w-40 shrink-0">
+            <div className="max-w-full shrink-0">
               <Select
                 value={selectedSortBy}
                 onChange={handleSortChange}
-                className="pf-control w-full py-0 text-sm"
+                containerClassName="w-auto!"
+                className="pf-control w-auto! max-w-full py-0 text-sm"
                 data-role="field"
                 aria-label="Sort by"
               >
@@ -113,7 +117,8 @@ export function TableFiltersBar({
               </Select>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto sm:ml-auto justify-end shrink-0">
+            <Toolbar.Spacer />
+            <div className="flex flex-wrap items-center gap-1 shrink-0">
               {viewControls}
               <RefreshButton
                 onClick={onRefresh}

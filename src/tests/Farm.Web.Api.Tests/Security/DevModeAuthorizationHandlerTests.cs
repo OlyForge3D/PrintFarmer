@@ -1,6 +1,5 @@
 ﻿using System.Security.Claims;
 using Farm.Web.Api.Authorization;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;

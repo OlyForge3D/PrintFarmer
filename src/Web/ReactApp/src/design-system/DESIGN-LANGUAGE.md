@@ -194,6 +194,7 @@ these documented owners:
 | File | Unwrapped fields | Reason |
 |---|---|---|
 | `features/admin/components/SystemLogsContent.tsx` | `CorrelationId`, `Level`, `From`, `To`, `Metadata` | Primary simple-query fields; controls the active query mode and export. |
+| `features/admin/pages/BedClearEvidencePage.tsx` | `Printer` | Selects the printer whose evidence panel is displayed; not a filter within that panel. |
 | `features/admin/pages/LoginAuditPage.tsx` | `Username`, `Rows per page` | Primary username search and result page-size controls; date and status refinements use FiltersDisclosure. |
 | `features/filamentManagement/components/FilamentsTab.tsx` | `Search`, `Sort`, `Show` | Primary search, result ordering and page-size controls. |
 | `features/filamentManagement/components/SpoolsTab.tsx` | `Search`, `Sort`, `Show` | Primary search, result ordering and page-size controls. |
@@ -202,6 +203,7 @@ these documented owners:
 | `features/auto-dispatch/pages/AutoDispatchDashboardPage.tsx` | `Sort by` | Sorting changes result order, not the result set. |
 | `features/printers/pages/PrintersPage.tsx` | `Sort by` | Sorting changes result order, not the result set. |
 | `features/queue/components/HistoryFiltersBar.tsx` | `Sort by` | Sorting changes result order, not the result set. |
+| `features/queue/components/DispatchLogTab.tsx` | `Sort dispatch events` | Sorting changes result order, not the result set. |
 | `features/queue/components/QueueFiltersBar.tsx` | `Sort by` | Sorting changes result order, not the result set. |
 | `features/fileBrowser/components/FileBrowserToolbar.tsx` | `Search`, `Sort` | Primary search and sorting controls for file browsing. |
 | `features/fileBrowser/components/FileBrowser.tsx` | `Folders` | Folder navigation toggle; not a result-set filter. |
@@ -1279,6 +1281,16 @@ color-scheme                     /* 'light' | 'dark' */
 --pf-warning, --pf-warning-bg, --pf-warning-border, --pf-warning-fg
 --pf-error,   --pf-error-bg,   --pf-error-border,   --pf-error-fg
 --pf-info,    --pf-info-bg,    --pf-info-border,    --pf-info-fg
+```
+
+### Chart series
+
+Lines and dots for the extra tools and the chamber in the Focus temperature chart. T0 uses `--pf-warning` and
+the bed uses `--pf-info`. Every series is also named in text, so colour is never the only cue. Each theme
+sets values that stay at least 3:1 against its own surfaces.
+
+```text
+--pf-series-t1, --pf-series-t2, --pf-series-t3, --pf-series-chamber
 ```
 
 ### Status (operator-facing printer/job states)

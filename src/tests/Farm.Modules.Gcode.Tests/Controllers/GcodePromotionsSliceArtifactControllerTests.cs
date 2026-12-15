@@ -3,7 +3,6 @@ using Farm.Modules.Calibration.Services.Calibration;
 using Farm.Modules.Calibration.Services.Gcode;
 using Farm.Modules.Gcode.Controllers;
 using Farm.Modules.Gcode.Services.Gcode;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Moq;

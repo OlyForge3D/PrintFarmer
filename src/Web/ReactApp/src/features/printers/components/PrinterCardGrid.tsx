@@ -18,15 +18,22 @@ const DETAILED_CARD_WIDTH_REM = 24;
 const DEFAULT_ROOT_FONT_SIZE_PX = 16;
 const MULTI_COLUMN_MEDIA_QUERY = '(min-width: 640px)';
 const ROW_OVERSCAN = 2;
-const COMPACT_ESTIMATED_ROW_HEIGHT_PX = 360;
+const COMPACT_ESTIMATED_ROW_HEIGHT_PX = 308;
 const DETAILED_ESTIMATED_ROW_HEIGHT_PX = 720;
 
 type PrinterGridMode = 'compact' | 'detailed';
+
+export interface FleetReturnPoint {
+  printerId: string;
+  scrollTop: number;
+}
 
 interface PrinterCardGridProps {
   printers: Printer[];
   mode: PrinterGridMode;
   activePrinterId?: string | null;
+  returnPoint?: FleetReturnPoint | null;
+  onRestored?: () => void;
   renderPrinter: (printer: Printer) => ReactNode;
 }
 
@@ -51,9 +58,22 @@ function gridClassName(mode: PrinterGridMode): string {
     : 'grid grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(min(100%,24rem),1fr))] gap-4 min-w-0';
 }
 
-function SmallPrinterCardGrid({ printers, mode, renderPrinter }: PrinterCardGridProps) {
+function restoreHeader(container: HTMLDivElement | null, point?: FleetReturnPoint | null, onRestored?: () => void) {
+  if (!container || !point) return;
+  const link = Array.from(container.querySelectorAll<HTMLAnchorElement>('[data-focus-link-for]'))
+    .find(el => el.dataset.focusLinkFor === point.printerId);
+  if (!link) return;
+  const main = container.closest<HTMLElement>('[data-main-content]');
+  if (main) main.scrollTop = point.scrollTop;
+  link.focus({ preventScroll: true });
+  onRestored?.();
+}
+
+function SmallPrinterCardGrid({ printers, mode, renderPrinter, returnPoint, onRestored }: PrinterCardGridProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => restoreHeader(containerRef.current, returnPoint, onRestored), [returnPoint, onRestored, printers]);
   return (
-    <div className={gridClassName(mode)}>
+    <div ref={containerRef} className={gridClassName(mode)}>
       {printers.map((printer, index) => mode === 'compact' ? (
         <div key={printer.id} {...(index === 0 ? { 'data-tour': 'printers-card' } : {})}>
           {renderPrinter(printer)}
@@ -69,6 +89,8 @@ function VirtualizedPrinterCardGrid({
   printers,
   mode,
   activePrinterId,
+  returnPoint,
+  onRestored,
   renderPrinter,
 }: PrinterCardGridProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -249,6 +271,10 @@ function VirtualizedPrinterCardGrid({
       if (focusedPrinterIndex >= 0) {
         indexes.add(Math.floor(focusedPrinterIndex / columnCount));
       }
+      if (returnPoint) {
+        const returning = printers.findIndex(printer => printer.id === returnPoint.printerId);
+        if (returning >= 0) indexes.add(Math.floor(returning / columnCount));
+      }
       return [...indexes].sort((left, right) => left - right);
     },
   });
@@ -270,6 +296,9 @@ function VirtualizedPrinterCardGrid({
   }, [activePrinterId, columnCount, printers, rowVirtualizer, scrollElement]);
 
   const virtualRows = rowVirtualizer.getVirtualItems();
+  useLayoutEffect(() => {
+    if (scrollElement) restoreHeader(containerRef.current, returnPoint, onRestored);
+  }, [returnPoint, onRestored, scrollElement, virtualRows]);
   const renderedItems: ReactNode[] = [];
 
   virtualRows.forEach((virtualRow) => {
@@ -330,9 +359,13 @@ function VirtualizedPrinterCardGrid({
         if (card?.dataset.printerId) setFocusedPrinterId(card.dataset.printerId);
       }}
       onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setFocusedPrinterId(undefined);
-        }
+        // The window or tab losing focus blurs the element without moving focus; keep the pin until focus really leaves.
+        if (!document.hasFocus()) return;
+        const next = event.relatedTarget;
+        // A maximized camera's overlay is portaled out of this subtree; it carries its own printer id.
+        const staysOnPrinter = next instanceof Element
+          && (event.currentTarget.contains(next) || next.closest('[data-pf-camera-overlay][data-printer-id], [data-pf-card-overlay][data-printer-id]') !== null);
+        if (!staysOnPrinter) setFocusedPrinterId(undefined);
       }}
     >
       {renderedItems}

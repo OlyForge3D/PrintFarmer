@@ -3,7 +3,6 @@
 // which will be added to GcodeMetadataExtracted by Lambert in Phase 1.
 
 using Farm.Infrastructure.Services.Gcode;
-using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Moq;
 

@@ -1,12 +1,6 @@
-﻿using System.Collections.Generic;
-using System.Net;
-using System.Net.Http;
-using System.Net.Http.Json;
-using System.Threading.Tasks;
+﻿using System.Net;
 using Farm.Infrastructure.Settings;
 using Farm.Web.Api.Tests;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Modules.Administration.Tests.Controllers;
 

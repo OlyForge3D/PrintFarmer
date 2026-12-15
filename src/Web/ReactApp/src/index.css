@@ -75,6 +75,10 @@
      spellings have already drifted apart once (matrix.css success is #7fff96
      as -fg but #7dffa0 as -text). One name, one value. */
   --color-pf-info-text: var(--pf-info-fg);
+  --color-pf-series-t1: var(--pf-series-t1);
+  --color-pf-series-t2: var(--pf-series-t2);
+  --color-pf-series-t3: var(--pf-series-t3);
+  --color-pf-series-chamber: var(--pf-series-chamber);
   --color-pf-link: var(--pf-link);
   --color-pf-progress-track: var(--pf-progress-track);
   --color-pf-progress-fill: var(--pf-progress-fill);
@@ -212,6 +216,15 @@
 @utility pf-skeleton {
   background: var(--pf-skeleton-bg);
   border-radius: 0.375rem;
+}
+
+/* Out-of-service printer surfaces: a deliberate state, drawn distinct from Offline. */
+@utility pf-card-hatched {
+  background-image: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--pf-text-secondary) 14%, transparent) 0 6px,
+    transparent 6px 12px
+  );
 }
 
 @utility pf-skeleton-alt {

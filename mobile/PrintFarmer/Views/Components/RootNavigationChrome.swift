@@ -8,6 +8,34 @@ enum RootNavigationChrome {
 }
 
 extension View {
+    @MainActor
+    @ViewBuilder
+    func iPadFullScreenSheet<SheetContent: View>(
+        isPresented: Binding<Bool>,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> SheetContent
+    ) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            fullScreenCover(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        } else {
+            sheet(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        }
+    }
+
+    @MainActor
+    @ViewBuilder
+    func iPadFullScreenSheet<Item: Identifiable, SheetContent: View>(
+        item: Binding<Item?>,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping (Item) -> SheetContent
+    ) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            fullScreenCover(item: item, onDismiss: onDismiss, content: content)
+        } else {
+            sheet(item: item, onDismiss: onDismiss, content: content)
+        }
+    }
+
     func rootNavigationChrome(
         for tab: AppTab
     ) -> some View {
@@ -35,7 +63,6 @@ extension View {
 private struct RootNavigationChromeModifier<ScreenActions: View>: ViewModifier {
     @Environment(AppRouter.self) private var router
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let tab: AppTab
     let screenActions: ScreenActions
@@ -72,9 +99,8 @@ private struct RootNavigationChromeModifier<ScreenActions: View>: ViewModifier {
     private var compactHeader: some View {
         HStack(spacing: 12) {
             Text(tab.title)
-                .font(.headline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .font(.title2.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(Color.pfTextPrimary)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("navigation.title")
@@ -83,9 +109,8 @@ private struct RootNavigationChromeModifier<ScreenActions: View>: ViewModifier {
             accountButton
         }
         .padding(.horizontal, 16)
-        .frame(height: 52)
+        .frame(minHeight: 52)
         .background(Color.pfBackground)
-        .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
     }
 
     private var accountButton: some View {

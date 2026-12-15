@@ -7361,6 +7361,9 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("CatalogUpdateKeptValuesJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime>("LastCapabilityUpdate")
                         .HasColumnType("datetime2");
 
@@ -8642,6 +8645,20 @@ namespace Farm.Migrations.SqlServer.Migrations
                         .IsUnique();
 
                     b.ToTable("UserBalances");
+                });
+
+            modelBuilder.Entity("Farm.Infrastructure.Domain.UserPageTourView", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TourId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("UserId", "TourId");
+
+                    b.ToTable("UserPageTourViews");
                 });
 
             modelBuilder.Entity("Farm.Infrastructure.Domain.UserPasskeyCredential", b =>
@@ -10504,6 +10521,17 @@ namespace Farm.Migrations.SqlServer.Migrations
                 });
 
             modelBuilder.Entity("Farm.Infrastructure.Domain.UserBalance", b =>
+                {
+                    b.HasOne("Farm.Infrastructure.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Farm.Infrastructure.Domain.UserPageTourView", b =>
                 {
                     b.HasOne("Farm.Infrastructure.Domain.User", "User")
                         .WithMany()

@@ -1,7 +1,4 @@
 ﻿using System.Data.Common;
-using Farm.Infrastructure.Dtos;
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Domain;
 using Farm.Slicer.Module.Services.SystemInfo;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +6,6 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services;
 

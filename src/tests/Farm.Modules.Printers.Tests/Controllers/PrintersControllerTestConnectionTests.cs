@@ -1,10 +1,6 @@
-﻿using System;
-using System.Net;
-using System.Net.Http;
+﻿using System.Net;
 using System.Security.Claims;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Network;
@@ -12,13 +8,11 @@ using Farm.Infrastructure.Services.Printers;
 using Farm.Modules.Printers.Controllers;
 using Farm.Modules.Printers.Controllers.Requests;
 using Farm.Modules.PrintQueue.Controllers.Responses;
-using FluentAssertions;
 using FluentValidation;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Printers.Tests.Controllers;
 

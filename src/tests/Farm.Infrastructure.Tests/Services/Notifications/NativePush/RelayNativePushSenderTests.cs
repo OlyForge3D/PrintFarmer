@@ -1,12 +1,9 @@
 ﻿using System.Net;
-using System.Net.Http;
 using System.Text.Json;
 using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Notifications.NativePush;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Notifications.NativePush;
 

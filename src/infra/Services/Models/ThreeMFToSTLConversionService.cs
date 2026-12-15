@@ -1,7 +1,5 @@
 ﻿using System.IO.Compression;
-using System.Text.Json;
 using System.Xml;
-using Farm.Infrastructure.Services;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Models;

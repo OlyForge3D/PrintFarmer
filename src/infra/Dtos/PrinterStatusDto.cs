@@ -1,8 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.Diagnostics.CodeAnalysis;
-using System.Text.Json.Serialization;
-using Farm.Infrastructure.Annotations;
-using Farm.Infrastructure.Domain;
+﻿using System.Text.Json.Serialization;
 using Farm.Infrastructure.Services.Printers;
 
 namespace Farm.Infrastructure;
@@ -43,7 +39,10 @@ public record PrinterStatusDto(
     double? LiveZOffsetMm = null,
     string? ActiveExtruderId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? SpeedFactorPercent = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
+    DateTime? LastDisconnectedUtc = null,
+    DateTime? HotendObservedAtUtc = null,
+    DateTime? BedObservedAtUtc = null)
 {
     /// <summary>Unnormalized backend activity evidence for metadata-scan gating.</summary>
     [JsonIgnore]

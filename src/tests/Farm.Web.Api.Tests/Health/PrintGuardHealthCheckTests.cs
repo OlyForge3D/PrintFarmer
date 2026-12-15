@@ -3,7 +3,6 @@ using System.Text.Json;
 using Farm.Infrastructure.Settings;
 using Farm.Web.Api.Health;
 using Farm.Web.Api.Startup;
-using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -212,10 +211,11 @@ public sealed class PrintGuardHealthCheckTests
     [Fact]
     public async Task CheckHealthAsync_ConfigurationBindingFails_ReportsSafeDegradedAvailability()
     {
-        var options = new Mock<IOptionsMonitor<PrintGuardShadowSettings>>();
-        options.Setup(value => value.CurrentValue).Throws(new InvalidOperationException("private configuration details"));
+        using ServiceProvider services = new ServiceCollection()
+            .AddScoped<PrintGuardShadowSettings>(_ => throw new InvalidOperationException("private configuration details"))
+            .BuildServiceProvider();
         var factory = new Mock<IHttpClientFactory>(MockBehavior.Strict);
-        var check = new PrintGuardHealthCheck(options.Object, factory.Object, NullLogger<PrintGuardHealthCheck>.Instance);
+        var check = new PrintGuardHealthCheck(services.GetRequiredService<IServiceScopeFactory>(), factory.Object, NullLogger<PrintGuardHealthCheck>.Instance);
 
         HealthCheckResult result = await check.CheckHealthAsync(new());
 
@@ -377,16 +377,20 @@ public sealed class PrintGuardHealthCheckTests
         public Mock<IHttpClientFactory> Factory { get; } = new();
         public Clock Clock { get; } = new();
         public PrintGuardHealthCheck Check { get; }
+        private readonly ServiceProvider _services;
 
         public Fixture()
         {
-            var options = new Mock<IOptionsMonitor<PrintGuardShadowSettings>>();
-            options.Setup(value => value.CurrentValue).Returns(() => Settings);
+            _services = new ServiceCollection().AddScoped(_ => Settings).BuildServiceProvider();
             Factory.Setup(factory => factory.CreateClient("PrintGuard"))
                 .Returns(() => new HttpClient(Handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan });
-            Check = new(options.Object, Factory.Object, NullLogger<PrintGuardHealthCheck>.Instance, Clock);
+            Check = new(_services.GetRequiredService<IServiceScopeFactory>(), Factory.Object, NullLogger<PrintGuardHealthCheck>.Instance, Clock);
         }
 
-        public void Dispose() => Handler.Dispose();
+        public void Dispose()
+        {
+            _services.Dispose();
+            Handler.Dispose();
+        }
     }
 }

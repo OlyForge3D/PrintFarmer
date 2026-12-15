@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Web.Api.Services;
-using Microsoft.Extensions.Diagnostics.HealthChecks;
+﻿using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace Farm.Web.Api.Health;
 

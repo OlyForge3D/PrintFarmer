@@ -1,5 +1,4 @@
-﻿using System.Reflection;
-using System.Text.Json;
+﻿using System.Text.Json;
 using Farm.Slicer.Module.Contracts.Libraries;
 
 namespace Farm.Slicers.OrcaSlicer.v2_4_0;

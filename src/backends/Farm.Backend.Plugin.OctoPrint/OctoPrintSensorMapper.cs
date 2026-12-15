@@ -6,7 +6,7 @@ namespace Farm.Backend.Plugin.OctoPrint;
 
 internal static class OctoPrintSensorMapper
 {
-    public static IReadOnlyList<PrinterSensorDto> Map(JsonElement temperatures)
+    public static IReadOnlyList<PrinterSensorDto> Map(JsonElement temperatures, DateTime? observedAtUtc)
     {
         List<PrinterSensorDto> sensors = [];
         if (temperatures.ValueKind != JsonValueKind.Object)
@@ -40,10 +40,10 @@ internal static class OctoPrintSensorMapper
             sensors.Add(new PrinterSensorDto(property.Name, property.Name, kind) { Readings = readings });
         }
 
-        return PrinterSensorNormalizer.Normalize(sensors);
+        return PrinterSensorNormalizer.Normalize(PrinterSensorNormalizer.ObserveTemperatures(sensors, observedAtUtc));
     }
 
-    public static IReadOnlyList<PrinterSensorDto> Map(Dictionary<string, object>? temperatures)
+    public static IReadOnlyList<PrinterSensorDto> Map(Dictionary<string, object>? temperatures, DateTime? observedAtUtc = null)
     {
         if (temperatures is null)
         {
@@ -51,6 +51,7 @@ internal static class OctoPrintSensorMapper
         }
 
         // The HTTP client retains each temperature block as raw JSON.
+        DateTime time = observedAtUtc ?? DateTime.UtcNow;
         List<PrinterSensorDto> sensors = [];
         foreach ((string key, object value) in temperatures)
         {
@@ -58,7 +59,7 @@ internal static class OctoPrintSensorMapper
                 ? JsonSerializer.Deserialize<JsonElement>(json)
                 : JsonSerializer.SerializeToElement(value);
             Dictionary<string, JsonElement> entry = new() { [key] = element };
-            sensors.AddRange(Map(JsonSerializer.SerializeToElement(entry)));
+            sensors.AddRange(Map(JsonSerializer.SerializeToElement(entry), time));
         }
 
         return PrinterSensorNormalizer.Normalize(sensors);

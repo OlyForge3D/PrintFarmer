@@ -32,10 +32,20 @@ public sealed class BedClearEvaluationsController(
         }
 
         Printer? printer = await db.Printers.AsNoTracking()
+            .Include(candidate => candidate.CameraLinks)
             .FirstOrDefaultAsync(candidate => candidate.Id == printerId, ct);
         if (printer is null)
         {
             return NotFound();
+        }
+
+        if (printer.CameraLinks.Count == 0)
+        {
+            return Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "No camera attached",
+                detail: "Attach a camera to this printer before capturing bed-clear evidence.",
+                type: BedClearEvaluationReasons.NoCameraAttached);
         }
 
         DateTime now = DateTime.UtcNow;
@@ -64,7 +74,9 @@ public sealed class BedClearEvaluationsController(
 
         var evaluations = await db.BedClearEvaluations
             .AsNoTracking()
-            .Where(evaluation => evaluation.PrinterId == printerId)
+            .Where(evaluation =>
+                evaluation.PrinterId == printerId &&
+                evaluation.ReasonCode != BedClearEvaluationReasons.NoCameraAttached)
             .OrderByDescending(evaluation => evaluation.AcknowledgedAtUtc)
             .Take(100)
             .Select(evaluation => new
@@ -142,7 +154,9 @@ public sealed class BedClearEvaluationsController(
         return Ok(new
         {
             sampleCount = await db.BedClearEvaluations.CountAsync(
-                evaluation => evaluation.PrinterId == printerId,
+                evaluation =>
+                    evaluation.PrinterId == printerId &&
+                    evaluation.ReasonCode != BedClearEvaluationReasons.NoCameraAttached,
                 ct),
             independentlyLabeledCount = labeledCount,
             agreementRate = labeledCount == 0 ? (double?)null : (double)matchingCount / labeledCount,

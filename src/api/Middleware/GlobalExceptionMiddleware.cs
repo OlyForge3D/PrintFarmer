@@ -1,9 +1,7 @@
 ﻿using System.Net;
 using System.Text.Json;
 using Farm.Infrastructure.Logging;
-using Farm.Infrastructure.Telemetry;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Web.Api.Middleware;
 

@@ -1,7 +1,5 @@
 ﻿using Farm.Infrastructure.Services.Notifications;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Notifications;
 

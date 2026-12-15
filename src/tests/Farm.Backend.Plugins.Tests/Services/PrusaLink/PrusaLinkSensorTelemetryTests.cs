@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using System.Reflection;
 using Farm.Backend.Plugin.PrusaLink;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.PrusaLink;
@@ -13,12 +8,10 @@ using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.Spoolman;
-using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Services.PrusaLink;
 
@@ -150,8 +143,9 @@ public class PrusaLinkSensorTelemetryTests : IDisposable
         Guid printerId = Guid.NewGuid();
         SeedCachedPrinter(printerId);
 
-        await RunOneTickAsync(printerId, OnlineStatus(PrusaLinkSensorMapper.Map(PrinterInfo(fanPrint: 0, fanHotend: 4000))));
-        await RunOneTickAsync(printerId, OnlineStatus(PrusaLinkSensorMapper.Map(PrinterInfo(fanPrint: 0, fanHotend: 4000))));
+        var first = OnlineStatus(PrusaLinkSensorMapper.Map(PrinterInfo(fanPrint: 0, fanHotend: 4000)));
+        await RunOneTickAsync(printerId, first);
+        await RunOneTickAsync(printerId, first);
         await RunOneTickAsync(printerId, OnlineStatus(PrusaLinkSensorMapper.Map(PrinterInfo(fanPrint: 2500, fanHotend: 4000))));
 
         List<PrinterStatusUpdate> updates = SignalRUpdates();

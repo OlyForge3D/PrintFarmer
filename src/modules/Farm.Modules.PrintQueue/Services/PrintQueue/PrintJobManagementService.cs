@@ -4,7 +4,6 @@ using System.Data;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Repositories.Queue;
@@ -1608,6 +1607,26 @@ public class PrintJobManagementService(
 
             if (!claimResult.Success || claimResult.Attempt is null)
             {
+                if (claimResult.ErrorCode == "printer_physical_control_in_flight" && _appDbContext is not null)
+                {
+                    var owner = await (
+                        from state in _appDbContext.PrinterDispatchStates.AsNoTracking()
+                        join attempt in _appDbContext.QueueDispatchAttempts.AsNoTracking()
+                            on state.ActiveDispatchAttemptId equals attempt.Id
+                        where state.PrinterId == job.AssignedPrinterId && attempt.PrinterId == state.PrinterId &&
+                              state.PhysicalControlOperation == "start" && state.PhysicalControlCommandId == attempt.Id &&
+                              state.PhysicalControlAttemptId == attempt.Id && state.ActiveJobId == attempt.PrintJobId &&
+                              attempt.PrintJobId.HasValue && attempt.Outcome == DispatchAttemptOutcome.Unknown &&
+                              attempt.RequiresReconciliation
+                        select new { attempt.PrintJobId, AttemptId = attempt.Id })
+                        .SingleOrDefaultAsync(cancellationToken);
+                    if (owner?.PrintJobId is Guid ownerJobId)
+                    {
+                        throw new QueueDispatchReconciliationRequiredException(
+                            ownerJobId, job.AssignedPrinterId.Value, job.AssignedPrinter.Name, owner.AttemptId);
+                    }
+                }
+
                 if (claimResult.CurrentFilamentCheck is not null &&
                     claimResult.CurrentFilamentCheckVersion is { Length: > 0 })
                 {
@@ -4026,7 +4045,7 @@ public class PrintJobManagementService(
         // Moonraker uses "estimated_time" in seconds
         string[] keys = ["estimated_time", "print_time", "EstimatedTime", "printTime"];
 
-        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out object? value)))
+        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out _)))
         {
             object? value = metadata[key];
             double? seconds = value switch
@@ -4063,7 +4082,7 @@ public class PrintJobManagementService(
         // Moonraker uses "filament_total" for total filament in mm
         string[] keys = ["filament_total", "filament_used", "FilamentTotal", "filamentTotal"];
 
-        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out object? value)))
+        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out _)))
         {
             object? value = metadata[key];
             double? mm = value switch
@@ -4458,6 +4477,28 @@ public class PrintJobManagementService(
             {
                 throw new QueueSemanticConflictException(
                     "The persisted active dispatch ownership is inconsistent.");
+            }
+
+            // An indeterminate start without a backend job id can never be closed by history
+            // reconciliation, only by the operator recovery escape hatch. A cancel queued behind
+            // its start barrier would just time out, so tell the caller to recover instead of
+            // persisting a doomed command. With a backend job id, reconciliation can still settle
+            // the start, so the control intent is queued as before.
+            if (operation is "cancel" or "abort" &&
+                attempt.Outcome == DispatchAttemptOutcome.Unknown &&
+                attempt.RequiresReconciliation &&
+                (string.IsNullOrWhiteSpace(attempt.BackendJobId) || attempt.BackendSenderSettledAtUtc is null))
+            {
+                string? printerName = await _appDbContext.Printers
+                    .AsNoTracking()
+                    .Where(printer => printer.Id == attempt.PrinterId)
+                    .Select(printer => printer.Name)
+                    .SingleOrDefaultAsync(cancellationToken);
+                throw new QueueDispatchReconciliationRequiredException(
+                    job.Id,
+                    attempt.PrinterId,
+                    printerName,
+                    attempt.Id);
             }
         }
         else

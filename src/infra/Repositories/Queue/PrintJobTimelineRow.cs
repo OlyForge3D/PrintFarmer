@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Domain;
-
-namespace Farm.Infrastructure.Repositories.Queue;
+﻿namespace Farm.Infrastructure.Repositories.Queue;
 
 /// <summary>
 /// Narrow, untracked timeline input projected from a print job and the names of its related

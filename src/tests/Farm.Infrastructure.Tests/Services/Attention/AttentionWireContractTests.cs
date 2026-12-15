@@ -1,10 +1,6 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 using Farm.Infrastructure.Dtos.Attention;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Attention;
 

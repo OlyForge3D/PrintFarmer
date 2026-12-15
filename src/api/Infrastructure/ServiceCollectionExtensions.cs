@@ -1,17 +1,11 @@
-﻿using System;
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Farm.Backend.Plugin.Core;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Data.Interceptors;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Network;
-using Farm.Infrastructure.Normalization;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.Authentication;
-using Farm.Infrastructure.Services.Catalog;
-using Farm.Infrastructure.Services.Catalog.Caching;
 using Farm.Infrastructure.Services.DataManagement;
 using Farm.Infrastructure.Services.Discovery;
 using Farm.Infrastructure.Services.Email;
@@ -23,9 +17,6 @@ using Farm.Infrastructure.Services.Models;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Quota;
 using Farm.Infrastructure.Services.RateLimiting;
-using Farm.Infrastructure.Services.Security;
-using Farm.Infrastructure.Services.Startup;
-using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Services.Thumbnails;
 using Farm.Infrastructure.Settings;
 using Farm.Infrastructure.Telemetry;
@@ -36,10 +27,6 @@ using Farm.Web.Api.Services.Startup;
 using Farm.Web.Api.Services.StorageManagement;
 using Fido2NetLib;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
-using StackExchange.Redis;
 
 namespace Farm.Web.Api.Infrastructure;
 
@@ -239,6 +226,8 @@ public static class ServiceCollectionExtensions
         _ = services.Configure<Farm.Infrastructure.Settings.BackendTimeoutSettings>(configuration.GetSection(Farm.Infrastructure.Settings.BackendTimeoutSettings.SectionName));
         _ = services.Configure<Farm.Infrastructure.Settings.ObicoSettings>(configuration.GetSection(Farm.Infrastructure.Settings.ObicoSettings.SectionName));
         _ = services.Configure<Farm.Infrastructure.Settings.PrintGuardShadowSettings>(configuration.GetSection(Farm.Infrastructure.Settings.PrintGuardShadowSettings.SectionName));
+        _ = services.AddScoped<PrintGuardConfiguration>();
+        _ = services.AddScoped(sp => sp.GetRequiredService<PrintGuardConfiguration>().Effective());
         RegisterBackendClientPlugins(services, configuration);  // Register backend client plugins FIRST - they register HTTP clients
         RegisterHttpClients(services);
         RegisterPrinterServices(services);  // Then register printer services that depend on HTTP clients
@@ -738,8 +727,10 @@ public static class ServiceCollectionExtensions
         _ = services.AddKeyedScoped<Farm.Infrastructure.Services.FailureDetection.IFailureDetectionProvider>(
             "Obico",
             (sp, _) => sp.GetRequiredService<Farm.Infrastructure.Services.FailureDetection.ObicoFailureDetectionService>());
+        _ = services.AddTransient<Farm.Infrastructure.Services.FailureDetection.PrintGuardEgressHandler>();
         _ = services.AddHttpClient("PrintGuard", client => client.Timeout = Timeout.InfiniteTimeSpan)
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            .AddHttpMessageHandler<Farm.Infrastructure.Services.FailureDetection.PrintGuardEgressHandler>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
         _ = services.AddScoped<Farm.Infrastructure.Services.FailureDetection.PrintGuardFailureDetectionProvider>();
         _ = services.AddScoped<Farm.Infrastructure.Services.FailureDetection.IPrintGuardFailureDetectionProvider>(sp => sp.GetRequiredService<Farm.Infrastructure.Services.FailureDetection.PrintGuardFailureDetectionProvider>());
         _ = services.AddKeyedScoped<Farm.Infrastructure.Services.FailureDetection.IFailureDetectionProvider>(

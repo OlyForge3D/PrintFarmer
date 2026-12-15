@@ -1,11 +1,7 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Dtos;
-using Farm.Infrastructure.Repositories.Tags;
-using Farm.Infrastructure.Repositories.UnitOfWork;
+﻿using Farm.Infrastructure.Repositories.Tags;
 using Farm.Infrastructure.Services.Tags;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services;
 

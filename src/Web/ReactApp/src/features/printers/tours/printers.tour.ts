@@ -30,7 +30,7 @@ export const printersTour: TourStepDefinition[] = [
     popover: {
       title: 'Printer Card Actions',
       description:
-        'Click a card to open the detail sidebar with temperatures, controls, and job info. Use the menu for editing, maintenance, or deletion.',
+        'Select a compact card’s name to open Focus. Fleet takes you back to the same spot. The shield opens detection details, and More actions contains files, history and printer settings.',
     },
   },
 ];

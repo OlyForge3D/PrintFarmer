@@ -1,7 +1,5 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using Farm.Infrastructure.Dtos;
-using FluentAssertions;
 
 namespace Farm.Web.Api.Tests.Integration;
 

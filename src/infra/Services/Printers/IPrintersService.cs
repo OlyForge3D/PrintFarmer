@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Discovery;
+﻿using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Services.Printers;
@@ -295,6 +290,28 @@ public interface IPrintersService
     Task<bool> ApplyModelTemplateAsync(Printer printer, bool forceOverwrite, CancellationToken ct);
 
     /// <summary>
+    /// Fills only null template-managed values, respecting saved keep decisions.
+    /// Existing values, including false, zero and empty collections, require explicit review.
+    /// </summary>
+    /// <param name="printer">Tracked printer with its model, toolheads and service state loaded.</param>
+    /// <returns>True when a missing value was filled; false leaves the entity unchanged.</returns>
+    bool ApplyMissingModelTemplateValues(Printer printer);
+
+    /// <summary>
+    /// Applies or keeps the currently differing catalog values selected by the operator.
+    /// </summary>
+    /// <param name="printer">Tracked printer with its model and toolheads loaded.</param>
+    /// <param name="acceptedFields">Field keys whose template values should be applied.</param>
+    /// <param name="keptFields">Field keys whose current printer values should be retained.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>True when a printer hardware value was changed.</returns>
+    Task<bool> ApplyModelTemplateReviewAsync(
+        Printer printer,
+        IReadOnlyCollection<string> acceptedFields,
+        IReadOnlyCollection<string> keptFields,
+        CancellationToken ct);
+
+    /// <summary>
     /// Resolves a printer hostname to its base URL and IP address.
     /// </summary>
     /// <param name="serverUrl">The server URL or hostname to resolve</param>
@@ -583,6 +600,13 @@ public interface IPrintersService
     /// Callers must validate against the advertised writable descriptors first.
     /// </summary>
     Task<bool> SetSensorValueAsync(Guid id, string sensorId, PrinterSensorQuantity quantity, double value, CancellationToken ct);
+
+    /// <summary>
+    /// Reads the recent temperature history kept by the printer itself through <see cref="ISupportsTemperatureHistory"/>.
+    /// Returns null when the printer does not exist; an empty result when its backend keeps no history
+    /// or the history cannot be read right now.
+    /// </summary>
+    Task<PrinterTemperatureHistoryDto?> GetTemperatureHistoryAsync(Guid id, CancellationToken ct);
 
     /// <summary>Applies a bounded transient relative Z-offset adjustment through a semantic backend capability.</summary>
     Task<bool> AdjustZOffsetAsync(Guid id, decimal offsetMm, CancellationToken ct);

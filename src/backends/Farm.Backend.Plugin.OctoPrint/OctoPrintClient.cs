@@ -1,12 +1,8 @@
 ﻿#pragma warning disable S1006, S1939, CS1066 // Default parameters, interface inheritance, and optional arguments on interface implementations are intentional
 
-using System;
-using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.Moonraker;
 using Farm.Infrastructure.Domain;

@@ -22,4 +22,10 @@ public sealed class AcknowledgeBedClearRequestDto
     /// Dispatch rejects the acknowledgement if the printer has advanced beyond this value.
     /// </summary>
     public long? ExpectedPrinterConfigRevision { get; init; }
+
+    /// <summary>
+    /// Set by auto-dispatch confirmations so a stale enabled status cannot start a job.
+    /// Omit for an explicit manual Start.
+    /// </summary>
+    public bool RequireAutoDispatchEnabled { get; init; }
 }

@@ -6,6 +6,8 @@ import { printJobQueueService, EnqueuePrintJobRequest } from '@/services/printJo
 import { ToolheadSpoolPicker } from '@/features/printers/components/ToolheadSpoolPicker';
 import { usePrinterDetails } from '@/common/hooks/useApi';
 import { GcodeFile, SpoolmanFilament } from '@/types/api';
+import type { DispatchReconciliationRequiredError } from '@/types/api';
+import { DispatchRecoveryDialog } from '@/features/queue/components/DispatchRecoveryDialog';
 import { CheckCircleIcon, PrinterIcon, ClockIcon } from '@/common/components/icons/MdiIcons';
 
 interface Props {
@@ -96,6 +98,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   const [startNowLoading, setStartNowLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successState, setSuccessState] = useState<SuccessState | null>(null);
+  const [recovery, setRecovery] = useState<DispatchReconciliationRequiredError | null>(null);
 
   // Override state: allows user to bypass model matching and see all printers
   const [overrideModelFilter, setOverrideModelFilter] = useState(false);
@@ -223,7 +226,11 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       jobId,
       reviewedRowVersion
     );
-    if (result.kind === 'accepted') return;
+    if (result.kind === 'accepted') return true;
+    if (result.kind === 'conflict' && result.recovery) {
+      setRecovery(result.recovery);
+      return false;
+    }
     if (result.kind === 'reconciliation') {
       throw new Error(
         result.dispatch.errorDetail ??
@@ -254,13 +261,13 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       );
     }
 
-    await executeReviewedDispatch(jobId, reviewedRowVersion);
+    const started = await executeReviewedDispatch(jobId, reviewedRowVersion);
     setSuccessState({
       jobId,
       reviewedRowVersion,
       printerName,
       isStarting: false,
-      isStarted: true,
+      isStarted: started,
     });
   };
 
@@ -322,6 +329,19 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   // When override is active, effectivePrinters contains all printers (no model filter).
 
   if (!isOpen) return null;
+  if (recovery) {
+    return (
+      <DispatchRecoveryDialog
+        isOpen
+        printerId={recovery.printerId}
+        printerName={recovery.printerName}
+        jobId={recovery.jobId}
+        dispatchAttemptId={recovery.dispatchAttemptId}
+        blockedJobName={successState && recovery.jobId !== successState.jobId ? file.name || 'The selected job' : undefined}
+        onClose={() => setRecovery(null)}
+      />
+    );
+  }
 
   // Use effectivePrinters for availability checks (respects override mode)
   const noPrintersAvailable = effectivePrinters.length === 0;

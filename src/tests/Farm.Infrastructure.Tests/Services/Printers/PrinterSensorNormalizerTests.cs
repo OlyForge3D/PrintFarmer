@@ -1,6 +1,5 @@
 ﻿using System.Text.Json;
 using Farm.Infrastructure.Services.Printers;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Printers;
 

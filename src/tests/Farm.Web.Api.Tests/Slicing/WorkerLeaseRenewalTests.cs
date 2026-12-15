@@ -1,17 +1,13 @@
 ﻿using System.Globalization;
 using System.Net;
-using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Tasks;
 using Farm.Slicer.Module.Contracts;
 using Farm.Slicer.Module.Models;
 using Farm.Slicer.Worker.Core;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Slicing;
 

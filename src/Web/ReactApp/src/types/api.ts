@@ -354,7 +354,7 @@ export interface PrinterMetadata {
   printGuardEnabled?: boolean;
   /** Whether this printer inherits dispatch settings from its model. */
   useModelDispatchDefaults?: boolean;
-  /** True when the printer's linked catalog model has been updated since the last template sync. */
+  /** True when at least one stored printer value differs from its linked catalog model and has not been kept. */
   hasCatalogUpdate?: boolean;
   /** Manufacturer ID (foreign key) */
   manufacturerId?: string;
@@ -514,8 +514,32 @@ export interface PrinterSensor {
   readings: PrinterSensorReading[];
   /** False when the backend no longer reports the sensor (stale or disconnected). */
   available: boolean;
+  /** Source observation time of Temperature when that reading is present. */
   lastUpdated?: string | null;
   writable?: PrinterSensorWritable[];
+}
+
+/** Stored history of one nozzle, bed or chamber sensor (`GET /api/printers/{id}/temperature-history`). */
+export interface PrinterTemperatureHistorySeries {
+  /** Backend key matching the live `PrinterSensor.id`. */
+  sensorId: string;
+  displayName: string;
+  kind: PrinterSensorKind;
+  /** Measured °C, oldest first; null where the printer recorded no value. */
+  temperatures: (number | null)[];
+  /** Target °C aligned with `temperatures`; empty when the sensor has no target. */
+  targets: (number | null)[];
+}
+
+/**
+ * Recent temperature history the printer itself keeps. Series are right-aligned on
+ * `latestSampleAtUtc`; sample `i` of `n` was taken at
+ * `latestSampleAtUtc - (n - 1 - i) * sampleIntervalMilliseconds`.
+ */
+export interface PrinterTemperatureHistory {
+  latestSampleAtUtc: string | null;
+  sampleIntervalMilliseconds: number;
+  series: PrinterTemperatureHistorySeries[];
 }
 
 /** Body of `POST /api/printers/{id}/sensors/{sensorId}`. */
@@ -534,6 +558,9 @@ export interface PrinterTemperatures {
   hotendTemp?: number;
   /** Current bed temperature */
   bedTemp?: number;
+  /** Observation times for the corresponding measured value, not the status frame. */
+  hotendObservedAtUtc?: string | null;
+  bedObservedAtUtc?: string | null;
   /** Target hotend temperature */
   hotendTarget?: number;
   /** Target bed temperature */
@@ -704,6 +731,10 @@ export interface Printer extends
   PrinterJobInfo {
   /** Client-side alias only; API responses report reachability through isOnline. */
   isReachable?: boolean;
+  /** Client-only: run-boundary revision when this printer read began, before React Query sharing. */
+  clientJobReadRevision?: number;
+  /** Last disconnect observed by the printer's backend; null when unknown on the fleet list. */
+  lastDisconnectedUtc?: string | null;
   motionType?: MotionType;
   homedAxes?: string;
 }
@@ -815,6 +846,26 @@ export interface PrinterSummary {
   hasCatalogUpdate: boolean;
   /** Catalog model revision; absent on older servers, so unknown updates must not be persistently hidden. */
   catalogUpdateRevision?: string | null;
+}
+
+export interface PrinterModelTemplateDifference {
+  field: string;
+  label: string;
+  currentValue: unknown;
+  templateValue: unknown;
+  currentDisplayValue?: string | null;
+  templateDisplayValue?: string | null;
+}
+
+export interface PrinterModelTemplateReview {
+  printerId: string;
+  printerName: string;
+  modelName: string;
+  rowVersion: string | null;
+  modelUpdatedAt: string;
+  reviewFingerprint: string;
+  canManage: boolean;
+  differences: PrinterModelTemplateDifference[];
 }
 
 /**
@@ -955,6 +1006,8 @@ export interface PrinterStatus extends
   PrinterJobInfo {
   /** Printer ID for correlation */
   id: string;
+  /** Observed disconnect for this offline snapshot; absent if the backend cannot establish it. */
+  lastDisconnectedUtc?: string | null;
   safetyTelemetry?: {
     homedAxes?: {
       value?: string[] | null;
@@ -970,6 +1023,8 @@ export interface PrinterStatus extends
  * Extends PrinterStatus with additional fields sent during live updates.
  */
 export interface PrinterStatusUpdate extends PrinterStatus {
+  /** Only a backend broadcast sets this. Cache replies may use the same event name. */
+  isBackendUpdate?: boolean;
   /** Axes that have been homed (e.g., "xyz") */
   homedAxes?: string;
   /** MMU/ERCF status if detected */
@@ -1775,7 +1830,7 @@ export interface PrinterDetails {
   wattage?: number;
   /** Per-printer machine hourly rate override for cost tracking. */
   machineHourlyRate?: number;
-  /** True when the printer's linked catalog model has been updated since the last template sync. */
+  /** True when at least one stored printer value differs from its linked catalog model and has not been kept. */
   hasCatalogUpdate?: boolean;
   /** Whether this printer inherits dispatch settings from its model. */
   useModelDispatchDefaults?: boolean;
@@ -3139,6 +3194,8 @@ export type DispatchClientResult =
       detail?: string;
       /** Telemetry state observed by the backend when a telemetry gate denied dispatch. */
       observedPrinterState?: string;
+      /** The previous job holding this printer, never the job that just failed to start. */
+      recovery?: DispatchReconciliationRequiredError;
       job?: QueuedPrintJobDto;
     };
 
@@ -3356,6 +3413,8 @@ export interface CameraDto {
   id: string;
   name: string;
   description?: string;
+  streamConfigured: boolean;
+  snapshotConfigured: boolean;
   streamUrl?: string;
   snapshotUrl?: string;
   accessMode?: CameraAccessMode;
@@ -4237,6 +4296,50 @@ export interface WebhookDelivery {
   attempt: number;
   durationMs?: number;
   createdAt: string;
+}
+
+// ── Dispatch recovery (indeterminate pre-start claims) ─────────
+
+/** GET /api/dispatch/{printerId}/reconciliation resource. */
+export interface DispatchReconciliation {
+  printerId: string;
+  printerName?: string | null;
+  hasIndeterminateClaim: boolean;
+  jobId?: string | null;
+  jobName?: string | null;
+  canMarkFinished?: boolean;
+  dispatchAttemptId?: string | null;
+  claimRevision?: number | null;
+  claimAgeSeconds?: number | null;
+  escalationLevel?: string | null;
+  senderSettled?: boolean | null;
+  recoveryPermission: boolean;
+}
+
+/** GET reconciliation resource plus the state ETag required by recover. */
+export interface DispatchReconciliationSnapshot {
+  reconciliation: DispatchReconciliation;
+  etag: string;
+}
+
+export interface DispatchRecoveryRequest {
+  dispatchAttemptId: string;
+  claimRevision: number;
+  physicalCheckConfirmed: boolean;
+  senderIsolationConfirmed?: boolean;
+  completedPrintConfirmed?: boolean;
+  note?: string;
+  clientReportedAtUtc?: string;
+}
+
+/** 409 body returned by job cancel/abort while a dispatch claim awaits reconciliation. */
+export interface DispatchReconciliationRequiredError {
+  error: 'dispatch_reconciliation_required';
+  detail: string;
+  jobId: string;
+  printerId: string;
+  printerName: string | null;
+  dispatchAttemptId: string;
 }
 
 // ── Auto-Dispatch ──────────────────────────────────────────────

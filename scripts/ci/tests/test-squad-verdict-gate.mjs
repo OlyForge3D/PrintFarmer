@@ -2198,7 +2198,12 @@ test('workflow keeps its default-branch, SHA-binding and least-privilege control
   assert.doesNotMatch(workflow, /(?:actions|checks|packages|id-token): write/);
   // A pull_request (head-ref) trigger would let a PR rewrite its own gate.
   assert.doesNotMatch(workflow, /^\s{2}pull_request:$/m);
-  assert.match(workflow, /^\s{2}pull_request_target:$/m);
+  // pull_request_target never started (issue #4039) and was removed; the gate
+  // re-evaluates only on PR comments, reviews and manual dispatch.
+  assert.doesNotMatch(workflow, /^\s{2}pull_request_target:$/m);
+  assert.match(workflow, /^\s{2}issue_comment:$/m);
+  assert.match(workflow, /^\s{2}pull_request_review:$/m);
+  assert.match(workflow, /^\s{2}workflow_dispatch:$/m);
   assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /squad-verdict-gate\.mjs/);
@@ -2381,15 +2386,16 @@ test('the scoping workflow wiring stays intact', async () => {
   assert.match(workflow, /gate\.hasSquadScopeLabel\(pull\.labels \?\? \[\]\)/);
   assert.match(workflow, /squadLabeled: false/);
   assert.match(workflow, /squadLabeled: true/);
-  // The label changes scope, so the status must re-evaluate when it moves.
-  assert.match(workflow, /- labeled/);
-  assert.match(workflow, /- unlabeled/);
+  // The label changes scope. With no pull_request_target trigger (issue
+  // #4039), a label move is re-evaluated by the next comment or review, or by
+  // a manual dispatch naming the PR.
+  assert.match(workflow, /^\s{2}workflow_dispatch:\s+inputs:\s+pr_number:/m);
+  assert.match(workflow, /\|\| inputs\.pr_number/);
 
   // Labelling lives in THIS workflow, guarded by canAutoScope, and needs write
   // access to do it. A separate labelling workflow is not a valid refactor: the
   // default GITHUB_TOKEN does not start new workflow runs, so its `labeled`
-  // event would never re-trigger the evaluation that depends on it, and the two
-  // workflows would race on `opened`.
+  // event would never re-trigger the evaluation that depends on it.
   assert.match(workflow, /gate\.canAutoScope\(/);
   assert.match(workflow, /issues\.addLabels/);
   assert.match(workflow, /pull-requests: write/);
@@ -2397,8 +2403,7 @@ test('the scoping workflow wiring stays intact', async () => {
 
   // Labelling must not migrate back out into a dedicated workflow: the default
   // GITHUB_TOKEN does not start new workflow runs, so a separate labeller's
-  // `labeled` event would never re-trigger the evaluation that depends on it,
-  // and the two would race on `opened`.
+  // `labeled` event would never re-trigger the evaluation that depends on it.
   //
   // The primary guard keys on CAPABILITY, not on call sites. Scoped precisely:
   // a workflow cannot write a label using GITHUB_TOKEN by ANY mechanism —

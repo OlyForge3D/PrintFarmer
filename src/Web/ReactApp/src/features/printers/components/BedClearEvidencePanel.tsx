@@ -190,7 +190,7 @@ export function BedClearEvidencePanel({ printerId }: BedClearEvidencePanelProps)
   return (
     <section className="space-y-3 rounded-md border border-pf-border p-3" aria-labelledby={titleId}>
       <div>
-        <h3 id={titleId} className="font-medium text-pf-text-primary">Camera bed-clear detector (shadow mode)</h3>
+        <h2 id={titleId} className="font-medium text-pf-text-primary">Camera bed-clear detector (shadow mode)</h2>
         <p className="text-xs text-pf-text-secondary">
           Samples are captured at acknowledgement without moving the printer. Detector output never changes dispatch.
           A different operator must label each image; only usable, independently labeled Clear samples become references.

@@ -1,13 +1,12 @@
 ﻿using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PartsInventory;
 using Farm.Infrastructure.Dtos.PrintQueue;
-using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Security;
+using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Idempotency;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.OperatorFeatures;
@@ -24,7 +23,6 @@ using Farm.Web.Api.Infrastructure.PartsInventory;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.PrintQueue.Controllers;
 
@@ -594,6 +592,17 @@ public class JobQueueController(
                 dispatchStateETag = rev.CurrentDispatchStateRowVersion is null
                     ? null
                     : Convert.ToBase64String(rev.CurrentDispatchStateRowVersion),
+            }),
+
+        QueueDispatchReconciliationRequiredException reconcile => Conflict(
+            new
+            {
+                error = QueueDispatchReconciliationRequiredException.ErrorCode,
+                detail = reconcile.Message,
+                jobId = reconcile.JobId,
+                printerId = reconcile.PrinterId,
+                printerName = reconcile.PrinterName,
+                dispatchAttemptId = reconcile.DispatchAttemptId,
             }),
 
         QueueSemanticConflictException sem => Conflict(
@@ -1277,7 +1286,7 @@ public class JobQueueController(
             });
         }
 
-        if (!PrintFarmerPermissions.TryGetUserId(User, out Guid userId))
+        if (!PrintFarmerPermissions.TryGetUserId(User, out _))
         {
             logger.LogWarning("AcknowledgeBedClear denied: unable to resolve user identity.");
             return StatusCode(
@@ -1294,7 +1303,8 @@ public class JobQueueController(
             IdempotencyKey: idempotencyKey,
             IfMatchDispatchState: ifMatchDispatchBytes,
             ExpectedPrinterConfigRevision: request.ExpectedPrinterConfigRevision,
-            IfMatchJob: ifMatchJobBytes);
+            IfMatchJob: ifMatchJobBytes,
+            RequireAutoDispatchEnabled: request.RequireAutoDispatchEnabled);
 
         try
         {
@@ -1317,6 +1327,9 @@ public class JobQueueController(
 
                 BedClearAckOutcome.PrinterBusy => Conflict(
                     new { error = "printer_busy", detail = result.ErrorDetail }),
+
+                BedClearAckOutcome.AutoDispatchDisabled => Conflict(
+                    new { error = AutoDispatchDisabledException.ErrorCode, detail = result.ErrorDetail }),
 
                 BedClearAckOutcome.JobNotDispatchable => Conflict(
                     new { error = "job_not_dispatchable", detail = result.ErrorDetail }),

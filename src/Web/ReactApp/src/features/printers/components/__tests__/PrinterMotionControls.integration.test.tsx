@@ -439,9 +439,15 @@ describe.each<Surface>(["detail", "sidebar"])(
       for (const field of screen.getAllByRole('spinbutton', { name: /absolute target/ })) expect(field).toBeDisabled();
     });
 
-    it('disables Home and motion when the printer does not expose a movement endpoint', () => {
+    it.each(['Guided', 'Expert'] as const)('disables unsupported motion without card warning copy in %s mode', mode => {
+      accountMode = mode;
       render(<Controls surface={surface} movement={false} overrides={{ backend: PrinterBackend.PrusaLink }} />);
-      expect(screen.getByText("Remote Home and jog controls are not supported by this printer's API. Use the printer's physical controls.")).toBeVisible();
+      const warning = screen.queryByText("Remote Home and jog controls are not supported by this printer's API. Use the printer's physical controls.");
+      if (surface === 'detail') {
+        expect(warning).not.toBeInTheDocument();
+      } else {
+        expect(warning).toBeVisible();
+      }
       for (const button of screen.getAllByRole('button', { name: /Home all axes|Home X\/Y|Home Z|Jog [XYZ]/ })) {
         expect(button).toBeDisabled();
         fireEvent.click(button);
@@ -456,7 +462,8 @@ describe.each<Surface>(["detail", "sidebar"])(
         movementSupportStatus="Unknown"
         overrides={{ backend: PrinterBackend.PrusaLink }}
       />);
-      expect(screen.getByText("PrintFarmer could not confirm remote Home and jog support. Check the printer connection and credentials. Use the printer's physical controls while remote motion is unavailable.")).toBeVisible();
+      expect(screen.getByRole('status')).toHaveTextContent("Remote motion unavailable. Check the printer connection and credentials, or use the printer's physical controls.");
+      expect(screen.getByRole('button', { name: 'Why remote motion is unavailable' })).toHaveAccessibleDescription("PrintFarmer could not confirm remote Home and jog support.");
       for (const button of screen.getAllByRole('button', { name: /Home all axes|Home X\/Y|Home Z|Jog [XYZ]/ })) {
         expect(button).toBeDisabled();
         fireEvent.click(button);

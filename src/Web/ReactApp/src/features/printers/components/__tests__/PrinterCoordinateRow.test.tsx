@@ -62,7 +62,7 @@ describe('shared coordinate entry', () => {
     fireEvent.keyDown(field, { key: 'Enter' });
     fireEvent.blur(field);
     expect(onMoveTo).toHaveBeenCalledExactlyOnceWith({ x: 12.5 });
-    for (const control of [...screen.getAllByRole('spinbutton'), ...screen.getAllByRole('button')]) expect(control).toBeDisabled();
+    for (const control of [...screen.getAllByRole('spinbutton'), ...screen.getAllByRole('button').filter(b => b !== screen.getByRole('button', { name: 'Coordinate movement help' }))]) expect(control).toBeDisabled();
     await act(async () => resolve());
     expect(input()).toBeEnabled();
     fireEvent.blur(input());
@@ -130,7 +130,20 @@ describe('shared coordinate entry', () => {
   it.each(['disabled', 'permission'] as const)('blocks both modes and fields when %s', gate => {
     allowed = gate !== 'permission';
     render(<Entry disabled={gate === 'disabled'} onMoveTo={vi.fn()} />);
-    for (const control of [...screen.getAllByRole('spinbutton'), ...screen.getAllByRole('button')]) expect(control).toBeDisabled();
+    const help = screen.getByRole('button', { name: 'Coordinate movement help' });
+    expect(help).toBeEnabled();
+    for (const control of [...screen.getAllByRole('spinbutton'), ...screen.getAllByRole('button').filter(b => b !== help)]) expect(control).toBeDisabled();
+  });
+
+  it('cancels a draft when focus moves to the coordinate help button', async () => {
+    const onMove = vi.fn();
+    const user = userEvent.setup();
+    render(<Entry onMoveTo={vi.fn()} onMove={onMove} />);
+    await user.click(screen.getByRole('button', { name: 'Relative' }));
+    await user.click(input('X', false)); await user.type(input('X', false), '5');
+    await user.click(screen.getByRole('button', { name: 'Coordinate movement help' }));
+    expect(onMove).not.toHaveBeenCalled();
+    expect(input('X', false)).toHaveValue(null);
   });
 
   it.each(['yz', '', undefined, 'unknown'])('does not send an edited axis after losing its homing evidence (%s)', homedAxes => {
@@ -168,13 +181,27 @@ describe('shared coordinate entry', () => {
   it('hides the homing hint in Expert while keeping unhomed coordinates disabled', () => {
     accountMode = 'Expert';
     render(<Entry homedAxes="xy" onMoveTo={vi.fn()} />);
-    expect(screen.queryByText('Movement requires the printer to report the selected axis as homed.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Movement requires the printer/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not homed/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Coordinate movement help' })).not.toBeInTheDocument();
     expect(input('Z')).toBeDisabled();
   });
 
-  it('shows the homing hint in Guided when an axis is unhomed', () => {
+  it('moves Guided coordinate and homing help into the info tooltip', () => {
     render(<Entry homedAxes="xy" onMoveTo={vi.fn()} />);
-    expect(screen.getByText('Movement requires the printer to report the selected axis as homed.')).toBeVisible();
+    const help = screen.getByRole('button', { name: 'Coordinate movement help' });
+    expect(help).toHaveAccessibleDescription(/Absolute: move the edited axis to its target \(mm\)\. Tab or Enter sends one move\. Movement requires the printer to report the selected axis as homed\./);
+    expect(screen.getByRole('tooltip', { hidden: true })).toHaveClass('hidden');
+    expect(input('X')).not.toHaveAttribute('aria-describedby');
     expect(input('Z')).toBeDisabled();
+    expect(screen.getByText('Not homed: Z')).toBeVisible();
+  });
+
+  it('describes only the invalid coordinate input with the validation error', () => {
+    render(<Entry onMoveTo={vi.fn()} />);
+    enter('4'); enter(''); fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(input('X')).toHaveAccessibleDescription(/Enter a finite number for X/);
+    expect(input('Y')).not.toHaveAttribute('aria-describedby');
+    expect(input('Z')).not.toHaveAttribute('aria-describedby');
   });
 });

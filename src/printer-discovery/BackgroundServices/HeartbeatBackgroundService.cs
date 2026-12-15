@@ -1,6 +1,4 @@
-﻿using System.Net.Http.Json;
-
-namespace PrinterDiscovery.BackgroundServices;
+﻿namespace PrinterDiscovery.BackgroundServices;
 
 /// <summary>
 /// Background service that sends periodic heartbeats to the API

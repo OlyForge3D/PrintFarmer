@@ -152,6 +152,10 @@ final class PrinterDetailViewModel {
     }
     var isViewActive = true {
         didSet {
+            #if DEBUG
+            UITestSheetLifecycleProbe.set("printer-active", value: isViewActive ? 2 : 1)
+            if !isViewActive { UITestSheetLifecycleProbe.increment("printer-deactivations") }
+            #endif
             // Monotonic action-lifecycle epoch (issue #2522, Hicks review
             // finding 24): bumped on EVERY activation-state transition, not
             // only deactivation. A boolean-only `isViewActive` check has an
@@ -196,6 +200,7 @@ final class PrinterDetailViewModel {
     // MARK: - F7 Printer Detail v2 (issue #712)
     /// F6 toolhead/slot roster for this printer (`GET /api/printers/{id}/details`).
     var toolheads: [Toolhead] = []
+    private(set) var hasHeatedBed: Bool?
     /// Next jobs explicitly assigned to this printer (current + queued), capped
     /// downstream to three for the operator queue section.
     var assignedQueue: [QueuedPrintJobResponse] = []
@@ -273,6 +278,7 @@ final class PrinterDetailViewModel {
     @ObservationIgnored private var canonicalPassHasRecoveryDemand = false
     @ObservationIgnored private var canonicalPendingRecoveryDemand = false
     @ObservationIgnored private var liveSensorUpdateRevision: UInt64 = 0
+    @ObservationIgnored private var thermalsDuringLoad = ThermalUpdates()
     @ObservationIgnored private var liveConnectivityRevision: UInt64 = 0
     /// Bumped only by SignalR updates that actually report `state`; a nil-state
     /// update must never let cached or older state override a REST read (#3507).
@@ -550,6 +556,8 @@ final class PrinterDetailViewModel {
 
     private func applyLiveUpdate(_ update: PrinterStatusUpdate) {
         guard isViewActive else { return }
+        if canonicalLoadTask != nil { thermalsDuringLoad.record(update) }
+        let completeThermals = printer?.backend == .moonraker && update.sensors != nil
         if update.sensors != nil {
             liveSensorUpdateRevision &+= 1
         }
@@ -579,7 +587,7 @@ final class PrinterDetailViewModel {
             // or end must never leave the previous job's image attached.
             p.currentJobThumbnailUrl = currentJobThumbnail
             if let cam = update.cameraStreamUrl { p.cameraStreamUrl = cam }
-            if p.backend == .moonraker && update.sensors != nil {
+            if completeThermals {
                 // Moonraker sensor events carry a complete thermal snapshot; null clears stale values.
                 p.activeExtruderId = update.activeExtruderId
                 p.hotendTemp = update.hotendTemp
@@ -654,10 +662,10 @@ final class PrinterDetailViewModel {
             x: update.x ?? previousStatusDetail?.x,
             y: update.y ?? previousStatusDetail?.y,
             z: update.z ?? previousStatusDetail?.z,
-            hotendTemp: update.hotendTemp ?? previousStatusDetail?.hotendTemp,
-            bedTemp: update.bedTemp ?? previousStatusDetail?.bedTemp,
-            hotendTarget: update.hotendTarget ?? previousStatusDetail?.hotendTarget,
-            bedTarget: update.bedTarget ?? previousStatusDetail?.bedTarget,
+            hotendTemp: completeThermals ? update.hotendTemp : update.hotendTemp ?? previousStatusDetail?.hotendTemp,
+            bedTemp: completeThermals ? update.bedTemp : update.bedTemp ?? previousStatusDetail?.bedTemp,
+            hotendTarget: completeThermals ? update.hotendTarget : update.hotendTarget ?? previousStatusDetail?.hotendTarget,
+            bedTarget: completeThermals ? update.bedTarget : update.bedTarget ?? previousStatusDetail?.bedTarget,
             homedAxes: update.homedAxes ?? previousStatusDetail?.homedAxes,
             spoolInfo: update.spoolInfo ?? previousStatusDetail?.spoolInfo,
             mmuStatus: update.mmuStatus ?? previousStatusDetail?.mmuStatus,
@@ -1210,6 +1218,7 @@ final class PrinterDetailViewModel {
         ) else {
             return
         }
+        thermalsDuringLoad = ThermalUpdates()
         let input = CanonicalLoadInput(
             printerId: printerId,
             printerService: printerService,
@@ -1222,7 +1231,6 @@ final class PrinterDetailViewModel {
             snapshotData: snapshotData,
             activeAlerts: activeAlerts,
             failureDetectionStatus: failureDetectionStatus,
-            toolheads: toolheads,
             assignedQueue: assignedQueue,
             printerStatistics: printerStatistics,
             upcomingMaintenance: upcomingMaintenance,
@@ -1460,7 +1468,7 @@ final class PrinterDetailViewModel {
                     && previewMode == .mjpegStream,
                 activeAlerts: loadedAlerts,
                 failureDetectionStatus: loadedFailureStatus,
-                toolheads: operatorSnapshot.toolheads ?? input.toolheads,
+                details: operatorSnapshot.details,
                 assignedQueue: operatorSnapshot.assignedQueue ?? input.assignedQueue,
                 printerStatistics: operatorSnapshot.printerStatistics ?? input.printerStatistics,
                 upcomingMaintenance: operatorSnapshot.upcomingMaintenance ?? input.upcomingMaintenance,
@@ -1475,8 +1483,10 @@ final class PrinterDetailViewModel {
         _ snapshot: CanonicalSnapshot,
         includesAuthoritativeSnapshot: Bool
     ) {
-        printer = snapshot.printer
-        statusDetail = snapshot.statusDetail
+        var merged = snapshot.printer
+        thermalsDuringLoad.apply(to: &merged)
+        printer = merged
+        statusDetail = snapshot.statusDetail.map { thermalsDuringLoad.merging($0, backend: merged.backend) }
         currentJob = snapshot.currentJob
         if includesAuthoritativeSnapshot {
             snapshotData = snapshot.snapshotData
@@ -1489,7 +1499,7 @@ final class PrinterDetailViewModel {
         showLivestream = snapshot.showLivestream
         activeAlerts = snapshot.activeAlerts
         failureDetectionStatus = snapshot.failureDetectionStatus
-        toolheads = snapshot.toolheads
+        if let details = snapshot.details { applyPrinterDetails(details) }
         assignedQueue = snapshot.assignedQueue
         printerStatistics = snapshot.printerStatistics
         upcomingMaintenance = snapshot.upcomingMaintenance
@@ -1523,6 +1533,7 @@ final class PrinterDetailViewModel {
                 loaded.sensors = liveSensors
             }
             applyLiveConnectivity(to: &loaded, since: authority)
+            thermalsDuringLoad.apply(to: &loaded)
             printer = loaded
             detailSource = .partial
         case .status(var detail):
@@ -1530,6 +1541,7 @@ final class PrinterDetailViewModel {
             if liveSensorsChanged {
                 detail.sensors = current.sensors
             }
+            detail = thermalsDuringLoad.merging(detail, backend: current.backend)
             var applied = Self.applying(detail, to: current)
             applyLiveConnectivity(to: &applied, since: authority)
             printer = applied
@@ -1828,7 +1840,7 @@ final class PrinterDetailViewModel {
         maintenanceService: (any MaintenanceServiceProtocol)?,
         logger: Logger
     ) async -> OperatorSnapshot {
-        async let toolheadsTask = fetchCanonicalToolheads(
+        async let detailsTask = fetchCanonicalDetails(
             using: printerService,
             printerId: printerId,
             logger: logger
@@ -1848,14 +1860,14 @@ final class PrinterDetailViewModel {
             printerId: printerId,
             logger: logger
         )
-        let (loadedToolheads, loadedQueue, loadedMaintenance, loadedHistory) = await (
-            toolheadsTask,
+        let (details, loadedQueue, loadedMaintenance, loadedHistory) = await (
+            detailsTask,
             queueTask,
             maintenanceTask,
             historyTask
         )
         return OperatorSnapshot(
-            toolheads: loadedToolheads,
+            details: details,
             assignedQueue: loadedQueue,
             printerStatistics: loadedMaintenance.statistics,
             upcomingMaintenance: loadedMaintenance.upcoming,
@@ -1863,15 +1875,15 @@ final class PrinterDetailViewModel {
         )
     }
 
-    nonisolated private static func fetchCanonicalToolheads(
+    nonisolated private static func fetchCanonicalDetails(
         using service: any PrinterServiceProtocol,
         printerId: UUID,
         logger: Logger
-    ) async -> [Toolhead]? {
+    ) async -> PrinterDetails? {
         do {
-            return try await service.getDetails(id: printerId).toolheads
+            return try await service.getDetails(id: printerId)
         } catch {
-            logger.warning("Failed to load toolheads: \(error.localizedDescription)")
+            logger.warning("Failed to load printer details: \(error.localizedDescription)")
             return nil
         }
     }
@@ -1985,6 +1997,55 @@ final class PrinterDetailViewModel {
         }
     }
 
+    /// Only overlay fields SignalR supplied during this REST pass. Moonraker
+    /// sensor snapshots can explicitly clear a field, even before the initial
+    /// printer response identifies the backend; sparse events cannot.
+    private struct ThermalUpdates {
+        private struct Field {
+            var value: Double?
+            var clearedBySnapshot = false
+
+            mutating func record(_ reported: Double?, snapshot: Bool) {
+                if let reported {
+                    value = reported
+                    clearedBySnapshot = false
+                } else if snapshot {
+                    clearedBySnapshot = true
+                }
+            }
+
+            func merging(_ rest: Double?, backend: PrinterBackend) -> Double? {
+                backend == .moonraker && clearedBySnapshot ? nil : value ?? rest
+            }
+        }
+
+        private var hotend = Field(), bed = Field(), hotendTarget = Field(), bedTarget = Field()
+
+        mutating func record(_ update: PrinterStatusUpdate) {
+            let snapshot = update.sensors != nil
+            hotend.record(update.hotendTemp, snapshot: snapshot)
+            bed.record(update.bedTemp, snapshot: snapshot)
+            hotendTarget.record(update.hotendTarget, snapshot: snapshot)
+            bedTarget.record(update.bedTarget, snapshot: snapshot)
+        }
+
+        func apply(to printer: inout Printer) {
+            printer.hotendTemp = hotend.merging(printer.hotendTemp, backend: printer.backend)
+            printer.bedTemp = bed.merging(printer.bedTemp, backend: printer.backend)
+            printer.hotendTarget = hotendTarget.merging(printer.hotendTarget, backend: printer.backend)
+            printer.bedTarget = bedTarget.merging(printer.bedTarget, backend: printer.backend)
+        }
+
+        func merging(_ rest: PrinterStatusDetail, backend: PrinterBackend) -> PrinterStatusDetail {
+            var detail = rest
+            detail.hotendTemp = hotend.merging(rest.hotendTemp, backend: backend)
+            detail.bedTemp = bed.merging(rest.bedTemp, backend: backend)
+            detail.hotendTarget = hotendTarget.merging(rest.hotendTarget, backend: backend)
+            detail.bedTarget = bedTarget.merging(rest.bedTarget, backend: backend)
+            return detail
+        }
+    }
+
     private struct CanonicalAuthority {
         let token: UUID
         let lifecycleEpoch: UInt64
@@ -2006,7 +2067,7 @@ final class PrinterDetailViewModel {
         let showLivestream: Bool
         let activeAlerts: [PredictiveAlert]
         let failureDetectionStatus: FailureDetectionPrinterStatus?
-        let toolheads: [Toolhead]
+        let details: PrinterDetails?
         let assignedQueue: [QueuedPrintJobResponse]
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]
@@ -2044,7 +2105,6 @@ final class PrinterDetailViewModel {
         let snapshotData: Data?
         let activeAlerts: [PredictiveAlert]
         let failureDetectionStatus: FailureDetectionPrinterStatus?
-        let toolheads: [Toolhead]
         let assignedQueue: [QueuedPrintJobResponse]
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]
@@ -2054,7 +2114,7 @@ final class PrinterDetailViewModel {
     }
 
     private struct OperatorSnapshot {
-        let toolheads: [Toolhead]?
+        let details: PrinterDetails?
         let assignedQueue: [QueuedPrintJobResponse]?
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]?
@@ -2161,23 +2221,24 @@ final class PrinterDetailViewModel {
     func loadOperatorSections() async {
         guard isViewActive else { return }
 
-        async let toolheadsResult = loadToolheads()
+        async let detailsResult = loadPrinterDetails()
         async let queueResult = loadAssignedQueue()
         async let statsResult = loadMaintenance()
         async let historyResult = loadHistory()
 
-        _ = await (toolheadsResult, queueResult, statsResult, historyResult)
+        _ = await (detailsResult, queueResult, statsResult, historyResult)
     }
 
-    private func loadToolheads() async {
-        guard let printerService else { return }
-        do {
-            let details = try await printerService.getDetails(id: printerId)
-            guard isViewActive else { return }
-            toolheads = details.toolheads
-        } catch {
-            logger.warning("Failed to load toolheads: \(error.localizedDescription)")
-        }
+    private func loadPrinterDetails() async {
+        guard let printerService,
+              let details = await Self.fetchCanonicalDetails(using: printerService, printerId: printerId, logger: logger),
+              isViewActive, !Task.isCancelled else { return }
+        applyPrinterDetails(details)
+    }
+
+    private func applyPrinterDetails(_ details: PrinterDetails) {
+        toolheads = details.toolheads
+        hasHeatedBed = details.capabilities?.hasHeatedBed
     }
 
     private func loadAssignedQueue() async {
@@ -2880,7 +2941,8 @@ final class PrinterDetailViewModel {
     /// Relative current-job media endpoint; never expose the printer's internal
     /// thumbnail URL to the client or load it without session authentication.
     var currentJobThumbnailUrl: String? {
-        guard let path = printer?.currentJobThumbnailUrl,
+        guard isPrinting || isPaused,
+              let path = printer?.currentJobThumbnailUrl,
               !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return path
     }
