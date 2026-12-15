@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { runBaseline, serializeBaseline } from '../baseline-ui-design.mjs';
-import { allowancePath, baselinePath, approveBaseline, evaluateCountCeiling,
+import { allowancePath, assertReachableProvenance, baselinePath, approveBaseline, evaluateCountCeiling,
   findingCounts, runCountRatchet, validateAllowance } from '../ui-count-ratchet.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -152,6 +152,30 @@ test('committed repository baseline and allowance match their pinned tooling', (
   const result = runCountRatchet({ root, trustedBase: head, head });
   assert.equal(result.status, 'pass');
   assert.equal(result.baselineSha256, policy.baselineSha256);
+
+  // development is squash-merged: a pin introduced on a PR branch is orphaned after merge,
+  // so on PRs into development the pin must already be on the base branch.
+  if (process.env.GITHUB_BASE_REF === 'development') {
+    const base = git(['rev-parse', '--verify', 'refs/remotes/origin/development^{commit}']).trim();
+    assert.doesNotThrow(() => assertReachableProvenance(root, baseline, base),
+      'baseline inspectedCommit must already be on development (refresh it after the PR merges)');
+  }
+});
+
+test('a baseline pinned to an orphaned or missing commit fails before reproduction', t => {
+  const f = fixture(t);
+  const orphan = f.git(['commit-tree', `${f.source}^{tree}`, '-m', 'Pre-squash orphan']);
+  const orphanBytes = serializeBaseline(runBaseline({ root: f.directory, commit: orphan }));
+  for (const bytes of [orphanBytes, orphanBytes.replaceAll(orphan, 'a'.repeat(40))]) {
+    const head = f.target({
+      [baselinePath]: bytes,
+      [allowancePath]: JSON.stringify({ ...f.policy, baselineSha256: hash(bytes) }),
+    });
+    f.git(['checkout', '--quiet', '--detach', head]);
+    assert.throws(() => runCountRatchet({ root: f.directory, trustedBase: head, head }),
+      /inspectedCommit [a-f0-9]{40} is not an ancestor of/);
+    f.git(['checkout', '--quiet', '--detach', f.base]);
+  }
 });
 
 test('PR-added shared and inline waivers cannot buy a lower total or hide new debt', t => {

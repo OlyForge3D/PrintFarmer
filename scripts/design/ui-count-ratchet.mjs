@@ -150,6 +150,19 @@ export function evaluateCountCeiling(policy, baselineBytes, approved, current) {
   };
 }
 
+// A pin that is not an ancestor of the trusted base (e.g. a pre-squash topic commit)
+// cannot be reproduced from a fresh checkout once its branch is gone; never fetch it.
+export function assertReachableProvenance(root, report, base) {
+  for (const commit of new Set([report.inspectedCommit, report.provenance.config.inspectedCommit])) {
+    try {
+      readGit(root, ['merge-base', '--is-ancestor', commit, base]);
+    } catch {
+      throw new Error(`Baseline inspectedCommit ${commit} is not an ancestor of ${base}; ` +
+        'refresh the baseline at a commit already on the base branch.');
+    }
+  }
+}
+
 function trustedBlob(root, commit, file) {
   const entry = readGit(root, ['ls-tree', '-z', commit, '--', file]).toString('utf8');
   const match = /^(100644|100755) blob ([a-f0-9]{40,64})\t[^\0]+\0$/.exec(entry);
@@ -166,6 +179,7 @@ export function runCountRatchet({ root = repositoryRoot, trustedBase, head } = {
   const approved = parseJson(bytes, 'approved baseline');
   const policy = parseJson(trustedBlob(root, trustedBase, allowancePath), 'trusted-base allowance');
   validateAllowance(policy, bytes, approved);
+  assertReachableProvenance(root, approved, trustedBase);
   const tooling = baselineToolingFiles(root);
   if (JSON.stringify(approved.provenance.tooling.files.map(file => file.file)) !== JSON.stringify(tooling)) {
     throw new Error('Invalid baseline tooling enumeration/provenance.');
