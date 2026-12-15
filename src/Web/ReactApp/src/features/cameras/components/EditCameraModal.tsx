@@ -65,6 +65,7 @@ const fieldDetails = {
 } as const;
 type ErrorField = keyof typeof fieldDetails;
 
+const missingEndpointMessage = 'Add a stream URL or snapshot URL.';
 const relayNotEnabledMessage = 'RTSP streams need the go2rtc relay, which is not enabled. Enable the relay or use an HTTP or HTTPS stream URL.';
 const relayUnavailableMessage = 'The go2rtc relay could not register this RTSP stream. Check that the relay is running and the camera is reachable, or use an HTTP or HTTPS stream URL.';
 
@@ -124,6 +125,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
   const [config, setConfig] = useState<CameraConfigDto | null>(null);
   const [configError, setConfigError] = useState(false);
 
+  const missingEndpoint = validationErrors.streamUrl === missingEndpointMessage;
   const saveErrorRef = useRef<HTMLDivElement>(null);
 
   // Declared before the focus effect so a field error, when there is one, keeps the final scroll position.
@@ -213,9 +215,11 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
   const setField = <K extends keyof EditCameraFormData>(field: K, value: EditCameraFormData[K]) => {
     setFormData((previous) => ({ ...previous, [field]: value }));
     setValidationErrors((previous) => {
-      if (!previous[field]) return previous;
+      const sharedError = (field === 'streamUrl' || field === 'snapshotUrl') && previous.streamUrl === missingEndpointMessage;
+      if (!sharedError && !previous[field]) return previous;
+      if (sharedError && (typeof value !== 'string' || !value.trim())) return previous;
       const next = { ...previous };
-      delete next[field];
+      delete next[sharedError ? 'streamUrl' : field];
       return next;
     });
     setError(null);
@@ -277,8 +281,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     const snapshotConfigured = !!formData.snapshotUrl.trim()
       || (config?.snapshotUrlHasCredentials && formData.snapshotUrl === (config.snapshotUrl ?? ''));
     if (!streamConfigured && !snapshotConfigured) {
-      errors.streamUrl = 'Add a stream URL or snapshot URL.';
-      errors.snapshotUrl = 'Add a stream URL or snapshot URL.';
+      errors.streamUrl = missingEndpointMessage;
     }
 
     setValidationErrors(errors);
@@ -378,7 +381,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
           <p role="status">Loading camera configuration…</p>
         )}
         {error && (
-          <div ref={saveErrorRef}>
+          <div ref={saveErrorRef} className="scroll-mt-4">
             <Alert type="error" title="Could not save camera">
               {error}
             </Alert>
@@ -386,9 +389,9 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
         )}
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <FormField label="Camera Name" htmlFor="edit-camera-name" required error={validationErrors.name} errorId="edit-camera-name-error">
+          <FormField label="Camera Name" htmlFor={fieldDetails.name.id} required error={validationErrors.name} errorId="edit-camera-name-error">
             <Input
-              id="edit-camera-name"
+              id={fieldDetails.name.id}
               value={formData.name}
               onChange={(event) => setField('name', event.target.value)}
               invalid={Boolean(validationErrors.name)}
@@ -501,7 +504,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
 
         <FormField
           label="Stream URL"
-          htmlFor="edit-camera-stream-url"
+          htmlFor={fieldDetails.streamUrl.id}
           helper={config?.streamUrlHasCredentials
             ? 'Stored credentials are hidden. Leave this URL unchanged to preserve them; replacing it overwrites the saved URL and credentials.'
             : 'HTTP, HTTPS, or RTSP stream URL. RTSP requires a configured relay.'}
@@ -510,7 +513,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
           errorId="edit-camera-stream-url-error"
         >
           <Input
-            id="edit-camera-stream-url"
+            id={fieldDetails.streamUrl.id}
             type="url"
             value={formData.streamUrl}
             onChange={(event) => setField('streamUrl', event.target.value)}
@@ -523,7 +526,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
 
         <FormField
           label="Snapshot URL"
-          htmlFor="edit-camera-snapshot-url"
+          htmlFor={fieldDetails.snapshotUrl.id}
           error={validationErrors.snapshotUrl}
           errorId="edit-camera-snapshot-url-error"
           helperId="edit-camera-snapshot-url-help"
@@ -532,20 +535,21 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
             : undefined}
         >
           <Input
-            id="edit-camera-snapshot-url"
+            id={fieldDetails.snapshotUrl.id}
             type="url"
             value={formData.snapshotUrl}
             onChange={(event) => setField('snapshotUrl', event.target.value)}
-            invalid={Boolean(validationErrors.snapshotUrl)}
-            aria-invalid={validationErrors.snapshotUrl ? true : undefined}
-            aria-describedby={validationErrors.snapshotUrl ? 'edit-camera-snapshot-url-error' : config?.snapshotUrlHasCredentials ? 'edit-camera-snapshot-url-help' : undefined}
+            invalid={missingEndpoint || Boolean(validationErrors.snapshotUrl)}
+            aria-invalid={missingEndpoint || validationErrors.snapshotUrl ? true : undefined}
+            aria-describedby={missingEndpoint ? 'edit-camera-stream-url-error'
+              : validationErrors.snapshotUrl ? 'edit-camera-snapshot-url-error' : config?.snapshotUrlHasCredentials ? 'edit-camera-snapshot-url-help' : undefined}
             placeholder="http://192.168.1.100:8080/snapshot"
           />
         </FormField>
 
-        <FormField label="Description" htmlFor="edit-camera-description" error={validationErrors.description} errorId="edit-camera-description-error">
+        <FormField label="Description" htmlFor={fieldDetails.description.id} error={validationErrors.description} errorId="edit-camera-description-error">
           <Textarea
-            id="edit-camera-description"
+            id={fieldDetails.description.id}
             value={formData.description}
             onChange={(event) => setField('description', event.target.value)}
             placeholder="Optional description"
@@ -559,14 +563,14 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <FormField
             label="Sort Order"
-            htmlFor="edit-camera-sort-order"
+            htmlFor={fieldDetails.sortOrder.id}
             helper="Lower numbers appear first."
             helperId="edit-camera-sort-order-help"
             error={validationErrors.sortOrder}
             errorId="edit-camera-sort-order-error"
           >
             <Input
-              id="edit-camera-sort-order"
+              id={fieldDetails.sortOrder.id}
               type="number"
               value={formData.sortOrder}
               onChange={(event) => setField('sortOrder', Number.parseInt(event.target.value, 10) || 0)}

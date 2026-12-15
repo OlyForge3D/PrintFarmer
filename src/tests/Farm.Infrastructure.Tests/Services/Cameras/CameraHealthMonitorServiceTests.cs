@@ -1,9 +1,15 @@
-﻿using Farm.Infrastructure.Services.Cameras;
+﻿using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.Cameras;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Moq;
 
 namespace Farm.Infrastructure.Tests.Services.Cameras;
 
 /// <summary>
-/// Unit tests for <see cref="CameraUrlValidator.IsUrlSafeForProbing"/>.
+/// Tests for camera health monitoring and <see cref="CameraUrlValidator.IsUrlSafeForProbing"/>.
 /// <para>
 /// This validator is shared by <see cref="CameraHealthMonitorService"/> and
 /// <see cref="CameraSnapshotService"/> to prevent SSRF attacks.
@@ -14,6 +20,29 @@ namespace Farm.Infrastructure.Tests.Services.Cameras;
 public class CameraHealthMonitorServiceTests
 {
     private static bool IsUrlSafe(string url) => CameraUrlValidator.IsUrlSafeForProbing(url);
+
+    [Fact]
+    public async Task RunHealthCheckAsync_BlockedCameraUrl_LogsWarningWithoutCredentials()
+    {
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var source = new UriBuilder("rtsp", "localhost") { UserName = "viewer", Password = Guid.NewGuid().ToString("N") };
+        var camera = new Camera { Name = "Bench", StreamUrl = source.Uri.AbsoluteUri };
+        db.Cameras.Add(camera);
+        await db.SaveChangesAsync();
+
+        await using ServiceProvider provider = new ServiceCollection().AddSingleton(db).BuildServiceProvider();
+        var logger = new Mock<ILogger<CameraHealthMonitorService>>();
+        using var monitor = new CameraHealthMonitorService(
+            provider.GetRequiredService<IServiceScopeFactory>(), Mock.Of<IHttpClientFactory>(), logger.Object);
+
+        await monitor.RunHealthCheckAsync();
+
+        camera.HealthStatus.Should().Be(CameraHealthStatus.Unhealthy);
+        string? warning = logger.Invocations.Single(call => call.Method.Name == nameof(ILogger.Log)
+            && call.Arguments[0] is LogLevel.Warning).Arguments[2].ToString();
+        warning.Should().Contain("localhost").And.NotContain(source.UserName).And.NotContain(source.Password);
+    }
 
     [Fact]
     public void IsUrlSafeForProbing_WithHttpUrl_ReturnsTrue()

@@ -84,6 +84,44 @@ describe('EditCameraModal configuration', () => {
     expect(service.updateCamera).not.toHaveBeenCalled();
   });
 
+  it.each(['Stream URL', 'Snapshot URL'])('clears both missing URL errors when %s is supplied', async (label) => {
+    await loadModal();
+    const stream = screen.getByLabelText('Stream URL');
+    const snapshot = screen.getByLabelText('Snapshot URL');
+    fireEvent.change(stream, { target: { value: '' } });
+    fireEvent.change(snapshot, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    expect(stream).toHaveFocus();
+    expect(stream).toHaveAttribute('aria-invalid', 'true');
+    expect(snapshot).toHaveAttribute('aria-invalid', 'true');
+    expect(snapshot).toHaveAccessibleDescription('Add a stream URL or snapshot URL.');
+    expect(screen.getByRole('alert')).toHaveTextContent('Add a stream URL or snapshot URL.');
+
+    fireEvent.change(screen.getByLabelText(label), { target: { value: 'https://camera.example/feed' } });
+    expect(stream).not.toHaveAttribute('aria-invalid');
+    expect(snapshot).not.toHaveAttribute('aria-invalid');
+    expect(screen.queryByText('Add a stream URL or snapshot URL.')).not.toBeInTheDocument();
+  });
+
+  it('keeps independent snapshot and sort errors when the stream is corrected', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { StreamUrl: ['Invalid stream'], SnapshotUrl: ['Invalid snapshot'], SortOrder: ['Invalid order'] } },
+      message: 'One or more validation errors occurred.',
+    });
+    await loadModal();
+    const stream = screen.getByLabelText('Stream URL');
+    fireEvent.change(stream, { target: { value: 'bad' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(stream).toHaveFocus());
+    fireEvent.change(stream, { target: { value: 'https://camera.example/feed' } });
+    expect(stream).not.toHaveAttribute('aria-invalid');
+    expect(screen.getByLabelText('Snapshot URL')).toHaveAccessibleDescription(
+      'Enter a valid HTTP or HTTPS snapshot URL of at most 2048 characters.',
+    );
+    expect(screen.getByLabelText('Sort Order')).toHaveAccessibleDescription('Enter a valid whole number for sort order.');
+  });
+
   it('associates a structured server error with the stream and focuses it', async () => {
     service.updateCamera.mockRejectedValue({
       statusCode: 400,

@@ -143,5 +143,5 @@ public class Go2RtcService : IGo2RtcService
     /// empty <see cref="Uri.UserInfo"/>, letting a password fall through unredacted — the same
     /// credential-leak pattern fixed for the Spoolman log call sites (issue #2316).
     /// </remarks>
-    private static string RedactUserInfo(string url) => UrlCredentialRedactor.Redact(url) ?? url;
+    private static string? RedactUserInfo(string url) => UrlCredentialRedactor.Redact(url);
 }

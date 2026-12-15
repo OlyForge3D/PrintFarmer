@@ -167,7 +167,7 @@ public sealed class CameraHealthMonitorService(
         {
             _logger.LogWarning(
                 "Camera {CameraId} ({CameraName}) has an unsafe URL, skipping probe: {Url}",
-                camera.Id, camera.Name, LogSanitizer.Sanitize(UrlCredentialRedactor.Redact(probeUrl) ?? probeUrl));
+                camera.Id, camera.Name, LogSanitizer.Sanitize(UrlCredentialRedactor.Redact(probeUrl)));
             camera.HealthStatus = CameraHealthStatus.Unhealthy;
             camera.LastHealthCheck = DateTime.UtcNow;
             camera.HealthMessage = "URL blocked by safety validation";

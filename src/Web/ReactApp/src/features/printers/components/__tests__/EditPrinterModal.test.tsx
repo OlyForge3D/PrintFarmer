@@ -162,6 +162,23 @@ describe('EditPrinterModal', () => {
     expect(files.nextElementSibling).toBe(camerasSection);
   });
 
+  it.each([
+    [' 192.0.2.1 ', 'rtsp://192.0.2.1:554/live'],
+    ['camera.example', 'rtsp://camera.example:554/live'],
+    ['2001:db8::1', 'rtsp://[2001:db8::1]:554/live'],
+    ['[2001:db8::1]', 'rtsp://[2001:db8::1]:554/live'],
+    ['camera.example:554', null],
+    ['rtsp://camera.example/live', null],
+  ])('previews only a plain Buddy camera host (%s)', async (buddyCameraIp, expected) => {
+    mockUsePrinterDetails.mockReturnValue({
+      data: { name: 'Bench', backend: 'PrusaLink', buddyCameraIp, capabilities: {}, toolheads: [] },
+    });
+    render(<EditPrinterModal printerId="printer-1" isOpen onClose={vi.fn()} />);
+    expect(await screen.findByLabelText('Buddy Camera IP')).toHaveValue(buddyCameraIp);
+    if (expected) expect(screen.getByText(expected)).toBeInTheDocument();
+    else expect(screen.queryByText(/RTSP URL:/)).not.toBeInTheDocument();
+  });
+
   it('displays the configured server URL', async () => {
     render(
       <EditPrinterModal
