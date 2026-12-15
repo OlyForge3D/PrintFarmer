@@ -135,22 +135,26 @@ public sealed class BackendControlCommandConsumerService(
     // Only update callback evidence. A competing poll can advance the revision, but a
     // published or superseded receipt must never be revived by a late callback.
     internal static async Task<bool> TryRecordCancellationAsync(
-        AppDbContext db, QueueDispatchAttempt attempt, CancellationToken ct, bool settledOnly = false)
+        AppDbContext db, QueueDispatchAttempt attempt, CancellationToken ct, DateTime? liveSince = null)
     {
         var observations = await LoadObservationsAsync(db, attempt, forCallback: true, ct);
         foreach (QueueDispatchOutbox observation in observations)
         {
-            if ((settledOnly && observation.FailureCode != "backend_control_unknown") ||
-                ReadAbort(observation.PayloadJson, attempt) is not { } payload)
+            if (ReadAbort(observation.PayloadJson, attempt) is not { } payload)
             {
                 continue;
             }
 
             string json = JsonSerializer.Serialize(
                 payload with { BackendJobId = attempt.BackendJobId, CancellationObserved = true }, JsonSerializerOptions.Web);
+
+            // An abandoned registration can pass evidence to a live sender or an unknown
+            // delivery, never back to itself or another abandoned registration.
             int marked = await db.QueueDispatchOutbox
                 .Where(c => c.Id == observation.Id && c.Status == QueueOutboxEventStatus.Processing &&
                     c.FailureCode != "abort_rejected_cancelled" &&
+                    (liveSince == null || c.FailureCode == "backend_control_unknown" ||
+                        (c.FailureCode == "abort_in_flight" && c.LastAttemptedAtUtc >= liveSince)) &&
                     c.AttemptId == attempt.Id && db.PrinterDispatchStates.Any(s =>
                         s.PrinterId == attempt.PrinterId && s.ActiveDispatchAttemptId == attempt.Id && s.ActiveJobId == attempt.PrintJobId))
                 .ExecuteUpdateAsync(
@@ -957,7 +961,8 @@ public sealed class BackendControlCommandConsumerService(
                     }
 
                     if ((rejectedWithCancellation || abandoned) &&
-                        await TryRecordCancellationAsync(db, attempt, ct, settledOnly: abandoned))
+                        await TryRecordCancellationAsync(
+                            db, attempt, ct, liveSince: abandoned ? _timeProvider.GetUtcNow().UtcDateTime - StaleLeaseAge : null))
                     {
                         // Another Abort on the same print may have succeeded. Only its
                         // eventual result can establish whether this was ordinary failure.

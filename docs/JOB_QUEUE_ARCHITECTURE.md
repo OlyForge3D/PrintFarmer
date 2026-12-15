@@ -715,9 +715,10 @@ Registration alone never authorizes requeue, including after a disconnect
 before delivery. An interrupted printer lookup ends the request without
 invoking the provider, even if the lookup later finishes. Only a lost
 reply after provider invocation counts as uncertain delivery.
-If an overlapping Abort is rejected or its sender exits
-without recording a result, a matching cancellation stays with the other
-unresolved request. Without one, an abandoned registration restores the
+If an overlapping Abort is rejected, interrupted during lookup, or exits
+without recording a result, a matching cancellation stays with another
+request awaiting its reply or reconciling uncertain delivery. Without
+one, an abandoned registration restores the
 ordinary cancellation failure only for an idle or offline printer with a
 retained callback; otherwise it goes to manual review.
 Without a UID, ordinary callback handling applies.

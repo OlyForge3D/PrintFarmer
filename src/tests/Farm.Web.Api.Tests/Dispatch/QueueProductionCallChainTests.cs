@@ -1419,6 +1419,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("lookup-disconnect")]
     [InlineData("lookup-failure")]
     [InlineData("lookup-callback")]
+    [InlineData("overlap-accepted")]
+    [InlineData("overlap-unknown")]
     [InlineData("provider-disconnect")]
     [InlineData("provider-timeout")]
     [Trait("Category", "DbHeavy")]
@@ -1451,6 +1453,21 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             })
             .Returns(lostReply.Task);
         Printer printer = await db.Printers.SingleAsync(p => p.Id == fixture.PrinterId);
+        var firstReply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstClient = new Mock<ISupportsControlOperations>(MockBehavior.Strict);
+        Task<IActionResult>? firstSend = null;
+        if (interruption is "overlap-accepted" or "overlap-unknown")
+        {
+            firstClient.Setup(c => c.CancelAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+                .Returns(firstReply.Task);
+            PrintersService first = CreateConcreteHistoryPrintersService(db, printer, null, control: firstClient.Object);
+            JobQueueController earlier = CreateJobQueueController(
+                CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+                controls: CreateOperatorControls(fixture.PrinterId, first, clock));
+            firstSend = earlier.AbortPrintAsync(fixture.JobId);
+            firstClient.Verify(c => c.CancelAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()), Times.Once);
+        }
+
         PrintersService service = CreateConcreteHistoryPrintersService(db, printer, null, repository.Object, client.Object);
         JobQueueController controller = CreateJobQueueController(
             CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
@@ -1459,14 +1476,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         Task<IActionResult> send = controller.AbortPrintAsync(fixture.JobId);
         repository.Verify(r => r.FindByIdAsync(fixture.PrinterId, It.IsAny<CancellationToken>()), Times.Once);
         bool duringProvider = interruption is "provider-disconnect" or "provider-timeout";
-        if (interruption == "lookup-callback")
+        if (interruption == "lookup-callback" || firstSend is not null)
         {
             await using AppDbContext callback = CreateContext();
             (await CreateCompletionService(callback).MarkCurrentJobAsFailedAsync(
                 fixture.PrinterId, "cancelled", new("model.gcode") { IsCancellation = true })).Should().BeFalse();
         }
 
-        if (interruption is "lookup-disconnect" or "lookup-callback")
+        if (interruption is "lookup-disconnect" or "lookup-callback" || firstSend is not null)
         {
             request.Cancel();
         }
@@ -1495,10 +1512,26 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             .BuildServiceProvider();
         using var consumer = new BackendControlCommandConsumerService(
             provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackendControlCommandConsumerService>.Instance, clock);
+        if (firstSend is not null)
+        {
+            clock.Advance(TimeSpan.FromSeconds(5));
+            await consumer.RecoverStaleLeasesAsync(default);
+            await using AppDbContext pending = CreateContext();
+            (await pending.PrintJobs.SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
+            (await pending.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should().Be(claim.Attempt.Id);
+            QueueDispatchOutbox earlier = await pending.QueueDispatchOutbox
+                .Where(c => c.EventType == BackendControlCommandConsumerService.ObservationEventType)
+                .OrderBy(c => c.Sequence).FirstAsync();
+            earlier.PayloadJson.Should().Contain("\"cancellationObserved\":true");
+            bool accepted = interruption == "overlap-accepted";
+            firstReply.SetResult(accepted);
+            (await firstSend).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(accepted ? 200 : 503);
+        }
+
         clock.Advance(TimeSpan.FromMinutes(6));
         await consumer.RecoverStaleLeasesAsync(default);
         await using AppDbContext check = CreateContext();
-        PrintJobStatus expected = duringProvider ? PrintJobStatus.Queued :
+        PrintJobStatus expected = duringProvider || firstSend is not null ? PrintJobStatus.Queued :
             interruption == "lookup-callback" ? PrintJobStatus.Failed : PrintJobStatus.Printing;
         (await check.PrintJobs.SingleAsync()).Status.Should().Be(expected);
         (await check.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should()
@@ -1506,7 +1539,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         client.Verify(c => c.CancelAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()),
             Times.Exactly(duringProvider ? 1 : 0));
         probes.Verify(p => p.GetHistoryJobAsync(fixture.PrinterId, "uid-7", It.IsAny<CancellationToken>()),
-            Times.Exactly(duringProvider ? 1 : 0));
+            Times.Exactly(duringProvider || interruption == "overlap-unknown" ? 1 : 0));
+        if (firstSend is not null)
+        {
+            firstClient.Verify(c => c.CancelAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()), Times.Once);
+            await AssertAbortedOnceAsync(check, fixture.JobId, claim.Attempt.Id);
+        }
     }
 
     [Theory]
