@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { InfoTooltip } from '@/common/components/ui/InfoTooltip';
 import {
   formatGapDuration,
@@ -13,7 +13,7 @@ const toneByTool = ['text-pf-warning', 'text-pf-series-t1', 'text-pf-series-t2',
 const PANEL_FILL = 'var(--pf-bg-0)';
 const PLOT_LEFT = 39;
 
-interface Reading { temperature: number; target: number | null }
+interface Reading { at: number; temperature: number; target: number | null }
 
 function tone(series: ChartSeries) {
   if (series.kind === 'Bed') return 'text-pf-info';
@@ -54,7 +54,7 @@ function readingAt(series: ChartSeries, at: number): Reading | null {
   }
   const point = points[found];
   return point && point.temperature !== null && at - point.at <= PRINTER_TEMPERATURE_STALE_AFTER_MS
-    ? { temperature: point.temperature, target: point.target } : null;
+    ? { at: point.at, temperature: point.temperature, target: point.target } : null;
 }
 
 /** Index of the time closest to `at`; the earlier one wins a tie. */
@@ -75,12 +75,13 @@ function shortReading(reading: Reading | null) {
   return reading.target === null ? `${measured}°C` : `${measured} / ${Number(reading.target.toFixed(1))}°C`;
 }
 
-function spokenReadings(series: readonly ChartSeries[], at: number) {
+/** `reference` is passed only for the newest time, where a reading the page clock has outlived is named as such. */
+function spokenReadings(series: readonly ChartSeries[], at: number, reference?: number) {
   const readings = series.map(item => {
     const reading = readingAt(item, at);
-    return reading
-      ? `${item.label}: ${reading.temperature.toFixed(1)} degrees Celsius, ${spokenTarget(reading.target)}.`
-      : `${item.label}: no reading.`;
+    if (!reading) return `${item.label}: no reading.`;
+    const outlived = reference !== undefined && reference - reading.at > PRINTER_TEMPERATURE_STALE_AFTER_MS ? ', no longer current' : '';
+    return `${item.label}: ${reading.temperature.toFixed(1)} degrees Celsius, ${spokenTarget(reading.target)}${outlived}.`;
   });
   return [`${clockSeconds.format(at)}.`, ...readings].join(' ');
 }
@@ -148,8 +149,12 @@ function Legend({ series, first }: { series: readonly ChartSeries[]; first: bool
 
 function Plot({ model, live, width, reference }: { model: FocusChartModel; live: boolean; width: number; reference: number }) {
   const hatch = useId();
+  const tip = useRef<HTMLDivElement>(null);
   const [selectedAt, setSelectedAt] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [focused, setFocused] = useState(false);
+  // After Escape, hovering stays quiet until the pointer leaves the chart.
+  const [muted, setMuted] = useState(false);
   const times = useMemo(
     () => [...new Set(model.series.flatMap(series => series.measured.flat().map(point => point.at)))].sort((a, b) => a - b),
     [model.series],
@@ -177,6 +182,33 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
   const at = index === null ? null : times[index];
   const guide = at === null ? null : x(at);
 
+  // A hover tooltip has no focus to receive Escape, so it listens on the document while shown.
+  useEffect(() => {
+    if (selectedAt === null || focused) return;
+    const dismiss = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setSelectedAt(null);
+      setMuted(true);
+    };
+    document.addEventListener('keydown', dismiss);
+    return () => document.removeEventListener('keydown', dismiss);
+  }, [selectedAt, focused]);
+
+  // Beside the guide, on the side with room; never past the chart's edges on a narrow phone.
+  useLayoutEffect(() => {
+    const node = tip.current;
+    if (!node || guide === null) return;
+    const available = node.parentElement?.clientWidth || width;
+    const position = (guide * available) / width;
+    const tipWidth = node.offsetWidth;
+    const right = position + 12;
+    const left = position - 12 - tipWidth;
+    const fitsRight = right + tipWidth <= available;
+    const fitsLeft = left >= 0;
+    const preferRight = guide < width / 2 ? fitsRight || !fitsLeft : !fitsLeft && fitsRight;
+    node.style.left = `${Math.max(0, Math.min(preferRight ? right : left, available - tipWidth))}px`;
+  });
+
   const line = (points: readonly TracePoint[]) => points.map((point, i) => `${i ? 'L' : 'M'}${x(point.at).toFixed(2)} ${y(point.value).toFixed(2)}`).join('');
 
   function pick(event: PointerEvent<HTMLDivElement>) {
@@ -190,6 +222,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
       if (selectedAt !== null) {
         event.preventDefault();
         setSelectedAt(null);
+        setMuted(true);
       }
       return;
     }
@@ -274,10 +307,16 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
       </svg>
       <div
         role="slider" tabIndex={0} aria-label="Readings at a time" aria-orientation="horizontal"
-        aria-valuemin={0} aria-valuemax={last} aria-valuenow={index ?? last} aria-valuetext={spokenReadings(model.series, at ?? times[last])}
+        aria-valuemin={0} aria-valuemax={last} aria-valuenow={index ?? last} aria-valuetext={spokenReadings(model.series, at ?? times[last], (index ?? last) === last ? reference : undefined)}
         className="absolute inset-0 touch-pan-y rounded-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-pf-accent"
-        onFocus={() => setSelectedAt(current => current ?? times[last])}
-        onBlur={() => setSelectedAt(null)}
+        onFocus={() => {
+          setFocused(true);
+          setSelectedAt(current => current ?? times[last]);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          setSelectedAt(null);
+        }}
         onKeyDown={step}
         onPointerDown={event => {
           if (event.pointerType === 'mouse') return;
@@ -285,23 +324,36 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
           setDragging(true);
           pick(event);
         }}
-        onPointerMove={event => { if (event.pointerType === 'mouse' || dragging) pick(event); }}
-        onPointerUp={() => setDragging(false)}
-        onPointerCancel={() => setDragging(false)}
-        onPointerLeave={event => { if (event.pointerType === 'mouse') setSelectedAt(null); }}
+        onPointerMove={event => {
+          if (event.pointerType === 'mouse' ? !muted : dragging) pick(event);
+        }}
+        onPointerUp={event => {
+          if (event.pointerType === 'mouse' || !dragging) return;
+          setDragging(false);
+          // A tap keeps its reading; focusing the chart lets a tap anywhere else put it away. The ring is for keyboard users.
+          event.currentTarget.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
+        }}
+        onPointerCancel={event => {
+          if (event.pointerType === 'mouse') return;
+          // The finger became a page scroll, so it never chose a reading.
+          setDragging(false);
+          setSelectedAt(null);
+        }}
+        onPointerLeave={event => {
+          if (event.pointerType !== 'mouse') return;
+          setMuted(false);
+          // A reading the keyboard or a click put up stays until Escape or focus moves.
+          if (!focused) setSelectedAt(null);
+        }}
       />
       {at !== null && guide !== null && (
-        <div aria-hidden="true" data-testid="chart-tooltip"
-          className="pointer-events-none absolute z-10 rounded-md border border-pf-border bg-pf-bg-1 px-2.5 py-2 text-xs shadow-md"
-          style={{
-            top,
-            ...(guide < width / 2 ? { left: `calc(${(guide / width) * 100}% + 12px)` } : { right: `calc(${((width - guide) / width) * 100}% + 12px)` }),
-          }}>
+        <div ref={tip} aria-hidden="true" data-testid="chart-tooltip" style={{ top }}
+          className="pointer-events-none absolute z-10 max-w-full rounded-md border border-pf-border bg-pf-bg-1 px-2.5 py-2 text-xs shadow-md">
           <div className="mb-1 font-mono text-pf-text-secondary">{clockSeconds.format(at)}</div>
           {model.series.map(series => (
             <div key={series.id} className="flex items-center gap-2 whitespace-nowrap">
               <span className={`${tone(series)} size-2 shrink-0 rounded-full bg-current`} />
-              <span className="text-pf-text-secondary">{series.label}</span>
+              <span className="min-w-0 truncate text-pf-text-secondary">{series.label}</span>
               <span className="ml-auto pl-3 font-semibold tabular-nums text-pf-text-primary">{shortReading(readingAt(series, at))}</span>
             </div>
           ))}

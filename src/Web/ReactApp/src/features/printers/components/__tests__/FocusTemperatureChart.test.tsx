@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PrinterTemperatureHistorySample } from '../../hooks/usePrinterTemperatureHistory';
 import { buildFocusChart, type ChartSensor, type FocusChartModel } from '../../utils/focusTemperatureChart';
@@ -146,6 +146,16 @@ describe('FocusTemperatureChart', () => {
     expect(within(screen.getByRole('img')).queryByText('Now')).not.toBeInTheDocument();
     expect(screen.getByRole('img')).toHaveAccessibleName(/Hotend: last reported 248\.0 degrees Celsius at .*, no longer current\./);
     expect(legendNames()).toEqual(['Hotend', 'Bed']);
+
+    // The spoken reading at the newest time says it is no longer current; an older time is plainly historical.
+    const slider = screen.getByRole('slider');
+    fireEvent.focus(slider);
+    expect(slider).toHaveAttribute('aria-valuetext', expect.stringContaining('Hotend: 248.0 degrees Celsius, target 250 degrees Celsius, no longer current.'));
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('aria-valuetext')).not.toContain('no longer current');
+    rerender(view(model.end + 10_000));
+    fireEvent.keyDown(slider, { key: 'End' });
+    expect(slider.getAttribute('aria-valuetext')).not.toContain('no longer current');
   });
 
   it('keeps a reading exactly at the stale limit current', () => {
@@ -210,9 +220,32 @@ describe('FocusTemperatureChart', () => {
     // 130 s into a 300 s plot that runs from x 39 to x 468.
     fireEvent.pointerMove(screen.getByRole('slider'), { clientX: 225, pointerType: 'mouse' });
     expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 130_000), 'Hotend—', 'Bed80.0°C']);
-    // Within the stale limit of its last report, a reading still counts.
+    // Before the silence, both sensors report at the same times.
     fireEvent.pointerMove(screen.getByRole('slider'), { clientX: 69, pointerType: 'mouse' });
     expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 20_000), 'Hotend250.0 / 250°C', 'Bed80.0°C']);
+  });
+
+  it('keeps a reading for exactly the stale limit when sensors report at different times', () => {
+    const hotendAt = [...Array.from({ length: 11 }, (_, i) => i * 10_000), 132_000, 132_001, 140_000];
+    const live = [
+      ...hotendAt.map(offset => sample('extruder', t0 + offset, 250, 250)),
+      ...Array.from({ length: 11 }, (_, i) => sample('heater_bed', t0 + 2_000 + i * 10_000, 80, null)),
+    ];
+    chart(buildFocusChart({ sensors: [hotend, bed], live }));
+    const slider = screen.getByRole('slider');
+    fireEvent.focus(slider);
+    fireEvent.keyDown(slider, { key: 'Home' });
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 2_000), 'Hotend250.0 / 250°C', 'Bed80.0°C']);
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 10_000), 'Hotend250.0 / 250°C', 'Bed80.0°C']);
+    // The bed last reported at 102 s.
+    fireEvent.keyDown(slider, { key: 'End' });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 132_000), 'Hotend250.0 / 250°C', 'Bed80.0°C']);
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(tooltipRows()[2]).toBe('Bed—');
   });
 
   it('moves the guide with the arrow, page, Home and End keys, and hides it on Escape and blur', () => {
@@ -264,11 +297,74 @@ describe('FocusTemperatureChart', () => {
     fireEvent.pointerMove(slider, { clientX: 39, pointerType: 'touch', pointerId: 2 });
     expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
     fireEvent.pointerUp(slider, { pointerType: 'touch', pointerId: 2 });
+    expect(slider).toHaveFocus();
     fireEvent.pointerLeave(slider, { pointerType: 'touch', pointerId: 2 });
     fireEvent.pointerMove(slider, { clientX: 468, pointerType: 'touch', pointerId: 3 });
     expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
     fireEvent.blur(slider);
     expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
+  });
+
+  it('lets Escape put away a hover reading, and keeps a focused reading when the pointer leaves', () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 480 } as DOMRect);
+    chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) }));
+    const slider = screen.getByRole('slider');
+    const tooltip = () => screen.queryByTestId('chart-tooltip');
+    fireEvent.pointerMove(slider, { clientX: 200, pointerType: 'mouse' });
+    expect(tooltip()).toBeInTheDocument();
+    expect(slider).not.toHaveFocus();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(tooltip()).not.toBeInTheDocument();
+    fireEvent.pointerMove(slider, { clientX: 210, pointerType: 'mouse' });
+    expect(tooltip()).not.toBeInTheDocument();
+    fireEvent.pointerLeave(slider, { pointerType: 'mouse' });
+    fireEvent.pointerMove(slider, { clientX: 210, pointerType: 'mouse' });
+    expect(tooltip()).toBeInTheDocument();
+    fireEvent.pointerLeave(slider, { pointerType: 'mouse' });
+
+    act(() => slider.focus());
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0 + 119 * 5_000));
+    fireEvent.pointerMove(slider, { clientX: 39, pointerType: 'mouse' });
+    fireEvent.pointerLeave(slider, { pointerType: 'mouse' });
+    expect(tooltipRows()[0]).toBe(clockSeconds.format(t0));
+    fireEvent.keyDown(slider, { key: 'Escape' });
+    expect(tooltip()).not.toBeInTheDocument();
+    fireEvent.keyDown(slider, { key: 'End' });
+    expect(tooltip()).toBeInTheDocument();
+    act(() => slider.blur());
+    expect(tooltip()).not.toBeInTheDocument();
+  });
+
+  it('drops the reading when a touch turns into a page scroll', () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 480 } as DOMRect);
+    chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) }));
+    const slider = screen.getByRole('slider');
+    fireEvent.pointerDown(slider, { clientX: 200, pointerType: 'touch', pointerId: 4 });
+    expect(screen.getByTestId('chart-tooltip')).toBeInTheDocument();
+    fireEvent.pointerCancel(slider, { pointerType: 'touch', pointerId: 4 });
+    expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chart-guide')).not.toBeInTheDocument();
+    expect(slider).not.toHaveFocus();
+  });
+
+  it('keeps the tooltip inside a phone-width chart wherever the guide is', () => {
+    vi.stubGlobal('ResizeObserver', class { constructor(private callback: () => void) {} observe() { this.callback(); } disconnect() {} });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 320 } as DOMRect);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(180);
+    chart(buildFocusChart({ sensors: [hotend], live: run([hotend], { extruder: [248, 250] }) }));
+    const slider = screen.getByRole('slider');
+    const left = () => parseFloat(screen.getByTestId('chart-tooltip').style.left);
+    const placements = [39, 150, 160, 170, 308].map(clientX => {
+      fireEvent.pointerMove(slider, { clientX, pointerType: 'mouse' });
+      return left();
+    });
+    for (const position of placements) {
+      expect(position).toBeGreaterThanOrEqual(0);
+      expect(position + 180).toBeLessThanOrEqual(320);
+    }
+    // With room, it sits 12 px beside the guide: right of it on the left half, left of it on the right half.
+    expect(placements[0]).toBe(51);
+    expect(placements[4]).toBe(116);
   });
 
   it('announces a target of zero as off, and keeps "no target reported" for a heater that reports none', () => {
