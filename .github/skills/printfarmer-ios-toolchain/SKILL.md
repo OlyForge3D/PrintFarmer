@@ -12,8 +12,16 @@ description: "Diagnose PrintFarmer iOS builds, simulator selection, snapshots, a
   that combination before XCTest connects (#3627), treat it as a host
   compatibility problem, not an app failure.
 - The catalog and App Store captures keep `--xcode-26-udid` for their render
-  profile. Those captures and releases use Xcode 26.6 (17F113) on macOS
+  profile. Those captures use Xcode 26.6 (17F113) on macOS
   26.2-26.x. Never use `--local-exploratory-udid` for acceptance evidence.
+- Distribution is separate: TestFlight, PR and canonical unsigned Release device
+  archives use hosted **xcode-27**, Xcode **27.2 (27B52)**, with iPhoneOS SDK
+  **27+**. The guard validates the selected SDK and actual app/Scan Widgets
+  plist and binary SDKs before export/upload. iOS **17.0** remains supported.
+  Qualify without publishing via manual `ios-pr-ci.yml` dispatch; retain
+  its source SHA (also the guard revision) and SDK evidence. Canonical CI
+  separately records selected-source and workflow-tooling SHAs for historical
+  source qualification. See [release eligibility](../../../docs/CI.md#release-eligibility).
 
 ## Procedure
 

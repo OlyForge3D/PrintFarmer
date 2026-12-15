@@ -905,7 +905,15 @@ actor APIClient {
         try await sendDirectCommand(path, body: encoder.encode(body))
     }
 
-    private func sendDirectCommand(_ path: String, body: Data?) async throws -> CommandResult {
+    /// Only a 200 response reports the backend outcome. Older servers may
+    /// acknowledge queueing with 202, which does not confirm acceptance.
+    func directPrintCommand(_ path: String) async throws -> CommandResult {
+        try await sendDirectCommand(path, body: nil, expectedStatus: 200)
+    }
+
+    private func sendDirectCommand(
+        _ path: String, body: Data?, expectedStatus: Int? = nil
+    ) async throws -> CommandResult {
         let requestSession = captureRequestSession()
         try Task.checkCancellation()
         try await checkTokenExpiry(session: requestSession)
@@ -921,7 +929,17 @@ actor APIClient {
         let (data, response) = try await performRequest(request, delegate: DirectCommandTaskDelegate())
         try Task.checkCancellation()
         try validateControlSession(requestSession)
+        // Preserve the authorized target before generic HTTP handling discards the response body.
+        if expectedStatus == 200, let http = response as? HTTPURLResponse,
+           http.statusCode == 502 || http.statusCode == 503,
+           let result = try? decoder.decode(CommandResult.self, from: data),
+           !result.success, let name = result.printerName {
+            throw PrintCommandFailure(statusCode: http.statusCode, printerName: name)
+        }
         try validateResponse(response, data: data, authSessionToken: requestSession.authSessionToken)
+        if let expectedStatus, let http = response as? HTTPURLResponse, http.statusCode != expectedStatus {
+            throw NetworkError.unexpectedStatus(http.statusCode)
+        }
         do {
             return try decoder.decode(CommandResult.self, from: data)
         } catch {
@@ -1538,6 +1556,11 @@ actor APIClient {
 }
 
 // MARK: - Errors
+
+struct PrintCommandFailure: Error, Sendable {
+    let statusCode: Int
+    let printerName: String
+}
 
 struct ResponseDecodingFailure: Error, Sendable {
     let targetType: String

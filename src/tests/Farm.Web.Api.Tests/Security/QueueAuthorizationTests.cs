@@ -29,6 +29,9 @@ public sealed class QueueAuthorizationTests : IAsyncLifetime, IDisposable
 
     public static TheoryData<HttpMethod, string> AnonymousRouteCases => new()
     {
+        { HttpMethod.Post, $"/api/printers/{Guid.NewGuid()}/cancel" },
+        { HttpMethod.Post, $"/api/job-queue/{Guid.NewGuid()}/cancel" },
+        { HttpMethod.Post, $"/api/job-queue-analytics/jobs/{Guid.NewGuid()}/pause" },
         { HttpMethod.Get, "/api/job-queue" },
         { HttpMethod.Get, $"/api/job-queue/{Guid.NewGuid()}" },
         { HttpMethod.Post, "/api/job-queue/sync-orphaned" },

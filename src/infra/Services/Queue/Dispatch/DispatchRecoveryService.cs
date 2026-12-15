@@ -669,6 +669,7 @@ public sealed class DispatchRecoveryService(
             return "start_command_processing";
         }
 
+        // Processing observations are receipts, not live hardware senders.
         bool controlSenderLive = await db.QueueDispatchOutbox
             .AsNoTracking()
             .AnyAsync(
@@ -707,13 +708,21 @@ public sealed class DispatchRecoveryService(
     {
         // Pending cancel/abort intents are superseded, never honored: recovery is not a cancel.
         List<QueueDispatchOutbox> commands = await db.QueueDispatchOutbox
+            .Where(command => command.AttemptId == attempt.Id)
             .Where(command =>
-                command.EventType == BackendControlCommandConsumerService.EventType &&
-                command.Status == QueueOutboxEventStatus.Pending &&
-                command.AttemptId == attempt.Id)
+                (command.EventType == BackendControlCommandConsumerService.EventType &&
+                 command.Status == QueueOutboxEventStatus.Pending) ||
+                (command.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+                 PendingOutboxStatuses.Contains(command.Status)))
             .ToListAsync(ct);
         foreach (QueueDispatchOutbox command in commands)
         {
+            if (command.EventType == BackendControlCommandConsumerService.ObservationEventType)
+            {
+                BackendControlCommandConsumerService.SupersedeObservation(command, now);
+                continue;
+            }
+
             command.Status = QueueOutboxEventStatus.DeadLettered;
             command.FailureCode = "superseded_by_operator_recovery";
             command.LastError = "Superseded by operator recovery of the indeterminate claim.";

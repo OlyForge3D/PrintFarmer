@@ -105,11 +105,12 @@ struct JobListView: View {
 
     @ViewBuilder
     private var screenContent: some View {
+        let hasFeedback = !viewModel.printControls.feedback.isEmpty
         Group {
-            if viewModel.isLoading && viewModel.jobs.isEmpty {
+            if viewModel.isLoading && viewModel.jobs.isEmpty && !hasFeedback {
                 ProgressView("Loading jobs…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = viewModel.errorMessage, viewModel.jobs.isEmpty {
+            } else if let error = viewModel.errorMessage, viewModel.jobs.isEmpty, !hasFeedback {
                 ContentUnavailableView {
                     Label("Error", systemImage: "exclamationmark.triangle")
                 } description: {
@@ -120,7 +121,7 @@ struct JobListView: View {
                         retryTask = Task { await viewModel.loadJobs() }
                     }
                 }
-            } else if !viewModel.hasAnyJobs {
+            } else if !viewModel.hasAnyJobs && !hasFeedback {
                 EmptyStateView(
                     icon: "tray",
                     title: "No Print Jobs",
@@ -211,6 +212,11 @@ struct JobListView: View {
 
     private var jobList: some View {
         List {
+            if !viewModel.printControls.feedback.isEmpty {
+                Section {
+                    PrintControlFeedbackView(feedback: viewModel.printControls.feedback)
+                }
+            }
             if let message = viewModel.errorMessage {
                 Section {
                     Label(message, systemImage: "exclamationmark.triangle")

@@ -708,13 +708,13 @@ public class JobQueueControllerTests
     }
 
     [Fact]
-    public async Task CancelJob_WhenDispatchIsIndeterminate_ReturnsTypedConflictAsync()
+    public async Task DispatchJob_WhenDispatchIsIndeterminate_ReturnsTypedConflictAsync()
     {
         Guid jobId = Guid.NewGuid();
         Guid printerId = Guid.NewGuid();
         Guid attemptId = Guid.NewGuid();
         _printJobManagementServiceMock
-            .Setup(service => service.CancelJobAsync(
+            .Setup(service => service.DispatchJobAsync(
                 jobId.ToString(),
                 It.IsAny<string>(),
                 It.IsAny<string>(),
@@ -725,7 +725,7 @@ public class JobQueueControllerTests
                 "Voron 2.4",
                 attemptId));
 
-        IActionResult result = await _controller.CancelJobAsync(jobId);
+        IActionResult result = await _controller.DispatchJobAsync(jobId);
 
         ConflictObjectResult conflict = Assert.IsType<ConflictObjectResult>(result);
         string json = System.Text.Json.JsonSerializer.Serialize(

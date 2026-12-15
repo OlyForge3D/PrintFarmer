@@ -94,6 +94,14 @@ on printers visible to them. On shared farms, use printer groups to restrict
 visibility. Read-only API keys stay read-only. Starting prints and saving
 settings, including Z offsets, keep their existing permissions.
 
+### Active print controls
+
+Signed-in operators can pause, resume, cancel or stop a print on a visible
+printer, including one marked Out of Service. These requests go directly to
+the backend, not through the queue. Acceptance does not prove the printer
+has stopped. If the outcome is unknown, check the printer before retrying.
+See [active print controls](./docs/API.md#active-print-controls).
+
 ### Skip an object on a Moonraker print
 
 In Focus, the detailed card or the printer sidebar, choose **Skip object…**

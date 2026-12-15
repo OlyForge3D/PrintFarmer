@@ -214,7 +214,8 @@ For work that needs the target squad to execute (PR reviews, issue analysis, cod
 
 **Protocol:**
 1. Create request file in YOUR repo: `.squad/cross-squad/requests/{timestamp}-{target}-{id}.yaml`
-2. Commit and push
+2. Commit and push (if the branch has an open PR, follow its push hold:
+   `.github/copilot-instructions.md` § "Open-PR Push Hold")
 3. Target squad's Ralph detects on next cycle
 4. Target squad processes and writes response to their `.squad/cross-squad/responses/`
 5. Your Ralph picks up the response

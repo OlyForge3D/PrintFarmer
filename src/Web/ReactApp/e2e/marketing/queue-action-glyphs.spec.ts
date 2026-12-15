@@ -25,15 +25,16 @@ for (const width of [1440, 390]) {
       const commands: string[] = [];
       await context.route(/\/api\/job-queue-analytics\/jobs\/(?:printing\/pause|paused\/resume)$/, route => {
         expect(route.request().method()).toBe('POST');
-        expect(route.request().headers()['if-match']).toBe('"AAAAAAAAAAE="');
-        commands.push(new URL(route.request().url()).pathname);
-        return route.fulfill({ json: {} });
+        expect(route.request().headers()['if-match']).toBeUndefined();
+        const path = new URL(route.request().url()).pathname;
+        commands.push(path);
+        return route.fulfill({ json: { success: true, message: 'Accepted', jobId: path.split('/').at(-2), status: 'accepted' } });
       });
       await context.route('**/api/job-queue/starting/abort-print', route => {
         expect(route.request().method()).toBe('POST');
-        expect(route.request().headers()['if-match']).toBe('"AAAAAAAAAAE="');
+        expect(route.request().headers()['if-match']).toBeUndefined();
         commands.push(new URL(route.request().url()).pathname);
-        return route.fulfill({ status: 204 });
+        return route.fulfill({ json: { success: true, message: 'Accepted', jobId: 'starting', status: 'accepted' } });
       });
       await page.goto('/printQueue');
       const table = page.getByRole('table', { name: 'Print job queue' });

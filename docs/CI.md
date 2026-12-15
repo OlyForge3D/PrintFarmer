@@ -432,7 +432,7 @@ may not be. These checks reduce omissions, not guarantee good design.
 
 ## iOS toolchain
 
-The iOS PR build, unit and XCUI jobs and both live-sensor proofs use GitHub's
+The iOS PR unit and XCUI jobs and both live-sensor proofs use GitHub's
 [`xcode-27` arm64 image](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md).
 They select `/Applications/Xcode_27.2.app` explicitly, then run the shared
 resolver with `--verify-toolchain` to require macOS 27.x and Xcode 27.2
@@ -445,9 +445,8 @@ Use `resolve-ios-simulator.sh --udid` locally for the same test policy.
 Passing a UDID directly to `run-tests.py` bypasses that preflight.
 The visual accessibility catalog and App Store screenshots explicitly use
 `--xcode-26-udid` to preserve their existing render profile (macOS 26.2-26.x,
-Xcode 26.6 build 17F113). The catalog and release workflows stay on `macos-26`;
-release signing and SDK qualification are separate from test CI. Neither
-profile falls back to the other.
+Xcode 26.6 build 17F113). Neither profile falls back to the other.
+Device archives use the independent [distribution SDK guard](#release-eligibility).
 
 Both live-sensor proofs build for testing and boot their fresh simulator
 before starting the disposable API and emulator. This keeps SQLite background
@@ -479,16 +478,42 @@ classifying a failure. See [the hosted runtime investigation](https://github.com
 
 ### Release eligibility
 
-Checked on 2026-10-09, Apple's
-[supported Xcode upload table](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/#supported-xcode-versions)
-allows iOS builds made with Xcode 26 or later for customer distribution and
-TestFlight. Apple's
-[submission requirements](https://developer.apple.com/app-store/submitting/)
-announce the iOS/iPadOS 27 SDK minimum for App Store Connect uploads starting
-April 2027. Xcode 26.6's iOS 26.5 SDK is not excluded by that future requirement
-today; App Store Connect uploads include TestFlight. Requalify the release
-toolchain before that announced deadline. Apple's month-only announcement does
-not establish a precise effective day; do not infer one.
+Apple's ITMS-90725 notice after TestFlight build 466 announces an iOS/iPadOS
+SDK 27 minimum for uploads starting April 2027, including TestFlight. The
+month-only notice does not establish a precise effective day.
+
+`testflight-beta.yml`, the PR device archive in `ios-pr-ci.yml`, and the
+secret-free `canonical-ios-build` job in `ci.yml`
+select `/Applications/Xcode_27.2.app` on the hosted `xcode-27` arm64 image.
+They require exactly Xcode 27.2 build 27B52, without fallback, and reject a
+missing, malformed or pre-27 selected `iphoneos` SDK. The archive guard checks
+the actual `PrintFarmer.app`, required bundled `PrintFarmerScanWidgets.appex`
+and any additional bundled extensions: `DTSDKName`/`DTPlatformName` must name
+a device SDK >=27, and every binary architecture's `LC_BUILD_VERSION` must
+report platform IOS with SDK >=27. Missing bundles, plists, executables or
+build metadata fail closed before export/upload. iOS 17.0 deployment targets
+and `SDKROOT=iphoneos` remain unchanged; building with SDK 27 does not require
+users to run iOS 27.
+
+For nonpublishing qualification of a pushed branch, run
+`gh workflow run ios-pr-ci.yml --ref <branch>`.
+This manual dispatch runs only selection and the unsigned Release device archive,
+under distinct qualification-only job names; simulator jobs are skipped under
+noncanonical names. It does not replace
+the full canonical release matrix or PR checks. The ordinary `ci.yml` release
+qualification still runs the same guarded archive alongside the other gates.
+The `ios-distribution-qualification` artifact retains source SHA, host/Xcode/
+selected SDK, archive log, bundle plists and binary SDK verification output.
+In canonical CI, the verifier and its tests come from the immutable workflow
+revision (also recorded), not the selected application revision, so eligible
+historical release sources that predate the guard remain qualifiable. Manual
+PR-workflow qualification uses the guard and application from the same checkout;
+its recorded source SHA identifies both. Manual archive concurrency is
+isolated from PR CI; qualifying a branch does not cancel its PR matrix. Main CI
+selection, tooling/design enforcement and protected check names are unchanged.
+It uses no signing secrets, creates no release tags, exports no IPA and never
+uploads to Apple. Signed packaging and App Store acceptance remain separate
+release evidence; distribution triggers, signing and versioning are unchanged.
 
 Keep [strict snapshot comparisons](../mobile/PrintFarmerTests/Views/__Snapshots__/README.md)
 on both host families. A toolchain change alone does not authorize new PNGs.
