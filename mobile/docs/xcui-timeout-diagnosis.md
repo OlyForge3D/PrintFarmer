@@ -94,6 +94,48 @@ iPhone and iPad; no watchdog, timeout, skip, or retry policy changes.
 Simulator confirmation requires the approved Xcode/macOS host; Linux syntax
 validation alone cannot establish that the stall is resolved.
 
+### Farm search first-match stall (#4102)
+
+Two iPhone shard-3 first attempts of `PrinterListUITests.testSearchFieldExists`
+lost the app to the 20-second main-run-loop watchdog. Both used test blob
+`fe5a0af969378b098d1f6e6c41faec4056e4647b` and unchanged search source. Each
+passed the runner's single failed-test retry:
+
+| Run (artifact) | Failure | First attempt | Retry |
+| --- | --- | --- | --- |
+| `49476948453` (`16861196771`) | line 111, existence wait | 82.320s | 29.199s |
+| `49625175780` (`16929564442`) | line 116, `typeText` lookup | 71.373s | 81.216s |
+
+The app logs show XCTest's in-app automation evaluating
+`Descendants matching type SearchField (First Match)` in one
+`XCTPerformOnMainRunLoop` block. It fetched element types and children one
+element at a time, logging each step on the main thread. The search bar's
+`UISearchBarTextField` is last in that traversal. A successful revealed lookup
+computed 77 element types, ending with the field. Once the keyboard was up, the
+walk also crossed the keyboard windows. The collapsed check has no match, so it
+walks the whole tree; PID 40525 took 5.87s for it.
+
+While search and the keyboard were presenting, single fetches or log writes took
+0.3-9.5s. PID 40525 entered the block at 08:58:03.226604 and was aborted at
+08:58:26.687335. PID 42944 entered at 21:12:25.398848, computed 46 element types
+and was aborted at 21:12:47.118442. Bulk hierarchy captures in those processes
+took 0.01-0.79s, with matching and logging off the main thread. In the passing
+retries, keyboard-up First Match lookups took 2.73s and 3.61s; bulk captures
+after the keyboard appeared took 0.06-0.60s.
+
+The test now checks that no search field exists while collapsed, waits the same
+5s for `app.searchFields.element`, and asserts exactly one field before the real
+tap, `typeText("Prusa")` and stable-card check. `.element` resolution fails on
+duplicates instead of choosing one. Watchdog, timeouts, retries, selection and
+product UI are unchanged.
+
+Limits: no bulk capture was observed during the slowest fetches of the failing
+attempts. If the accessibility runtime itself stalls during keyboard
+presentation, a snapshot can still be slow. The flake is intermittent, so
+passing hosted runs reduce rather than disprove it. The shared `searchFarm`
+helper and `FarmScrollControlUITests` keep `searchFields.firstMatch`; these
+artifacts attribute no failure to them.
+
 ### Harvest queue failures (#3265)
 
 The retained iPad shard 2 bundle from run `37296414762`, original job
