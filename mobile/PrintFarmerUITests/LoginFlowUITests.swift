@@ -1,5 +1,22 @@
 import XCTest
 
+extension XCUIElement {
+    @MainActor
+    func tapAndWaitForKeyboardFocus() -> XCTWaiter.Result {
+        var result: XCTWaiter.Result = .timedOut
+        for _ in 0..<3 {
+            tap()
+            let focused = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "hasKeyboardFocus == true"),
+                object: self
+            )
+            result = XCTWaiter.wait(for: [focused], timeout: 3)
+            if result == .completed { break }
+        }
+        return result
+    }
+}
+
 /// UI tests for the login → dashboard flow.
 ///
 /// These tests verify the login screen appears, accepts input, and transitions
@@ -207,31 +224,13 @@ final class LoginFlowUITests: PrintFarmerUITestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        var result: XCTWaiter.Result = .timedOut
-        var attempts = 0
-        repeat {
-            attempts += 1
-            field.tap()
-            result = waitForKeyboardFocus(on: field, timeout: 3)
-        } while result != .completed && attempts < 3
         XCTAssertEqual(
-            result,
+            field.tapAndWaitForKeyboardFocus(),
             .completed,
-            "Tapping the field should retain keyboard focus within \(attempts) observed attempts",
+            "Tapping the field should retain keyboard focus within three attempts",
             file: file,
             line: line
         )
-    }
-
-    private func waitForKeyboardFocus(
-        on field: XCUIElement,
-        timeout: TimeInterval
-    ) -> XCTWaiter.Result {
-        let focused = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "hasKeyboardFocus == true"),
-            object: field
-        )
-        return XCTWaiter.wait(for: [focused], timeout: timeout)
     }
 
     private func typeTextAndAwaitAcceptance(

@@ -2142,7 +2142,7 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
                 ]
             )
         }
-        replaceText(in: firstServerName, with: "Sensor E2E Local API", clearingPlaceholder: true)
+        try replaceText(in: firstServerName, with: "Sensor E2E Local API")
         let firstServerURL = app.textFields["serverURLField"]
         guard firstServerURL.waitForExistence(timeout: 5) else {
             throw NSError(
@@ -2151,11 +2151,7 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
                 userInfo: [NSLocalizedDescriptionKey: "The first-server form did not expose its URL field."]
             )
         }
-        replaceText(
-            in: firstServerURL,
-            with: credentials.apiURL.absoluteString,
-            clearingPlaceholder: true
-        )
+        try replaceText(in: firstServerURL, with: credentials.apiURL.absoluteString)
         let saveServer = app.buttons["saveServerButton"]
         guard saveServer.waitForExistence(timeout: 5), saveServer.isEnabled else {
             throw NSError(
@@ -2192,10 +2188,8 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
         let username = app.textFields["usernameField"]
         let password = app.secureTextFields["passwordField"]
         XCTAssertTrue(username.waitForExistence(timeout: 5))
-        username.tap()
-        replaceText(in: username, with: credentials.username)
-        password.tap()
-        replaceText(in: password, with: credentials.password)
+        try replaceText(in: username, with: credentials.username)
+        try replaceText(in: password, with: credentials.password)
         loginButton.tap()
         guard app.buttons["tab.farm"].waitForExistence(timeout: 30) else {
             throw NSError(
@@ -2534,12 +2528,15 @@ final class PrinterSensorsLiveBackendUITests: XCTestCase {
         return data
     }
 
-    private func replaceText(in field: XCUIElement, with value: String, clearingPlaceholder: Bool = false) {
-        if clearingPlaceholder {
-            field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+    private func replaceText(in field: XCUIElement, with value: String) throws {
+        guard field.tapAndWaitForKeyboardFocus() == .completed else {
+            throw NSError(
+                domain: "PrinterSensorsLiveBackendUITests",
+                code: 15,
+                userInfo: [NSLocalizedDescriptionKey: "No keyboard focus on \(field.identifier) after three taps."]
+            )
         }
-        if let current = field.value as? String,
-           current != field.placeholderValue || clearingPlaceholder {
+        if let current = field.value as? String, current != field.placeholderValue {
             field.typeText(
                 String(
                     repeating: XCUIKeyboardKey.delete.rawValue,
