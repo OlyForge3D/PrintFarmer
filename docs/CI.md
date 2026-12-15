@@ -432,7 +432,7 @@ may not be. These checks reduce omissions, not guarantee good design.
 
 ## iOS toolchain
 
-All iOS build, test, and release jobs use GitHub's explicit `macos-26` arm64
+The simulator and visual-evidence jobs use GitHub's explicit `macos-26` arm64
 runner label and select `/Applications/Xcode_26.6.app`, failing if it is missing
 or does not report Xcode 26.6 build 17F113. This is the owner-directed containment
 rollback of #3285/#3286, not a universal fix for XCUI failures. GitHub's
@@ -450,7 +450,8 @@ simulator discovery in its default mode on macOS 27+, but directly invoking
 `run-tests.py` with a UDID bypasses that preflight. A separate
 [local-only Xcode 27.2 workflow](../mobile/README.md#local-exploration-on-macos-27)
 is available for development; it is not qualified as a replacement for pinned
-CI, release, or snapshot-acceptance evidence.
+simulator CI or snapshot-acceptance evidence. Device distribution archives use
+the separate qualified toolchain below; this does not approve simulator drift.
 
 The simulator jobs use the shared resolver's approved iOS 26.5 (23F77) runtime.
 CI downloads iOS 26.5 with `xcodebuild` when build 23F77 is absent and creates the preferred
@@ -465,17 +466,33 @@ decision.
 
 ### Release eligibility
 
-Checked on 2026-10-09, Apple's
-[supported Xcode upload table](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/#supported-xcode-versions)
-allows iOS builds made with Xcode 26 or later for customer distribution and
-TestFlight. Apple's
-[submission requirements](https://developer.apple.com/app-store/submitting/)
-announce the iOS/iPadOS 27 SDK minimum for App Store Connect uploads starting
-April 2027. Xcode 26.6's iOS 26.5 SDK is not excluded by that future requirement
-today; App Store Connect uploads include TestFlight. Requalify the release
-toolchain before that announced deadline. Apple's month-only announcement does
-not establish a precise effective day; do not infer one. This rollback adds no
-new release policy or submission automation.
+Apple's ITMS-90725 notice after TestFlight build 466 announces an iOS/iPadOS
+SDK 27 minimum for uploads starting April 2027, including TestFlight. The
+month-only notice does not establish a precise effective day.
+
+`testflight-beta.yml` and the secret-free `canonical-ios-build` job in `ci.yml`
+select `/Applications/Xcode_27.2.app` on the hosted `xcode-27` arm64 image.
+They require exactly Xcode 27.2 build 27B52, without fallback, and reject a
+missing, malformed or pre-27 selected `iphoneos` SDK. The archive guard checks
+the actual `PrintFarmer.app`, required bundled `PrintFarmerScanWidgets.appex`
+and any additional bundled extensions: `DTSDKName`/`DTPlatformName` must name
+a device SDK >=27, and every binary architecture's `LC_BUILD_VERSION` must
+report platform IOS with SDK >=27. Missing bundles, plists, executables or
+build metadata fail closed before export/upload. iOS 17.0 deployment targets
+and `SDKROOT=iphoneos` remain unchanged; building with SDK 27 does not require
+users to run iOS 27.
+
+For nonpublishing qualification of a pushed branch, run
+`gh workflow run ci.yml --ref <branch> -f ios_archive_only=true`.
+This opt-in dispatch runs only the unsigned Release device archive and its
+summary, under distinct qualification-only check names; it does not replace
+the full canonical release matrix or PR checks. The ordinary `ci.yml` release
+qualification still runs the same guarded archive alongside the other gates.
+The `ios-distribution-qualification` artifact retains source SHA, host/Xcode/
+selected SDK, archive log, bundle plists and binary SDK verification output.
+It uses no signing secrets, creates no release tags, exports no IPA and never
+uploads to Apple. Signed packaging and App Store acceptance remain separate
+release evidence; distribution triggers, signing and versioning are unchanged.
 
 The rollback retains current snapshot PNGs and strict comparisons. Six iPad
 Controls references were changed by #3286; validation under the selected

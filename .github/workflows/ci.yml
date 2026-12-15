@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      ios_archive_only:
+        description: Qualify only the unsigned iOS distribution archive (never publishes)
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       release_qualification:
@@ -47,12 +52,13 @@ jobs:
     name: >-
       ${{ inputs.release_qualification &&
       'path-casing' || github.event_name == 'workflow_dispatch' &&
+      !inputs.ios_archive_only &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') &&
       'path-casing' || github.event_name == 'workflow_dispatch' &&
       'Canonical path casing (manual ref not eligible)' ||
       'Canonical path casing (not selected)' }}
     if: >-
-      inputs.release_qualification || github.event_name == 'workflow_dispatch' &&
+      inputs.release_qualification || github.event_name == 'workflow_dispatch' && !inputs.ios_archive_only &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -74,12 +80,13 @@ jobs:
     name: >-
       ${{ inputs.release_qualification &&
       'Contract drift gate' || github.event_name == 'workflow_dispatch' &&
+      !inputs.ios_archive_only &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') &&
       'Contract drift gate' || github.event_name == 'workflow_dispatch' &&
       'Canonical contract drift (manual ref not eligible)' ||
       'Canonical contract drift (not selected)' }}
     if: >-
-      inputs.release_qualification || github.event_name == 'workflow_dispatch' &&
+      inputs.release_qualification || github.event_name == 'workflow_dispatch' && !inputs.ios_archive_only &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -127,7 +134,8 @@ jobs:
 
   canonical-ios-build:
     name: >-
-      ${{ inputs.release_qualification &&
+      ${{ github.event_name == 'workflow_dispatch' && inputs.ios_archive_only &&
+      'iOS distribution archive (qualification only)' || inputs.release_qualification &&
       'Build (iOS)' || github.event_name == 'workflow_dispatch' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') &&
       'Build (iOS)' || github.event_name == 'workflow_dispatch' &&
@@ -135,8 +143,8 @@ jobs:
       'Canonical iOS build (not selected)' }}
     if: >-
       inputs.release_qualification || github.event_name == 'workflow_dispatch' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
-    runs-on: macos-26
+      (inputs.ios_archive_only || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
+    runs-on: xcode-27
     timeout-minutes: 45
     defaults:
       run:
@@ -147,28 +155,39 @@ jobs:
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
           persist-credentials: false
-      # Keep the actual archive steps equivalent to ios-pr-ci.yml. Manual
-      # validation never selects/skips these steps and needs no signing secrets.
+      # Use the TestFlight distribution SDK, without signing or publishing.
       - name: Verify marketing version consistency
         run: ./scripts/verify-marketing-version.sh source 1.0
-      - name: Select Xcode 26.6
+      - name: Select distribution Xcode 27.2
         run: |
-          XCODE_PATH="/Applications/Xcode_26.6.app"
+          set -euo pipefail
+          XCODE_PATH="/Applications/Xcode_27.2.app"
           if [ ! -d "$XCODE_PATH" ]; then
-            echo "::error::Xcode 26.6 is missing from the macos-26 runner at $XCODE_PATH."
+            echo "::error::Xcode 27.2 is missing from the xcode-27 runner at $XCODE_PATH."
             exit 1
           fi
           sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
           XCODE_VERSION="$(xcodebuild -version)"
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 26.6" ]; then
-            echo "::error::Expected Xcode 26.6 at $XCODE_PATH, found: $XCODE_VERSION"
+          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 27.2" ]; then
+            echo "::error::Expected Xcode 27.2 at $XCODE_PATH, found: $XCODE_VERSION"
             exit 1
           fi
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "17F113" ]; then
-            echo "::error::Expected Xcode build 17F113 at $XCODE_PATH, found: $XCODE_VERSION"
+          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "27B52" ]; then
+            echo "::error::Expected Xcode build 27B52 at $XCODE_PATH, found: $XCODE_VERSION"
             exit 1
           fi
           printf '%s\n' "$XCODE_VERSION"
+      - name: Verify selected distribution SDK
+        run: python3 scripts/verify-distribution-sdk.py selected
+      - name: Test distribution SDK verification
+        run: python3 -B -m unittest discover -s scripts/tests -p test_verify_distribution_sdk.py
+      - name: Record distribution toolchain
+        run: |
+          mkdir -p build/distribution-evidence
+          git rev-parse HEAD | tee build/distribution-evidence/source-sha.txt
+          sw_vers | tee build/distribution-evidence/host.txt
+          xcodebuild -version | tee build/distribution-evidence/xcode.txt
+          xcrun --sdk iphoneos --show-sdk-version | tee build/distribution-evidence/device-sdk.txt
       - name: Resolve package dependencies
         run: |
           xcodebuild -project PrintFarmer.xcodeproj \
@@ -178,6 +197,7 @@ jobs:
       - name: Archive future marketing version
         timeout-minutes: 20
         run: |
+          set -euo pipefail
           xcodebuild \
             -project PrintFarmer.xcodeproj \
             -scheme PrintFarmer \
@@ -190,16 +210,32 @@ jobs:
             MARKETING_VERSION=1.1 \
             SKIP_INSTALL=NO \
             SWIFT_STRICT_CONCURRENCY=minimal \
-            archive
+            archive 2>&1 | tee build/distribution-evidence/archive.log
+      - name: Verify archived distribution SDK
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-distribution-sdk.py archive build/MarketingVersion.xcarchive \
+            | tee build/distribution-evidence/archive-sdk.txt
       - name: Verify future archived marketing version
         run: |
           ./scripts/verify-marketing-version.sh resolved 1.1 \
             build/MarketingVersion.xcarchive/Products/Applications/PrintFarmer.app/Info.plist
+      - name: Retain unsigned distribution evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: ios-distribution-qualification
+          path: |
+            mobile/build/distribution-evidence/
+            mobile/build/MarketingVersion.xcarchive/Products/Applications/PrintFarmer.app/Info.plist
+            mobile/build/MarketingVersion.xcarchive/Products/Applications/PrintFarmer.app/PlugIns/PrintFarmerScanWidgets.appex/Info.plist
+          if-no-files-found: error
 
   # ---------------------------------------------------------------------------
   # select — compute which downstream jobs to run.
   # ---------------------------------------------------------------------------
   select:
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_archive_only
     name: Select affected tests
     runs-on: ubuntu-latest
     outputs:
@@ -292,6 +328,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-tools:
     name: CI tooling tests
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_archive_only
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -335,6 +372,11 @@ jobs:
 
       - name: Test SDK drift controls
         run: node --test scripts/ci/tests/test-dotnet-sdk.mjs
+
+      - name: Test distribution SDK verification
+        run: |
+          python3 -B -m unittest discover -s mobile/scripts/tests -p test_verify_distribution_sdk.py
+          node --test scripts/ci/tests/test-ios-distribution-workflows.mjs
 
       - name: Install shellcheck
         run: |
@@ -1597,7 +1639,7 @@ jobs:
   # cancelled. Skipped-because-not-selected does not fail.
   # ---------------------------------------------------------------------------
   summary:
-    name: CI summary
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_archive_only && 'iOS distribution qualification summary' || 'CI summary' }}
     needs:
       - select
       - ci-tools
@@ -1615,9 +1657,17 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Require unsigned distribution qualification
+        if: github.event_name == 'workflow_dispatch' && inputs.ios_archive_only
+        env:
+          IOS_BUILD_RESULT: ${{ needs.canonical-ios-build.result }}
+        run: |
+          echo "Unsigned iOS distribution archive: $IOS_BUILD_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          test "$IOS_BUILD_RESULT" = success
+
       - name: Require all release qualification checks
         if: >-
-          inputs.release_qualification || github.event_name == 'workflow_dispatch' &&
+          inputs.release_qualification || github.event_name == 'workflow_dispatch' && !inputs.ios_archive_only &&
           (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
         env:
           PATH_CASING_RESULT: ${{ needs.canonical-path-casing.result }}
@@ -1637,6 +1687,7 @@ jobs:
           test "$IOS_BUILD_RESULT" = success
 
       - name: Publish job results
+        if: github.event_name != 'workflow_dispatch' || !inputs.ios_archive_only
         env:
           SELECT_RESULT: ${{ needs.select.result }}
           CI_TOOLS_RESULT: ${{ needs.ci-tools.result }}
@@ -1675,6 +1726,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail if any required dependency failed or was cancelled
+        if: github.event_name != 'workflow_dispatch' || !inputs.ios_archive_only
         env:
           SELECT_RESULT: ${{ needs.select.result }}
           CI_TOOLS_RESULT: ${{ needs.ci-tools.result }}

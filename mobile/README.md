@@ -602,6 +602,26 @@ server.
 
 ## TestFlight Betas
 
+Distribution archives use hosted `xcode-27` with **Xcode 27.2 (27B52)** and
+the **iOS 27+ device SDK**, addressing Apple's ITMS-90725 April 2027 upload
+requirement. This is separate from simulator and catalog/render qualification:
+it changes neither approved simulator versions nor snapshot baselines.
+The app and Scan Widgets still support **iOS 17.0**.
+
+Both TestFlight and canonical unsigned device archives fail if the selected
+SDK or archived app/extension SDK metadata is missing, malformed or below 27.
+The guard also checks the actual app/extension binaries' device-platform SDK.
+To qualify a pushed branch **without signing, tagging or uploading**, use:
+
+```bash
+gh workflow run ci.yml --ref <branch> -f ios_archive_only=true
+```
+
+Inspect the `ios-distribution-qualification` artifact for exact source SHA,
+toolchain, archive log and app/extension SDK evidence. This unsigned check is
+not signed-export or TestFlight acceptance evidence; see
+[distribution qualification](../docs/CI.md#release-eligibility).
+
 The iOS beta line is authoritative for TestFlight versions. Use
 `ios/v1.0-beta.N` tags for beta releases; the `ios/` namespace prevents mobile
 tags from triggering server container publication. The repo-root `VERSION` file
