@@ -5,6 +5,10 @@
 - Keep the slicer thumbnail visible in Focus and compact printer cards when
   Moonraker sends progress or duration updates without a print state (#4062).
 
+- Send Pause, Resume, Cancel and Emergency Stop to the selected printer
+  without waiting for a queue lease or another control. Report backend
+  acceptance, rejection or an unknown outcome instead of "queued" (#4065).
+
 - Keep steady Moonraker heaters current in printer gauges and Focus history
   while the live subscription advances. Replayed readings still age out (#4063).
 

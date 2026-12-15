@@ -1,5 +1,20 @@
 import SwiftUI
 
+struct PrintControlFeedbackView<Kind: PrintControlKind>: View {
+    let feedback: [PrintControlFeedback<Kind>]
+
+    var body: some View {
+        ForEach(feedback, id: \.kind) { response in
+            let ordinary = response.accepted && !response.hasStartWarning
+            let acceptedColor = response.hasStartWarning ? Color.pfWarning : Color.pfTextPrimary
+            Label(response.message, systemImage: ordinary ? "info.circle" : "exclamationmark.triangle")
+                .font(.footnote)
+                .foregroundStyle(response.accepted ? acceptedColor : Color.pfError)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// Shared, accessible run-action bar for printer detail (issue #2520).
 ///
 /// The bar is deliberately passive: it renders a supplied

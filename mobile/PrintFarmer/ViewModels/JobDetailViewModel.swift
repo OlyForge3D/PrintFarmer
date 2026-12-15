@@ -6,27 +6,47 @@ final class JobDetailViewModel {
     var job: PrintJob?
     var isLoading = false
     var errorMessage: String?
-    var isPerformingAction = false
+    private(set) var printControls = PrintControlState<JobPrintControlKind>()
+    private var isPerformingQueueAction = false
+    var isPerformingAction: Bool { isPerformingQueueAction || !printControls.pendingKinds.isEmpty }
     var actionError: String?
     var actionNotice: String?
     var showCancelConfirmation = false
-    var isViewActive = true
+    var isViewActive = true {
+        didSet {
+            if !isViewActive { invalidatePrintControls() }
+        }
+    }
 
     let jobId: UUID
     private var jobService: (any JobServiceProtocol)?
-    @ObservationIgnored private var loadGeneration = 0
+    private var sessionGeneration = 0
+    private var loadGeneration = 0
 
     init(jobId: UUID) {
         self.jobId = jobId
     }
 
     func configure(jobService: any JobServiceProtocol) {
+        if let previous = self.jobService, (previous as AnyObject) !== (jobService as AnyObject) {
+            invalidatePrintControls()
+            job = nil
+            showCancelConfirmation = false
+        }
         self.jobService = jobService
+    }
+
+    private func invalidatePrintControls() {
+        sessionGeneration += 1
+        loadGeneration += 1
+        isLoading = false
+        printControls = PrintControlState()
     }
 
     func loadJob() async {
         guard let jobService, isViewActive else { return }
-        loadGeneration &+= 1
+        // Concurrent commands can finish and start refreshes in either order.
+        loadGeneration += 1
         let generation = loadGeneration
         isLoading = true
         errorMessage = nil
@@ -40,7 +60,11 @@ final class JobDetailViewModel {
             job = result
         } catch {
             guard isViewActive, generation == loadGeneration, !Task.isCancelled else { return }
-            job = nil
+            // Keep the direct-control response and Abort available even if
+            // the follow-up read fails. A stale waiting row never authorizes edits.
+            if !canAbort || (printControls.feedback.isEmpty && printControls.pendingKinds.isEmpty) {
+                job = nil
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -55,7 +79,7 @@ final class JobDetailViewModel {
             actionError = "Refresh and review this job before confirming the action."
             return
         }
-        isPerformingAction = true
+        isPerformingQueueAction = true
         actionError = nil
         actionNotice = nil
 
@@ -88,7 +112,7 @@ final class JobDetailViewModel {
             }
         }
 
-        isPerformingAction = false
+        isPerformingQueueAction = false
     }
 
     func cancelJob() async {
@@ -104,33 +128,18 @@ final class JobDetailViewModel {
     }
 
     func abortJob() async {
-        await performAction {
-            try await $0.abort(
-                id: self.jobId,
-                reviewedRowVersion: $1
-            )
-        }
+        await performPrintControl(.abort(jobId)) { try await $0.abort(id: jobId) }
         #if os(iOS)
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
         #endif
     }
 
     func pauseJob() async {
-        await performAction {
-            try await $0.pause(
-                id: self.jobId,
-                reviewedRowVersion: $1
-            )
-        }
+        await performPrintControl(.pause) { try await $0.pause(id: jobId) }
     }
 
     func resumeJob() async {
-        await performAction {
-            try await $0.resume(
-                id: self.jobId,
-                reviewedRowVersion: $1
-            )
-        }
+        await performPrintControl(.resume) { try await $0.resume(id: jobId) }
     }
 
     // MARK: - Computed
@@ -169,6 +178,26 @@ final class JobDetailViewModel {
 
     // MARK: - Private
 
+    private func performPrintControl(
+        _ kind: JobPrintControlKind,
+        _ action: (any JobServiceProtocol) async throws -> CommandResult
+    ) async {
+        guard isViewActive, let jobService, let job, job.id == jobId,
+              printControls.begin(kind) else { return }
+        let generation = sessionGeneration
+        let result: Result<CommandResult, Error>
+        do {
+            result = .success(try await action(jobService))
+        } catch {
+            result = .failure(error)
+        }
+        guard generation == sessionGeneration else { return }
+        let feedback = PrintControlFeedback(kind, result: result)
+        printControls.record(feedback)
+        printControls.finish(kind)
+        if feedback.accepted { await loadJob() }
+    }
+
     private func performAction(
         _ action: @escaping (any JobServiceProtocol, String) async throws -> Void
     ) async {
@@ -179,7 +208,7 @@ final class JobDetailViewModel {
             actionError = "Refresh and review this job before confirming the action."
             return
         }
-        isPerformingAction = true
+        isPerformingQueueAction = true
         actionError = nil
 
         do {
@@ -198,7 +227,7 @@ final class JobDetailViewModel {
         }
 
         guard isViewActive else { return }
-        isPerformingAction = false
+        isPerformingQueueAction = false
     }
 
     private func isStaleRevision(_ error: Error) -> Bool {

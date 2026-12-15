@@ -213,9 +213,13 @@ telemetry, database busy state, exact stored-byte SHA-256, compatibility,
 filament sufficiency, current revisions, and exact urgent-first bed-clear
 acknowledgement are fail-closed gates. Unknown backend outcomes retain the
 exclusive lease until reconciliation. [Live controls](PERMISSION_MODEL.md#live-printer-controls)
-require printer visibility rather than print-start privileges. Raw G-code
-and file uploads retain their separate checks. Idle controls acquire a database physical-I/O barrier;
-active lifecycle controls carry the exact job and attempt. No later dispatch may
+require sign-in and printer visibility rather than print-start privileges.
+Raw G-code, file uploads, saved settings and waiting-job edits retain their
+separate checks. [Active print controls](API.md#active-print-controls) bypass
+the queue and physical lease; only matching work is reconciled. For those
+controls, desktop exchange tokens retain route scopes and the owner's Submit
+or farm-admin access check. Idle manual controls acquire a database
+physical-I/O barrier. No later dispatch may
 claim the printer while that barrier is held. Direct manual-motion uncertainty
 uses the release rules below, not print-start reconciliation.
 
@@ -349,7 +353,7 @@ firmware configuration. Automated and calibration workflows retain their
 separate evidence requirements and attempt-bound lifecycle safeguards.
 
 **Database coordination remains:** the generic physical-actuation barrier
-serializes direct commands against other controls and print dispatch. An
+serializes manual motion against other fenced controls and print dispatch. An
 uncertain direct interactive outcome releases only after backend I/O settles and remains
 `Unknown` in the audit; release never implies successful motion or physical
 stopping. A new explicit direct admission can reclaim a crashed direct interactive
@@ -364,10 +368,9 @@ proof that the axes are homed. Static backend capabilities are not live homing
 evidence.
 
 **Emergency Stop targets the selected printer**, even if manual motion finishes
-and new work starts before the stop arrives. Existing active-print lifecycle
-handling remains. The direct-fence fallback checks printer access and sends once
-over separate authenticated HTTP with a 20-second bound, without changing or
-clearing any owner's fence or adding tracking. Acceptance is not proof of
+and new work starts before the stop arrives. It checks printer access and
+sends once with a 20-second bound, without clearing another sender's fence.
+Acceptance is not proof of
 stationarity; after failure or timeout, inspect the printer. Never automatically
 retry.
 
@@ -625,29 +628,12 @@ Without that proof the start stays fenced until the original sender records its
 outcome or an authorized operator confirms isolation. Recovery clears old
 bed-clear consent; it does not dispatch the next job.
 
-A cancel or abort requested while the job's dispatch claim is still
-indeterminate (`Starting`, backend outcome unknown) cannot converge on its own:
-without a backend job id or authoritative history, reconciliation keeps the
-attempt `Indeterminate`. Two behaviours keep that state recoverable:
-
-- **Barrier timeout is reissuable.** A cancel/abort control queued behind the
-  attempt's start barrier that times out before reaching the printer is
-  dead-lettered as `control_barrier_timeout`, not
-  `manual_control_reconciliation_required`. It never reached hardware, so it
-  does not block a later cancel or exclude the attempt from reconciliation.
-- **Typed conflict.** `POST /api/job-queue/{id}/cancel` and
-  `POST /api/job-queue/{id}/abort-print` return `409` with
-  `{ "error": "dispatch_reconciliation_required", "detail", "jobId",
-  "printerId", "printerName", "dispatchAttemptId" }` instead of queuing another
-  control behind the barrier.
-
-The React queue dashboard opens a recovery dialog on that `409`, and printer
-cards whose auto-dispatch state is `Starting` show a banner when the
-reconciliation resource reports an indeterminate claim. The dialog asks the
-operator to check the printer physically, then calls `recover` (with
-`senderIsolationConfirmed: false`, so a live or unsettled sender is refused)
-and cancels the job with its fresh row version. Callers without recovery
-permission are told to ask an admin; the dialog never displays identifiers.
+An indeterminate claim no longer prevents an operator from sending Cancel
+or Abort. The backend may accept a cancellation before an in-flight start
+takes effect. Keep that start fenced until its sender settles and reconcile
+against the matching backend identity. A lost response is not permission to
+retry. If evidence remains inconclusive, use the separate recovery workflow
+after checking the printer. Recovery permissions have not changed.
 
 The minimum validation matrix covers authorization denial, wrong-printer and
 stale-revision conflicts, duplicate/replayed assertions, concurrent
@@ -697,12 +683,19 @@ Upload progress is fenced by attempt ID, attempt number, sequence, and resource
 revision; authoritative REST hydration prevents a delayed attempt from
 overwriting a newer attempt.
 
-Pause, resume, cancel, and abort are durable, single-flight hardware commands.
-Database state changes only after backend acceptance. A response-lost command is
-never resent blindly: it retains the active attempt lease while exact current
-state and history are reconciled. Inconclusive commands become manual-review
-dead letters after 24 hours without releasing ownership. Active pre-upgrade jobs
-without a lease receive persistent synthetic ownership before control is sent.
+Interactive [print controls](./API.md#active-print-controls) send once,
+without queue admission. The job snapshot limits bookkeeping, not delivery.
+Record accepted transitions only for matching ownership; a rejection leaves
+the job unchanged. On an unknown response or unsettled start, persist an
+observation, not a sendable command. The consumer checks status or exact
+history without replay. An accepted Cancel or Abort overlapping Start returns
+`start_in_progress` as a warning, even if Start settles during the request.
+An active print keeps its ownership; only matching cancellation evidence can
+apply the requested cancellation or requeue. If recovery or a newer attempt ends ownership, the
+observation closes as `observation_superseded`, not a printer rejection.
+Legacy commands already queued retain their original fences; the public job
+management service no longer exposes those enqueue methods. Unleased active
+jobs can receive synthetic ownership after delivery.
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to
 UID-only history endpoints.
