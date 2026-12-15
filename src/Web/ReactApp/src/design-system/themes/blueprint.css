@@ -83,7 +83,6 @@
   --pf-series-t3:      #a3e635;
   --pf-series-chamber: #c084fc;
   --pf-series-bed:     var(--pf-info);
-
   /* --- Status: Online ------------------------------------------------------- */
   --pf-status-online-bg:     #052e16;
   --pf-status-online-text:   #86efac;
