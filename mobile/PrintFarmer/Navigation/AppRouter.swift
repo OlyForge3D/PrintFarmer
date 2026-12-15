@@ -34,7 +34,7 @@ final class AppRouter {
     var isScanFlowDismissing = false
     var notificationRoutingError: String?
     private var tabSheets: Set<UUID> = []
-    private var deferredRoute: (destination: DeepLinkDestination, capabilities: ResolvedSystemCapabilities)?
+    private var deferredRoute: (destination: DeepLinkDestination, capabilities: ResolvedSystemCapabilities, resetAllTabs: Bool)?
     var hasDeferredRoute: Bool { deferredRoute != nil }
     // History owns one barrier. A nested editor or an assignment awaiting
     // acknowledgement must release its own before History can auto-dismiss.
@@ -85,8 +85,22 @@ final class AppRouter {
 
     private func resumeDeferredRoute() {
         guard let deferredRoute else { return }
+        if deferredRoute.resetAllTabs {
+            returnToFarmRoot()
+            return
+        }
         // Start a fresh epoch even for a link into the already selected tab.
         navigate(to: deferredRoute.destination, capabilities: deferredRoute.capabilities)
+    }
+
+    func returnToFarmRoot() {
+        guard tabSheets.isEmpty else {
+            navigationEpoch &+= 1
+            deferredRoute = (.farm, .defaults, true)
+            return
+        }
+        invalidatePendingNavigation()
+        selectedTab = .farm
     }
 
     func navigate(to destination: DeepLinkDestination, capabilities: ResolvedSystemCapabilities) {
@@ -94,7 +108,7 @@ final class AppRouter {
         // A retained tab's sheet outlives a tab switch. Wait for its actual
         // dismissal before pushing a detail that may present a confirmation.
         guard tabSheets.isEmpty else {
-            deferredRoute = (destination, capabilities)
+            deferredRoute = (destination, capabilities, false)
             return
         }
         let capturedEpoch = navigationEpoch

@@ -47,30 +47,43 @@ struct PrinterDetailSafetyRefreshCadence {
 /// the tab's route barrier until the operator can see the response.
 @MainActor @Observable
 final class PrinterSpoolAssignment {
+    enum Selection {
+        case picker(SpoolmanSpool, toolhead: Int?)
+        case nfc(Int)
+    }
+
     private var barrier: UUID?
     private(set) var showsAcceptance = false
     private var awaitingError = false
 
     func submit(
-        _ spool: SpoolmanSpool, toolhead: Int?, model: PrinterDetailViewModel, router: AppRouter?
+        _ selection: Selection, model: PrinterDetailViewModel, router: AppRouter?
     ) -> Task<Void, Never> {
         if barrier != nil {
             model.actionError = "Wait for the current spool assignment to finish."
             return Task {}
         }
         let id = UUID()
+        let epoch = model.actionLifecycleEpoch
         barrier = id
         router?.tabSheetPresented(id)
         return Task {
-            guard barrier == id, !Task.isCancelled else { return }
+            guard barrier == id else { return }
+            guard !Task.isCancelled, model.actionLifecycleEpoch == epoch else {
+                release(router)
+                return
+            }
             var accepted = false
-            if let toolhead {
+            switch selection {
+            case .picker(let spool, .some(let toolhead)):
                 await model.bindToolheadSpool(spool, at: toolhead) { accepted = true }
-            } else {
+            case .picker(let spool, nil):
                 await model.setActiveSpool(spool) { accepted = true }
+            case .nfc(let id):
+                await model.loadSpoolById(id) { accepted = true }
             }
             guard barrier == id else { return }
-            guard !Task.isCancelled, model.isViewActive, let router else {
+            guard !Task.isCancelled, model.isViewActive, model.actionLifecycleEpoch == epoch, let router else {
                 release(router)
                 return
             }
@@ -117,7 +130,7 @@ struct PrinterDetailView: View {
     @State private var activeTasks: [Task<Void, Never>] = []
     @State private var readyVisit: (epoch: Int, generation: Int)?
     @State private var guidedSwapTarget: AppRouter.FilamentSwapDeepLink?
-    @State private var pickedSpool: (spool: SpoolmanSpool, toolhead: Int?, generation: Int)?
+    @State private var pickedSpool: (selection: PrinterSpoolAssignment.Selection, generation: Int)?
     @State private var spoolAssignment: PrinterSpoolAssignment
     @State private var showsEjectConfirmation = false
     @State private var showsFilamentLoadConfirmation = false
@@ -210,28 +223,30 @@ struct PrinterDetailView: View {
         finalContent
     }
 
+    private func selectSpool(_ selection: PrinterSpoolAssignment.Selection) {
+        if compactSheetRouter != nil {
+            pickedSpool = (selection, services.activeServerGeneration)
+        } else {
+            activeTasks.append(spoolAssignment.submit(selection, model: viewModel, router: nil))
+        }
+    }
+
+    private func submitAfterDismissal() {
+        guard let pickedSpool else { return }
+        self.pickedSpool = nil
+        guard pickedSpool.generation == services.activeServerGeneration else { return }
+        if case .picker(_, .some) = pickedSpool.selection, !guidedSwapEnabled { return }
+        activeTasks.append(spoolAssignment.submit(pickedSpool.selection, model: viewModel, router: compactSheetRouter))
+    }
+
     private var finalContent: some View {
         lifecycleContent
             .tabFullScreenSheet(isPresented: $viewModel.showSpoolPicker, onDismiss: {
-                defer { guidedSwapTarget = nil }
-                guard let pickedSpool else { return }
-                self.pickedSpool = nil
-                guard pickedSpool.generation == services.activeServerGeneration,
-                      pickedSpool.toolhead == nil || guidedSwapEnabled else { return }
-                activeTasks.append(spoolAssignment.submit(
-                    pickedSpool.spool, toolhead: pickedSpool.toolhead,
-                    model: viewModel, router: compactSheetRouter
-                ))
+                guidedSwapTarget = nil
+                submitAfterDismissal()
             }) {
                 SpoolPickerView { spool in
-                    if compactSheetRouter != nil {
-                        pickedSpool = (spool, guidedSwapTarget?.toolheadIndex, services.activeServerGeneration)
-                    } else {
-                        activeTasks.append(spoolAssignment.submit(
-                            spool, toolhead: guidedSwapTarget?.toolheadIndex, model: viewModel, router: nil
-                        ))
-                        guidedSwapTarget = nil
-                    }
+                    selectSpool(.picker(spool, toolhead: guidedSwapTarget?.toolheadIndex))
                 }
             }
             .alert("Spool Assignment", isPresented: .constant(spoolAssignment.showsAcceptance && viewModel.actionError == nil)) {
@@ -248,13 +263,16 @@ struct PrinterDetailView: View {
                         }
                 }
             }
-            .tabSheet(item: $viewModel.pendingNFCTagLink) { tag in
+            .tabSheet(item: $viewModel.pendingNFCTagLink, onDismiss: submitAfterDismissal) { tag in
                 NFCTagLinkView(
-                        uid: tag.uid,
-                        scannedData: viewModel.nfcTagLinkData,
-                        spoolService: services.spoolService
+                    uid: tag.uid,
+                    scannedData: viewModel.nfcTagLinkData,
+                    spoolService: services.spoolService
                 ) { spool in
-                        viewModel.completeNFCTagLink(to: spool)
+                    guard viewModel.pendingNFCTagLink?.id == tag.id else { return }
+                    selectSpool(.nfc(spool.id))
+                    viewModel.pendingNFCTagLink = nil
+                    viewModel.nfcTagLinkData = nil
                 }
             }
             .alert("Scan Error", isPresented: .constant(viewModel.nfcScanError != nil)) {
@@ -759,7 +777,9 @@ struct PrinterDetailView: View {
             let task = Task { await viewModel.clearActiveSpoolAssignment() }
             activeTasks.append(task)
         case .scanNFC:
-            viewModel.handleNFCScanToLoad()
+            viewModel.handleNFCScanToLoad { id in
+                activeTasks.append(spoolAssignment.submit(.nfc(id), model: viewModel, router: compactSheetRouter))
+            }
         case .guidedSwap:
             // Not offered from this surface (see PrinterDetailFilamentActionMapping);
             // only reachable via the existing NFC deep link.
@@ -1492,8 +1512,7 @@ struct PrinterDetailView: View {
     }
 
     static func returnToFarm(router: AppRouter) {
-        router.invalidatePendingNavigation()
-        router.selectedTab = .farm
+        router.returnToFarmRoot()
     }
 
     private func matchTint(_ state: PrinterDetailViewModel.QueueMatchState) -> Color {

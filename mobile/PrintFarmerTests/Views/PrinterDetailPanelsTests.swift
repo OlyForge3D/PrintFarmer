@@ -60,6 +60,26 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
     }
 
+    func testExplicitFarmWaitsForHistoryAndAssignmentAndCanBeSuperseded() {
+        let router = AppRouter()
+        let history = UUID()
+        let assignment = UUID()
+        router.selectedTab = .queue
+        router.tabSheetPresented(history)
+        router.tabSheetPresented(assignment)
+        PrinterDetailView.returnToFarm(router: router)
+        XCTAssertEqual(router.selectedTab, .queue)
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        router.tabSheetDismissed(assignment)
+        XCTAssertTrue(router.canDismissHistoryForRoute)
+        let printer = UUID()
+        router.navigate(to: .printerReady(id: printer), capabilities: .defaults)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        router.tabSheetDismissed(history)
+        XCTAssertEqual(router.selectedTab, .farm)
+        XCTAssertEqual(router.pendingNFCReadyPrinterId, printer)
+    }
+
     func testSafetyRefreshCadenceKeepsStatusFastAndDiscoveryBounded() {
         let start = ContinuousClock.now
         var cadence = PrinterDetailSafetyRefreshCadence(now: start)
@@ -384,7 +404,31 @@ final class PrinterDetailPanelsTests: XCTestCase {
         try await exerciseDeferredAssignment(toolhead: nil, accepted: true, inHistory: true)
     }
 
-    private func exerciseDeferredAssignment(toolhead: Int?, accepted: Bool, inHistory: Bool = false) async throws {
+    func testHistoryNFCAssignmentRejectionWaitsForAcknowledgment() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: false, inHistory: true, nfc: true)
+    }
+
+    func testHistoryNFCAssignmentAcceptanceWaitsForAcknowledgment() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: true, inHistory: true, nfc: true)
+    }
+
+    func testNFCSelectionCannotSubmitIntoReplacementPrinterSession() async {
+        let model = PrinterDetailViewModel(printerId: UUID())
+        model.isViewActive = true
+        let router = AppRouter()
+        let assignment = PrinterSpoolAssignment()
+        let task = assignment.submit(.nfc(2), model: model, router: router)
+        model.isViewActive = false
+        model.isViewActive = true
+        await task.value
+        XCTAssertNil(model.actionError)
+        XCTAssertFalse(assignment.showsAcceptance)
+        XCTAssertTrue(router.shouldUseSidebar(for: .regular))
+    }
+
+    private func exerciseDeferredAssignment(
+        toolhead: Int?, accepted: Bool, inHistory: Bool = false, nfc: Bool = false
+    ) async throws {
         let fixture = try detailHostFixture(printerJSON: TestJSON.printerMinimal)
         await fixture.services.awaitActiveServerSettled()
         let printerID = fixture.printer.id
@@ -425,9 +469,9 @@ final class PrinterDetailPanelsTests: XCTestCase {
         let destination = UUID()
         router.tabSheetPresented(picker)
         router.navigate(to: .printerReady(id: destination), capabilities: .defaults)
-        let task = assignment.submit(
-            try TestData.decodeSpoolmanSpool(), toolhead: toolhead, model: detail, router: router
-        )
+        let spool = try TestData.decodeSpoolmanSpool()
+        let task = assignment.submit(nfc ? .nfc(spool.id) : .picker(spool, toolhead: toolhead),
+                                     model: detail, router: router)
         router.tabSheetDismissed(picker)
         try await waitForHost("Selected spool submitted", in: controller.view) {
             fixture.api.capturedRequests.contains { $0.url?.path == path }
@@ -450,7 +494,11 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertTrue(router.hasDeferredRoute)
         XCTAssertFalse(router.shouldUseSidebar(for: .regular))
         if inHistory { XCTAssertFalse(router.canDismissHistoryForRoute) }
-        if !inHistory { attachRouteState(window, name: accepted ? "Assignment-accepted" : "Assignment-rejected") }
+        if nfc {
+            attachRouteState(window, name: accepted ? "NFC-assignment-accepted" : "NFC-assignment-rejected")
+        } else if !inHistory {
+            attachRouteState(window, name: accepted ? "Assignment-accepted" : "Assignment-rejected")
+        }
         if accepted {
             assignment.acknowledge(router)
         } else {

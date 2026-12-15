@@ -169,12 +169,32 @@ final class OperatorShellUITests: QueueUITestBase {
         XCTAssertFalse(detail.exists)
     }
 
-    func testHistoryPrinterPickerDefersReadyUntilAssignmentFeedbackIsAcknowledged() throws {
+    func testExplicitFarmClosesHistoryPrinterBeforeAnotherReadyLink() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let detail = openHistoryPrinter()
+        let farm = app.buttons["printer.detail.farm"]
+        XCTAssertTrue(farm.waitForExistence(timeout: 8))
+        farm.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["jobList.history"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.scrollViews["farm.printerList"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["tab.farm"].isSelected)
+        XCTAssertTrue(app.buttons["navigation.account"].isHittable)
+        XCTAssertFalse(detail.exists)
+        capture("history-explicit-farm")
+        try verifyReadyLinkFromHistory()
+    }
+
+    private func openHistoryPrinter() -> XCUIElement {
         let detail = openCompletedHistoryJob()
         let printer = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Prusa MK4 #2")).firstMatch
         XCTAssertTrue(printer.waitForExistence(timeout: 8))
         printer.tap()
+        return detail
+    }
+
+    func testHistoryPrinterPickerDefersReadyUntilAssignmentFeedbackIsAcknowledged() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let detail = openHistoryPrinter()
         let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
         XCTAssertTrue(selector.waitForExistence(timeout: 8))
         selector.buttons["Filament"].tap()

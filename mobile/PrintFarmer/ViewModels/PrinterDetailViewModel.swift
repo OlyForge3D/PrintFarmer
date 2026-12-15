@@ -277,7 +277,7 @@ final class PrinterDetailViewModel {
     /// Issue #2522, Hicks review finding 24 — see `isViewActive`'s `didSet`
     /// and `configure(printerService:)` for where this is bumped, and
     /// `bindToolheadSpool` for the authority check that consumes it.
-    @ObservationIgnored private var actionLifecycleEpoch: UInt64 = 0
+    @ObservationIgnored private(set) var actionLifecycleEpoch: UInt64 = 0
     @ObservationIgnored private var lastObservedConnectionState: SignalRConnectionState?
     @ObservationIgnored private let callbackEnqueuer: CallbackEnqueuer
     @ObservationIgnored private var canonicalLifecycleEpoch: UInt64 = 0
@@ -357,6 +357,8 @@ final class PrinterDetailViewModel {
         spoolService: (any SpoolServiceProtocol)? = nil
     ) {
         if !Self.identical(self.printerService, printerService) {
+            pendingNFCTagLink = nil
+            nfcTagLinkData = nil
             printControls = PrintControlState()
             if pendingAction != nil {
                 pendingAction = nil
@@ -877,7 +879,7 @@ final class PrinterDetailViewModel {
 
     // MARK: - NFC Scan to Load
 
-    func handleNFCScanToLoad() {
+    func handleNFCScanToLoad(onMatch: @escaping (Int) -> Void) {
         guard !isShowingCachedPrinter else { return }
         guard isViewActive else { return }
         guard let nfcScanner, nfcScanner.isAvailable else {
@@ -885,19 +887,20 @@ final class PrinterDetailViewModel {
             return
         }
 
+        let epoch = actionLifecycleEpoch
         Task {
             let result = await nfcScanner.scan()
-            guard self.isViewActive else { return }
+            guard isViewActive, epoch == actionLifecycleEpoch else { return }
             switch result {
             case .printerId:
                 nfcScanError = "This is a printer tag, not a filament spool."
             case .spoolId(let id):
-                await loadSpoolById(id)
+                onMatch(id)
             case .newSpoolData(let data):
                 nfcScannedData = data
                 showScannedDataSheet = true
             case .nfcTag(let tag):
-                await resolveNFCTagForLoad(tag)
+                await resolveNFCTagForLoad(tag, onMatch: onMatch)
             case .cancelled:
                 break
             case .error(let error):
@@ -906,20 +909,21 @@ final class PrinterDetailViewModel {
         }
     }
 
-    private func resolveNFCTagForLoad(_ tag: ScannedNFCTag) async {
+    private func resolveNFCTagForLoad(_ tag: ScannedNFCTag, onMatch: (Int) -> Void) async {
         guard let spoolService else {
             nfcScanError = "Spool service not available"
             return
         }
+        let epoch = actionLifecycleEpoch
         do {
             let response = try await spoolService.scanTag(
                 uid: tag.uid,
                 format: tag.openPrintTagPayload == nil ? nil : "openprinttag",
                 payloadB64: tag.openPrintTagPayload?.base64EncodedString()
             )
-            guard isViewActive else { return }
+            guard isViewActive, epoch == actionLifecycleEpoch else { return }
             if let spoolID = response.matchedSpoolId {
-                await loadSpoolById(spoolID)
+                onMatch(spoolID)
             } else if let filament = response.filament {
                 nfcScannedData = ScannedSpoolData(
                     material: filament.material,
@@ -940,7 +944,7 @@ final class PrinterDetailViewModel {
             } else {
                 switch tag.legacyContent {
                 case .spoolId(let id):
-                    await loadSpoolById(id)
+                    onMatch(id)
                 case .newSpoolData(let data):
                     pendingNFCTagLink = tag
                     nfcTagLinkData = data
@@ -952,21 +956,15 @@ final class PrinterDetailViewModel {
                 }
             }
         } catch {
-            guard isViewActive else { return }
+            guard isViewActive, epoch == actionLifecycleEpoch else { return }
             nfcScanError = error.localizedDescription
         }
     }
 
-    func completeNFCTagLink(to spool: SpoolmanSpool) {
-        pendingNFCTagLink = nil
-        nfcTagLinkData = nil
-        Task { await loadSpoolById(spool.id) }
-    }
-
-    private func loadSpoolById(_ id: Int) async {
-        guard isViewActive else { return }
+    func loadSpoolById(_ id: Int, onAccepted: () -> Void) async {
+        guard isViewActive, !isShowingCachedPrinter else { return }
         guard let printerService else {
-            print("⚠️ loadSpoolById: printerService is nil")
+            setOperationError("Printer service not available.", source: .loadSpoolById)
             return
         }
         let authority = beginActionAuthority(for: printerService)
@@ -975,12 +973,17 @@ final class PrinterDetailViewModel {
         do {
             let rowVersion = try reviewedPrinterRowVersion()
             print("📡 loadSpoolById: printer=\(printerId) spool=\(id)")
-            _ = try await printerService.setActiveSpool(
+            let result = try await printerService.setActiveSpool(
                 printerId: printerId,
                 spoolId: id,
                 reviewedRowVersion: rowVersion
             )
             guard hasActionAuthority(authority) else { return }
+            guard result.success else {
+                setOperationError(result.message ?? "Spool assignment failed.", source: .loadSpoolById)
+                return
+            }
+            onAccepted()
             print("✅ loadSpoolById: success")
             lastSetSpoolInfo = PrinterSpoolInfo(
                 hasActiveSpool: true,
