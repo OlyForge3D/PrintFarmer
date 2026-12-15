@@ -1,0 +1,84 @@
+name: Hosted iOS registration 3685
+on:
+  push:
+    branches: [jpapiez-squad-3685-ios-ci-runner-migration]
+    paths: [.github/workflows/ios-3685-probe.yml]
+permissions:
+  contents: read
+jobs:
+  registration:
+    runs-on: xcode-27
+    timeout-minutes: 65
+    env:
+      RUNTIME_ID: com.apple.CoreSimulator.SimRuntime.iOS-26-5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Export and register only on a clean runner
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          scripts/ci/resolve-ios-simulator.sh --verify-toolchain
+          test "$(uname -m)" = arm64
+          clean() {
+            xcrun simctl list runtimes -j | jq -e --arg id "$RUNTIME_ID" \
+              'all(.runtimes[]; .identifier != $id and .buildversion != "23F77")'
+            xcrun simctl runtime list -j | jq -e 'all(.[]; .build != "23F77")'
+          }
+          clean
+          export_dir="$(mktemp -d "$RUNNER_TEMP/ios-23F77.XXXXXX")"
+          xcodebuild -downloadPlatform iOS -exportPath "$export_dir" \
+            -buildVersion 23F77 -architectureVariant arm64
+          find "$export_dir" -maxdepth 4 -print
+          clean
+          image="$(find "$export_dir" -type f -name '*.dmg' -size +100M -print)"
+          test -f "$image"
+          xcrun simctl runtime add "$image"
+      - name: Check boot and execution across the observed loss window
+        timeout-minutes: 33
+        shell: bash
+        run: |
+          set -euo pipefail
+          registration() {
+            xcrun simctl runtime list -j | jq -ceS '
+              [to_entries[] | select(.value.build == "23F77")] |
+              select(length == 1 and .[0].value.state == "Ready") |
+              .[0] | {key, build: .value.build, kind: .value.kind, mountPath: .value.mountPath}'
+          }
+          check() {
+            date -u
+            current="$(registration)"
+            echo "$current"
+            test "$current" = "$initial"
+            test "$(scripts/ci/resolve-ios-simulator.sh --udid)" = "$id"
+            xcrun simctl list devices available -j | jq -e --arg id "$id" --arg runtime "$RUNTIME_ID" \
+              '.devices[$runtime][] | select(.udid == $id and .isAvailable and .state == "Booted") | .name'
+            xcrun simctl spawn "$id" launchctl list > /dev/null
+          }
+          initial="$(registration)"
+          echo "$initial"
+          for device in "iPhone 17" "iPad Pro 13-inch (M5)"; do
+            export IOS_SIMULATOR_DEVICE_FAMILY="${device%% *}"
+            export IOS_SIMULATOR_DEVICE_PREFIX="$device Probe"
+            type="$(xcrun simctl list devicetypes -j | jq -er --arg name "$device" \
+              '.devicetypes[] | select(.name == $name) | .identifier')"
+            id="$(xcrun simctl create "$IOS_SIMULATOR_DEVICE_PREFIX" "$type" "$RUNTIME_ID")"
+            xcrun simctl bootstatus "$id" -b
+            check
+            xcrun simctl launch "$id" com.apple.Preferences
+            if [[ "$device" == "iPhone 17" ]]; then
+              for interval in 300 300 300 120 120 120 120; do
+                sleep "$interval"
+                check
+              done
+            fi
+            xcrun simctl shutdown "$id"
+          done
+      - name: Final runtime inventory
+        if: always()
+        timeout-minutes: 1
+        shell: bash
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
