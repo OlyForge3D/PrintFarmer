@@ -1,7 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.Diagnostics.CodeAnalysis;
-using System.Text.Json.Serialization;
-using Farm.Infrastructure.Annotations;
+﻿using System.Text.Json.Serialization;
 using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure;
@@ -75,4 +72,7 @@ public record CompletePrinterDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? SpeedFactorPercent = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
     bool PrintGuardEnabled = false,
-    string? IpAddress = null);
+    string? IpAddress = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTime? LastDisconnectedUtc = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? HotendObservedAtUtc = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? BedObservedAtUtc = null);

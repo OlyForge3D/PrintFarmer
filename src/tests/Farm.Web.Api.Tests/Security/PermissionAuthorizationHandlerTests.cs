@@ -1,7 +1,6 @@
 ﻿using System.Security.Claims;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Security;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Logging.Abstractions;
 

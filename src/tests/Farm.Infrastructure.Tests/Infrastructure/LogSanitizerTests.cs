@@ -1,5 +1,4 @@
 ﻿using Farm.Infrastructure.Logging;
-using FluentAssertions;
 
 namespace Farm.Infrastructure.Tests.Infrastructure;
 

@@ -545,6 +545,38 @@ This is distinct from `/temps` with zero targets: ordinary zero targets affect
 only the addressed primary heater/bed, never every heater. Successful commands
 report backend acceptance, not verified cooling or physical completion.
 
+### `GET /api/printers/{id}/temperature-history`
+
+Requires View access to the printer (`404` otherwise). Returns the recent nozzle,
+bed and chamber history the printer keeps itself, so the Focus chart is
+continuous when it opens. Moonraker supplies `server.temperature_store` (about 20
+minutes at one sample per second). Backends that keep no history, or a printer
+whose store cannot be read right now, return the empty result below, never an
+error. Responses are not cached.
+
+```json
+{
+  "latestSampleAtUtc": "2026-10-30T14:00:00Z",
+  "sampleIntervalMilliseconds": 1000,
+  "series": [
+    {
+      "sensorId": "extruder",
+      "displayName": "Extruder",
+      "kind": "Nozzle",
+      "temperatures": [212.4, 212.9, null],
+      "targets": [215, 215, null]
+    }
+  ]
+}
+```
+
+Each series is right-aligned on `latestSampleAtUtc`: sample `i` of `n` was taken
+`(n - 1 - i) * sampleIntervalMilliseconds` before it. `temperatures` and `targets`
+are oldest first; `null` marks a moment the printer recorded no value, and
+`targets` is empty for a sensor without one. `sensorId` and `displayName` match
+the live `sensors` entries. With no history the result is
+`{"latestSampleAtUtc": null, "sampleIntervalMilliseconds": 0, "series": []}`.
+
 ## API Contract and Calibration Capabilities
 
 ### Contract negotiation
@@ -2376,15 +2408,30 @@ printer's audience. These queues remain in-memory and are lost on server restart
 ### Event Formats
 
 #### printerupdated
+
+Backend status broadcasts include `isBackendUpdate: true`. A single-printer
+subscription or `RequestPrinterStatus` uses the same event for a **cached** DTO,
+without that marker. Bulk subscriptions deliver cached DTOs in
+`printerstatusesreplayed`. Sensor-change broadcasts can also send the updated cached
+DTO without that marker. Neither the event name nor the marker establishes that a
+heater was measured. For a sensor with a `Temperature` reading, `lastUpdated` is
+the measurement time; legacy scalars use `hotendObservedAtUtc` and `bedObservedAtUtc`.
+Progress, setpoint changes, other heaters, and replay do not refresh these times.
+A new measurement can have the same value as the previous one. An absent time
+means unknown age, not “just received.”
+
 ```json
 {
   "id": "printer-uuid",
   "name": "Printer 1",
   "isOnline": true,
+  "isBackendUpdate": true,
   "state": "Printing",
   "hotendTemp": 210.5,
+  "hotendObservedAtUtc": "2026-01-05T10:00:00Z",
   "hotendTarget": 210,
   "bedTemp": 60,
+  "bedObservedAtUtc": "2026-01-05T09:59:58Z",
   "bedTarget": 60,
   "progress": 45.5,
   "timeRemaining": 1800,

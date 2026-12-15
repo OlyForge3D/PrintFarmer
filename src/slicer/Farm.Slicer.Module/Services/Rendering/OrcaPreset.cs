@@ -1,5 +1,4 @@
-﻿using System.Collections.Generic;
-using System.Numerics;
+﻿using System.Numerics;
 using SixLabors.ImageSharp.PixelFormats;
 
 namespace Farm.Slicer.Module.Services.Rendering;

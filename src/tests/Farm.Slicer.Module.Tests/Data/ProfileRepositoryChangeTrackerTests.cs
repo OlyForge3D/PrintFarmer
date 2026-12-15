@@ -1,10 +1,4 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
-using Microsoft.EntityFrameworkCore;
-using Xunit;
+﻿using Microsoft.EntityFrameworkCore;
 
 namespace Farm.Slicer.Module.Tests.Data;
 

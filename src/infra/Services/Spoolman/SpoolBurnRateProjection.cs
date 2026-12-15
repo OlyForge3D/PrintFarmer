@@ -1,5 +1,4 @@
 ﻿using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
 

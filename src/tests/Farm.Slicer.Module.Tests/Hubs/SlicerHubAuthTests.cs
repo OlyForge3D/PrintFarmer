@@ -1,6 +1,5 @@
 ﻿using Farm.Slicer.Module.Api;
 using Microsoft.AspNetCore.Http;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Hubs;
 

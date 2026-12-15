@@ -1,5 +1,4 @@
 ﻿using Farm.Slicer.Module.Api.Services;
-using FluentAssertions;
 
 namespace Farm.Slicer.Module.Tests.Services;
 

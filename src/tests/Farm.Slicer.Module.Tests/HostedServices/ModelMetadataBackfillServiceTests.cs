@@ -1,19 +1,10 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Models;
+﻿using Farm.Infrastructure.Services.Models;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Slicer.Module.Api.HostedServices;
-using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.HostedServices;
 

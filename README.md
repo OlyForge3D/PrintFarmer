@@ -33,6 +33,7 @@ filterable dropdown in Admin Control Center. Desktop/mobile web headers show the
 clock; existing schedules and UTC planning hours are unchanged.
 
 ✅ **Multi-Printer Dashboard** - Manage unlimited 3D printers from a single interface  
+✅ **[Compact fleet and Focus](./docs/UI.md#compact-fleet-and-focus)** - Scan job progress and temperature gauges, then open a printer without losing your place in the fleet.
 ✅ **Real-time Updates** - SignalR WebSocket for live status (temperatures, progress, state)  
 ✅ **Hierarchical Location System** - Organize printers into custom hierarchies (Warehouse > Floor > Room > Rack)  
 ✅ **Auto-Dispatch with 9-Factor Scoring** - Intelligent job assignment based on material, nozzle, build volume, and more  

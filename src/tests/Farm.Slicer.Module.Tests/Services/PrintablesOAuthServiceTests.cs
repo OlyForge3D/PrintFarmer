@@ -2,14 +2,9 @@
 using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Text;
-using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Security;
 using Farm.Slicer.Module.Api.Controllers;
-using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Services;
 using Farm.Slicer.Module.Services.Configuration;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -18,7 +13,6 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services;
 

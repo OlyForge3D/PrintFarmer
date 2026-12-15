@@ -514,8 +514,32 @@ export interface PrinterSensor {
   readings: PrinterSensorReading[];
   /** False when the backend no longer reports the sensor (stale or disconnected). */
   available: boolean;
+  /** Source observation time of Temperature when that reading is present. */
   lastUpdated?: string | null;
   writable?: PrinterSensorWritable[];
+}
+
+/** Stored history of one nozzle, bed or chamber sensor (`GET /api/printers/{id}/temperature-history`). */
+export interface PrinterTemperatureHistorySeries {
+  /** Backend key matching the live `PrinterSensor.id`. */
+  sensorId: string;
+  displayName: string;
+  kind: PrinterSensorKind;
+  /** Measured °C, oldest first; null where the printer recorded no value. */
+  temperatures: (number | null)[];
+  /** Target °C aligned with `temperatures`; empty when the sensor has no target. */
+  targets: (number | null)[];
+}
+
+/**
+ * Recent temperature history the printer itself keeps. Series are right-aligned on
+ * `latestSampleAtUtc`; sample `i` of `n` was taken at
+ * `latestSampleAtUtc - (n - 1 - i) * sampleIntervalMilliseconds`.
+ */
+export interface PrinterTemperatureHistory {
+  latestSampleAtUtc: string | null;
+  sampleIntervalMilliseconds: number;
+  series: PrinterTemperatureHistorySeries[];
 }
 
 /** Body of `POST /api/printers/{id}/sensors/{sensorId}`. */
@@ -534,6 +558,9 @@ export interface PrinterTemperatures {
   hotendTemp?: number;
   /** Current bed temperature */
   bedTemp?: number;
+  /** Observation times for the corresponding measured value, not the status frame. */
+  hotendObservedAtUtc?: string | null;
+  bedObservedAtUtc?: string | null;
   /** Target hotend temperature */
   hotendTarget?: number;
   /** Target bed temperature */
@@ -704,6 +731,10 @@ export interface Printer extends
   PrinterJobInfo {
   /** Client-side alias only; API responses report reachability through isOnline. */
   isReachable?: boolean;
+  /** Client-only: run-boundary revision when this printer read began, before React Query sharing. */
+  clientJobReadRevision?: number;
+  /** Last disconnect observed by the printer's backend; null when unknown on the fleet list. */
+  lastDisconnectedUtc?: string | null;
   motionType?: MotionType;
   homedAxes?: string;
 }
@@ -975,6 +1006,8 @@ export interface PrinterStatus extends
   PrinterJobInfo {
   /** Printer ID for correlation */
   id: string;
+  /** Observed disconnect for this offline snapshot; absent if the backend cannot establish it. */
+  lastDisconnectedUtc?: string | null;
   safetyTelemetry?: {
     homedAxes?: {
       value?: string[] | null;
@@ -990,6 +1023,8 @@ export interface PrinterStatus extends
  * Extends PrinterStatus with additional fields sent during live updates.
  */
 export interface PrinterStatusUpdate extends PrinterStatus {
+  /** Only a backend broadcast sets this. Cache replies may use the same event name. */
+  isBackendUpdate?: boolean;
   /** Axes that have been homed (e.g., "xyz") */
   homedAxes?: string;
   /** MMU/ERCF status if detected */

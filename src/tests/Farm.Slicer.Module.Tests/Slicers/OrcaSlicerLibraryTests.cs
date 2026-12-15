@@ -1,14 +1,7 @@
-﻿using System;
-using System.IO;
-using System.Linq;
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Slicer.Module.Contracts.Libraries;
 using Farm.Slicers.OrcaSlicer.v2_4_0;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Slicers;
 

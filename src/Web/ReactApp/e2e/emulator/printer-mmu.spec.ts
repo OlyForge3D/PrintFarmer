@@ -4,7 +4,7 @@ import {
   createMoonrakerControl,
   expect,
   MOONRAKER_PRINTERS,
-  openCollapsedPrinterDetailsSidebar,
+  openTablePrinterDetailsSidebar,
   test,
 } from '../fixtures/moonraker';
 
@@ -76,7 +76,7 @@ test.describe('Printer MMU controls — Moonraker', () => {
   });
 
   test('Happy Hare gates render and load/eject through the real backend', async ({ page }) => {
-    const sidebar = await openCollapsedPrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
+    const sidebar = await openTablePrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
     const controls = await getMmuControls(sidebar);
 
     const plaGate = controls.getByTestId('mmu-gate-0');
@@ -106,7 +106,7 @@ test.describe('Printer MMU controls — Moonraker', () => {
     await createMoonrakerControl(request).setMmuMode('ready', 'Afc');
     await page.reload();
 
-    const sidebar = await openCollapsedPrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
+    const sidebar = await openTablePrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
     const controls = await getMmuControls(sidebar);
     const plaGate = controls.getByTestId('mmu-gate-0');
     await expect(plaGate).toHaveAttribute('data-active', 'loaded');
@@ -123,7 +123,7 @@ test.describe('Printer MMU controls — Moonraker', () => {
     await createMoonrakerControl(request).setMmuMode('ready', 'Qidibox');
     await page.reload();
 
-    const sidebar = await openCollapsedPrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
+    const sidebar = await openTablePrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
     const controls = await getMmuControls(sidebar);
     const slot = controls.getByTestId('mmu-gate-0');
     await expect(slot).toHaveAccessibleName(/^1A: PLA,/);
@@ -139,7 +139,7 @@ test.describe('Printer MMU controls — Moonraker', () => {
     await createMoonrakerControl(request).setMmuMode('ready', 'SnapmakerU1');
     await page.reload();
 
-    const sidebar = await openCollapsedPrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
+    const sidebar = await openTablePrinterDetailsSidebar(page, MOONRAKER_PRINTERS.ready);
     const materials = sidebar.getByTestId('material-loadout');
     await expect(materials).toBeVisible({ timeout: 15_000 });
     await materials.getByTestId('filament-summary').click();

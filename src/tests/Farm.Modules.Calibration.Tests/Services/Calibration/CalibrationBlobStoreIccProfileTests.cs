@@ -3,8 +3,6 @@ using System.IO.Compression;
 using System.IO.Hashing;
 using System.Text;
 using Farm.Modules.Calibration.Services.Calibration;
-using Farm.Modules.Calibration.Tests.Services;
-using FluentAssertions;
 using Microsoft.Extensions.Options;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats;

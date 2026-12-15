@@ -1,8 +1,4 @@
-﻿using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Tests.TestInfrastructure;
-using Microsoft.EntityFrameworkCore;
-using Xunit;
+﻿using Microsoft.EntityFrameworkCore;
 
 namespace Farm.Slicer.Module.Tests.Data.Repositories;
 

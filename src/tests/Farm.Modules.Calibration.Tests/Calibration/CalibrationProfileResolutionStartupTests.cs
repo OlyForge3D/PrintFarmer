@@ -1,7 +1,6 @@
 ﻿using Farm.Infrastructure.PrinterCalibration;
 using Farm.Modules.Calibration.Services.Calibration;
 using Farm.Modules.Calibration.Startup;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;

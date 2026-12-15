@@ -1,10 +1,6 @@
-﻿using System.Security.Cryptography;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.AutoDispatch;
-using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
-using Farm.Infrastructure.Services.Spoolman;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 

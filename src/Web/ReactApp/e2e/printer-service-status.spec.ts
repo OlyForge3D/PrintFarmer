@@ -192,13 +192,21 @@ test(`printer availability uses the service status control in ${view} view`, asy
     });
     await route.fulfill({ json: { ...rows[3], isEnabled: false } });
   });
-  const markOutOfService = page.getByRole('button', { name: 'In Service: Mark Fixture unexpected Out of Service', exact: true });
-  const markInService = page.getByRole('button', { name: 'Out of Service: Mark Fixture out of service B In Service', exact: true });
-  await expect(markOutOfService).toBeVisible();
+  const unexpected = page.locator('article').filter({ hasText: 'Fixture unexpected' });
+  const markOutOfService = view === 'collapsed' ? page.getByRole('menuitem', { name: 'Take out of service' })
+    : page.getByRole('button', { name: 'In Service: Mark Fixture unexpected Out of Service', exact: true });
+  const markInService = view === 'collapsed' ? page.getByRole('button', { name: 'Return to service', exact: true })
+    : page.getByRole('button', { name: 'Out of Service: Mark Fixture out of service B In Service', exact: true });
+  if (view !== 'collapsed') await expect(markOutOfService).toBeVisible();
   await expect(markInService).toBeVisible();
-  const helpName = view === 'table' ? 'Troubleshoot ' : 'Open troubleshooting for ';
-  await expect(page.getByRole('button', { name: `${helpName}Fixture unexpected`, exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: `${helpName}Fixture out of service B`, exact: true })).toHaveCount(0);
+  if (view === 'collapsed') {
+    await expect(unexpected.getByRole('button', { name: 'Troubleshoot', exact: true })).toBeVisible();
+    await expect(page.locator('article').filter({ hasText: 'Fixture out of service B' }).getByRole('button', { name: 'Troubleshoot' })).toHaveCount(0);
+  } else {
+    const helpName = view === 'table' ? 'Troubleshoot ' : 'Open troubleshooting for ';
+    await expect(page.getByRole('button', { name: `${helpName}Fixture unexpected`, exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: `${helpName}Fixture out of service B`, exact: true })).toHaveCount(0);
+  }
   if (view === 'table') {
     await expect(page.getByRole('columnheader')).toHaveText([
       '', 'Printer', 'Status', 'Backend', 'Progress', 'Temperatures', 'Actions',
@@ -211,11 +219,11 @@ test(`printer availability uses the service status control in ${view} view`, asy
     await expect(markInService.locator('svg')).toHaveClass(/text-pf-text-secondary/);
     await expect(markOutOfService).not.toHaveText('In Service');
     await expect(page.getByRole('columnheader', { name: 'Last Updated' })).toHaveCount(0);
-  } else {
-    const identity = page.getByTestId(view === 'collapsed' ? 'compact-printer-image' : 'detailed-printer-image');
+  } else if (view === 'detailed') {
+    const identity = page.getByTestId('detailed-printer-image');
     await expect(identity.first().getByText('192.0.2.10', { exact: true })).toBeVisible();
     await expect(identity.nth(1).getByText('2001:db8:1234:5678:90ab:cdef:1234:5678', { exact: true })).toBeVisible();
-    const toolbar = page.getByRole(view === 'collapsed' ? 'group' : 'toolbar', { name: 'Printer actions' }).first();
+    const toolbar = page.getByRole('toolbar', { name: 'Printer actions' }).first();
     await expect(toolbar.getByRole('button', { name: /^In Service: Mark/ })).toHaveText('');
     const card = toolbar.locator('xpath=ancestor::article');
     const browser = card.getByRole('link', { name: /in new tab$/ });
@@ -230,33 +238,19 @@ test(`printer availability uses the service status control in ${view} view`, asy
     expect(headerBox!.height).toBe(52);
     expect(Math.abs(browserBox!.x + browserBox!.width - (cardBox!.x + cardBox!.width - 13))).toBeLessThan(2);
     expect(browserBox!.y + browserBox!.height).toBeLessThanOrEqual(identityBox!.y);
-    if (view === 'collapsed') {
-      const sidebar = card.getByRole('button', { name: 'Open details sidebar', exact: true });
-      await expect(toolbar.getByRole('button', { name: 'Open details sidebar' })).toHaveCount(0);
-      const sidebarBox = await sidebar.boundingBox();
-      expect(sidebarBox!.width).toBe(44);
-      expect(sidebarBox!.height).toBe(44);
-      expect(sidebarBox!.y).toBe(browserBox!.y);
-      expect(sidebarBox!.x + sidebarBox!.width).toBeLessThanOrEqual(browserBox!.x);
-      await sidebar.focus();
-      await page.keyboard.press('Tab');
-      await expect(browser).toBeFocused();
-    } else {
-      await expect(card.getByRole('button', { name: 'Open details sidebar' })).toHaveCount(0);
-    }
+    await expect(card.getByRole('button', { name: 'Open details sidebar' })).toHaveCount(0);
     await browser.focus();
     await expect(browser).toBeFocused();
     await expect(page.getByRole('button', { name: 'More options' })).toHaveCount(0);
     const actions = toolbar.locator(':scope > button, :scope > a, :scope > span');
-    await expect(actions).toHaveCount(view === 'collapsed' ? 7 : 6);
+    await expect(actions).toHaveCount(6);
     expect(await actions.evaluateAll(elements => elements.map(element => element.getAttribute('aria-label')))).toEqual([
       'In Service: Mark Fixture CoreXY Out of Service',
       'Show camera preview',
       'Toggle auto-dispatch for Fixture CoreXY',
       'View printer files',
       'View print history',
-      view === 'collapsed' ? 'Edit Printer' : 'Edit details',
-      ...(view === 'collapsed' ? ['Manage Tags'] : []),
+      'Edit details',
     ]);
     const boxes = await actions.evaluateAll(elements => elements.map(element => {
       const { x, y, width, height } = element.getBoundingClientRect();
@@ -299,6 +293,7 @@ test(`printer availability uses the service status control in ${view} view`, asy
     await markOutOfService.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath('printers-service-actions.png'), fullPage: true });
   }
+  if (view === 'collapsed') await unexpected.getByRole('button', { name: 'More actions for Fixture unexpected' }).click();
   const geometry = await markOutOfService.boundingBox();
   expect(geometry?.height).toBeGreaterThanOrEqual(44);
   expect(geometry?.width).toBeGreaterThanOrEqual(44);
@@ -349,10 +344,11 @@ test(`auto-dispatch shares service hover in both states in ${view} view`, async 
     enabled = !enabled;
     await route.fulfill({ status: 204 });
   });
-  const toolbar = page.getByRole(view === 'collapsed' ? 'group' : 'toolbar', { name: 'Printer actions' });
+  const toolbar = view === 'collapsed' ? page.locator('article footer') : page.getByRole('toolbar', { name: 'Printer actions' });
   const card = toolbar.locator('xpath=ancestor::article');
   const control = toolbar.getByRole('button', { name: 'Toggle auto-dispatch for Fixture CoreXY', exact: true });
-  const service = toolbar.getByRole('button', { name: 'In Service: Mark Fixture CoreXY Out of Service', exact: true });
+  const peer = view === 'collapsed' ? toolbar.getByRole('button', { name: 'Show camera preview' })
+    : toolbar.getByRole('button', { name: 'In Service: Mark Fixture CoreXY Out of Service', exact: true });
   for (const active of [false, true]) {
     await expect(control).toHaveAttribute('aria-pressed', String(active));
     await expect(control).toBeEnabled();
@@ -363,9 +359,9 @@ test(`auto-dispatch shares service hover in both states in ${view} view`, async 
     const restColor = await control.evaluate(element => getComputedStyle(element).color);
     const bolt = control.locator('svg');
     await expect(bolt).toHaveAttribute('fill', active ? 'currentColor' : 'none');
-    await service.hover();
-    await service.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
-    const serviceBackground = await service.evaluate(element => getComputedStyle(element).backgroundColor);
+    await peer.hover();
+    await peer.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+    const serviceBackground = await peer.evaluate(element => getComputedStyle(element).backgroundColor);
     await control.hover();
     await expect.poll(() => control.evaluate(element => getComputedStyle(element).backgroundColor))
       .toBe(serviceBackground);
@@ -394,12 +390,17 @@ test(`auto-dispatch shares service hover in both states in ${view} view`, async 
 });
 }
 
-test('sidebar exposes service status beside identity and refreshes a stale revision without reporting success', async ({ page }, testInfo) => {
+for (const surface of ['sidebar', 'compact menu'] as const) {
+test(`${surface} refreshes a stale service revision without reporting success`, async ({ page }, testInfo) => {
   await page.setViewportSize(testInfo.project.name.startsWith('mobile')
     ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
-  const requests = await mountRoutedToolbarPage(page, `/printers/${printers[3].id}?view=collapsed`, printerSeeds);
-  const control = page.getByRole('complementary', { name: 'Fixture unexpected details', exact: true })
-    .getByRole('button', { name: 'In Service: Mark Fixture unexpected Out of Service', exact: true });
+  const path = surface === 'sidebar' ? `/printers/${printers[3].id}?view=collapsed` : '/printers?view=collapsed';
+  const requests = await mountRoutedToolbarPage(page, path, printerSeeds);
+  if (surface === 'compact menu') await page.getByRole('button', { name: 'More actions for Fixture unexpected' }).click();
+  const control = surface === 'sidebar'
+    ? page.getByRole('complementary', { name: 'Fixture unexpected details', exact: true })
+      .getByRole('button', { name: 'In Service: Mark Fixture unexpected Out of Service', exact: true })
+    : page.getByRole('menuitem', { name: 'Take out of service' });
   await expect(control).toBeVisible();
   let writes = 0;
   let refreshes = 0;
@@ -415,7 +416,7 @@ test('sidebar exposes service status beside identity and refreshes a stale revis
     writes++;
     await route.fulfill({ status: 412, json: { message: 'Printer changed; refresh and review again.' } });
   });
-  await page.screenshot({ path: testInfo.outputPath('sidebar-service-status.png'), fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('service-status.png'), fullPage: true });
   await control.click();
   await expect(page.getByText('This item changed after you reviewed it. Refresh and review before confirming again.')).toBeVisible();
   await expect(page.getByText('Fixture unexpected is now Out of Service')).toHaveCount(0);
@@ -425,6 +426,7 @@ test('sidebar exposes service status beside identity and refreshes a stale revis
   expect(requests.external).toEqual([]);
   expect(requests.writes).toEqual([]);
 });
+}
 
 for (const surface of ['detailed', 'sidebar'] as const) {
   for (const state of ['Idle', 'Shutdown'] as const) {
@@ -441,9 +443,13 @@ for (const surface of ['detailed', 'sidebar'] as const) {
           [`/api/printers/${printer.id}`]: printer,
           [`/api/printers/${printer.id}/details`]: printer,
         });
-      await expect(page.getByRole('button', { name: 'Out of Service: Mark Fixture unexpected In Service', exact: true })
-        .last()).toBeVisible();
-      const action = page.getByRole('button', { name: state === 'Shutdown' ? 'Firmware Restart' : 'Emergency Stop', exact: true });
+      if (surface === 'sidebar') {
+        await expect(page.getByRole('link', { name: `${printer.name}, Out of service. Open printer` })).toBeVisible();
+      } else {
+        await expect(page.getByRole('button', { name: 'Out of Service: Mark Fixture unexpected In Service', exact: true })).toBeVisible();
+      }
+      const panel = surface === 'sidebar' ? page.getByRole('complementary', { name: `${printer.name} details` }) : page.locator('article');
+      const action = panel.getByRole('button', { name: state === 'Shutdown' ? 'Firmware Restart' : 'Emergency Stop', exact: true });
       await expect(action).toBeVisible();
       if (state === 'Shutdown') {
         await expect(action).toBeDisabled();
@@ -466,8 +472,15 @@ test(`users without printer administration see service status but no service mut
     '/api/auth/me': { ...toolbarRouteUser, roles: [], permissions: ['printers:read'] },
   });
   await expect(page.getByText('Fixture unexpected', { exact: true })).toBeVisible();
-  await expect(page.getByRole('img', { name: 'In Service', exact: true }).first()).toBeVisible();
-  await expect(page.getByRole('img', { name: 'Out of Service', exact: true })).toBeVisible();
+  if (view === 'collapsed') {
+    await expect(page.getByRole('link', { name: 'Fixture out of service B, Out of service. Open printer' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Return to service' })).toBeDisabled();
+    await page.getByRole('button', { name: 'More actions for Fixture unexpected' }).click();
+    await expect(page.getByRole('menuitem', { name: 'Take out of service' })).toHaveCount(0);
+  } else {
+    await expect(page.getByRole('img', { name: 'In Service', exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('img', { name: 'Out of Service', exact: true })).toBeVisible();
+  }
   await expect(page.getByRole('button', { name: /^(In Service|Out of Service): Mark .* (In|Out of) Service$/ })).toHaveCount(0);
   expect(requests.errors).toEqual([]);
   expect(requests.writes).toEqual([]);

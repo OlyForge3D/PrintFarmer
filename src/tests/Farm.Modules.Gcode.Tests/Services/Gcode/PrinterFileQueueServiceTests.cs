@@ -17,7 +17,6 @@ using Farm.Modules.Gcode.Services.Gcode.Safety;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Gcode.Tests.Services.Gcode;
 

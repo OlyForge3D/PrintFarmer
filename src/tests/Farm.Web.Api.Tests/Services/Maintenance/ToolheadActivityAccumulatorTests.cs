@@ -1,6 +1,4 @@
 ﻿using Farm.Infrastructure.Services.Maintenance;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.Maintenance;
 

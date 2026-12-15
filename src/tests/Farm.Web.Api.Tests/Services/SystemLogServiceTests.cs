@@ -1,13 +1,7 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.SystemLogs;
 using Farm.Infrastructure.Services.SystemLogs;
-using Microsoft.EntityFrameworkCore;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 

@@ -1,8 +1,4 @@
-﻿using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.OperatorFeatures;
+﻿namespace Farm.Infrastructure.Services.OperatorFeatures;
 
 /// <summary>
 /// Resolves operator feature flags from persisted settings, with a hard-disable environment

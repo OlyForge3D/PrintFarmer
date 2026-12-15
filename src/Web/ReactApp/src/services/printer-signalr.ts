@@ -16,6 +16,7 @@ import {
   QueueEventEnvelope,
 } from "@/types/api";
 import { fetchSettingsValues } from "@/services/settingsApi";
+import { recordPrinterJobFrame } from "@/services/printerJobSnapshots";
 import { getQueueChanges, getQueueChangeWatermark } from "@/services/api/queueRealtimeApi";
 import {
   getHubUrl,
@@ -605,6 +606,8 @@ export class PrinterSignalRService {
 
   /** Apply a status update: cache it, expose for debug, and notify all subscribers. */
   private applyStatusUpdate(status: PrinterStatusUpdate): void {
+    // React batches frames; record run boundaries before intermediate states disappear.
+    recordPrinterJobFrame(status, this.lastStatuses.get(status.id));
     // Cache the last status (best-effort)
     try {
       this.lastStatuses.set(status.id, status);

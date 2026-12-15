@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Infrastructure.Services.Security;
+﻿namespace Farm.Infrastructure.Services.Security;
 
 /// <summary>
 /// Service for encrypting and decrypting sensitive data such as API keys and passwords.

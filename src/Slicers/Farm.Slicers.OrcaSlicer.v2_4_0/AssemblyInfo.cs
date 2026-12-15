@@ -1,5 +1,4 @@
-﻿using System.Reflection;
-using Farm.Slicer.Module.Contracts.Libraries;
+﻿using Farm.Slicer.Module.Contracts.Libraries;
 using Farm.Slicers.OrcaSlicer.v2_4_0;
 
 // Declare this assembly as a slicer library plugin

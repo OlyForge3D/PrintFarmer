@@ -1,6 +1,5 @@
 ﻿using System.Net.Http.Headers;
 using System.Text.Json;
-using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.FailureDetection;

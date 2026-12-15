@@ -49,6 +49,11 @@ interface PrinterCameraPreviewProps {
   isPrinting?: boolean;
   className?: string;
   overlay?: ReactNode;
+  /**
+   * `compact` fills its slot (the 186 px card body) and overlays the toolbar on the
+   * frame instead of stacking it below. Maximized presentation is identical.
+   */
+  density?: 'default' | 'compact';
 }
 
 export function PrinterCameraPreview({
@@ -62,6 +67,7 @@ export function PrinterCameraPreview({
   isPrinting = false,
   className,
   overlay,
+  density = 'default',
 }: PrinterCameraPreviewProps) {
   const previewContract = {
     accessMode: cameraAccessMode,
@@ -117,6 +123,7 @@ export function PrinterCameraPreview({
   const mediaClassName = isMaximized
     ? getFittedCameraMediaTransformClassName(rotation)
     : getCameraMediaTransformClassName(rotation);
+  const isCompact = density === 'compact';
   const showLiveStream = cameraMode === 'stream' && hasStream;
   const visibility = useCameraPreviewVisibility();
   const { previewContainerRef, isPreviewVisible } = visibility;
@@ -157,14 +164,20 @@ export function PrinterCameraPreview({
       className={
         isMaximized
           ? 'flex min-h-0 flex-1 flex-col'
-          : 'relative overflow-hidden rounded-lg border border-pf-border bg-pf-bg-2/40'
+          : isCompact
+            ? 'relative h-full overflow-hidden rounded-md bg-pf-bg-0'
+            : 'relative overflow-hidden rounded-lg border border-pf-border bg-pf-bg-2/40'
       }
     >
       <div
         ref={previewContainerRef}
         className={clsx(
           'relative w-full overflow-hidden',
-          isMaximized ? 'min-h-0 flex-1 bg-black [container-type:size]' : 'aspect-video bg-pf-bg-0'
+          isMaximized
+            ? 'min-h-0 flex-1 bg-black [container-type:size]'
+            : isCompact
+              ? 'h-full bg-pf-bg-0'
+              : 'aspect-video bg-pf-bg-0'
         )}
       >
         {shouldRenderLiveStream ? (
@@ -236,7 +249,8 @@ export function PrinterCameraPreview({
         <div
           className={clsx(
             'flex items-center gap-2 overflow-x-auto border-t border-pf-border bg-pf-bg-1/90 px-3 py-2',
-            isMaximized ? 'shrink-0 justify-between' : 'justify-end'
+            isMaximized ? 'shrink-0 justify-between' : 'justify-end',
+            isCompact && !isMaximized && 'absolute inset-x-0 bottom-0 z-10 border-t-0 bg-pf-bg-1/80 px-2 py-1 backdrop-blur-sm'
           )}
         >
           {isMaximized && (

@@ -11,6 +11,7 @@ export const REACT_ROUTE_INVENTORY = [
   { id: 'web.registration-pending', paths: ['/registration-pending'] },
   { id: 'web.dashboard', paths: ['/', '/dashboard'] },
   { id: 'web.printers', paths: ['/printers', '/printers/:printerId'] },
+  { id: 'web.printer-focus', paths: ['/printers/:printerId/focus'] },
   { id: 'web.printer-maintenance', paths: ['/printers/:printerId/maintenance'] },
   { id: 'web.cameras', paths: ['/cameras'] },
   { id: 'web.printer-groups', paths: ['/printer-groups'] },

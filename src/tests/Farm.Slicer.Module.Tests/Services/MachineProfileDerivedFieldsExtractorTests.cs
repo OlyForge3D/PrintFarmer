@@ -1,8 +1,4 @@
-﻿using Farm.Infrastructure.Domain;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
-
-namespace Farm.Slicer.Module.Tests.Services;
+﻿namespace Farm.Slicer.Module.Tests.Services;
 
 /// <summary>
 /// Unit tests for <see cref="MachineProfileDerivedFieldsExtractor"/>'s documented fail-safe

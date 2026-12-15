@@ -2,13 +2,10 @@
 using System.Text;
 using System.Text.Json;
 using Farm.Backend.Plugin.Sdcp;
-using FluentAssertions;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 

@@ -28,6 +28,19 @@ public static class PrinterSensorNormalizer
     public static IReadOnlyList<PrinterSensorDto> Normalize(IEnumerable<PrinterSensorDto?>? sensors) =>
         sensors is null ? PrinterSensorList.Empty : ToList(sensors)!;
 
+    /// <summary>Dates measured temperatures at input, before retaining or merging the snapshot.</summary>
+    public static IEnumerable<PrinterSensorDto> ObserveTemperatures(IEnumerable<PrinterSensorDto> reported, DateTime? observedAtUtc) =>
+        reported.Select(s => s is { Available: true, LastUpdated: null } && HasMeasuredTemperature(s)
+            ? s with { LastUpdated = observedAtUtc } : s);
+
+    private static bool HasMeasuredTemperature(PrinterSensorDto sensor) =>
+        sensor.Readings?.Any(r => r is { Quantity: PrinterSensorQuantity.Temperature, Value.Number: double n } && double.IsFinite(n)) == true;
+
+    /// <summary>Copies the source time to a legacy scalar only for the corresponding measured value.</summary>
+    public static DateTime? MeasurementTime(IReadOnlyList<PrinterSensorDto>? sensors, string? id, double? measured) =>
+        measured.HasValue ? sensors?.FirstOrDefault(s => s.Available && s.Id == id && s.Readings.Any(r =>
+            r.Quantity == PrinterSensorQuantity.Temperature && r.Value.Number.Equals(measured)))?.LastUpdated : null;
+
     /// <summary>
     /// Normalizes <paramref name="sensors"/> into the content-equal list stored by status
     /// payloads; returns <see langword="null"/> for <see langword="null"/> input.
@@ -61,9 +74,9 @@ public static class PrinterSensorNormalizer
     /// <summary>
     /// Applies a partial update: entries in <paramref name="updates"/> replace their matching
     /// ids, but anything the update omits is preserved from <paramref name="existing"/> —
-    /// readings for other quantities, a blank display name, a null fan role, a null
-    /// timestamp, and an empty writable list (use a full replace to revoke writability).
-    /// Sensors not mentioned in the update are preserved unchanged.
+    /// readings for other quantities, a blank display name, a null fan role, and an empty
+    /// writable list (use a full replace to revoke writability). A retained temperature
+    /// keeps its own observation time. Sensors not mentioned are preserved unchanged.
     /// </summary>
     public static IReadOnlyList<PrinterSensorDto> Merge(
         IReadOnlyList<PrinterSensorDto>? existing,
@@ -95,7 +108,10 @@ public static class PrinterSensorNormalizer
                 {
                     DisplayName = string.IsNullOrWhiteSpace(raw.DisplayName) ? previous.DisplayName : update.DisplayName,
                     FanRole = raw.FanRole is null ? previous.FanRole : update.FanRole,
-                    LastUpdated = update.LastUpdated ?? previous.LastUpdated,
+
+                    // A change to a target, fan, or humidity does not remeasure a retained temperature.
+                    LastUpdated = update.Available && HasMeasuredTemperature(update) ? update.LastUpdated
+                        : HasMeasuredTemperature(previous) ? previous.LastUpdated : update.LastUpdated ?? previous.LastUpdated,
                     Readings = [.. preserved, .. update.Readings],
                     Writable = raw.Writable is null || raw.Writable.Count == 0 ? previous.Writable : update.Writable,
                 };

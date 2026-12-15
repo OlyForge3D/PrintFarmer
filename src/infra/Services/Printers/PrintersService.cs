@@ -1,35 +1,19 @@
-﻿using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
+﻿using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Http;
 using System.Net.Sockets;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Annotations;
 using Farm.Infrastructure.Contracts.Printers;
-using Farm.Infrastructure.Contracts.Printers.Moonraker;
-using Farm.Infrastructure.Contracts.Printers.PrusaLink;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Logging;
-using Farm.Infrastructure.Network;
 using Farm.Infrastructure.Normalization;
 using Farm.Infrastructure.Parsing;
 using Farm.Infrastructure.Repositories.UnitOfWork;
-using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Catalog;
-using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Services.StorageManagement;
 using Microsoft.EntityFrameworkCore;
@@ -2193,6 +2177,8 @@ public class PrintersService(
                     Z: status.Z,
                     HotendTemp: status.HotendTemp,
                     BedTemp: status.BedTemp,
+                    HotendObservedAtUtc: status.HotendObservedAtUtc,
+                    BedObservedAtUtc: status.BedObservedAtUtc,
                     HotendTarget: status.HotendTarget,
                     BedTarget: status.BedTarget,
                     HomedAxes: null, // Will be filled by PrinterStatusUpdate via SignalR
@@ -4309,6 +4295,33 @@ public class PrintersService(
             id,
             (client, printer, token) => client.SetSensorValueAsync(printer.BackendUrl, sensorId, quantity, value, printer.Credential, token),
             ct);
+
+    /// <inheritdoc />
+    public async Task<PrinterTemperatureHistoryDto?> GetTemperatureHistoryAsync(Guid id, CancellationToken ct)
+    {
+        Printer? printer = await FindByIdAsync(id, ct).ConfigureAwait(false);
+        if (printer is null)
+        {
+            return null;
+        }
+
+        if (GetBackendClient((PrinterBackend)printer.Backend) is not ISupportsTemperatureHistory history)
+        {
+            return PrinterTemperatureHistoryDto.Empty;
+        }
+
+        try
+        {
+            return await history.GetTemperatureHistoryAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // An unreachable or slow printer simply has no stored history to offer (the client's own timeout surfaces as a
+            // cancellation); the chart keeps collecting live readings. Cancellation requested by the caller still propagates.
+            _logger.LogWarning(ex, "Reading stored temperature history failed for printer {PrinterId}", id);
+            return PrinterTemperatureHistoryDto.Empty;
+        }
+    }
 
     /// <inheritdoc />
     public Task<bool> TurnOffHeatersAsync(Guid id, CancellationToken ct) =>

@@ -1,9 +1,6 @@
 ﻿using System.Net;
 using System.Text.Json;
-using Farm.Slicer.Module.Domain;
-using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Integration;
 

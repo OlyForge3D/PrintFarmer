@@ -164,6 +164,18 @@ describe('PrinterCardGrid', () => {
     expect(screen.getAllByRole('button')).toHaveLength(4);
   });
 
+  it('mounts the returning header outside overscan and restores keyboard focus without centering its row', async () => {
+    const printers = createPrinters(PRINTER_GRID_VIRTUALIZATION_THRESHOLD);
+    const restored = vi.fn();
+    render(<main data-main-content><PrinterCardGrid printers={printers} mode="compact"
+      returnPoint={{ printerId: 'printer-58', scrollTop: 4370 }} onRestored={restored}
+      renderPrinter={p => <a href={`/printers/${p.id}/focus`} data-focus-link-for={p.id}>{p.name}</a>} /></main>);
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Printer 58' })).toHaveFocus());
+    expect(screen.getByRole('main').scrollTop).toBe(4370);
+    expect(restored).toHaveBeenCalled();
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
   it('preserves the compact single-column layout below the 640px breakpoint', async () => {
     const printers = createPrinters(PRINTER_GRID_VIRTUALIZATION_THRESHOLD);
     containerWidth = 600;

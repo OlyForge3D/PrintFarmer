@@ -2,6 +2,12 @@
 
 ### Fixed
 
+- Keep the slicer thumbnail visible in Focus and compact printer cards when
+  Moonraker sends progress or duration updates without a print state (#4062).
+
+- Keep steady Moonraker heaters current in printer gauges and Focus history
+  while the live subscription advances. Replayed readings still age out (#4063).
+
 - Correct the Prusa CORE One L catalog build volume to Prusa's published
   300 × 300 × 330 mm (previously 300 mm in Z). Existing printers that
   still store 300 mm appear in per-printer catalog review instead of being
@@ -13,6 +19,10 @@
   timestamps support hover, keyboard focus, and touch (#4032).
 
 ### Features
+
+- Scan fixed-height compact printer cards with model previews, temperature
+  gauges and contextual actions. Select a printer's name for a full-page Focus
+  view; return to the same filtered fleet position on desktop or phone (#4059).
 
 - Review catalog differences per printer with **Use template** / **Keep current**
   choices. Flags compare stored values and respect persisted keeps; background

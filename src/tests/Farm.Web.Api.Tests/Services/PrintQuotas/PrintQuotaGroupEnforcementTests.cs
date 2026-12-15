@@ -3,7 +3,6 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.PrintQuotas;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.PrintQuotas;
 

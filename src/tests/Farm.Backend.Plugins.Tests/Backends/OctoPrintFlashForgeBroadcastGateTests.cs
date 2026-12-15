@@ -1,7 +1,5 @@
 ﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Services.SignalR;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 

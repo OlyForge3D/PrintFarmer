@@ -5,7 +5,6 @@ using Farm.Infrastructure.Services.Tasks;
 using Farm.Modules.Observability.Services.Tasks;
 using Microsoft.AspNetCore.SignalR;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Observability.Tests.Services.Tasks;
 

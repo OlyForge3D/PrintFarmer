@@ -1,6 +1,5 @@
 ﻿using System.Diagnostics;
 using Farm.Infrastructure.Telemetry;
-using Microsoft.AspNetCore.Routing;
 
 namespace Farm.Web.Api.Middleware;
 

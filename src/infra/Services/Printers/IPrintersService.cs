@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Discovery;
+﻿using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Services.Printers;
@@ -605,6 +600,13 @@ public interface IPrintersService
     /// Callers must validate against the advertised writable descriptors first.
     /// </summary>
     Task<bool> SetSensorValueAsync(Guid id, string sensorId, PrinterSensorQuantity quantity, double value, CancellationToken ct);
+
+    /// <summary>
+    /// Reads the recent temperature history kept by the printer itself through <see cref="ISupportsTemperatureHistory"/>.
+    /// Returns null when the printer does not exist; an empty result when its backend keeps no history
+    /// or the history cannot be read right now.
+    /// </summary>
+    Task<PrinterTemperatureHistoryDto?> GetTemperatureHistoryAsync(Guid id, CancellationToken ct);
 
     /// <summary>Applies a bounded transient relative Z-offset adjustment through a semantic backend capability.</summary>
     Task<bool> AdjustZOffsetAsync(Guid id, decimal offsetMm, CancellationToken ct);

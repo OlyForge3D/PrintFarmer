@@ -4,7 +4,6 @@ using System.Data;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Repositories.Queue;
@@ -4046,7 +4045,7 @@ public class PrintJobManagementService(
         // Moonraker uses "estimated_time" in seconds
         string[] keys = ["estimated_time", "print_time", "EstimatedTime", "printTime"];
 
-        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out object? value)))
+        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out _)))
         {
             object? value = metadata[key];
             double? seconds = value switch
@@ -4083,7 +4082,7 @@ public class PrintJobManagementService(
         // Moonraker uses "filament_total" for total filament in mm
         string[] keys = ["filament_total", "filament_used", "FilamentTotal", "filamentTotal"];
 
-        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out object? value)))
+        foreach (string key in keys.Where(key => metadata.TryGetValue(key, out _)))
         {
             object? value = metadata[key];
             double? mm = value switch

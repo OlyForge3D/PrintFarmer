@@ -40,7 +40,7 @@ const baseSeeds: Record<string, unknown> = {
   },
 };
 
-export async function mountRoutedToolbarPage(page: Page, path: string, seeds: Record<string, unknown> = {}) {
+export async function mountRoutedToolbarPage(page: Page, path: string, seeds: Record<string, unknown> = {}, beforeNavigate?: () => Promise<void>) {
   const requests = { unhandled: [] as string[], writes: [] as string[], external: [] as string[], errors: [] as string[] };
   page.on('pageerror', error => requests.errors.push(error.message));
   const responses = { ...baseSeeds, ...seeds };
@@ -96,6 +96,7 @@ export async function mountRoutedToolbarPage(page: Page, path: string, seeds: Re
     }
     await route.continue();
   });
+  await beforeNavigate?.();
   await page.goto(path);
   return requests;
 }

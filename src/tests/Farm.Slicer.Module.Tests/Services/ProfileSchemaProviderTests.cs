@@ -1,7 +1,4 @@
-﻿
-using FluentAssertions;
-
-namespace Farm.Slicer.Module.Tests.Services;
+﻿namespace Farm.Slicer.Module.Tests.Services;
 
 public class ProfileSchemaProviderTests
 {

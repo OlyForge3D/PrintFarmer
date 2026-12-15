@@ -1,5 +1,4 @@
 ﻿using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
 
 namespace Farm.Infrastructure.Tests.Services.Printers;
 
