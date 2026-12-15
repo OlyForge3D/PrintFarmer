@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using BackendReconciliationOutcome = Farm.Infrastructure.Services.Queue.QueueReconciliationService.BackendReconciliationOutcome;
 
 namespace Farm.Infrastructure.Services.Queue;
 
@@ -28,6 +29,47 @@ public sealed class BackendControlCommandConsumerService(
 
     // Receipts can only be observed. They cannot be picked up by the hardware sender.
     public const string ObservationEventType = "PrintFarmer.Queue.OperatorControlObservation.v1";
+
+    // Retain the one-shot cancellation callback across restarts without installing a control
+    // barrier. Completion, failure and operator recovery can still supersede the receipt.
+    internal static async Task<bool> TryRecordCancellationAsync(
+        AppDbContext db, QueueDispatchAttempt attempt, CancellationToken ct)
+    {
+        List<QueueDispatchOutbox> observations = await db.QueueDispatchOutbox
+            .Where(c => c.EventType == ObservationEventType && c.Status == QueueOutboxEventStatus.Processing &&
+                c.PrinterId == attempt.PrinterId && c.AggregateId == attempt.PrintJobId && c.AttemptId == attempt.Id)
+            .OrderByDescending(c => c.Sequence).ToListAsync(ct);
+        foreach (QueueDispatchOutbox observation in observations)
+        {
+            BackendControlPayload? payload;
+            try
+            {
+                payload = JsonSerializer.Deserialize<BackendControlPayload>(observation.PayloadJson, PayloadOptions);
+            }
+            catch (JsonException)
+            {
+                // The consumer dead-letters invalid receipts; they cannot defer a callback.
+                continue;
+            }
+
+            if (payload is not { Operation: "abort" } || !MatchesAbortAttempt(payload, attempt))
+            {
+                continue;
+            }
+
+            observation.PayloadJson = JsonSerializer.Serialize(
+                payload with { BackendJobId = attempt.BackendJobId, CancellationObserved = true }, JsonSerializerOptions.Web);
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool MatchesAbortAttempt(BackendControlPayload payload, QueueDispatchAttempt? attempt) =>
+        attempt is not null && attempt.Id == payload.AttemptId && attempt.PrintJobId == payload.JobId &&
+        attempt.PrinterId == payload.PrinterId && attempt.BackendCallPhase != DispatchBackendCallPhase.Terminal &&
+        (payload.BackendJobId is null || payload.BackendJobId == attempt.BackendJobId);
 
     /// <summary>
     /// Dead-letter code for a lifecycle command that timed out waiting for another command's
@@ -383,6 +425,22 @@ public sealed class BackendControlCommandConsumerService(
             return;
         }
 
+        if (command.EventType == ObservationEventType && payload.Operation == "abort")
+        {
+            if (dispatchState.PhysicalControlCommandId == payload.AttemptId && dispatchState.PhysicalControlOperation == "start")
+            {
+                return;
+            }
+
+            QueueDispatchAttempt? active = await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct);
+            if (!MatchesAbortAttempt(payload, active))
+            {
+                SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
+                await db.SaveChangesAsync(ct);
+                return;
+            }
+        }
+
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
         await ApplyTransitionAsync(db, allocator, command, job, dispatchState, payload, _timeProvider, ct);
@@ -597,7 +655,8 @@ public sealed class BackendControlCommandConsumerService(
     private async Task ApplyUnknownAsync(
         Guid commandId,
         string errorDetail,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool observedIdle = false)
     {
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -630,6 +689,17 @@ public sealed class BackendControlCommandConsumerService(
         command.RetryAfterUtc = null;
         if (command.CreatedAtUtc <= now - ManualReviewAge)
         {
+            if (observedIdle && command.EventType == ObservationEventType &&
+                JsonSerializer.Deserialize<BackendControlPayload>(command.PayloadJson, PayloadOptions) is
+                { Operation: "abort", CancellationObserved: true } deferred &&
+                await RecordTerminalAsync(deferred, completed: false, "Printer reported cancellation; Abort unconfirmed.", ct))
+            {
+                // Restore the ordinary cancellation callback result, never infer an Abort from age.
+                SupersedeObservation(command, now);
+                await db.SaveChangesAsync(ct);
+                return;
+            }
+
             command.Status = QueueOutboxEventStatus.DeadLettered;
             command.FailureCode = "manual_control_reconciliation_required";
             command.LastError =
@@ -686,6 +756,7 @@ public sealed class BackendControlCommandConsumerService(
     private async Task ReconcileProcessingCommandAsync(Guid commandId, CancellationToken ct)
     {
         BackendControlPayload payload;
+        bool operatorAbort;
         await using (AsyncServiceScope scope = scopeFactory.CreateAsyncScope())
         {
             AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -738,6 +809,7 @@ public sealed class BackendControlCommandConsumerService(
                 return;
             }
 
+            operatorAbort = command.EventType == ObservationEventType && payload.Operation == "abort";
             if (command.EventType == ObservationEventType)
             {
                 if (state.PhysicalControlCommandId == payload.AttemptId && state.PhysicalControlOperation == "start")
@@ -749,6 +821,14 @@ public sealed class BackendControlCommandConsumerService(
                 // A concurrent start can learn the exact backend identity after the operator clicked.
                 QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.AsNoTracking()
                     .SingleOrDefaultAsync(a => a.Id == payload.AttemptId, ct);
+                if (operatorAbort && (command.AggregateId != payload.JobId || command.PrinterId != payload.PrinterId ||
+                    command.AttemptId != payload.AttemptId || !MatchesAbortAttempt(payload, attempt)))
+                {
+                    SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
+                    await db.SaveChangesAsync(ct);
+                    return;
+                }
+
                 if (attempt is not null)
                 {
                     payload = payload with
@@ -782,6 +862,12 @@ public sealed class BackendControlCommandConsumerService(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             await ApplyUnknownAsync(commandId, ex.Message, ct);
+            return;
+        }
+
+        if (operatorAbort)
+        {
+            await ReconcileAbortAsync(commandId, payload, printers, status, ct);
             return;
         }
 
@@ -848,6 +934,56 @@ public sealed class BackendControlCommandConsumerService(
             commandId,
             "Authoritative backend state does not yet prove the lifecycle command outcome.",
             ct);
+    }
+
+    private async Task ReconcileAbortAsync(
+        Guid commandId, BackendControlPayload payload, IPrintersService printers, PrinterStatusDto status, CancellationToken ct)
+    {
+        bool idle = status.IsOnline && QueueReconciliationService.IsExplicitlyIdleOrTerminalState(status.State);
+        if (idle && !string.IsNullOrWhiteSpace(payload.BackendJobId))
+        {
+            HistoryJob history;
+            try
+            {
+                history = await printers.GetHistoryJobAsync(payload.PrinterId, payload.BackendJobId, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                await ApplyUnknownAsync(commandId, ex.Message, ct, observedIdle: true);
+                return;
+            }
+
+            if (history.JobId == payload.BackendJobId && !string.IsNullOrWhiteSpace(history.Status))
+            {
+                BackendReconciliationOutcome outcome = QueueReconciliationService.ClassifyHistoryStatus(history.Status);
+                if (outcome == BackendReconciliationOutcome.CancelledOnBackend)
+                {
+                    await ApplyAcceptedAsync(commandId, payload, ct);
+                    return;
+                }
+
+                if (outcome is BackendReconciliationOutcome.CompletedOnBackend or BackendReconciliationOutcome.FailedOnBackend &&
+                    await RecordTerminalAsync(payload, outcome == BackendReconciliationOutcome.CompletedOnBackend, history.Status, ct))
+                {
+                    await ApplyRejectedAsync(commandId, payload, "control_not_applied",
+                        "Exact history shows a terminal result other than cancellation.", ct);
+                    return;
+                }
+            }
+        }
+
+        await ApplyUnknownAsync(commandId, "Exact history has not confirmed the Abort outcome.", ct, idle);
+    }
+
+    private async Task<bool> RecordTerminalAsync(
+        BackendControlPayload payload, bool completed, string reason, CancellationToken ct)
+    {
+        await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+        IPrintJobCompletionService completion = scope.ServiceProvider.GetRequiredService<IPrintJobCompletionService>();
+        var observation = new PrinterTerminalObservation(payload.BackendJobId, payload.AttemptId) { IsHistoryJobId = true };
+        return completed
+            ? await completion.MarkCurrentJobAsCompletedAsync(payload.PrinterId, reason, observation, ct)
+            : await completion.MarkCurrentJobAsFailedAsync(payload.PrinterId, reason, observation, ct);
     }
 
     private static bool TryParseOperation(
@@ -959,5 +1095,6 @@ public sealed class BackendControlCommandConsumerService(
         string? BackendIdentity,
         string Operation,
         string ActorSubject,
-        Guid? RequestedJobId = null);
+        Guid? RequestedJobId = null,
+        bool CancellationObserved = false);
 }

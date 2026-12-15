@@ -186,8 +186,11 @@ missing or unusable names, lost responses and access denials, use "the
 printer". A hidden target is not identified.
 Single job results include `jobId`, `success`, `message`, `status` and `code`
 (`accepted`, `rejected` or `unknown` for a backend response). Bulk cancel
-reports per-item failures. Abort returns the matching job to the queue;
-Cancel does not.
+reports per-item failures. Abort returns the matching job to the queue,
+including when Pause settles first on the same print; Cancel does not.
+After an unknown Abort, a cancellation notification alone is not proof.
+The server checks [exact backend history](JOB_QUEUE_ARCHITECTURE.md)
+without repeating the command.
 
 For a waiting job, send `X-Queue-Only: true` and the reviewed `If-Match`
 with `POST /api/job-queue/{id}/cancel`. This edit cannot send a hardware

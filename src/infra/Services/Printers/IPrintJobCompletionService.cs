@@ -6,7 +6,14 @@
 /// </summary>
 public sealed record PrinterTerminalObservation(
     string? BackendIdentity,
-    Guid? DispatchAttemptId = null);
+    Guid? DispatchAttemptId = null)
+{
+    /// <summary>A cancellation state, distinct from a generic backend failure.</summary>
+    public bool IsCancellation { get; init; }
+
+    /// <summary>History UIDs must match exactly, never by file name.</summary>
+    public bool IsHistoryJobId { get; init; }
+}
 
 /// <summary>
 /// Service for synchronizing print job completion status when printers finish printing.

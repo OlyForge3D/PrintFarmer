@@ -137,7 +137,8 @@ public sealed class OperatorPrintControlService(
             Guid? attemptId = state?.ActiveDispatchAttemptId;
             List<Target> candidates = await db.PrintJobs.AsNoTracking().WhereOccupiesPrinter()
                 .Where(j => j.AssignedPrinterId == printerId && (currentId == null || j.Id == currentId))
-                .Select(j => new Target(j.Id, j.Revision, attemptId, j.Status == PrintJobStatus.Starting)).Take(2).ToListAsync(ct);
+                .Select(j => new Target(j.Id, j.Revision, attemptId, j.Status == PrintJobStatus.Starting,
+                    j.ActualStartTime, j.ExternalJobId)).Take(2).ToListAsync(ct);
             target = candidates.Count == 1 ? candidates[0] : null;
         }
         catch (System.Data.Common.DbException ex)
@@ -239,17 +240,42 @@ public sealed class OperatorPrintControlService(
         AppDbContext db, Target target, PrinterDispatchState? state, Guid printerId, long configuration,
         BackendControlOperation operation, CancellationToken ct)
     {
-        if (state?.ActiveDispatchAttemptId != target.AttemptId ||
-            (state?.ActiveJobId is Guid currentId && currentId != target.JobId))
+        if (state?.ActiveJobId is Guid currentId && currentId != target.JobId)
         {
             return null;
         }
 
-        // A terminal command may overtake Pause/Resume, but only on the same known attempt.
+        // A concurrent Pause can acquire synthetic ownership after Abort took its snapshot.
+        // The claim must originate at that exact job revision, not a later run of the same row.
+        bool adopted = state?.ActiveDispatchAttemptId != target.AttemptId;
+        if (adopted)
+        {
+            if (operation != BackendControlOperation.Abort || target.AttemptId.HasValue ||
+                state?.ActiveJobId != target.JobId || state.ActiveDispatchAttemptId is not Guid attemptId ||
+                target.WasStarting)
+            {
+                return null;
+            }
+
+            byte[]? claimedVersion = await db.QueueDispatchAttempts
+                .Where(a => a.Id == attemptId && a.PrintJobId == target.JobId && a.PrinterId == printerId &&
+                    a.StartPathKind == "ExternalControlOwnership" && a.PrinterConfigRevision == configuration &&
+                    a.Outcome == DispatchAttemptOutcome.Accepted && a.BackendCallPhase == DispatchBackendCallPhase.PostAccept)
+                .Select(a => a.JobRowVersionAtClaim).SingleOrDefaultAsync(ct);
+            if (claimedVersion is null || !claimedVersion.SequenceEqual(RevisionETag.EncodeBytes(target.Revision)))
+            {
+                return null;
+            }
+        }
+
         bool terminal = operation is BackendControlOperation.Cancel or BackendControlOperation.Abort or BackendControlOperation.EmergencyStop;
         IQueryable<PrintJob> jobs = db.PrintJobs.WhereOccupiesPrinter()
             .Where(j => j.Id == target.JobId && j.AssignedPrinterId == printerId);
-        if (!terminal || target.AttemptId is null)
+        if (adopted)
+        {
+            jobs = jobs.Where(j => j.ActualStartTime == target.StartedAt && j.ExternalJobId == target.ExternalJobId);
+        }
+        else if (!terminal || target.AttemptId is null)
         {
             jobs = jobs.Where(j => j.Revision == target.Revision);
         }
@@ -360,5 +386,6 @@ public sealed class OperatorPrintControlService(
         return startInProgress;
     }
 
-    private sealed record Target(Guid JobId, long Revision, Guid? AttemptId, bool WasStarting);
+    private sealed record Target(
+        Guid JobId, long Revision, Guid? AttemptId, bool WasStarting, DateTime? StartedAt, string? ExternalJobId);
 }

@@ -20,6 +20,7 @@ using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.AutoDispatch;
+using Farm.Infrastructure.Services.Cost;
 using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
@@ -1377,6 +1378,238 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             allocator.Verify(a => a.AllocateAsync(It.IsAny<AppDbContext>(), It.IsAny<CancellationToken>()), Times.Once);
             (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Printing);
         }
+    }
+
+    [Theory]
+    [InlineData("pause-first")]
+    [InlineData("abort-first")]
+    [InlineData("sequential")]
+    [InlineData("leased")]
+    [InlineData("replacement")]
+    [InlineData("reused-id")]
+    [Trait("Category", "DbHeavy")]
+    public async Task OperatorAbort_OverlappingPause_RequeuesOnlyOriginalPrint(string order)
+    {
+        await using AppDbContext db = CreateContext();
+        Guid printerId = (await SeedCalibrationArtifactOnlyAsync(db)).PrinterId;
+        PrintJobCompletionService completion = CreateCompletionService(db);
+        const string file = "external.gcode";
+        (await completion.EnsureExternalPrintJobExistsAsync(printerId, file)).Should().BeTrue();
+        PrintJob original = await db.PrintJobs.SingleAsync();
+        original.ExternalJobId = "original-external";
+        await db.SaveChangesAsync();
+        var printers = new Mock<IPrintersService>();
+        var pause = new TaskCompletionSource<BackendControlOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var abort = new TaskCompletionSource<BackendControlOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+            .Returns(pause.Task);
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+            .Returns(abort.Task);
+        OperatorPrintControlService controls = CreateOperatorControls(printerId, printers.Object, new ManualTimeProvider());
+        JobQueueController jobs = CreateJobQueueController(
+            CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db, controls: controls);
+        var analytics = new JobQueueAnalyticsController(
+            CreateManagementService(db), Mock.Of<IJobCostCalculationService>(),
+            NullLogger<JobQueueAnalyticsController>.Instance, db, operatorControls: controls)
+        {
+            ControllerContext = jobs.ControllerContext,
+        };
+        if (order == "leased")
+        {
+            printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Resume, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(BackendControlOutcome.Accepted());
+            (await analytics.ResumeJobAsync(original.Id.ToString())).Should().BeAssignableTo<ObjectResult>();
+            (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().NotBeNull();
+        }
+
+        Task<IActionResult> pauseRequest = analytics.PauseJobAsync(original.Id.ToString());
+        printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()), Times.Once);
+        if (order == "sequential")
+        {
+            pause.SetResult(BackendControlOutcome.Accepted());
+            await pauseRequest;
+        }
+
+        Task<IActionResult> abortRequest = jobs.AbortPrintAsync(original.Id);
+        printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+        if (order == "abort-first")
+        {
+            abort.SetResult(BackendControlOutcome.Accepted());
+            await abortRequest;
+        }
+
+        pause.TrySetResult(BackendControlOutcome.Accepted());
+        (await pauseRequest).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+        Guid firstAttempt = (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync()).Id;
+        if (order is "replacement" or "reused-id")
+        {
+            await using AppDbContext other = CreateContext();
+            PrintJobCompletionService replacement = CreateCompletionService(other);
+            (await replacement.MarkCurrentJobAsFailedAsync(printerId, "error", new(file, firstAttempt))).Should().BeTrue();
+            if (order == "replacement")
+            {
+                (await replacement.EnsureExternalPrintJobExistsAsync(printerId, file)).Should().BeTrue();
+            }
+            else
+            {
+                PrintJob reused = await other.PrintJobs.SingleAsync();
+                reused.Status = PrintJobStatus.Printing;
+                reused.ActualEndTime = null;
+                await other.SaveChangesAsync();
+            }
+
+            Guid nextId = await other.PrintJobs.WhereOccupiesPrinter().Select(j => j.Id).SingleAsync();
+            (await analytics.PauseJobAsync(nextId.ToString())).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+        }
+
+        abort.TrySetResult(BackendControlOutcome.Accepted());
+        (await abortRequest).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+        printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+        await using AppDbContext check = CreateContext();
+        PrinterDispatchState state = await check.PrinterDispatchStates.SingleAsync();
+        if (order is "replacement" or "reused-id")
+        {
+            state.ActiveDispatchAttemptId.Should().NotBeNull();
+            state.ActiveDispatchAttemptId.Should().NotBe(firstAttempt);
+            (await check.PrintJobs.WhereOccupiesPrinter().SingleAsync()).Status.Should().Be(PrintJobStatus.Paused);
+            (await check.QueueOperationAudits.AnyAsync(a => a.Operation == QueueAuditOperations.JobAbort)).Should().BeFalse();
+            return;
+        }
+
+        await AssertAbortedOnceAsync(check, original.Id, firstAttempt);
+    }
+
+    [Theory]
+    [InlineData("cancelled", "cancelled", false, PrintJobStatus.Queued)]
+    [InlineData("cancelled", "cancelled", true, PrintJobStatus.Queued)]
+    [InlineData("complete", "cancelled", false, PrintJobStatus.Completed)]
+    [InlineData("error", "cancelled", false, PrintJobStatus.Failed)]
+    [InlineData("cancelled", "error", false, PrintJobStatus.Failed)]
+    [InlineData("cancelled", "failed", true, PrintJobStatus.Failed)]
+    [InlineData("cancelled", "completed", false, PrintJobStatus.Completed)]
+    [InlineData("cancelled", "cancelled", false, PrintJobStatus.Failed, null)]
+    [InlineData("cancelled", "cancelled", false, PrintJobStatus.Printing, "different-uid")]
+    [InlineData("cancelled", "cancel_timeout", false, PrintJobStatus.Printing)]
+    [InlineData("cancelled", "unknown", false, PrintJobStatus.Failed, "uid-7", true)]
+    [InlineData(null, "unknown", false, PrintJobStatus.Printing, "uid-7", true)]
+    [InlineData("cancelled", "cancelled", false, PrintJobStatus.Printing, "uid-7", true, "printing")]
+    [Trait("Category", "DbHeavy")]
+    public async Task OperatorAbort_UnknownResponse_RequiresExactCancellationHistory(
+        string? terminal, string historyStatus, bool historyFirst, PrintJobStatus expected,
+        string? returnedId = "uid-7", bool expired = false, string printerState = "idle")
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: true);
+        DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        Guid attemptId = claim.Attempt!.Id;
+        const string file = "parts/model.gcode";
+        (await claims.RecordBackendAcceptedAsync(attemptId, returnedId is null ? null : "uid-7", file)).Should().BeTrue();
+        var clock = new ManualTimeProvider();
+        var printers = new Mock<IPrintersService>(MockBehavior.Strict);
+        printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Unknown("Lost response"));
+        printers.Setup(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrinterStatusDto(fixture.PrinterId, true, printerState));
+        printers.Setup(p => p.GetHistoryJobAsync(fixture.PrinterId, "uid-7", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HistoryJob { JobId = returnedId ?? "", Filename = file, Status = historyStatus });
+        JobQueueController controller = CreateJobQueueController(
+            CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+            controls: CreateOperatorControls(fixture.PrinterId, printers.Object, clock));
+        (await controller.AbortPrintAsync(fixture.JobId)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(503);
+        await using ServiceProvider provider = new ServiceCollection()
+            .AddDbContext<AppDbContext>(options => options.UseSqlite(_connectionString))
+            .AddScoped<IDbOutboxSequenceAllocator, DbOutboxSequenceAllocator>()
+            .AddScoped<IPrintJobCompletionService>(s => CreateCompletionService(s.GetRequiredService<AppDbContext>()))
+            .AddSingleton(printers.Object)
+            .BuildServiceProvider();
+        var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+        var consumer = new BackendControlCommandConsumerService(
+            scopes, NullLogger<BackendControlCommandConsumerService>.Instance, clock);
+        var http = new Mock<IHttpClientFactory>();
+        http.Setup(f => f.CreateClient(It.IsAny<string>()))
+            .Returns(() => new HttpClient(new HistoryAuthorityHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound))));
+        using var subscription = new MoonrakerSubscriptionService(CreateHubContext(), scopes,
+            NullLogger<MoonrakerSubscriptionService>.Instance, http.Object, Mock.Of<IPrinterStatusCacheWriter>());
+        async Task NotifyAsync(string state) => await subscription.ProcessStatusUpdateAsync(
+            JsonSerializer.SerializeToElement(new { print_stats = new { state, filename = file } }),
+            fixture.PrinterId, "http://printer.invalid", null, null, null, null, default);
+        await NotifyAsync("printing");
+        await NotifyAsync("printing");
+        clock.Advance(TimeSpan.FromMinutes(6));
+        if (historyFirst)
+        {
+            await consumer.RecoverStaleLeasesAsync(default);
+        }
+
+        if (terminal is not null)
+        {
+            await NotifyAsync(terminal);
+        }
+
+        if (expired)
+        {
+            clock.Advance(TimeSpan.FromHours(24));
+        }
+
+        await consumer.RecoverStaleLeasesAsync(default);
+        await consumer.ProcessPendingAsync(default);
+        await using AppDbContext check = CreateContext();
+        (await check.PrintJobs.SingleAsync()).Status.Should().Be(expected);
+        printers.Verify(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+        bool readsHistory = terminal is null or "cancelled" && returnedId is not null && printerState == "idle";
+        printers.Verify(p => p.GetHistoryJobAsync(fixture.PrinterId, It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            readsHistory ? Times.Once() : Times.Never());
+        if (expected == PrintJobStatus.Queued)
+        {
+            await AssertAbortedOnceAsync(check, fixture.JobId, attemptId);
+            return;
+        }
+
+        (await check.QueueOperationAudits.AnyAsync(a => a.Operation == QueueAuditOperations.JobAbort &&
+            a.Outcome == QueueAuditOutcomes.Success)).Should().BeFalse();
+        (await check.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should()
+            .Be(expected == PrintJobStatus.Printing ? attemptId : null);
+        QueueDispatchOutbox receipt = await check.QueueDispatchOutbox.SingleAsync(
+            c => c.EventType == BackendControlCommandConsumerService.ObservationEventType);
+        if (expected == PrintJobStatus.Printing)
+        {
+            receipt.Status.Should().Be(expired ? QueueOutboxEventStatus.DeadLettered : QueueOutboxEventStatus.Processing);
+            receipt.FailureCode.Should().Be(expired ? "manual_control_reconciliation_required" : "backend_control_unknown");
+        }
+        else
+        {
+            receipt.FailureCode.Should().Be("observation_superseded");
+            string lifecycle = expected == PrintJobStatus.Completed
+                ? DispatchClaimService.EventTypeJobCompleted
+                : DispatchClaimService.EventTypeJobFailed;
+            (await check.QueueDispatchOutbox.CountAsync(e => e.AttemptId == attemptId && e.EventType == lifecycle)).Should().Be(1);
+        }
+    }
+
+    private static async Task AssertAbortedOnceAsync(AppDbContext db, Guid jobId, Guid attemptId)
+    {
+        PrintJob job = await db.PrintJobs.SingleAsync(j => j.Id == jobId);
+        job.Status.Should().Be(PrintJobStatus.Queued);
+        job.ActualStartTime.Should().BeNull();
+        job.ActualEndTime.Should().BeNull();
+        PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
+        state.ActiveDispatchAttemptId.Should().BeNull();
+        state.ActiveJobId.Should().BeNull();
+        (await db.QueueDispatchAttempts.SingleAsync(a => a.Id == attemptId)).BackendCallPhase.Should().Be(DispatchBackendCallPhase.Terminal);
+        (await db.JobStateHistories.CountAsync(h => h.JobId == jobId && h.ToState == "Queued" &&
+            (h.FromState == "Paused" || h.FromState == "Printing"))).Should().Be(1);
+        (await db.QueueOperationAudits.CountAsync(a => a.DispatchAttemptId == attemptId &&
+            a.Operation == QueueAuditOperations.JobAbort && a.Outcome == QueueAuditOutcomes.Success)).Should().Be(1);
+        (await db.QueueDispatchOutbox.CountAsync(e => e.AttemptId == attemptId &&
+            e.EventType == QueueLifecycleEventWriter.EventTypeJobAborted)).Should().Be(1);
+        (await db.QueueDispatchOutbox.AnyAsync(e => e.AggregateId == jobId &&
+            e.EventType == DispatchClaimService.EventTypeJobFailed)).Should().BeFalse();
+        (await db.QueueDispatchOutbox.CountAsync(e => e.AttemptId == attemptId &&
+            e.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+            e.Status == QueueOutboxEventStatus.Published && e.PayloadJson.Contains("\"operation\":\"abort\""))).Should().Be(1);
     }
 
     [Theory]

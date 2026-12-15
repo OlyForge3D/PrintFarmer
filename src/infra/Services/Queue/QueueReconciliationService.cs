@@ -1271,7 +1271,7 @@ public sealed class QueueReconciliationService(
          normalized.Equals("pausing", StringComparison.OrdinalIgnoreCase) ||
          normalized.Equals("resuming", StringComparison.OrdinalIgnoreCase));
 
-    private static bool IsExplicitlyIdleOrTerminalState(string? state) =>
+    internal static bool IsExplicitlyIdleOrTerminalState(string? state) =>
         !string.IsNullOrWhiteSpace(state) &&
         state.Trim() is var normalized &&
         (normalized.Equals("idle", StringComparison.OrdinalIgnoreCase) ||
@@ -1429,7 +1429,12 @@ public sealed class QueueReconciliationService(
             return BackendReconciliationOutcome.BackendIndeterminate;
         }
 
-        string status = history.Status.Trim()
+        return ClassifyHistoryStatus(history.Status);
+    }
+
+    internal static BackendReconciliationOutcome ClassifyHistoryStatus(string status)
+    {
+        status = status.Trim()
             .Replace("-", "_", StringComparison.Ordinal)
             .Replace(" ", "_", StringComparison.Ordinal)
             .ToLowerInvariant();
@@ -1477,7 +1482,7 @@ public sealed class QueueReconciliationService(
         Guid CommandId,
         string Operation);
 
-    private enum BackendReconciliationOutcome
+    internal enum BackendReconciliationOutcome
     {
         /// <summary>The backend is actively printing (or historically ran) the reconciled job.</summary>
         ActiveOnBackend,

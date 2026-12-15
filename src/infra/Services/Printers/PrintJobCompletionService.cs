@@ -1235,7 +1235,6 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         ArgumentNullException.ThrowIfNull(observation);
 
         PrinterDispatchState? state = await _db.PrinterDispatchStates
-            .AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.PrinterId == printerId, ct);
         if (state?.ActiveDispatchAttemptId is Guid activeAttemptId)
         {
@@ -1271,7 +1270,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             QueueDispatchAttempt? attempt = await _db.QueueDispatchAttempts
                 .AsNoTracking()
                 .SingleOrDefaultAsync(candidate => candidate.Id == activeAttemptId, ct);
-            if (attempt?.PrintJobId is null ||
+            if (attempt?.PrintJobId is null || attempt.PrinterId != printerId ||
                 state.ActiveJobId != attempt.PrintJobId ||
                 !MatchesAttemptIdentity(attempt, observation))
             {
@@ -1281,6 +1280,14 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     printerId,
                     activeAttemptId,
                     observation.BackendIdentity ?? "(missing)");
+                return [];
+            }
+
+            if (observation.IsCancellation && attempt.Outcome == DispatchAttemptOutcome.Accepted &&
+                !string.IsNullOrWhiteSpace(attempt.BackendJobId) &&
+                await BackendControlCommandConsumerService.TryRecordCancellationAsync(_db, attempt, ct))
+            {
+                // A filename can identify the callback, but only exact history proves an Abort.
                 return [];
             }
 
@@ -1324,6 +1331,13 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         QueueDispatchAttempt attempt,
         PrinterTerminalObservation observation)
     {
+        if (observation.IsHistoryJobId)
+        {
+            return observation.DispatchAttemptId == attempt.Id &&
+                !string.IsNullOrWhiteSpace(attempt.BackendJobId) &&
+                attempt.BackendJobId == observation.BackendIdentity;
+        }
+
         if (attempt.Outcome == DispatchAttemptOutcome.Accepted)
         {
             return MatchesIdentity(

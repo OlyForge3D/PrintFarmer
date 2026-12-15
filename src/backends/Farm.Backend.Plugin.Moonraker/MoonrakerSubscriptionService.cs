@@ -3762,7 +3762,10 @@ public sealed class MoonrakerSubscriptionService(
                 bool marked = await completionService.MarkCurrentJobAsFailedAsync(
                     printerId,
                     $"Printer state changed to {newState}",
-                    new PrinterTerminalObservation(previousJobName),
+                    new PrinterTerminalObservation(previousJobName)
+                    {
+                        IsCancellation = string.Equals(newState, "cancelled", StringComparison.OrdinalIgnoreCase),
+                    },
                     ct);
                 if (marked)
                 {

@@ -695,7 +695,21 @@ apply the requested cancellation or requeue. If recovery or a newer attempt ends
 observation closes as `observation_superseded`, not a printer rejection.
 Legacy commands already queued retain their original fences; the public job
 management service no longer exposes those enqueue methods. Unleased active
-jobs can receive synthetic ownership after delivery.
+jobs can receive synthetic ownership after delivery. An overlapping Abort
+can follow that ownership only when the synthetic claim captured the same
+job revision, printer configuration and print identity as the original
+snapshot. A replacement attempt is not eligible.
+
+For an unresolved Abort on a confirmed attempt with a history UID, a
+matching Moonraker cancellation is retained on the observation, not
+immediately recorded as a failure. Requeue requires an inactive printer
+and explicit cancellation in history for that exact UID. Completion and
+failure still use normal terminal processing. Without a UID, ordinary
+callback handling applies. If history remains inconclusive for 24 hours,
+an idle printer and a retained cancellation fall back to ordinary failure,
+never requeue. Otherwise the observation expires for manual review.
+No observation acquires a physical control barrier.
+
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to
 UID-only history endpoints.
