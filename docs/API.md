@@ -191,7 +191,9 @@ including when Pause settles first on the same print; Cancel does not.
 After an unknown Abort, a cancellation notification alone is not proof.
 The server checks [exact backend history](JOB_QUEUE_ARCHITECTURE.md)
 without repeating the command. A matching history ID with a timestamp
-before the print attempt does not confirm cancellation.
+before the print attempt does not confirm cancellation. After a
+`start_in_progress` warning, proven cancellation of that same print
+honors Abort (Queued) rather than Cancel (Cancelled).
 
 For a waiting job, send `X-Queue-Only: true` and the reviewed `If-Match`
 with `POST /api/job-queue/{id}/cancel`. This edit cannot send a hardware

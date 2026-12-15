@@ -473,6 +473,30 @@ public sealed class QueueReconciliationService(
                 attempt.TerminalAtUtc = reconciledAt;
                 ClearStartBarrier(activeState, attempt.Id);
 
+                await SetBedClearCommandStatusAsync(db, attempt.Id, BedClearCommandStatus.Accepted, ct);
+                await FinalizeBackendStartCommandAsync(
+                    db, attempt, QueueOutboxEventStatus.Published, failureCode: null, lastError: null, ct);
+                FinalizedBackendControlIntent? terminalIntent =
+                    await FinalizePendingBackendControlCommandsAsync(db, attempt, ct);
+                if (terminalStatus == PrintJobStatus.Cancelled &&
+                    terminalIntent is { Operation: "abort", Command: var abort } &&
+                    abort.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+                    abort.PrinterId == attempt.PrinterId && !string.IsNullOrWhiteSpace(attempt.BackendJobId) &&
+                    attempt.PrintJob is { } job && job.AssignedPrinterId == attempt.PrinterId && job.Status.OccupiesPrinter() &&
+                    BackendControlCommandConsumerService.ReadAbort(abort.PayloadJson, attempt) is { } payload &&
+                    !string.IsNullOrWhiteSpace(payload.ActorSubject))
+                {
+                    // The sender settled and history proves this print ran and was cancelled.
+                    // Use the same transition (including actor and lifecycle) as direct Abort.
+                    attempt.ErrorCode = null;
+                    attempt.ErrorDetail = null;
+                    job.FailureReason = null;
+                    await BackendControlCommandConsumerService.ApplyTransitionAsync(
+                        db, sequenceAllocator ?? throw new InvalidOperationException("Abort requires an outbox allocator."),
+                        abort, job, activeState, payload, _timeProvider, ct);
+                    break;
+                }
+
                 if (attempt.PrintJob is not null &&
                     attempt.PrintJob.Status.OccupiesPrinter())
                 {
@@ -526,12 +550,6 @@ public sealed class QueueReconciliationService(
                     activeState.QueueRevision++;
                 }
 
-                await SetBedClearCommandStatusAsync(
-                    db,
-                    attempt.Id,
-                    BedClearCommandStatus.Accepted,
-                    ct);
-
                 string auditOutcome = terminalStatus == PrintJobStatus.Completed
                     ? QueueAuditOutcomes.Success
                     : QueueAuditOutcomes.Failed;
@@ -556,18 +574,6 @@ public sealed class QueueReconciliationService(
                         allCopiesDone,
                     },
                     timeProvider: _timeProvider);
-
-                await FinalizeBackendStartCommandAsync(
-                    db,
-                    attempt,
-                    QueueOutboxEventStatus.Published,
-                    failureCode: null,
-                    lastError: null,
-                    ct);
-                await FinalizePendingBackendControlCommandsAsync(
-                    db,
-                    attempt,
-                    ct);
 
                 if (attempt.PrintJobId is not null && sequenceAllocator is not null)
                 {
@@ -640,7 +646,7 @@ public sealed class QueueReconciliationService(
                          StringComparison.Ordinal));
                 ClearStartBarrier(activeState, attempt.Id);
                 if (pendingIntent is not null &&
-                    activeState.PhysicalControlCommandId == pendingIntent.CommandId)
+                    activeState.PhysicalControlCommandId == pendingIntent.Command.Id)
                 {
                     activeState.PhysicalControlCommandId = null;
                     activeState.PhysicalControlAttemptId = null;
@@ -957,7 +963,7 @@ public sealed class QueueReconciliationService(
         FinalizedBackendControlIntent? intent = null;
         foreach (QueueDispatchOutbox command in commands)
         {
-            if (intent is null)
+            if (intent is null && command.FailureCode is not ("abort_rejected_cancelled" or "abort_in_flight"))
             {
                 try
                 {
@@ -971,7 +977,7 @@ public sealed class QueueReconciliationService(
                         operationElement.GetString() is "cancel" or "abort" or "emergencystop")
                     {
                         intent = new FinalizedBackendControlIntent(
-                            command.Id,
+                            command,
                             operationElement.GetString() == "abort" ? "abort" : "cancel");
                     }
                 }
@@ -1087,10 +1093,11 @@ public sealed class QueueReconciliationService(
                 {
                     BackendReconciliationOutcome historyOutcome =
                         ClassifyHistoryOutcome(attempt, detailProbe.Job);
-                    if (historyOutcome == BackendReconciliationOutcome.BackendIndeterminate)
+                    if (!string.Equals(detailProbe.Job.JobId, authoritativeBackendJobId, StringComparison.Ordinal) ||
+                        historyOutcome == BackendReconciliationOutcome.BackendIndeterminate)
                     {
                         logger.LogWarning(
-                            "[Reconciliation] Provider history id '{Identity}' predates attempt {AttemptId} or has an unknown terminal status; retaining every fence",
+                            "[Reconciliation] Provider history id '{Identity}' mismatched, predates attempt {AttemptId} or has an unknown terminal status; retaining every fence",
                             authoritativeBackendJobId,
                             attempt.Id);
                         return BackendReconciliationOutcome.BackendIndeterminate;
@@ -1476,7 +1483,7 @@ public sealed class QueueReconciliationService(
     }
 
     private sealed record FinalizedBackendControlIntent(
-        Guid CommandId,
+        QueueDispatchOutbox Command,
         string Operation);
 
     internal enum BackendReconciliationOutcome

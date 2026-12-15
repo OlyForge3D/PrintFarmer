@@ -865,6 +865,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         // Track which jobs went terminal on each printer so we can release leases atomically.
         // Key = printerId; Value = (list of terminal jobs, outcome to record)
         var terminalJobsByPrinter = new Dictionary<Guid, (List<PrintJob> jobs, DispatchAttemptOutcome outcome)>();
+        var candidates = new List<(PrintJob Job, Guid PrinterId, QueueDispatchAttempt? Attempt, bool External, string State)>();
 
         foreach (PrintJob job in orphanedJobs)
         {
@@ -924,12 +925,6 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 !activeState.PhysicalControlCommandId.HasValue;
             bool isExternallyObservedJob = IsExternallyObservedJob(job, printerId);
 
-            if (activeAttempt is not null && !string.IsNullOrWhiteSpace(activeAttempt.BackendJobId) &&
-                await BackendControlCommandConsumerService.FindPendingAbortAsync(_db, activeAttempt, ct) is not null)
-            {
-                continue;
-            }
-
             if (!hasAcceptedDispatchLease && !isExternallyObservedJob)
             {
                 continue;
@@ -963,6 +958,29 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     printerId,
                     job.Id);
                 continue;
+            }
+
+            if (IsCompletionState(currentPrinterState) || IsFailureState(currentPrinterState))
+            {
+                candidates.Add((job, printerId, activeAttempt, isExternallyObservedJob, currentPrinterState));
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return 0;
+        }
+
+        await using QueueOutboxTransactionScope transaction = await QueueOutboxTransactionScope.BeginAsync(_db, ct);
+        foreach (var (job, printerId, activeAttempt, isExternallyObservedJob, currentPrinterState) in candidates.OrderBy(c => c.PrinterId))
+        {
+            if (activeAttempt is not null && !string.IsNullOrWhiteSpace(activeAttempt.BackendJobId))
+            {
+                await BackendControlCommandConsumerService.LockObservationOwnerAsync(_db, printerId, ct);
+                if (await BackendControlCommandConsumerService.FindPendingAbortAsync(_db, activeAttempt, ct) is not null)
+                {
+                    continue;
+                }
             }
 
             // If printer is in a completion state but job is still "Printing", mark it as completed
@@ -1041,13 +1059,6 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     failedEntry.jobs.Add(job);
                 }
             }
-            else if (IsPrintingState(currentPrinterState))
-            {
-                _logger.LogDebug(
-                    "[PrintJobCompletionService] Job {JobId} still actively printing on printer {PrinterId}",
-                    job.Id,
-                    printerId);
-            }
 
             if (job.Status is PrintJobStatus.Completed or PrintJobStatus.Failed or PrintJobStatus.Queued)
             {
@@ -1082,9 +1093,6 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         if (syncedCount > 0)
         {
-            await using QueueOutboxTransactionScope transaction =
-                await QueueOutboxTransactionScope.BeginAsync(_db, ct);
-
             // Release the matching dispatch lease for each terminal printer atomically
             // in the same SaveChangesAsync call as the job status changes.
             foreach (KeyValuePair<Guid, (List<PrintJob> jobs, DispatchAttemptOutcome outcome)> kv in terminalJobsByPrinter)

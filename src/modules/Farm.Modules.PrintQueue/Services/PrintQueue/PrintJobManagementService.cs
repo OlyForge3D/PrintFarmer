@@ -3110,6 +3110,8 @@ public class PrintJobManagementService(
                 }
                 catch (Exception ex)
                 {
+                    // The loop continues: don't let a failed guard leak staged writes into another printer's save.
+                    _repository.ClearTrackedChanges();
                     _logger.LogWarning(ex, "[{LogPrefix}] Failed to sync history from printer {PrinterName} ({PrinterId})",
                         options.LogPrefix, printer.Name, printer.Id);
                 }
@@ -3472,7 +3474,22 @@ public class PrintJobManagementService(
             {
                 try
                 {
+                    await using QueueOutboxTransactionScope? transaction = _appDbContext is null ? null :
+                        await QueueOutboxTransactionScope.BeginAsync(_appDbContext, cancellationToken);
+                    if (_appDbContext is not null)
+                    {
+                        var excluded = await BackendControlCommandConsumerService.ExcludeConcurrentAbortsAsync(
+                            _appDbContext, printer.Id, cancellationToken);
+                        added -= excluded.Added;
+                        updated -= excluded.Updated;
+                        skipped += excluded.Added + excluded.Updated;
+                    }
+
                     await _repository.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null)
+                    {
+                        await transaction.CommitAsync(cancellationToken);
+                    }
                 }
                 catch (DbUpdateException ex) when (IsLikelyDuplicateExternalJobConflict(ex))
                 {

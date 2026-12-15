@@ -693,6 +693,12 @@ history without replay. An accepted Cancel or Abort overlapping Start returns
 An active print keeps its ownership; only matching cancellation evidence can
 apply the requested cancellation or requeue. If recovery or a newer attempt ends ownership, the
 observation closes as `observation_superseded`, not a printer rejection.
+Once an uncertain Start sender has settled, the Start reconciler also
+honors direct Abort on proven cancellation. The provider must return the
+claimed UID or, if none was known, a unique matching history entry with
+a UID that started more than 30 seconds after claim. A mismatched detail
+or ambiguous list retains ownership. Cancel still ends in Cancelled.
+
 Legacy commands already queued retain their original fences; the public job
 management service no longer exposes those enqueue methods. Unleased active
 jobs can receive synthetic ownership after delivery. An overlapping Abort
@@ -704,6 +710,9 @@ For a confirmed attempt with a history UID, Abort first tries to register
 a non-sendable observation so it can retain a matching Moonraker cancellation
 even before the reply. Registration failure does not veto delivery. Neither
 the observation nor its recovery acquires a physical control barrier.
+An abandoned registration without a recorded send result goes to manual
+review, not automatic requeue. If one of two overlapping Aborts is
+rejected, a matching cancellation stays with the unresolved request.
 Without a UID, ordinary callback handling applies.
 
 After a lost response, requeue requires an inactive printer and explicit
@@ -716,7 +725,9 @@ processing. A retained cancellation falls back to ordinary failure on
 rejection or after 24 hours of inconclusive history when the printer is
 idle or offline. An online printer still reporting an active print keeps
 its lease. Time alone never requeues or fails a print; the receipt expires
-for manual review.
+for manual review. While it still identifies the active attempt, cached
+orphan checks and history imports cannot override that decision. Explicit
+terminal callbacks and new operator controls remain available.
 
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to
