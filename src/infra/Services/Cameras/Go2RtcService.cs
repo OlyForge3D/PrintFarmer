@@ -92,12 +92,12 @@ public class Go2RtcService : IGo2RtcService
         }
     }
 
-    public async Task RemoveStreamAsync(Guid cameraId, CancellationToken ct)
+    public async Task<bool> RemoveStreamAsync(Guid cameraId, CancellationToken ct)
     {
         Go2RtcSettings? settings = _settingsService.Get<Go2RtcSettings>();
         if (settings is not { Enabled: true } || string.IsNullOrWhiteSpace(settings.BaseUrl))
         {
-            return;
+            return true;
         }
 
         string baseUrl = settings.BaseUrl.TrimEnd('/');
@@ -108,12 +108,19 @@ public class Go2RtcService : IGo2RtcService
             using HttpClient client = _httpClientFactory.CreateClient("go2rtc");
             string url = $"{baseUrl}/api/streams?src={streamName}";
             using HttpResponseMessage response = await client.DeleteAsync(url, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("[go2rtc] Failed to remove stream {StreamName}: HTTP {StatusCode}", streamName, (int)response.StatusCode);
+                return false;
+            }
 
             _logger.LogInformation("[go2rtc] Removed stream {StreamName}", streamName);
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[go2rtc] Failed to remove stream {StreamName}", streamName);
+            return false;
         }
     }
 

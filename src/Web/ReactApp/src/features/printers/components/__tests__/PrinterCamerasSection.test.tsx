@@ -158,6 +158,23 @@ describe('PrinterCamerasSection', () => {
     expect(request).not.toHaveProperty('locationId');
   });
 
+  it('submits an RTSP stream URL unchanged for a manual camera', async () => {
+    const user = userEvent.setup();
+    cameraServiceMock.createCamera.mockResolvedValue(makeCamera({ id: 'cam-4', name: 'RTSP cam' }));
+    renderSection();
+
+    await user.click(await screen.findByRole('button', { name: 'Add camera' }));
+    await user.type(screen.getByLabelText(/camera name/i), 'RTSP cam');
+    await user.type(screen.getByLabelText('Stream URL'), 'rtsp://camera.example:554/live');
+    await user.click(screen.getByRole('button', { name: 'Save camera' }));
+
+    await waitFor(() => expect(cameraServiceMock.createCamera).toHaveBeenCalledTimes(1));
+    expect(cameraServiceMock.createCamera.mock.calls[0][0]).toEqual(expect.objectContaining({
+      streamUrl: 'rtsp://camera.example:554/live',
+      printerIds: [PRINTER_ID],
+    }));
+  });
+
   it('links an existing camera that is not already linked', async () => {
     const user = userEvent.setup();
     cameraServiceMock.getAllCameras.mockImplementation((filter?: { printerId?: string }) =>

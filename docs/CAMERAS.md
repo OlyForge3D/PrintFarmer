@@ -17,6 +17,11 @@ Setting a printer's **Buddy camera IP** creates (or updates) a camera whose stre
 `rtsp://<host>:554/live`. The path is exactly `/live`: the firmware does not answer `/live/`.
 IPv6 hosts are bracketed. Saving the printer again rewrites a stale `/live/` URL.
 
+Saving the printer never fails because of the relay. When the relay is enabled, the Buddy stream is
+registered with it and the camera gets the relay's snapshot URL; when it is disabled or unreachable,
+the camera is still saved (its RTSP health check works without the relay) but the preview has no
+snapshot until the relay is enabled and the printer is saved again.
+
 ## RTSP relay (go2rtc)
 
 Enable the sidecar with `--include-go2rtc` (or `DEPLOY_GO2RTC=yes`), which also sets
@@ -25,10 +30,16 @@ Enable the sidecar with `--include-go2rtc` (or `DEPLOY_GO2RTC=yes`), which also 
 When a camera is saved with an RTSP stream URL, PrintFarmer registers it with go2rtc under the
 camera id and, if no snapshot URL was given, uses the relay's snapshot URL for the preview.
 
-- With the relay disabled, a **new or changed** RTSP stream URL is rejected with an error on the
-  Stream URL field. An existing RTSP camera, such as a Buddy camera, stays editable.
+- With the relay disabled, a **new or changed** RTSP stream URL on the camera editor or camera API is
+  rejected with an error on the Stream URL field. An existing RTSP camera stays editable.
 - If the relay cannot register a new or changed stream (unreachable, or the address is not allowed
-  for probing, for example loopback or link-local), the save is rejected the same way.
+  for probing: loopback, link-local and `0.0.0.0/8`), the save is rejected the same way. The probe check
+  is best effort: it does not resolve DNS names.
+- A rejected or failed save leaves go2rtc as it was: the relay is only changed after every other
+  check has passed, and is put back if the save then fails.
+- Replacing an RTSP stream with an HTTP(S) one removes it from the relay and clears the snapshot URL
+  the relay had supplied. If go2rtc cannot confirm a removal (including when the camera is deleted),
+  PrintFarmer logs a warning and carries on; the source then stays registered until go2rtc restarts.
 - Registrations live in go2rtc's memory only. After go2rtc restarts, save the camera again (or the
   printer, for a Buddy camera) to register its stream again.
 - The relay's preview refresh is a snapshot refresh; it is not a continuous video stream.
@@ -49,3 +60,7 @@ PrintFarmer is meant to run on a trusted internal network. Do not read that as "
 - go2rtc connects to the camera directly. PrintFarmer's egress guard applies to the snapshot it
   proxies to browsers, not to the relay-to-camera connection; any user allowed to manage cameras can
   point the relay at any address that passes the probe check above, including private LAN hosts.
+- go2rtc treats an RTSP source whose path equals an existing stream name as an alias of that stream.
+  A user allowed to manage cameras who knows another camera's id could register a source such as
+  `rtsp://host/<camera id>` and read or replace that camera's relay stream. Camera ids are random GUIDs,
+  but the camera API returns them to anyone who can list cameras.

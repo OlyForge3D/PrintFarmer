@@ -116,13 +116,82 @@ describe('EditCameraModal configuration', () => {
     );
   });
 
+  it('explains beside the stream field that the relay could not register the stream, not that it is disabled', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { StreamUrl: ['The go2rtc relay could not register this RTSP stream.'] } },
+      message: 'One or more validation errors occurred.',
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'rtsp://camera.example/live' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const stream = screen.getByLabelText('Stream URL');
+    await waitFor(() => expect(stream).toHaveFocus());
+    expect(stream).toHaveAccessibleDescription(
+      'The go2rtc relay could not register this RTSP stream. Check that the relay is running and the camera is reachable, or use an HTTP or HTTPS stream URL.',
+    );
+    expect(stream).not.toHaveAccessibleDescription(expect.stringContaining('not enabled'));
+  });
+
+  it('never renders credentials a server response echoes back', async () => {
+    const echoed = 'rtsp://viewer:hunter2@camera.example/live';
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { StreamUrl: [`The go2rtc relay could not register ${echoed}`] } },
+      message: `Rejected ${echoed}`,
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'rtsp://camera.example/live' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(screen.getByLabelText('Stream URL')).toHaveFocus());
+    expect(document.body.textContent).not.toContain('hunter2');
+
+    service.updateCamera.mockRejectedValue(new Error(`connect failed for ${echoed}`));
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'rtsp://camera.example/other' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    expect(await screen.findByText('Could not save camera')).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('hunter2');
+  });
+
+  it('marks a description over the limit invalid with the same treatment as the other fields', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { Description: ['Camera description cannot exceed 1024 characters.'] } },
+      message: 'One or more validation errors occurred.',
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'x'.repeat(1025) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const description = screen.getByLabelText('Description');
+    await waitFor(() => expect(description).toHaveFocus());
+    expect(description).toHaveAttribute('aria-invalid', 'true');
+    expect(description).toHaveClass('border-pf-error');
+    expect(description).toHaveAccessibleDescription('Enter a description of at most 1024 characters.');
+  });
+
   it('keeps unstructured failures at dialog level without guessing a field', async () => {
     service.updateCamera.mockRejectedValue(new Error('Connection failed'));
     await loadModal();
     fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'rtsp://camera.example/live' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
-    expect(await screen.findByText('Could not save camera')).toBeInTheDocument();
+    const title = await screen.findByText('Could not save camera');
+    expect(title.closest('[role="alert"]')).toHaveTextContent('Check your connection and try again.');
     expect(screen.getByLabelText('Stream URL')).not.toHaveAttribute('aria-invalid');
+  });
+
+  it.each([
+    [403, 'You do not have permission to change this camera.'],
+    [404, 'This camera no longer exists. Close this dialog and reload the camera list.'],
+    [503, 'The server could not save the camera. Try again in a moment.'],
+  ])('gives a status-appropriate dialog-level message for HTTP %i', async (statusCode, expected) => {
+    service.updateCamera.mockRejectedValue({ statusCode, data: { title: 'ignored server text' }, message: 'ignored server text' });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const title = await screen.findByText('Could not save camera');
+    const alert = title.closest('[role="alert"]');
+    expect(alert).toHaveTextContent(expected);
+    expect(alert).not.toHaveTextContent('ignored server text');
   });
 
   it('associates the explicit duplicate-name problem with the name field', async () => {

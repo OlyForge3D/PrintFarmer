@@ -24,7 +24,12 @@ public interface IGo2RtcService
     /// </summary>
     /// <param name="cameraId">The camera entity ID (used as stream name).</param>
     /// <param name="ct">Cancellation token.</param>
-    Task RemoveStreamAsync(Guid cameraId, CancellationToken ct);
+    /// <returns>
+    /// <see langword="true"/> when the stream was removed or there was nothing to do (go2rtc disabled);
+    /// <see langword="false"/> when go2rtc could not be reached or refused the request, so the stream
+    /// (and any credentials in its source) may still be registered.
+    /// </returns>
+    Task<bool> RemoveStreamAsync(Guid cameraId, CancellationToken ct);
 
     /// <summary>
     /// Returns whether go2rtc integration is currently enabled and configured.

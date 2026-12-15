@@ -70,6 +70,21 @@ public class CameraHealthMonitorServiceTests
     }
 
     [Fact]
+    public void IsUrlSafeForProbing_WithLocalhostTrailingDot_ReturnsFalse()
+    {
+        IsUrlSafe("rtsp://localhost./live").Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("rtsp://0.0.0.0:554/live")]
+    [InlineData("http://0.1.2.3/snapshot.jpg")]
+    public void IsUrlSafeForProbing_WithThisHostRange_ReturnsFalse(string url)
+    {
+        // 0.0.0.0 connects to the local machine on Linux.
+        IsUrlSafe(url).Should().BeFalse();
+    }
+
+    [Fact]
     public void IsUrlSafeForProbing_With127_0_0_1_ReturnsFalse()
     {
         IsUrlSafe("http://127.0.0.1/snapshot.jpg").Should().BeFalse();

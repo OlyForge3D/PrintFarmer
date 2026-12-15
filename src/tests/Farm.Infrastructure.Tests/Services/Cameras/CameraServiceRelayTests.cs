@@ -27,6 +27,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         .Options);
 
     private readonly Mock<IGo2RtcService> _relay = new();
+    private bool _failSave;
 
     public async ValueTask DisposeAsync() => await _db.DisposeAsync();
 
@@ -160,6 +161,115 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         _relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Fact]
+    public async Task UpdateAsync_RtspReplacedByHttp_DropsTheRelaySnapshotItSupplied()
+    {
+        Camera camera = await AddCameraAsync(RtspUrl);
+        string relaySnapshot = $"http://go2rtc:1984/api/frame.jpeg?src={camera.Id}";
+        camera.SnapshotUrl = relaySnapshot;
+        await _db.SaveChangesAsync();
+        _relay.Setup(r => r.IsEnabled).Returns(true);
+
+        // The editor round-trips the snapshot URL it was given, so the request still carries it.
+        CameraDto? updated = await CreateSut().UpdateAsync(
+            camera.Id,
+            new UpdateCameraDto { StreamUrl = "http://camera.example/stream", SnapshotUrl = relaySnapshot },
+            CancellationToken.None);
+
+        updated!.SnapshotUrl.Should().BeNull();
+        _db.ChangeTracker.Clear();
+        (await _db.Cameras.SingleAsync(c => c.Id == camera.Id)).SnapshotUrl.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task UpdateAsync_RtspReplacedByHttp_KeepsASnapshotTheUserChose()
+    {
+        Camera camera = await AddCameraAsync(RtspUrl);
+        camera.SnapshotUrl = "http://camera.example/snap.jpg";
+        await _db.SaveChangesAsync();
+        _relay.Setup(r => r.IsEnabled).Returns(true);
+
+        CameraDto? updated = await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = "http://camera.example/stream" }, CancellationToken.None);
+
+        updated!.SnapshotUrl.Should().Be("http://camera.example/snap.jpg");
+    }
+
+    [Fact]
+    public async Task UpdateAsync_RejectedAfterTheStreamChanged_NeverTouchesTheRelay()
+    {
+        Camera camera = await AddCameraAsync("http://camera.example/stream");
+        EnableRelay();
+
+        // The printer does not exist (the mocked printers service returns null), which rejects the save.
+        Func<Task> act = () => CreateSut().UpdateAsync(
+            camera.Id,
+            new UpdateCameraDto { StreamUrl = RtspUrl, PrinterId = Guid.NewGuid() },
+            CancellationToken.None);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        _relay.Verify(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        _relay.Verify(r => r.RemoveStreamAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_SaveFailsAfterRegisteringANewSource_RestoresThePreviousSource()
+    {
+        const string newUrl = "rtsp://other.example:554/live";
+        Camera camera = await AddCameraAsync(RtspUrl);
+        EnableRelay();
+        _failSave = true;
+
+        Func<Task> act = () => CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = newUrl }, CancellationToken.None);
+
+        await act.Should().ThrowAsync<DbUpdateException>();
+        _relay.Verify(r => r.AddStreamAsync(camera.Id, newUrl, It.IsAny<CancellationToken>()), Times.Once);
+        _relay.Verify(r => r.AddStreamAsync(camera.Id, RtspUrl, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_SaveFailsAfterTheRelayStreamWasRemoved_RegistersThePreviousSourceAgain()
+    {
+        Camera camera = await AddCameraAsync(RtspUrl);
+        EnableRelay();
+        _failSave = true;
+
+        Func<Task> act = () => CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = "http://camera.example/stream" }, CancellationToken.None);
+
+        await act.Should().ThrowAsync<DbUpdateException>();
+        _relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
+        _relay.Verify(r => r.AddStreamAsync(camera.Id, RtspUrl, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task CreateAsync_SaveFails_RemovesTheStreamItRegistered()
+    {
+        Guid? registered = null;
+        _relay.Setup(r => r.IsEnabled).Returns(true);
+        _relay.Setup(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, string, CancellationToken>((id, _, _) => registered = id)
+            .ReturnsAsync(RelaySnapshot);
+        _failSave = true;
+
+        Func<Task> act = () => CreateSut().CreateAsync(new CreateCameraDto { Name = "Bench", StreamUrl = RtspUrl }, CancellationToken.None);
+
+        await act.Should().ThrowAsync<DbUpdateException>();
+        registered.Should().NotBeNull();
+        _relay.Verify(r => r.RemoveStreamAsync(registered!.Value, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task DeleteAsync_WhenTheRelayCannotConfirmRemoval_StillDeletesTheCamera()
+    {
+        Camera camera = await AddCameraAsync(RtspUrl);
+        _relay.Setup(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+
+        bool deleted = await CreateSut().DeleteAsync(camera.Id, CancellationToken.None);
+
+        deleted.Should().BeTrue();
+        (await _db.Cameras.CountAsync()).Should().Be(0);
+        _relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private void EnableRelay()
     {
         _relay.Setup(r => r.IsEnabled).Returns(true);
@@ -171,7 +281,9 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         var unitOfWork = new Mock<IUnitOfWork>();
         unitOfWork.Setup(u => u.Cameras).Returns(new EfCameraRepository(_db));
         unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
-            .Returns<CancellationToken>(ct => _db.SaveChangesAsync(ct));
+            .Returns<CancellationToken>(ct => _failSave
+                ? Task.FromException<int>(new DbUpdateException("simulated save failure"))
+                : _db.SaveChangesAsync(ct));
         return new CameraService(
             unitOfWork.Object,
             _db,

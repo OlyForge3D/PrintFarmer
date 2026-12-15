@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Modal } from '@/common/components/modals/Modal';
@@ -65,6 +65,18 @@ const fieldDetails = {
 } as const;
 type ErrorField = keyof typeof fieldDetails;
 
+const relayNotEnabledMessage = 'RTSP streams need the go2rtc relay, which is not enabled. Enable the relay or use an HTTP or HTTPS stream URL.';
+const relayUnavailableMessage = 'The go2rtc relay could not register this RTSP stream. Check that the relay is running and the camera is reachable, or use an HTTP or HTTPS stream URL.';
+
+/** Static copy only: server text can echo URLs, which may carry camera credentials. */
+function getSaveFailureMessage(err: unknown): string {
+  const status = isApiError(err) ? err.statusCode : undefined;
+  if (status === 403) return 'You do not have permission to change this camera.';
+  if (status === 404) return 'This camera no longer exists. Close this dialog and reload the camera list.';
+  if (status !== undefined && status >= 500) return 'The server could not save the camera. Try again in a moment.';
+  return 'The camera could not be saved. Check your connection and try again.';
+}
+
 function getServerFieldErrors(err: unknown): { fields: Partial<Record<ErrorField, string>>; hasUnattributed: boolean } {
   const fields: Partial<Record<ErrorField, string>> = {};
   if (!isApiError(err) || (err.statusCode !== 400 && err.statusCode !== 422) ||
@@ -81,10 +93,13 @@ function getServerFieldErrors(err: unknown): { fields: Partial<Record<ErrorField
     const field = key.replace(/^\$\./, '').toLowerCase();
     const match = (Object.keys(fieldDetails) as ErrorField[]).find((candidate) => candidate.toLowerCase() === field);
     if (match) {
-      const relayUnavailable = match === 'streamUrl' && value.some((item) => typeof item === 'string' && /relay/i.test(item));
-      fields[match] = relayUnavailable
-        ? 'RTSP streams need the go2rtc relay, which is not enabled. Enable the relay or use an HTTP or HTTPS stream URL.'
-        : fieldDetails[match].message;
+      const relayMessage = match === 'streamUrl'
+        ? value.find((item): item is string => typeof item === 'string' && /relay/i.test(item))
+        : undefined;
+      // The two relay failures need different advice; the server wording tells them apart.
+      fields[match] = relayMessage === undefined
+        ? fieldDetails[match].message
+        : /not enabled/i.test(relayMessage) ? relayNotEnabledMessage : relayUnavailableMessage;
     } else hasUnattributed = true;
   }
   return { fields, hasUnattributed: hasUnattributed || Object.keys(fields).length === 0 };
@@ -105,6 +120,14 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
   const [focusErrors, setFocusErrors] = useState(false);
   const [config, setConfig] = useState<CameraConfigDto | null>(null);
   const [configError, setConfigError] = useState(false);
+
+  const saveErrorRef = useRef<HTMLDivElement>(null);
+
+  // Declared before the focus effect so a field error, when there is one, keeps the final scroll position.
+  useEffect(() => {
+    // The alert sits at the top of the scrolling body, out of sight once the form is scrolled down.
+    if (error) saveErrorRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [error]);
 
   useEffect(() => {
     if (!focusErrors || isSaving) return;
@@ -302,7 +325,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
         setFocusErrors(true);
       }
       if (hasUnattributed) {
-        const message = 'The camera could not be saved. Check your connection and try again.';
+        const message = getSaveFailureMessage(err);
         setError(message);
         toast.error(`Failed to update camera: ${message}`);
       }
@@ -353,9 +376,11 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
           <p role="status">Loading camera configuration…</p>
         )}
         {error && (
-          <Alert type="error" title="Could not save camera">
-            {error}
-          </Alert>
+          <div ref={saveErrorRef}>
+            <Alert type="error" title="Could not save camera">
+              {error}
+            </Alert>
+          </div>
         )}
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -523,6 +548,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
             onChange={(event) => setField('description', event.target.value)}
             placeholder="Optional description"
             rows={3}
+            invalid={Boolean(validationErrors.description)}
             aria-invalid={validationErrors.description ? true : undefined}
             aria-describedby={validationErrors.description ? 'edit-camera-description-error' : undefined}
           />

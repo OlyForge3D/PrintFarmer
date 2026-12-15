@@ -546,6 +546,25 @@ describe('AddPrinterModal', () => {
       expect(mockToast.success).toHaveBeenCalledWith('Printer added with 1 camera.');
     });
 
+    it('submits an RTSP stream URL unchanged for a manual camera', async () => {
+      const user = userEvent.setup();
+      createPrinter.mockResolvedValueOnce({ id: 'new-printer-id' });
+      createCamera.mockResolvedValue({ id: 'cam-1', name: 'Bed cam' });
+      render(<AddPrinterModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} />);
+      await fillRequiredFields(user, 'Printer With Camera');
+
+      await user.click(screen.getByRole('button', { name: 'Add camera manually' }));
+      await user.type(screen.getByLabelText(/camera name/i), 'Bed cam');
+      await user.type(screen.getByLabelText('Stream URL'), 'rtsp://camera.example:554/live');
+      await user.click(screen.getByRole('button', { name: /^add printer$/i }));
+
+      await waitFor(() => expect(createCamera).toHaveBeenCalledTimes(1));
+      expect(createCamera.mock.calls[0][0]).toEqual(expect.objectContaining({
+        streamUrl: 'rtsp://camera.example:554/live',
+        printerIds: ['new-printer-id'],
+      }));
+    });
+
     it('blocks submission when a manual camera has no URL', async () => {
       const user = userEvent.setup();
       render(<AddPrinterModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} />);
