@@ -68,6 +68,147 @@ records its count, stopping immediately when the same card is reachable, within
 the original 16-swipe bound. A visible initial card can no longer bypass the
 scroll gesture.
 
+### First Filament render pipeline compile (#4105)
+
+`FilamentCoverageUITests.testMultiToolheadFilamentPageOmitsCoverageDetailsAndKeepsStableActionIDs`
+failed its first attempt at `FilamentCoverageUITests.swift:143` on two shard-3
+jobs. Both used Xcode 26.6 (17F113), iOS 26.5 (23F77) and hosted macOS 26.7.3
+(`VirtualMac2,1`). Times are offsets from the test start in `XCUIShard.log` and
+the app console:
+
+| Job | App process | Filament tap | App idle wait | Watchdog abort | Same-simulator retry |
+| --- | --- | --- | --- | --- | --- |
+| Run `49476948453`, iPhone job `152378288218`, head `2caa6a36` | PID `33056`; stalled thread 0 (`90113`); watchdog thread 1 (`90312`) | 19.28s; event synthesized 19.52s | 20.00s to 40.42s (20.42s) | 40.33s (08:54:47.341412Z) | Passed, 33.668s, 0.77s post-tap idle |
+| Run `49625175780`, iPad job `152885475055`, head `cbcb84d0` | PID `36333`; stalled thread 0 (`98952`); watchdog thread 11 (`99050`) | 24.40s; event synthesized 25.14s | 25.57s to 45.44s (19.87s) | 45.41s (21:54:32.113602Z) | Passed, 37.661s, 1.06s post-tap idle |
+
+Each idle wait ended when XCTest logged `Unable to monitor event loop` or
+`Unable to monitor animations` after the abort. The watchdog
+(`UITestBootstrap.swift:3187-3213`) samples a main-run-loop heartbeat once per
+second and aborts after contiguous samples totalling 20 seconds
+(`UITestMainThreadHeartbeat.stallLimit`) in which the heartbeat has not advanced.
+These intervals reflect that threshold; they are not a measured compile. Thread
+0 logged `fopen failed for data file: errno = 2` at 20.89s and 26.06s and was
+waiting for the Metal compiler when each crash report was captured. Neither
+process logged a build completion, so the compile time in the failed processes
+is unknown. The assertion failed only after the abort; no missing panel was
+observed.
+
+**Signature.** Both crash reports show the same thread pair:
+
+- Thread 0, queue `com.apple.RenderBox.Encoder`, is inside
+  `CA::Transaction::commit` → `-[RBLayer display]` →
+  `RB::RenderFrame::flush_pass` → `RB::Device::render_pipeline_state` →
+  `-[_MTLLibrary newFunctionWithDescriptor:destinationArchive:error:]` →
+  `MTLCompilerScheduler::buildRequest`, waiting in `_dispatch_sync_f_slow`.
+- The `com.apple.MTLCompilerConnectionQueue` thread is in
+  `MTLXPCCompilerConnection::checkConnectionAlive` →
+  `xpc_connection_send_message_with_reply_sync`, waiting for the Metal compiler
+  service to reply.
+
+`MTLSimDriver` is loaded, so the compile takes the Simulator's Metal path. The
+only PrintFarmer frames on thread 0 are the app entry point; the only other
+PrintFarmer frames belong to the watchdog thread that triggered the abort.
+
+**Pipeline.** A failed process aborts before RenderBox logs a completed build,
+so its pipeline is inferred, not logged. The next process on each simulator
+opened another printer's Filament page and logged
+`building pipeline primitive_color-fia6ca8feba4 took 12.306491 seconds`
+(iPhone PID `36005`) and `2.738559 seconds` (iPad PID `38130`).
+
+The retained shard-3 and shard-4 artifacts of nine normal CI runs on
+2026-12-15 contain 36 jobs that opened a Filament page. No job logged this build
+more than once. Each logged build followed the job's first completed Filament
+render, whichever printer it showed: coverage-scenario Voron, Bambu or duplicate
+printer, the default Prusa MK4 #1 at the largest text size, or a QR/picker flow.
+In the two failed jobs the first render attempt aborted, so this was the second
+render. The 155 later Filament renders had 0.46–3.06s of post-tap idle.
+
+| Jobs | First-render build |
+| --- | --- |
+| 33 completed | Median 1.17s, range 0.54–15.49s |
+| 2 aborted | No completion logged; aborted by the 20s watchdog (the two failures) |
+| 1 | No build logged |
+
+The 15.49s build (run `49583576541`, iPhone shard 3) passed with a 17.19s
+post-tap idle. The only other pipeline logged as slow,
+`path_exterior-jba6la8feba4`, is first built in Farm list or search tests and
+took 0.62–3.40s in 30 jobs. `fopen failed for data file: errno = 2` appears
+before these cold builds. The log does not name the file, so the line is only a
+correlate, consistent with a missing on-disk cache, and not a cause.
+
+**Classification.** Within this sample, the evidence shows:
+
+- When each abort was captured, thread 0 was in a RenderBox pipeline compile
+  inside the main-thread Core Animation commit, through the Simulator Metal
+  driver. That stack had no PrintFarmer frame, fixture load or XCTest query.
+- In the 36 sampled jobs, the logged build followed the first completed Filament
+  render for every printer and scenario observed. The sample does not exclude a
+  view or fixture influence on which pipeline the page needs or how long it
+  takes to compile.
+- 33 of the 36 jobs logged the build at their first completed Filament
+  render, and the two failures aborted at that point. So CI simulators usually
+  start without it cached. One job logged no build, and the evidence does not
+  show why. The hosted compiler service's latency has a long tail.
+
+No user-facing regression is established, and none is ruled out. All retained
+evidence is from Simulator on hosted virtual Macs. Apple documents that
+Simulator translates Metal calls to the host Mac's GPU and does not reproduce
+device performance, so these times say nothing about device hardware, and no
+device evidence exists. The evidence does not identify which SwiftUI element
+needs this RenderBox state, so no product rendering change is justified.
+
+The product, test, watchdog, timeout, retry policy and baselines are
+unchanged. A longer wait at line 143 cannot help because the app has already
+aborted. Warming the pipeline before the test would hide the first render that
+the test exercises. First attempts can still fail this way, so report them
+separately from retries.
+
+**Hosted attribution options.** These were checked against Apple's
+documentation and the existing artifacts; none was run:
+
+- GPU performance tools such as Metal System Trace: Apple's
+  [Simulator Metal guide](https://developer.apple.com/documentation/metal/developing-metal-apps-that-run-in-simulator)
+  states that Xcode cannot measure performance when running in Simulator, so
+  they are not a supported route on the hosted Simulator profile.
+- Stack sampling (crash reports, `sample` or an Instruments Time Profiler
+  recording) shows where thread 0 waits but not which pipeline it requests. The
+  two crash reports already provide that.
+- RenderBox's console line names a pipeline only when its build completes. A
+  diagnostic probe that lets a stalled compile finish, on a branch that never
+  merges (for example with a longer watchdog limit), could log the stalled
+  pipeline in the same process. It needs a reproduction, which occurred in 2 of
+  36 sampled jobs, and coordinator approval.
+- An element-by-element bisect of the Filament page on a non-merging diagnostic
+  branch can use the same console line to attribute a pipeline to a view on the
+  hosted profile. No logged build in the sample was under 0.54s, so a fast build
+  may leave no line.
+
+**Proof required before changing code:**
+
+- Stalled pipeline identity: a reproduction on the approved hosted profile
+  names the pipeline being compiled while thread 0 waits in
+  `MTLCompilerScheduler::buildRequest`. Until then,
+  `primitive_color-fia6ca8feba4` remains an inference.
+- Element attribution: only after that, attribute the verified pipeline to a
+  specific view, for example with the bisect above.
+- User impact: first-launch Filament render timing on device hardware after a
+  fresh install. The approved CI profile has no device, so this needs separately
+  approved hardware.
+- Upstream remedy: none was found. No public API was found that lets an app
+  precompile or asynchronously create the pipelines SwiftUI's renderer builds.
+  Metal binary archives attach to pipeline descriptors the app creates, and
+  RenderBox creates its own. Any future Apple-supported remedy must be
+  validated by an A/B run on the approved host.
+
+**Recognizing the signature.** Look for thread 0 on `com.apple.RenderBox.Encoder`
+in `RB::Device::render_pipeline_state` → `MTLCompilerScheduler::buildRequest`,
+`MTLCompilerConnectionQueue` in `checkConnectionAlive`, and an app console
+`fopen failed for data file` line with no `building pipeline … took` line before
+the watchdog. This differs from #3035 (AttributeGraph layout starvation), the
+nested first-match query stall below, and #4102. The #4102 crash report (PID
+`40525`, same iPhone job) shows `XCTAutomationSupport` frames on the main
+thread instead.
+
 ### Filament detail query stall (iPhone shard 3)
 
 Run `39143583699`, job `117727392869`, failed at
@@ -93,109 +234,6 @@ existing three detail-navigation cases remain the regression tests on both
 iPhone and iPad; no watchdog, timeout, skip, or retry policy changes.
 Simulator confirmation requires the approved Xcode/macOS host; Linux syntax
 validation alone cannot establish that the stall is resolved.
-
-### First Filament render pipeline compile (#4105)
-
-`FilamentCoverageUITests.testMultiToolheadFilamentPageOmitsCoverageDetailsAndKeepsStableActionIDs`
-failed its first attempt at `FilamentCoverageUITests.swift:143` on two shard-3
-jobs. Both used Xcode 26.6 (17F113), iOS 26.5 (23F77) and hosted macOS 26.7.3
-(`VirtualMac2,1`):
-
-| Job | App process | Filament tap | Watchdog | Same-simulator retry |
-| --- | --- | --- | --- | --- |
-| Run `49476948453`, iPhone job `152378288218`, head `2caa6a36` | PID `33056`, thread `90113` | 19.28s; idle wait from 20.00s | 08:54:47.341412Z | Passed, 33.668s, 0.77s post-tap idle |
-| Run `49625175780`, iPad job `152885475055`, head `cbcb84d0` | PID `36333`, thread `98952` | 24.40s; idle wait from 25.57s | 21:54:32.113602Z | Passed, 37.661s, 1.06s post-tap idle |
-
-The assertion failed only after the app's 20-second watchdog had aborted the
-app; no missing panel was observed.
-
-**Signature.** Both crash reports show the same thread pair:
-
-- Thread 0, queue `com.apple.RenderBox.Encoder`, is inside
-  `CA::Transaction::commit` → `-[RBLayer display]` →
-  `RB::RenderFrame::flush_pass` → `RB::Device::render_pipeline_state` →
-  `-[_MTLLibrary newFunctionWithDescriptor:destinationArchive:error:]` →
-  `MTLCompilerScheduler::buildRequest`, waiting in `_dispatch_sync_f_slow`.
-- The `com.apple.MTLCompilerConnectionQueue` thread is in
-  `MTLXPCCompilerConnection::checkConnectionAlive` →
-  `xpc_connection_send_message_with_reply_sync`, waiting for the Metal compiler
-  service to reply.
-
-`MTLSimDriver` is loaded, so the compile takes the Simulator's Metal path. The
-only PrintFarmer frames on thread 0 are the app entry point; the only other
-PrintFarmer frames belong to the aborting watchdog.
-
-**Pipeline.** A failed process aborts before RenderBox logs a completed build,
-so its pipeline is inferred, not logged. The next process on each simulator
-opened another printer's Filament page and logged
-`building pipeline primitive_color-fia6ca8feba4 took 12.306491 seconds`
-(iPhone PID `36005`) and `2.738559 seconds` (iPad PID `38130`).
-
-The retained shard-3 and shard-4 artifacts of nine normal CI runs on
-2026-12-15 contain 36 jobs that opened a Filament page. No job logged this build
-more than once. Each logged build followed the job's first completed Filament
-render, whichever printer it showed: coverage-scenario Voron, Bambu or duplicate
-printer, the default Prusa MK4 #1 at the largest text size, or a QR/picker flow.
-In the two failed jobs this was the second render. The 155 later Filament
-renders had 0.46–3.06s of post-tap idle.
-
-| Jobs | First-render build |
-| --- | --- |
-| 33 completed | Median 1.17s, range 0.54–15.49s |
-| 2 aborted | Over 20s; the two failures |
-| 1 | No build logged |
-
-The 15.49s build (run `49583576541`, iPhone shard 3) passed with a 17.19s
-post-tap idle. The only other pipeline logged as slow,
-`path_exterior-jba6la8feba4`, is first built in Farm list or search tests and
-took 0.62–3.40s in 30 jobs. `fopen failed for data file: errno = 2` appears
-before these cold builds. The log does not name the file, so the line is only a
-correlate, consistent with a missing on-disk cache, and not a cause.
-
-**Classification.** This is a first-use render-pipeline compile, not fixture
-data, app-owned work or XCTest's accessibility query:
-
-- It does not depend on the printer or scenario.
-- RenderBox compiles the pipeline synchronously during the main-thread Core
-  Animation commit, through the Simulator Metal driver.
-- 33 of the 36 jobs logged the build at their first completed Filament
-  render, and the two failures aborted at that point. So CI simulators usually
-  start without it cached. One job logged no build, and the evidence does not
-  show why. The hosted compiler service's latency has a long tail.
-
-No user-facing regression is established. All retained evidence is from
-Simulator, and once the pipeline is cached the page renders normally. The
-evidence does not identify which SwiftUI element needs this RenderBox state, so
-no product rendering change is justified.
-
-The product, test, watchdog, timeout, retry policy and baselines are
-unchanged. A longer wait at line 143 cannot help because the app has already
-aborted. Warming the pipeline before the test would hide the first render that
-the test exercises. First attempts can still fail this way, so report them
-separately from retries.
-
-**Proof required before changing code:**
-
-- Stalled pipeline identity: on the approved hosted profile, an instrumented
-  reproduction (for example Metal System Trace) names the pipeline being
-  compiled while thread 0 waits in `MTLCompilerScheduler::buildRequest`. Until
-  then, `primitive_color-fia6ca8feba4` remains an inference.
-- Element attribution: only after that, attribute the verified pipeline to a
-  specific view, for example by bisecting the Filament page element by element
-  on the same profile.
-- User impact: first-launch Filament render timing on device hardware after a
-  fresh install.
-- Upstream remedy: an Apple-supported way to precompile RenderBox pipelines
-  or create them asynchronously, validated by an A/B run on the approved host.
-
-**Recognizing the signature.** Look for thread 0 on `com.apple.RenderBox.Encoder`
-in `RB::Device::render_pipeline_state` → `MTLCompilerScheduler::buildRequest`,
-`MTLCompilerConnectionQueue` in `checkConnectionAlive`, and an app console
-`fopen failed for data file` line with no `building pipeline … took` line before
-the watchdog. This differs from #3035 (AttributeGraph layout starvation), the
-nested first-match query stall above, and #4102. The #4102 crash report (PID
-`40525`, same iPhone job) shows `XCTAutomationSupport` frames on the main
-thread instead.
 
 ### Harvest queue failures (#3265)
 
