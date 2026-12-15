@@ -1756,6 +1756,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("standby", "cancelled", false, PrintJobStatus.Queued)]
     [InlineData("standby", "completed", false, PrintJobStatus.Completed)]
     [InlineData("cancelled", "cancelled", false, PrintJobStatus.Printing, "uid-7", false, "idle", "stale")]
+    [InlineData("cancelled", "cancelled", false, PrintJobStatus.Printing, "uid-7", false, "idle", "near-zero")]
     [InlineData(null, "completed", false, PrintJobStatus.Printing, "uid-7", false, "idle", "stale")]
     [Trait("Category", "DbHeavy")]
     public async Task OperatorAbort_UnknownResponse_RequiresExactCancellationHistory(
@@ -1784,7 +1785,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 JobId = returnedId ?? "",
                 Filename = file,
                 Status = historyStatus,
-                StartTime = scenario == "stale" ? new DateTimeOffset(claim.Attempt.ClaimedAtUtc).ToUnixTimeSeconds() - 60 : 0,
+                StartTime = scenario switch
+                {
+                    "stale" => new DateTimeOffset(claim.Attempt.ClaimedAtUtc).ToUnixTimeSeconds() - 60,
+                    "near-zero" => double.Epsilon,
+                    _ => 0,
+                },
             });
         JobQueueController controller = CreateJobQueueController(
             CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
@@ -2713,6 +2719,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("detail", PrintJobStatus.Queued)]
     [InlineData("list", PrintJobStatus.Queued)]
     [InlineData("ambiguous", PrintJobStatus.Starting)]
+    [InlineData("missing-start", PrintJobStatus.Starting)]
     [InlineData("wrong-id", PrintJobStatus.Starting)]
     [InlineData("cancel", PrintJobStatus.Cancelled)]
     [InlineData("completed", PrintJobStatus.Completed)]
@@ -2729,7 +2736,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             JobId = scenario == "wrong-id" ? "different" : "exact-print",
             Filename = attempt.BackendFileName!,
             Status = scenario is "completed" or "failed" ? scenario : "cancelled",
-            StartTime = new DateTimeOffset(DateTime.SpecifyKind(attempt.ClaimedAtUtc, DateTimeKind.Utc))
+            StartTime = scenario == "missing-start" ? 0 : new DateTimeOffset(DateTime.SpecifyKind(attempt.ClaimedAtUtc, DateTimeKind.Utc))
                 .AddSeconds(scenario == "ambiguous" ? 10 : 60).ToUnixTimeSeconds(),
         };
         var printers = CreateQuiescentHistoryProbe(fixture.PrinterId, "exact-print",

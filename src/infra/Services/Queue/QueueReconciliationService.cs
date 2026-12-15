@@ -1431,8 +1431,9 @@ public sealed class QueueReconciliationService(
         bool allowMissingStartTime = false)
     {
         double claimSecond = Math.Floor(ClaimedAtUnixSeconds(attempt));
+        bool missingStart = history.StartTime.Equals(0d);
         if (!double.IsFinite(history.StartTime) ||
-            (history.StartTime == 0 ? !allowMissingStartTime : history.StartTime < claimSecond) ||
+            (missingStart ? !allowMissingStartTime : history.StartTime < claimSecond) ||
             (history.EndTime is > 0 && history.EndTime < claimSecond))
         {
             return BackendReconciliationOutcome.BackendIndeterminate;

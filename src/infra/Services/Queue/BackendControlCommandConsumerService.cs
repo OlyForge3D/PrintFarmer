@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // </copyright>
 
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -51,16 +52,17 @@ public sealed class BackendControlCommandConsumerService(
             join receipt in db.QueueDispatchOutbox on attempt.Id equals receipt.AttemptId
             where attempt.PrinterId == printerId && !string.IsNullOrWhiteSpace(attempt.BackendJobId)
                 && ids.Contains(attempt.BackendJobId)
-                && receipt.AggregateId == attempt.PrintJobId && receipt.PrinterId == printerId
-                && !db.PrintJobs.Any(j => j.SourcePrinterId == printerId && j.ExternalJobId == attempt.BackendJobId &&
-                    j.Id != attempt.PrintJobId)
-                && receipt.EventType == ObservationEventType &&
-                (receipt.Status == QueueOutboxEventStatus.Published ||
-                 (receipt.FailureCode == "observation_superseded" && attempt.PrintJob != null &&
-                     attempt.PrintJob.ExternalJobId == attempt.BackendJobId && attempt.PrintJob.SourcePrinterId == printerId) ||
-                 ((receipt.Status == QueueOutboxEventStatus.Processing ||
-                   receipt.FailureCode == "manual_control_reconciliation_required") && db.PrinterDispatchStates.Any(s =>
-                     s.PrinterId == printerId && s.ActiveDispatchAttemptId == attempt.Id && s.ActiveJobId == attempt.PrintJobId)))
+            where receipt.EventType == ObservationEventType && receipt.PrinterId == printerId
+                && receipt.AggregateId == attempt.PrintJobId
+            where !db.PrintJobs.Any(j => j.SourcePrinterId == printerId && j.ExternalJobId == attempt.BackendJobId &&
+                j.Id != attempt.PrintJobId)
+            let supersededImport = receipt.FailureCode == "observation_superseded" && attempt.PrintJob != null &&
+                attempt.PrintJob.ExternalJobId == attempt.BackendJobId && attempt.PrintJob.SourcePrinterId == printerId
+            let unresolved = receipt.Status == QueueOutboxEventStatus.Processing ||
+                receipt.FailureCode == "manual_control_reconciliation_required"
+            let stillOwned = db.PrinterDispatchStates.Any(s => s.PrinterId == printerId &&
+                s.ActiveDispatchAttemptId == attempt.Id && s.ActiveJobId == attempt.PrintJobId)
+            where receipt.Status == QueueOutboxEventStatus.Published || supersededImport || (unresolved && stillOwned)
             select new { Attempt = attempt, receipt.PayloadJson }).ToListAsync(ct);
         return receipts.Where(r => ReadAbort(r.PayloadJson, r.Attempt) is not null)
             .Select(r => r.Attempt.BackendJobId!).ToHashSet(StringComparer.Ordinal);
@@ -124,12 +126,13 @@ public sealed class BackendControlCommandConsumerService(
     private static Task<List<QueueDispatchOutbox>> LoadObservationsAsync(
         AppDbContext db, QueueDispatchAttempt attempt, bool forCallback, CancellationToken ct)
     {
-        return db.QueueDispatchOutbox.AsNoTracking()
-            .Where(c => c.EventType == ObservationEventType &&
-                ((c.Status == QueueOutboxEventStatus.Processing && (!forCallback || c.FailureCode != "abort_rejected_cancelled")) ||
-                 (!forCallback && c.FailureCode == "manual_control_reconciliation_required")) &&
-                c.PrinterId == attempt.PrinterId && c.AggregateId == attempt.PrintJobId && c.AttemptId == attempt.Id)
-            .OrderByDescending(c => c.Sequence).ToListAsync(ct);
+        var observations = db.QueueDispatchOutbox.AsNoTracking()
+            .Where(c => c.EventType == ObservationEventType && c.PrinterId == attempt.PrinterId &&
+                c.AggregateId == attempt.PrintJobId && c.AttemptId == attempt.Id);
+        var eligible = forCallback
+            ? observations.Where(c => c.Status == QueueOutboxEventStatus.Processing && c.FailureCode != "abort_rejected_cancelled")
+            : observations.Where(c => c.Status == QueueOutboxEventStatus.Processing || c.FailureCode == "manual_control_reconciliation_required");
+        return eligible.OrderByDescending(c => c.Sequence).ToListAsync(ct);
     }
 
     // Only update callback evidence. A competing poll can advance the revision, but a
@@ -173,7 +176,7 @@ public sealed class BackendControlCommandConsumerService(
         return false;
     }
 
-    private static bool MatchesAbortAttempt(BackendControlPayload payload, QueueDispatchAttempt? attempt) =>
+    private static bool MatchesAbortAttempt(BackendControlPayload payload, [NotNullWhen(true)] QueueDispatchAttempt? attempt) =>
         attempt is not null && attempt.Id == payload.AttemptId && attempt.PrintJobId == payload.JobId &&
         attempt.PrinterId == payload.PrinterId &&
         (payload.BackendJobId is null || payload.BackendJobId == attempt.BackendJobId);
@@ -541,7 +544,7 @@ public sealed class BackendControlCommandConsumerService(
             }
 
             QueueDispatchAttempt? active = await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct);
-            if (!MatchesAbortAttempt(payload, active) || active?.BackendCallPhase == DispatchBackendCallPhase.Terminal)
+            if (!MatchesAbortAttempt(payload, active) || active.BackendCallPhase == DispatchBackendCallPhase.Terminal)
             {
                 SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
                 await db.SaveChangesAsync(ct);
@@ -943,7 +946,7 @@ public sealed class BackendControlCommandConsumerService(
                     .SingleOrDefaultAsync(a => a.Id == payload.AttemptId, ct);
                 if (operatorAbort && (command.AggregateId != payload.JobId || command.PrinterId != payload.PrinterId ||
                     command.AttemptId != payload.AttemptId || !MatchesAbortAttempt(payload, attempt) ||
-                    attempt?.BackendCallPhase == DispatchBackendCallPhase.Terminal))
+                    attempt.BackendCallPhase == DispatchBackendCallPhase.Terminal))
                 {
                     SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
                     await db.SaveChangesAsync(ct);

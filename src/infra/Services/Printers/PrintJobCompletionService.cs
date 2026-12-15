@@ -979,17 +979,15 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             Guid? owner = await _db.PrinterDispatchStates.AsNoTracking()
                 .Where(s => s.PrinterId == printerId && s.ActiveJobId == job.Id)
                 .Select(s => s.ActiveDispatchAttemptId).SingleOrDefaultAsync(ct);
-            if (owner != activeAttempt?.Id)
+            if (!Nullable.Equals(owner, activeAttempt?.Id))
             {
                 continue;
             }
 
-            if (activeAttempt is not null && !string.IsNullOrWhiteSpace(activeAttempt.BackendJobId))
+            if (!string.IsNullOrWhiteSpace(activeAttempt?.BackendJobId) &&
+                await BackendControlCommandConsumerService.FindPendingAbortAsync(_db, activeAttempt, ct) is not null)
             {
-                if (await BackendControlCommandConsumerService.FindPendingAbortAsync(_db, activeAttempt, ct) is not null)
-                {
-                    continue;
-                }
+                continue;
             }
 
             // If printer is in a completion state but job is still "Printing", mark it as completed
