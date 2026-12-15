@@ -876,13 +876,13 @@ struct PrinterDetailView: View {
     }
 
     @ViewBuilder
-    private var readyNotice: some View {
+    private func readyNotice(onQueue: Bool = false) -> some View {
         let followUp = viewModel.readyFollowUp
         if viewModel.isSubmittingReady {
             Label("Submitting Ready request…", systemImage: "arrow.up.circle")
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
-        } else if viewModel.readyNeedsRefresh {
+        } else if viewModel.readyNeedsRefresh || (onQueue && viewModel.queueNeedsRefresh && !viewModel.readyBlocksStart) {
             HStack {
                 if viewModel.isLoading {
                     Label("Refreshing printer and queue…", systemImage: "arrow.triangle.2.circlepath")
@@ -944,7 +944,7 @@ struct PrinterDetailView: View {
                 && cameraSelectionForPath == viewModel.currentJobThumbnailUrl
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    readyNotice
+                    readyNotice()
                     cameraSection(
                         printer,
                         compactCamera: compactCamera,
@@ -1250,7 +1250,7 @@ struct PrinterDetailView: View {
 
     private func queueSection(_ printer: Printer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            readyNotice
+            readyNotice(onQueue: true)
             let active = viewModel.displayedQueueJobs.filter {
                 ["starting", "printing", "paused"].contains($0.job.status.lowercased())
             }
@@ -1260,7 +1260,7 @@ struct PrinterDetailView: View {
             let queued = viewModel.nextQueuedJobs
 
             if active.isEmpty && assigned.isEmpty && queued.isEmpty {
-                if !viewModel.readyAwaitingQueue {
+                if !viewModel.readyAwaitingQueue && !viewModel.queueNeedsRefresh {
                     operatorEmptyState(icon: "tray", message: "No active or queued jobs for this printer")
                 }
             } else {

@@ -121,6 +121,36 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "navigation.account").count, 1)
     }
 
+    func testReturningToFilteredInventoryRetriesTheScannedSpoolWithoutRescanning() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "--uitesting-retry-scanned-spool", "--uitesting-scan-code", "printfarmer://spool/2"
+        ])
+        let filament = app.buttons["tab.filament"]
+        filament.tap()
+        let rows = app.descendants(matching: .any)
+        XCTAssertTrue(rows["inventory.spool.1"].waitForExistence(timeout: 8))
+        XCTAssertFalse(rows["inventory.spool.2"].exists)
+        app.buttons["inventory.filter.low"].tap()
+        let reset = app.buttons["Reset"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        app.buttons["navigation.scan"].tap()
+        let scan = app.buttons["scan.primary"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 5))
+        scan.tap()
+        let alert = app.alerts["Scan Error"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        app.buttons["tab.farm"].tap()
+        XCTAssertTrue(app.buttons["farm.filter.All"].waitForExistence(timeout: 8))
+        filament.tap()
+        XCTAssertTrue(rows["inventory.spool.2"].waitForExistence(timeout: 8))
+        XCTAssertFalse(reset.exists)
+        XCTAssertFalse(alert.exists)
+    }
+
     func testCompactQueueKeepsRetryDisabledAcrossTabChanges() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         relaunchAppForTest(additionalArguments: [

@@ -553,13 +553,20 @@ final class PrinterDetailPanelsTests: XCTestCase {
         try await exerciseReadyFollowUp(.emptyQueueReadFailure)
     }
 
+    func testTabReturnRetriesFailedQueueWithoutClaimingEmptyOrStarting() async throws {
+        try await exerciseReadyFollowUp(.emptyTabReturn)
+        try await exerciseReadyFollowUp(.populatedTabReturn)
+    }
+
     private enum ReadyScenario {
         case uploadFailure, printerReadFailure, emptyQueueReadFailure
+        case emptyTabReturn, populatedTabReturn
     }
 
     private func exerciseReadyFollowUp(_ scenario: ReadyScenario) async throws {
         let completed = scenario != .uploadFailure
-        let emptyQueue = scenario == .emptyQueueReadFailure
+        let emptyQueue = scenario == .emptyQueueReadFailure || scenario == .emptyTabReturn
+        let tabReturn = scenario == .emptyTabReturn || scenario == .populatedTabReturn
         let queueFailure = OSAllocatedUnfairLock(initialState: false)
         let printerFailure = OSAllocatedUnfairLock(initialState: false)
         let fixture = try detailHostFixture(printerFailure: printerFailure)
@@ -589,6 +596,9 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 await refresh.arriveAndWait()
                 return try await existing(request)
             case queuePath:
+                if tabReturn && queueFailure.withLock({ $0 }) {
+                    return (TestData.httpResponse(url: request.url, statusCode: 500), Data())
+                }
                 if emptyQueue {
                     if overlappingFailure.withLock({ $0 }) {
                         return (TestData.httpResponse(url: request.url, statusCode: 500), Data())
@@ -649,9 +659,10 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
 
         let detail = PrinterDetailViewModel(printerId: printerID)
-        let controller = DetailHostingController(rootView: try host(
+        let content = try host(
             PrinterDetailView(viewModel: detail), services: fixture.services, registry: fixture.registry
-        ))
+        )
+        let controller = DetailHostingController(rootView: content.environment(\.isShellTabSelected, true))
         let window = show(controller)
         defer { window.isHidden = true; window.rootViewController = nil }
         window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
@@ -740,6 +751,34 @@ final class PrinterDetailPanelsTests: XCTestCase {
             controller.hasAppeared && detail.printer != nil && detail.filamentCommandCapabilities != nil
                 && (emptyQueue ? detail.nextQueuedJobs.isEmpty : detail.nextQueuedJobs.first?.job.jobUUID == queuedID)
         }
+        func retryQueueRead() async throws {
+            let retry = try XCTUnwrap(VisibleText.elements(in: controller.view).first {
+                $0.accessibilityLabel == "Retry printer and queue refresh" && $0.accessibilityTraits.contains(.button)
+            })
+            let beforeRetry = fixture.api.capturedRequests.count
+            printerFailure.withLock { $0 = false }
+            queueFailure.withLock { $0 = false }
+            XCTAssertTrue(retry.accessibilityActivate())
+            try await waitForHost("Retry must read the queue again", in: controller.view) {
+                fixture.api.capturedRequests.dropFirst(beforeRetry).contains {
+                    $0.httpMethod == "GET" && $0.url?.path == queuePath
+                }
+            }
+        }
+        if tabReturn {
+            try await showPanel(.queue, notice: nil, startEnabled: true)
+            await detail.waitForCanonicalLoadToBecomeIdle()
+            controller.rootView = content.environment(\.isShellTabSelected, false)
+            try await showPanel(.queue, notice: nil, startEnabled: true)
+            queueFailure.withLock { $0 = true }
+            controller.rootView = content.environment(\.isShellTabSelected, true)
+            try await showPanel(.queue, notice: retryMessage, startEnabled: false)
+            try await capture(emptyQueue ? "return-unavailable" : "return-stale")
+            try await retryQueueRead()
+            try await showPanel(.queue, notice: nil, startEnabled: true)
+            XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod == "POST" })
+            return
+        }
         if !completed || emptyQueue {
             if !completed { try await capture("before") }
             try await showPanel(.queue, notice: nil, startEnabled: true)
@@ -808,18 +847,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
             if !emptyQueue { try await capture("retry") }
             try await showPanel(.queue, notice: retryMessage, startEnabled: false)
             try await capture(emptyQueue ? "queue-unavailable" : "queue-retry")
-            let retry = try XCTUnwrap(VisibleText.elements(in: controller.view).first {
-                $0.accessibilityLabel == "Retry printer and queue refresh" && $0.accessibilityTraits.contains(.button)
-            })
-            let beforeRetry = fixture.api.capturedRequests.count
-            printerFailure.withLock { $0 = false }
-            queueFailure.withLock { $0 = false }
-            XCTAssertTrue(retry.accessibilityActivate())
-            try await waitForHost("Retry must read the queue again", in: controller.view) {
-                fixture.api.capturedRequests.dropFirst(beforeRetry).contains {
-                    $0.httpMethod == "GET" && $0.url?.path == queuePath
-                }
-            }
+            try await retryQueueRead()
         }
         try await waitForHost("Finish post-Ready refresh", in: controller.view) { !detail.readyBlocksStart }
         XCTAssertNil(detail.readyFollowUp.pendingMessage)

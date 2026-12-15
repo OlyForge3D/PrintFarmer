@@ -187,7 +187,7 @@ final class PrinterDetailViewModel {
             guard oldValue != isViewActive else { return }
             actionLifecycleEpoch &+= 1
             if oldValue && !isViewActive {
-                if !assignedQueue.isEmpty { queueNeedsRefresh = true }
+                if printer != nil || !assignedQueue.isEmpty { queueNeedsRefresh = true }
                 assignedQueueRequestID = nil
                 invalidateCanonicalLoad()
                 invalidateReadyFlow()

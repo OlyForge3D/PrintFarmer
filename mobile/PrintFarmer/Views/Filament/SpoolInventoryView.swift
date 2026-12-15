@@ -137,8 +137,8 @@ struct SpoolInventoryView: View {
                     await viewModel.writeNFCTag(for: target.spool)
                 }
             }
-            .task(id: router.selectedTab == .filament ? router.navigationEpoch : nil) {
-                guard router.selectedTab == .filament else { return }
+            .task(id: inventoryLoadEpoch) {
+                guard inventoryLoadEpoch != nil else { return }
                 viewModel.configure(spoolService: services.spoolService)
                 viewModel.configure(printerService: services.printerService)
                 #if canImport(UIKit)
@@ -155,6 +155,11 @@ struct SpoolInventoryView: View {
                 activeTasks.forEach { $0.cancel() }
             }
         }
+    }
+
+    // A failed lookup can present an alert only after the scan sheet is gone.
+    private var inventoryLoadEpoch: Int? {
+        router.selectedTab == .filament && !router.isScanFlowDismissing ? router.navigationEpoch : nil
     }
 
     private func reloadInventory() async {
