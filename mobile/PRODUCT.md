@@ -27,6 +27,10 @@ The mobile app is not a second web console.
 - **Farm**: one printer list and printer detail. Notification attention links
   open Farm with its Needs attention filter applied.
 - **Queue**: print jobs and their actionable detail.
+  Job History opens full-screen on iPad and remains a sheet on iPhone;
+  its detail navigation stays inside that presentation.
+  Job Detail keeps its wrapping job title in the scroll content at every
+  text size, with native back navigation above it.
 - **Filament**: spool inventory, add spool and assignment. Printed-parts
   inventory and harvest are web-only.
 - **Scan**: a floating button above the tab bar on every tab. The shared
@@ -54,6 +58,8 @@ The mobile app is not a second web console.
   existing spool or create one; it never enters Barcode Intake. An existing
   spool ID wins over a GTIN
   mapping with the same digits. A scan never dead-ends.
+  Add Spool opens full-screen on iPad from every entry point and remains a
+  sheet on iPhone. Other scan-result presentations retain their existing sheets.
 - **Account avatar**: notifications, Settings, Servers and offline activity.
 
 iPhone has exactly three tabs: Farm, Queue and Filament. Regular-width iPad

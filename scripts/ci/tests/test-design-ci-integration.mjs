@@ -114,8 +114,9 @@ test('native design authority exists and documents incumbent iOS semantics', () 
   assert.match(design, /Dynamic Type/);
   assert.match(design, /44/);
   assert.match(design, /ThemeColors/);
-  assert.match(design, /caps its rendered Dynamic[\s\S]*?\.xxxLarge/);
-  assert.match(design, /does not certify that support/);
+  assert.match(design, /no longer caps its rendered Dynamic[\s\S]*?Type size/);
+  assert.doesNotMatch(design, /caps its rendered Dynamic[\s\S]*?\.xxxLarge/);
+  assert.match(design, /does not\s+certify every printer-card state/);
 });
 
 test('rendered UI evidence is required before draft creation and reviewed without running apps', () => {
