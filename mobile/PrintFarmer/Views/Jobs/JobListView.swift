@@ -145,7 +145,7 @@ struct JobListView: View {
         .navigationDestination(for: AppDestination.self) { destination in
             destinationView(for: destination)
         }
-        .iPadFullScreenSheet(isPresented: $showsJobHistory) {
+        .tabFullScreenSheet(isPresented: $showsJobHistory) {
             NavigationStack(path: $historyNavigationPath) {
                 Group {
                     if dynamicTypeSize.isAccessibilitySize {
@@ -175,6 +175,9 @@ struct JobListView: View {
                 }
             }
             .accessibilityIdentifier("jobList.history")
+            .onChange(of: router.hasDeferredRoute) { _, pending in
+                if pending && historyNavigationPath.isEmpty { showsJobHistory = false }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("jobList.root")

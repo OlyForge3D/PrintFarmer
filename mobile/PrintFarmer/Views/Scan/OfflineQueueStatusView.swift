@@ -39,7 +39,7 @@ struct OfflineQueueStatusView: View {
         .refreshable {
             await viewModel?.retryReplay()
         }
-        .sheet(item: reviewBinding) { review in
+        .tabSheet(item: reviewBinding) { review in
             reviewSheet(review)
         }
     }

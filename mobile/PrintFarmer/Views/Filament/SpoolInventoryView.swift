@@ -100,21 +100,21 @@ struct SpoolInventoryView: View {
                     Text(error)
                 }
             }
-            .iPadFullScreenSheet(isPresented: $showAddSpool) {
+            .tabFullScreenSheet(isPresented: $showAddSpool) {
                 AddSpoolView()
                     .onDisappear {
                         let task = Task { await reloadInventory() }
                         activeTasks.append(task)
                     }
             }
-            .iPadFullScreenSheet(isPresented: $showBarcodeIntake) {
+            .tabFullScreenSheet(isPresented: $showBarcodeIntake) {
                 BarcodeIntakeView()
                     .onDisappear {
                         let task = Task { await reloadInventory() }
                         activeTasks.append(task)
                     }
             }
-            .iPadFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
+            .tabFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
                 if let data = viewModel.scannedSpoolData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {
@@ -123,7 +123,7 @@ struct SpoolInventoryView: View {
                         }
                 }
             }
-            .sheet(item: $viewModel.pendingNFCTagLink) { tag in
+            .tabSheet(item: $viewModel.pendingNFCTagLink) { tag in
                 NFCTagLinkView(
                         uid: tag.uid,
                         scannedData: viewModel.nfcTagLinkData,
@@ -132,7 +132,7 @@ struct SpoolInventoryView: View {
                         viewModel.completeNFCTagLink(to: spool)
                 }
             }
-            .iPadFullScreenSheet(item: $nfcWriteTarget) { target in
+            .tabSheet(item: $nfcWriteTarget, fullScreenOnPad: true) { target in
                 NFCWriteView(spool: target.spool, filament: target.filament) {
                     await viewModel.writeNFCTag(for: target.spool)
                 }
@@ -159,7 +159,8 @@ struct SpoolInventoryView: View {
 
     // A failed lookup can present an alert only after the scan sheet is gone.
     private var inventoryLoadEpoch: Int? {
-        router.selectedTab == .filament && !router.isScanFlowDismissing ? router.navigationEpoch : nil
+        router.selectedTab == .filament && !router.isScanFlowDismissing && !router.hasDeferredRoute
+            ? router.navigationEpoch : nil
     }
 
     private func reloadInventory() async {
@@ -169,7 +170,8 @@ struct SpoolInventoryView: View {
     static func reloadInventory(viewModel: SpoolInventoryViewModel, router: AppRouter) async {
         let epoch = router.navigationEpoch
         func isCurrent() -> Bool {
-            !Task.isCancelled && router.selectedTab == .filament && router.navigationEpoch == epoch
+            !Task.isCancelled && router.selectedTab == .filament && !router.hasDeferredRoute
+                && router.navigationEpoch == epoch
         }
         guard isCurrent() else { return }
         await viewModel.loadSpools(revealing: router.pendingSpoolHighlightId, isCurrent: isCurrent)

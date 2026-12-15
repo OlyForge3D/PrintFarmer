@@ -14,6 +14,7 @@ final class AppRouter {
 
     var selectedTab: AppTab {
         didSet {
+            deferredRoute = nil
             tabSelectionRevision &+= 1
             userDefaults?.set(selectedTab.rawValue, forKey: Self.selectedTabDefaultsKey)
         }
@@ -32,10 +33,15 @@ final class AppRouter {
     var pendingExternalScanRequestID: UUID?
     var isScanFlowDismissing = false
     var notificationRoutingError: String?
+    @ObservationIgnored private var tabSheets: Set<UUID> = []
+    private var deferredRoute: (destination: DeepLinkDestination, capabilities: ResolvedSystemCapabilities)?
+    var hasDeferredRoute: Bool { deferredRoute != nil }
     private(set) var navigationEpoch = 0 {
         didSet {
+            deferredRoute = nil
             pendingNFCReadyPrinterId = nil
             pendingSpoolHighlightId = nil
+            pendingFilamentSwap = nil
         }
     }
     @ObservationIgnored private let userDefaults: UserDefaults?
@@ -55,8 +61,35 @@ final class AppRouter {
         }
     }
 
+    func tabSheetPresented(_ id: UUID) {
+        tabSheets.insert(id)
+    }
+
+    func tabSheetDismissed(_ id: UUID) {
+        guard tabSheets.remove(id) != nil, tabSheets.isEmpty else { return }
+        resumeDeferredRoute()
+    }
+
+    func compactShellRemoved() {
+        // Replacing the entire presentation host can skip its onDismiss.
+        tabSheets.removeAll()
+        resumeDeferredRoute()
+    }
+
+    private func resumeDeferredRoute() {
+        guard let deferredRoute else { return }
+        // Start a fresh epoch even for a link into the already selected tab.
+        navigate(to: deferredRoute.destination, capabilities: deferredRoute.capabilities)
+    }
+
     func navigate(to destination: DeepLinkDestination, capabilities: ResolvedSystemCapabilities) {
         navigationEpoch &+= 1
+        // A retained tab's sheet outlives a tab switch. Wait for its actual
+        // dismissal before pushing a detail that may present a confirmation.
+        guard tabSheets.isEmpty else {
+            deferredRoute = (destination, capabilities)
+            return
+        }
         let capturedEpoch = navigationEpoch
         switch destination {
         case .scan:
@@ -97,16 +130,17 @@ final class AppRouter {
 
     func invalidatePendingNavigation() {
         navigationEpoch &+= 1
+        tabSheets.removeAll()
         printersPath = NavigationPath()
         jobsPath = NavigationPath()
         inventoryPath = NavigationPath()
         isScanFlowDismissing = false
         pendingNeedsAttentionFilter = false
-        pendingFilamentSwap = nil
         notificationRoutingError = nil
     }
 
     func reconcileCapabilities(_ capabilities: ResolvedSystemCapabilities) {
+        deferredRoute?.capabilities = capabilities
         if !capabilities.guidedSwapEnabled { pendingFilamentSwap = nil }
     }
 

@@ -34,7 +34,7 @@ struct ServersView: View {
                 viewModel = ServerManagementViewModel(registry: registry)
             }
         }
-        .iPadFullScreenSheet(isPresented: $showingAddServer, onDismiss: {
+        .tabFullScreenSheet(isPresented: $showingAddServer, onDismiss: {
             viewModel?.resetTransientEditorState()
         }) {
             NavigationStack {
@@ -43,7 +43,7 @@ struct ServersView: View {
                 }
             }
         }
-        .iPadFullScreenSheet(item: $editingServer, onDismiss: {
+        .tabSheet(item: $editingServer, fullScreenOnPad: true, onDismiss: {
             viewModel?.resetTransientEditorState()
         }) { server in
             NavigationStack {

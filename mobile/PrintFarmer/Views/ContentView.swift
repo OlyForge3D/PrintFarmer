@@ -3,6 +3,7 @@ import OSLog
 
 extension EnvironmentValues {
     @Entry var shellTab: AppTab = .farm
+    @Entry var compactSheetRouter: AppRouter? = nil
     @Entry var isShellTabSelected = true
 }
 
@@ -156,7 +157,12 @@ struct ContentView: View {
                 // A page-style TabView around the navigation stacks stops
                 // forwarding live Dynamic Type changes to their destinations.
                 VStack(spacing: 0) {
-                    compactPages
+                    GeometryReader { viewport in
+                        // Paging snaps to the full scroll viewport. Inset the
+                        // stacks, not the page stride, around a landscape cutout.
+                        compactPages(insets: viewport.safeAreaInsets)
+                            .ignoresSafeArea(.container, edges: .horizontal)
+                    }
                     if router.isAtRoot(router.selectedTab) {
                         compactShellDock
                     }
@@ -169,6 +175,9 @@ struct ContentView: View {
             }
         }
         .task { presentPendingExternalScan() }
+        .onChange(of: sizeClass) { _, width in
+            if width == .regular { router.compactShellRemoved() }
+        }
         .task(id: sidebarCountTaskKey) {
             guard sizeClass == .regular else { return }
             await loadSidebarCounts()
@@ -188,7 +197,7 @@ struct ContentView: View {
         }
     }
 
-    private var compactPages: some View {
+    private func compactPages(insets: EdgeInsets) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
@@ -201,6 +210,9 @@ struct ContentView: View {
                             // Keep each visited stack and pending command, even on a cancelled swipe.
                             if visible || mountedTabs.contains(tab) {
                                 tabContentView(for: tab)
+                                    .padding(.leading, insets.leading)
+                                    .padding(.trailing, insets.trailing)
+                                    .environment(\.compactSheetRouter, router)
                                     .environment(\.shellTab, tab)
                                     .environment(\.isShellTabSelected, selected)
                                     .environment(\.scenePhase, !selected && scenePhase == .active ? .inactive : scenePhase)

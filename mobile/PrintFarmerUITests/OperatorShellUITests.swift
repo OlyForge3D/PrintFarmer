@@ -1,8 +1,27 @@
 import XCTest
 
 @MainActor
-final class OperatorShellUITests: PrintFarmerUITestCase {
+final class OperatorShellUITests: QueueUITestBase {
     override var waitsForNavigationReadiness: Bool { true }
+
+    override func setUp() {
+        MainActor.assumeIsolated {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                XCUIDevice.shared.orientation = .portrait
+            }
+        }
+        super.setUp()
+    }
+
+    override func tearDown() {
+        // XCTest can interrupt a failing assertion without unwinding defer.
+        MainActor.assumeIsolated {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                XCUIDevice.shared.orientation = .portrait
+            }
+        }
+        super.tearDown()
+    }
 
     func testAppLaunchesOnFarmWithExactlyThreeDestinations() {
         let farm = shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8)
@@ -49,6 +68,9 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
             "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"
         ])
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        }
         let scan = app.buttons["navigation.scan"]
         shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8).tap()
         let job = app.buttons["job.row.32590000-0000-0000-0000-000000000106"]
@@ -71,8 +93,48 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         XCTAssertLessThanOrEqual(last.frame.maxY, scan.frame.minY - 8)
     }
 
+    func testLandscapeQueueRowClearsScanFooterAfterScrolling() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"
+        ])
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8).tap()
+        let list = app.descendants(matching: .any)["jobList.root"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        let scan = app.buttons["navigation.scan"]
+        let job = app.buttons["job.row.32590000-0000-0000-0000-000000000106"]
+        capture("landscape-queue")
+        for _ in 0..<8 where !job.exists || job.frame.maxY > scan.frame.minY - 8 {
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+            let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(job.isHittable)
+        XCTAssertLessThanOrEqual(job.frame.maxY, scan.frame.minY - 8)
+        capture("landscape-queue-row")
+    }
+
     func testCompactRootSwipeUpdatesSelectedDestination() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        verifySingleRootSwipe()
+    }
+
+    func testCompactLandscapeSwipeUpdatesSelectedDestination() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        if app.buttons["sidebar.farm"].exists {
+            XCTAssertTrue(app.buttons["sidebar.farm"].isSelected)
+            return
+        }
+        verifySingleRootSwipe()
+    }
+
+    private func verifySingleRootSwipe() {
         let printing = app.buttons["farm.filter.Printing"]
         XCTAssertTrue(printing.waitForExistence(timeout: 8))
         printing.tap()
@@ -82,13 +144,34 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         list.swipeLeft()
         let queue = app.buttons["tab.queue"]
         XCTAssertTrue(queue.wait(for: \.isSelected, toEqual: true, timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any)["jobList.root"].waitForExistence(timeout: 8))
+        let root = app.descendants(matching: .any)["jobList.root"]
+        XCTAssertTrue(root.waitForExistence(timeout: 8))
+        XCTAssertEqual(root.frame.midX, app.frame.midX, accuracy: 1)
         XCTAssertTrue(app.buttons["navigation.account"].isHittable)
         XCTAssertFalse(list.exists)
+        capture(app.frame.width > app.frame.height ? "landscape-swipe" : "portrait-swipe")
         app.buttons["tab.farm"].tap()
         XCTAssertTrue(list.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["tab.farm"].isSelected)
         XCTAssertTrue(printing.isSelected)
+    }
+
+    func testReadyLinkDismissesQueueHistoryBeforePresentingConfirmation() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        openJobHistoryMenuAndSelect()
+        let history = app.descendants(matching: .any)["jobList.history"]
+        let printer = "10000000-0001-0000-0000-000000000003"
+        let link = try XCTUnwrap(URL(string: "printfarmer://printer/\(printer)/ready"))
+        XCUIDevice.shared.system.open(link)
+        let alert = app.alerts["Mark Printer Ready?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        XCTAssertTrue(alert.buttons["Mark Ready"].isHittable)
+        capture("history-to-ready")
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(history.exists)
+        XCTAssertTrue(app.staticTexts["printer.detail.destination.\(printer)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["printer.detail.farm"].isHittable)
     }
 
     func testCompactTabsKeepFarmSearchAndLoadedSpools() {
@@ -125,13 +208,13 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
 
     func testCompactQueueStaysSelectedAcrossRotation() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-        defer { XCUIDevice.shared.orientation = .portrait }
         let queue = app.buttons["tab.queue"]
         queue.tap()
         let root = app.descendants(matching: .any)["jobList.root"]
         XCTAssertTrue(root.waitForExistence(timeout: 8))
         for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
             XCUIDevice.shared.orientation = orientation
+            XCTAssertEqual(app.frame.width > app.frame.height, orientation == .landscapeLeft)
             XCTAssertTrue(app.buttons["navigation.account"].wait(for: \.isHittable, toEqual: true, timeout: 8))
             XCTAssertTrue(root.exists)
             let sidebarQueue = app.buttons["sidebar.queue"]
@@ -142,6 +225,7 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
             } else {
                 XCTAssertTrue(queue.isSelected)
                 XCTAssertEqual(root.frame.midX, app.frame.midX, accuracy: 1)
+                if orientation == .landscapeLeft { capture("landscape-rotation") }
             }
         }
     }
@@ -228,16 +312,33 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
     }
 
     func testSettingsRespondToLiveTextSizeChangesInLightAppearance() throws {
+        try verifyLightSettings(landscape: false)
+    }
+
+    func testLandscapeLightSettingsRespondToLiveTextSizeChanges() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        try verifyLightSettings(landscape: true)
+    }
+
+    private func verifyLightSettings(landscape: Bool) throws {
         relaunchAppForTest(additionalArguments: ["-pf_theme_mode", "light"])
+        if landscape { XCUIDevice.shared.orientation = .landscapeLeft }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertEqual(app.frame.width > app.frame.height, landscape)
+        }
         app.buttons["navigation.account"].tap()
         app.buttons["account.destination.settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        let settings = XCTAttachment(screenshot: app.screenshot())
-        settings.name = "settings-light"
-        settings.lifetime = .keepAlways
-        add(settings)
+        capture(landscape ? "settings-light-landscape" : "settings-light")
         try app.performAccessibilityAudit(for: .all)
         XCTAssertTrue(app.staticTexts["Theme"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Write Format"].exists)
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

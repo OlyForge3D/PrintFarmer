@@ -82,6 +82,72 @@ final class AppRouterTests: XCTestCase {
         XCTAssertTrue(router.pendingNeedsAttentionFilter)
     }
 
+    func testTabSheetDefersOnlyTheLatestRouteUntilItsOwnDismissal() {
+        let router = AppRouter()
+        let sheet = UUID()
+        router.selectedTab = .queue
+        router.tabSheetPresented(sheet)
+        router.navigate(to: .printerReady(id: printerId), capabilities: capabilities)
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertEqual(router.selectedTab, .queue)
+
+        router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+        let pendingEpoch = router.navigationEpoch
+        router.tabSheetDismissed(UUID())
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(router.selectedTab, .queue)
+        router.tabSheetDismissed(sheet)
+        XCTAssertNotEqual(router.navigationEpoch, pendingEpoch)
+        XCTAssertEqual(router.selectedTab, .filament)
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertFalse(router.hasDeferredRoute)
+    }
+
+    func testReplacingCompactShellResumesSameTabLinkOnlyOnce() {
+        let router = AppRouter()
+        let sheet = UUID()
+        router.selectedTab = .filament
+        router.tabSheetPresented(sheet)
+        router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        router.compactShellRemoved()
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+
+        router.pendingSpoolHighlightId = nil
+        router.tabSheetDismissed(sheet)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        router.navigate(to: .farm, capabilities: capabilities)
+        XCTAssertEqual(router.selectedTab, .farm)
+    }
+
+    func testQueueNavigationSupersedesLinkWaitingForEditorDismissal() {
+        let router = AppRouter()
+        let editor = UUID()
+        router.tabSheetPresented(editor)
+        router.navigate(to: .printerReady(id: printerId), capabilities: capabilities)
+        router.routeToJobQueue(capabilities: capabilities)
+        router.tabSheetDismissed(editor)
+        XCTAssertEqual(router.selectedTab, .queue)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+    }
+
+    func testServerChangeExpiresRouteWaitingForEditorDismissal() {
+        let router = AppRouter()
+        let editor = UUID()
+        router.selectedTab = .filament
+        router.tabSheetPresented(editor)
+        router.navigate(to: .printerReady(id: printerId), capabilities: capabilities)
+        router.invalidatePendingNavigation()
+        router.tabSheetDismissed(editor)
+        XCTAssertEqual(router.selectedTab, .filament)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertFalse(router.hasDeferredRoute)
+        router.navigate(to: .farm, capabilities: capabilities)
+        XCTAssertEqual(router.selectedTab, .farm)
+    }
+
     func testRetiredDeepLinksOpenFarm() throws {
         for host in ["upkeep", "reports", "maintenance", "maintenanceAnalytics", "uptimeReliability",
                      "filamentCoverage", "predictive", "dispatchDashboard", "locations", "jobHistory", "jobTimeline"] {

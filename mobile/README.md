@@ -290,6 +290,11 @@ exactly three tabs: **Farm · Queue · Filament**. Regular-width iPad presents
 those same items in a `NavigationSplitView` sidebar, without Floor/Oversight
 sections or a duplicate Fleet destination.
 
+Compact tabs retain searches, filters and open details. A link or notification
+closes the Queue history list before presenting its destination. During editing,
+finish or dismiss the sheet first; only the newest link is kept. A server change
+discards that pending destination.
+
 Queue groups the active print, queued jobs and recent failures. For an eligible
 failed job, **Retry** rechecks its current status and row version before
 submitting the authenticated rerun; it is unavailable offline and in Demo mode.

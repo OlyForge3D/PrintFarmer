@@ -152,7 +152,7 @@ struct PrinterDetailView: View {
 
     private var finalContent: some View {
         lifecycleContent
-            .iPadFullScreenSheet(isPresented: $viewModel.showSpoolPicker) {
+            .tabFullScreenSheet(isPresented: $viewModel.showSpoolPicker) {
                 SpoolPickerView { spool in
                     let task = Task {
                         if let target = guidedSwapTarget {
@@ -165,7 +165,7 @@ struct PrinterDetailView: View {
                     activeTasks.append(task)
                 }
             }
-            .iPadFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
+            .tabFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
                 if let data = viewModel.nfcScannedData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {
@@ -174,7 +174,7 @@ struct PrinterDetailView: View {
                         }
                 }
             }
-            .sheet(item: $viewModel.pendingNFCTagLink) { tag in
+            .tabSheet(item: $viewModel.pendingNFCTagLink) { tag in
                 NFCTagLinkView(
                         uid: tag.uid,
                         scannedData: viewModel.nfcTagLinkData,

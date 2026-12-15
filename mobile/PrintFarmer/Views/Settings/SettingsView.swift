@@ -67,9 +67,7 @@ struct SettingsView: View {
                         formatPicker
                     }
 
-                    Text(nfcTagFormat.description)
-                        .font(.body)
-                        .foregroundStyle(Color.pfTextPrimary)
+                    DynamicTypeText(text: nfcTagFormat.description, textColor: UIColor(Color.pfTextPrimary))
                 } header: {
                     Text("NFC Tags").foregroundStyle(Color.pfTextSecondary)
                 }
