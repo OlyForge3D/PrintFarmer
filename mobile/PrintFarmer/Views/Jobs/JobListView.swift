@@ -177,19 +177,12 @@ struct JobListView: View {
                 }
             }
             .accessibilityIdentifier("jobList.history")
-            .onChange(of: Self.shouldDismissHistory(path: historyNavigationPath, router: router), initial: true) { _, dismiss in
+            .onChange(of: router.canDismissHistoryForRoute, initial: true) { _, dismiss in
                 if dismiss { showsJobHistory = false }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("jobList.root")
-    }
-
-    static func shouldDismissHistory(path: [AppDestination], router: AppRouter) -> Bool {
-        router.hasDeferredRoute && path.allSatisfy {
-            if case .jobDetail = $0 { return true }
-            return false
-        }
     }
 
     @ViewBuilder

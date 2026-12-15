@@ -36,6 +36,9 @@ final class AppRouter {
     private var tabSheets: Set<UUID> = []
     private var deferredRoute: (destination: DeepLinkDestination, capabilities: ResolvedSystemCapabilities)?
     var hasDeferredRoute: Bool { deferredRoute != nil }
+    // History owns one barrier. A nested editor or an assignment awaiting
+    // acknowledgement must release its own before History can auto-dismiss.
+    var canDismissHistoryForRoute: Bool { hasDeferredRoute && tabSheets.count == 1 }
     private(set) var navigationEpoch = 0 {
         didSet {
             deferredRoute = nil

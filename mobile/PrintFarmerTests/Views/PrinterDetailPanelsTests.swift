@@ -400,8 +400,6 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
         let router = AppRouter()
         let history = UUID()
-        let historyJob = AppDestination.jobDetail(id: UUID())
-        let nestedPath = [historyJob, .printerDetail(id: printerID)]
         if inHistory {
             router.selectedTab = .queue
             router.tabSheetPresented(history)
@@ -436,7 +434,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
         XCTAssertNil(router.pendingNFCReadyPrinterId)
         XCTAssertFalse(router.shouldUseSidebar(for: .regular))
-        if inHistory { XCTAssertFalse(JobListView.shouldDismissHistory(path: nestedPath, router: router)) }
+        if inHistory { XCTAssertFalse(router.canDismissHistoryForRoute) }
         XCTAssertFalse(assignment.showsAcceptance)
         gate.release()
         await task.value
@@ -451,6 +449,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertNil(router.pendingNFCReadyPrinterId)
         XCTAssertTrue(router.hasDeferredRoute)
         XCTAssertFalse(router.shouldUseSidebar(for: .regular))
+        if inHistory { XCTAssertFalse(router.canDismissHistoryForRoute) }
         if !inHistory { attachRouteState(window, name: accepted ? "Assignment-accepted" : "Assignment-rejected") }
         if accepted {
             assignment.acknowledge(router)
@@ -460,8 +459,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
         if inHistory {
             XCTAssertNil(router.pendingNFCReadyPrinterId)
-            XCTAssertFalse(JobListView.shouldDismissHistory(path: nestedPath, router: router))
-            XCTAssertTrue(JobListView.shouldDismissHistory(path: [historyJob], router: router))
+            XCTAssertTrue(router.canDismissHistoryForRoute)
             router.tabSheetDismissed(history)
         }
         XCTAssertTrue(router.shouldUseSidebar(for: .regular))

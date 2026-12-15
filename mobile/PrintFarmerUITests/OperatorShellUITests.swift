@@ -164,6 +164,42 @@ final class OperatorShellUITests: QueueUITestBase {
 
     func testReadyLinkDismissesNestedHistoryDetailBeforePresentingConfirmation() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let detail = openCompletedHistoryJob()
+        try verifyReadyLinkFromHistory()
+        XCTAssertFalse(detail.exists)
+    }
+
+    func testHistoryPrinterPickerDefersReadyUntilAssignmentFeedbackIsAcknowledged() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let detail = openCompletedHistoryJob()
+        let printer = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Prusa MK4 #2")).firstMatch
+        XCTAssertTrue(printer.waitForExistence(timeout: 8))
+        printer.tap()
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
+        XCTAssertTrue(selector.waitForExistence(timeout: 8))
+        selector.buttons["Filament"].tap()
+        let assign = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "/printer/set")).firstMatch
+        XCTAssertTrue(assign.waitForExistence(timeout: 8))
+        assign.tap()
+        let material = app.buttons["spoolPicker.material.PLA"]
+        XCTAssertTrue(material.waitForExistence(timeout: 8))
+        material.tap()
+        let spool = app.buttons["spoolPicker.spool.2"]
+        XCTAssertTrue(spool.waitForExistence(timeout: 8))
+        try verifyReadyLinkFromHistory {
+            XCTAssertTrue(spool.isHittable)
+            spool.tap()
+            // The demo printer intentionally has no reviewed row version.
+            let failure = app.alerts["Action Failed"]
+            XCTAssertTrue(failure.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.alerts["Mark Printer Ready?"].exists)
+            capture("history-assignment-before-ready")
+            failure.buttons["OK"].tap()
+        }
+        XCTAssertFalse(detail.exists)
+    }
+
+    private func openCompletedHistoryJob() -> XCUIElement {
         openJobHistoryMenuAndSelect()
         let completed = "30000000-0003-0000-0000-000000000007"
         let row = app.buttons["job.row.\(completed)"]
@@ -171,17 +207,17 @@ final class OperatorShellUITests: QueueUITestBase {
         row.tap()
         let detail = app.descendants(matching: .any)["job.detail.destination.\(completed)"]
         XCTAssertTrue(detail.waitForExistence(timeout: 8))
-        try verifyReadyLinkFromHistory()
-        XCTAssertFalse(detail.exists)
+        return detail
     }
 
-    private func verifyReadyLinkFromHistory() throws {
+    private func verifyReadyLinkFromHistory(beforeReady: () -> Void = {}) throws {
         let history = app.descendants(matching: .any)["jobList.history"]
         let printer = "10000000-0001-0000-0000-000000000003"
         let link = try XCTUnwrap(URL(string: "printfarmer://printer/\(printer)/ready"))
         XCUIDevice.shared.system.open(link)
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Open"]
         if open.waitForExistence(timeout: 2) { open.tap() }
+        beforeReady()
         let alert = app.alerts["Mark Printer Ready?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 8))
         XCTAssertTrue(alert.buttons["Mark Ready"].isHittable)

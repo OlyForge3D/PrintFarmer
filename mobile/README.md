@@ -292,8 +292,8 @@ sections or a duplicate Fleet destination.
 
 Compact tabs retain searches, filters and open details. A link or notification
 closes Queue history, including a completed job's details, before presenting
-its destination. If you've opened a printer from History, go back to the job
-first. During editing, finish or dismiss the sheet first. If a link
+its destination. During editing, including on a printer opened from History,
+finish or dismiss the sheet first. If a link
 is waiting when you assign a spool, acknowledge the result before continuing.
 Only the newest link is kept. A server change discards that pending destination.
 
