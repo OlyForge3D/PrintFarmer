@@ -73,6 +73,10 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
 
     func testCompactRootSwipeUpdatesSelectedDestination() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let printing = app.buttons["farm.filter.Printing"]
+        XCTAssertTrue(printing.waitForExistence(timeout: 8))
+        printing.tap()
+        XCTAssertTrue(printing.isSelected)
         let list = app.scrollViews["farm.printerList"]
         XCTAssertTrue(list.waitForExistence(timeout: 8))
         list.swipeLeft()
@@ -82,6 +86,59 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         app.buttons["tab.farm"].tap()
         XCTAssertTrue(list.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["tab.farm"].isSelected)
+        XCTAssertTrue(printing.isSelected)
+    }
+
+    func testCompactTabsKeepFarmSearchAndLoadedSpools() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots"
+        ])
+        let search = app.buttons["farm.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Prusa\n")
+
+        app.buttons["tab.filament"].tap()
+        let loaded = app.buttons["inventory.filter.loaded"]
+        XCTAssertTrue(loaded.waitForExistence(timeout: 8))
+        let rows = app.descendants(matching: .any)
+        let unassigned = rows["inventory.spool.2"]
+        XCTAssertTrue(unassigned.waitForExistence(timeout: 5))
+        loaded.tap()
+        XCTAssertTrue(unassigned.waitForNonExistence(timeout: 5))
+        app.buttons["tab.farm"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Prusa")
+        app.buttons["tab.filament"].tap()
+        XCTAssertTrue(rows["inventory.spool.1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(rows["inventory.spool.3"].exists)
+        XCTAssertFalse(unassigned.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "navigation.account").count, 1)
+    }
+
+    func testCompactQueueKeepsRetryDisabledAcrossTabChanges() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-hold-queue-rerun"
+        ])
+        let queue = app.buttons["tab.queue"]
+        queue.tap()
+        let list = app.descendants(matching: .any)["jobList.root"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        let retry = list.buttons["job.retry.30000000-0003-0000-0000-000000000009"]
+        for _ in 0..<8 where !retry.isHittable { list.swipeUp() }
+        XCTAssertTrue(retry.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        retry.tap()
+        XCTAssertTrue(retry.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        app.buttons["tab.farm"].tap()
+        XCTAssertTrue(app.buttons["farm.filter.All"].waitForExistence(timeout: 8))
+        queue.tap()
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertFalse(retry.isEnabled)
     }
 
     func testAvatarOpensSettingsAndServers() {

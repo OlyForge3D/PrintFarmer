@@ -47,6 +47,25 @@ final class DashboardViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.errorMessage)
     }
 
+    func testFarmDoesNotClearStartupSubscriptionsUntilLiveFleetIsEmpty() async {
+        let signalR = MockSignalRService()
+        let startupIDs = [UUID()]
+        await signalR.replacePrinterSubscriptions(startupIDs)
+        let gate = ShiftTaskResultGate<[Printer]>()
+        let script = ScriptedCanonicalResult<[Printer]>([.gated(gate)])
+        mockPrinterService.listHandler = { _ in try await script.next() }
+
+        viewModel.configureSignalR(signalR)
+        let load = Task { await viewModel.loadDashboard() }
+        await script.waitForCallCount(1)
+        XCTAssertEqual(signalR.printerSubscriptionCalls, [startupIDs])
+
+        await gate.succeed([])
+        await load.value
+        await signalR.waitForPrinterSubscriptionCallCount(2)
+        XCTAssertEqual(signalR.printerSubscriptionCalls, [startupIDs, []])
+    }
+
     func testPrinterUpdateWithoutThumbnailClearsTheCurrentJobThumbnail() async throws {
         let callbackQueue = ShiftTaskCallbackQueue()
         let printer = try TestData.decodePrinter()

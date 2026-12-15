@@ -1742,6 +1742,12 @@ enum UITestBootstrap {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
                 return
             }
+            // Keep the synthetic request pending until the test session cancels
+            // it, without blocking other requests or changing the queue.
+            if request.httpMethod == "POST", url.path.hasSuffix("/rerun"),
+               CommandLine.arguments.contains("--uitesting-hold-queue-rerun") {
+                return
+            }
             let (statusCode, contentType, body) = Self.response(for: request)
             guard let response = HTTPURLResponse(
                 url: url,

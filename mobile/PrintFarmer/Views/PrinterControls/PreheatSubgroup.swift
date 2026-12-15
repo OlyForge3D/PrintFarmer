@@ -634,7 +634,20 @@ private final class NativeControlButton: UIButton {
     /// inset (#3496 N09). Re-centre the content block rather than rebuilding the button,
     /// so the tapped control keeps VoiceOver focus (R3514-H07).
     private func recentreContent() {
-        guard contentHorizontalAlignment == .center, let content = contentFrame() else { return }
+        guard contentHorizontalAlignment == .center else { return }
+        if configuration?.title == nil, let imageView, !imageView.isHidden,
+           let parent = imageView.superview {
+            // A whole-point correction can leave a lone symbol one pixel away
+            // from its original position after a Dynamic Type round trip.
+            let scale = max(1, traitCollection.displayScale)
+            let origin = CGPoint(
+                x: ((bounds.midX - imageView.bounds.width / 2) * scale).rounded() / scale,
+                y: ((bounds.midY - imageView.bounds.height / 2) * scale).rounded() / scale
+            )
+            imageView.frame.origin = parent.convert(origin, from: self)
+            return
+        }
+        guard let content = contentFrame() else { return }
         let dx = (bounds.midX - content.midX).rounded()
         let dy = (bounds.midY - content.midY).rounded()
         guard abs(dx) >= 1 || abs(dy) >= 1 else { return }

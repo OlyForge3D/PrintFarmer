@@ -10,6 +10,8 @@ struct ContentView: View {
     @Environment(ServerRegistry.self) private var serverRegistry
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var mountedTabs: Set<AppTab> = []
     @State private var showScan = false
     @State private var scanSessionActive = false
     @State private var externalScanRequestID: UUID?
@@ -109,11 +111,18 @@ struct ContentView: View {
                         HStack(spacing: 0) {
                             ForEach(AppTab.allCases, id: \.self) { tab in
                                 GeometryReader { page in
-                                    // Also mount the incoming page during a swipe, but
-                                    // never leave a second offscreen navigation tree.
                                     let x = page.frame(in: .scrollView(axis: .horizontal)).minX
-                                    if tab == router.selectedTab || abs(x) < page.size.width {
+                                    let selected = tab == router.selectedTab
+                                    let visible = selected || abs(x) < page.size.width
+                                    // A tab owns its navigation stack and pending commands
+                                    // for the session, including across cancelled swipes.
+                                    if visible || mountedTabs.contains(tab) {
                                         tabContentView(for: tab)
+                                            .environment(\.scenePhase, !selected && scenePhase == .active ? .inactive : scenePhase)
+                                            .opacity(visible ? 1 : 0)
+                                            .accessibilityHidden(!selected)
+                                            .allowsHitTesting(selected)
+                                            .onAppear { mountedTabs.insert(tab) }
                                     }
                                 }
                                 .containerRelativeFrame(.horizontal)

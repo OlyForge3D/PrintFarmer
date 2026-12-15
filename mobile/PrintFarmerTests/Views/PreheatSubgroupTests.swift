@@ -128,6 +128,31 @@ final class PreheatSubgroupTests: XCTestCase {
         XCTAssertNil(service.setTemperaturesCalledWith)
     }
 
+    func test_heatStepperSymbolsRestoreTheirPixelPositionsAfterLiveTextResize() async throws {
+        let (model, _) = try await thermalModel()
+        let (window, controller) = try await installThermal(model)
+        defer { window.isHidden = true }
+
+        func symbols() throws -> [CGRect] {
+            try ["decrease", "increase"].map { action in
+                let button = try XCTUnwrap(try control("printer.controls.hotend.\(action)", in: controller) as? UIButton)
+                let image = try XCTUnwrap(button.imageView)
+                return image.convert(image.bounds, to: button)
+            }
+        }
+
+        let original = try symbols()
+        controller.rootView = AnyView(thermalContent(model, width: 326, type: .accessibility5))
+        try await settle(controller)
+        let enlarged = try symbols()
+        for (before, during) in zip(original, enlarged) {
+            XCTAssertGreaterThan(during.width, before.width)
+        }
+        controller.rootView = AnyView(thermalContent(model, width: 326, type: .large))
+        try await settle(controller)
+        XCTAssertEqual(try symbols(), original)
+    }
+
     /// #3547: repeated ± taps send one request, for that heater only, after the debounce.
     func test_heatStepperBurst_sendsOneRequestForThatHeaterOnly() async throws {
         executionTimeAllowance = 120

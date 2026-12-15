@@ -122,6 +122,15 @@ final class PrinterDetailHeaderUITests: PrinterDetailPanelsUITests.Issue3259Mock
             XCTAssertTrue(button.isHittable, action)
             XCTAssertLessThanOrEqual(button.frame.maxY, status.frame.maxY + 1, action)
         }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            app.otherElements["printer.detail.identity"].swipeLeft()
+            let queue = app.buttons["tab.queue"]
+            XCTAssertTrue(queue.waitForExistence(timeout: 5))
+            XCTAssertTrue(queue.isSelected)
+            app.buttons["tab.farm"].tap()
+            XCTAssertTrue(snapshot.waitForExistence(timeout: 5))
+            XCTAssertEqual(switchMedia.label, "Show model")
+        }
     }
 
     func testUnavailableModelCanBeRetriedOnStatusAtLargestTextSize() {

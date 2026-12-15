@@ -214,7 +214,11 @@ final class DashboardViewModel {
         }
         lastObservedConnectionState = connectionRegistration.initial
         signalRSubscriptions.append(connectionRegistration.subscription)
-        synchronizePrinterSubscriptions(for: printers)
+        // A first glimpse of Farm during a swipe must not clear the fleet
+        // already subscribed by ConnectionMonitor while the initial load runs.
+        if farmSource == .live || !printers.isEmpty {
+            synchronizePrinterSubscriptions(for: printers)
+        }
     }
 
     private func tearDownSignalR() {
