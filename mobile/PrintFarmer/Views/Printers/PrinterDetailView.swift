@@ -56,7 +56,8 @@ final class PrinterSpoolAssignment {
     private var barrier: UUID?
     private(set) var showsAcceptance = false
     private var awaitingError = false
-    private var awaitingScanEditor = false
+    private enum ScanPresentation { case editor, error }
+    private var scanPresentation: ScanPresentation?
 
     func submit(
         _ selection: Selection, model: PrinterDetailViewModel, router: AppRouter?
@@ -92,8 +93,10 @@ final class PrinterSpoolAssignment {
                 }
                 guard let match else {
                     // Bridge the interval before the editor registers its own sheet.
-                    if router != nil && (model.pendingNFCTagLink != nil || model.showScannedDataSheet) {
-                        awaitingScanEditor = true
+                    if router != nil && model.nfcScanError != nil {
+                        scanPresentation = .error
+                    } else if router != nil && (model.pendingNFCTagLink != nil || model.showScannedDataSheet) {
+                        scanPresentation = .editor
                     } else {
                         release(router)
                     }
@@ -113,7 +116,11 @@ final class PrinterSpoolAssignment {
     }
 
     func scanEditorDismissed(_ router: AppRouter?) {
-        if awaitingScanEditor { release(router) }
+        if scanPresentation == .editor { release(router) }
+    }
+
+    func scanErrorAcknowledged(_ router: AppRouter?) {
+        if scanPresentation == .error { release(router) }
     }
 
     func acknowledgeError(_ router: AppRouter?) {
@@ -129,7 +136,7 @@ final class PrinterSpoolAssignment {
     func release(_ router: AppRouter?) {
         guard let barrier else { return }
         self.barrier = nil
-        awaitingScanEditor = false
+        scanPresentation = nil
         showsAcceptance = false
         awaitingError = false
         router?.tabSheetDismissed(barrier)
@@ -365,6 +372,9 @@ struct PrinterDetailView: View {
             }
             .onChange(of: viewModel.currentJobThumbnailUrl) { _, path in
                 if cameraSelectionForPath != path { cameraSelectionForPath = nil }
+            }
+            .onChange(of: viewModel.nfcScanError) { _, error in
+                if error == nil { spoolAssignment.scanErrorAcknowledged(compactSheetRouter) }
             }
             .onChange(of: isShellTabSelected) { _, selected in
                 handleTabSelection(selected)

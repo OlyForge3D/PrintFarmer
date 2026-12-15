@@ -412,6 +412,43 @@ final class PrinterDetailPanelsTests: XCTestCase {
         try await exerciseDeferredAssignment(toolhead: nil, accepted: true, inHistory: true, nfc: true)
     }
 
+    func testFarmWaitsForFailedTagLookupAcknowledgment() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: false, inHistory: true, nfc: true, lookupFails: true)
+    }
+
+    func testUnmatchedNFCTagDefersHistoryThroughLinkEditorAndAssignment() async {
+        let fixture = MockNFCService()
+        fixture.resultToReturn = .nfcTag(ScannedNFCTag(
+            uid: "01020304", technology: .iso14443, openPrintTagPayload: nil, legacyContent: nil
+        ))
+        let model = PrinterDetailViewModel(printerId: UUID())
+        model.isViewActive = true
+        model.configure(printerService: MockPrinterService(), spoolService: MockSpoolService())
+        model.configureNFCScanner(fixture)
+        let router = AppRouter()
+        router.tabSheetPresented(UUID())
+        let assignment = PrinterSpoolAssignment()
+        let scan = assignment.submit(.scanNFC, model: model, router: router)
+        router.returnToFarmRoot()
+        await scan.value
+        XCTAssertEqual(model.pendingNFCTagLink?.uid, "01020304")
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        let editor = UUID()
+        router.tabSheetPresented(editor)
+        model.pendingNFCTagLink = nil
+        assignment.scanEditorDismissed(router)
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        let write = assignment.submit(.nfc(2), model: model, router: router)
+        router.tabSheetDismissed(editor)
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        await write.value
+        XCTAssertNotNil(model.actionError, "No reviewed row version")
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        model.actionError = nil
+        assignment.acknowledgeError(router)
+        XCTAssertTrue(router.canDismissHistoryForRoute)
+    }
+
     func testCancelledNFCScanReleasesHistoryWithoutSubmitting() async {
         let model = PrinterDetailViewModel(printerId: UUID())
         model.isViewActive = true
@@ -445,7 +482,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
     }
 
     private func exerciseDeferredAssignment(
-        toolhead: Int?, accepted: Bool, inHistory: Bool = false, nfc: Bool = false
+        toolhead: Int?, accepted: Bool, inHistory: Bool = false, nfc: Bool = false, lookupFails: Bool = false
     ) async throws {
         let fixture = try detailHostFixture(printerJSON: TestJSON.printerMinimal)
         await fixture.services.awaitActiveServerSettled()
@@ -459,6 +496,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         fixture.api.asyncRequestHandler = { request in
             if request.url?.path == scanPath {
                 await resolution.arriveAndWait()
+                if lookupFails { throw URLError(.notConnectedToInternet) }
                 return (TestData.httpResponse(url: request.url, statusCode: 200), Data(#"{"matchedSpoolId":2}"#.utf8))
             }
             guard request.url?.path == path else { return try await existing(request) }
@@ -491,7 +529,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
         let destination = UUID()
         let task: Task<Void, Never>
-        if nfc && accepted {
+        if nfc && (accepted || lookupFails) {
             let scanner = MockNFCService()
             scanner.resultToReturn = .nfcTag(ScannedNFCTag(
                 uid: "01020304", technology: .iso14443, openPrintTagPayload: nil, legacyContent: nil
@@ -501,10 +539,35 @@ final class PrinterDetailPanelsTests: XCTestCase {
             try await waitForHost("Resolving tag", in: controller.view) {
                 fixture.api.capturedRequests.contains { $0.url?.path == scanPath }
             }
-            router.navigate(to: .printerReady(id: destination), capabilities: .defaults)
+            if lookupFails {
+                router.returnToFarmRoot()
+            } else {
+                router.navigate(to: .printerReady(id: destination), capabilities: .defaults)
+            }
             XCTAssertFalse(router.canDismissHistoryForRoute)
             XCTAssertFalse(fixture.api.capturedRequests.contains { $0.url?.path == path })
             resolution.release()
+            if lookupFails {
+                await task.value
+                try await waitForHost("Lookup failure shown", in: controller.view) {
+                    controller.presentedViewController?.view.window != nil &&
+                        controller.presentedViewController?.isBeingPresented == false
+                }
+                let error = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+                XCTAssertEqual(error.title, "Scan Error")
+                XCTAssertNotNil(detail.nfcScanError)
+                XCTAssertEqual(error.message, detail.nfcScanError)
+                XCTAssertFalse(router.canDismissHistoryForRoute)
+                XCTAssertFalse(fixture.api.capturedRequests.contains { $0.url?.path == path })
+                attachRouteState(window, name: "NFC-lookup-error")
+                detail.nfcScanError = nil
+                try await waitForHost("Acknowledgement releases scan", in: controller.view) {
+                    router.canDismissHistoryForRoute
+                }
+                router.tabSheetDismissed(history)
+                XCTAssertEqual(router.selectedTab, .farm)
+                return
+            }
         } else {
             let picker = UUID()
             router.tabSheetPresented(picker)
