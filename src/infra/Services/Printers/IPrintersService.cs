@@ -643,6 +643,12 @@ public interface IPrintersService
     /// <returns>Command result indicating success or validation/backend failure.</returns>
     Task<CommandResult> ExcludePrintJobObjectAsync(Guid id, string objectName, CancellationToken ct);
 
+    /// <summary>Checks the confirmed run against the current dispatch and printer before excluding the object.</summary>
+    Task<CommandResult> ExcludePrintJobObjectAsync(Guid id, ExcludePrintJobObjectRequest request, CancellationToken ct);
+
+    /// <summary>Returns the current managed dispatch identity, or null for an unmanaged print.</summary>
+    Task<Guid?> GetActivePrintRunIdAsync(Guid id, CancellationToken ct);
+
     /// <summary>
     /// Loads filament into the extruder via the backend's filament control capability.
     /// </summary>

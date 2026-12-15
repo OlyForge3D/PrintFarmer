@@ -4429,15 +4429,41 @@ public class PrintersService(
             return new PrintJobObjectListDto(id, null, Array.Empty<PrintJobObjectDto>());
         }
 
+        Guid? runId = await GetActivePrintRunIdAsync(id, ct).ConfigureAwait(false);
         PrintJobObjectListDto? objects = await objectExclusionClient.GetCurrentJobObjectsAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false);
         return objects is null
             ? new PrintJobObjectListDto(id, null, Array.Empty<PrintJobObjectDto>())
-            : objects with { PrinterId = id };
+            : objects with
+            {
+                PrinterId = id,
+                RunId = runId,
+                PrintableArea = objects.Objects.Count == 0 ? null : PrintJobPlateAreaResolver.Resolve(printer, objects.Objects),
+            };
     }
 
     /// <inheritdoc/>
-    public async Task<CommandResult> ExcludePrintJobObjectAsync(Guid id, string objectName, CancellationToken ct)
+    /// <remarks>
+    /// Legacy jobs acquire a synthetic attempt on the first control command. Their job ID
+    /// stays stable across that transition; a dispatched retry has its own attempt ID.
+    /// </remarks>
+    public Task<Guid?> GetActivePrintRunIdAsync(Guid id, CancellationToken ct) =>
+        (from state in _db.PrinterDispatchStates.AsNoTracking()
+         where state.PrinterId == id && state.ActiveJobId != null
+         join attempt in _db.QueueDispatchAttempts on state.ActiveDispatchAttemptId equals attempt.Id into attempts
+         from attempt in attempts.DefaultIfEmpty()
+         select attempt != null && attempt.PrinterId == state.PrinterId && attempt.PrintJobId == state.ActiveJobId
+             && attempt.StartPathKind != "ExternalControlOwnership" && attempt.StartPathKind != "LegacyControlOwnership"
+             ? state.ActiveDispatchAttemptId
+             : state.ActiveJobId).SingleOrDefaultAsync(ct);
+
+    /// <inheritdoc/>
+    public Task<CommandResult> ExcludePrintJobObjectAsync(Guid id, string objectName, CancellationToken ct) =>
+        ExcludePrintJobObjectAsync(id, new ExcludePrintJobObjectRequest(objectName), ct);
+
+    /// <inheritdoc/>
+    public async Task<CommandResult> ExcludePrintJobObjectAsync(Guid id, ExcludePrintJobObjectRequest request, CancellationToken ct)
     {
+        string objectName = request.Name;
         if (string.IsNullOrWhiteSpace(objectName))
         {
             return new CommandResult(false, "Object name is required.");
@@ -4460,7 +4486,18 @@ public class PrintersService(
 
             string url = printer.BackendUrl;
 
-            PrintJobObjectListDto? currentObjects = await objectExclusionClient.GetCurrentJobObjectsAsync(url, printer.Credential, ct).ConfigureAwait(false);
+            PrintJobObjectListDto? currentObjects = await objectExclusionClient.GetJobObjectsForValidationAsync(url, printer.Credential, ct).ConfigureAwait(false);
+            bool hasRunIdentity = request.JobName is not null || request.RunId.HasValue || request.JobStartTime.HasValue;
+            if (hasRunIdentity &&
+                (currentObjects is null || string.IsNullOrWhiteSpace(request.JobName) ||
+                 !string.Equals(request.JobName, currentObjects.JobName, StringComparison.Ordinal) ||
+                 !Nullable.Equals(request.JobStartTime, currentObjects.JobStartTime) ||
+                 (!request.RunId.HasValue && !request.JobStartTime.HasValue) ||
+                 request.RunId != await GetActivePrintRunIdAsync(id, ct).ConfigureAwait(false)))
+            {
+                return new PrintJobRunChangedResult();
+            }
+
             if (currentObjects is null || string.IsNullOrWhiteSpace(currentObjects.JobName))
             {
                 return new CommandResult(false, "No active printing job is available for object exclusion.");

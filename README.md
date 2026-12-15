@@ -87,6 +87,17 @@ it reports which filaments must be reviewed individually. See the
 [filament deletion contract](./docs/API_REFERENCE.md#spoolman-filament-deletion)
 for confirmation, concurrency and partial-failure behavior.
 
+### Skip an object on a Moonraker print
+
+In Focus, the detailed card or the printer sidebar, choose **Skip object…**
+during a printing or paused job. Select the failed part on the plate or by
+name, then check the full name before confirming. The live marker follows
+the print head, not your selection. PrintFarmer cannot undo a skip.
+
+Files without outlines use dots for known centres or a list for names only.
+**Fitted to objects** means the map does not show the actual bed edge.
+See [print objects and live updates](docs/API.md#print-job-objects).
+
 ### Moonraker temperature and sensor controls
 
 The primary Hotend follows the active physical tool; additional extruders retain

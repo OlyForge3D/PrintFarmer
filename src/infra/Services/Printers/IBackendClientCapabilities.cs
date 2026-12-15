@@ -756,6 +756,10 @@ public interface ISupportsObjectExclusion
     /// <returns>The active job objects, or null when no active job/object metadata is available.</returns>
     Task<PrintJobObjectListDto?> GetCurrentJobObjectsAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default);
 
+    /// <summary>Checks object names and run state without fetching optional map geometry.</summary>
+    Task<PrintJobObjectListDto?> GetJobObjectsForValidationAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct) =>
+        GetCurrentJobObjectsAsync(baseUrl, credential, ct);
+
     /// <summary>
     /// Excludes a named object from the active print.
     /// </summary>

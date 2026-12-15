@@ -1182,6 +1182,41 @@ describe('PrinterSignalRService auto-dispatch updates', () => {
 
     printerSignalRService.dispose();
   });
+
+  it('registers only the lowercase printobjectsupdated event and delivers normalized payloads until unsubscribed', async () => {
+    const { printerSignalRService } = await import('../printer-signalr');
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(signalRTestState.connection.on).toHaveBeenCalledWith('printobjectsupdated', expect.any(Function));
+    expect(signalRTestState.connectionHandlers.has('PrintObjectsUpdated')).toBe(false);
+
+    const onPrintObjectsUpdated = vi.fn();
+    const unsubscribe = printerSignalRService.onPrintObjectsUpdated(onPrintObjectsUpdated);
+    const handler = signalRTestState.connectionHandlers.get('printobjectsupdated');
+    expect(handler).toBeDefined();
+
+    handler?.({ printerId: 'printer-1', jobName: 'plate.gcode', runId: 'run-1', jobStartTime: 123.5, currentObject: '', excludedObjects: ['a', 7, 'b'] });
+    expect(onPrintObjectsUpdated).toHaveBeenCalledExactlyOnceWith({
+      printerId: 'printer-1',
+      jobName: 'plate.gcode',
+      jobStartTime: 123.5,
+      runId: 'run-1',
+      currentObject: null,
+      excludedObjects: ['a', 'b'],
+    });
+
+    handler?.({ currentObject: 'a' });
+    handler?.(null);
+    expect(onPrintObjectsUpdated).toHaveBeenCalledOnce();
+
+    unsubscribe();
+    handler?.({ printerId: 'printer-1', currentObject: 'a', excludedObjects: [] });
+    expect(onPrintObjectsUpdated).toHaveBeenCalledOnce();
+
+    printerSignalRService.dispose();
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

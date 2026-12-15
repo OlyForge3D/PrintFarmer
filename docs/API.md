@@ -356,6 +356,57 @@ and [Klipper status reference](https://www.klipper3d.org/Status_Reference.html#g
 Mocked transport/SignalR regression coverage does not replace real-printer
 verification; no hardware verification is claimed.
 
+## Print job objects
+
+`GET /api/printers/{id}/printjob/objects` returns the active print's labelled
+parts in report order. It requires printer view access. A missing or inaccessible
+printer returns `404`; unavailable metadata yields an empty `objects` list.
+
+```json
+{
+  "printerId": "6b68328f-6495-4d32-8a2d-784119e59a02",
+  "jobName": "benchy.gcode",
+  "runId": "49551fba-156e-4d34-bfa0-38fd83fad64e",
+  "jobStartTime": 123.5,
+  "printableArea": {
+    "source": "BuildVolume",
+    "polygon": [{"x":0,"y":0},{"x":300,"y":0},{"x":300,"y":300},{"x":0,"y":300}]
+  },
+  "objects": [
+    {
+      "name": "benchy_hull", "isCurrent": true, "isExcluded": false,
+      "center": {"x":50,"y":50},
+      "polygon": [{"x":25,"y":35},{"x":75,"y":35},{"x":75,"y":65},{"x":25,"y":65}]
+    }
+  ]
+}
+```
+
+`runId` is the managed dispatch attempt ID, or the active job ID for a
+legacy job without a dispatch attempt. `jobStartTime` is the printer's
+`print_stats.start_time` when reported. Discard the selection and skipped
+state when either changes, even when the file name is unchanged.
+`center` and `polygon` are optional XY coordinates in printer millimetres.
+Moonraker reports them via `exclude_object` or file metadata. Use a dot if
+only the centre is known and keep unpositioned objects in the list.
+`printableArea.source` is `PrintableArea` for a configured outline or
+`BuildVolume` for a rectangle with a known origin and positive dimensions.
+The rectangle is omitted if a point is more than 2 mm outside it. Without
+`printableArea`, fit the objects without implying a plate boundary.
+
+The map and list select only. Confirm with the full reported name and the
+identity from the original snapshot, not the map number or truncated label:
+`POST /api/printers/{id}/printjob/objects/exclude`
+
+```json
+{"name":"benchy_hull","jobName":"benchy.gcode","runId":"49551fba-156e-4d34-bfa0-38fd83fad64e","jobStartTime":123.5}
+```
+
+An identity mismatch or unverifiable run returns `409` without sending a
+skip. Reload the objects and select again. A printer-side print without
+an active PrintFarmer job still fails the existing active-print check.
+Legacy name-only requests remain supported but cannot detect stale choices.
+
 ## Printer Sensors and Fans
 
 Status DTOs (`GET /api/printers/{id}/status`) and every `printerupdated`
@@ -2406,6 +2457,27 @@ Reassigning a reader or tag before replay never reroutes an old scan into its ne
 printer's audience. These queues remain in-memory and are lost on server restart.
 
 ### Event Formats
+
+#### printobjectsupdated
+
+The printers hub sends changes to subscribed clients for that printer.
+Moonraker WebSocket updates and HTTP fallback use the same payload:
+
+```json
+{
+  "printerId": "6b68328f-6495-4d32-8a2d-784119e59a02",
+  "jobName": "benchy.gcode",
+  "currentObject": null,
+  "excludedObjects": ["benchy_hull"]
+}
+```
+
+`currentObject` can be `null` or omitted between objects. `jobStartTime`
+and `runId` are omitted when unavailable. The event does not include
+geometry. Merge by name for the same printer and job run; refetch the
+[object list](#print-job-objects) on reconnect, job changes or unknown names.
+Do not move the operator's selection with the head or silently substitute a
+different part when the selected one has already been skipped.
 
 #### printerupdated
 

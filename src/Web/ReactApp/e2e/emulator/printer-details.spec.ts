@@ -120,21 +120,56 @@ test.describe('Printer Details — Moonraker', () => {
     await expect(details.getByRole('button', { name: 'Emergency Stop' })).toBeEnabled();
   });
 
-  test('object exclusion updates the active print through the real backend', async ({ page }) => {
+  test('object exclusion sends the chosen name without marking a rejected skip as complete', async ({ page }) => {
     const details = await getInlinePrinterDetails(page, MOONRAKER_PRINTERS.printing);
-    const skipObject = details.getByRole('button', { name: 'Skip object benchy_hull' });
+    const skipObject = details.getByRole('button', { name: 'Skip object…', exact: true });
     await expect(skipObject).toBeEnabled();
-    await skipObject.focus();
-    await page.keyboard.press('Enter');
+    await skipObject.press('Enter');
 
-    const confirmation = page.getByRole('dialog', { name: 'Skip print object?' });
-    await expect(confirmation).toBeVisible();
-    await confirmation.getByRole('button', { name: 'Skip object', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Skip object' });
+    await expect(dialog.getByTestId('skip-object-plate')).toBeVisible();
+    const hull = dialog.getByRole('option', { name: /benchy_hull/ });
+    const confirm = dialog.getByRole('button', { name: 'Skip object', exact: true });
+    await expect(confirm).toBeDisabled();
+    await hull.press('Enter');
+    await expect(hull).toHaveAttribute('aria-selected', 'true');
+    await expect(dialog.getByTestId('skip-object-confirmation')).toContainText('Skip “benchy_hull”?');
+    const exclusion = page.waitForResponse(response =>
+      response.request().method() === 'POST' && response.url().endsWith('/printjob/objects/exclude')
+    );
+    await confirm.click();
+    await expect(dialog).toBeHidden();
+    const response = await exclusion;
+    expect(response.request().postDataJSON()).toMatchObject({ name: 'benchy_hull', jobName: 'benchy.gcode' });
+    // The fixture is already printing on Moonraker, not dispatched by the PrintFarmer queue.
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ success: false, message: 'The operation requires an active print.' });
+    await skipObject.click();
+    await expect(hull).toBeEnabled();
+    await expect(confirm).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(details.getByTestId('skip-object-counts')).toHaveText('2 objects');
+  });
 
-    const objects = details.getByRole('list', { name: 'Current print objects' });
-    await expect(objects.getByText('benchy_hull', { exact: true }).locator('..')).toContainText('Skipped', {
-      timeout: 15_000,
+  test('object exclusion by another operator clears the open selection through the real backend', async ({ page, request }) => {
+    const details = await getInlinePrinterDetails(page, MOONRAKER_PRINTERS.printing);
+    await details.getByRole('button', { name: 'Skip object…', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Skip object' });
+    const hull = dialog.getByRole('option', { name: /benchy_hull/ });
+    await expect(dialog.getByText('Live', { exact: true })).toBeVisible();
+    await hull.click();
+    await expect(hull).toHaveAttribute('aria-selected', 'true');
+
+    const change = await request.post(`${getMoonrakerEmulatorUrl('printing')}/printer/gcode/script`, {
+      data: { script: 'EXCLUDE_OBJECT NAME=benchy_hull' },
     });
+    expect(change.status()).toBe(200);
+    await expect(dialog.getByText('Nothing was sent. Choose another object.', { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(dialog.getByRole('button', { name: 'Skip object', exact: true })).toBeDisabled();
+    await expect(hull).toHaveAttribute('aria-disabled', 'true');
+    await expect(hull).toContainText('Skipped');
+    await page.keyboard.press('Escape');
+    await expect(details.getByTestId('skip-object-counts')).toContainText('1 skipped');
   });
 
   test('the Edit Printer modal opens pre-filled with the printer\'s real name', async ({ page }) => {
