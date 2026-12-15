@@ -16,7 +16,7 @@ const PLOT_LEFT = 39;
 interface Reading { at: number; temperature: number; target: number | null }
 
 function tone(series: ChartSeries) {
-  if (series.kind === 'Bed') return 'text-pf-info';
+  if (series.kind === 'Bed') return 'text-pf-series-bed';
   if (series.kind === 'Chamber') return 'text-pf-series-chamber';
   return toneByTool[(series.toolIndex ?? 0) % toneByTool.length];
 }
