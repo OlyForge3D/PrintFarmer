@@ -77,6 +77,12 @@
   --pf-info-border: #0369a1;
   --pf-info-fg:     #bae6fd;
 
+  /* --- Chart series (extra tools and chamber; T0 uses warning, bed uses info) -- */
+  --pf-series-t1:      #fb7185;
+  --pf-series-t2:      #5eead4;
+  --pf-series-t3:      #a3e635;
+  --pf-series-chamber: #c084fc;
+
   /* --- Status: Online ------------------------------------------------------- */
   --pf-status-online-bg:     #052e16;
   --pf-status-online-text:   #86efac;
@@ -261,6 +267,7 @@ html[data-theme="blueprint"] body {
 
 /* Blueprint grid overlay (opt-in via .blueprint-grid on body/container) */
 @media (prefers-reduced-motion: no-preference) {
+  /* impeccable-disable-next-line codex-grid-background -- Existing opt-in drafting-paper grid that defines the Blueprint theme; the rule reserves grids for blueprint surfaces. */
   .blueprint-grid {
     background-image:
       linear-gradient(rgba(56, 189, 248, 0.06) 1px, transparent 1px),

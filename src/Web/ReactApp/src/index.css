@@ -75,6 +75,10 @@
      spellings have already drifted apart once (matrix.css success is #7fff96
      as -fg but #7dffa0 as -text). One name, one value. */
   --color-pf-info-text: var(--pf-info-fg);
+  --color-pf-series-t1: var(--pf-series-t1);
+  --color-pf-series-t2: var(--pf-series-t2);
+  --color-pf-series-t3: var(--pf-series-t3);
+  --color-pf-series-chamber: var(--pf-series-chamber);
   --color-pf-link: var(--pf-link);
   --color-pf-progress-track: var(--pf-progress-track);
   --color-pf-progress-fill: var(--pf-progress-fill);

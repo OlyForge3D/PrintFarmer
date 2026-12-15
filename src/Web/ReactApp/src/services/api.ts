@@ -50,6 +50,7 @@ import {
   PrinterDetails,
   PrinterFast,
   PrinterSummary,
+  PrinterTemperatureHistory,
   PrintJobPriority,
   PrintJobObjectListDto,
   ExcludePrintJobObjectRequest,
@@ -930,6 +931,13 @@ export class ApiClient {
   async getPrintJobObjects(printerId: string): Promise<PrintJobObjectListDto> {
     const response = await this.client.get<PrintJobObjectListDto>(
       `/printers/${printerId}/printjob/objects`
+    );
+    return response.data;
+  }
+
+  async getPrinterTemperatureHistory(printerId: string): Promise<PrinterTemperatureHistory> {
+    const response = await this.client.get<PrinterTemperatureHistory>(
+      `/printers/${printerId}/temperature-history`
     );
     return response.data;
   }
