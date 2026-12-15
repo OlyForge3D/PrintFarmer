@@ -710,9 +710,12 @@ For a confirmed attempt with a history UID, Abort first tries to register
 a non-sendable observation so it can retain a matching Moonraker cancellation
 even before the reply. Registration failure does not veto delivery. Neither
 the observation nor its recovery acquires a physical control barrier.
-An abandoned registration without a recorded send result goes to manual
-review, not automatic requeue. If one of two overlapping Aborts is
-rejected, a matching cancellation stays with the unresolved request.
+Registration alone never authorizes requeue, including after a disconnect
+before delivery. If an overlapping Abort is rejected or its sender exits
+without recording a result, a matching cancellation stays with the other
+unresolved request. Without one, an abandoned registration restores the
+ordinary cancellation failure only for an idle or offline printer with a
+retained callback; otherwise it goes to manual review.
 Without a UID, ordinary callback handling applies.
 
 After a lost response, requeue requires an inactive printer and explicit
@@ -726,8 +729,9 @@ rejection or after 24 hours of inconclusive history when the printer is
 idle or offline. An online printer still reporting an active print keeps
 its lease. Time alone never requeues or fails a print; the receipt expires
 for manual review. While it still identifies the active attempt, cached
-orphan checks and history imports cannot override that decision. Explicit
-terminal callbacks and new operator controls remain available.
+orphan checks and history imports cannot override that decision. Retention
+keeps the manual receipt until ownership ends. Explicit terminal callbacks
+and new operator controls remain available.
 
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to

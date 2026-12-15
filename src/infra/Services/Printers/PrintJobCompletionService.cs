@@ -972,11 +972,20 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         }
 
         await using QueueOutboxTransactionScope transaction = await QueueOutboxTransactionScope.BeginAsync(_db, ct);
-        foreach (var (job, printerId, activeAttempt, isExternallyObservedJob, currentPrinterState) in candidates.OrderBy(c => c.PrinterId))
+        await BackendControlCommandConsumerService.LockObservationWritesAsync(_db, ct);
+        foreach (var (job, printerId, activeAttempt, isExternallyObservedJob, currentPrinterState) in candidates)
         {
+            // An external row may have acquired synthetic ownership without a job revision change.
+            Guid? owner = await _db.PrinterDispatchStates.AsNoTracking()
+                .Where(s => s.PrinterId == printerId && s.ActiveJobId == job.Id)
+                .Select(s => s.ActiveDispatchAttemptId).SingleOrDefaultAsync(ct);
+            if (owner != activeAttempt?.Id)
+            {
+                continue;
+            }
+
             if (activeAttempt is not null && !string.IsNullOrWhiteSpace(activeAttempt.BackendJobId))
             {
-                await BackendControlCommandConsumerService.LockObservationOwnerAsync(_db, printerId, ct);
                 if (await BackendControlCommandConsumerService.FindPendingAbortAsync(_db, activeAttempt, ct) is not null)
                 {
                     continue;

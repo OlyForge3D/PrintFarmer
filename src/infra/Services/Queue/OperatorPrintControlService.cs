@@ -185,7 +185,17 @@ public sealed class OperatorPrintControlService(
             }
         }
 
-        BackendControlOutcome outcome = await SendAsync(printerId, operation, ct);
+        if (await SendAsync(printerId, operation, ct) is not { } outcome)
+        {
+            // Nothing was invoked. Leave any registration for non-delivery recovery,
+            // not the worker that can confirm an uncertain send from history.
+            if (!requestedJobId.HasValue)
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+
+            return new(503, $"Could not send Abort to {printer.Name}.", PrinterName: requestedJobId.HasValue ? printer.Name : null);
+        }
 
         try
         {
@@ -247,13 +257,22 @@ public sealed class OperatorPrintControlService(
         };
     }
 
-    private async Task<BackendControlOutcome> SendAsync(Guid printerId, BackendControlOperation operation, CancellationToken ct)
+    private async Task<BackendControlOutcome?> SendAsync(Guid printerId, BackendControlOperation operation, CancellationToken ct)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20), _clock);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+        if (operation == BackendControlOperation.Abort && deadline.IsCancellationRequested)
+        {
+            return null;
+        }
+
         try
         {
-            deadline.Token.ThrowIfCancellationRequested();
+            if (operation != BackendControlOperation.Abort)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+            }
+
             if (operation == BackendControlOperation.EmergencyStop)
             {
                 // Emergency stop is a separate capability, including on providers without ordinary controls.
@@ -347,7 +366,6 @@ public sealed class OperatorPrintControlService(
         }
 
         await using QueueOutboxTransactionScope transaction = await QueueOutboxTransactionScope.BeginAsync(db, ct);
-        await BackendControlCommandConsumerService.LockObservationOwnerAsync(db, printerId, ct);
         var payload = new BackendControlPayload(job.Id, printerId, attempt.Id, attempt.BackendJobId,
             attempt.BackendFileIdentity ?? attempt.BackendFileName, null, "abort", actor, requestedJobId);
         QueueDispatchOutbox receipt = await AddObservationAsync(db, job, payload, null, ct, receiptId);

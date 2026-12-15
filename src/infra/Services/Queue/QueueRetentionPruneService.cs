@@ -107,7 +107,11 @@ public sealed class QueueRetentionPruneService(
                     (e.Status == Domain.QueueOutboxEventStatus.Published ||
                      e.Status == Domain.QueueOutboxEventStatus.DeadLettered) &&
                     e.CompletedAtUtc != null &&
-                    e.CompletedAtUtc < cutoff)
+                    e.CompletedAtUtc < cutoff &&
+                    !(e.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+                      e.FailureCode == "manual_control_reconciliation_required" &&
+                      e.AttemptId != null && db.PrinterDispatchStates.Any(s =>
+                          s.PrinterId == e.PrinterId && s.ActiveJobId == e.AggregateId && s.ActiveDispatchAttemptId == e.AttemptId)))
                 .OrderBy(e => e.Id)
                 .Select(e => e.Id)
                 .Take(take)
