@@ -33,7 +33,12 @@ function getBuddyCameraPreview(address?: string) {
   if (!host || /[/\\@?#\s]/.test(host)) return null;
   const authority = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
   const url = `rtsp://${authority}:554/live`;
-  return URL.canParse(url) ? url : null;
+  try {
+    new URL(url);
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: EditPrinterModalProps) {

@@ -179,6 +179,21 @@ describe('EditPrinterModal', () => {
     else expect(screen.queryByText(/RTSP URL:/)).not.toBeInTheDocument();
   });
 
+  it('previews a Buddy camera host in browsers without URL.canParse', async () => {
+    const canParse = Object.getOwnPropertyDescriptor(URL, 'canParse');
+    Object.defineProperty(URL, 'canParse', { configurable: true, value: undefined });
+    try {
+      mockUsePrinterDetails.mockReturnValue({
+        data: { name: 'Bench', backend: 'PrusaLink', buddyCameraIp: '192.0.2.1', capabilities: {}, toolheads: [] },
+      });
+      render(<EditPrinterModal printerId="printer-1" isOpen onClose={vi.fn()} />);
+      expect(await screen.findByText('rtsp://192.0.2.1:554/live')).toBeInTheDocument();
+    } finally {
+      if (canParse) Object.defineProperty(URL, 'canParse', canParse);
+      else Reflect.deleteProperty(URL, 'canParse');
+    }
+  });
+
   it('displays the configured server URL', async () => {
     render(
       <EditPrinterModal
