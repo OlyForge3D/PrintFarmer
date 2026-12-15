@@ -23,6 +23,11 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   requeueing a job as cancellation. Accepted Cancel and Abort requests warn
   when a print may still start.
 
+- **Live printer controls (#4068)** — Active users signed in to the same
+  server can use supported live controls on visible printers without
+  `queue:start` or administrator access. Saving Z-offset calibration and
+  starting queued jobs still require their existing permissions.
+
 - **Unknown scan filament selection (#3783)** — Choose an existing filament
   through alphabetically sorted material, matching vendor, and matching
   filament name, rather than a flat list. Changing an earlier selection clears
@@ -158,10 +163,8 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   unreachable Advanced printer controls screen and its navigation destination,
   the per-server **Settings → Printer Safety → Advanced printer controls**
   toggle, and the onboarding prompt that offered it. The Control tab stays
-  visible; its controls are blocked with a reason when the printer is offline,
-  lacks control support, or the account lacks Queue.Start. Every existing
-  capability, connectivity and permission check still applies. Stored opt-in values from older installs
-  are ignored.
+  visible; its controls are blocked with a reason when the printer is offline
+  or lacks control support. Stored opt-in values from older installs are ignored.
 - **APNs registration from the v1 mobile client** — Removed remote-notification
   registration callbacks, device-token persistence/upload, the in-app push
   toggle, APNs entitlement/build setting, and unreachable actionable

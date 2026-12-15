@@ -127,9 +127,16 @@ describe('shared coordinate entry', () => {
     expect(screen.queryByText(/Home X, Y and Z before coordinate entry/)).not.toBeInTheDocument();
   });
 
-  it.each(['disabled', 'permission'] as const)('blocks both modes and fields when %s', gate => {
-    allowed = gate !== 'permission';
-    render(<Entry disabled={gate === 'disabled'} onMoveTo={vi.fn()} />);
+  it('allows both modes for homed axes without queue:start', () => {
+    allowed = false;
+    render(<Entry onMoveTo={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Absolute' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Relative' })).toBeEnabled();
+    for (const field of screen.getAllByRole('spinbutton')) expect(field).toBeEnabled();
+  });
+
+  it('blocks both modes and fields when disabled', () => {
+    render(<Entry disabled onMoveTo={vi.fn()} />);
     const help = screen.getByRole('button', { name: 'Coordinate movement help' });
     expect(help).toBeEnabled();
     for (const control of [...screen.getAllByRole('spinbutton'), ...screen.getAllByRole('button').filter(b => b !== help)]) expect(control).toBeDisabled();

@@ -1,8 +1,7 @@
-﻿using Farm.Infrastructure.Authorization;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Security;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Modules.Printers.Controllers.Requests;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Farm.Modules.Printers.Controllers;
@@ -11,7 +10,7 @@ public partial class PrintersController
 {
     /// <summary>Sets only the runtime speed override. Success acknowledges the command, not observed readback.</summary>
     [HttpPost("{id:guid}/speed-factor")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(ProblemDetails), 400)]
     [ProducesResponseType(404)]
@@ -24,7 +23,7 @@ public partial class PrintersController
 
     /// <summary>Sets only the runtime extrusion override. Success acknowledges the command, not observed readback.</summary>
     [HttpPost("{id:guid}/flow-factor")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(ProblemDetails), 400)]
     [ProducesResponseType(404)]
@@ -44,7 +43,7 @@ public partial class PrintersController
                 "percent must be a finite number from 1 through 200 with at most two decimal places.");
         }
 
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Submit, ct))
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
         {
             return NotFound();
         }

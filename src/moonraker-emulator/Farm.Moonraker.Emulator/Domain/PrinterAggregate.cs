@@ -741,6 +741,23 @@ public sealed class PrinterAggregate
         AbsoluteCoordinates = true;
     }
 
+    private static Dictionary<string, object?> DescribeExcludeObject(string name)
+    {
+        VirtualPrintObject? geometry = BenchyPrintObjects.Find(name);
+        Dictionary<string, object?> description = new() { ["name"] = name };
+        if (geometry?.Center is not null)
+        {
+            description["center"] = geometry.Center;
+        }
+
+        if (geometry?.Polygon is not null)
+        {
+            description["polygon"] = geometry.Polygon;
+        }
+
+        return description;
+    }
+
     private void ApplyExcludeObjectLocked(string trimmed)
     {
         string? name = ParseExcludeObjectName(trimmed);
@@ -1145,7 +1162,7 @@ public sealed class PrinterAggregate
                 },
                 ["exclude_object"] = new Dictionary<string, object?>
                 {
-                    ["objects"] = AvailableObjects.Select(name => new Dictionary<string, object?> { ["name"] = name }).ToArray(),
+                    ["objects"] = AvailableObjects.Select(DescribeExcludeObject).ToArray(),
                     ["excluded_objects"] = ExcludedObjects.ToArray(),
                     ["current_object"] = CurrentObject,
                 },

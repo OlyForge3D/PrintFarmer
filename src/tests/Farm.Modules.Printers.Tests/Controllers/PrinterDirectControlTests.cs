@@ -31,6 +31,9 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
         authorization.Setup(service => service.CanActorAccessPrinterAsync(
+            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        authorization.Setup(service => service.CanActorAccessPrinterAsync(
             It.IsAny<string>(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
         printers.Setup(service => service.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
@@ -291,6 +294,10 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             printers.Verify(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
             authorization.Verify(service => service.CanAccessPrinterAsync(
                 It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()), Times.Once);
+            authorization.Verify(service => service.CanActorAccessPrinterAsync(
+                userId.ToString(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()), Times.Never);
+            authorization.Verify(service => service.CanActorAccessPrinterAsync(
+                userId.ToString(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()), Times.Once);
         }
         finally
         {
@@ -707,11 +714,58 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         Assert.Single(await db.QueueDispatchOutbox.Where(row => row.EventType == PrinterPhysicalActuationService.EventTypeUnknown).ToListAsync());
     }
 
+    [Theory]
+    [InlineData("exclude_object")]
+    [InlineData("set_flow_factor")]
+    public async Task AcquireActiveAsync_ViewOnly_LeasesLiveControlForActiveJob(string operation)
+    {
+        authorization.Setup(service => service.CanActorAccessPrinterAsync(
+            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        await using AppDbContext db = CreateContext();
+        var job = new PrintJob
+        {
+            Id = Guid.NewGuid(),
+            Name = "Active print",
+            AssignedPrinterId = printerId,
+            Status = PrintJobStatus.Printing,
+        };
+        db.PrintJobs.Add(job);
+        PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
+        state.ActiveJobId = job.Id;
+        await db.SaveChangesAsync();
+
+        PrinterActuationResult result = await CreateActuation(db).AcquireActiveAsync(printerId, userId.ToString(), operation);
+
+        Assert.True(result.Success);
+        Assert.NotNull(result.Lease?.AttemptId);
+        Assert.Equal(result.Lease.CommandId, state.PhysicalControlCommandId);
+        Assert.Equal(job.Id, state.ActiveJobId);
+    }
+
+    [Theory]
+    [InlineData("save_z_offset")]
+    [InlineData("set_active_spool")]
+    [InlineData("gcode_upload")]
+    [InlineData("mmu_unknown")]
+    public async Task AcquireDirectAsync_ViewOnly_DoesNotAuthorizeOtherWrites(string operation)
+    {
+        authorization.Setup(service => service.CanActorAccessPrinterAsync(
+            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        await using AppDbContext db = CreateContext();
+
+        PrinterActuationResult result = await CreateActuation(db).AcquireDirectAsync(printerId, userId.ToString(), operation);
+
+        Assert.Equal(PrinterActuationResultCode.PrinterNotFound, result.Code);
+        Assert.Null((await db.PrinterDispatchStates.SingleAsync()).PhysicalControlCommandId);
+    }
+
     [Fact]
     public async Task HomeAsync_AuthorizationDenied_ProducesNoBackendIoOrBarrier()
     {
         authorization.Setup(service => service.CanActorAccessPrinterAsync(
-            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         await using AppDbContext db = CreateContext();
         ActionResult<CommandResult> response = await CreateController(db).HomeAsync(printerId, default);

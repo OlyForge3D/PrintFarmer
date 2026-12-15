@@ -359,13 +359,13 @@ Navigation remains Farm grid → pushed printer detail.
 
 Both **Status** and **Control** remain visible, through the segmented selector
 or a swipe, even offline or with setup controls disabled. Controls explains the
-restriction (for example, the printer is offline or the account lacks permission).
+restriction (for example, the printer is offline or does not support an action).
 Selection is retained when access changes; visibility does not grant permission.
 The controls model, and with it the capability fetch, is built only when the
 printer is online, except for offline Moonraker printers, whose capabilities are
 always built so durable motion stays available (#2678). This construction gate
-checks connectivity only; the fetch itself is then skipped until the sign-in,
-server-readiness and Queue.Start access check passes.
+checks connectivity only. Live commands require a signed-in, active account
+on the same ready server.
 
 The full-width red **Emergency Stop** on Control requires confirmation and
 stays available during unrelated commands. It reports the backend response
@@ -423,8 +423,8 @@ picker; **Details & safety** retains Clear/NFC, inventory details and safety rea
 | `unloadFilament` | `/filament-unload` | Optional query `toolheadIndex`; detailed overload returns success/message/spoolId/material/residualWeightG. Printer-only overload preserves `CommandResult`. |
 | `saveZOffset` | `/z-offset` | Required `offsetMm` (-5...5), `saveToFirmware`; quoted `If-Match` from `reviewedRowVersion`; returns `CommandResult`. |
 
-Callers must check each operation's explicit server capability, Queue.Start
-permission, current server/printer identity, user opt-in and physical readiness.
+Callers must check each operation's explicit server capability, current
+server/printer identity, applicable opt-in and physical readiness.
 Generic control flags and backend-name fallbacks do not enable commands.
 Missing fields or a missing capability endpoint fail closed. This is command
 availability, not evidence that hardware is absent. Capabilities are fetched
@@ -534,13 +534,17 @@ See the [guarded controls design and availability matrix](docs/design/printer-co
 
 ### Printer Controls Access
 
-Jog, preheat, home, z-offset and disable-motors controls live on the Control
-page of printer detail. There is no per-server opt-in and no separate
-"Advanced" screen. The Control page is always visible; its controls are
-blocked with a reason when the printer is offline, lacks control support, or
-the signed-in account lacks the server-side permission (Queue.Start). An open
-Control page keeps its selection when a check fails. Misuse may damage a printer
-or ruin a print.
+Signed-in, active users can operate printers they can see without `queue:start`
+or `farm_admin`. This covers live motion, homing, heaters, fans, motors,
+speed, flow, sensors, transient Z adjustments and physical filament controls.
+The Control page stays visible and keeps its selection when a printer is
+offline or a command is unsupported. There is no separate "Advanced" screen.
+
+Live Z adjustments do not save a setting. The calibration workflow that
+writes to PrintFarmer and firmware still requires `queue:start` or `farm_admin`.
+Losing that access cancels the review, not unrelated live controls. Queue
+dispatch, spool assignment and other settings retain their existing checks.
+Misuse may damage a printer or ruin a print.
 
 ### Post-Login Connection Check
 

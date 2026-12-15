@@ -114,11 +114,11 @@ public sealed class PrintersControllerRuntimeFactorTests
     }
 
     [Fact]
-    public async Task SetRuntimeFactorAsync_SubmitDenied_HidesPrinterAndDispatchesNothing()
+    public async Task SetRuntimeFactorAsync_ViewDenied_HidesPrinterAndDispatchesNothing()
     {
         PrintersController controller = CreateController();
         _authorization.Setup(s => s.CanAccessPrinterAsync(It.IsAny<ClaimsPrincipal>(), _id,
-            PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+            PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>())).ReturnsAsync(false);
 
         Assert.IsType<NotFoundResult>((await SetAsync(controller, true)).Result);
         Assert.IsType<NotFoundResult>((await SetAsync(controller, false)).Result);

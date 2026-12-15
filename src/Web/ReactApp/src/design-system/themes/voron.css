@@ -68,11 +68,12 @@
   --pf-info-border: #2563eb;
   --pf-info-fg:     #bfdbfe;
 
-  /* --- Chart series (extra tools and chamber; T0 uses warning, bed uses info) -- */
+  /* --- Chart series (extra tools, chamber and bed; T0 uses warning) -- */
   --pf-series-t1:      #fb7185;
   --pf-series-t2:      #5eead4;
   --pf-series-t3:      #a3e635;
   --pf-series-chamber: #c084fc;
+  --pf-series-bed:     var(--pf-info);
 
   /* --- Status: Online ------------------------------------------------------- */
   --pf-status-online-bg:     #0d1f14;

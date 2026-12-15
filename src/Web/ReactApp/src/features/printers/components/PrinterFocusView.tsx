@@ -24,7 +24,7 @@ import { DispatchRecoveryControl } from './DispatchRecoveryBanner';
 import { FailureDetectionMonitoringBadge } from './FailureDetectionMonitoringBadge';
 import { FailureDetectionMonitoringSummary } from './FailureDetectionMonitoringSummary';
 import { FocusMedia } from './FocusMedia';
-import { FocusSkipObject } from './FocusSkipObject';
+import { SkipObjectEntry } from './skip-object/SkipObjectEntry';
 import { FocusJob, FocusTemperatures } from './FocusTelemetry';
 import { MovementControlSection } from './MovementControlSection';
 import { PrinterOverflowMenu } from './PrinterOverflowMenu';
@@ -108,7 +108,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
   const showMove = !claim && !starting && (ready || isActive);
   const canTroubleshoot = !claim && !outOfService && (offline || state.isFault);
   if (troubleshoot && !canTroubleshoot) setTroubleshoot(false);
-  const jobKey = JSON.stringify([printer.fileName, printer.jobName]);
+  const jobKey = JSON.stringify([printer.id, printer.fileName, printer.jobName]);
   // The shared hook already invalidates consent on printer/job/capability changes.
   if (!supportsCommands && controls.cancelConfirmation.isOpen) {
     controls.cancelConfirmation.onClose();
@@ -194,17 +194,17 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
             {small && menuButton}
           </div>
           {!claim && isActive && <div className="pf-focus-extra">
-            <FocusSkipObject key={jobKey} printer={printer} blockedReason={!canStart ? 'Queue start permission required.'
-              : !skipAllowed ? 'Object exclusion is not supported on this printer.' : undefined} />
+            <SkipObjectEntry key={jobKey} printer={printer}
+              blockedReason={!skipAllowed ? 'Object exclusion is not supported on this printer.' : undefined} />
           </div>}
           {showMove && <div className="pf-focus-extra">
             <Button type="button" variant="secondary" className="min-h-11 w-full justify-start" aria-expanded={moveOpen}
               aria-controls="printer-focus-motion" onClick={() => setMoveOpen(open => !open)}
               iconLeft={<ChevronDown className={`size-4 ${moveOpen ? '' : '-rotate-90'}`} />}>Move axes</Button>
             <div id="printer-focus-motion" hidden={!moveOpen} className="mt-2">
-              {moveOpen && (canStart && backendCapabilities ? (
+              {moveOpen && (backendCapabilities ? (
                 <MovementControlSection {...controls.movementProps} layout="sidebar" printerX={printer.x} printerY={printer.y} printerZ={printer.z} />
-              ) : <p className="text-sm text-pf-text-secondary">{canStart ? 'Waiting for printer capabilities.' : 'Queue start permission required.'}</p>)}
+              ) : <p className="text-sm text-pf-text-secondary">Waiting for printer capabilities.</p>)}
             </div>
           </div>}
           <section aria-label="Failure detection advisory" className="pf-focus-advisory rounded-lg border border-pf-border bg-pf-bg-1 p-3">

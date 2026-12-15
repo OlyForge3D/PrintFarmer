@@ -137,16 +137,13 @@ describe('runtime percentage controls', () => {
     expect(mocks.speed).toHaveBeenCalledExactlyOnceWith('p1', 130);
   });
 
-  it('requires Queue.Start but not a live readback connection before submission', async () => {
+  it('allows tuning without queue:start or a live readback connection', async () => {
     mocks.allowed = false;
-    const view = mount();
-    await act(async () => {});
-    expect(speedInput()).toBeDisabled();
-    mocks.allowed = true;
-    view.update();
+    mount();
     await ready();
     connection(false);
     expect(speedInput()).toBeEnabled();
+    expect(flowInput()).toBeEnabled();
     expect(observed('speed')).toHaveTextContent('Unknown');
     await apply('130');
     expect(mocks.speed).toHaveBeenCalledExactlyOnceWith('p1', 130);

@@ -2829,19 +2829,43 @@ export interface ActiveJobCommandResult extends CommandResult {
   code: 'accepted';
 }
 
+/** A point on the build plate, in printer millimetres. */
+export interface PrintJobPointDto {
+  x: number;
+  y: number;
+}
+
 export interface PrintJobObjectDto {
   name: string;
   isExcluded: boolean;
   isCurrent: boolean;
+  /** Object centre on the plate, when the printer reports it. */
+  center?: PrintJobPointDto | null;
+  /** Object outline (3+ points), when the printer reports it. */
+  polygon?: PrintJobPointDto[] | null;
 }
 
-export interface PrintJobObjectListDto {
-  printerId: string;
+export type PrintJobPlateAreaSource = 'PrintableArea' | 'BuildVolume';
+
+/** Trusted plate outline; absent when the map must be fitted to the objects. */
+export interface PrintJobPlateAreaDto {
+  source: PrintJobPlateAreaSource;
+  polygon: PrintJobPointDto[];
+}
+
+export interface PrintObjectRun {
   jobName?: string | null;
-  objects: PrintJobObjectDto[];
+  runId?: string | null;
+  jobStartTime?: number | null;
 }
 
-export interface ExcludePrintJobObjectRequest {
+export interface PrintJobObjectListDto extends PrintObjectRun {
+  printerId: string;
+  objects: PrintJobObjectDto[];
+  printableArea?: PrintJobPlateAreaDto | null;
+}
+
+export interface ExcludePrintJobObjectRequest extends PrintObjectRun {
   name: string;
 }
 

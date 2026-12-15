@@ -636,21 +636,12 @@ struct PrinterDetailView: View {
         }
     }
 
-    private var canStartPrinterCommand: Bool {
-        guard authViewModel.isAuthenticated,
-              !authViewModel.snapshotActivationPending,
-              let user = authViewModel.currentUser,
-              user.isActive else {
-            return false
-        }
-        return user.permissions.contains("queue:start") || user.roles.contains("farm_admin")
-    }
-
     private func physicalFilamentCommandBlockedReason(load: Bool) -> String? {
-        guard canStartPrinterCommand else {
-            return "Requires Queue.Start permission."
-        }
-        return viewModel.physicalFilamentCommandBlockedReason(for: load ? .load : .unload)
+        PrinterControlsAccess.sessionBlockedReason(
+            authenticated: authViewModel.isAuthenticated,
+            ready: !authViewModel.snapshotActivationPending,
+            user: authViewModel.currentUser
+        ) ?? viewModel.physicalFilamentCommandBlockedReason(for: load ? .load : .unload)
     }
 
     private func physicalFilamentControls() -> some View {

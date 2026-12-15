@@ -368,11 +368,11 @@ describe.each<Surface>(["detail", "sidebar"])(
       expect(mockFlowFactor).not.toHaveBeenCalled();
     });
 
-    it('preserves Queue.Start authorization for runtime controls on this surface', () => {
+    it('enables supported runtime controls without queue:start on this surface', () => {
       allowed = false;
       render(<Controls surface={surface} factors overrides={{ state: 'Printing' }} />);
-      expect(screen.getByRole('slider', { name: 'Speed %' })).toBeDisabled();
-      expect(screen.getByRole('slider', { name: 'Flow %' })).toBeDisabled();
+      expect(screen.getByRole('slider', { name: 'Speed %' })).toBeEnabled();
+      expect(screen.getByRole('slider', { name: 'Flow %' })).toBeEnabled();
       expect(mockSpeedFactor).not.toHaveBeenCalled();
       expect(mockFlowFactor).not.toHaveBeenCalled();
     });
@@ -495,15 +495,15 @@ describe.each<Surface>(["detail", "sidebar"])(
       expect(mockExtrude).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['permission', 'capability', 'pending'])('locks coordinate fields without %s', gate => {
-      allowed = gate !== 'permission';
+    it.each(['capability', 'pending'])('locks coordinate fields for the %s gate', gate => {
       mockBlocked = gate === 'pending';
       render(<Controls surface={surface} movement={gate !== 'capability'} />);
       for (const input of screen.getAllByRole('spinbutton', { name: /absolute target/ })) expect(input).toBeDisabled();
       expect(mockExecute).not.toHaveBeenCalled();
     });
 
-    it('submits relative X alone on blur exactly once when XYZ are homed', async () => {
+    it('submits relative X alone on blur exactly once when XYZ are homed without queue:start', async () => {
+      allowed = false;
       mockExecute.mockResolvedValue({ success: true });
       render(<Controls surface={surface} />);
       expect(screen.getByLabelText('Z absolute target')).toBeEnabled();

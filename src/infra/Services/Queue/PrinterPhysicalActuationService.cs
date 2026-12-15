@@ -93,6 +93,22 @@ public sealed class PrinterPhysicalActuationService(
     private readonly ILogger<PrinterPhysicalActuationService> _logger = logger;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
+    // Lease reclamation and authorization are separate: settings, file operations
+    // and new commands must not inherit live-control access implicitly.
+    private static PrinterGroupAccessLevel RequiredAccess(string operation) =>
+        operation switch
+        {
+            "home" or "home_xy" or "home_z" or "move" or "move_to" or
+            "set_temperature" or "turn_off_heaters" or "set_fan_speed" or "set_sensor_value" or
+            "set_speed_factor" or "set_flow_factor" or "firmware_restart" or "disable_motors" or
+            "adjust_z_offset" or "exclude_object" or "extrude_filament" or
+            "filament_load" or "filament_unload" or "filament_change" or
+            "mmu_change_tool" or "mmu_select_tool" or "mmu_eject" or "mmu_load" or
+            "mmu_home" or "mmu_recover" or "mmu_qidibox_load" or "mmu_qidibox_unload" or
+            "mmu_qidibox_eject" or "mmu_afc_load" or "mmu_afc_unload" => PrinterGroupAccessLevel.View,
+            _ => PrinterGroupAccessLevel.Submit,
+        };
+
     /// <inheritdoc />
     public async Task<PrinterActuationResult> AcquireDirectAsync(
         Guid printerId,
@@ -103,7 +119,7 @@ public sealed class PrinterPhysicalActuationService(
         if (!await _resourceAuthorization.CanActorAccessPrinterAsync(
                 actorSubject,
                 printerId,
-                PrinterGroupAccessLevel.Submit,
+                RequiredAccess(operation),
                 ct))
         {
             await WriteDeniedAsync(
@@ -259,7 +275,7 @@ public sealed class PrinterPhysicalActuationService(
         if (!await _resourceAuthorization.CanActorAccessPrinterAsync(
                 actorSubject,
                 printerId,
-                PrinterGroupAccessLevel.Submit,
+                RequiredAccess(operation),
                 ct))
         {
             await WriteDeniedAsync(

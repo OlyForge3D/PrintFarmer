@@ -87,6 +87,13 @@ it reports which filaments must be reviewed individually. See the
 [filament deletion contract](./docs/API_REFERENCE.md#spoolman-filament-deletion)
 for confirmation, concurrency and partial-failure behavior.
 
+### Live printer access
+
+Anyone signed in can use [live controls](docs/PERMISSION_MODEL.md#live-printer-controls)
+on printers visible to them. On shared farms, use printer groups to restrict
+visibility. Read-only API keys stay read-only. Starting prints and saving
+settings, including Z offsets, keep their existing permissions.
+
 ### Active print controls
 
 Signed-in operators can pause, resume, cancel or stop a print on a visible
@@ -94,6 +101,17 @@ printer, including one marked Out of Service. These requests go directly to
 the backend, not through the queue. Acceptance does not prove the printer
 has stopped. If the outcome is unknown, check the printer before retrying.
 See [active print controls](./docs/API.md#active-print-controls).
+
+### Skip an object on a Moonraker print
+
+In Focus, the detailed card or the printer sidebar, choose **Skip object…**
+during a printing or paused job. Select the failed part on the plate or by
+name, then check the full name before confirming. The live marker follows
+the print head, not your selection. PrintFarmer cannot undo a skip.
+
+Files without outlines use dots for known centres or a list for names only.
+**Fitted to objects** means the map does not show the actual bed edge.
+See [print objects and live updates](docs/API.md#print-job-objects).
 
 ### Moonraker temperature and sensor controls
 

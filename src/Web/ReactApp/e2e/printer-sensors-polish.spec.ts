@@ -442,8 +442,15 @@ test('opened preset menu is bounded, viewport-safe and keyboard dismissible with
         height: node.getBoundingClientRect().height, paddingTop: getComputedStyle(node).paddingTop,
         paddingBottom: getComputedStyle(node).paddingBottom, font: getComputedStyle(node).fontSize,
       }));
-      expect(triggerStyle).toEqual({ height: 32, paddingTop: '0px', paddingBottom: '0px', font: '12px' });
-      expect(await scope.getByRole('button', { name: 'Cooldown' }).evaluate(node => node.getBoundingClientRect().height)).toBe(32);
+      const size = width < 768 ? 44 : 32;
+      expect(triggerStyle).toEqual({ height: size, paddingTop: '0px', paddingBottom: '0px', font: '12px' });
+      const cooldown = await scope.getByRole('button', { name: 'Cooldown' }).boundingBox();
+      expect(cooldown).toMatchObject({ height: size, width: size });
+      if (width < 768) {
+        const preset = await trigger.boundingBox();
+        if (!preset || !cooldown) throw new Error('Heater toolbar is not visible');
+        expect(preset.x - cooldown.x - cooldown.width).toBeGreaterThanOrEqual(8);
+      }
       await trigger.click();
       const menu = page.getByRole('menu', { name: 'Temperature presets' });
       await expect(menu).toBeVisible();
@@ -460,7 +467,12 @@ test('opened preset menu is bounded, viewport-safe and keyboard dismissible with
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(height - 8);
       expect(bounds.x).toBeGreaterThanOrEqual(8);
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(width - 8);
-      expect(bounds.itemHeights.every(value => value === 28)).toBe(true);
+      expect(bounds.itemHeights.every(value => value === (width < 768 ? 44 : 28))).toBe(true);
+      if (width < 768) {
+        const gaps = await menu.getByRole('menuitem').evaluateAll(items =>
+          items.slice(1).map((item, index) => item.getBoundingClientRect().top - items[index].getBoundingClientRect().bottom));
+        expect(Math.min(...gaps)).toBeGreaterThanOrEqual(8);
+      }
       await page.keyboard.press('End');
       await expect(menu.getByRole('menuitem', { name: /^Heater Bed Cooldown,/ })).toBeFocused();
       await page.keyboard.press('Home');
@@ -481,15 +493,17 @@ test('opened preset menu is bounded, viewport-safe and keyboard dismissible with
   await test.info().attach('opened-preset-geometry.json', { body: JSON.stringify(measurements, null, 2), contentType: 'application/json' });
 });
 
-test('reference and production numeric fields use compact app sizing without expanded hit areas', async ({ browser, baseURL }) => {
+test('reference and production heater and fan targets are compact on desktop and touch-sized on mobile', async ({ browser, baseURL }) => {
   const measurements: object[] = [];
-  for (const width of [1100, 360, 320]) {
+  for (const width of [1100, 390, 360, 320]) {
+    const fieldHeight = width < 768 ? 44 : 28;
+    const fieldGap = width < 768 ? 8 : 4;
     const context = await browser.newContext({ baseURL, viewport: { width, height: 1200 } });
     try {
       const page = await context.newPage();
       await page.route(url => /^https?:$/.test(url.protocol) && (url.pathname.startsWith('/api/') || !['localhost', '127.0.0.1'].includes(url.hostname)),
         route => route.fulfill({ status: 503, json: { message: 'Isolated fixture: hardware access blocked' } }));
-      await page.goto('/src/test/fixtures/printer-sensors.html?sidebar-online');
+      await page.goto('/src/test/fixtures/printer-sensors.html?sidebar-online&tuning');
       const input = page.getByRole('region', { name: 'card', exact: true }).getByRole('spinbutton', { name: 'Extruder target temperature' });
       await expect(input).toBeVisible();
       const production = await input.evaluate(node => ({
@@ -507,7 +521,30 @@ test('reference and production numeric fields use compact app sizing without exp
         const bed = await root.getByRole('spinbutton', { name: 'Heater Bed target temperature' }).boundingBox();
         if (!hotend || !bed) throw new Error(`${surface} stacked targets are not visible`);
         const gap = bed.y - hotend.y - hotend.height;
-        expect(gap).toBeCloseTo(4);
+        expect(gap).toBeCloseTo(fieldGap);
+        expect(hotend.height).toBe(fieldHeight);
+        expect(bed.height).toBe(fieldHeight);
+        const fan = root.getByTestId('sensor-fan');
+        const targets = await fan.locator('input, button[data-value-action]').evaluateAll(nodes =>
+          nodes.map(node => {
+            const { width, height, left, right, top, bottom } = node.getBoundingClientRect();
+            return { width, height, left, right, top, bottom };
+          }));
+        expect(targets).toHaveLength(5);
+        if (width < 768) {
+          for (const [index, rect] of targets.entries()) {
+            expect(Math.min(rect.width, rect.height)).toBeGreaterThanOrEqual(44);
+            for (const other of targets.slice(index + 1)) {
+              expect(Math.max(other.left - rect.right, rect.left - other.right,
+                other.top - rect.bottom, rect.top - other.bottom)).toBeGreaterThanOrEqual(8);
+            }
+          }
+        }
+        for (const label of ['Speed %', 'Flow %']) {
+          const slider = await root.getByRole('slider', { name: label, exact: true }).boundingBox();
+          expect(slider?.height).toBe(width < 768 ? 44 : 32);
+        }
+        await expect.poll(() => root.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
         gaps.push({ surface, gap });
       }
       const area = input.locator('..');
@@ -526,22 +563,22 @@ test('reference and production numeric fields use compact app sizing without exp
         font: getComputedStyle(node.querySelector('input')!).fontSize,
         padding: getComputedStyle(node.querySelector('input')!).paddingTop,
       }));
-      expect(production.visible).toBe(28);
+      expect(production.visible).toBe(fieldHeight);
       expect(reference.visible).toBe(production.visible);
-      expect(production.field).toBe(28);
-      expect(reference.field).toBe(28);
+      expect(production.field).toBe(fieldHeight);
+      expect(reference.field).toBe(fieldHeight);
       expect(production.paddingLeft).toBe('2px');
       expect(production.paddingRight).toBe('20px');
       expect(production.font).toBe('12px');
       expect(reference.font).toBe(production.font);
       expect(production.padding).toBe('0px');
       expect(reference.padding).toBe(production.padding);
-      expect(await page.locator('.number-field').evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().height === 28))).toBe(true);
+      expect(await page.locator('.number-field').evaluateAll((nodes, size) => nodes.every(node => node.getBoundingClientRect().height === size), fieldHeight)).toBe(true);
       const referenceGap = await page.locator('.number-field').evaluateAll(nodes => {
         const first = nodes[0].getBoundingClientRect();
         return nodes[1].getBoundingClientRect().top - first.bottom;
       });
-      expect(referenceGap).toBeCloseTo(4);
+      expect(referenceGap).toBeCloseTo(fieldGap);
       const referenceInput = page.locator('input[type="number"]').first();
       const referenceArea = referenceInput.locator('xpath=ancestor::label');
       await referenceArea.scrollIntoViewIfNeeded();
@@ -702,7 +739,8 @@ test('sensor controls fit card and sidebar widths on desktop and mobile without 
   await expect(page.getByText('Primary Nozzle', { exact: true })).toHaveCount(0);
   await expect(card.getByRole('spinbutton', { name: 'Set Part Cooling Speed' })).toBeEnabled();
   await expect(sidebar.getByRole('spinbutton', { name: 'Set Part Cooling Speed' })).toBeDisabled();
-  await expect(card.getByRole('spinbutton', { name: 'Set Controller Fan Speed' })).toBeDisabled();
+  await expect(card.getByTestId('sensor-controller')).toContainText('Unavailable');
+  await expect(card.getByRole('spinbutton', { name: 'Set Controller Fan Speed' })).toBeEnabled();
   await expect(card.getByRole('spinbutton', { name: 'X absolute target' })).toBeEnabled();
   await expect(card.getByRole('spinbutton', { name: 'Z absolute target' })).toBeEnabled();
   await expect(sidebar.getByRole('spinbutton', { name: 'X absolute target' })).toBeDisabled();
@@ -734,7 +772,7 @@ test('sensor controls fit card and sidebar widths on desktop and mobile without 
     expect(undersized).toEqual([]);
     const numericHeights = await card.locator('[data-value-field] input[type="number"]').evaluateAll(elements =>
       elements.map(element => element.getBoundingClientRect().height));
-    expect(numericHeights.every(height => height === 28)).toBe(true);
+    expect(numericHeights.every(height => height === (width < 768 ? 44 : 28))).toBe(true);
     const clippedCells = await card.locator('table td').evaluateAll(cells =>
       cells.filter(cell => cell.scrollWidth > cell.clientWidth + 1).map(cell => cell.textContent));
     expect(clippedCells).toEqual([]);
