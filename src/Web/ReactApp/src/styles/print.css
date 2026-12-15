@@ -66,6 +66,7 @@
     --pf-series-t2: #0f766e;
     --pf-series-t3: #4d7c0f;
     --pf-series-chamber: #7e22ce;
+    --pf-series-bed: var(--pf-info);
 
     --pf-status-online-bg: #f0fdf4;
     --pf-status-online-text: #14532d;
