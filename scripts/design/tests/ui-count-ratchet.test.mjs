@@ -153,10 +153,17 @@ test('committed repository baseline and allowance match their pinned tooling', (
   assert.equal(result.status, 'pass');
   assert.equal(result.baselineSha256, policy.baselineSha256);
 
-  // development is squash-merged: a pin introduced on a PR branch is orphaned after merge,
-  // so on PRs into development the pin must already be on the base branch.
-  if (process.env.GITHUB_BASE_REF === 'development') {
-    const base = git(['rev-parse', '--verify', 'refs/remotes/origin/development^{commit}']).trim();
+  // development is squash-merged: a pin introduced on a PR branch is orphaned after merge, so
+  // PRs into development require the pin already on the base branch, and development pushes
+  // require it in their own history. This required CI test step (ci.yml "Test automatic design
+  // gate integration") is the enforcement point; the dormant ui-count-ratchet.yml CLI path and
+  // squash promotions to main deliberately do not pass provenanceBase.
+  const provenanceBase = process.env.GITHUB_BASE_REF === 'development'
+    ? 'refs/remotes/origin/development'
+    : process.env.GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_REF === 'refs/heads/development'
+      ? head : undefined;
+  if (provenanceBase) {
+    const base = git(['rev-parse', '--verify', `${provenanceBase}^{commit}`]).trim();
     assert.doesNotThrow(() => assertReachableProvenance(root, baseline, base),
       'baseline inspectedCommit must already be on development (refresh it after the PR merges)');
   }
