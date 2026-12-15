@@ -15,7 +15,6 @@ using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PrintQueue;
-using Farm.Infrastructure.PrinterCalibration;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Repositories.UnitOfWork;
@@ -27,7 +26,6 @@ using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
-using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Settings;
 using Farm.Infrastructure.Telemetry;
@@ -35,21 +33,17 @@ using Farm.Infrastructure.Tests.Dispatch;
 using Farm.Modules.PrintQueue.Controllers;
 using Farm.Modules.PrintQueue.Controllers.Requests;
 using Farm.Modules.PrintQueue.Services.PrintQueue;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Dispatch;
 
@@ -1338,6 +1332,156 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "DbHeavy")]
+    public async Task OperatorAbort_DisconnectOrFailedBookkeepingAfterSend_ReturnsNamedUnknownWithoutReplay(bool disconnect)
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: true);
+        DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        (await claims.RecordBackendAcceptedAsync(claim.Attempt!.Id, "exact-print")).Should().BeTrue();
+        string printerName = await db.Printers.Where(p => p.Id == fixture.PrinterId).Select(p => p.Name).SingleAsync();
+        using var request = new CancellationTokenSource();
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                if (disconnect)
+                {
+                    request.Cancel();
+                }
+            })
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+        var allocator = new Mock<IDbOutboxSequenceAllocator>();
+        allocator.Setup(a => a.AllocateAsync(It.IsAny<AppDbContext>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DbUpdateException("Bookkeeping unavailable"));
+        JobQueueController controller = CreateJobQueueController(
+            CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+            controls: CreateOperatorControls(fixture.PrinterId, printers.Object, new ManualTimeProvider(),
+                disconnect ? null : allocator.Object));
+        controller.HttpContext.RequestAborted = request.Token;
+
+        ObjectResult response = (await controller.AbortPrintAsync(fixture.JobId)).Should().BeAssignableTo<ObjectResult>().Subject;
+
+        response.StatusCode.Should().Be(503);
+        ReadResponseProperty(response, "status").Should().Be("unknown");
+        ReadResponseProperty(response, "message").Should().Contain(printerName).And.Contain("abort");
+        printers.Verify(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+        if (!disconnect)
+        {
+            allocator.Verify(a => a.AllocateAsync(It.IsAny<AppDbContext>(), It.IsAny<CancellationToken>()), Times.Once);
+            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Printing);
+        }
+    }
+
+    [Theory]
+    [InlineData(BackendControlOperation.Cancel, false, false)]
+    [InlineData(BackendControlOperation.Cancel, true, false)]
+    [InlineData(BackendControlOperation.Abort, true, false)]
+    [InlineData(BackendControlOperation.Cancel, true, true)]
+    [InlineData(BackendControlOperation.Abort, true, true)]
+    [InlineData(BackendControlOperation.Cancel, true, true, true)]
+    [Trait("Category", "DbHeavy")]
+    public async Task OperatorCancel_UnsettledStart_ReconcilesFromExactHistoryWithoutAnotherSend(
+        BackendControlOperation operation, bool accepted, bool settlesDuringControl, bool startsDuringControl = false)
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: true);
+        DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        Guid attemptId = claim.Attempt!.Id;
+        if (!startsDuringControl)
+        {
+            (await claims.RecordBackendCallStartedAsync(attemptId)).Should().BeTrue();
+        }
+
+        var clock = new ManualTimeProvider();
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, operation, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                if (startsDuringControl)
+                {
+                    (await claims.RecordBackendCallStartedAsync(attemptId)).Should().BeTrue();
+                }
+
+                if (settlesDuringControl)
+                {
+                    (await claims.RecordBackendAcceptedAsync(attemptId, "exact-print")).Should().BeTrue();
+                }
+
+                return accepted ? BackendControlOutcome.Accepted() : BackendControlOutcome.Unknown("Connection lost");
+            });
+        string printerState = "printing";
+        printers.Setup(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new PrinterStatusDto(fixture.PrinterId, true, printerState));
+        printers.Setup(p => p.GetHistoryJobAsync(fixture.PrinterId, "exact-print", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HistoryJob { JobId = "exact-print", Status = "cancelled" });
+        JobQueueController controller = CreateJobQueueController(
+            CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+            controls: CreateOperatorControls(fixture.PrinterId, printers.Object, clock));
+
+        IActionResult result = operation == BackendControlOperation.Abort
+            ? await controller.AbortPrintAsync(fixture.JobId)
+            : await controller.CancelJobAsync(fixture.JobId);
+        ObjectResult response = result.Should().BeAssignableTo<ObjectResult>().Subject;
+        response.StatusCode.Should().Be(accepted ? 200 : 503);
+        ReadResponseProperty(response, "status").Should().Be(accepted ? "accepted" : "unknown");
+        ReadResponseProperty(response, "warningCode").Should().Be(accepted ? "start_in_progress" : null);
+        if (accepted)
+        {
+            string name = await db.Printers.Where(p => p.Id == fixture.PrinterId).Select(p => p.Name).SingleAsync();
+            ReadResponseProperty(response, "message").Should().Be(
+                $"{name} accepted {operation}, but a print may still start. Check the printer.");
+        }
+
+        printers.Verify(p => p.ExecuteControlAsync(fixture.PrinterId, operation, It.IsAny<CancellationToken>()), Times.Once);
+        await using ServiceProvider provider = new ServiceCollection()
+            .AddDbContext<AppDbContext>(options => options.UseSqlite(_connectionString))
+            .AddScoped<IDbOutboxSequenceAllocator, DbOutboxSequenceAllocator>()
+            .AddSingleton(printers.Object)
+            .BuildServiceProvider();
+        var consumer = new BackendControlCommandConsumerService(
+            provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackendControlCommandConsumerService>.Instance, clock);
+        clock.Advance(TimeSpan.FromMinutes(6));
+        if (!settlesDuringControl)
+        {
+            await consumer.RecoverStaleLeasesAsync(default);
+            (await db.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == fixture.PrinterId))
+                .PhysicalControlCommandId.Should().Be(attemptId);
+            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Starting);
+            printers.Verify(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()), Times.Never);
+            (await claims.RecordBackendAcceptedAsync(attemptId, "exact-print")).Should().BeTrue();
+        }
+
+        await consumer.ProcessPendingAsync(default);
+        await consumer.RecoverStaleLeasesAsync(default);
+        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Printing);
+        (await db.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == fixture.PrinterId))
+            .ActiveDispatchAttemptId.Should().Be(attemptId);
+        printers.Verify(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()), Times.Once);
+        printers.Verify(p => p.GetHistoryJobAsync(fixture.PrinterId, "exact-print", It.IsAny<CancellationToken>()), Times.Never);
+
+        printerState = "idle";
+        clock.Advance(TimeSpan.FromMinutes(6));
+        await consumer.RecoverStaleLeasesAsync(default);
+        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(
+            operation == BackendControlOperation.Abort ? PrintJobStatus.Queued : PrintJobStatus.Cancelled);
+        (await db.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == fixture.PrinterId))
+            .ActiveDispatchAttemptId.Should().BeNull();
+        (await db.QueueDispatchOutbox.SingleAsync(c => c.EventType == BackendControlCommandConsumerService.ObservationEventType))
+            .Status.Should().Be(QueueOutboxEventStatus.Published);
+        printers.Verify(p => p.ExecuteControlAsync(fixture.PrinterId, operation, It.IsAny<CancellationToken>()), Times.Once);
+        printers.Verify(p => p.GetHistoryJobAsync(fixture.PrinterId, "exact-print", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Fact]
     [Trait("Category", "DbHeavy")]
     public async Task Cancel_DurableConsumer_BackendAcceptedTransitionsAndReleasesLeaseAtomically()
@@ -1539,7 +1683,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 command => command.Id == laterCommandId);
         terminalCommand.Status.Should().Be(QueueOutboxEventStatus.DeadLettered);
         terminalCommand.FailureCode.Should().Be(
-            "manual_control_reconciliation_required");
+            BackendControlCommandConsumerService.BarrierTimeoutFailureCode);
         laterCommand.Status.Should().Be(QueueOutboxEventStatus.DeadLettered);
         laterCommand.FailureCode.Should().Be("invalid_control_command");
         QueueDispatchOutbox rejectionEvent =
@@ -1637,7 +1781,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                     provider.GetRequiredService<IServiceScopeFactory>(),
                     NullLogger<BackendControlCommandConsumerService>.Instance);
 
-                async Task<IActionResult> EnqueueCancellationAsync()
+                async Task EnqueueLegacyCancellationAsync()
                 {
                     await using AppDbContext cancelContext = CreateContext();
                     PrintJob current = await cancelContext.PrintJobs.SingleAsync(
@@ -1646,13 +1790,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                         cancelContext,
                         printers.Object,
                         storage.Object);
-                    JobQueueController controller = CreateJobQueueController(
-                        management,
-                        Mock.Of<IBedClearAcknowledgementService>(),
-                        cancelContext);
-                    controller.Request.Headers.IfMatch =
-                        $"\"{Convert.ToBase64String(current.RowVersion!)}\"";
-                    return await controller.CancelJobAsync(fixture.JobId);
+                    await SeedLegacyControlAsync(management, current);
                 }
 
                 if (startOwnsBarrierFirst)
@@ -1661,8 +1799,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                         CancellationToken.None);
                     await backendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-                    IActionResult cancel = await EnqueueCancellationAsync();
-                    cancel.Should().BeOfType<AcceptedResult>();
+                    await EnqueueLegacyCancellationAsync();
 
                     await controlConsumer.ProcessPendingAsync(CancellationToken.None);
                     await using (AppDbContext pendingVerify = CreateContext())
@@ -1692,8 +1829,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 }
                 else
                 {
-                    IActionResult cancel = await EnqueueCancellationAsync();
-                    cancel.Should().BeOfType<AcceptedResult>();
+                    await EnqueueLegacyCancellationAsync();
                     await using (AppDbContext barrierVerify = CreateContext())
                     {
                         QueueDispatchOutbox cancellation =
@@ -1779,16 +1915,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 cancelContext,
                 printers.Object,
                 storage.Object);
-            JobQueueController controller = CreateJobQueueController(
-                management,
-                Mock.Of<IBedClearAcknowledgementService>(),
-                cancelContext);
-            controller.Request.Headers.IfMatch =
-                $"\"{Convert.ToBase64String(current.RowVersion!)}\"";
-
-            IActionResult result = await controller.CancelJobAsync(fixture.JobId);
-
-            result.Should().BeOfType<AcceptedResult>();
+            await SeedLegacyControlAsync(management, current);
         }
 
         await RunReconciliationAsync(printers.Object);
@@ -1838,18 +1965,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 controlContext,
                 printers.Object,
                 storage.Object);
-            JobQueueController controller = CreateJobQueueController(
-                management,
-                Mock.Of<IBedClearAcknowledgementService>(),
-                controlContext);
-            controller.Request.Headers.IfMatch =
-                $"\"{Convert.ToBase64String(current.RowVersion!)}\"";
-
-            IActionResult result = abort
-                ? await controller.AbortPrintAsync(fixture.JobId)
-                : await controller.CancelJobAsync(fixture.JobId);
-
-            result.Should().BeOfType<AcceptedResult>();
+            await SeedLegacyControlAsync(management, current, abort);
         }
 
         Mock<IPrintersService> historyProbe = CreateQuiescentHistoryProbe(
@@ -1959,18 +2075,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 controlContext,
                 printers.Object,
                 storage.Object);
-            JobQueueController controller = CreateJobQueueController(
-                management,
-                Mock.Of<IBedClearAcknowledgementService>(),
-                controlContext);
-            controller.Request.Headers.IfMatch =
-                $"\"{Convert.ToBase64String(current.RowVersion!)}\"";
-
-            IActionResult result = abort
-                ? await controller.AbortPrintAsync(fixture.JobId)
-                : await controller.CancelJobAsync(fixture.JobId);
-
-            result.Should().BeOfType<AcceptedResult>();
+            await SeedLegacyControlAsync(management, current, abort);
         }
 
         await using (AppDbContext enqueueVerify = CreateContext())
@@ -2072,17 +2177,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         {
             PrintJob current = await controlContext.PrintJobs.SingleAsync(
                 candidate => candidate.Id == fixture.JobId);
-            JobQueueController controller = CreateJobQueueController(
-                CreateManagementService(
-                    controlContext,
-                    printers.Object,
-                    storage.Object),
-                Mock.Of<IBedClearAcknowledgementService>(),
-                controlContext);
-            controller.Request.Headers.IfMatch =
-                $"\"{Convert.ToBase64String(current.RowVersion!)}\"";
-            (await controller.CancelJobAsync(fixture.JobId))
-                .Should().BeOfType<AcceptedResult>();
+            await SeedLegacyControlAsync(CreateManagementService(controlContext, printers.Object, storage.Object), current);
         }
 
         await using AppDbContext failureContext = CreateContext();
@@ -2188,20 +2283,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         {
             PrintJob current = await controlContext.PrintJobs.SingleAsync(
                 candidate => candidate.Id == fixture.JobId);
-            JobQueueController controller = CreateJobQueueController(
-                CreateManagementService(
-                    controlContext,
-                    printers.Object,
-                    storage.Object),
-                Mock.Of<IBedClearAcknowledgementService>(),
-                controlContext);
-            controller.Request.Headers.IfMatch =
-                $"\"{Convert.ToBase64String(current.RowVersion!)}\"";
-
-            IActionResult result =
-                await controller.CancelJobAsync(fixture.JobId);
-
-            result.Should().BeOfType<AcceptedResult>();
+            await SeedLegacyControlAsync(CreateManagementService(controlContext, printers.Object, storage.Object), current);
         }
 
         (await release).Should().BeTrue();
@@ -2575,6 +2657,202 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             fixture.PrinterId,
             BackendControlOperation.Cancel,
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task Cancel_IndeterminateStart_RequiresOperatorRecoveryThenCancels()
+    {
+        Fixture fixture;
+        Guid attemptId;
+        string printerName;
+        await using (AppDbContext seed = CreateContext())
+        {
+            fixture = await SeedCalibrationAsync(seed, withAck: true);
+            DispatchClaimResult claim = await CreateClaim(
+                    seed,
+                    DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
+                .AcquireClaimAsync(new DispatchClaimRequest(
+                    fixture.JobId,
+                    fixture.PrinterId,
+                    "operator-1",
+                    "Manual",
+                    fixture.AckKey,
+                    null,
+                    null));
+            claim.Success.Should().BeTrue(claim.ErrorDetail);
+            attemptId = claim.Attempt!.Id;
+            QueueDispatchAttempt attempt = await seed.QueueDispatchAttempts.SingleAsync(
+                candidate => candidate.Id == attemptId);
+            attempt.Outcome = DispatchAttemptOutcome.Unknown;
+            attempt.RequiresReconciliation = true;
+            attempt.BackendCallPhase = DispatchBackendCallPhase.AwaitingReconciliation;
+            attempt.BackendSenderSettledAtUtc = DateTime.UtcNow;
+            await seed.SaveChangesAsync();
+            printerName = await seed.Printers
+                .Where(printer => printer.Id == fixture.PrinterId)
+                .Select(printer => printer.Name)
+                .SingleAsync();
+        }
+
+        await using (AppDbContext cancelContext = CreateContext())
+        {
+            PrintJob job = await cancelContext.PrintJobs.SingleAsync(
+                candidate => candidate.Id == fixture.JobId);
+            Func<Task> cancel = async () => await CreateManagementService(cancelContext)
+                .CancelJobAsync(
+                    fixture.JobId.ToString(),
+                    "operator-1",
+                    Convert.ToBase64String(job.RowVersion!));
+            QueueDispatchReconciliationRequiredException error =
+                (await cancel.Should().ThrowAsync<QueueDispatchReconciliationRequiredException>(
+                    "a cancel queued behind an indeterminate start barrier can never run"))
+                .Which;
+            error.JobId.Should().Be(fixture.JobId);
+            error.PrinterId.Should().Be(fixture.PrinterId);
+            error.PrinterName.Should().Be(printerName);
+            error.DispatchAttemptId.Should().Be(attemptId);
+        }
+
+        await using (AppDbContext noCommand = CreateContext())
+        {
+            (await noCommand.QueueDispatchOutbox.AnyAsync(
+                    command => command.EventType == BackendControlCommandConsumerService.EventType))
+                .Should().BeFalse("the rejected cancel must not persist a doomed control command");
+        }
+
+        await using (AppDbContext recoverContext = CreateContext())
+        {
+            PrinterDispatchState state = await recoverContext.PrinterDispatchStates
+                .AsNoTracking()
+                .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId);
+            QueueDispatchAttempt attempt = await recoverContext.QueueDispatchAttempts
+                .AsNoTracking()
+                .SingleAsync(candidate => candidate.Id == attemptId);
+            DispatchRecoveryResult recovered = await new DispatchRecoveryService(
+                    recoverContext,
+                    new DbOutboxSequenceAllocator(),
+                    Options.Create(new DispatchEscalationOptions()),
+                    TimeProvider.System,
+                    NullLogger<DispatchRecoveryService>.Instance)
+                .RecoverAsync(
+                    fixture.PrinterId,
+                    "operator-1",
+                    state.Revision,
+                    RevisionETag.EncodeQuoted(state.Revision),
+                    "recover-then-cancel",
+                    new DispatchRecoveryRequest
+                    {
+                        DispatchAttemptId = attemptId,
+                        ClaimRevision = attempt.Revision,
+                        PhysicalCheckConfirmed = true,
+                        SenderIsolationConfirmed = false,
+                    },
+                    null,
+                    CancellationToken.None);
+            recovered.StatusCode.Should().Be(StatusCodes.Status200OK, recovered.BodyJson);
+        }
+
+        await using (AppDbContext finalCancel = CreateContext())
+        {
+            PrintJob job = await finalCancel.PrintJobs.SingleAsync(
+                candidate => candidate.Id == fixture.JobId);
+            job.Status.Should().Be(PrintJobStatus.Queued);
+            await CreateManagementService(finalCancel).CancelJobAsync(
+                fixture.JobId.ToString(),
+                "operator-1",
+                Convert.ToBase64String(job.RowVersion!));
+        }
+
+        await using AppDbContext verify = CreateContext();
+        (await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
+            .Status.Should().Be(PrintJobStatus.Cancelled);
+        (await verify.QueueDispatchOutbox.AnyAsync(
+                command => command.EventType == BackendControlCommandConsumerService.EventType))
+            .Should().BeFalse("cancelling a released, queued job needs no hardware command");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "DbHeavy")]
+    public async Task Cancel_AfterDeadLetteredControl_OnlyHardwareUnknownBlocksReissue(
+        bool barrierTimeout)
+    {
+        Fixture fixture;
+        Guid attemptId;
+        Guid deadLetterId = Guid.NewGuid();
+        await using (AppDbContext seed = CreateContext())
+        {
+            fixture = await SeedCalibrationAsync(seed, withAck: true);
+            DispatchClaimService claimService = CreateClaim(
+                seed,
+                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+            DispatchClaimResult claim = await claimService.AcquireClaimAsync(
+                new DispatchClaimRequest(
+                    fixture.JobId,
+                    fixture.PrinterId,
+                    "operator-1",
+                    "Manual",
+                    fixture.AckKey,
+                    null,
+                    null));
+            claim.Success.Should().BeTrue(claim.ErrorDetail);
+            attemptId = claim.Attempt!.Id;
+            await claimService.RecordBackendAcceptedAsync(
+                attemptId,
+                claim.Attempt.BackendFileName);
+            await using var transaction = await seed.Database.BeginTransactionAsync();
+            seed.QueueDispatchOutbox.Add(new QueueDispatchOutbox
+            {
+                Id = deadLetterId,
+                Sequence = await new DbOutboxSequenceAllocator().AllocateAsync(seed),
+                AggregateType = nameof(PrintJob),
+                AggregateId = fixture.JobId,
+                PrinterId = fixture.PrinterId,
+                AttemptId = attemptId,
+                EventType = BackendControlCommandConsumerService.EventType,
+                SchemaVersion = "1",
+                PayloadJson = "{}",
+                Status = QueueOutboxEventStatus.DeadLettered,
+                FailureCode = barrierTimeout
+                    ? BackendControlCommandConsumerService.BarrierTimeoutFailureCode
+                    : "manual_control_reconciliation_required",
+                CreatedAtUtc = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+
+        await using (AppDbContext cancelContext = CreateContext())
+        {
+            PrintJob job = await cancelContext.PrintJobs.SingleAsync(
+                candidate => candidate.Id == fixture.JobId);
+            Func<Task> cancel = async () => await CreateManagementService(cancelContext)
+                .CancelJobAsync(
+                    fixture.JobId.ToString(),
+                    "operator-1",
+                    Convert.ToBase64String(job.RowVersion!));
+            if (barrierTimeout)
+            {
+                await cancel.Should().NotThrowAsync(
+                    "a command that timed out behind the start barrier never reached hardware");
+            }
+            else
+            {
+                (await cancel.Should().ThrowAsync<QueueSemanticConflictException>(
+                        "an unresolved hardware command must never be sent again blindly"))
+                    .Which.Should().NotBeOfType<QueueDispatchReconciliationRequiredException>();
+            }
+        }
+
+        await using AppDbContext verify = CreateContext();
+        (await verify.QueueDispatchOutbox.CountAsync(command =>
+                command.EventType == BackendControlCommandConsumerService.EventType &&
+                command.AttemptId == attemptId &&
+                command.Id != deadLetterId &&
+                command.Status == QueueOutboxEventStatus.Pending))
+            .Should().Be(barrierTimeout ? 1 : 0);
     }
 
     [Fact]
@@ -3033,7 +3311,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             (await verify.BedClearCommandRecords.SingleAsync()).Id);
         evaluation.PrinterId.Should().Be(fixture.PrinterId);
         evaluation.PrintJobId.Should().Be(fixture.JobId);
-        evaluation.State.Should().Be(BedClearEvaluationState.Pending);
+        // The fixture printer has no linked camera, so the confirmation is recorded without capture.
+        evaluation.State.Should().Be(BedClearEvaluationState.Complete);
+        evaluation.ReasonCode.Should().Be(BedClearEvaluationReasons.NoCameraAttached);
         evaluation.Verdict.Should().Be(BedClearDetectorVerdict.Unknown);
         evaluation.Score.Should().BeNull();
         evaluation.IsActiveReference.Should().BeFalse();
@@ -5300,7 +5580,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 fixture.PrinterId,
                 IsOnline: outcome != "unknown",
                 State: outcome == "active" ? "printing" : "idle",
-                FileName: "clock.gcode"));
+                FileName: "clock.gcode")
+            {
+                ObservationStartedAtUtc = now,
+                ActiveJobElapsedSeconds = outcome == "active" ? TimeSpan.FromMinutes(5).TotalSeconds : null,
+            });
         if (outcome is "completed" or "failed" or "cancelled")
         {
             printers.Setup(value => value.ProbeHistoryJobAsync(
@@ -5358,6 +5642,107 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             (await verify.QueueDispatchOutbox.SingleAsync(value => value.Id == controlCommandId))
                 .CompletedAtUtc.Should().Be(now);
         }
+    }
+
+    [Theory]
+    [InlineData("idle", "cancel")]
+    [InlineData("finished", "abort")]
+    [InlineData("printing", "cancel")]
+    [Trait("Category", "DbHeavy")]
+    public async Task Reconciler_UnsettledStart_ExposesRecoveryWithoutReplayingHardware(
+        string reconnectedState, string operation)
+    {
+        Fixture fixture;
+        Guid attemptId;
+        var clock = new ManualTimeProvider();
+        DateTime now = clock.GetUtcNow().UtcDateTime;
+        await using (AppDbContext seed = CreateContext())
+        {
+            fixture = await SeedCalibrationAsync(seed, withAck: true, backend: PrinterBackend.PrusaLink);
+            DispatchClaimService claims = CreateClaim(seed, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+            DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+            claim.Success.Should().BeTrue(claim.ErrorDetail);
+            attemptId = claim.Attempt!.Id;
+            (await claims.RecordBackendCallStartedAsync(attemptId)).Should().BeTrue();
+            claim.Attempt.ClaimedAtUtc = now.AddHours(-22);
+            claim.Attempt.BackendCallStartedAtUtc = now.AddMinutes(-10);
+            await seed.SaveChangesAsync();
+        }
+
+        var printers = new Mock<IPrintersService>();
+        printers.SetupSequence(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrinterStatusDto(fixture.PrinterId, false, null))
+            .ReturnsAsync(new PrinterStatusDto(fixture.PrinterId, true, reconnectedState, FileName: "unrelated.bgcode"));
+        await RunReconciliationAsync(printers.Object, clock);
+        await using (AppDbContext fresh = CreateContext())
+        {
+            (await fresh.QueueDispatchAttempts.FindAsync(attemptId))!.Outcome.Should().Be(DispatchAttemptOutcome.InProgress,
+                "the deadline is measured from backend I/O, not claim acquisition");
+        }
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        await using (AppDbContext beforeScan = CreateContext())
+        {
+            PrintJob reviewed = await beforeScan.PrintJobs.SingleAsync(j => j.Id == fixture.JobId);
+            await SeedLegacyControlAsync(CreateManagementService(beforeScan), reviewed, operation == "abort");
+        }
+
+        await RunReconciliationAsync(printers.Object, clock);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await RunReconciliationAsync(printers.Object, clock);
+        await using AppDbContext db = CreateContext();
+        QueueDispatchAttempt attempt = await db.QueueDispatchAttempts.SingleAsync(a => a.Id == attemptId);
+        attempt.Outcome.Should().Be(DispatchAttemptOutcome.Unknown);
+        attempt.RequiresReconciliation.Should().BeTrue();
+        attempt.BackendCallPhase.Should().Be(DispatchBackendCallPhase.AwaitingReconciliation);
+        attempt.BackendSenderSettledAtUtc.Should().BeNull();
+        attempt.BackendAcceptedAtUtc.Should().BeNull();
+        PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync(s => s.PrinterId == fixture.PrinterId);
+        state.ActiveDispatchAttemptId.Should().Be(attemptId);
+        state.PhysicalControlCommandId.Should().Be(attemptId);
+        state.PhysicalControlRequiresReconciliation.Should().BeTrue();
+        PrintJob job = await db.PrintJobs.SingleAsync(j => j.Id == fixture.JobId);
+        job.Status.Should().Be(PrintJobStatus.Starting);
+        BackendControlOperation control = operation == "abort" ? BackendControlOperation.Abort : BackendControlOperation.Cancel;
+        printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, control, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Rejected("unsupported", "Backend does not support this operation."));
+        JobQueueController afterScan = CreateJobQueueController(CreateManagementService(db),
+            Mock.Of<IBedClearAcknowledgementService>(), db, controls: CreateOperatorControls(fixture.PrinterId, printers.Object, clock));
+        IActionResult refusal = operation == "abort"
+            ? await afterScan.AbortPrintAsync(fixture.JobId)
+            : await afterScan.CancelJobAsync(fixture.JobId);
+        refusal.Should().BeAssignableTo<ObjectResult>().Subject.StatusCode.Should().Be(502);
+        printers.Verify(p => p.ExecuteControlAsync(fixture.PrinterId, control, It.IsAny<CancellationToken>()), Times.Once);
+        (await db.QueueDispatchOutbox.CountAsync(c => c.EventType == BackendControlCommandConsumerService.EventType))
+            .Should().Be(1, "the fresh action must not enqueue another command");
+        printers.Verify(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()), Times.Exactly(2));
+
+        var recovery = new DispatchRecoveryService(db, new DbOutboxSequenceAllocator(),
+            Options.Create(new DispatchEscalationOptions()), clock, NullLogger<DispatchRecoveryService>.Instance);
+        var request = new DispatchRecoveryRequest
+        {
+            DispatchAttemptId = attemptId,
+            ClaimRevision = attempt.Revision,
+            PhysicalCheckConfirmed = true,
+        };
+        DispatchRecoveryResult denied = await recovery.RecoverAsync(fixture.PrinterId, "operator-1", state.Revision,
+            RevisionETag.EncodeQuoted(state.Revision), "not-isolated", request, null, CancellationToken.None);
+        denied.StatusCode.Should().Be(409);
+        denied.BodyJson.Should().Contain("rejected_sender_isolation_required");
+        request.SenderIsolationConfirmed = true;
+        DispatchRecoveryResult recovered = await recovery.RecoverAsync(fixture.PrinterId, "operator-1", state.Revision,
+            RevisionETag.EncodeQuoted(state.Revision), "confirmed-isolated", request, null, CancellationToken.None);
+        recovered.StatusCode.Should().Be(200, recovered.BodyJson);
+        await using AppDbContext verify = CreateContext();
+        PrinterDispatchState released = await verify.PrinterDispatchStates.SingleAsync(s => s.PrinterId == fixture.PrinterId);
+        released.ActiveDispatchAttemptId.Should().BeNull();
+        released.PhysicalControlCommandId.Should().BeNull();
+        released.AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
+        released.BedPreConfirmed.Should().BeFalse();
+        (await verify.PrintJobs.SingleAsync(j => j.Id == fixture.JobId)).BlockedReasonCode.Should().Be(JobBlockedReasonCode.OperatorRecoveryRequired);
+        (await verify.QueueDispatchOutbox.SingleAsync(c => c.EventType == BackendControlCommandConsumerService.EventType))
+            .Status.Should().Be(QueueOutboxEventStatus.DeadLettered);
     }
 
     [Fact]
@@ -6891,6 +7276,63 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         state.ActiveDispatchAttemptId.Should().Be(newerAttemptId);
     }
 
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData(DispatchAttemptOutcome.Unknown, false, false)]
+    [InlineData(DispatchAttemptOutcome.Unknown, true, false)]
+    [InlineData(DispatchAttemptOutcome.InProgress, false, false)]
+    [InlineData(DispatchAttemptOutcome.InProgress, true, false)]
+    [InlineData(DispatchAttemptOutcome.Accepted, false, true)]
+    public async Task TerminalCallback_SameFileNameOnly_CreditsOnlyConfirmedAttempt(
+        DispatchAttemptOutcome outcome,
+        bool withAttemptId,
+        bool expectedCompleted)
+    {
+        await using AppDbContext context = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(context, withAck: true);
+        DispatchClaimResult claim = await CreateClaim(
+                context,
+                DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId))
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "Manual",
+                fixture.AckKey,
+                null,
+                null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        context.ChangeTracker.Clear();
+        QueueDispatchAttempt attempt = await context.QueueDispatchAttempts.SingleAsync(
+            candidate => candidate.Id == claim.Attempt!.Id);
+        attempt.Outcome = outcome;
+        await context.SaveChangesAsync();
+
+        // Dispatch file names are reused across attempts, so a name-only callback may belong to
+        // an earlier same-name print; it must not settle an attempt whose start is unconfirmed.
+        bool completed = await CreateCompletionService(context)
+            .MarkCurrentJobAsCompletedAsync(
+                fixture.PrinterId,
+                "complete",
+                new PrinterTerminalObservation(attempt.BackendFileName, withAttemptId ? attempt.Id : null));
+
+        completed.Should().Be(expectedCompleted);
+        context.ChangeTracker.Clear();
+        PrinterDispatchState state = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        if (expectedCompleted)
+        {
+            state.ActiveDispatchAttemptId.Should().BeNull();
+        }
+        else
+        {
+            state.ActiveDispatchAttemptId.Should().Be(attempt.Id);
+            PrintJob job = await context.PrintJobs.SingleAsync(
+                candidate => candidate.Id == fixture.JobId);
+            job.Status.Should().NotBe(PrintJobStatus.Completed);
+        }
+    }
+
     // =========================================================================
     // Concurrency / lifecycle: mutual exclusion ad-hoc vs queue
     // =========================================================================
@@ -7004,6 +7446,38 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         result.Success.Should().BeFalse();
         result.ErrorCode.Should().Be("printer_busy_telemetry");
+        result.ObservedPrinterState.Should().Be("Complete", "the queue page prompts for bed-clear from this field");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_ControllerDispatch_ReturnsTypedBusyDenial()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
+        await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-10));
+        byte[] rowVersion = (await seed.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).RowVersion!;
+
+        await using AppDbContext ctx = CreateContext();
+        var printers = new Mock<IPrintersService>();
+        PrintJobManagementService management = CreateManagementService(ctx, printers.Object,
+            statusReader: CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-9)));
+        JobQueueController controller = CreateJobQueueController(management,
+            Mock.Of<IBedClearAcknowledgementService>(), ctx);
+        controller.Request.Headers.IfMatch = $"\"{Convert.ToBase64String(rowVersion)}\"";
+
+        IActionResult response = await controller.DispatchJobAsync(fixture.JobId);
+
+        BadRequestObjectResult badRequest = Assert.IsType<BadRequestObjectResult>(response);
+        JsonElement body = JsonSerializer.SerializeToElement(badRequest.Value,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        body.GetProperty("errorCode").GetString().Should().Be("printer_busy_telemetry");
+        body.GetProperty("observedPrinterState").GetString().Should().Be("Complete",
+            "the queue page opens the bed-clear dialog from this response field");
+        body.GetProperty("detail").GetString().Should().NotBeNullOrWhiteSpace();
+        body.GetProperty("error").GetString().Should().StartWith("printer_busy_telemetry");
+        printers.Verify(x => x.UploadAndStartPrintAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<Stream>(),
+            It.IsAny<IProgress<UploadAndPrintStage>?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -8457,11 +8931,34 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             DispatchTestDoubles.TelemetryFreshnessPolicy(),
             DispatchTestDoubles.ValidByteIntegrityVerifier());
 
+    private OperatorPrintControlService CreateOperatorControls(
+        Guid printerId, IPrintersService printers, TimeProvider clock, IDbOutboxSequenceAllocator? allocator = null)
+    {
+        var access = new Mock<IQueueResourceAuthorizationService>();
+        access.Setup(a => a.CanAccessPrinterAsync(
+            It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var contexts = new Mock<IDbContextFactory<AppDbContext>>();
+        contexts.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => CreateContext());
+        return new OperatorPrintControlService(
+            contexts.Object, printers, access.Object, allocator ?? new DbOutboxSequenceAllocator(), NullLogger<OperatorPrintControlService>.Instance, clock);
+    }
+
+    // Existing durable rows still need to be drained safely after an upgrade.
+    private static Task SeedLegacyControlAsync(PrintJobManagementService management, PrintJob job, bool abort = false)
+    {
+        string etag = Convert.ToBase64String(job.RowVersion!);
+        return abort
+            ? management.AbortPrintAsync(job.Id.ToString(), CalibrationOwnerId.ToString(), etag)
+            : management.CancelJobAsync(job.Id.ToString(), CalibrationOwnerId.ToString(), etag);
+    }
+
     private static JobQueueController CreateJobQueueController(
         IPrintJobManagementService management,
         IBedClearAcknowledgementService acknowledgement,
         AppDbContext db,
-        IJobDispatchService? dispatch = null)
+        IJobDispatchService? dispatch = null,
+        OperatorPrintControlService? controls = null)
     {
         var controller = new JobQueueController(
             Mock.Of<IJobQueueService>(),
@@ -8475,7 +8972,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             Mock.Of<Farm.Infrastructure.Services.PartsInventory.IPartHarvestService>(),
             Mock.Of<Farm.Infrastructure.Services.OperatorFeatures.IOperatorFeatureGate>(),
             NullLogger<JobQueueController>.Instance,
-            db);
+            db,
+            operatorControls: controls);
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext
@@ -9003,7 +9501,6 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         };
         db.Spools.Add(spool);
 
-        Guid snapshotId = Guid.NewGuid();
         db.CalibrationProjects.Add(new CalibrationProject
         {
             Id = gcode.CalibrationProjectId!.Value,

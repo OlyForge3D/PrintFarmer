@@ -2,7 +2,6 @@
 using System.Text.Json.Serialization;
 using Farm.Infrastructure.Domain;
 using Farm.Modules.PrintQueue.Controllers.Responses;
-using FluentAssertions;
 
 namespace Farm.Web.Api.Tests.Controllers.Responses;
 

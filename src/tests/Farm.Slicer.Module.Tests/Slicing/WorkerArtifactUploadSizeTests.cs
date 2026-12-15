@@ -3,8 +3,6 @@ using System.Security.Cryptography;
 using Farm.Infrastructure.Settings;
 using Farm.Slicer.Module.Api;
 using Farm.Slicer.Module.Api.Filters;
-using Farm.Slicer.Module.Contracts;
-using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationModels;

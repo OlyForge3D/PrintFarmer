@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 
 namespace Farm.Infrastructure.Contracts.Printers.Moonraker;
@@ -302,6 +300,9 @@ public interface IMoonrakerClient : IBackendClient
     /// <param name="ct">Cancellation token to cancel the operation.</param>
     /// <returns>The active job objects, or null when unavailable.</returns>
     Task<PrintJobObjectListDto?> GetCurrentJobObjectsAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default);
+
+    /// <summary>Reads only the changing exclusion state, without fetching file metadata.</summary>
+    Task<PrintJobObjectsUpdate?> GetPrintObjectsUpdateAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct);
 
     /// <summary>
     /// Excludes a named object from the active print.

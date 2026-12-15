@@ -44,15 +44,8 @@ async function inspectCards(page: Page, mode: 'detailed' | 'compact', columns: n
   }));
   expect(cardOverflow, 'all controls fit within their cards').toEqual(cardOverflow.map(() => 0));
   if (mode === 'compact') {
-    const rows = await cards.evaluateAll(images => images.map(image => {
-      const progress = image.nextElementSibling!;
-      return {
-        progress: progress.getBoundingClientRect().height,
-        eta: progress.nextElementSibling!.getBoundingClientRect().height,
-      };
-    }));
-    expect(new Set(rows.map(row => row.progress)).size, 'offline temperature rows retain their height').toBe(1);
-    expect(new Set(rows.map(row => row.eta)).size, 'idle and active ETA rows retain their height').toBe(1);
+    const heights = await cards.evaluateAll(images => images.map(image => image.closest('article')!.getBoundingClientRect().height));
+    expect([...new Set(heights)], 'idle, active and offline cards retain their exact height').toEqual([292]);
   }
 }
 
@@ -66,7 +59,7 @@ test('printer cards fill the grid with the sidebar open and closed, including vi
     if (virtualized) await page.getByRole('button', { name: 'Toggle virtualization' }).click();
     for (const mode of ['detailed', 'compact'] as const) {
       await page.getByRole('button', { name: mode === 'detailed' ? 'Detailed' : 'Compact', exact: true }).click();
-      await inspectCards(page, mode, mode === 'detailed' ? 3 : 5);
+      await inspectCards(page, mode, mode === 'detailed' ? 3 : 4);
       await page.screenshot({ path: test.info().outputPath(`${mode}-${virtualized ? 'virtual' : 'small'}-sidebar.png`), fullPage: false });
       await page.getByRole('button', { name: 'Toggle sidebar' }).click();
       await inspectCards(page, mode, mode === 'detailed' ? 4 : 5);

@@ -1,18 +1,15 @@
 ﻿using System.Net;
-using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using Farm.Infrastructure.Network;
 using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.FailureDetection;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using FluentAssertions.Execution;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.FailureDetection;
 

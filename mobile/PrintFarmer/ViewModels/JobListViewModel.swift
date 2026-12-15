@@ -17,6 +17,7 @@ final class JobListViewModel {
     private(set) var recentFailures: [QueueHistoryEntry] = []
     var isLoading = false
     var errorMessage: String?
+    private(set) var printControls = PrintControlState<JobPrintControlKind>()
     private(set) var recentFailuresError: String?
     var showRecentJobs = false
     var isViewActive = true
@@ -44,9 +45,18 @@ final class JobListViewModel {
     @ObservationIgnored private var loadGeneration: UInt64 = 0
     @ObservationIgnored private var activeLoadCount = 0
     @ObservationIgnored private var statusPollGeneration: UInt64 = 0
+    @ObservationIgnored private var printControlGeneration: UInt64 = 0
 
     func configure(jobService: any JobServiceProtocol) {
+        if let previous = self.jobService, (previous as AnyObject) !== (jobService as AnyObject) {
+            invalidatePrintControls()
+        }
         self.jobService = jobService
+    }
+
+    private func invalidatePrintControls() {
+        printControlGeneration &+= 1
+        printControls = PrintControlState()
     }
 
     func configure(jobAnalyticsService: any JobAnalyticsServiceProtocol) {
@@ -237,6 +247,7 @@ final class JobListViewModel {
     func deactivate() {
         guard isViewActive else { return }
         isViewActive = false
+        invalidatePrintControls()
         statusPollGeneration &+= 1
         queueStateEpoch &+= 1
         loadGeneration &+= 1
@@ -365,18 +376,22 @@ final class JobListViewModel {
     }
 
     func abortJob(id: UUID) async {
-        guard let jobService, isViewActive else { return }
-        guard let rowVersion = reviewedRowVersion(for: id) else {
-            errorMessage = "Refresh and review this job before aborting it."
-            return
-        }
+        let kind = JobPrintControlKind.abort(id)
+        guard let jobService, isViewActive,
+              activeJobs.contains(where: { $0.job.jobUUID == id }),
+              printControls.begin(kind) else { return }
+        let generation = printControlGeneration
+        let result: Result<CommandResult, Error>
         do {
-            try await jobService.abort(id: id, reviewedRowVersion: rowVersion)
-            await loadJobs()
+            result = .success(try await jobService.abort(id: id))
         } catch {
-            guard isViewActive else { return }
-            await handleActionError(error)
+            result = .failure(error)
         }
+        guard isViewActive, generation == printControlGeneration else { return }
+        let feedback = PrintControlFeedback(kind, result: result)
+        printControls.record(feedback)
+        printControls.finish(kind)
+        if feedback.accepted { await loadJobs() }
     }
 
     func dispatchJob(id: UUID) async {

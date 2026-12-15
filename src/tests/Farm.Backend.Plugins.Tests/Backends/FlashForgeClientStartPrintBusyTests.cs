@@ -4,9 +4,7 @@ using System.Text;
 using Farm.Backend.Plugin.FlashForge;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 

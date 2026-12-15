@@ -8,12 +8,10 @@ using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Settings;
 using Farm.Modules.Administration.Services.Workers;
 using Farm.Settings;
-using Farm.Web.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -50,6 +48,7 @@ public class UnifiedSettingsController(
     private static readonly HashSet<string> _settingsBlocklist = new(StringComparer.OrdinalIgnoreCase)
     {
         HomeAssistantSettings.SectionName,
+        PrintGuardShadowSettings.StorageKey,
         TelegramSettings.SectionName
     };
 
@@ -141,6 +140,11 @@ public class UnifiedSettingsController(
     [HttpPost]
     public async Task<ActionResult> UpdateAsync([FromBody] Dictionary<string, object> settingsSections)
     {
+        if (settingsSections.Keys.Contains(PrintGuardShadowSettings.StorageKey, StringComparer.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { message = "Save PrintGuard using its dedicated settings section." });
+        }
+
         // Track whether SpoolCoverage settings changed so we can broadcast a
         // coverage-invalidation event after all sections persist (#709 item 5).
         bool spoolCoverageChanged = false;

@@ -159,8 +159,7 @@ enum TestJSON {
 
     static let printJobArray = "[\(printJob), \(printJobQueued)]"
 
-    /// Dispute C (#714): completed job not yet harvested — eligible for
-    /// "Harvest to Inventory".
+    /// A completed job with no remaining job-detail actions.
     static let printJobCompleted = """
     {
         "id": "cc0e8400-e29b-41d4-a716-446655440008",
@@ -373,7 +372,7 @@ enum TestJSON {
     """
 
     /// Dispute C (#714): a completed job already harvested — must decode
-    /// `harvestedAt` and must be excluded from the bin-scan harvest picker.
+    /// `harvestedAt`.
     static let queuedPrintJobResponseCompletedHarvested = """
     {
         "job": {

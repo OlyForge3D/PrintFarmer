@@ -1,6 +1,4 @@
 ﻿using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Printers;
 
@@ -50,13 +48,12 @@ public class PrintersServiceRtspHostTests
     }
 
     [Theory]
-    [InlineData("2001:db8::1", "rtsp://[2001:db8::1]:554/live/")]
-    [InlineData("192.168.1.50", "rtsp://192.168.1.50:554/live/")]
-    [InlineData("[2001:db8::1]", "rtsp://[2001:db8::1]:554/live/")]
-    [InlineData("myprinter.local", "rtsp://myprinter.local:554/live/")]
-    public void FormatRtspHost_RtspUrlConstruction_ProducesValidUrl(string host, string expectedUrl)
+    [InlineData("192.0.2.10", "rtsp://192.0.2.10:554/live")]
+    [InlineData("buddy-cam.example", "rtsp://buddy-cam.example:554/live")]
+    [InlineData("2001:db8::1", "rtsp://[2001:db8::1]:554/live")]
+    [InlineData("[2001:db8::1]", "rtsp://[2001:db8::1]:554/live")]
+    public void BuildBuddyRtspUrl_UsesStandardPortAndSlashlessLivePath(string host, string expected)
     {
-        string rtspUrl = $"rtsp://{PrintersService.FormatRtspHost(host)}:554/live/";
-        rtspUrl.Should().Be(expectedUrl);
+        PrintersService.BuildBuddyRtspUrl(host).Should().Be(expected);
     }
 }

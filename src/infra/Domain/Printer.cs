@@ -1,10 +1,7 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.ComponentModel.DataAnnotations.Schema;
+﻿using System.ComponentModel.DataAnnotations.Schema;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Annotations;
-using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Domain;
 
@@ -213,7 +210,7 @@ public class Printer : IRevisionedEntity
 
     /// <summary>
     /// IP address of a Prusa Buddy-board camera (separate device from the printer).
-    /// When set, a Camera entity is auto-created/updated with RTSP stream URL rtsp://{ip}:554/live/.
+    /// When set, a Camera entity is auto-created/updated with RTSP stream URL rtsp://{ip}:554/live.
     /// </summary>
     public string? BuddyCameraIp { get; set; }
 

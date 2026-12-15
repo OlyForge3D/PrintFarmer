@@ -1,16 +1,12 @@
 ﻿extern alias SlicerHost;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Tasks;
-using Farm.Slicer.Module;
 using Farm.Slicer.Module.Api;
-using Farm.Slicer.Module.Data;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using SlicerHost::Farm.Slicer.Host;
 using SlicerHost::Farm.Slicer.Host.Services;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.SlicerHost;
 

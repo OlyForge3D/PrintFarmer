@@ -17,30 +17,20 @@ struct TaskActionRoutingEnvironment {
     /// A monotonic token identifying the current server/authority. A change
     /// mid-handoff (server switch / teardown) aborts destination application.
     var authoritySnapshot: @MainActor () -> Int
-    /// Loads the exact `PrintJob` for a harvest handoff. Returns a typed
-    /// routing error (mapped from unauthorized / unavailable transport
-    /// failures) so a dependency failure fails safe on the row.
-    var loadHarvestJob: @MainActor (_ jobID: UUID) async -> Result<PrintJob, TaskActionRouteError>
-    /// Performs exactly one canonical task refresh after a successful harvest.
-    var refreshTasks: @MainActor () async -> Void
 
     init(
         awaitPresentationDismissal: @escaping @MainActor () async -> Void,
         navigateToSwap: @escaping @MainActor (_ printerID: UUID) -> Void,
-        authoritySnapshot: @escaping @MainActor () -> Int,
-        loadHarvestJob: @escaping @MainActor (_ jobID: UUID) async -> Result<PrintJob, TaskActionRouteError>,
-        refreshTasks: @escaping @MainActor () async -> Void
+        authoritySnapshot: @escaping @MainActor () -> Int
     ) {
         self.awaitPresentationDismissal = awaitPresentationDismissal
         self.navigateToSwap = navigateToSwap
         self.authoritySnapshot = authoritySnapshot
-        self.loadHarvestJob = loadHarvestJob
-        self.refreshTasks = refreshTasks
     }
 }
 
 /// Coordinates the typed handoff from an actionable #782 checklist row to the
-/// shipped harvest (#714), guided-swap (#710), and maintenance flows (#788).
+/// guided-swap (#710) and maintenance flows (#788).
 ///
 /// Guarantees:
 /// * **No title parsing** — destinations come only from `TaskActionRouteResolver`.
@@ -51,19 +41,12 @@ struct TaskActionRoutingEnvironment {
 ///   destination.
 /// * **Server-switch safe** — an authority change mid-handoff aborts
 ///   application, so an old-server destination is never applied to a new server.
-/// * **One canonical refresh, zero duplicate mutations** — a successful harvest
-///   triggers a single task refresh; the router never issues a domain mutation.
+/// * **Zero domain mutations** — the router only presents destinations.
 /// * **Fail-safe on the row** — any resolution or dependency failure surfaces a
 ///   task-scoped, retryable error without navigating.
 @MainActor
 @Observable
 final class TaskActionRouter {
-    struct HarvestPresentation: Identifiable {
-        let taskID: String
-        let job: PrintJob
-        var id: UUID { job.id }
-    }
-
     struct MaintenancePresentation: Identifiable, Equatable {
         let taskID: String
         let printerID: UUID
@@ -80,8 +63,6 @@ final class TaskActionRouter {
         var message: String { error.message }
     }
 
-    /// The active harvest handoff sheet, if any. Rendered by `ShiftTasksView`.
-    private(set) var harvestPresentation: HarvestPresentation?
     /// The active maintenance handoff sheet, if any.
     private(set) var maintenancePresentation: MaintenancePresentation?
     /// Per-task retryable routing errors keyed by task id.
@@ -131,7 +112,6 @@ final class TaskActionRouter {
         routingTaskID = task.id
 
         // A superseded destination must never linger behind the newest one.
-        harvestPresentation = nil
         maintenancePresentation = nil
 
         // Allow SwiftUI to observe the cleared task-action presentation before
@@ -153,33 +133,7 @@ final class TaskActionRouter {
                 toolheadID: toolheadID
             )
             finishRouting(gen: gen)
-
-        case .harvest(let jobID):
-            let jobResult = await environment.loadHarvestJob(jobID)
-            guard isCurrent(gen: gen, authority: authority, environment: environment) else { return }
-            switch jobResult {
-            case .success(let job):
-                harvestPresentation = HarvestPresentation(taskID: task.id, job: job)
-            case .failure(let error):
-                setRowError(taskID: task.id, error: error)
-            }
-            finishRouting(gen: gen)
         }
-    }
-
-    /// Invoked by the harvest flow's once-only `onHarvested` callback. Performs
-    /// exactly one canonical task refresh and issues no domain mutation. Guarded
-    /// so a repeated callback cannot trigger a second refresh.
-    func harvestDidComplete(taskID: String) async {
-        guard let environment, harvestPresentation?.taskID == taskID else { return }
-        harvestPresentation = nil
-        routingTaskID = nil
-        await environment.refreshTasks()
-    }
-
-    func harvestSheetDismissed() {
-        harvestPresentation = nil
-        routingTaskID = nil
     }
 
     func maintenanceSheetDismissed() {
@@ -195,7 +149,6 @@ final class TaskActionRouter {
     /// destination cannot be applied to a new server, and clear presentations.
     func invalidate() {
         generation &+= 1
-        harvestPresentation = nil
         maintenancePresentation = nil
         routingTaskID = nil
     }

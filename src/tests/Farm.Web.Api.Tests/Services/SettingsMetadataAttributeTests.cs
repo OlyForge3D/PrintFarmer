@@ -2,8 +2,6 @@
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Farm.Infrastructure.Settings;
-using Farm.Settings;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services;
 

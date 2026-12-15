@@ -12,24 +12,38 @@ final class HomeSubgroupTests: XCTestCase {
         XCTAssertTrue(HomeSubgroup.MotorReleaseControls.warning.contains("does not turn heaters off"))
     }
 
-    func test_accessGates_requireIdentityReadinessAndPermission() {
+    private func operatorUser(active: Bool = true, roles: [String] = [], permissions: [String] = []) -> UserDTO {
+        UserDTO(
+            id: UUID(), username: "operator", email: "", firstName: nil, lastName: nil,
+            isActive: active, emailConfirmed: true, lastLogin: nil, createdAt: Date(),
+            roles: roles, permissions: permissions
+        )
+    }
+
+    func test_liveAccessRequiresReadyActiveIdentityButNotQueueStart() {
         func reason(authenticated: Bool = true, ready: Bool = true,
-                    sameServer: Bool = true, permissions: [String] = ["queue:start"]) -> String? {
-            let user = UserDTO(
-                id: UUID(), username: "operator", email: "", firstName: nil, lastName: nil,
-                isActive: true, emailConfirmed: true, lastLogin: nil, createdAt: Date(),
-                roles: [], permissions: permissions
-            )
+                    sameServer: Bool = true, active: Bool = true) -> String? {
             return PrinterControlsAccess.blockedReason(
                 authenticated: authenticated, ready: ready,
-                user: user, sameServer: sameServer
+                user: operatorUser(active: active), sameServer: sameServer
             )
         }
         XCTAssertNil(reason())
         XCTAssertNotNil(reason(authenticated: false))
         XCTAssertNotNil(reason(ready: false))
         XCTAssertNotNil(reason(sameServer: false))
-        XCTAssertNotNil(reason(permissions: []))
+        XCTAssertNotNil(reason(active: false))
+        XCTAssertNotNil(PrinterControlsAccess.blockedReason(
+            authenticated: true, ready: true, user: nil, sameServer: true
+        ))
+    }
+
+    func test_persistedCalibrationStillRequiresQueueStartOrFarmAdmin() {
+        XCTAssertFalse(PrinterControlsAccess.canSaveCalibration(user: nil))
+        XCTAssertFalse(PrinterControlsAccess.canSaveCalibration(user: operatorUser()))
+        XCTAssertFalse(PrinterControlsAccess.canSaveCalibration(user: operatorUser(active: false, roles: ["farm_admin"])))
+        XCTAssertTrue(PrinterControlsAccess.canSaveCalibration(user: operatorUser(permissions: ["queue:start"])))
+        XCTAssertTrue(PrinterControlsAccess.canSaveCalibration(user: operatorUser(roles: ["farm_admin"])))
     }
 
     private static let fullCaps = PrinterBackendCapabilities(

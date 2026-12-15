@@ -1,20 +1,18 @@
 import Foundation
 
-/// The four actionable shift-task kinds routed by F8-M2 (#788). Every other
+/// The actionable shift-task kinds routed by F8-M2 (#788). Every other
 /// task type is non-actionable for routing purposes and only offers the
 /// #782 lifecycle actions (complete / skip / dismiss).
 enum TaskActionKind: Equatable, Sendable {
-    case harvest
     case filamentSwap
     case maintenance
 
     /// Maps a server-owned task type to its routable action kind, or `nil`
-    /// when the type is not one of the F8-M2 handoff targets. Failure-clear,
-    /// restock, and every other type deliberately return `nil` (out of scope).
+    /// when the type is not one of the F8-M2 handoff targets. Harvest-ready,
+    /// failure-clear, restock, and every other type deliberately return `nil`
+    /// (out of scope).
     init?(taskType: ShiftTaskType) {
         switch taskType {
-        case .harvestReady:
-            self = .harvest
         case .filamentRunout:
             self = .filamentSwap
         case .maintenanceDue, .maintenanceInIdleWindow:
@@ -33,9 +31,6 @@ enum TaskActionKind: Equatable, Sendable {
 /// component / alert identity. Duplicate display names therefore cannot cause
 /// a misroute.
 enum TaskActionDestination: Equatable, Sendable {
-    /// Hands off to the shipped #714 harvest flow for the exact print job /
-    /// output snapshot.
-    case harvest(jobID: UUID)
     /// Hands off to the mobile #710 guided-swap flow for the exact printer.
     case filamentSwap(printerID: UUID)
     /// Hands off to the existing maintenance ack/log flow for the exact
@@ -91,16 +86,13 @@ struct TaskActionMetadata: Decodable, Equatable, Sendable {
 /// Feature gates consulted at resolve time so a disabled destination fails
 /// safely on the row instead of routing to a guessed destination.
 struct TaskActionCapabilities: Equatable, Sendable {
-    var harvestEnabled: Bool
     var guidedSwapEnabled: Bool
     var maintenanceEnabled: Bool
 
     init(
-        harvestEnabled: Bool = true,
         guidedSwapEnabled: Bool = true,
         maintenanceEnabled: Bool = true
     ) {
-        self.harvestEnabled = harvestEnabled
         self.guidedSwapEnabled = guidedSwapEnabled
         self.maintenanceEnabled = maintenanceEnabled
     }
@@ -108,7 +100,6 @@ struct TaskActionCapabilities: Equatable, Sendable {
     /// Convenience projection from the app's resolved capability snapshot.
     /// Maintenance has no dedicated gate and is always available.
     init(resolved: ResolvedSystemCapabilities) {
-        self.harvestEnabled = resolved.printedPartsInventoryEnabled
         self.guidedSwapEnabled = resolved.guidedSwapEnabled
         self.maintenanceEnabled = true
     }
@@ -130,7 +121,7 @@ enum TaskActionRouteError: Error, Equatable, Sendable {
     case featureDisabled
     /// The current user is not permitted to open the destination.
     case unauthorized
-    /// The destination dependency (e.g. the harvest job) was unavailable.
+    /// The destination dependency was unavailable.
     case dependencyUnavailable
 
     /// Operator-facing message for the row-scoped error banner.
@@ -180,8 +171,6 @@ enum TaskActionRouteResolver {
         }
 
         switch kind {
-        case .harvest:
-            return resolveHarvest(task: task, metadata: metadata, capabilities: capabilities)
         case .filamentSwap:
             return resolveSwap(task: task, metadata: metadata, capabilities: capabilities)
         case .maintenance:
@@ -190,32 +179,6 @@ enum TaskActionRouteResolver {
     }
 
     // MARK: - Per-kind resolution
-
-    private static func resolveHarvest(
-        task: ShiftTask,
-        metadata: TaskActionMetadata,
-        capabilities: TaskActionCapabilities
-    ) -> Result<TaskActionDestination, TaskActionRouteError> {
-        guard capabilities.harvestEnabled else { return .failure(.featureDisabled) }
-
-        // The exact job/output snapshot comes from typed metadata first, then
-        // falls back to the stable entity when the task's entity IS the job.
-        if let raw = metadata.jobID {
-            guard let jobID = UUID(uuidString: raw) else {
-                return .failure(.malformedIdentity(field: "jobId"))
-            }
-            return .success(.harvest(jobID: jobID))
-        }
-
-        if task.entityType.caseInsensitiveEquals("Job") {
-            guard let jobID = UUID(uuidString: task.entityId) else {
-                return .failure(.malformedIdentity(field: "entityId"))
-            }
-            return .success(.harvest(jobID: jobID))
-        }
-
-        return .failure(.missingIdentity(field: "jobId"))
-    }
 
     private static func resolveSwap(
         task: ShiftTask,

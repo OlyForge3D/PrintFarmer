@@ -685,7 +685,7 @@ public class AutoDispatchService(
 
         if (!printer.AutoDispatchEnabled)
         {
-            throw new InvalidOperationException($"Auto-dispatch is not enabled for printer {printer.Name}");
+            throw AutoDispatchDisabledException.ForPrinter(printer.Name);
         }
 
         QueuedJobSelection queuedJobs = await GetQueuedJobSelectionAsync(printerId, includeGcodeFile: true, ct);
@@ -1063,6 +1063,7 @@ public class AutoDispatchService(
         CancellationToken ct)
     {
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+        bool hasCamera = await HasCameraLinkAsync(printer.Id, ct);
         var sample = new BedClearEvaluation
         {
             Id = Guid.NewGuid(),
@@ -1073,6 +1074,8 @@ public class AutoDispatchService(
             AcknowledgedBySubject = actorSubject,
             AcknowledgedAtUtc = now,
             CreatedAtUtc = now,
+            State = hasCamera ? BedClearEvaluationState.Pending : BedClearEvaluationState.Complete,
+            ReasonCode = hasCamera ? null : BedClearEvaluationReasons.NoCameraAttached,
         };
         db.BedClearEvaluations.Add(sample);
         try
@@ -1087,6 +1090,28 @@ public class AutoDispatchService(
                 "Could not persist shadow bed-clear evaluation for printer {PrinterId}; readiness and dispatch will continue.",
                 printer.Id);
             db.Entry(sample).State = EntityState.Detached;
+        }
+    }
+
+    // Without a linked camera there is nothing to capture, so the row records the confirmation only.
+    // A failed lookup leaves the row Pending for the processor, which re-checks camera links.
+    private async Task<bool> HasCameraLinkAsync(Guid printerId, CancellationToken ct)
+    {
+        try
+        {
+            return await db.Printers
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == printerId)
+                .SelectMany(candidate => candidate.CameraLinks)
+                .AnyAsync(ct);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogError(
+                exception,
+                "Could not determine camera links for printer {PrinterId}; leaving evidence for the processor.",
+                printerId);
+            return true;
         }
     }
 
@@ -1243,6 +1268,7 @@ public class AutoDispatchService(
                 $"Printer {printer.Name} must be online with fresh telemetry reporting Complete to mark the bed clear.");
         }
 
+        bool hasCamera = await HasCameraLinkAsync(printerId, ct);
         var confirmation = new BedClearEvaluation
         {
             Id = Guid.NewGuid(),
@@ -1253,6 +1279,8 @@ public class AutoDispatchService(
             AcknowledgedBySubject = actorSubject,
             AcknowledgedAtUtc = now,
             CreatedAtUtc = now,
+            State = hasCamera ? BedClearEvaluationState.Pending : BedClearEvaluationState.Complete,
+            ReasonCode = hasCamera ? null : BedClearEvaluationReasons.NoCameraAttached,
         };
         await PrinterBedClearConfirmation.StampAsync(db, confirmation, ct);
         db.BedClearEvaluations.Add(confirmation);
@@ -1272,6 +1300,20 @@ public class AutoDispatchService(
                 confirmedAfterPrintJobId = confirmation.ConfirmedAfterPrintJobId,
             },
             timeProvider: _timeProvider);
+
+        // With auto-dispatch off nothing will consume a leftover ready-gate prompt, so the
+        // operator's printer-level confirmation also retires it.
+        bool clearedReadyPrompt = false;
+        if (!printer.AutoDispatchEnabled &&
+            printer.DispatchState is { } dispatchState &&
+            (dispatchState.AutoDispatchState is AutoDispatchState.PendingReady or AutoDispatchState.Ready ||
+             dispatchState.BedPreConfirmed))
+        {
+            dispatchState.AutoDispatchState = AutoDispatchState.None;
+            dispatchState.BedPreConfirmed = false;
+            clearedReadyPrompt = true;
+        }
+
         await db.SaveChangesAsync(ct);
 
         logger.LogInformation(
@@ -1279,6 +1321,13 @@ public class AutoDispatchService(
             actorSubject,
             printerId,
             confirmation.ConfirmedAfterPrintJobId);
+
+        if (clearedReadyPrompt)
+        {
+            AutoDispatchStatusDto status = await BuildStatusDtoAsync(printer, ct);
+            await hub.Clients.Group(AuthorizedHubGroups.Printer(printerId))
+                .SendAsync(AutoDispatchStateChangedEventName, status, ct);
+        }
 
         bool dispatchInitiated = false;
         if (printer.AutoDispatchEnabled)

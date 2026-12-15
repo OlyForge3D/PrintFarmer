@@ -3,12 +3,10 @@ using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Tests.Dispatch;
 using Farm.Modules.PrintQueue.Controllers;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -17,7 +15,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Dispatch;
 
@@ -143,6 +140,58 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
         (await db.DispatchRecoveryJournalEntries.CountAsync()).Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(1, PrintJobStatus.Completed, DispatchClaimService.EventTypeJobCompleted)]
+    [InlineData(2, PrintJobStatus.Queued, DispatchClaimService.EventTypeJobCopyCompleted)]
+    public async Task RecoverAsync_ConfirmedFinishedCopy_CountsOnceWithoutClearingBedOrClaimingBackendAcceptance(
+        int copies, PrintJobStatus expectedStatus, string expectedEvent)
+    {
+        RecoveryFixture fixture = await SeedIndeterminateClaimAsync(senderSettled: false, copies: copies);
+        await using AppDbContext db = CreateContext();
+        DispatchRecoveryService sut = CreateRecoveryService(db);
+        var request = new DispatchRecoveryRequest
+        {
+            DispatchAttemptId = fixture.AttemptId,
+            ClaimRevision = fixture.AttemptRevision,
+            PhysicalCheckConfirmed = true,
+            CompletedPrintConfirmed = true,
+        };
+        DispatchRecoveryResult denied = await RecoverAsync(sut, fixture, "unfenced", request);
+        JsonError(denied).Should().Be(DispatchRecoveryService.TransitionRejectedSenderIsolationRequired);
+        request.SenderIsolationConfirmed = true;
+        DispatchRecoveryResult result = await RecoverAsync(sut, fixture, "finished", request);
+        result.StatusCode.Should().Be(StatusCodes.Status200OK);
+        (await RecoverAsync(sut, fixture, "finished", request)).Should().Be(result);
+        request.CompletedPrintConfirmed = false;
+        JsonError(await RecoverAsync(sut, fixture, "finished", request)).Should().Be("idempotency_key_reused");
+
+        await using AppDbContext verify = CreateContext();
+        PrintJob job = await verify.PrintJobs.SingleAsync();
+        job.CompletedCopies.Should().Be(1);
+        job.Status.Should().Be(expectedStatus);
+        if (copies == 1)
+        {
+            job.ActualEndTime.Should().Be(Now.UtcDateTime);
+        }
+        else
+        {
+            job.BlockedReasonCode.Should().Be(JobBlockedReasonCode.OperatorRecoveryRequired);
+        }
+
+        QueueDispatchAttempt attempt = await verify.QueueDispatchAttempts.SingleAsync();
+        attempt.Outcome.Should().Be(DispatchAttemptOutcome.OperatorRecovered);
+        attempt.BackendAcceptedAtUtc.Should().BeNull();
+        attempt.BackendSenderSettledAtUtc.Should().BeNull();
+        PrinterDispatchState state = await verify.PrinterDispatchStates.SingleAsync();
+        state.ActiveDispatchAttemptId.Should().BeNull();
+        state.AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
+        state.BedPreConfirmed.Should().BeFalse();
+        (await verify.QueueDispatchOutbox.CountAsync(row => row.EventType == expectedEvent)).Should().Be(1);
+        (await verify.QueueDispatchOutbox.AnyAsync(row => row.Status == QueueOutboxEventStatus.Pending &&
+            (row.EventType == BedClearAcknowledgementService.BackendStartCommandEventType ||
+             row.EventType == BackendControlCommandConsumerService.EventType))).Should().BeFalse();
+    }
+
     [Fact]
     [Trait("Category", "DbHeavy")]
     public async Task RecoverAsync_ReplayWithNewIfMatch_ReplaysAndClientTimeIsFingerprinted()
@@ -245,6 +294,74 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
         await using AppDbContext verify = CreateContext();
         (await verify.DispatchRecoveryJournalEntries.SingleAsync()).Transition
             .Should().Be(DispatchRecoveryService.TransitionRejectedNotIndeterminate);
+    }
+
+    [Theory]
+    [InlineData(QueueOutboxEventStatus.Processing)]
+    [InlineData(QueueOutboxEventStatus.Pending)]
+    [Trait("Category", "DbHeavy")]
+    public async Task RecoverAsync_Observation_SupersedesWithoutBlockingOrDenying(QueueOutboxEventStatus status)
+    {
+        RecoveryFixture fixture = await SeedIndeterminateClaimAsync(senderSettled: true, observationStatus: status);
+        await using AppDbContext db = CreateContext();
+
+        DispatchRecoveryResult result = await RecoverAsync(
+            CreateRecoveryService(db),
+            fixture,
+            "recover-observation",
+            new DispatchRecoveryRequest
+            {
+                DispatchAttemptId = fixture.AttemptId,
+                ClaimRevision = fixture.AttemptRevision,
+                PhysicalCheckConfirmed = true,
+            });
+
+        result.StatusCode.Should().Be(StatusCodes.Status200OK);
+        await using AppDbContext verify = CreateContext();
+        (await verify.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should().BeNull();
+        await VerifySupersededObservationAsync(verify, fixture);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task RecoverStaleLeasesAsync_CompletedJob_SupersedesObservationWithoutRejectionOrReplay()
+    {
+        RecoveryFixture fixture = await SeedIndeterminateClaimAsync(
+            senderSettled: true, observationStatus: QueueOutboxEventStatus.Processing);
+        await using (AppDbContext db = CreateContext())
+        {
+            (await db.PrintJobs.SingleAsync()).Status = PrintJobStatus.Completed;
+            PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
+            state.ActiveJobId = null;
+            state.ActiveDispatchAttemptId = null;
+            await db.SaveChangesAsync();
+        }
+
+        // No printer service is registered: a superseded receipt needs no backend access.
+        await using ServiceProvider provider = CreateServiceProvider();
+        using var consumer = new BackendControlCommandConsumerService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<BackendControlCommandConsumerService>.Instance,
+            _clock);
+        await consumer.RecoverStaleLeasesAsync(CancellationToken.None);
+        await consumer.ProcessPendingAsync(CancellationToken.None);
+
+        await using AppDbContext verify = CreateContext();
+        await VerifySupersededObservationAsync(verify, fixture);
+        (await verify.PrintJobs.SingleAsync()).Status.Should().Be(PrintJobStatus.Completed);
+    }
+
+    // Supersession closes only the receipt, not the original operator action.
+    private static async Task VerifySupersededObservationAsync(AppDbContext db, RecoveryFixture fixture)
+    {
+        QueueDispatchOutbox receipt = await db.QueueDispatchOutbox.SingleAsync(o => o.Id == fixture.ControlOutboxId);
+        receipt.Status.Should().Be(QueueOutboxEventStatus.DeadLettered);
+        receipt.FailureCode.Should().Be("observation_superseded");
+        receipt.CompletedAtUtc.Should().Be(Now.UtcDateTime);
+        receipt.RetryAfterUtc.Should().BeNull();
+        (await db.QueueDispatchOutbox.AnyAsync(o => o.EventType == QueueLifecycleEventWriter.EventTypeControlRejected))
+            .Should().BeFalse();
+        (await db.QueueOperationAudits.AnyAsync(a => a.Outcome == QueueAuditOutcomes.Denied)).Should().BeFalse();
     }
 
     [Theory]
@@ -520,7 +637,9 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
     private async Task<RecoveryFixture> SeedIndeterminateClaimAsync(
         bool senderSettled,
         LiveSenderKind liveSenderKind = LiveSenderKind.None,
-        DateTime? claimedAtUtc = null)
+        DateTime? claimedAtUtc = null,
+        int copies = 1,
+        QueueOutboxEventStatus? observationStatus = null)
     {
         await using AppDbContext db = CreateContext();
         await db.Database.EnsureCreatedAsync();
@@ -567,6 +686,7 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
         {
             Id = jobId,
             Name = "Recovery job",
+            Copies = copies,
             AssignedPrinterId = printerId,
             Status = PrintJobStatus.Starting,
             QueuePosition = 1,
@@ -619,10 +739,17 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
             AggregateId = jobId,
             PrinterId = printerId,
             AttemptId = attemptId,
-            EventType = BackendControlCommandConsumerService.EventType,
-            PayloadJson = "{}",
-            Status = liveSenderKind == LiveSenderKind.ControlProcessing ? QueueOutboxEventStatus.Processing : QueueOutboxEventStatus.Pending,
-            CreatedAtUtc = now,
+            EventType = observationStatus.HasValue
+                ? BackendControlCommandConsumerService.ObservationEventType
+                : BackendControlCommandConsumerService.EventType,
+            PayloadJson = observationStatus.HasValue
+                ? JsonSerializer.Serialize(new BackendControlCommandConsumerService.BackendControlPayload(
+                    jobId, printerId, attemptId, null, null, null, "cancel", "operator-1"))
+                : "{}",
+            Status = observationStatus ?? (liveSenderKind == LiveSenderKind.ControlProcessing
+                ? QueueOutboxEventStatus.Processing : QueueOutboxEventStatus.Pending),
+            LastAttemptedAtUtc = observationStatus.HasValue ? now.AddMinutes(-10) : null,
+            CreatedAtUtc = observationStatus.HasValue ? now.AddMinutes(-10) : now,
         });
         db.BedClearCommandRecords.Add(new BedClearCommandRecord
         {

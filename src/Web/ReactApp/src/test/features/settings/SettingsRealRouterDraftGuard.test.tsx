@@ -187,7 +187,7 @@ vi.mock('@/common/components/ThemeSwitcher', () => ({
 }));
 
 vi.mock('@/common/hooks/usePageTour', () => ({
-  usePageTour: () => ({ startTour: vi.fn(), hasSeenTour: true, resetTour: vi.fn() }),
+  usePageTour: () => ({ startTour: vi.fn() }),
 }));
 
 vi.mock('@/hooks/useSlicer', () => ({

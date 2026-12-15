@@ -1,9 +1,5 @@
 ﻿using System.Text.Json;
 using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Dtos;
-using Farm.Slicer.Module.Services;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services;
 

@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Infrastructure.Contracts.Workers;
+﻿namespace Farm.Infrastructure.Contracts.Workers;
 
 /// <summary>
 /// Response for worker details

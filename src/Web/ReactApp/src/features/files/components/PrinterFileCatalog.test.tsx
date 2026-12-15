@@ -379,7 +379,7 @@ describe('Printer file catalog', () => {
       const controls = (surface: string) => (
         <QueryClientProvider client={queryClient}>
           <MemoryRouter>
-            {surface === 'catalog' ? <PrinterFileCatalog /> : <PrinterFileDiscoverySection printerId="source" />}
+            {surface === 'catalog' ? <PrinterFileCatalog /> : <PrinterFileDiscoverySection printerId="source" showHints />}
           </MemoryRouter>
         </QueryClientProvider>
       );

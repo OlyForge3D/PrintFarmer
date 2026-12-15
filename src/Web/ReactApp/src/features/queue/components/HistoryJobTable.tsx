@@ -108,7 +108,7 @@ export default function HistoryJobTable({
   }, []);
 
   return (
-    <div className="bg-pf-bg-0 border border-pf-border rounded-lg overflow-hidden">
+    <div className="overflow-hidden">
       <div className="overflow-x-auto">
         <table className="w-[64rem] min-w-full table-fixed text-sm">
           <colgroup>

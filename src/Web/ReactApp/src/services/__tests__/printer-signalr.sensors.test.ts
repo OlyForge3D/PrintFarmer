@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrinterSensor, PrinterStatusUpdate } from '@/types/api';
+import { getPrinterTemperatureTelemetry } from '@/features/printers/utils/printerTemperatureTelemetry';
 
 const signalRTestState = vi.hoisted(() => {
   const connectionHandlers = new Map<string, (...args: unknown[]) => void>();
@@ -158,5 +159,45 @@ describe('PrinterSignalRService sensor-only printerupdated events (#3410)', () =
     expect(registrations).toHaveLength(1);
     expect(printerSignalRService.getLastStatuses().get('p1')?.sensors).toHaveLength(1);
     printerSignalRService.dispose();
+  });
+
+  it('never renews retained or undated sensor measurements on backend frames or reconnect replays', async () => {
+    vi.useFakeTimers();
+    const { printerSignalRService } = await import('@/services/printer-signalr');
+    try {
+      await flushMicrotasks();
+      const start = Date.now();
+      const sample = (value: number, lastUpdated?: string) => statusWith([sensor({ id: 'bed', displayName: 'Bed', kind: 'Bed',
+        lastUpdated, readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }] })]);
+      const reading = () => {
+        const status = printerSignalRService.getLastStatus('p1')!;
+        return getPrinterTemperatureTelemetry(status)[0];
+      };
+      const replay = signalRTestState.connectionHandlers.get('printerstatusesreplayed')!;
+      const single = signalRTestState.connectionHandlers.get('printerupdated')!;
+      replay([sample(63)]);
+      expect(reading()).toMatchObject({ current: 63, state: 'stale', updatedAt: null });
+      replay([sample(63, new Date(start - 90_000).toISOString())]);
+      expect(reading()).toMatchObject({ state: 'stale', updatedAt: start - 90_000 });
+      single({ ...sample(63), isBackendUpdate: true });
+      expect(reading()).toMatchObject({ current: 63, state: 'stale', updatedAt: null });
+      const observed = sample(63, new Date(start).toISOString());
+      single(observed); // sensor broadcaster publishes a cached DTO without the backend marker
+      expect(reading()).toMatchObject({ state: 'unknown-target', updatedAt: start });
+      vi.advanceTimersByTime(60_000);
+      signalRTestState.connection.onreconnected.mock.calls[0][0]();
+      single({ ...sample(100, new Date().toISOString()), id: 'other', isBackendUpdate: true });
+      single({ ...observed, progress: 78, isBackendUpdate: true });
+      expect(reading()).toMatchObject({ state: 'stale', updatedAt: start });
+      replay([observed]);
+      expect(reading()).toMatchObject({ state: 'stale', updatedAt: start });
+      single(sample(65)); // single-station cache reply with a changed, undated value
+      expect(reading()).toMatchObject({ state: 'stale', updatedAt: null });
+      single(sample(65, new Date().toISOString()));
+      expect(reading()).toMatchObject({ current: 65, state: 'unknown-target', updatedAt: start + 60_000 });
+    } finally {
+      printerSignalRService.dispose();
+      vi.useRealTimers();
+    }
   });
 });

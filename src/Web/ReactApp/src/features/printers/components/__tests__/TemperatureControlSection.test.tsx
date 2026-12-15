@@ -304,12 +304,12 @@ describe('TemperatureControlSection', () => {
     expect(input).toBeEnabled();
   });
 
-  it('enforces permission even when capability allows temperatures', () => {
+  it('enables supported live targets, presets and cooldown without queue:start', () => {
     mocks.allowed = false;
     renderSection();
-    for (const input of screen.getAllByRole('spinbutton')) expect(input).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Apply temperature preset' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Cooldown' })).toBeDisabled();
+    for (const input of screen.getAllByRole('spinbutton')) expect(input).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Apply temperature preset' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Cooldown' })).toBeEnabled();
   });
 
   it('opens all preset scopes without commands, roves focus and dismisses back to the trigger', async () => {

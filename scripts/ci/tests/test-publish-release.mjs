@@ -710,7 +710,7 @@ test('actual workflow connects inputs, pinned source checks, environment, build 
   const buildSteps = workflow.jobs.build.steps;
   const signSteps = workflow.jobs.sign.steps;
   const publishSteps = workflow.jobs.publish.steps;
-  const cosignInstaller = 'sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532';
+  const cosignInstaller = 'sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab';
   for (const [jobName, steps] of [['sign', signSteps], ['publish', publishSteps]]) {
     const installer = steps.find(step => step.uses?.startsWith('sigstore/cosign-installer@'));
     assert.equal(installer?.uses, cosignInstaller,

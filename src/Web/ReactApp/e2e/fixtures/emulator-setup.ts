@@ -142,19 +142,16 @@ export function getPrinterCards(page: Page): Locator {
 }
 
 /**
- * Open a printer's detail sidebar via its card's "Open details sidebar"
- * button (the only element that actually opens it — the card itself has no
- * click handler) and wait for the `complementary` landmark to render.
+ * Open a printer's Focus page via its compact header, not another card control.
  */
 export async function navigateToPrinter(page: Page, printerName: string): Promise<Locator> {
   const card = getPrinterCards(page).filter({ hasText: printerName }).first();
 
   await expect(card).toBeVisible({ timeout: 10_000 });
-  await card.getByRole('button', { name: 'Open details sidebar' }).click();
-
-  const sidebar = page.getByRole('complementary', { name: `${printerName} details` });
-  await expect(sidebar).toBeVisible({ timeout: 10_000 });
-  return sidebar;
+  await card.getByRole('link', { name: /Open printer$/ }).click();
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { name: printerName, exact: true })).toBeVisible({ timeout: 10_000 });
+  return main;
 }
 
 // ---------------------------------------------------------------------------

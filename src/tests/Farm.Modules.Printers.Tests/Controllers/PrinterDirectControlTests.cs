@@ -11,7 +11,6 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Printers.Tests.Controllers;
 
@@ -28,6 +27,12 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
     {
         keepAlive = new SqliteConnection(connectionString);
         await keepAlive.OpenAsync();
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+            It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        authorization.Setup(service => service.CanActorAccessPrinterAsync(
+            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
         authorization.Setup(service => service.CanActorAccessPrinterAsync(
             It.IsAny<string>(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
@@ -46,6 +51,155 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
     public async Task DisposeAsync() => await keepAlive.DisposeAsync();
 
     async ValueTask IAsyncDisposable.DisposeAsync() => await DisposeAsync();
+
+    [Fact]
+    public async Task CancelAsync_PrintingWithUnrelatedBarrier_SendsOnceAndReconcilesWithoutTakingBarrier()
+    {
+        await using AppDbContext db = CreateContext();
+        var job = new PrintJob
+        {
+            Id = Guid.NewGuid(),
+            Name = "Calibration cube",
+            AssignedPrinterId = printerId,
+            Status = PrintJobStatus.Printing,
+        };
+        db.PrintJobs.Add(job);
+        (await db.PrinterDispatchStates.SingleAsync()).ActiveJobId = job.Id;
+        PrinterActuationLease held = await SeedBarrierAsync(db, "home", DateTime.UtcNow);
+        printers.Setup(service => service.ExecuteControlAsync(
+            printerId, BackendControlOperation.Cancel, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+
+        ActionResult<CommandResult> result = await CreateController(db).CancelAsync(printerId, default);
+
+        printers.Verify(service => service.ExecuteControlAsync(
+            printerId, BackendControlOperation.Cancel, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.True(Assert.IsType<CommandResult>(result.Value).Success);
+        await using AppDbContext verify = CreateContext();
+        Assert.Equal(PrintJobStatus.Cancelled, (await verify.PrintJobs.SingleAsync()).Status);
+        PrinterDispatchState state = await verify.PrinterDispatchStates.SingleAsync();
+        Assert.Null(state.ActiveJobId);
+        Assert.Null(state.ActiveDispatchAttemptId);
+        Assert.Equal(held.CommandId, state.PhysicalControlCommandId);
+        Assert.Equal("home", state.PhysicalControlOperation);
+        Assert.Equal("Cancelled", (await verify.JobStateHistories.SingleAsync()).ToState);
+        Assert.Equal(DispatchBackendCallPhase.Terminal, (await verify.QueueDispatchAttempts.SingleAsync()).BackendCallPhase);
+        Assert.Single(await verify.QueueOperationAudits.Where(row =>
+            row.Operation == QueueAuditOperations.JobCancel && row.PrintJobId == job.Id).ToListAsync());
+        Assert.Single(await verify.QueueDispatchOutbox.Where(row =>
+            row.EventType == QueueLifecycleEventWriter.EventTypeJobCancelled).ToListAsync());
+        Assert.False(await verify.QueueDispatchOutbox.AnyAsync(row =>
+            row.EventType == BackendControlCommandConsumerService.EventType && row.Status == QueueOutboxEventStatus.Pending));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelAsync_UntrackedPrint_ReportsRejectionOrLostResponseWithoutCreatingJob(bool rejected)
+    {
+        await using AppDbContext db = CreateContext();
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Cancel, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(rejected
+                ? BackendControlOutcome.Rejected("unsupported", "internal provider detail")
+                : BackendControlOutcome.Unknown("internal provider detail"));
+
+        ActionResult<CommandResult> response = await CreateController(db).CancelAsync(printerId, default);
+
+        ObjectResult result = Assert.IsType<ObjectResult>(response.Result);
+        Assert.Equal(rejected ? 502 : 503, result.StatusCode);
+        CommandResult command = Assert.IsType<CommandResult>(result.Value);
+        Assert.False(command.Success);
+        Assert.Contains(rejected ? "Direct motion rejected cancellation" : "Couldn't confirm cancellation on Direct motion", command.Message);
+        Assert.Contains("Check the printer", command.Message);
+        Assert.DoesNotContain("internal provider detail", command.Message);
+        Assert.False(await db.PrintJobs.AnyAsync());
+        Assert.False(await db.QueueDispatchOutbox.AnyAsync());
+        printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Cancel, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task PauseAsync_CancelFinishesFirst_LateAcceptanceDoesNotRevivePrint()
+    {
+        await using AppDbContext db = CreateContext();
+        var job = new PrintJob { Id = Guid.NewGuid(), Name = "Cube", AssignedPrinterId = printerId, Status = PrintJobStatus.Printing };
+        db.PrintJobs.Add(job);
+        (await db.PrinterDispatchStates.SingleAsync()).ActiveJobId = job.Id;
+        await db.SaveChangesAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<BackendControlOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                entered.TrySetResult();
+                return await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            });
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Cancel, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+        Task<ActionResult<CommandResult>> pause = CreateController(db).PauseAsync(printerId, default);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            ActionResult<CommandResult> cancel = await CreateController(db).CancelAsync(printerId, default)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(cancel.Value?.Success);
+            Assert.False(pause.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult(BackendControlOutcome.Accepted());
+        }
+
+        Assert.True((await pause).Value?.Success);
+        Assert.Equal(PrintJobStatus.Cancelled, (await db.PrintJobs.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal("Cancelled", (await db.JobStateHistories.SingleAsync()).ToState);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelJobAsync_ReplacementPrint_OnlyUpdatesTargetObservedAtSend(bool replacedBeforeSend)
+    {
+        await using AppDbContext db = CreateContext();
+        var old = new PrintJob { Id = Guid.NewGuid(), Name = "Old", AssignedPrinterId = printerId, Status = PrintJobStatus.Printing };
+        var next = new PrintJob { Id = Guid.NewGuid(), Name = "Next", AssignedPrinterId = printerId, Status = PrintJobStatus.Printing };
+        PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
+        state.ActiveJobId = old.Id;
+        db.PrintJobs.Add(old);
+        await db.SaveChangesAsync();
+        async Task ReplaceAsync()
+        {
+            old.Status = PrintJobStatus.Completed;
+            state.ActiveJobId = next.Id;
+            db.PrintJobs.Add(next);
+            await db.SaveChangesAsync();
+        }
+
+        if (replacedBeforeSend)
+        {
+            await ReplaceAsync();
+        }
+
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Cancel, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                if (!replacedBeforeSend)
+                {
+                    await ReplaceAsync();
+                }
+
+                return BackendControlOutcome.Accepted();
+            });
+        OperatorControlResult? result = await CreateControls().TryExecuteJobAsync(
+            CreateController(db).User, old.Id, BackendControlOperation.Cancel, Farm.Infrastructure.Security.PrintFarmerPermissions.Queue.Cancel, default);
+
+        Assert.True(result?.Accepted);
+        printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Cancel, It.IsAny<CancellationToken>()), Times.Once);
+        await using AppDbContext verify = CreateContext();
+        Assert.Equal(PrintJobStatus.Completed, (await verify.PrintJobs.SingleAsync(j => j.Id == old.Id)).Status);
+        Assert.Equal(replacedBeforeSend ? PrintJobStatus.Cancelled : PrintJobStatus.Printing,
+            (await verify.PrintJobs.SingleAsync(j => j.Id == next.Id)).Status);
+        Assert.Equal(replacedBeforeSend ? null : next.Id, (await verify.PrinterDispatchStates.SingleAsync()).ActiveJobId);
+    }
 
     [Theory]
     [InlineData("success")]
@@ -123,7 +277,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
                     Assert.Equal(503, error.StatusCode);
                     CommandResult result = Assert.IsType<CommandResult>(error.Value);
                     Assert.False(result.Success);
-                    Assert.Contains("unknown", result.Message, StringComparison.OrdinalIgnoreCase);
+                    Assert.Contains("Couldn't confirm emergency stop on Direct motion", result.Message);
                 }
             }
 
@@ -138,9 +292,12 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             Assert.Equal(originalEvents, await verify.QueueDispatchOutbox.Select(row => row.Id).ToArrayAsync());
             Assert.False(await verify.QueueDispatchAttempts.AnyAsync());
             printers.Verify(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
+            authorization.Verify(service => service.CanAccessPrinterAsync(
+                It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()), Times.Once);
             authorization.Verify(service => service.CanActorAccessPrinterAsync(
-                userId.ToString(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()),
-                Times.Exactly(3));
+                userId.ToString(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()), Times.Never);
+            authorization.Verify(service => service.CanActorAccessPrinterAsync(
+                userId.ToString(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()), Times.Once);
         }
         finally
         {
@@ -157,30 +314,21 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         PrinterPhysicalActuationService manualService = CreateActuation(manualDb);
         PrinterActuationResult manual = await manualService.AcquireDirectAsync(printerId, userId.ToString(), "move");
         Assert.NotNull(manual.Lease);
-        var reauthorizing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int checks = 0;
-        authorization.Setup(service => service.CanActorAccessPrinterAsync(
-                userId.ToString(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+        printers.Setup(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()))
             .Returns(async () =>
             {
-                if (Interlocked.Increment(ref checks) == 1)
-                {
-                    return true;
-                }
-
-                reauthorizing.TrySetResult();
+                entered.TrySetResult();
                 await resume.Task.WaitAsync(TimeSpan.FromSeconds(30));
                 return true;
             });
-        printers.Setup(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
         await using AppDbContext stopDb = CreateContext();
         PrintersController controller = CreateController(stopDb);
         Task<ActionResult<CommandResult>> pending = route == "stop"
             ? controller.StopAsync(printerId, default)
             : controller.EmergencyStopAsync(printerId, default);
-        await reauthorizing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         string successor;
         try
         {
@@ -257,15 +405,14 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
     }
 
     [Fact]
-    public async Task EmergencyStopAsync_SubmitAccessRevokedAfterFenceConflict_DoesNotSend()
+    public async Task EmergencyStopAsync_HiddenPrinter_DoesNotSend()
     {
         await using AppDbContext db = CreateContext();
         await SeedBarrierAsync(db, "home", DateTime.UtcNow);
         string before = await ReadDispatchSnapshotAsync();
-        int checks = 0;
-        authorization.Setup(service => service.CanActorAccessPrinterAsync(
-                userId.ToString(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => Interlocked.Increment(ref checks) == 1);
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+            It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
 
         ActionResult<CommandResult> response = await CreateController(db).EmergencyStopAsync(printerId, default);
 
@@ -273,20 +420,15 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         Assert.Equal(before, await ReadDispatchSnapshotAsync());
         Assert.False(await db.QueueDispatchOutbox.AnyAsync());
         printers.Verify(service => service.EmergencyStopAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
-        authorization.Verify(service => service.CanActorAccessPrinterAsync(
-            userId.ToString(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]
-    public async Task EmergencyStopAsync_ConcurrencyConflict_StopsOnceWithoutTouchingCurrentFence()
+    public async Task EmergencyStopAsync_FileOperationInProgress_StopsOnceWithoutTouchingCurrentFence()
     {
         await using AppDbContext db = CreateContext();
         await SeedBarrierAsync(db, "printer_file_delete", DateTime.UtcNow);
         string before = await ReadDispatchSnapshotAsync();
         var actuation = new Mock<IPrinterPhysicalActuationService>(MockBehavior.Strict);
-        actuation.Setup(service => service.AcquireDirectAsync(
-                printerId, userId.ToString(), "emergencystop", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PrinterActuationResult(PrinterActuationResultCode.ConcurrencyConflict));
         printers.Setup(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
@@ -295,8 +437,6 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
 
         Assert.True(Assert.IsType<CommandResult>(response.Value).Success);
         Assert.Equal(before, await ReadDispatchSnapshotAsync());
-        actuation.Verify(service => service.AcquireDirectAsync(
-            printerId, userId.ToString(), "emergencystop", It.IsAny<CancellationToken>()), Times.Once);
         actuation.VerifyNoOtherCalls();
         printers.Verify(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
     }
@@ -304,7 +444,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
     [Theory]
     [InlineData("emergency-stop")]
     [InlineData("stop")]
-    public async Task EmergencyStopAsync_ActivePrint_QueuesAttemptBoundLifecycleInsteadOfDirectStop(string route)
+    public async Task EmergencyStopAsync_ActivePrint_SendsDirectlyAndRecordsTerminalAttempt(string route)
     {
         await using AppDbContext db = CreateContext();
         var job = new PrintJob
@@ -317,28 +457,42 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         db.PrintJobs.Add(job);
         (await db.PrinterDispatchStates.SingleAsync()).ActiveJobId = job.Id;
         await db.SaveChangesAsync();
+        printers.Setup(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         PrintersController controller = CreateController(db);
 
         ActionResult<CommandResult> response = route == "stop"
             ? await controller.StopAsync(printerId, default)
             : await controller.EmergencyStopAsync(printerId, default);
 
-        Assert.True(Assert.IsType<CommandResult>(Assert.IsType<AcceptedResult>(response.Result).Value).Success);
+        Assert.True(Assert.IsType<CommandResult>(response.Value).Success);
         QueueDispatchOutbox command = Assert.Single(await db.QueueDispatchOutbox.ToListAsync(),
-            row => row.EventType == BackendControlCommandConsumerService.EventType);
+            row => row.EventType == BackendControlCommandConsumerService.ObservationEventType);
         QueueDispatchAttempt attempt = Assert.Single(await db.QueueDispatchAttempts.ToListAsync());
         Assert.Equal(job.Id, attempt.PrintJobId);
         Assert.Equal(attempt.Id, command.AttemptId);
         using JsonDocument payload = JsonDocument.Parse(command.PayloadJson);
         Assert.Equal("emergencystop", payload.RootElement.GetProperty("operation").GetString());
         PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
-        Assert.Equal(command.Id, state.PhysicalControlCommandId);
-        Assert.Equal(attempt.Id, state.PhysicalControlAttemptId);
-        printers.Verify(service => service.EmergencyStopAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Null(state.PhysicalControlCommandId);
+        Assert.Null(state.ActiveDispatchAttemptId);
+        Assert.Equal(QueueOutboxEventStatus.Published, command.Status);
+        Assert.Equal(DispatchBackendCallPhase.Terminal, attempt.BackendCallPhase);
+        printers.Verify(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
-    public async Task EmergencyStopAsync_IdlePrinter_TimesOutAtTwentySecondsAndRetainsUnknownFence()
+    public async Task EmergencyStopAsync_IdlePrinter_ExecutesDirectBackendControl()
+    {
+        await using AppDbContext db = CreateContext();
+        printers.Setup(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        ActionResult<CommandResult> result = await CreateController(db).EmergencyStopAsync(printerId, default);
+        Assert.True(result.Value?.Success);
+        printers.Verify(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.False(await db.PrintJobs.AnyAsync());
+    }
+
+    [Fact]
+    public async Task EmergencyStopAsync_IdlePrinter_TimesOutAtTwentySecondsWithoutCreatingFence()
     {
         var clock = new DirectControlTestClock();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -367,9 +521,9 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             Assert.False(release.Task.IsCompleted);
             await using AppDbContext verify = CreateContext();
             PrinterDispatchState state = await verify.PrinterDispatchStates.SingleAsync();
-            Assert.NotNull(state.PhysicalControlCommandId);
-            Assert.True(state.PhysicalControlRequiresReconciliation);
-            Assert.Equal("emergencystop", state.PhysicalControlOperation);
+            Assert.Null(state.PhysicalControlCommandId);
+            Assert.False(state.PhysicalControlRequiresReconciliation);
+            Assert.Equal(QueueAuditOutcomes.Unknown, (await verify.QueueOperationAudits.SingleAsync()).Outcome);
             Assert.False(await verify.QueueDispatchOutbox.AnyAsync(row =>
                 row.EventType == PrinterPhysicalActuationService.EventTypeCompleted));
             printers.Verify(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
@@ -560,11 +714,58 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         Assert.Single(await db.QueueDispatchOutbox.Where(row => row.EventType == PrinterPhysicalActuationService.EventTypeUnknown).ToListAsync());
     }
 
+    [Theory]
+    [InlineData("exclude_object")]
+    [InlineData("set_flow_factor")]
+    public async Task AcquireActiveAsync_ViewOnly_LeasesLiveControlForActiveJob(string operation)
+    {
+        authorization.Setup(service => service.CanActorAccessPrinterAsync(
+            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        await using AppDbContext db = CreateContext();
+        var job = new PrintJob
+        {
+            Id = Guid.NewGuid(),
+            Name = "Active print",
+            AssignedPrinterId = printerId,
+            Status = PrintJobStatus.Printing,
+        };
+        db.PrintJobs.Add(job);
+        PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
+        state.ActiveJobId = job.Id;
+        await db.SaveChangesAsync();
+
+        PrinterActuationResult result = await CreateActuation(db).AcquireActiveAsync(printerId, userId.ToString(), operation);
+
+        Assert.True(result.Success);
+        Assert.NotNull(result.Lease?.AttemptId);
+        Assert.Equal(result.Lease.CommandId, state.PhysicalControlCommandId);
+        Assert.Equal(job.Id, state.ActiveJobId);
+    }
+
+    [Theory]
+    [InlineData("save_z_offset")]
+    [InlineData("set_active_spool")]
+    [InlineData("gcode_upload")]
+    [InlineData("mmu_unknown")]
+    public async Task AcquireDirectAsync_ViewOnly_DoesNotAuthorizeOtherWrites(string operation)
+    {
+        authorization.Setup(service => service.CanActorAccessPrinterAsync(
+            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        await using AppDbContext db = CreateContext();
+
+        PrinterActuationResult result = await CreateActuation(db).AcquireDirectAsync(printerId, userId.ToString(), operation);
+
+        Assert.Equal(PrinterActuationResultCode.PrinterNotFound, result.Code);
+        Assert.Null((await db.PrinterDispatchStates.SingleAsync()).PhysicalControlCommandId);
+    }
+
     [Fact]
     public async Task HomeAsync_AuthorizationDenied_ProducesNoBackendIoOrBarrier()
     {
         authorization.Setup(service => service.CanActorAccessPrinterAsync(
-            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+            It.IsAny<string>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         await using AppDbContext db = CreateContext();
         ActionResult<CommandResult> response = await CreateController(db).HomeAsync(printerId, default);
@@ -1015,12 +1216,22 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
     private PrinterPhysicalActuationService CreateActuation(AppDbContext db) =>
         new(db, new DbOutboxSequenceAllocator(), authorization.Object, NullLogger<PrinterPhysicalActuationService>.Instance);
 
+    private OperatorPrintControlService CreateControls(TimeProvider? clock = null)
+    {
+        var factory = new Mock<IDbContextFactory<AppDbContext>>();
+        factory.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(CreateContext);
+        return new OperatorPrintControlService(
+            factory.Object, printers.Object, authorization.Object, new DbOutboxSequenceAllocator(),
+            NullLogger<OperatorPrintControlService>.Instance, clock);
+    }
+
     private PrintersController CreateController(
         AppDbContext db, TimeProvider? clock = null, IPrinterPhysicalActuationService? actuation = null)
     {
         PrintersController controller = PrintersControllerControlGuardsTests.CreateController(
             printers, new Mock<IPrinterStatusCacheReader>(), out _, timeProvider: clock,
-            realActuation: actuation ?? CreateActuation(db), resourceAuthorization: authorization);
+            realActuation: actuation ?? CreateActuation(db),
+            operatorControls: CreateControls(clock));
         controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test"));
         return controller;

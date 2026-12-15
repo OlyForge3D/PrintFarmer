@@ -1,7 +1,5 @@
 ﻿using System.Diagnostics;
 using Farm.Web.Api.Startup;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Startup;
 

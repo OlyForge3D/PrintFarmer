@@ -1,10 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Dtos.Assets;
+﻿using Farm.Infrastructure.Dtos.Assets;
 using Farm.Infrastructure.Logging;
 using Microsoft.Extensions.Logging;
 

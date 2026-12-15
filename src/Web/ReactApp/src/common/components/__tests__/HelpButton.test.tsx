@@ -7,8 +7,6 @@ const mockStartTour = vi.fn();
 vi.mock('@/common/hooks/usePageTour', () => ({
   usePageTour: () => ({
     startTour: mockStartTour,
-    hasSeenTour: false,
-    resetTour: vi.fn(),
   }),
 }));
 

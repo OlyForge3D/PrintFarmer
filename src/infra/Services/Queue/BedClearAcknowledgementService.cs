@@ -2,6 +2,7 @@
 using System.Text;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Microsoft.Data.Sqlite;
@@ -130,6 +131,26 @@ public sealed class BedClearAcknowledgementService(
                 BedClearAckOutcome.PreconditionRequired,
                 job.RowVersion, dispatchState.RowVersion,
                 "Both If-Match and X-Dispatch-State-If-Match are required for bed-clear acknowledgements.");
+        }
+
+        Printer? printer = await _db.Printers
+            .Include(p => p.Toolheads)
+            .FirstOrDefaultAsync(p => p.Id == request.PrinterId, ct);
+
+        if (printer is null)
+        {
+            return new AcknowledgeBedClearResult(
+                BedClearAckOutcome.PrinterOfflineOrStale,
+                job.RowVersion, dispatchState.RowVersion,
+                $"Printer {request.PrinterId} not found.");
+        }
+
+        if (request.RequireAutoDispatchEnabled && !printer.AutoDispatchEnabled)
+        {
+            return new AcknowledgeBedClearResult(
+                BedClearAckOutcome.AutoDispatchDisabled,
+                job.RowVersion, dispatchState.RowVersion,
+                AutoDispatchDisabledException.ForPrinter(printer.Name).Message);
         }
 
         byte[] effectiveJobRevision = request.IfMatchJob;
@@ -282,18 +303,6 @@ public sealed class BedClearAcknowledgementService(
                 BedClearAckOutcome.PreconditionRequired,
                 job.RowVersion, dispatchState.RowVersion,
                 "expectedPrinterConfigRevision is required for bed-clear acknowledgements.");
-        }
-
-        Printer? printer = await _db.Printers
-            .Include(p => p.Toolheads)
-            .FirstOrDefaultAsync(p => p.Id == request.PrinterId, ct);
-
-        if (printer is null)
-        {
-            return new AcknowledgeBedClearResult(
-                BedClearAckOutcome.PrinterOfflineOrStale,
-                job.RowVersion, dispatchState.RowVersion,
-                $"Printer {request.PrinterId} not found.");
         }
 
         if (printer.ConfigurationRevision != request.ExpectedPrinterConfigRevision.Value)
@@ -554,6 +563,13 @@ public sealed class BedClearAcknowledgementService(
                 $"Printer is not explicitly idle (observed '{currentSnapshot?.Status.State ?? "unknown"}'); bed-clear cannot be acknowledged.");
         }
 
+        if (request.RequireAutoDispatchEnabled)
+        {
+            // Fence the enabled read in the same revision-checked transaction as the start
+            // command, even when disabling auto-dispatch leaves dispatch state unchanged.
+            _db.Entry(printer).Property(candidate => candidate.AutoDispatchEnabled).IsModified = true;
+        }
+
         // Persist the acknowledgement on dispatch state.
         dispatchState.AcknowledgedJobId = request.JobId;
         dispatchState.AcknowledgedAtUtc = now;
@@ -715,6 +731,24 @@ public sealed class BedClearAcknowledgementService(
         }
 
         // Shadow evidence must never participate in the dispatch-critical transaction.
+        bool hasCamera;
+        try
+        {
+            hasCamera = await _db.Printers
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == request.PrinterId)
+                .SelectMany(candidate => candidate.CameraLinks)
+                .AnyAsync(ct);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogError(
+                exception,
+                "Could not determine camera links for printer {PrinterId}; leaving evidence for the processor.",
+                request.PrinterId);
+            hasCamera = true;
+        }
+
         var detectorSample = new BedClearEvaluation
         {
             Id = Guid.NewGuid(),
@@ -725,6 +759,8 @@ public sealed class BedClearAcknowledgementService(
             AcknowledgedBySubject = request.ActorSubject,
             AcknowledgedAtUtc = now,
             CreatedAtUtc = now,
+            State = hasCamera ? BedClearEvaluationState.Pending : BedClearEvaluationState.Complete,
+            ReasonCode = hasCamera ? null : BedClearEvaluationReasons.NoCameraAttached,
         };
         _db.BedClearEvaluations.Add(detectorSample);
         try

@@ -1,9 +1,7 @@
 ﻿extern alias SlicerHost;
 
 using System.Text.Json;
-using Farm.Slicer.Module.Dtos;
 using Farm.Slicers.OrcaSlicer.v2_4_0;
-using Farm.Testing.Shared;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;

@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using System.Reflection;
 using Farm.Backend.Plugin.FlashForge;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
@@ -12,12 +7,10 @@ using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.Spoolman;
-using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Services.FlashForge;
 
@@ -127,7 +120,8 @@ public class FlashForgeSensorTelemetryTests : IDisposable
 
         await RunOneTickAsync(printerId, status);
 
-        IReadOnlyList<PrinterSensorDto> expected = FlashForgeSensorMapper.Map(status)!;
+        DateTime measured = Assert.IsType<DateTime>(_cacheWrites[0].BedObservedAtUtc);
+        IReadOnlyList<PrinterSensorDto> expected = FlashForgeSensorMapper.Map(status, measured)!;
         _cacheWrites.Should().ContainSingle().Which.Sensors.Should().Equal(expected);
         SignalRUpdates().Should().ContainSingle().Which.Sensors.Should().Equal(expected);
     }
@@ -152,8 +146,10 @@ public class FlashForgeSensorTelemetryTests : IDisposable
         Guid printerId = Guid.NewGuid();
         SeedCachedPrinter(printerId);
 
-        await RunOneTickAsync(printerId, Status(t0: 210, t1: 180, bed: 60));
-        await RunOneTickAsync(printerId, Status(t0: 210, t1: 180, bed: 60));
+        var first = Status(t0: 210, t1: 180, bed: 60);
+        first = first with { Sensors = FlashForgeSensorMapper.Map(first) };
+        await RunOneTickAsync(printerId, first);
+        await RunOneTickAsync(printerId, first);
         await RunOneTickAsync(printerId, Status(t0: 210, t1: 182, bed: 60));
 
         List<PrinterStatusUpdate> updates = SignalRUpdates();
@@ -168,6 +164,7 @@ public class FlashForgeSensorTelemetryTests : IDisposable
         SeedCachedPrinter(printerId);
         PrinterCompositeStatus online = Status(t0: 210, t1: 180, bed: 60);
         IReadOnlyList<PrinterSensorDto> expected = FlashForgeSensorMapper.Map(online)!;
+        online = online with { Sensors = expected };
 
         await RunOneTickAsync(printerId, online);
         await RunOneTickAsync(printerId, new PrinterCompositeStatus(false, null, null, null, null, null, null));

@@ -448,10 +448,9 @@ Shared test fixtures live in `e2e/fixtures/`:
     card's content to actually change (a real SignalR update), scoped by
     the printer's exact seeded name.
   - `getPrinterCards(page)` — returns all printer card locators.
-  - `navigateToPrinter(page, printerName)` / `openPrinterDetails` — opens a
-    printer's detail sidebar via its actual "Open details sidebar" button
-    (the card itself has no click handler) and returns the sidebar's
-    `complementary` landmark locator.
+  - `navigateToPrinter(page, printerName)` opens the compact header's Focus link
+    and returns its main landmark. `openTablePrinterDetailsSidebar` exercises
+    the separate details sidebar from the table.
   - `getStoredAuthToken(page)` — reads back the JWT `emulatorReady` placed
     in `localStorage`, for making authenticated `page.request` calls.
 - **`moonraker.ts`** — Moonraker seed-contract constants

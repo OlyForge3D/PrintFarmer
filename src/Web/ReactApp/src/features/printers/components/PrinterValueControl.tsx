@@ -15,6 +15,7 @@ interface PrinterValueControlProps {
   unit: string;
   disabled: boolean;
   pending?: boolean;
+  touchTarget?: boolean;
   mode?: 'number' | 'slider' | 'switch';
   children?: ReactNode;
   status?: PrinterValueStatus;
@@ -29,7 +30,7 @@ export interface PrinterValueStatus {
 const SLIDER_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 
 export function PrinterValueControl({
-  label, current, min, max, step, allowZero = false, unit, disabled, pending = false, mode = 'number', children, status, onSubmit,
+  label, current, min, max, step, allowZero = false, unit, disabled, pending = false, touchTarget = false, mode = 'number', children, status, onSubmit,
 }: PrinterValueControlProps) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
@@ -134,7 +135,7 @@ export function PrinterValueControl({
     setMessage('');
   };
   const numeric = (
-    <label data-value-field className={`relative mx-0! my-0.5! flex h-7 shrink-0 items-center @[441px]/sensors:w-[5.5rem] ${mode === 'slider' ? 'w-[4.75rem]' : 'w-[4.5rem]'}`}>
+    <label data-value-field className={`relative mx-0! my-0.5! flex h-7 shrink-0 items-center @[441px]/sensors:w-[5.5rem] ${touchTarget ? 'max-md:my-1! max-md:h-11' : ''} ${mode === 'slider' ? 'w-[4.75rem]' : 'w-[4.5rem]'}`}>
       <Input type="number" aria-label={label} aria-describedby={`${id}-bounds ${messageId}`}
         aria-invalid={error || (draft !== null && !validValue(parsed)) || undefined}
         aria-busy={busy.current} min={allowZero ? Math.min(0, min) : min} max={max} step={step && step > 0 ? step : 'any'}
@@ -154,14 +155,14 @@ export function PrinterValueControl({
   );
 
   return (
-    <div className="min-w-0" onPointerDownCapture={event => {
+    <div className={touchTarget ? 'min-w-0 max-md:[&_input]:min-h-11! max-md:[&_button]:min-h-11! max-md:[&_button]:min-w-11!' : 'min-w-0'} onPointerDownCapture={event => {
       const action = event.target instanceof Element ? event.target.closest('[data-value-action]') : null;
       // Pointer actions replace this row's draft before focus leaves the number. Tab still commits.
       replaceNumberBlur.current = Boolean(action && !action.hasAttribute('disabled'));
       if (replaceNumberBlur.current) dirty.current = false;
     }} onPointerUpCapture={() => { replaceNumberBlur.current = false; }}
       onKeyDownCapture={() => { replaceNumberBlur.current = false; }}>
-      <div className="flex min-h-8 min-w-0 flex-wrap items-center justify-end gap-x-1 gap-y-1 @[441px]/sensors:gap-x-2">
+      <div className={`flex min-h-8 min-w-0 flex-wrap items-center justify-end gap-x-1 gap-y-1 @[441px]/sensors:gap-x-2 ${touchTarget ? 'max-md:gap-2' : ''}`}>
         {children}
         {mode === 'switch' ? setting === undefined ? null : <Button type="button" variant="ghost" role="switch"
           aria-label={label} aria-checked={setting === 1} aria-describedby={messageId}
@@ -178,7 +179,7 @@ export function PrinterValueControl({
           {numeric}
         </>}
       </div>
-      {mode === 'slider' && <div className="mt-1 flex min-w-0 items-center gap-1">
+      {mode === 'slider' && <div className={`mt-1 flex min-w-0 items-center gap-1 ${touchTarget ? 'max-md:mt-2 max-md:gap-2' : ''}`}>
         {step !== undefined && step !== null && step > 0 && <Button type="button" variant="ghost" data-value-action
           aria-label={`Decrease ${actionLabel}`} className="h-8! min-h-8! min-w-8 p-0! text-2xl! font-normal! leading-none!" disabled={locked || !validValue(parsed - step)}
           onClick={() => { void send(parsed - step); }}>−</Button>}

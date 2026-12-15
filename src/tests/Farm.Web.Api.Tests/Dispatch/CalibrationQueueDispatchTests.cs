@@ -2,20 +2,17 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.FileManagement;
-using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.StorageManagement;
-using Farm.Infrastructure.Tests.Builders;
 using Farm.Infrastructure.Tests.Dispatch;
 using Farm.Modules.PrintQueue.Controllers;
 using Farm.Modules.PrintQueue.Controllers.Requests;
@@ -26,7 +23,6 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Dispatch;
 
@@ -164,6 +160,35 @@ public class CalibrationQueueDispatchTests
 
         // Assert
         Assert.IsType<NotFoundObjectResult>(result);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task AcknowledgeBedClear_AutoDispatchDisabled_ReturnsTypedConflict()
+    {
+        var request = new AcknowledgeBedClearRequestDto
+        {
+            PrinterId = Guid.NewGuid(),
+            IdempotencyKey = "auto-dispatch-disabled",
+            RequireAutoDispatchEnabled = true,
+        };
+        _bedClearSvc
+            .Setup(s => s.AcknowledgeAsync(
+                It.Is<AcknowledgeBedClearRequest>(r => r.RequireAutoDispatchEnabled),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AcknowledgeBedClearResult(
+                BedClearAckOutcome.AutoDispatchDisabled, null, null,
+                "Auto-dispatch is off for col1, so no job was started."));
+        SetIfMatchHeader("AAAA");
+
+        IActionResult result = await _controller.AcknowledgeBedClearAndStartAsync(
+            Guid.NewGuid(), request, CancellationToken.None);
+
+        var conflict = Assert.IsType<ConflictObjectResult>(result);
+        string response = System.Text.Json.JsonSerializer.Serialize(conflict.Value);
+        Assert.Contains("auto_dispatch_disabled", response);
+        Assert.Contains("col1", response);
+        Assert.DoesNotContain(request.PrinterId.ToString(), response);
     }
 
     [Fact]

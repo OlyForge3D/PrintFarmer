@@ -1273,7 +1273,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 .SingleOrDefaultAsync(candidate => candidate.Id == activeAttemptId, ct);
             if (attempt?.PrintJobId is null ||
                 state.ActiveJobId != attempt.PrintJobId ||
-                !MatchesAttemptIdentity(attempt, observation.BackendIdentity))
+                !MatchesAttemptIdentity(attempt, observation))
             {
                 _logger.LogWarning(
                     "Ignored stale terminal callback for printer {PrinterId}; active attempt {AttemptId} " +
@@ -1322,13 +1322,28 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
     private static bool MatchesAttemptIdentity(
         QueueDispatchAttempt attempt,
-        string? observedIdentity) =>
-        MatchesIdentity(
-            observedIdentity,
+        PrinterTerminalObservation observation)
+    {
+        if (attempt.Outcome == DispatchAttemptOutcome.Accepted)
+        {
+            return MatchesIdentity(
+                observation.BackendIdentity,
+                attempt.BackendJobId,
+                attempt.BackendCommandId,
+                attempt.BackendFileIdentity,
+                attempt.BackendFileName);
+        }
+
+        // The start of this attempt is not confirmed. Dispatch file names are not unique per
+        // attempt, so a terminal callback for a same-name file may belong to an earlier print,
+        // even when the callback names this attempt; only exact backend job/command ids are
+        // attributable. Anything else is left to
+        // QueueReconciliationService, which retains the lease until attribution is provable.
+        return MatchesIdentity(
+            observation.BackendIdentity,
             attempt.BackendJobId,
-            attempt.BackendCommandId,
-            attempt.BackendFileIdentity,
-            attempt.BackendFileName);
+            attempt.BackendCommandId);
+    }
 
     private static bool MatchesIdentity(string? observedIdentity, params string?[] expected)
     {

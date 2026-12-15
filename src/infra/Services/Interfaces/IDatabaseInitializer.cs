@@ -1,6 +1,4 @@
-﻿using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.Interfaces;
+﻿namespace Farm.Infrastructure.Services.Interfaces;
 
 /// <summary>
 /// Service for initializing the database schema and seeding initial data.

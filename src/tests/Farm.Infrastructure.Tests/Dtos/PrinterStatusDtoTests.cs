@@ -1,5 +1,4 @@
 ﻿using System.Text.Json;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Services.Printers;
 
 namespace Farm.Infrastructure.Tests.Dtos;
@@ -22,6 +21,22 @@ public class PrinterStatusDtoTests
         Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("speedFactorPercent").ValueKind);
         Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("flowFactorPercent").ValueKind);
         Assert.False(json.RootElement.TryGetProperty("SpeedFactorPercent", out _));
+    }
+
+    [Fact]
+    public void ActiveJobElapsedSeconds_IsInternalOnlyAndNeverSerialized()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var dto = new PrinterStatusDto(Id: Guid.NewGuid(), IsOnline: true, State: "Printing")
+        {
+            ActiveJobElapsedSeconds = 754.5,
+        };
+
+        using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(dto, options));
+
+        Assert.False(json.RootElement.TryGetProperty("activeJobElapsedSeconds", out _));
+        Assert.False(json.RootElement.TryGetProperty("ActiveJobElapsedSeconds", out _));
+        Assert.Equal(754.5, dto.ActiveJobElapsedSeconds);
     }
 
     [Theory]

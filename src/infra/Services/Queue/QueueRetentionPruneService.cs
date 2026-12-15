@@ -1,6 +1,5 @@
 ﻿using System.Data.Common;
 using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;

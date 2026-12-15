@@ -1,13 +1,16 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { useSearchParams, useParams, useNavigate } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { PageTemplate } from "@/common/components/PageTemplate";
 import { Alert } from "@/common/components/ui/Alert";
 import { ConfirmationModal } from "@/common/components/modals/ConfirmationModal";
+import { withSoftBreaks } from "@/common/utils/softBreaks";
 import { Tabs } from "@/common/components/ui/Tabs";
 import { useKeyboardNavigation } from "@/common/hooks/useKeyboardNavigation";
 import { useKeyboardShortcuts } from "@/common/hooks/useKeyboardShortcuts";
 import { TableFiltersBar } from "../components/QueueFiltersBar";
+import type { IsJobControlPending, QueueJobControl } from "../components/QueueJobActionButton";
 import { QueueJobsTable } from "../components/QueueJobsTable";
 import { QueueJobsCardView, QueueJobsListView } from "../components/QueueJobsCollectionViews";
 import { QueueViewModeSelector, type QueueViewMode } from "../components/QueueViewModeSelector";
@@ -18,6 +21,8 @@ import QueueTimelineTab from "../components/QueueTimelineTab";
 import QueueDateRangeBar, { defaultDateRange } from "../components/QueueDateRangeBar";
 import type { DateRange } from "../components/QueueDateRangeBar";
 import { AutoDispatchGlobalToggle } from "../components/AutoDispatchGlobalToggle";
+import { DispatchRecoveryDialog } from "../components/DispatchRecoveryDialog";
+import { dispatchReconciliationRequired } from "../hooks/useDispatchReconciliation";
 import {
   advanceDispatchUploadFence,
   fenceDispatchAttempt,
@@ -35,6 +40,8 @@ import {
   mutationErrorMessage,
   mutationErrorStatus,
 } from "@/common/utils/mutationError";
+import { printControlFailure, printControlWarning } from "@/common/utils/print-control-feedback";
+import { isPrinterOccupyingState } from "@/common/utils/printerStateDisplay";
 import { queueSummariesFleetQueryKey } from "@/features/printers/hooks/useQueueSummariesFleet";
 import { stableBedClearIdempotencyKey } from "@/features/printers/utils/bedClearIdempotencyKey";
 import { acknowledgeBedClearAndStart } from "@/services/api/autoDispatchApi";
@@ -58,6 +65,19 @@ interface DispatchTarget {
   printerName?: string;
 }
 
+interface ActiveJobTarget {
+  jobId: string;
+  printerId: string | undefined;
+}
+
+type CancelTarget = ActiveJobTarget | { jobId: string; rowVersion: string };
+
+function activeJobTarget(entry?: QueuedPrintJobWithFileMetaDto): ActiveJobTarget | undefined {
+  if (!entry || !isPrinterOccupyingState(entry.job.status)) return undefined;
+  const printerId = entry.job.assignedPrinterId ?? entry.assignedPrinter?.id;
+  return { jobId: entry.job.id, printerId };
+}
+
 interface BedClearPrompt {
   jobId: string;
   jobName: string;
@@ -68,9 +88,15 @@ interface BedClearPrompt {
   printerConfigRevision: number;
 }
 
-function withPrinterName(detail: string, printerId: string, printerName?: string): string {
-  if (!printerName || !/^[0-9a-f-]+$/i.test(printerId)) return detail;
-  return detail.replace(new RegExp(printerId, "gi"), () => printerName);
+type QueueError = string | { dispatchMessage: string };
+
+function dispatchMessage(target: DispatchTarget, detail: string, nextStep: string): QueueError {
+  const name = target.printerName?.trim() || "The selected printer";
+  if (target.printerId && /^[0-9a-f-]+$/i.test(target.printerId) &&
+      detail.toLowerCase().includes(target.printerId.toLowerCase())) {
+    return { dispatchMessage: `${detail.replace(new RegExp(target.printerId, "gi"), () => name)} ${nextStep}` };
+  }
+  return { dispatchMessage: `${name}: ${detail} ${nextStep}` };
 }
 
 export function PrintQueueDashboardPage() {
@@ -80,23 +106,41 @@ export function PrintQueueDashboardPage() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { startTour } = usePageTour({ tourId: 'print-queue', steps: printQueueTour });
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<QueueError | null>(null);
+  const alertRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!error || typeof error === "string" || !alertRef.current) return;
+    const bounds = alertRef.current.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
+      alertRef.current.scrollIntoView({ block: "center", behavior: "instant" });
+    }
+  }, [error]);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   const [materialFilter, setMaterialFilter] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<"priority" | "deadline" | "deadline_desc">("priority");
   const [dateRange, setDateRange] = useState<DateRange>(defaultDateRange);
-  const [showCancelConfirmation, setShowCancelConfirmation] = useState(false);
-  const [jobToCancel, setJobToCancel] = useState<{
+  const [timelineRange, setTimelineRange] = useState<DateRange>(() => {
+    const now = Date.now();
+    return { from: new Date(now - 12 * 60 * 60 * 1000), to: new Date(now + 12 * 60 * 60 * 1000) };
+  });
+  const [jobToCancel, setJobToCancel] = useState<CancelTarget | null>(null);
+  const jobControlLocks = useRef(new Set<string>());
+  const [pendingJobControls, setPendingJobControls] = useState<ReadonlySet<string>>(() => new Set());
+  const isJobControlPending: IsJobControlPending = (jobId, action) => pendingJobControls.has(`${jobId}:${action}`);
+  const [recoveryTarget, setRecoveryTarget] = useState<{
+    printerId: string;
+    printerName: string | null;
     jobId: string;
-    rowVersion: string;
+    dispatchAttemptId: string;
+    blockedJobName?: string;
   } | null>(null);
-  const [cancelingJobId, setCancelingJobId] = useState<string | null>(null);
   const [bedClearPrompt, setBedClearPrompt] = useState<BedClearPrompt | null>(null);
   const [isConfirmingBedClear, setIsConfirmingBedClear] = useState(false);
   const [queueViewMode, setQueueViewModeState] = useState<QueueViewMode>(() => {
     const saved = localStorage.getItem(STORAGE_KEY_QUEUE_VIEW_MODE);
-    return saved && VALID_QUEUE_VIEW_MODES.includes(saved as QueueViewMode) ? (saved as QueueViewMode) : "table";
+    return saved && VALID_QUEUE_VIEW_MODES.includes(saved as QueueViewMode) ? (saved as QueueViewMode)
+      : window.matchMedia("(max-width: 639px)").matches ? "list" : "table";
   });
   
   // Persist active tab — URL path takes priority, then search param, then localStorage
@@ -206,16 +250,22 @@ export function PrintQueueDashboardPage() {
   });
   const displayedJobs = queueReordering.jobs;
 
+  // Live commands have no ETag. Never carry consent over to a waiting job or
+  // a different printer if the queue refreshes while confirmation is open.
+  if (jobToCancel && "printerId" in jobToCancel) {
+    const current = activeJobTarget(jobs.find(entry => entry.job.id === jobToCancel.jobId));
+    if (!current || current.printerId !== jobToCancel.printerId) setJobToCancel(null);
+  }
+
   const requireFreshReview = useCallback(async (
     jobIds: string[],
-    message?: string
+    message?: QueueError
   ) => {
     jobIds.forEach((jobId) => {
       reviewRequiredJobIds.current.add(jobId);
       delete uploadAttemptFenceByJobId.current[jobId];
     });
-    setJobToCancel(null);
-    setShowCancelConfirmation(false);
+    setJobToCancel(current => current && jobIds.includes(current.jobId) ? null : current);
     setDispatchUploadProgressByJobId((previous) => {
       const next = { ...previous };
       jobIds.forEach((jobId) => delete next[jobId]);
@@ -228,20 +278,33 @@ export function PrintQueueDashboardPage() {
     );
   }, [invalidateQueue]);
 
+  /** Opens the recovery dialog when cancel/abort hit an unconfirmed start; returns whether it did. */
+  const openDispatchRecovery = useCallback((error: unknown, jobId: string) => {
+    const required = dispatchReconciliationRequired(error);
+    if (!required) return false;
+    setRecoveryTarget({
+      printerId: required.printerId,
+      printerName: required.printerName ?? null,
+      jobId: required.jobId ?? jobId,
+      dispatchAttemptId: required.dispatchAttemptId,
+    });
+    return true;
+  }, []);
+
   const handleReviewedMutationFailure = useCallback(async (
     error: unknown,
     jobIds: string[],
-    fallback: string
+    fallback: string,
+    formatMessage?: (message: string) => QueueError
   ) => {
     const status = mutationErrorStatus(error);
+    const detail = mutationErrorMessage(error, fallback);
+    const message = formatMessage ? formatMessage(detail) : detail;
     if (status === 412 || status === 428) {
-      await requireFreshReview(
-        jobIds,
-        mutationErrorMessage(error, fallback)
-      );
+      await requireFreshReview(jobIds, message);
       return;
     }
-    setError(mutationErrorMessage(error, fallback));
+    setError(message);
   }, [requireFreshReview]);
 
   const confirmRefreshedIntent = useCallback((
@@ -300,7 +363,8 @@ export function PrintQueueDashboardPage() {
     });
   }, [jobs]);
 
-  const displayError = error || (jobsError ? (jobsError instanceof Error ? jobsError.message : "Failed to load jobs") : null);
+  const displayError = (typeof error === "string" ? error : error?.dispatchMessage)
+    || (jobsError ? (jobsError instanceof Error ? jobsError.message : "Failed to load jobs") : null);
 
   // Keyboard navigation for job list (only for active tab)
   const { selectedIndex } = useKeyboardNavigation(
@@ -366,107 +430,102 @@ export function PrintQueueDashboardPage() {
     }
   ]);
 
+  // Block same-tick repeats before React renders the busy button. Each request
+  // releases only its own action, even when commands settle out of order.
+  const beginJobControl = useCallback((jobId: string, action: QueueJobControl) => {
+    const locks = jobControlLocks.current;
+    const key = `${jobId}:${action}`;
+    if (locks.has(key)) return;
+    locks.add(key);
+    setPendingJobControls(new Set(locks));
+    return () => {
+      locks.delete(key);
+      setPendingJobControls(new Set(locks));
+    };
+  }, []);
+
   const handleCancelJob = useCallback((jobId: string) => {
-    if (!confirmRefreshedIntent([jobId], "cancellation")) {
+    if (jobControlLocks.current.has(`${jobId}:cancel`)) return;
+    const entry = jobs.find((entry) => entry.job.id === jobId);
+    const active = activeJobTarget(entry);
+    if (active) {
+      setJobToCancel(active);
       return;
     }
-    const reviewed = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-    if (!reviewed) {
+    if (!confirmRefreshedIntent([jobId], "cancellation")) return;
+    if (!entry?.job.rowVersion) {
       setError("This job has no reviewed revision. Refresh and review it again.");
       return;
     }
-    setJobToCancel({ jobId, rowVersion: reviewed });
-    setShowCancelConfirmation(true);
+    setJobToCancel({ jobId, rowVersion: entry.job.rowVersion });
   }, [confirmRefreshedIntent, jobs]);
+
+  const runActiveJobControl = useCallback(async (
+    action: QueueJobControl, { jobId }: ActiveJobTarget
+  ) => {
+    const finish = beginJobControl(jobId, action);
+    if (!finish) return;
+    try {
+      const commands = {
+        cancel: () => apiClient.cancelActiveJob(jobId),
+        abort: () => apiClient.abortPrint(jobId),
+        pause: () => apiClient.pauseJob(jobId),
+        resume: () => apiClient.resumeJob(jobId),
+      };
+      const result = await commands[action]();
+      if (!result.success) {
+        toast.error(printControlFailure(action, result));
+        return;
+      }
+      const warning = printControlWarning(action, result);
+      if (warning) toast.warning(warning);
+      void invalidateQueue();
+    } catch (err) {
+      if ((action === "cancel" || action === "abort") && openDispatchRecovery(err, jobId)) return;
+      toast.error(printControlFailure(action, err));
+    } finally {
+      finish();
+    }
+  }, [beginJobControl, invalidateQueue, openDispatchRecovery]);
 
   const handleConfirmCancel = useCallback(async () => {
     if (!jobToCancel) return;
-
+    if ("printerId" in jobToCancel) {
+      setJobToCancel(null);
+      await runActiveJobControl("cancel", jobToCancel);
+      return;
+    }
+    const { jobId } = jobToCancel;
+    const finish = beginJobControl(jobId, "cancel");
+    if (!finish) return;
     try {
-      setCancelingJobId(jobToCancel.jobId);
-      await apiClient.cancelPrintQueueJob(
-        jobToCancel.jobId,
-        jobToCancel.rowVersion
-      );
-      setShowCancelConfirmation(false);
+      await apiClient.cancelPrintQueueJob(jobId, jobToCancel.rowVersion);
       setJobToCancel(null);
-      invalidateQueue();
+      void invalidateQueue();
     } catch (err) {
-      setShowCancelConfirmation(false);
       setJobToCancel(null);
-      await handleReviewedMutationFailure(
-        err,
-        [jobToCancel.jobId],
-        "Failed to cancel job"
-      );
+      if (!openDispatchRecovery(err, jobId)) {
+        await handleReviewedMutationFailure(err, [jobId], "Failed to cancel job");
+      }
     } finally {
-      setCancelingJobId(null);
+      finish();
     }
-  }, [jobToCancel, handleReviewedMutationFailure, invalidateQueue]);
+  }, [jobToCancel, beginJobControl, runActiveJobControl, handleReviewedMutationFailure, invalidateQueue, openDispatchRecovery]);
 
-  const handlePauseJob = async (jobId: string) => {
-    if (!confirmRefreshedIntent([jobId], "pause")) return;
-    try {
-      const rowVersion = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-      if (!rowVersion) throw new Error("Refresh and review this job before pausing it.");
-      await apiClient.pauseJob(jobId, rowVersion);
-      invalidateQueue();
-    } catch (err) {
-      await handleReviewedMutationFailure(
-        err,
-        [jobId],
-        "Failed to pause job"
-      );
-    }
-  };
+  const handleJobControl = useCallback(async (action: "pause" | "resume" | "abort", jobId: string) => {
+    const active = activeJobTarget(jobs.find(entry => entry.job.id === jobId));
+    if (active) await runActiveJobControl(action, active);
+  }, [jobs, runActiveJobControl]);
 
-  const handleResumeJob = useCallback(async (jobId: string) => {
-    if (!confirmRefreshedIntent([jobId], "resume")) return;
-    try {
-      const rowVersion = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-      if (!rowVersion) throw new Error("Refresh and review this job before resuming it.");
-      await apiClient.resumeJob(jobId, rowVersion);
-      invalidateQueue();
-    } catch (err) {
-      await handleReviewedMutationFailure(
-        err,
-        [jobId],
-        "Failed to resume job"
-      );
-    }
-  }, [
-    confirmRefreshedIntent,
-    handleReviewedMutationFailure,
-    invalidateQueue,
-    jobs,
-  ]);
-
-  const handleAbortPrint = useCallback(async (jobId: string) => {
-    if (!confirmRefreshedIntent([jobId], "abort")) return;
-    try {
-      const rowVersion = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-      if (!rowVersion) throw new Error("Refresh and review this job before aborting it.");
-      await apiClient.abortPrint(jobId, rowVersion);
-      invalidateQueue();
-    } catch (err) {
-      await handleReviewedMutationFailure(
-        err,
-        [jobId],
-        "Failed to abort print"
-      );
-    }
-  }, [
-    confirmRefreshedIntent,
-    handleReviewedMutationFailure,
-    invalidateQueue,
-    jobs,
-  ]);
+  const handlePauseJob = (jobId: string) => handleJobControl("pause", jobId);
+  const handleResumeJob = (jobId: string) => handleJobControl("resume", jobId);
+  const handleAbortPrint = (jobId: string) => handleJobControl("abort", jobId);
 
   /** Actually send the dispatch request for a job (no spool check). */
   const executeDispatch = useCallback(async (
     jobId: string,
     reviewedRowVersion: string,
-    target: DispatchTarget = {}
+    target: DispatchTarget
   ) => {
     setDispatchingJobId(jobId);
     setDispatchUploadProgressByJobId((prev) => {
@@ -482,17 +541,23 @@ export function PrintQueueDashboardPage() {
       if (result.kind === "stale") {
         await requireFreshReview(
           [jobId],
-          "This job changed after you reviewed it. Review the refreshed row before confirming again."
+          dispatchMessage(target, "This job changed after you reviewed it.", "Review the refreshed row before confirming again.")
         );
         return;
       }
       // Refresh first: invalidateQueue clears the error banner synchronously,
       // so it must run before any dispatch failure message is shown.
       void invalidateQueue();
-      if (result.kind === "reconciliation") {
+      if (result.kind === "conflict" && result.recovery) {
+        setRecoveryTarget({
+          ...result.recovery,
+          blockedJobName: result.recovery.jobId !== jobId ? target.jobName || 'The selected job' : undefined,
+        });
+        return;
+      } else if (result.kind === "reconciliation") {
         setError(
-          result.dispatch.errorDetail ??
-            "The backend outcome is unknown. The attempt remains fenced while reconciliation runs."
+          dispatchMessage(target, result.dispatch.errorDetail ?? "The start outcome is unknown.",
+            "Check the printer and queue while reconciliation runs.")
         );
       } else if (
         result.kind === "conflict" &&
@@ -500,10 +565,15 @@ export function PrintQueueDashboardPage() {
         target.printerId
       ) {
         const printerId = target.printerId;
-        const printerState = await apiClient
-          .getPrinterStatus(printerId)
-          .then((status) => status.state?.trim().toLowerCase())
-          .catch(() => undefined);
+        // Prefer the state the dispatch gate actually observed; fall back to a status read only
+        // for responses that predate the typed claim-denial body.
+        const printerState = (
+          result.observedPrinterState ??
+          (await apiClient
+            .getPrinterStatus(printerId)
+            .then((status) => status.state)
+            .catch(() => undefined))
+        )?.trim().toLowerCase();
         if (printerState === "complete") {
           try {
             const [freshJob, printer] = await Promise.all([
@@ -522,7 +592,7 @@ export function PrintQueueDashboardPage() {
               jobId,
               jobName: target.jobName ?? "this job",
               printerId,
-              printerName: target.printerName ?? "The printer",
+              printerName: printer.name || target.printerName || "The selected printer",
               jobETag: freshJob.rowVersion,
               dispatchStateETag: freshJob.dispatchStateRowVersion,
               printerConfigRevision: printer.configurationRevision,
@@ -530,23 +600,19 @@ export function PrintQueueDashboardPage() {
             return;
           } catch {
             setError(
-              "Could not load the job's current state to confirm the bed is clear. Refresh and try again."
+              dispatchMessage(target, "Could not load the job's current state to confirm the bed is clear.", "Refresh and review the job before starting.")
             );
           }
         } else {
           setError(
-            `${result.errorCode}: ${withPrinterName(
-              result.detail ?? "Dispatch was not accepted.",
-              printerId,
-              target.printerName
-            )}${result.job?.dispatchResult?.isRetryable ? " Retry after reviewing refreshed state." : ""}`
+            dispatchMessage(target, `${result.errorCode}: ${result.detail ?? "The printer is not confirmed idle."}`,
+              "Check that the printer is idle, then refresh the queue before starting.")
           );
         }
       } else if (result.kind === "conflict" || result.kind === "unavailable") {
         setError(
-          `${result.errorCode}: ${result.detail ?? "Dispatch was not accepted."}${
-            result.job?.dispatchResult?.isRetryable ? " Retry after reviewing refreshed state." : ""
-          }`
+          dispatchMessage(target, `${result.errorCode}: ${result.detail ?? "Dispatch was not accepted."}`,
+            "Check the printer and refresh the queue before trying again.")
         );
       }
       if (
@@ -564,7 +630,8 @@ export function PrintQueueDashboardPage() {
       await handleReviewedMutationFailure(
         err,
         [jobId],
-        "Failed to start print job"
+        "Could not confirm whether the print started.",
+        message => dispatchMessage(target, message, "Check the printer and refresh the queue before trying again.")
       );
     } finally {
       setDispatchingJobId(null);
@@ -581,15 +648,16 @@ export function PrintQueueDashboardPage() {
     if (!confirmRefreshedIntent([jobId], "dispatch")) return;
     const jobWrapper = jobs.find(j => j.job.id === jobId);
     const reviewedRowVersion = jobWrapper?.job.rowVersion;
+    const target = {
+      jobName: jobWrapper?.job.name,
+      printerId: jobWrapper?.job.assignedPrinterId ?? jobWrapper?.assignedPrinter?.id,
+      printerName: jobWrapper?.assignedPrinter?.name,
+    };
     if (!reviewedRowVersion) {
-      setError("This job has no reviewed revision. Refresh and review it again.");
+      setError(dispatchMessage(target, "This job has no reviewed revision.", "Refresh and review it again."));
       return;
     }
-    await executeDispatch(jobId, reviewedRowVersion, {
-      jobName: jobWrapper.job.name,
-      printerId: jobWrapper.job.assignedPrinterId ?? jobWrapper.assignedPrinter?.id,
-      printerName: jobWrapper.assignedPrinter?.name,
-    });
+    await executeDispatch(jobId, reviewedRowVersion, target);
   }, [confirmRefreshedIntent, jobs, executeDispatch]);
 
   /** Acknowledge the cleared bed for exactly the reviewed job and start it. */
@@ -614,18 +682,15 @@ export function PrintQueueDashboardPage() {
       if (result.kind === "stale") {
         await requireFreshReview(
           [prompt.jobId],
-          "This job or printer changed after you reviewed it. Review the refreshed row before starting again."
+          dispatchMessage(prompt, "This job or printer changed after you reviewed it.", "Review the refreshed row before starting again.")
         );
         return;
       }
       await invalidateQueue();
       if ("errorCode" in result) {
         setError(
-          `${result.errorCode}: ${withPrinterName(
-            result.detail ?? "The print was not started.",
-            prompt.printerId,
-            prompt.printerName
-          )}`
+          dispatchMessage(prompt, `${result.errorCode}: ${result.detail ?? "The start was not confirmed."}`,
+            "Check the printer and refresh the queue before trying again.")
         );
       }
     } catch (err) {
@@ -636,13 +701,14 @@ export function PrintQueueDashboardPage() {
         await handleReviewedMutationFailure(
           err,
           [prompt.jobId],
-          "The print was not started."
+          "The print was not started.",
+          message => dispatchMessage(prompt, message, "Review the printer and queue before trying again.")
         );
         return;
       }
       await invalidateQueue();
       setError(
-        "Could not confirm whether the print started. Check the printer and queue before trying again."
+        dispatchMessage(prompt, "Could not confirm whether the print started.", "Check the printer and queue before trying again.")
       );
     } finally {
       setIsConfirmingBedClear(false);
@@ -764,42 +830,10 @@ export function PrintQueueDashboardPage() {
       titleActions={<HelpButton onClick={startTour} />}
     >
       {displayError && (
-        <Alert type="error" className="mb-4">
-          {displayError}
-        </Alert>
-      )}
-
-      {/* Stats Summary */}
-      {stats && (
-        <div data-tour="queue-stats" className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-          <div className="bg-pf-bg-1 border border-pf-border rounded-lg p-4">
-            <div className="text-pf-text-secondary text-sm font-medium">Queued Jobs</div>
-            <div className="text-3xl font-bold text-pf-info">
-              {stats.totalQueued}
-            </div>
-          </div>
-          <div className="bg-pf-bg-1 border border-pf-border rounded-lg p-4">
-            <div className="text-pf-text-secondary text-sm font-medium">
-              Currently Printing
-            </div>
-            <div className="text-3xl font-bold text-pf-success">
-              {stats.totalPrinting}
-            </div>
-          </div>
-          <div className="bg-pf-bg-1 border border-pf-border rounded-lg p-4">
-            <div className="text-pf-text-secondary text-sm font-medium">Paused Jobs</div>
-            <div className="text-3xl font-bold text-pf-warning">
-              {stats.totalPaused}
-            </div>
-          </div>
-          <div className="bg-pf-bg-1 border border-pf-border rounded-lg p-4">
-            <div className="text-pf-text-secondary text-sm font-medium">
-              Average Wait Time
-            </div>
-            <div className="text-3xl font-bold text-pf-text-secondary">
-              {Math.round(stats.averageWaitTimeMinutes)}m
-            </div>
-          </div>
+        <div ref={alertRef}>
+          <Alert type="error" className="mb-4">
+            {displayError}
+          </Alert>
         </div>
       )}
 
@@ -814,14 +848,32 @@ export function PrintQueueDashboardPage() {
           </Tabs.List>
         </div>
 
-        <Tabs.Panels>
+        <Tabs.Panels className="p-0! bg-pf-bg-1!">
           {/* Tab 1: Queue */}
           <Tabs.Panel id="print-queue">
             <div className="flex flex-col h-full w-full min-h-0">
+              {stats && (
+                <div data-tour="queue-stats" className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2 px-3 py-2 border-b border-pf-border">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-pf-text-secondary text-xs">Queued Jobs</span>
+                    <span className="text-lg font-bold tabular-nums text-pf-info">{stats.totalQueued}</span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-pf-text-secondary text-xs">Currently Printing</span>
+                    <span className="text-lg font-bold tabular-nums text-pf-success">{stats.totalPrinting}</span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-pf-text-secondary text-xs">Paused Jobs</span>
+                    <span className="text-lg font-bold tabular-nums text-pf-warning">{stats.totalPaused}</span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-pf-text-secondary text-xs">Average Wait Time</span>
+                    <span className="text-lg font-bold tabular-nums text-pf-text-secondary">{Math.round(stats.averageWaitTimeMinutes)}m</span>
+                  </div>
+                </div>
+              )}
               {/* Filters + Auto-dispatch global toggle */}
-              <div data-tour="queue-filters" className="shrink-0 p-4 border-b border-pf-border bg-pf-bg-1">
-                <div className="flex items-center justify-between gap-4 flex-wrap">
-                  <div className="w-full flex-none sm:flex-1 min-w-0">
+              <div data-tour="queue-filters" className="shrink-0">
                     <TableFiltersBar
                       onStatusChange={setStatusFilter}
                       onModelChange={setModelFilter}
@@ -830,16 +882,12 @@ export function PrintQueueDashboardPage() {
                       onRefresh={invalidateQueue}
                       isLoading={loading || isRefreshing}
                       viewControls={<QueueViewModeSelector value={queueViewMode} onChange={setQueueViewMode} />}
+                      scopeControls={<AutoDispatchGlobalToggle />}
                     />
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <AutoDispatchGlobalToggle />
-                  </div>
-                </div>
               </div>
 
               {/* Queue Jobs */}
-              <div data-tour="queue-jobs-table" className="flex-1 overflow-auto bg-pf-bg-1 p-4 min-h-0">
+              <div data-tour="queue-jobs-table" className={`flex-1 overflow-auto min-h-0 ${queueViewMode === "table" ? "" : "p-3"}`}>
                 <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
                   {queueReordering.announcement}
                 </span>
@@ -856,7 +904,7 @@ export function PrintQueueDashboardPage() {
                     reorderNeighbors={queueReordering.reorderNeighbors}
                     isLoading={loading}
                     dispatchingJobId={dispatchingJobId}
-                    cancelingJobId={cancelingJobId}
+                    isJobControlPending={isJobControlPending}
                     dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
                     printProgressByPrinterId={printProgressByPrinterId}
                     printThumbnailByPrinterId={printThumbnailByPrinterId}
@@ -890,7 +938,7 @@ export function PrintQueueDashboardPage() {
                     canDropOnJob={queueReordering.canDropOnJob}
                     reorderNeighbors={queueReordering.reorderNeighbors}
                     dispatchingJobId={dispatchingJobId}
-                    cancelingJobId={cancelingJobId}
+                    isJobControlPending={isJobControlPending}
                     dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
                     printProgressByPrinterId={printProgressByPrinterId}
                     printThumbnailByPrinterId={printThumbnailByPrinterId}
@@ -918,7 +966,7 @@ export function PrintQueueDashboardPage() {
                     canDropOnJob={queueReordering.canDropOnJob}
                     reorderNeighbors={queueReordering.reorderNeighbors}
                     dispatchingJobId={dispatchingJobId}
-                    cancelingJobId={cancelingJobId}
+                    isJobControlPending={isJobControlPending}
                     dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
                     printProgressByPrinterId={printProgressByPrinterId}
                     printThumbnailByPrinterId={printThumbnailByPrinterId}
@@ -941,21 +989,17 @@ export function PrintQueueDashboardPage() {
 
           {/* Tab 2: Timeline */}
           <Tabs.Panel id="timeline">
-            <QueueDateRangeBar
-              dateFrom={dateRange.from}
-              dateTo={dateRange.to}
-              onChange={setDateRange}
+            <QueueTimelineTab
+              stats={stats}
+              dateFrom={timelineRange.from}
+              dateTo={timelineRange.to}
+              onWindowChange={setTimelineRange}
+              dateControls={<QueueDateRangeBar inline showRange requireBounds dateFrom={timelineRange.from} dateTo={timelineRange.to} onChange={setTimelineRange} />}
             />
-            <QueueTimelineTab stats={stats} dateFrom={dateRange.from} dateTo={dateRange.to} />
           </Tabs.Panel>
 
           {/* Tab 3: History */}
           <Tabs.Panel id="history">
-            <QueueDateRangeBar
-              dateFrom={dateRange.from}
-              dateTo={dateRange.to}
-              onChange={setDateRange}
-            />
             <QueueHistoryTab
               onRerun={handleRerunJob}
               onViewDetails={(jobId) => {
@@ -964,36 +1008,45 @@ export function PrintQueueDashboardPage() {
               }}
               dateFrom={dateRange.from}
               dateTo={dateRange.to}
+              dateControls={<QueueDateRangeBar inline dateFrom={dateRange.from} dateTo={dateRange.to} onChange={setDateRange} />}
             />
           </Tabs.Panel>
 
           {/* Tab 4: Dispatch Log */}
           <Tabs.Panel id="dispatch-log">
-            <QueueDateRangeBar
-              dateFrom={dateRange.from}
-              dateTo={dateRange.to}
-              onChange={setDateRange}
+            <DispatchLogTab
+              dateFrom={dateRange.from} dateTo={dateRange.to}
+              dateControls={<QueueDateRangeBar inline dateFrom={dateRange.from} dateTo={dateRange.to} onChange={setDateRange} />}
             />
-            <DispatchLogTab dateFrom={dateRange.from} dateTo={dateRange.to} />
           </Tabs.Panel>
         </Tabs.Panels>
       </Tabs>
 
       {/* Cancel Confirmation Modal */}
       <ConfirmationModal
-        isOpen={showCancelConfirmation}
+        isOpen={jobToCancel !== null}
         title="Cancel Print Job"
         message="Are you sure you want to cancel this print job?"
         confirmButtonText="Cancel Job"
         cancelButtonText="Keep Job"
         isDangerous={true}
-        isConfirming={cancelingJobId !== null}
+        isConfirming={!!jobToCancel && isJobControlPending(jobToCancel.jobId, "cancel")}
         onConfirm={handleConfirmCancel}
-        onCancel={() => {
-          setShowCancelConfirmation(false);
-          setJobToCancel(null);
-        }}
+        onCancel={() => setJobToCancel(null)}
       />
+
+      {recoveryTarget && (
+        <DispatchRecoveryDialog
+          isOpen
+          printerId={recoveryTarget.printerId}
+          printerName={recoveryTarget.printerName}
+          jobId={recoveryTarget.jobId}
+          dispatchAttemptId={recoveryTarget.dispatchAttemptId}
+          blockedJobName={recoveryTarget.blockedJobName}
+          onReleased={() => void invalidateQueue()}
+          onClose={() => setRecoveryTarget(null)}
+        />
+      )}
 
       {/* Bed-clear confirmation before starting on a printer that finished its last print */}
       <ConfirmationModal
@@ -1001,7 +1054,7 @@ export function PrintQueueDashboardPage() {
         title="Confirm bed is clear"
         message={
           bedClearPrompt
-            ? `${bedClearPrompt.printerName} finished its last print. Confirm the finished print has been removed and the bed is clear before starting "${bedClearPrompt.jobName}".`
+            ? `Remove the finished print from ${bedClearPrompt.printerName} before starting:`
             : ""
         }
         confirmButtonText="Bed is clear – Start"
@@ -1011,7 +1064,13 @@ export function PrintQueueDashboardPage() {
         onCancel={() => {
           if (!isConfirmingBedClear) setBedClearPrompt(null);
         }}
-      />
+      >
+        {bedClearPrompt && (
+          <p className="font-mono text-sm text-pf-text-primary break-words">
+            {withSoftBreaks(bedClearPrompt.jobName)}
+          </p>
+        )}
+      </ConfirmationModal>
 
       {/* Mobile Fallback Modal - only show on mobile or if modal explicitly requested */}
       {isJobDetailsModalOpen && (

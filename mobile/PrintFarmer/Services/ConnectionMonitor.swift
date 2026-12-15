@@ -572,7 +572,6 @@ enum BackendServiceEndpoint: String, CaseIterable, Hashable, Sendable {
     case attention
     case filamentCoverage
     case shiftTasks
-    case partsInventory
     case autoDispatch
     case jobAnalytics
     case predictiveAnalytics
@@ -607,8 +606,6 @@ enum BackendServiceEndpoint: String, CaseIterable, Hashable, Sendable {
             String(localized: "Filament coverage", comment: "Backend readiness capability name.")
         case .shiftTasks:
             String(localized: "Shift tasks", comment: "Backend readiness capability name.")
-        case .partsInventory:
-            String(localized: "Parts inventory", comment: "Backend readiness capability name.")
         case .autoDispatch:
             String(localized: "Auto dispatch", comment: "Backend readiness capability name.")
         case .jobAnalytics:
@@ -962,7 +959,6 @@ struct BackendReadinessPlan: Sendable {
         let attentionService = services.attentionService
         let filamentCoverageService = services.filamentCoverageService
         let shiftTaskService = services.shiftTaskService
-        let partsInventoryService = services.partsInventoryService
         let autoPrintService = services.autoPrintService
         let jobAnalyticsService = services.jobAnalyticsService
         let predictiveService = services.predictiveService
@@ -1025,13 +1021,6 @@ struct BackendReadinessPlan: Sendable {
                 treatsUnsupportedAsAvailable: true
             ) {
                 _ = try await shiftTaskService.loadSnapshot(shiftPlanEnabled: true)
-            },
-            BackendReadinessProbe(
-                endpoint: .partsInventory,
-                isEnabled: { $0.printedPartsInventoryEnabled },
-                treatsUnsupportedAsAvailable: true
-            ) {
-                _ = try await partsInventoryService.listParts(includeInactive: false)
             },
             BackendReadinessProbe(
                 endpoint: .autoDispatch,

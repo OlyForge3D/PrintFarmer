@@ -146,6 +146,7 @@ public sealed partial class FlashForgeClient : IFlashForgeClient,
             // Get status, temps, progress, and device info in sequence (TCP serial protocol requires sequential commands)
             string statusResponse = await SendCommandAsync(host, port, "~M119", ct).ConfigureAwait(false);
             string tempResponse = await SendCommandAsync(host, port, "~M105", ct).ConfigureAwait(false);
+            DateTime temperatureObservedAtUtc = DateTime.UtcNow;
             string progressResponse = await SendCommandAsync(host, port, "~M27", ct).ConfigureAwait(false);
             string deviceInfoResponse = await SendCommandAsync(host, port, "~M115", ct).ConfigureAwait(false);
 
@@ -176,7 +177,7 @@ public sealed partial class FlashForgeClient : IFlashForgeClient,
                 BedTarget: bedTarget,
                 ExtruderTemperatures: extruders.Count > 0 ? extruders : null,
                 DetectedExtruderCount: extruderCount);
-            return status with { Sensors = FlashForgeSensorMapper.Map(status) };
+            return status with { Sensors = FlashForgeSensorMapper.Map(status, temperatureObservedAtUtc) };
         }
         catch (Exception ex) when (ex is SocketException or TimeoutException or OperationCanceledException)
         {

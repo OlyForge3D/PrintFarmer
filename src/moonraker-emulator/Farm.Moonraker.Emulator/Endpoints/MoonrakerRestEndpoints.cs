@@ -1,5 +1,4 @@
-﻿using System.Linq;
-using System.Text;
+﻿using System.Text;
 using Farm.Moonraker.Emulator.Domain;
 using Farm.Moonraker.Emulator.Json;
 
@@ -513,6 +512,7 @@ public static class MoonrakerRestEndpoints
             {
                 ["name"] = o.Name,
                 ["center"] = o.Center,
+                ["polygon"] = o.Polygon,
             }).ToArray(),
         };
     }

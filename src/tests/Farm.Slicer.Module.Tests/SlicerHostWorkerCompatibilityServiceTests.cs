@@ -1,16 +1,8 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.PrinterCalibration;
+﻿using Farm.Infrastructure.PrinterCalibration;
 using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Domain;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests;
 

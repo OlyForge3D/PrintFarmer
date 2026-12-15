@@ -4,7 +4,6 @@ using Farm.Infrastructure.Services.Diagnostics;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Printers;
 

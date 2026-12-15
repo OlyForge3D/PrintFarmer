@@ -19,7 +19,6 @@
     <NoWarn>$(NoWarn);
       S2699;  <!-- Tests without explicit assertions -->
       S2930;  <!-- Dispose local disposable (often fine in tests) -->
-      S1481;  <!-- Unused local variable in tests -->
       S6602;S6603;S6608; <!-- LINQ performance suggestions -->
       S3878;  <!-- Array creation suggestions -->
       S4144;  <!-- Duplicate method bodies in tests -->

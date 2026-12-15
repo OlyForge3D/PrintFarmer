@@ -2,7 +2,6 @@
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
-using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.StorageManagement;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -149,6 +148,18 @@ public sealed class BedClearEvaluationProcessor(
         if (db.Entry(sample).State == EntityState.Detached ||
             sample.State != BedClearEvaluationState.Processing)
         {
+            return;
+        }
+
+        bool hasCamera = await db.Printers
+            .AsNoTracking()
+            .Where(candidate => candidate.Id == sample.PrinterId)
+            .SelectMany(candidate => candidate.CameraLinks)
+            .AnyAsync(ct);
+        if (!hasCamera)
+        {
+            SetUnknown(sample, BedClearEvaluationReasons.NoCameraAttached);
+            await db.SaveChangesAsync(ct);
             return;
         }
 

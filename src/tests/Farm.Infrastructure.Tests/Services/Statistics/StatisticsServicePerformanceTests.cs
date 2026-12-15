@@ -1,5 +1,4 @@
 ﻿using System.Data.Common;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos;
@@ -7,7 +6,6 @@ using Farm.Infrastructure.Services.Statistics;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Xunit;
 using Xunit.Sdk;
 
 namespace Farm.Infrastructure.Tests.Services.Statistics;

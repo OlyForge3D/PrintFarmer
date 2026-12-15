@@ -17,8 +17,13 @@ const commands = vi.hoisted(() => ({
   getPrinterVersionInfo: vi.fn(),
 }));
 const errorToast = vi.hoisted(() => vi.fn());
+const successToast = vi.hoisted(() => vi.fn());
+const warningToast = vi.hoisted(() => vi.fn());
+const dismissToast = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: commands }));
-vi.mock('sonner', () => ({ toast: { error: errorToast, success: vi.fn(), info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: {
+  error: errorToast, success: successToast, warning: warningToast, dismiss: dismissToast, info: vi.fn(),
+} }));
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: () => true }) }));
 vi.mock('@/features/printers/hooks/use-printer-controls-mode', () => ({
   usePrinterControlsMode: () => ({ mode: 'guided' }),
@@ -51,7 +56,6 @@ vi.mock('@/features/printers/components/PrinterFilesModal', () => ({ PrinterFile
 vi.mock('@/features/printers/components/SpoolPickerModal', () => ({ SpoolPickerModal: () => null }));
 vi.mock('@/features/printers/components/PrinterServiceStatus', () => ({ PrinterServiceStatus: () => null }));
 vi.mock('@/features/printers/components/PrinterTroubleshootingButton', () => ({ PrinterTroubleshootingButton: () => null }));
-vi.mock('@/features/printers/components/BedClearEvidencePanel', () => ({ BedClearEvidencePanel: () => null }));
 vi.mock('@/features/printers/components/RuntimeFactorControls', () => ({ RuntimeFactorControls: () => null }));
 
 const printer: Printer = {
@@ -80,6 +84,9 @@ function Wrapper({ children }: PropsWithChildren) {
 beforeEach(() => {
   for (const command of Object.values(commands)) command.mockReset().mockResolvedValue({ success: true });
   errorToast.mockReset();
+  successToast.mockReset();
+  warningToast.mockReset();
+  dismissToast.mockReset();
   localStorage.clear();
 });
 
@@ -113,6 +120,31 @@ describe.each(['card', 'sidebar'] as const)('shared printer controls on %s', sur
     expect(commands.cancelPrint).toHaveBeenCalledExactlyOnceWith(printer.id);
     expect(cancelButton()).toBeDisabled();
     await act(async () => finish({ success: true }));
+    expect(warningToast).not.toHaveBeenCalled();
+  });
+
+  it('warns once for a confirmed Cancel overlapping Start and keeps the warning after Pause settles', async () => {
+    const message = 'Test printer accepted Cancel, but a print may still start. Check the printer.';
+    let finishPause!: (result: CommandResult) => void;
+    commands.pausePrint.mockReturnValueOnce(new Promise<CommandResult>(resolve => { finishPause = resolve; }));
+    commands.cancelPrint.mockResolvedValueOnce({ success: true, warningCode: 'start_in_progress', message });
+    render(content({ ...printer, isEnabled: false }), { wrapper: Wrapper });
+    const pause = screen.getByRole('button', { name: surface === 'card' ? 'Pause' : 'Pause print' });
+    fireEvent.click(pause);
+    fireEvent.click(cancelButton());
+    expect(commands.cancelPrint).not.toHaveBeenCalled();
+    expect(warningToast).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel print' })); });
+    expect(warningToast).toHaveBeenCalledExactlyOnceWith(message);
+    expect(cancelButton()).toBeEnabled();
+    expect(pause).toBeDisabled();
+    await act(async () => finishPause({ success: true }));
+    expect(pause).toBeEnabled();
+    expect(commands.cancelPrint).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(warningToast).toHaveBeenCalledTimes(1);
+    expect(dismissToast).not.toHaveBeenCalled();
+    expect(errorToast).not.toHaveBeenCalled();
+    expect(successToast).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -121,7 +153,6 @@ describe.each(['card', 'sidebar'] as const)('shared printer controls on %s', sur
     ['job path with unchanged filename', { ...printer, jobName: 'different/part.gcode' }],
     ['idle', { ...printer, state: 'Idle' }],
     ['offline', { ...printer, isOnline: false }],
-    ['disabled', { ...printer, isEnabled: false }],
   ])('invalidates consent on %s changes and does not resurrect it', (_label, changed) => {
     const { rerender } = render(content(printer), { wrapper: Wrapper });
     fireEvent.click(cancelButton());
@@ -142,14 +173,52 @@ describe.each(['card', 'sidebar'] as const)('shared printer controls on %s', sur
     expect(commands.cancelPrint).not.toHaveBeenCalled();
   });
 
-  it.each(['response', 'rejection'])('shows %s cancellation errors', async failure => {
-    if (failure === 'response') commands.cancelPrint.mockResolvedValue({ success: false, error: 'Printer refused cancellation' });
-    else commands.cancelPrint.mockRejectedValue(new Error('Printer refused cancellation'));
+  it.each([
+    ['negative result', { success: false, error: printer.id }, 'Cancel request rejected for Test printer. Check the printer before retrying.'],
+    ['rejection', { statusCode: 502, message: printer.id }, 'Cancel request rejected for Test printer. Check the printer before retrying.'],
+    ['unknown', { statusCode: 503, message: printer.id }, 'Couldn’t confirm cancellation on Test printer. Check the printer before retrying.'],
+    ['timeout', new Error('timeout'), 'Couldn’t confirm cancellation on Test printer. Check the printer before retrying.'],
+    ['hidden', { statusCode: 404, message: printer.id }, 'Cancel unavailable for Test printer. Refresh and check the printer before retrying.'],
+  ] as const)('shows a printer-named cancellation error for %s without replay', async (_, failure, message) => {
+    if ('success' in failure) commands.cancelPrint.mockResolvedValue(failure);
+    else commands.cancelPrint.mockRejectedValue(failure);
     render(content(printer), { wrapper: Wrapper });
     fireEvent.click(cancelButton());
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel print' }));
-    await waitFor(() => expect(errorToast).toHaveBeenCalledWith(expect.stringContaining('Printer refused cancellation')));
+    await waitFor(() => expect(errorToast).toHaveBeenCalledWith(message));
+    expect(successToast).not.toHaveBeenCalled();
+    expect(warningToast).not.toHaveBeenCalled();
     expect(commands.cancelPrint).toHaveBeenCalledExactlyOnceWith(printer.id);
+  });
+
+  it('allows confirmed Cancel during Resume and Stop during both on an Out of Service printer', async () => {
+    let finishResume!: (result: CommandResult) => void;
+    let finishCancel!: (result: CommandResult) => void;
+    commands.resumePrint.mockReturnValueOnce(new Promise(resolve => { finishResume = resolve; }));
+    commands.cancelPrint.mockReturnValueOnce(new Promise(resolve => { finishCancel = resolve; }));
+    render(content({ ...printer, state: 'Paused', isEnabled: false }), { wrapper: Wrapper });
+    const resume = screen.getByRole('button', { name: surface === 'card' ? 'Resume' : 'Resume print' });
+    const stop = screen.getByRole('button', { name: 'Emergency Stop' });
+    fireEvent.click(resume);
+    expect(commands.resumePrint).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(resume).toBeDisabled();
+    expect(stop).toBeEnabled();
+    fireEvent.click(cancelButton());
+    expect(commands.cancelPrint).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel print' }));
+    expect(commands.cancelPrint).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(cancelButton()).toBeDisabled();
+    expect(successToast).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(stop); fireEvent.click(stop); });
+    expect(commands.emergencyStop).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(stop).toBeEnabled();
+    expect(cancelButton()).toBeDisabled();
+    await act(async () => finishCancel({ success: true, message: 'queued' }));
+    expect(cancelButton()).toBeEnabled();
+    expect(resume).toBeDisabled();
+    await act(async () => finishResume({ success: true }));
+    expect(resume).toBeEnabled();
+    expect(successToast).not.toHaveBeenCalled();
   });
 
   it('keeps pause, resume, emergency stop and firmware restart immediate', async () => {
@@ -201,6 +270,64 @@ describe.each(['card', 'sidebar'] as const)('shared printer controls on %s', sur
 });
 
 describe('shared command handlers', () => {
+  it('never infers a warning from message text or a warning code on an unrelated command', async () => {
+    const message = 'Test printer accepted Cancel, but a print may still start. Check the printer.';
+    commands.cancelPrint.mockResolvedValueOnce({ success: true, message });
+    commands.emergencyStop.mockResolvedValueOnce({ success: true, warningCode: 'start_in_progress', message });
+    const { result } = renderHook(() => usePrinterControls(printer, capabilities), { wrapper: Wrapper });
+    await act(async () => result.current.actionBarProps.onControlAction('cancel'));
+    await act(async () => result.current.cancelConfirmation.onConfirm());
+    await act(async () => result.current.actionBarProps.onControlAction('stop'));
+    expect(commands.cancelPrint).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(commands.emergencyStop).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(warningToast).not.toHaveBeenCalled();
+    expect(successToast).not.toHaveBeenCalled();
+    expect(errorToast).not.toHaveBeenCalled();
+  });
+
+  it('permits Cancel confirmation during Stop but drops same-tick ordinary commands without replay', async () => {
+    let finish!: (value: CommandResult) => void;
+    commands.emergencyStop.mockReturnValueOnce(new Promise<CommandResult>(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => usePrinterControls(printer, capabilities), { wrapper: Wrapper });
+    const send = result.current.actionBarProps.onControlAction;
+    act(() => {
+      void send('stop');
+      void send('stop');
+      void send('pause');
+      void send('resume');
+      void send('cancel');
+      void send('firmware-restart');
+      result.current.movementProps.onDisableMotors();
+    });
+    expect(result.current.actionBarProps.controlActionPending).toBe(true);
+    expect(result.current.cancelConfirmation.isOpen).toBe(true);
+    act(() => result.current.cancelConfirmation.onClose());
+    await act(async () => finish({ success: false, error: 'Stop request refused' }));
+    expect(errorToast).toHaveBeenCalledWith('Emergency Stop request rejected for Test printer. Check the printer before retrying.');
+    expect(result.current.actionBarProps.controlActionPending).toBe(false);
+    expect(commands.emergencyStop).toHaveBeenCalledExactlyOnceWith(printer.id);
+    for (const command of [commands.pausePrint, commands.resumePrint, commands.cancelPrint, commands.firmwareRestart, commands.disableMotors]) {
+      expect(command).not.toHaveBeenCalled();
+    }
+    expect(result.current.cancelConfirmation.isOpen).toBe(false);
+  });
+
+  it('does not lock the newly selected printer or attribute a late reply to it', async () => {
+    let finish!: (value: CommandResult) => void;
+    commands.emergencyStop.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { result, rerender } = renderHook((value: Printer) => usePrinterControls(value, capabilities), {
+      initialProps: printer, wrapper: Wrapper,
+    });
+    act(() => { void result.current.actionBarProps.onControlAction('stop'); });
+    rerender({ ...printer, id: 'other', name: 'Workshop' });
+    expect(result.current.actionBarProps.emergencyStopPending).toBe(false);
+    await act(async () => { await result.current.actionBarProps.onControlAction('stop'); });
+    expect(commands.emergencyStop).toHaveBeenLastCalledWith('other');
+    await act(async () => finish({ success: false }));
+    expect(errorToast).toHaveBeenCalledExactlyOnceWith('Emergency Stop request rejected for Test printer. Check the printer before retrying.');
+    expect(successToast).not.toHaveBeenCalled();
+  });
+
   it('guards duplicate confirmation callbacks before React publishes pending state', async () => {
     let finish!: (value: CommandResult) => void;
     commands.cancelPrint.mockImplementation(() => new Promise<CommandResult>(resolve => { finish = resolve; }));

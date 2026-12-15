@@ -385,25 +385,6 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertNotNil(response.job.harvestedAt)
     }
 
-    /// Dispute C (#714): the bin-scan harvest picker's eligibility predicate
-    /// (`isHarvestEligible` in BinScanResultView.swift) must admit only
-    /// completed, not-yet-harvested jobs.
-    func testHarvestEligiblePredicateExcludesAlreadyHarvestedJobs() throws {
-        let notHarvested = try TestData.decodeQueuedPrintJobResponse(
-            from: TestJSON.queuedPrintJobResponseCompleted
-        )
-        let alreadyHarvested = try TestData.decodeQueuedPrintJobResponse(
-            from: TestJSON.queuedPrintJobResponseCompletedHarvested
-        )
-        let stillPrinting = try TestData.decodeQueuedPrintJobResponse(
-            from: TestJSON.queuedPrintJobResponsePrinting
-        )
-
-        XCTAssertTrue(isHarvestEligible(notHarvested))
-        XCTAssertFalse(isHarvestEligible(alreadyHarvested), "Already-harvested jobs must not reappear in the picker")
-        XCTAssertFalse(isHarvestEligible(stillPrinting), "Only Completed jobs are eligible")
-    }
-
     // MARK: - Location (LocationDto)
 
     func testLocationDecodesFullJSON() throws {

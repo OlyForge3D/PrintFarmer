@@ -1,11 +1,9 @@
-﻿using Farm.Infrastructure.Settings;
-using Farm.Web.Api.Startup;
+﻿using Farm.Web.Api.Startup;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.SystemInfo;
 

@@ -1,13 +1,10 @@
 ﻿using Farm.Slicer.Module.Api.HostedServices;
 using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Data.Repositories;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests;
 

@@ -1,5 +1,4 @@
-﻿using System.Text.Json;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.SignalR;
@@ -486,7 +485,8 @@ public class BatchDispatchService(
     }
 
     public async Task<(List<DispatchHistoryDto> Items, int TotalCount)> GetDispatchHistoryAsync(
-        int page, int pageSize, DateTime? dateFrom = null, DateTime? dateTo = null, CancellationToken ct = default)
+        int page, int pageSize, DateTime? dateFrom = null, DateTime? dateTo = null,
+        string sortBy = "time", string sortDirection = "desc", CancellationToken ct = default)
     {
         int clampedPage = Math.Max(1, page);
         int clampedSize = Math.Clamp(pageSize, 1, 100);
@@ -505,13 +505,28 @@ public class BatchDispatchService(
 
         int totalCount = await baseQuery.CountAsync(ct);
 
-        List<DispatchHistoryDto> items = await baseQuery
-            .AsNoTracking()
-            .Include(l => l.PrintJob)
-            .Include(l => l.Printer)
-            .OrderByDescending(l => l.CreatedAtUtc)
+        // Keep missing scores last in both directions. Action is stored as its wire name.
+        IOrderedQueryable<DispatchLog> sortedQuery = (sortBy, sortDirection) switch
+        {
+            ("time", "asc") => baseQuery.OrderBy(l => l.CreatedAtUtc),
+            ("time", "desc") => baseQuery.OrderByDescending(l => l.CreatedAtUtc),
+            ("job", "asc") => baseQuery.OrderBy(l => l.PrintJob!.Name),
+            ("job", "desc") => baseQuery.OrderByDescending(l => l.PrintJob!.Name),
+            ("printer", "asc") => baseQuery.OrderBy(l => l.Printer!.Name),
+            ("printer", "desc") => baseQuery.OrderByDescending(l => l.Printer!.Name),
+            ("action", "asc") => baseQuery.OrderBy(l => l.Action),
+            ("action", "desc") => baseQuery.OrderByDescending(l => l.Action),
+            ("score", "asc") => baseQuery.OrderBy(l => l.Score == null).ThenBy(l => l.Score),
+            ("score", "desc") => baseQuery.OrderBy(l => l.Score == null).ThenByDescending(l => l.Score),
+            _ => throw new ArgumentException("Unsupported dispatch history sort column or direction."),
+        };
+
+        List<DispatchHistoryDto> items = await sortedQuery
+            .ThenByDescending(l => l.CreatedAtUtc)
+            .ThenBy(l => l.Id)
             .Skip((clampedPage - 1) * clampedSize)
             .Take(clampedSize)
+            .AsNoTracking()
             .Select(l => new DispatchHistoryDto
             {
                 Id = l.Id,

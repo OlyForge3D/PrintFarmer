@@ -1,7 +1,5 @@
 ﻿using System.Text.RegularExpressions;
 using Farm.Backend.Plugin.TestEmulator;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Services.TestEmulator;
 

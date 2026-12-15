@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import React from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { PrinterBackend, type Printer } from '@/types/api';
@@ -42,6 +43,7 @@ vi.mock('@tanstack/react-query', () => ({
 
 vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchStatus: () => ({ data: null, isLoading: false }),
+  useAutoDispatchReadyFlow: () => ({ confirmation: {}, markBedClear: {} }),
   usePrinterBedClear: () => ({ data: undefined }),
   useMarkPrinterBedClear: () => ({ mutate: vi.fn(), isPending: false }),
   useSetAutoDispatchEnabled: () => ({ mutateAsync: vi.fn() }),
@@ -108,18 +110,23 @@ function makeOfflinePrinter(overrides: Partial<Printer> = {}): Printer {
 }
 
 describe.each([
-  ['detailed', (printer: Printer) => <DetailedPrinterCard printer={printer} />],
-  ['compact', (printer: Printer) => <CompactPrinterCard printer={printer} onExpand={vi.fn()} />],
-] as const)('%s card offline troubleshooting', (_layout, renderCard) => {
-  it('shows one icon-only header control without an inline troubleshooting block', () => {
+  ['detailed', 'Open troubleshooting for Printer 1', (printer: Printer) => <DetailedPrinterCard printer={printer} />],
+  ['compact', 'Troubleshoot', (printer: Printer) => <MemoryRouter><CompactPrinterCard printer={printer} /></MemoryRouter>],
+] as const)('%s card offline troubleshooting', (layout, name, renderCard) => {
+  it('exposes the help dialog from one control without an inline troubleshooting block', () => {
     render(renderCard(makeOfflinePrinter()));
 
-    const button = screen.getByRole('button', { name: 'Open troubleshooting for Printer 1' });
+    const button = screen.getByRole('button', { name });
     expect(button).toHaveAttribute('aria-haspopup', 'dialog');
     expect(button).toHaveAttribute('aria-expanded', 'false');
-    expect(button.textContent).toBe('');
-    expect(button.parentElement).toContainElement(screen.getByText('Printer 1'));
-    expect(screen.queryByText('Troubleshoot')).not.toBeInTheDocument();
+    if (layout === 'detailed') {
+      expect(button.textContent).toBe('');
+      expect(button.parentElement).toContainElement(screen.getByText('Printer 1'));
+      expect(screen.queryByText('Troubleshoot')).not.toBeInTheDocument();
+    } else {
+      expect(button.closest('footer')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /Printer 1, Offline/ })).not.toContainElement(button);
+    }
     expect(screen.queryByText('Printer Offline — Troubleshooting Steps')).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByText('Common Checks')).not.toBeInTheDocument();
@@ -128,25 +135,26 @@ describe.each([
   it('hides help for Out of Service printers and closes an open guide when unplugged', async () => {
     const user = userEvent.setup();
     const { rerender } = render(renderCard(makeOfflinePrinter({ isEnabled: false })));
-    expect(screen.queryByRole('button', { name: 'Open troubleshooting for Printer 1' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
 
     rerender(renderCard(makeOfflinePrinter()));
-    await user.click(screen.getByRole('button', { name: 'Open troubleshooting for Printer 1' }));
-    expect(screen.getByRole('dialog', { name: 'Troubleshooting' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name }));
+    await user.hover(screen.getByRole('dialog', { name: 'Troubleshooting' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close troubleshooting' })).toHaveFocus());
     rerender(renderCard(makeOfflinePrinter({ isEnabled: false })));
-    expect(screen.queryByRole('button', { name: 'Open troubleshooting for Printer 1' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     rerender(renderCard(makeOfflinePrinter()));
-    expect(screen.getByRole('button', { name: 'Open troubleshooting for Printer 1' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('opens a body-portaled sidebar with the printer-specific guide and restores focus on Escape', async () => {
     const user = userEvent.setup();
     const { container } = render(renderCard(makeOfflinePrinter({ ipAddress: '192.168.1.100' })));
-    const button = screen.getByRole('button', { name: 'Open troubleshooting for Printer 1' });
-    button.focus();
+    const button = screen.getByRole('button', { name });
+    act(() => button.focus());
     await user.keyboard('{Enter}');
 
     const dialog = screen.getByRole('dialog', { name: 'Troubleshooting' });
@@ -172,7 +180,7 @@ describe.each([
   it('closes from the close button and backdrop, but not from clicks on guide content', async () => {
     const user = userEvent.setup();
     render(renderCard(makeOfflinePrinter()));
-    const button = screen.getByRole('button', { name: 'Open troubleshooting for Printer 1' });
+    const button = screen.getByRole('button', { name });
     await user.click(button);
     await user.click(screen.getByText('Common Checks'));
     expect(screen.getByRole('dialog', { name: 'Troubleshooting' })).toBeInTheDocument();
@@ -187,15 +195,16 @@ describe.each([
   it('removes the control and any open sidebar when the printer reconnects', async () => {
     const user = userEvent.setup();
     const { rerender } = render(renderCard(makeOfflinePrinter()));
-    await user.click(screen.getByRole('button', { name: 'Open troubleshooting for Printer 1' }));
-    expect(screen.getByRole('dialog', { name: 'Troubleshooting' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name }));
+    await user.hover(screen.getByRole('dialog', { name: 'Troubleshooting' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close troubleshooting' })).toHaveFocus());
 
     rerender(renderCard(makeOfflinePrinter({ isOnline: true, state: 'Idle', isReachable: true })));
-    expect(screen.queryByRole('button', { name: 'Open troubleshooting for Printer 1' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     rerender(renderCard(makeOfflinePrinter()));
-    expect(screen.getByRole('button', { name: 'Open troubleshooting for Printer 1' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });

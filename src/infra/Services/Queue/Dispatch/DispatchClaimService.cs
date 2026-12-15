@@ -1,10 +1,6 @@
-﻿using System.Security.Cryptography;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.AutoDispatch;
-using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
-using Farm.Infrastructure.Services.Spoolman;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -383,7 +379,6 @@ public sealed class DispatchClaimService(
 
         Guid attemptId = Guid.NewGuid();
         string backendFileName = BackendFileNameBuilder.Build(
-            attemptId,
             job.GcodeFile?.Name,
             (PrinterBackend)printer.Backend);
         var attempt = new QueueDispatchAttempt
@@ -719,9 +714,8 @@ public sealed class DispatchClaimService(
             string busyDetail =
                 $"Printer {request.PrinterId} is not in an explicitly idle state per telemetry " +
                 $"(observed '{snapshot.Status.State ?? "unknown"}').";
-            return DispatchClaimResult.Fail(
-                "printer_busy_telemetry",
-                busyDetail);
+            DispatchClaimResult busy = DispatchClaimResult.Fail("printer_busy_telemetry", busyDetail);
+            return busy with { ObservedPrinterState = snapshot.Status.State };
         }
 
         DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
@@ -732,7 +726,6 @@ public sealed class DispatchClaimService(
         Guid attemptId = Guid.NewGuid();
         string? backendFileName = request.UseDeterministicFileName
             ? BackendFileNameBuilder.Build(
-                attemptId,
                 request.BackendFileName,
                 (PrinterBackend)printer.Backend)
             : request.BackendFileName;
@@ -921,6 +914,7 @@ public sealed class DispatchClaimService(
             return false;
         }
 
+        await _db.Entry(attempt).ReloadAsync(ct);
         if (attempt.Outcome == DispatchAttemptOutcome.Accepted ||
             attempt.BackendCallPhase is DispatchBackendCallPhase.Accepted or
                 DispatchBackendCallPhase.PostAccept)
@@ -947,6 +941,7 @@ public sealed class DispatchClaimService(
             await LoadPendingTerminalControlIntentAsync(attempt, ct);
 
         attempt.Outcome = DispatchAttemptOutcome.FailedBeforeStart;
+        attempt.RequiresReconciliation = false;
         attempt.ErrorCode = errorCode;
         attempt.ErrorDetail = RedactedFailureDetail(errorCode);
         attempt.IsRetryable =
@@ -1130,6 +1125,7 @@ public sealed class DispatchClaimService(
             return false;
         }
 
+        await _db.Entry(attempt).ReloadAsync(ct);
         PrinterDispatchState? dispatchState = await LoadActiveAttemptStateAsync(attempt, ct);
         if (dispatchState is null)
         {
@@ -1144,6 +1140,8 @@ public sealed class DispatchClaimService(
         DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
 
         attempt.Outcome = DispatchAttemptOutcome.Accepted;
+        attempt.RequiresReconciliation = false;
+        attempt.ErrorDetail = null;
         attempt.BackendAcceptedAtUtc = nowUtc;
         attempt.BackendCallPhase = DispatchBackendCallPhase.Accepted;
         attempt.BackendResponseAtUtc = nowUtc;
@@ -1259,6 +1257,7 @@ public sealed class DispatchClaimService(
             return false;
         }
 
+        await _db.Entry(attempt).ReloadAsync(ct);
         if (attempt.Outcome == DispatchAttemptOutcome.Accepted ||
             attempt.BackendCallPhase is DispatchBackendCallPhase.Accepted or
                 DispatchBackendCallPhase.PostAccept)
@@ -1655,9 +1654,8 @@ public sealed class DispatchClaimService(
             string busyDetail =
                 $"Printer {printerId} is not in an explicitly idle state per telemetry " +
                 $"(observed '{snapshot.Status.State ?? "unknown"}').";
-            return DispatchClaimResult.Fail(
-                "printer_busy_telemetry",
-                busyDetail);
+            DispatchClaimResult busy = DispatchClaimResult.Fail("printer_busy_telemetry", busyDetail);
+            return busy with { ObservedPrinterState = snapshot.Status.State };
         }
 
         return null;
@@ -1829,11 +1827,13 @@ public sealed class DispatchClaimService(
 
         List<QueueDispatchOutbox> commands = await _db.QueueDispatchOutbox
             .Where(command =>
-                command.EventType == BackendControlCommandConsumerService.EventType &&
-                command.Status == QueueOutboxEventStatus.Pending &&
+                ((command.EventType == BackendControlCommandConsumerService.EventType &&
+                  command.Status == QueueOutboxEventStatus.Pending) ||
+                 (command.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+                  command.Status == QueueOutboxEventStatus.Processing)) &&
                 command.AttemptId == attempt.Id &&
                 command.AggregateId == attempt.PrintJobId.Value)
-            .OrderBy(command => command.Sequence)
+            .OrderByDescending(command => command.Sequence)
             .ToListAsync(ct);
         foreach (QueueDispatchOutbox command in commands)
         {
@@ -1851,9 +1851,9 @@ public sealed class DispatchClaimService(
                 }
 
                 string? operation = operationElement.GetString();
-                if (operation is "cancel" or "abort")
+                if (operation is "cancel" or "abort" or "emergencystop")
                 {
-                    return new PendingControlIntent(command, operation);
+                    return new PendingControlIntent(command, operation == "emergencystop" ? "cancel" : operation);
                 }
             }
             catch (System.Text.Json.JsonException)

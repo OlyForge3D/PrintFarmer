@@ -1,11 +1,5 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Dtos;
-using Farm.Infrastructure.Services.Catalog;
+﻿using Farm.Infrastructure.Services.Catalog;
 using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Dtos;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
