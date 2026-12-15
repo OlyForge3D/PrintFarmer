@@ -109,7 +109,9 @@ claim but holds no slot.
 - Over the limit (for example after a crash): message nothing beyond the limit;
   the extra sessions become paused when their turn ends. Report the
   over-subscription and the sessions involved in your round report.
-- A paused session with an open PR keeps its claim; comment once "Paused on
+- A paused session with an open PR keeps its claim and its worktree, including
+  any commits held locally under the open-PR push hold in
+  `.github/copilot-instructions.md`; comment once "Paused on
   <machine>: waiting for a slot". A paused session with no open PR is released:
   push any commits to its branch, unassign the issue, and comment "Released by
   <machine>: no slot; continue from branch `<branch>`" (or "nothing pushed").

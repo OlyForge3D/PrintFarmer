@@ -18,7 +18,10 @@ description: "Triage failing PrintFarmer CI checks on a PR without blind reruns 
    **flaky**. A flaky label requires evidence of nondeterminism or an unrelated
    baseline failure; one failing run alone is not proof.
 3. If the PR caused a product or test failure, fix it in scope and obtain fresh
-   CI and review evidence for the new head. If it is infrastructure or an
+   CI and review evidence for the new head. Commit the fix locally and push it
+   only after every required reviewer approves that local head, per
+   [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold); do not
+   push speculative fixes to test them in CI. If it is infrastructure or an
    unrelated flake, preserve the run/job evidence and do not broaden the PR to
    fix unrelated behavior.
 4. Allow at most one rerun, only after reading the failed logs and when the

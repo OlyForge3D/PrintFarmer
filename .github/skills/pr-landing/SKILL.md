@@ -39,7 +39,12 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
    Do not rebase to preserve a review record. The clean-sync carry-forward is
    narrow: the PR diff must be unchanged and every introduced commit must be a
    clean merge. Any other head movement needs fresh exact-head review evidence.
-   See the merge reference for the full proof requirements.
+   See the merge reference for the full proof requirements. The sync is a
+   change to an open PR: keep the merge commit local and push it only after
+   every required reviewer approves it under
+   [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold). Do not
+   use GitHub's update-branch (button, `gh pr update-branch`, or REST), which
+   creates an unreviewed commit on the remote.
 5. Verify the current-head verdict:
 
    ```bash
@@ -53,7 +58,9 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
    A repository administrator override may satisfy the repository verifier,
    but it does not replace required reviews, finding fixes, delta rereview, or
    CI under this delivery rule. Do not use it to bypass any of the four conditions.
-6. Fix every issue the required reviews found. Follow
+6. Fix every issue the required reviews found. Commit fixes locally and push
+   only after every required reviewer approves the new local head, per
+   [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold). Follow
    [delta-only panel rereview](../../copilot-instructions.md#delta-only-panel-rereview):
    each reviewer checks the complete delta from their own last reviewed SHA to
    the new head, with prior findings and closure evidence, not the original

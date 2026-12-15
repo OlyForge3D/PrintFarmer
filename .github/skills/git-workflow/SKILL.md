@@ -51,6 +51,10 @@ Examples:
    gh pr ready
    ```
 
+   In PrintFarmer, once the PR is open, push further commits only after every
+   required reviewer approves the exact local head, per
+   [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold).
+
 6. **After merge to dev:**
    ```bash
    git checkout dev

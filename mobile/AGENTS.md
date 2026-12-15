@@ -106,9 +106,15 @@ changed.
    git push
    git status  # MUST show "up to date with origin"
    ```
+   If the branch has an open PR, do not rebase it, and push only after every
+   required reviewer approves the exact local head, per
+   [Open-PR Push Hold](../.github/copilot-instructions.md#open-pr-push-hold).
+   Until then, keep the session active rather than ending it.
 5. **Verify** - All changes committed AND pushed to remote
 
 **CRITICAL RULES:**
 - Work is NOT complete until `git push` succeeds
 - NEVER stop before pushing—that leaves work stranded locally
+- On an open PR, "pushing" means pushing after unanimous required-reviewer
+  approval; never push unapproved commits to finish a session
 - If push fails, resolve and retry until it succeeds

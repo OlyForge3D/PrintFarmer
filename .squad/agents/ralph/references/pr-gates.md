@@ -7,7 +7,11 @@ from the main checkout. Before dispatching any BEHIND base-sync work, run
 and yields one global (not per-base) oldest-first sync order. If it reports an
 active sync lease, stand down: do not dispatch or start another sync. Otherwise,
 dispatch only its single next PR; the owning author claims the lease with
-`npm run plan:behind-sync-order -- --claim` immediately before pushing. This
+`npm run plan:behind-sync-order -- --claim` immediately before pushing. A base
+sync is a change to an open PR: the author commits the merge locally and pushes
+only after every required reviewer approves that exact local head, per
+[Open-PR Push Hold](../../../../.github/copilot-instructions.md#open-pr-push-hold).
+Never sync with GitHub's update-branch, which pushes an unreviewed commit. This
 procedure is advisory for scheduling only, never authorization: re-fetch the
 selected PR's live state immediately before every action.
 
