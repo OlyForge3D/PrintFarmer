@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "status": "observed",
   "meaning": "Observed static debt only; not human approval, design/WCAG compliance, rendered coverage or a CI gate.",
-  "inspectedCommit": "d39e16b88486146bc3797c05649cfbcd7a102d0a",
+  "inspectedCommit": "d03e97284554ed928431b35d8a61a6808bcc2d57",
   "source": "Immutable tracked Git blobs; working-tree source edits and untracked files are not inspected.",
   "provenance": {
     "detector": {
@@ -503,7 +503,7 @@
     },
     "config": {
       "source": "Inspected commit; local overrides ignored",
-      "inspectedCommit": "d39e16b88486146bc3797c05649cfbcd7a102d0a",
+      "inspectedCommit": "d03e97284554ed928431b35d8a61a6808bcc2d57",
       "effective": {
         "hook": {
           "enabled": true,
