@@ -485,7 +485,8 @@ finding in the ledger and the reviewer's checkpoint as usual. Posting a comment
 triggers `squad-review-verdict.yml`; a push does not, so if no verdict comment
 follows the push, re-run it with
 `gh workflow run squad-review-verdict.yml -f pr_number=<N>`. SHA binding is
-unchanged: apart from the existing pure-sync carry-forward, a record counts only
+unchanged: apart from the existing pure-sync carry-forward (code-review records
+only; design evidence never carries), a record counts only
 while its SHA equals the live head, and any later head movement supersedes it.
 The carry-forward is not permission to push an unapproved sync.
 
@@ -503,12 +504,15 @@ review loop.
 workflow artifacts, and the verdict status exist only for pushed commits. Before
 requesting review, run the closest local validation, including refreshed local
 [UI visual evidence](#ui-visual-evidence) for the new local head when it changes
-rendered UI. Do not push speculative or "try CI" commits to an open PR. When a
-defect is found in the already-pushed head, first make the live head fail closed:
-return a ready PR to draft (`gh pr ready --undo`), and record a reviewer's finding
-as a canonical `REQUEST_CHANGES` naming the live SHA. A red required check already
-blocks merge. Then fix it through the same loop: commit locally, obtain
-delta-only rereview, and push after unanimous approval.
+rendered UI. Do not push speculative or "try CI" commits to an open PR. When
+anyone finds a defect in the already-pushed head (a reviewer, CI, the author's
+local validation, an automated review, or a human comment), first make the live
+head fail closed: return a ready PR to draft (`gh pr ready --undo`) and, unless a
+red required check already blocks merge, have a required reviewer confirm the
+defect and post a canonical `REQUEST_CHANGES` naming the live SHA. Draft state
+alone is not enough, because only the verdict status blocks integration. Then fix
+it through the same loop: commit locally, obtain delta-only rereview, and push
+after unanimous approval.
 
 **Unpushed work is not durable.** Held commits exist only in the session's
 worktree. A session must not end, be archived or released, or sit idle with

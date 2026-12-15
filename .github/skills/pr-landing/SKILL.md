@@ -61,8 +61,9 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
 6. Fix every issue the required reviews found. Commit fixes locally and push
    only after every required reviewer approves the new local head, per
    [Open-PR Push Hold](../../copilot-instructions.md#open-pr-push-hold). If the
-   defect is in an already-pushed ready head, return the PR to draft
-   (`gh pr ready --undo`) before holding the fix. Follow
+   defect is in an already-pushed head, make it fail closed before holding the
+   fix: return a ready PR to draft (`gh pr ready --undo`) and have a required
+   reviewer post a canonical `REQUEST_CHANGES` for the live SHA. Follow
    [delta-only panel rereview](../../copilot-instructions.md#delta-only-panel-rereview):
    each reviewer checks the complete delta from their own last reviewed SHA to
    the new head, with prior findings and closure evidence, not the original
