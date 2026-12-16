@@ -40,6 +40,7 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
     private readonly IPrusaLinkApiClient _apiClient;
     private readonly ILogger<PrusaLinkClient>? _logger;
     private readonly BackendTimeoutSettings _timeouts;
+    private readonly TimeSpan _statusPollTimeout;
 
     public PrusaLinkClient(HttpClient http, ILogger<PrusaLinkClient>? logger = null)
         : this(new PrusaLinkApiClient(http, NullLogger<PrusaLinkApiClient>.Instance), logger)
@@ -54,6 +55,7 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
         _apiClient = apiClient;
         _logger = logger;
         _timeouts = timeouts ?? new BackendTimeoutSettings();
+        _statusPollTimeout = _timeouts.StatusPollTimeout;
     }
 
     public async Task<HistoryListResponse?> GetHistoryListAsync(
@@ -133,11 +135,14 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
 
     public async Task<PrusaCompositeStatus> GetCompositeStatusAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct = default)
     {
+        // Both requests form one observation. The shared HTTP client also serves long transfers.
+        using var poll = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        poll.CancelAfter(_statusPollTimeout);
         try
         {
-            StatusInfo? status = await _apiClient.GetStatusAsync(baseUrl, credential, ct);
+            StatusInfo? status = await _apiClient.GetStatusAsync(baseUrl, credential, poll.Token);
             IReadOnlyList<PrinterSensorDto>? sensors = status is null ? null : PrusaLinkSensorMapper.Map(status.Printer);
-            Job? job = await _apiClient.GetJobAsync(baseUrl, credential, ct);
+            Job? job = await _apiClient.GetJobAsync(baseUrl, credential, poll.Token);
 
             // Determine if printer is online:
             // - Check StatusPrinter/StatusConnect if available (newer firmware versions that include these fields)
@@ -173,6 +178,15 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
             {
                 Sensors = sensors,
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (poll.IsCancellationRequested)
+        {
+            _logger?.LogWarning("PrusaLink composite status timed out after {Timeout} for {BaseUrl}", _statusPollTimeout, baseUrl);
+            return new PrusaCompositeStatus(false, null, null, null, null, null, null);
         }
         catch (Exception ex)
         {
