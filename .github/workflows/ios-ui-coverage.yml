@@ -1,207 +1,187 @@
-name: iOS visual and accessibility candidates
+# Disposable evidence branch only. Never merge this replacement into development.
+name: Heat precommit iPhone preview
+run-name: Heat precommit preview (not CI or catalog acceptance)
 
 on:
-  pull_request:
-    paths:
-      - 'mobile/**'
-      - '.github/workflows/ios-ui-coverage.yml'
-      - 'scripts/ci/resolve-ios-simulator.sh'
-      - 'scripts/ci/boot-ios-simulator.sh'
   workflow_dispatch:
+    inputs:
+      swift_diff:
+        description: Exact public Heat Swift diff, including its final newline
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-ui-coverage-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: heat-precommit-iphone15-95a8fdaa8348
+  cancel-in-progress: false
 
 jobs:
-  contract:
-    name: iOS catalog reporting contract
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Validate honest coverage reporting
-        working-directory: mobile
-        run: python3 -m unittest discover -s scripts/tests -p 'test_ui_coverage.py' -v
-
-  candidates:
-    name: iOS capture and accessibility (${{ matrix.family }})
-    needs: contract
+  preview:
+    name: Heat preview only (iPhone 15)
+    if: >-
+      github.repository == 'OlyForge3D/PrintFarmer' &&
+      github.ref == 'refs/heads/jpapiez-heat-precommit-capture' &&
+      github.run_attempt == '1'
     runs-on: macos-26
-    timeout-minutes: 141
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        include:
-          - family: iPhone
-            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
-          - family: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
+    timeout-minutes: 90
     env:
-      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
-      IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
+      IOS_SIMULATOR_DEVICE_FAMILY: iPhone
+      IOS_SIMULATOR_DEVICE_PREFERENCE: iPhone 15 Heat preview
       IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 26.5
+      HEAT_UI: Issue3259ControlIdleAccessibilityUITests/testHeatPresetsAndEditorsStayReachableAtEveryAccessibilitySize
+      HEAT_UNIT: PreheatSubgroupTests/test_detailHeatKeepsEachMaterialAndPairOnItsOwnLineAtAccessibilitySizes
     defaults:
       run:
         working-directory: mobile
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        timeout-minutes: 4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: 8f668aae88ae6a171b5efba8aba3483d86eeda66
           persist-credentials: false
-      - name: Initialize all-row blocked report
+
+      - name: Verify the one approved input and record source provenance
+        working-directory: .
+        timeout-minutes: 1
+        shell: python3 {0}
         run: |
-          mkdir -p build/ui-coverage
-          git rev-parse HEAD > build/ui-coverage/source-sha.txt
-          python3 scripts/report-ui-coverage.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-            --blocked-reason "No native receipts produced yet; inspect retained runner logs." \
-            --output build/ui-coverage/report.json
-      - name: Verify pinned host and Xcode
-        id: xcode
-        run: |
-          set -euo pipefail
-          sw_vers | tee build/ui-coverage/host.txt
-          if [ ! -d /Applications/Xcode_26.6.app ]; then
-            echo "::error::Pinned Xcode 26.6 is unavailable on this hosted macos-26 image."
-            python3 scripts/report-ui-coverage.py \
-              --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-              --blocked-reason "Hosted macos-26 image lacks /Applications/Xcode_26.6.app; native execution blocked." \
-              --output build/ui-coverage/report.json
-            exit 1
-          fi
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
-          xcodebuild -version | tee build/ui-coverage/xcode.txt
-          test "$(head -n 1 build/ui-coverage/xcode.txt)" = "Xcode 26.6"
-          test "$(sed -n '2s/^Build version //p' build/ui-coverage/xcode.txt)" = "17F113"
-      - name: Prepare approved simulator
-        id: simulator
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          if (os.environ["GITHUB_REF"] != "refs/heads/jpapiez-heat-precommit-capture"
+                  or os.environ["GITHUB_RUN_ATTEMPT"] != "1"):
+              raise SystemExit("Not the preview branch's first attempt")
+          source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if source != "8f668aae88ae6a171b5efba8aba3483d86eeda66":
+              raise SystemExit("Unexpected source checkout")
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          patch = event["inputs"]["swift_diff"].encode("utf-8")
+          digest = hashlib.sha256(patch).hexdigest()
+          if digest != "95a8fdaa83488fc1d0e04bb9f08e9b0ea0cac599529ff3820a2d80d851333107":
+              raise SystemExit("Unexpected Swift diff SHA-256")
+
+          expected = {
+              "mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift": "fdc06815518c7ff7449995b637743531cb2a08f5",
+              "mobile/PrintFarmerTests/Views/PreheatSubgroupTests.swift": "29c4f7f23977e971f0a0fbab16cec8dc963b2dae",
+              "mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift": "5e61ab526e30439d40ed52ad72a0db1c434ee338",
+          }
+          stats = subprocess.check_output(["git", "apply", "--numstat", "-z"], input=patch)
+          if sorted(row.split(b"\t", 2)[2].decode() for row in stats.split(b"\0") if row) != sorted(expected):
+              raise SystemExit("Unexpected Swift diff paths")
+          subprocess.run(["git", "apply", "--check", "--index"], input=patch, check=True)
+          subprocess.run(["git", "apply"], input=patch, check=True)
+          blobs = {
+              path: subprocess.check_output(["git", "hash-object", "--no-filters", path], text=True).strip()
+              for path in expected
+          }
+          if blobs != expected:
+              raise SystemExit("Unexpected resulting Swift blobs")
+          evidence = Path("mobile/build/heat-preview")
+          evidence.mkdir(parents=True)
+          (evidence / "source.json").write_text(json.dumps({
+              "source": source, "diffSha256": digest, "diffBytes": len(patch), "gitBlobs": blobs,
+              "workflowSha": os.environ["GITHUB_WORKFLOW_SHA"], "ref": os.environ["GITHUB_REF"],
+              "runId": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+          }, indent=2) + "\n")
+
+      - name: Prepare one pinned hosted iPhone 15
         timeout-minutes: 30
         run: |
           set -euo pipefail
-          exec > >(tee build/ui-coverage/simulator-preparation.log) 2>&1
+          out=build/heat-preview
+          trap 'echo "$?" > "$out/setup.exit"' EXIT
+          exec > >(tee "$out/setup.log") 2>&1
+          sw_vers | tee "$out/host.txt"
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version | tee "$out/xcode.txt"
+          test "$(head -n 1 "$out/xcode.txt")" = "Xcode 26.6"
+          test "$(sed -n '2p' "$out/xcode.txt")" = "Build version 17F113"
           runtime=com.apple.CoreSimulator.SimRuntime.iOS-26-5
           if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" \
             '.runtimes[] | select(.identifier == $id and .buildversion == "23F77" and .isAvailable)' >/dev/null; then
             sudo xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64
           fi
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devicetypes -j > build/ui-coverage/device-types.json
-          selected="$(python3 scripts/select-ui-coverage-device.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" < build/ui-coverage/device-types.json)"
-          device="$(printf '%s\n' "$selected" | jq -er '.identifier')"
-          name="$(printf '%s\n' "$selected" | jq -er '.name')"
-          created_udid="$(xcrun simctl create "$name" "$device" "$runtime")"
-          export IOS_SIMULATOR_DEVICE_PREFERENCE="$name"
-          # The resolver still enforces the approved runtime, but the UUID returned
-          # by create is authoritative: a preinstalled device can share the name.
-          ../scripts/ci/resolve-ios-simulator.sh --udid > /dev/null
-          printf '%s\n' "$created_udid" > build/ui-coverage/simulator-udid.txt
-          echo "SIMULATOR_UDID=$created_udid" >> "$GITHUB_ENV"
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devices available -j > build/ui-coverage/devices.json
-          jq -e --arg id "$runtime" --arg udid "$created_udid" \
-            '.devices[$id] // [] | any(.udid == $udid and .isAvailable)' \
-            build/ui-coverage/devices.json > /dev/null
-      - name: Boot isolated hosted simulator and stabilize system chrome
-        run: |
-          ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
-          xcrun simctl status_bar "$SIMULATOR_UDID" override \
+          xcrun simctl list runtimes -j > "$out/runtimes.json"
+          type=com.apple.CoreSimulator.SimDeviceType.iPhone-15
+          created="$(xcrun simctl create "$IOS_SIMULATOR_DEVICE_PREFERENCE" "$type" "$runtime")"
+          xcrun simctl list devices available -j > "$out/devices.json"
+          ../scripts/ci/resolve-ios-simulator.sh --udid > "$out/simulator-udid.txt"
+          test "$(cat "$out/simulator-udid.txt")" = "$created"
+          jq -e --arg id "$runtime" --arg udid "$created" --arg type "$type" \
+            '.devices[$id] | any(.udid == $udid and .deviceTypeIdentifier == $type and .isAvailable)' \
+            "$out/devices.json" >/dev/null
+          # The shared boot helper retries; boot this fresh device just once.
+          xcrun simctl bootstatus "$created" -b
+          xcrun simctl status_bar "$created" override \
             --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --batteryState charged --batteryLevel 100
-      - name: Build test targets
+
+      - name: Build the Debug test targets
         timeout-minutes: 20
         run: |
-          set -o pipefail
-          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility \
+          set -euo pipefail
+          out=build/heat-preview
+          trap 'echo "$?" > "$out/build.exit"' EXIT
+          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan PrintFarmer \
             -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+            -destination-timeout 90 -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
-            build-for-testing 2>&1 | tee build/ui-coverage/build.log
-      - name: Capture isolated native candidates and audit accessibility
+            -resultBundlePath "$out/Build.xcresult" build-for-testing 2>&1 | tee "$out/build.log"
+
+      - name: Capture only the two Heat fixtures, first attempt
         id: capture
-        timeout-minutes: 46
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py --invocation-timeout 2700 -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests \
-            -only-testing:PrintFarmerTests/UITestBootstrapTests \
-            -resultBundlePath build/ui-coverage/Candidates.xcresult \
-            2>&1 | tee build/ui-coverage/test.log
-      - name: Capture isolated root states and audit accessibility
-        id: capture_root
-        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
         timeout-minutes: 25
         run: |
-          set -o pipefail
-          python3 scripts/run-tests.py -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+          set -euo pipefail
+          out=build/heat-preview
+          trap 'echo "$?" > "$out/test.exit"' EXIT
+          python3 scripts/run-tests.py -- test-without-building \
+            -project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan PrintFarmer \
+            -testLanguage en -testRegion US -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -destination-timeout 90 \
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             -parallel-testing-enabled NO -disable-concurrent-destination-testing \
             -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogRootVisualAccessibilityUITests \
-            -resultBundlePath build/ui-coverage/RootCandidates.xcresult \
-            2>&1 | tee build/ui-coverage/root-test.log
-      - name: Export native receipts and images
-        id: export
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+            -only-testing:"PrintFarmerUITests/$HEAT_UI" -only-testing:"PrintFarmerTests/$HEAT_UNIT" \
+            -resultBundlePath "$out/Heat.xcresult" 2>&1 | tee "$out/test.log"
+
+      - name: Export even partial attachments and require both first-attempt receipts
         if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        timeout-minutes: 4
         run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/Candidates.xcresult \
-            --output-path build/ui-coverage/attachments
-      - name: Export root-state native receipts and images
-        id: export_root
-        if: ${{ !cancelled() && (steps.capture_root.outcome == 'success' || steps.capture_root.outcome == 'failure') }}
-        run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/RootCandidates.xcresult \
-            --output-path build/ui-coverage/root-attachments
-      - name: Report temporary candidates and accessibility findings
-        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export_root.outcome == 'success') }}
-        env:
-          OPERATOR_EXPORT: ${{ steps.export.outcome }}
-          ROOT_EXPORT: ${{ steps.export_root.outcome }}
-        run: |
-          attachments=()
-          if [ "$OPERATOR_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/attachments)
-          fi
-          if [ "$ROOT_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/root-attachments)
-          fi
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" "${attachments[@]}" \
-            --metadata-directory build/ui-coverage \
-            --output build/ui-coverage/report.json
-          echo "::warning::This is partial candidate evidence, not full 37-row coverage. Screenshots are temporary artifacts, not visual-regression baselines."
-      - name: Preserve specific native setup blockers
-        if: ${{ failure() && steps.capture.outcome == 'skipped' }}
-        env:
-          BLOCKER: ${{ steps.xcode.outcome == 'failure' && 'Pinned host/Xcode verification failed; inspect host.txt and Xcode step logs.' || steps.simulator.outcome == 'failure' && 'Approved simulator preparation failed; inspect simulator-preparation.log.' || 'Native boot or test-target build failed before capture; inspect build and boot logs.' }}
-        run: |
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" --blocked-reason "$BLOCKER" \
-            --output build/ui-coverage/report.json
-      - name: Retain evidence and blockers
+          set -euo pipefail
+          out=build/heat-preview
+          trap 'echo "$?" > "$out/export.exit"' EXIT
+          xcrun xcresulttool export attachments --path "$out/Heat.xcresult" \
+            --output-path "$out/attachments" 2>&1 | tee "$out/export.log"
+          test -s "$out/Heat.events.jsonl"
+          jq -e --arg ui "$HEAT_UI()" --arg unit "$HEAT_UNIT()" '
+            .exit_code == 0 and .stream_error == null and .xcodebuild_exit_codes == [0] and
+            (.attempts_by_test | keys == ([$ui, $unit] | sort) and
+              all(.[]; length == 1 and .[0].attempt == 1 and .[0].status == "Success"))
+          ' "$out/Heat.timing.json"
+          jq -e '
+            [.[].attachments[] | select(.isAssociatedWithFailure == false) | .suggestedHumanReadableName] as $images |
+            all(["M", "L", "XL", "XXL", "XXXL"][]; . as $size |
+              any($images[]; contains("heat-UICTContentSizeCategoryAccessibility\($size)-initial")) and
+              any($images[]; test("heat-UICTContentSizeCategoryAccessibility\($size)-[0-6]"))) and
+            ([ $images[] | select(contains("detail-heat-")) ] | length == 10)
+          ' "$out/attachments/manifest.json"
+
+      - name: Preserve raw preview evidence and failure diagnostics
         if: always()
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: ios-ui-coverage-${{ matrix.family }}
-          path: mobile/build/ui-coverage
+          name: heat-precommit-iphone15-${{ github.run_id }}
+          path: mobile/build/heat-preview
+          include-hidden-files: true
           retention-days: 3
           if-no-files-found: error
