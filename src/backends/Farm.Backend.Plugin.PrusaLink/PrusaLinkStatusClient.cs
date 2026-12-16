@@ -72,17 +72,32 @@ public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
         return await operation(scope.ServiceProvider.GetRequiredService<IPrusaLinkClient>());
     }
 
+    private Task<PrusaCompositeStatus> ReadStatusAsync(IPrusaLinkClient client, Printer printer, CancellationToken ct)
+    {
+        CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"prusalink-{printer.Id}");
+        return breaker.ExecuteAsync(
+            async token =>
+            {
+                try
+                {
+                    return await client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, token);
+                }
+                catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+                {
+                    // The breaker counts HTTP TaskCanceledException as a failure. A caller abort is not one.
+                    throw new OperationCanceledException("PrusaLink status read cancelled by caller.", ex, ct);
+                }
+            },
+            ct);
+    }
+
     public async Task<PrinterStatusDto> GetPrinterStatusAsync(Printer printer, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(printer);
 
         try
         {
-            CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"prusalink-{printer.Id}");
-
-            PrusaCompositeStatus status = await WithClientAsync(client => breaker.ExecuteAsync(
-                async ct => await client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, ct),
-                ct));
+            PrusaCompositeStatus status = await WithClientAsync(client => ReadStatusAsync(client, printer, ct));
 
             PrinterStatusDto dto = new(
                 Id: printer.Id,
@@ -127,13 +142,9 @@ public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
 
         try
         {
-            CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"prusalink-{printer.Id}");
-
             PrinterDto dto = await WithClientAsync(async client =>
             {
-                PrusaCompositeStatus status = await breaker.ExecuteAsync(
-                    async ct => await client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, ct),
-                    ct);
+                PrusaCompositeStatus status = await ReadStatusAsync(client, printer, ct);
 
                 return status == null
                     ? throw new InvalidOperationException($"Failed to retrieve status for printer {printer.Id}")
@@ -143,6 +154,10 @@ public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
             PrinterSpoolInfoDto? spoolInfo = await GetManagedSpoolInfoAsync(printer, ct);
 
             return spoolInfo is not null ? dto with { SpoolInfo = spoolInfo } : dto;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

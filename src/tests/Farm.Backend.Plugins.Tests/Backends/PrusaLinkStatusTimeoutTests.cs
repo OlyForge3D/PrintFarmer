@@ -112,16 +112,131 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
-    public async Task LiveStatus_CallerCancelsInFlight_PropagatesCancellationInsteadOfOffline()
+    [Theory]
+    [InlineData("/api/v1/status")]
+    [InlineData("/api/v1/info")]
+    [InlineData("/api/version")]
+    [InlineData("spool")]
+    public async Task HostedPoller_StalledStartupRead_PublishesWithinBudgetAndRetries(string stalledPath)
     {
         await using WebApplication app = CreateServer();
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int polls = 0;
+
+        async Task StallAsync(CancellationToken ct)
+        {
+            using var registration = ct.Register(() => disconnected.TrySetResult());
+            await Task.Delay(TimeSpan.FromSeconds(8), ct);
+        }
+
+        app.Use(async (context, next) =>
+        {
+            if (context.Request.Path == "/api/v1/status" && Interlocked.Increment(ref polls) == 1)
+            {
+                started.SetResult(Stopwatch.GetTimestamp());
+                if (stalledPath != "/api/v1/status")
+                {
+                    // Leave less than a full budget for optional startup metadata.
+                    await Task.Delay(TimeSpan.FromMilliseconds(1200), context.RequestAborted);
+                }
+            }
+
+            if (Volatile.Read(ref polls) == 1 && context.Request.Path.Value == stalledPath)
+            {
+                await StallAsync(context.RequestAborted);
+            }
+
+            await next(context);
+        });
+        app.MapGet("/api/v1/status", () => new { printer = new { state = "FINISHED" } });
+        app.MapGet("/api/v1/job", () => Results.NoContent());
+        app.MapGet("/api/v1/info", () => new { mmu = true });
+        app.MapGet("/api/version", () => new { version = "synthetic" });
+        await app.StartAsync();
+        var printer = CreatePrinter(app);
+        var spools = new Mock<ISpoolmanStatusCache>();
+        if (stalledPath == "spool")
+        {
+            printer.Toolheads.Add(new Toolhead { CurrentSpoolId = 42 });
+            spools.Setup(s => s.GetSpoolAsync(42, It.IsAny<CancellationToken>()))
+                .Returns(async (int _, CancellationToken ct) =>
+                {
+                    if (Volatile.Read(ref polls) == 1)
+                    {
+                        await StallAsync(ct);
+                    }
+
+                    return null;
+                });
+        }
+
+        await using ServiceProvider provider = CreateServices(printer, spools.Object);
+        var poller = provider.GetServices<IHostedService>().OfType<PrusaLinkPollingService>().Single();
+        var cache = provider.GetRequiredService<PrinterStatusCache>();
+        try
+        {
+            await poller.StartAsync(CancellationToken.None);
+            long start = await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            while (cache.GetSnapshot(printer.Id) is null &&
+                   Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(PollSeconds + 0.8))
+            {
+                await Task.Delay(20);
+            }
+
+            var first = cache.GetSnapshot(printer.Id);
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(start);
+            output.WriteLine("Startup {0}: {1:F3}s, published={2}, online={3}",
+                stalledPath, elapsed.TotalSeconds, first is not null, first?.Status.IsOnline);
+            first.Should().NotBeNull();
+            first!.Status.IsOnline.Should().Be(stalledPath != "/api/v1/status");
+            elapsed.TotalSeconds.Should().BeInRange(PollSeconds - 0.5, PollSeconds + 0.8);
+            await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            if (stalledPath == "spool")
+            {
+                printer.HasMmu.Should().BeTrue("startup metadata completed before the spool lookup");
+            }
+            else
+            {
+                printer.HasMmu.Should().BeNull();
+            }
+
+            var next = await WaitForOnlineAsync(cache, printer.Id, first.UpdatedAtUtc);
+            next.Status.State.Should().Be("Complete");
+            next.LastOnlineObservationStartedAtUtc.Should().BeAfter(first.UpdatedAtUtc);
+            printer.HasMmu.Should().BeTrue("the next poll should retry startup metadata");
+            if (stalledPath == "spool")
+            {
+                spools.Verify(s => s.GetSpoolAsync(42, It.IsAny<CancellationToken>()), Times.Exactly(2));
+            }
+
+            output.WriteLine("Startup {0}: fresh Complete with metadata after {1:F3}s",
+                stalledPath, (next.UpdatedAtUtc - first.UpdatedAtUtc).TotalSeconds);
+        }
+        finally
+        {
+            await poller.StopAsync(CancellationToken.None);
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task LiveStatus_CallerCancelsInFlight_DoesNotTripSharedBreaker()
+    {
+        await using WebApplication app = CreateServer();
+        using var started = new SemaphoreSlim(0);
+        int requests = 0;
         app.MapGet("/api/v1/status", async context =>
         {
-            started.SetResult();
-            await Task.Delay(TimeSpan.FromSeconds(8), context.RequestAborted);
+            if (Interlocked.Increment(ref requests) <= 5)
+            {
+                started.Release();
+                await Task.Delay(TimeSpan.FromSeconds(8), context.RequestAborted);
+            }
+
+            await context.Response.WriteAsJsonAsync(new { printer = new { state = "FINISHED" } });
         });
+        app.MapGet("/api/v1/job", () => Results.NoContent());
         await app.StartAsync();
         try
         {
@@ -129,13 +244,26 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
             await using ServiceProvider provider = CreateServices(printer);
             await using var scope = provider.CreateAsyncScope();
             var client = ActivatorUtilities.CreateInstance<PrusaLinkStatusClient>(scope.ServiceProvider);
-            using var caller = new CancellationTokenSource();
-            var pending = client.GetPrinterStatusAsync(printer, caller.Token);
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            long start = Stopwatch.GetTimestamp();
-            await caller.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(PollSeconds)));
-            output.WriteLine("Caller cancellation propagated in {0:F3}s", Stopwatch.GetElapsedTime(start).TotalSeconds);
+            var breaker = provider.GetRequiredService<ICircuitBreakerService>().GetCircuitBreaker($"prusalink-{printer.Id}");
+            for (int i = 0; i < 5; i++)
+            {
+                using var caller = new CancellationTokenSource();
+                Task pending = i % 2 == 0
+                    ? client.GetPrinterStatusAsync(printer, caller.Token)
+                    : client.GetPrinterDtoAsync(printer, caller.Token);
+                (await started.WaitAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
+                await caller.CancelAsync();
+                var cancellation = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => pending.WaitAsync(TimeSpan.FromSeconds(PollSeconds)));
+                cancellation.CancellationToken.Should().Be(caller.Token);
+            }
+
+            output.WriteLine("Five caller cancellations: breaker={0}, failures={1}", breaker.State, breaker.FailureCount);
+            breaker.State.Should().Be(CircuitState.Closed);
+            breaker.FailureCount.Should().Be(0);
+            var healthy = await client.GetPrinterStatusAsync(printer, CancellationToken.None);
+            healthy.IsOnline.Should().BeTrue();
+            requests.Should().Be(6);
         }
         finally
         {
@@ -179,12 +307,12 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
     }
 
     private static async Task<PrinterStatusCacheSnapshot> WaitForOnlineAsync(
-        PrinterStatusCache cache, Guid printerId)
+        PrinterStatusCache cache, Guid printerId, DateTime after = default)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (true)
         {
-            if (cache.GetSnapshot(printerId) is { Status.IsOnline: true } snapshot)
+            if (cache.GetSnapshot(printerId) is { Status.IsOnline: true } snapshot && snapshot.UpdatedAtUtc > after)
             {
                 return snapshot;
             }
@@ -210,7 +338,7 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
         ServerUrl = app.GetLoopbackBaseUrl()
     };
 
-    private static ServiceProvider CreateServices(Printer printer)
+    private static ServiceProvider CreateServices(Printer printer, ISpoolmanStatusCache? spools = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -219,7 +347,7 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseProxy = false });
         services.AddSignalR();
         services.AddSingleton<ICircuitBreakerService, CircuitBreakerService>();
-        services.AddSingleton(Mock.Of<ISpoolmanStatusCache>());
+        services.AddSingleton(spools ?? Mock.Of<ISpoolmanStatusCache>());
         services.AddScoped<ManagedSpoolProviderHelper>();
         services.AddSingleton(Mock.Of<IDiagnosticChannelService>());
         services.AddSingleton<PrinterStatusCache>();
