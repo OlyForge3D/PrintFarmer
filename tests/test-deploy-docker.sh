@@ -1930,18 +1930,24 @@ case "${1:-}" in
             # Existing containers keep the image they were created from;
             # Compose labels service containers oneoff=False and 'compose run' ones True.
             [[ -z "${INSPECT_FAIL:-}" ]] || exit 1
-            oneoff=${SERVICE_ONEOFF-False}
+            oneoff=${SERVICE_ONEOFF-False} label=printfarmer
             case "${4:-}" in
+                0000000000a2) label=api created=${CONTAINER_IMAGE:-example/printfarmer-api:latest} ;;
                 0000000000a3) created=${SECOND_CONTAINER_IMAGE:-} ;;
-                0000000000a7) created=${RELAY_CONTAINER_IMAGE:-alexxit/go2rtc:1.9.8} ;;
-                0000000000af) created=example/camera-relay:1 ;;
+                0000000000a7) label=go2rtc created=${RELAY_CONTAINER_IMAGE:-alexxit/go2rtc:1.9.8} ;;
+                0000000000ab) label=nginx-proxy created=nginx:alpine ;;
+                0000000000ac) label=prometheus created=prom/prometheus:latest ;;
+                0000000000af) label=camera-bridge created=example/camera-relay:1 ;;
                 0000000000b1) created=$ONEOFF_CONTAINER_IMAGE oneoff=True ;;
+                0000000000c1) label=$ORPHAN_SERVICE created=example/printfarmer-api:latest ;;
                 *) created=${CONTAINER_IMAGE:-$(image_id example/printfarmer-monolith:latest)} ;;
             esac
+            if [[ "${4:-}" == 0000000000a1 ]]; then label=${SERVICE_LABEL-$label}; fi
             id=$created
             [[ "$created" == sha256:* ]] || id=$(image_id "$created")
             case "$3" in
                 '{{.Image}}') echo "$id" ;;
+                *com.docker.compose.service*) echo "$id|$oneoff|$created|$label" ;;
                 *com.docker.compose.oneoff*) echo "$id|$oneoff|$created" ;;
                 *) echo "$id $created" ;;
             esac
@@ -1972,25 +1978,51 @@ case "${1:-}" in
             if [[ "$*" == *" -f docker-compose.override.yml "* ]] && grep -q '^  camera-bridge:$' docker-compose.override.yml; then
                 printf '  camera-bridge:\n    image: example/camera-relay:1\n'
             fi
-        elif [[ "$*" == *" ps -a -q "* || "$*" == *" ps -q "* ]]; then
+        elif [[ "$*" == *" ps -a -q" || "$*" == *" ps -a -q "* || "$*" == *" ps -q "* ]]; then
             # -a adds stopped containers (the second replica) and 'compose run' one-offs.
             [[ -z "${PS_FAIL:-}" ]] || exit 1
-            case " ${MISSING_CONTAINERS:-} " in
-                *" ${!#} "*) ;;
-                *) case "${!#}" in
-                       printfarmer)
-                           first=0000000000a1 second=0000000000a3
-                           if [[ -f "${RUNTIME_LOG:-}.replaced" ]]; then
-                               if [[ "$REPLACE_DURING_RESTART" == second ]]; then second=0000000000a8; else first=0000000000a9; fi
-                           fi
-                           echo "$first"
-                           if [[ -n "${SECOND_CONTAINER_IMAGE:-}" && "$*" == *" -a "* ]]; then echo "$second"; fi ;;
-                       api) echo 0000000000a2 ;;
-                       go2rtc) echo 0000000000a7 ;;
-                       *) echo 0000000000af ;;
-                   esac ;;
-            esac
-            if [[ "${!#}" == printfarmer && -n "${ONEOFF_CONTAINER_IMAGE:-}" && "$*" == *" -a "* ]]; then echo 0000000000b1; fi
+            containers() {
+                case " ${MISSING_CONTAINERS:-} " in
+                    *" $1 "*) ;;
+                    *) case "$1" in
+                           printfarmer)
+                               first=0000000000a1 second=0000000000a3
+                               if [[ -f "${RUNTIME_LOG:-}.replaced" ]]; then
+                                   if [[ "$REPLACE_DURING_RESTART" == second ]]; then second=0000000000a8; else first=0000000000a9; fi
+                               fi
+                               echo "$first"
+                               if [[ -n "${SECOND_CONTAINER_IMAGE:-}" && -n "$all" ]]; then echo "$second"; fi ;;
+                           api) echo 0000000000a2 ;;
+                           nginx-proxy) echo 0000000000ab ;;
+                           prometheus) echo 0000000000ac ;;
+                           go2rtc) echo 0000000000a7 ;;
+                           *) echo 0000000000af ;;
+                       esac ;;
+                esac
+                if [[ "$1" == printfarmer && -n "${ONEOFF_CONTAINER_IMAGE:-}" && -n "$all" ]]; then echo 0000000000b1; fi
+            }
+            all=
+            if [[ "$*" == *" -a "* ]]; then all=1; fi
+            if [[ "${!#}" == -q ]]; then
+                # The whole project, like every Compose v2 release: services no longer
+                # configured included.
+                if [[ -n "${BIND_PROFILE:-}" ]]; then services='api nginx-proxy'; else services=printfarmer; fi
+                if [[ "${BIND_PROFILE:-}" == full ]]; then services+=' prometheus'; fi
+                if [[ "$*" == *" -f docker-compose.override.yml "* ]]; then
+                    if grep -q '^  go2rtc:$' docker-compose.override.yml; then services+=' go2rtc'; fi
+                    if grep -q '^  camera-bridge:$' docker-compose.override.yml; then services+=' camera-bridge'; fi
+                fi
+                for service in $services; do containers "$service"; done
+                if [[ -n "${ORPHAN_SERVICE:-}" ]]; then echo 0000000000c1; fi
+            else
+                ids=$(containers "${!#}")
+                # Before v2.15.0 'ps <service>' rejects a service without a container.
+                if [[ -z "$ids" && "${COMPOSE_VERSION:-2.29.0}" =~ ^2\.([0-9]|1[0-4])\. ]]; then
+                    echo "no such service: ${!#}" >&2
+                    exit 1
+                fi
+                [[ -z "$ids" ]] || echo "$ids"
+            fi
         elif [[ "$*" == *" restart" || "$*" == *" restart "* ]]; then
             # Like Compose v2.3-v2.9, an unqualified restart also restarts containers of
             # services no longer configured, and a named service needs a container.
@@ -2274,17 +2306,24 @@ test_installer_restart_checks_existing_containers() {
     capture_output "PATH='$bin:$PATH' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18919 --dir '$work' --dry-run"
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     # The configured tag stays supported; only the existing container differs.
-    for scenario in "CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|requires Microsoft.AspNetCore.App 10.0.16" \
-                    "CONTAINER_IMAGE=$(printf 'sha256:%064d' 7)|Cannot list .NET runtimes" \
-                    "MISSING_CONTAINERS=printfarmer|No printfarmer container" \
-                    "SECOND_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000a3" \
-                    "MISSING_CONTAINERS=printfarmer ONEOFF_CONTAINER_IMAGE=$supported|No printfarmer container" \
-                    "COMPOSE_VERSION=2.6.1 ONEOFF_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000b1" \
-                    "COMPOSE_VERSION=unknown ONEOFF_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000b1" \
-                    "COMPOSE_VERSION=2.6.1 MISSING_CONTAINERS=printfarmer ONEOFF_CONTAINER_IMAGE=$supported|No printfarmer container" \
-                    "SERVICE_ONEOFF=|Unexpected Compose metadata for printfarmer container 0000000000a1" \
-                    "PS_FAIL=1|Cannot list printfarmer containers" \
-                    "INSPECT_FAIL=1|Cannot inspect printfarmer container"; do
+    local scenarios=("CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|requires Microsoft.AspNetCore.App 10.0.16" \
+                     "CONTAINER_IMAGE=$(printf 'sha256:%064d' 7)|Cannot list .NET runtimes" \
+                     "MISSING_CONTAINERS=printfarmer ONEOFF_CONTAINER_IMAGE=$supported|No printfarmer container" \
+                     "COMPOSE_VERSION=2.6.1 ONEOFF_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000b1" \
+                     "COMPOSE_VERSION=unknown ONEOFF_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000b1" \
+                     "COMPOSE_VERSION=2.6.1 MISSING_CONTAINERS=printfarmer ONEOFF_CONTAINER_IMAGE=$supported|No printfarmer container" \
+                     "SERVICE_ONEOFF=|Unexpected Compose metadata for printfarmer container 0000000000a1" \
+                     "SERVICE_LABEL=|Unexpected Compose metadata for container 0000000000a1" \
+                     "SERVICE_LABEL=bad/label|Unexpected Compose metadata for container 0000000000a1")
+    # Before v2.15.0 'ps <service>' fails for a service without a container, so every
+    # supported Compose v2 release is covered, as are genuine lookup failures.
+    for version in 2.0.0 2.7.0 2.14.0 2.15.0 2.29.0; do
+        scenarios+=("COMPOSE_VERSION=$version MISSING_CONTAINERS=printfarmer|No printfarmer container" \
+                    "COMPOSE_VERSION=$version SECOND_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000a3" \
+                    "COMPOSE_VERSION=$version PS_FAIL=1|Cannot list Compose containers" \
+                    "COMPOSE_VERSION=$version INSPECT_FAIL=1|Cannot inspect container 0000000000a1")
+    done
+    for scenario in "${scenarios[@]}"; do
         : > "$log"
         capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' ${scenario%%|*} '$work/printfarmer.sh' restart"
         assert_not_equals "0" "$(get_output_exit_code)" "Restart accepted ${scenario%%|*}: $(get_output)" || return 0
@@ -2296,7 +2335,7 @@ test_installer_restart_checks_existing_containers() {
     # A tag moved after the container was created: restart reuses the checked container image.
     # Compose 2.7.0 and later restart no 'compose run' one-offs, so a stale one-off does not block it.
     # Restart names the checked services, so a removed service's container stays stopped.
-    for version in 2.7.0 2.29.0; do
+    for version in 2.7.0 2.14.0 2.15.0 2.29.0; do
         : > "$log"
         touch "$log.retag"
         capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' COMPOSE_VERSION=$version CONTAINER_IMAGE=$supported STALE_IMAGE=$retagged ONEOFF_CONTAINER_IMAGE=$retagged SECOND_CONTAINER_IMAGE=$supported ORPHAN_SERVICE=printer-discovery '$work/printfarmer.sh' restart"
@@ -2305,18 +2344,20 @@ test_installer_restart_checks_existing_containers() {
         calls=$(cat "$log")
         assert_contains "$calls" "$supported --list-runtimes" || return 0
         assert_contains "$calls" "0000000000a3" "Stopped replica not checked" || return 0
-        assert_equals "1" "$(grep -c ' restart' "$log")" "$calls" || return 0
-        assert_contains "$calls" "compose -f docker-compose.yml restart printfarmer" || return 0
+        assert_equals "compose -f docker-compose.yml restart printfarmer" "$(grep ' restart' "$log")" || return 0
         assert_not_contains "$calls" "restarted orphan" || return 0
         assert_not_contains "$calls" "$retagged --list-runtimes" || return 0
         assert_not_contains "$calls" " up " || return 0
         if grep -Eq '^pull | pull$' "$log"; then fail_test "Restart pulled images"; return 0; fi
     done
     # Every configured service with a container is restarted, including unchecked ones.
-    : > "$log"
-    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' BIND_PROFILE=full '$work/printfarmer.sh' restart"
-    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
-    assert_contains "$(cat "$log")" "compose -f docker-compose.yml restart api nginx-proxy prometheus" || return 0
+    for scenario in "|restart api nginx-proxy prometheus" \
+                    "COMPOSE_VERSION=2.7.0 MISSING_CONTAINERS=prometheus|restart api nginx-proxy"; do
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' BIND_PROFILE=full ${scenario%%|*} '$work/printfarmer.sh' restart"
+        assert_equals "0" "$(get_output_exit_code)" "${scenario%%|*}: $(get_output)" || return 0
+        assert_equals "compose -f docker-compose.yml ${scenario#*|}" "$(grep ' restart' "$log")" || return 0
+    done
     # A replacement Compose selects instead of a checked container is reported.
     for replaced in first second; do
         : > "$log"
@@ -2358,13 +2399,16 @@ test_installer_camera_relay_override() {
         assert_not_contains "$calls" " restart" || return 0
     done
     # Restart names the relay only when it has a container; Compose v2.3-v2.9 reject a named
-    # service without one.
-    for scenario in "|restart printfarmer go2rtc" "MISSING_CONTAINERS=go2rtc|restart printfarmer"; do
-        : > "$log"
-        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' ${scenario%%|*} '$work/printfarmer.sh' restart"
-        assert_equals "0" "$(get_output_exit_code)" "${scenario%%|*}: $(get_output)" || return 0
-        assert_equals "compose -f docker-compose.yml -f docker-compose.override.yml ${scenario#*|}" \
-            "$(grep ' restart' "$log")" || return 0
+    # service without one, and 'ps <service>' does too before v2.15.0.
+    local version
+    for version in 2.0.0 2.7.0 2.14.0 2.15.0 2.29.0; do
+        for scenario in "|restart printfarmer go2rtc" "MISSING_CONTAINERS=go2rtc|restart printfarmer"; do
+            : > "$log"
+            capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' COMPOSE_VERSION=$version ${scenario%%|*} '$work/printfarmer.sh' restart"
+            assert_equals "0" "$(get_output_exit_code)" "Compose $version ${scenario%%|*}: $(get_output)" || return 0
+            assert_equals "compose -f docker-compose.yml -f docker-compose.override.yml ${scenario#*|}" \
+                "$(grep ' restart' "$log")" || return 0
+        done
     done
     # Only a go2rtc image is exempt: a mirror works, another relay image is still probed.
     : > "$log"
@@ -2413,13 +2457,21 @@ cached_id() {
     printf '%s\n' "$1" >> "$PUBLISH_LOG.seen"
     printf 'sha256:%064d\n' "$line"
 }
+# BASE_LABELS lines "image=base" give an image's printfarmer-base-image label.
+base_label() {
+    local entry
+    while IFS= read -r entry; do
+        if [[ "${entry%%=*}" == "$1" ]]; then printf '%s' "${entry#*=}"; return; fi
+    done <<< "${BASE_LABELS:-}"
+}
 case "${1:-}" in
     ps) echo "0123456789ab registry:2 local-registry" ;;
     image)
         [[ "${2:-}" == inspect ]] || exit 1
         id=$(cached_id "${!#}") || { echo "No such image: ${!#}" >&2; exit 1; }
         printf '%s\n' "$id" >> "$PUBLISH_LOG.ids"
-        if [[ "$*" == *"--format {{.Id}} "* ]]; then echo "$id"; else echo '[{}]'; fi
+        if [[ "$*" == *"--format {{.Id}}|"*printfarmer-base-image* ]]; then echo "$id|$(base_label "${!#}")"
+        elif [[ "$*" == *"--format {{.Id}} "* ]]; then echo "$id"; else echo '[{}]'; fi
         ;;
     tag)
         grep -Fxq -- "${2:-}" "$PUBLISH_LOG.ids" || { echo "tag source ${2:-} is not an inspected image ID" >&2; exit 1; }
@@ -2484,9 +2536,14 @@ test_registry_publisher_uses_configured_aspnet_tag() {
     configured=$(printf '%s\n' "mcr.microsoft.com/dotnet/sdk:$sdk_tag-upgraded" ubuntu:22.04-upgraded node:22-alpine-upgraded \
         postgres:16-alpine-upgraded nginx:1.27-alpine-upgraded "$noble")
     defaults=$(printf '%s\n' ubuntu:24.04-upgraded node:24-alpine-upgraded nginx:alpine-upgraded)
-    for cached in "$configured" "$configured$nl$defaults"; do
+    local labels="ubuntu:22.04-upgraded=ubuntu:22.04${nl}node:22-alpine-upgraded=node:22-alpine${nl}nginx:1.27-alpine-upgraded=nginx:1.27-alpine"
+    # A generated .env records resolved tags, which can come back as input.
+    for scenario in "UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine|$configured" \
+                    "UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine|$configured$nl$defaults" \
+                    "UBUNTU_TAG=22.04-upgraded NODE_TAG=22-alpine-upgraded NGINX_TAG=1.27-alpine-upgraded|$configured"; do
+        setting=${scenario%%|*} cached=${scenario#*|}
         reset_publisher_log "$log"
-        capture_output "$run_publisher UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine CACHED_IMAGES='$cached' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
+        capture_output "$run_publisher $setting BASE_LABELS='$labels' CACHED_IMAGES='$cached' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
         assert_equals "0" "$(get_output_exit_code)" "Configured cache failed: $(get_output)" || return 0
         calls=$(cat "$log")
         assert_equals "6" "$(grep -c '^push ' "$log" || true)" "$calls" || return 0
@@ -2499,6 +2556,29 @@ test_registry_publisher_uses_configured_aspnet_tag() {
         done <<< "$defaults"
         assert_contains "$(get_output)" "All upgraded images are now available" || return 0
     done
+    # Builds before the base label always used the default FROM, so an unlabelled or
+    # mismatched image under a configured name stops publication before anything is pushed.
+    local wrong entry
+    for wrong in "ubuntu:22.04-upgraded=" "node:22-alpine-upgraded=" "nginx:1.27-alpine-upgraded=" \
+                 "node:22-alpine-upgraded=node:24-alpine" "node:22-alpine-upgraded=<no value>"; do
+        entry=$(grep -v "^${wrong%%=*}=" <<< "$labels")
+        [[ -z "${wrong#*=}" ]] || entry+="$nl$wrong"
+        reset_publisher_log "$log"
+        capture_output "$run_publisher UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine BASE_LABELS='$entry' CACHED_IMAGES='$configured' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
+        assert_not_equals "0" "$(get_output_exit_code)" "Published unverified $wrong" || return 0
+        assert_contains "$(get_output)" "Refusing to publish ${wrong%%=*}: it is not verifiably built from ${wrong%%-upgraded=*}" || return 0
+        assert_contains "$(get_output)" "docker image rm ${wrong%%=*}" || return 0
+        assert_contains "$(get_output)" "--prepare-offline" || return 0
+        calls=$(cat "$log")
+        assert_not_contains "$calls" "push " "Pushed before refusing $wrong" || return 0
+        assert_not_contains "$calls" "tag " || return 0
+    done
+    # Under a default name only a matching or absent label is accepted.
+    reset_publisher_log "$log"
+    capture_output "$run_publisher BASE_LABELS='node:24-alpine-upgraded=node:22-alpine' CACHED_IMAGES='$others$nl$noble' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
+    assert_not_equals "0" "$(get_output_exit_code)" "Published mislabelled default node base" || return 0
+    assert_contains "$(get_output)" "Refusing to publish node:24-alpine-upgraded" || return 0
+    assert_not_contains "$(cat "$log")" "push " || return 0
     # A missing configured base is not reported as published, even beside an obsolete tag.
     reset_publisher_log "$log"
     capture_output "$run_publisher CACHED_IMAGES='$others
@@ -2514,6 +2594,201 @@ $noble' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
     assert_not_equals "0" "$(get_output_exit_code)" "Stale $noble published" || return 0
     assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
     assert_not_contains "$(cat "$log")" "push " || return 0
+    pass_test
+}
+
+# Docker double for base image builders. A build records "tag|FROM image|printfarmer-base-image
+# label" as BuildKit resolves them from the Dockerfile and build arguments. Images in
+# CACHED_IMAGES lines "image=label" exist locally with that label.
+create_base_build_stubs() {
+    local mock_bin="$1"
+    mkdir -p "$mock_bin"
+    cat > "$mock_bin/resolve-build.py" <<'EOF'
+import re
+import sys
+
+args = sys.argv[2:]
+build_args, tag, dockerfile = {}, None, None
+i = 0
+while i < len(args):
+    if args[i] == "--build-arg":
+        name, _, value = args[i + 1].partition("=")
+        build_args[name] = value
+    elif args[i] == "-f":
+        dockerfile = args[i + 1]
+    elif args[i] == "-t":
+        tag = args[i + 1]
+    else:
+        i += 1
+        continue
+    i += 2
+
+
+def expand(value, scope):
+    return re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda m: scope.get(m.group(1) or m.group(2), ""), value)
+
+
+# Global ARGs apply to FROM; a stage sees only the ARGs it declares.
+global_args, stage, source, label = {}, None, None, ""
+for line in re.sub(r"\\\n", " ", open(dockerfile).read()).splitlines():
+    words = line.split(None, 1)
+    if not words or words[0].startswith("#"):
+        continue
+    instruction, rest = words[0].upper(), words[1] if len(words) > 1 else ""
+    if instruction == "ARG":
+        name, declared, default = rest.strip().partition("=")
+        scope = global_args if stage is None else stage
+        fallback = expand(default, scope) if declared else ("" if stage is None else global_args.get(name, ""))
+        scope[name] = build_args.get(name, fallback)
+    elif instruction == "FROM":
+        if source is None:
+            source = expand(rest.split()[0], global_args)
+        stage = {}
+    elif instruction == "LABEL" and stage is not None:
+        for key, value in re.findall(r'([\w.-]+)="([^"]*)"', rest):
+            if key == "printfarmer-base-image":
+                label = expand(value, stage)
+print(f"{tag}|{source}|{label}")
+EOF
+    cat > "$mock_bin/docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cached() {
+    local entry
+    while IFS= read -r entry; do
+        if [[ -n "$entry" && "${entry%%=*}" == "$1" ]]; then printf '%s' "${entry#*=}"; return 0; fi
+    done <<< "${CACHED_IMAGES:-}"
+    return 1
+}
+case "${1:-}" in
+    build) python3 "${0%/*}/resolve-build.py" "$@" >> "$BUILD_LOG" ;;
+    image)
+        [[ "${2:-}" == inspect ]] || exit 1
+        if [[ "$*" == *printfarmer-base-image* ]]; then
+            label=$(cached "${!#}") || exit 1
+            printf '%s\n' "$label"
+        elif [[ "$*" == "image inspect --format {{.Id}} "* ]]; then
+            printf 'sha256:%064d\n' 1
+        else
+            cached "${!#}" > /dev/null
+        fi
+        ;;
+    run) printf 'Microsoft.NETCore.App 10.0.16 [/shared]\nMicrosoft.AspNetCore.App 10.0.16 [/shared]\n' ;;
+    save)
+        [[ "${2:-}" == -o ]] || exit 1
+        printf '%s\n' "${!#}" >> "$BUILD_LOG.saved"
+        : > "$3"
+        ;;
+esac
+EOF
+    chmod +x "$mock_bin/docker"
+}
+
+# Every builder's Ubuntu, Node and nginx output names the base it was built from, and
+# records it, so the configured cache --prepare-offline produces is what it claims.
+test_base_image_builds_follow_output_tags() {
+    start_test "upgraded Ubuntu, Node and nginx bases are built from the base their tag names"
+    local bin="$TEST_TEMP_DIR/base-build-bin" log="$TEST_TEMP_DIR/base-build.log" helper="$TEST_TEMP_DIR/base-build.sh"
+    local setting tag record from label builds
+    create_base_build_stubs "$bin"
+    cat > "$helper" <<EOF
+#!/bin/bash
+set -euo pipefail
+cd "$REPO_ROOT"
+source "$DEPLOY_SCRIPT"
+prepare_orcaslicer_binary_cache() { return 0; }
+# As prepare_offline_deployment calls it.
+build_base_images "$TEST_TEMP_DIR/base-build-out" || echo "build_base_images rc=\$?"
+EOF
+    chmod +x "$helper"
+    # setting|expected output tags of deploy-docker.sh --prepare-offline. A generated .env
+    # records resolved tags, which can come back as input.
+    for setting in "|ubuntu:24.04-upgraded node:24-alpine-upgraded nginx:alpine-upgraded" \
+                   "UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine|ubuntu:22.04-upgraded node:22-alpine-upgraded nginx:1.27-alpine-upgraded" \
+                   "UBUNTU_TAG=22.04-upgraded NODE_TAG=22-alpine-upgraded NGINX_TAG=1.27-alpine-upgraded-upgraded|ubuntu:22.04-upgraded node:22-alpine-upgraded nginx:1.27-alpine-upgraded"; do
+        : > "$log"
+        capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' ${setting%%|*} '$helper'"
+        builds=$(cat "$log")
+        assert_not_contains "$builds" "-upgraded-upgraded" "${setting%%|*}" || return 0
+        assert_not_contains "$(cut -d'|' -f2 "$log")" "-upgraded" "Built from an upgraded image: $builds" || return 0
+        for tag in ${setting#*|}; do
+            record=$(grep -F "$tag|" "$log") || { fail_test "No build of $tag: $builds $(get_output)"; return 0; }
+            IFS='|' read -r _ from label <<< "$record"
+            assert_equals "${tag%-upgraded}" "$from" "deploy-docker.sh built $tag from $from" || return 0
+            assert_equals "$from" "$label" "$tag records its base" || return 0
+        done
+    done
+    # The other builders name only default tags; their bases follow the Dockerfile defaults.
+    : > "$log"
+    capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG PATH='$bin:$PATH' BUILD_LOG='$log' CACHE_DIR='$TEST_TEMP_DIR/base-cache-sh' bash '$REPO_ROOT/scripts/docker/build-base-images.sh'"
+    for record in "ubuntu-24.04-upgraded|ubuntu:24.04" "node-24-alpine-upgraded|node:24-alpine" "nginx-alpine-upgraded|nginx:alpine"; do
+        assert_contains "$(cat "$log")" "$record|${record#*|}" "build-base-images.sh: $(get_output)" || return 0
+    done
+    if command -v pwsh > /dev/null 2>&1; then
+        : > "$log"
+        capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG -u ASPNET_TAG PATH='$bin:$PATH' BUILD_LOG='$log' pwsh -NoProfile -File '$REPO_ROOT/scripts/docker/build-base-images.ps1' -CacheDir '$TEST_TEMP_DIR/base-cache-ps1'"
+        for tag in ubuntu:24.04-upgraded node:24-alpine-upgraded nginx:alpine-upgraded; do
+            assert_contains "$(cat "$log")" "$tag|${tag%-upgraded}|${tag%-upgraded}" "build-base-images.ps1: $(get_output)" || return 0
+        done
+    else
+        log_info "pwsh unavailable; build-base-images.ps1 not run"
+    fi
+    pass_test
+}
+
+# Deployment and offline export use an upgraded Ubuntu, Node or nginx base only when it
+# was verifiably built from the base its tag names; otherwise the standard image is used.
+test_upgraded_base_consumers_require_matching_base() {
+    start_test "deployment and offline export ignore an upgraded base not built from its tag's base"
+    local bin="$TEST_TEMP_DIR/base-use-bin" log="$TEST_TEMP_DIR/base-use.log" helper="$TEST_TEMP_DIR/base-use.sh"
+    local scenario cache image tag expected saved nl=$'\n'
+    create_base_build_stubs "$bin"
+    cat > "$helper" <<EOF
+#!/bin/bash
+set -euo pipefail
+source "$DEPLOY_SCRIPT"
+printf 'RESOLVED=%s\n' "\$(resolve_image_tag "\$1" "\$2")"
+EOF
+    chmod +x "$helper"
+    # cached image=label|image|tag|expected resolved tag
+    for scenario in "node:22-alpine-upgraded=|node|22-alpine|22-alpine" \
+                    "node:22-alpine-upgraded=node:24-alpine|node|22-alpine|22-alpine" \
+                    "node:22-alpine-upgraded=node:22-alpine|node|22-alpine|22-alpine-upgraded" \
+                    "node:22-alpine-upgraded=|node|22-alpine-upgraded|22-alpine" \
+                    "node:22-alpine-upgraded=node:22-alpine|node|22-alpine-upgraded|22-alpine-upgraded" \
+                    "node:24-alpine-upgraded=|node|24-alpine|24-alpine-upgraded" \
+                    "node:24-alpine-upgraded=node:22-alpine|node|24-alpine|24-alpine" \
+                    "ubuntu:22.04-upgraded=|ubuntu|22.04|22.04" \
+                    "nginx:1.27-alpine-upgraded=|nginx|1.27-alpine|1.27-alpine" \
+                    "nginx:alpine-upgraded=<no value>|nginx|alpine|alpine-upgraded" \
+                    "mcr.microsoft.com/dotnet/sdk:10.0-noble-upgraded=|mcr.microsoft.com/dotnet/sdk|10.0-noble|10.0-noble-upgraded"; do
+        IFS='|' read -r cache image tag expected <<< "$scenario"
+        capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' CACHED_IMAGES='$cache' '$helper' '$image' '$tag' 2>&1"
+        assert_equals "RESOLVED=$expected" "$(grep '^RESOLVED=' <<< "$(get_output)")" "$scenario: $(get_output)" || return 0
+        if [[ "$expected" != *-upgraded ]]; then
+            assert_contains "$(get_output)" "Ignoring $image:$expected-upgraded: it is not verifiably built from $image:$expected" || return 0
+        fi
+    done
+    # Offline export falls back to the standard base instead of a stale upgraded one.
+    cat > "$helper" <<EOF
+#!/bin/bash
+set -euo pipefail
+source "$DEPLOY_SCRIPT"
+save_images_to_tar "$TEST_TEMP_DIR/base-use-out" || echo "save_images_to_tar rc=\$?"
+EOF
+    cache="node:22-alpine-upgraded=${nl}node:22-alpine=${nl}ubuntu:22.04-upgraded=ubuntu:22.04${nl}nginx:1.27-alpine-upgraded=nginx:24-alpine"
+    for setting in "UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine" \
+                   "UBUNTU_TAG=22.04-upgraded NODE_TAG=22-alpine-upgraded NGINX_TAG=1.27-alpine-upgraded"; do
+        : > "$log"
+        rm -f "$log.saved"
+        capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' $setting CACHED_IMAGES='$cache' '$helper'"
+        saved=$(cat "$log.saved" 2>/dev/null || true)
+        assert_contains "$saved" "ubuntu:22.04-upgraded" "$setting: $(get_output)" || return 0
+        assert_contains "$saved$nl" "node:22-alpine$nl" "$setting" || return 0
+        assert_not_contains "$saved" "node:22-alpine-upgraded" "Exported a stale configured base with $setting" || return 0
+        assert_not_contains "$saved" "nginx:1.27-alpine-upgraded" "Exported a mislabelled base with $setting" || return 0
+        assert_contains "$(get_output)" "Skipping node:22-alpine-upgraded: it is not verifiably built from node:22-alpine" || return 0
+    done
     pass_test
 }
 
@@ -3071,6 +3346,8 @@ run_all_tests() {
     test_installer_restart_checks_existing_containers
     test_installer_camera_relay_override
     test_registry_publisher_uses_configured_aspnet_tag
+    test_base_image_builds_follow_output_tags
+    test_upgraded_base_consumers_require_matching_base
     test_redeploy_cleanup_prunes_only_unused_images_and_build_cache
     test_verification_uses_anonymous_api_endpoint
     test_verification_uses_loopback_with_lan_server_host

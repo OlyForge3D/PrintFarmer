@@ -88,9 +88,13 @@ restart, it checks running and stopped service containers. Compose 2.7.0 and
 later do not restart one-off `docker compose run` containers, so the check
 skips them; with earlier or unrecognized Compose versions it checks them too.
 A relay container is skipped only if it was also created from a go2rtc image.
-Restart refuses before restarting anything when an application container is
-missing, cannot be inspected, has unexpected Compose labels or is below the
-floor. Recreate containers from checked images with `./printfarmer.sh start` or
+Restart lists the installation's containers once and assigns each to its
+service by Compose label, so on every Compose v2 release a configured service
+without a container, such as a relay added after the last start, is absent
+rather than an error. Restart refuses before restarting anything when the
+containers cannot be listed or inspected, an application container is missing,
+a container has unexpected Compose labels or an application container is below
+the floor. Recreate containers from checked images with `./printfarmer.sh start` or
 `update`. Restart names only the configured services that have a container, so
 it does not start a container left by a service removed from the configuration,
 an override or an inactive profile. Compose still selects the containers itself
@@ -126,11 +130,22 @@ If a cached `aspnet:10.0-noble-upgraded` fails, run
 `./scripts/deploy-docker.sh --prepare-offline --images-dir ./docker-images`
 on a connected host. Transfer the refreshed bundle, then run
 `./scripts/deploy-docker.sh --load-images --images-dir ./docker-images` to
-load it and continue deployment. `scripts/push-upgraded-to-registry.sh` publishes
+load it and continue deployment. `--prepare-offline` builds the upgraded Ubuntu,
+Node and nginx bases from the configured `UBUNTU_TAG`, `NODE_TAG` and
+`NGINX_TAG` and records each base in the image's `printfarmer-base-image` label.
+A tag that already ends in `-upgraded`, as a generated `.env` records it, names
+the same base. `scripts/docker/build-base-images.sh` and `build-base-images.ps1`
+build only the default tags. `scripts/push-upgraded-to-registry.sh` publishes
 the upgraded bases for the configured `ASPNET_TAG` (default `10.0-noble`),
-`UBUNTU_TAG`, `NODE_TAG` and `NGINX_TAG`, matching `--prepare-offline`. It
-publishes the ASP.NET base only after the same check, exits non-zero and lists
-every image it did not publish. For a failed registry image, select a serviced release.
+`UBUNTU_TAG`, `NODE_TAG` and `NGINX_TAG`. Builds without the label always used
+`ubuntu:24.04`, `node:24-alpine` and `nginx:alpine`, so before pushing anything
+the publisher refuses an upgraded Ubuntu, Node or nginx base whose label names
+another base, or an unlabelled one under any other tag. Remove such an image
+with `docker image rm`, then rebuild it with `--prepare-offline` on a connected
+host. Until then deployment and the `--prepare-offline` export use the standard
+base instead, including after a failed rebuild. The publisher publishes the
+ASP.NET base only after the same check, exits non-zero and lists every image it
+did not publish. For a failed registry image, select a serviced release.
 Use the deployment scripts rather than a direct `docker compose up`, which
 bypasses the check.
 

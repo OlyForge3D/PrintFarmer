@@ -41,17 +41,43 @@ REGISTRY_PORT=${REGISTRY_PORT:-5001}
 
 print_header "Push Pre-Upgraded Images to Local Registry"
 
+# A generated .env records resolved tags such as NODE_TAG=22-alpine-upgraded.
+upgraded_source_tag() {
+    local tag=$1
+    while [[ "$tag" == *-upgraded ]]; do
+        tag=${tag%-upgraded}
+    done
+    printf '%s' "$tag"
+}
+
 # Pre-upgraded images that were built with --prepare-offline. Follow the
 # configured tags that deploy-docker.sh --prepare-offline builds.
 ASPNET_IMAGE="mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
 UPGRADED_IMAGES=(
     "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
     "$ASPNET_IMAGE"
-    "ubuntu:${UBUNTU_TAG:-24.04}-upgraded"
-    "node:${NODE_TAG:-24-alpine}-upgraded"
+    "ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")-upgraded"
+    "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")-upgraded"
     "postgres:16-alpine-upgraded"
-    "nginx:${NGINX_TAG:-alpine}-upgraded"
+    "nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")-upgraded"
 )
+
+# Upgraded Ubuntu, Node and nginx bases record the image they were built from.
+# Earlier builds had no label and always used the default tags, so an
+# unlabelled image is trusted only under its default name.
+check_upgraded_base() {
+    local image=$1 base=$2 expected=${1%-upgraded}
+    case "$image" in
+        ubuntu:*|node:*|nginx:*) ;;
+        *) return 0 ;;
+    esac
+    [[ "$base" == "$expected" ]] && return 0
+    [[ -z "$base" || "$base" == "<no value>" ]] || return 1
+    case "$expected" in
+        ubuntu:24.04|node:24-alpine|nginx:alpine) return 0 ;;
+    esac
+    return 1
+}
 
 # Refuse to publish an ASP.NET base below the deployment runtime floor.
 check_aspnet_base() {
@@ -91,10 +117,16 @@ IMAGE_IDS=()
 for i in "${!UPGRADED_IMAGES[@]}"; do
     image=${UPGRADED_IMAGES[$i]}
     IMAGE_IDS[i]=""
-    if ! image_id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
+    if ! details=$(docker image inspect --format '{{.Id}}|{{index .Config.Labels "printfarmer-base-image"}}' "$image" 2>/dev/null); then
         print_warning "$image (NOT FOUND - will skip)"
         ((missing++)) || true
         continue
+    fi
+    IFS='|' read -r image_id base <<< "$details"
+    if ! check_upgraded_base "$image" "$base"; then
+        print_error "Refusing to publish $image: it is not verifiably built from ${image%-upgraded} (recorded base: ${base:-none})."
+        print_info "Remove it with 'docker image rm $image', then rebuild it on a connected host with ./scripts/deploy-docker.sh --prepare-offline."
+        exit 1
     fi
     if [[ "$image" == "$ASPNET_IMAGE" ]] && ! check_aspnet_base "$image_id"; then
         print_error "Refusing to publish $image. Rebuild it on a connected host with ./scripts/deploy-docker.sh --prepare-offline."

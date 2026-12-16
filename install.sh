@@ -725,8 +725,8 @@ check_installer_runtimes() {
 # one-offs that Compose restarts before v2.7.0) and installer_missing
 # ("service image" without a service container).
 collect_installer_containers() {
-    local service image containers container details identity oneoff created present version
-    local oneoffs_restarted=true release='^v?([0-9]+)\.([0-9]+)\.'
+    local service image containers container details identity oneoff created label records present version
+    local oneoffs_restarted=true release='^v?([0-9]+)\.([0-9]+)\.' name='^[a-zA-Z0-9._-]+$'
     installer_restart_services='' installer_restart_ids='' installer_restart_checks='' installer_missing=''
     # An unknown version is treated like Compose before v2.7.0.
     if version=$("$@" version --short 2>/dev/null < /dev/null) &&
@@ -734,25 +734,36 @@ collect_installer_containers() {
         (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 7) )); then
         oneoffs_restarted=false
     fi
-    while read -r service image; do
-        [[ -n "$service" && -n "$image" && "$image" != -* ]] || return 1
-        # -a keeps stopped containers, which restart also starts.
-        if ! containers=$("${installer_compose[@]}" ps -a -q "$service" < /dev/null); then
-            printf 'Cannot list %s containers\n' "$service" >&2
+    # List the project once: before v2.15.0, 'ps <service>' fails for a
+    # configured service without a container. -a keeps stopped containers,
+    # which restart also starts.
+    if ! containers=$("${installer_compose[@]}" ps -a -q < /dev/null); then
+        printf 'Cannot list Compose containers\n' >&2
+        return 1
+    fi
+    records=''
+    while read -r container; do
+        [[ -n "$container" ]] || continue
+        if [[ ! "$container" =~ ^[0-9a-f]{12,64}$ ]]; then
+            printf 'Unexpected Compose container ID\n' >&2
             return 1
         fi
+        if ! details=$(docker inspect --format '{{.Image}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{.Config.Image}}|{{index .Config.Labels "com.docker.compose.service"}}' "$container" < /dev/null); then
+            printf 'Cannot inspect container %s\n' "${container:0:12}" >&2
+            return 1
+        fi
+        IFS='|' read -r identity oneoff created label <<< "$details"
+        if [[ ! "$label" =~ $name ]]; then
+            printf 'Unexpected Compose metadata for container %s\n' "${container:0:12}" >&2
+            return 1
+        fi
+        records+="$label|$container|$identity|$oneoff|$created"$'\n'
+    done <<< "$containers"
+    while read -r service image; do
+        [[ -n "$service" && -n "$image" && "$image" != -* ]] || return 1
         present=false
-        while read -r container; do
-            [[ -n "$container" ]] || continue
-            if [[ ! "$container" =~ ^[0-9a-f]{12,64}$ ]]; then
-                printf 'Unexpected %s container ID\n' "$service" >&2
-                return 1
-            fi
-            if ! details=$(docker inspect --format '{{.Image}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{.Config.Image}}' "$container" < /dev/null); then
-                printf 'Cannot inspect %s container %s\n' "$service" "${container:0:12}" >&2
-                return 1
-            fi
-            IFS='|' read -r identity oneoff created <<< "$details"
+        while IFS='|' read -r label container identity oneoff created; do
+            [[ "$label" == "$service" ]] || continue
             # A one-off never counts as the service's container.
             case "$oneoff" in
                 False)
@@ -770,7 +781,7 @@ collect_installer_containers() {
                 return 1
             fi
             installer_restart_checks+="$service $container $identity $created"$'\n'
-        done <<< "$containers"
+        done <<< "$records"
         if [[ "$present" == true ]]; then
             installer_restart_services+="$service "
         else

@@ -1,9 +1,12 @@
 # Dockerfile for pre-caching upgraded Node.js Alpine base image
-# Usage: docker build -f Dockerfile.base-node -t node:24-alpine-upgraded .
+# Usage: docker build -f Dockerfile.base-node --build-arg NODE_TAG=24-alpine -t node:24-alpine-upgraded .
 # Then: docker save -o node-24-alpine-upgraded.tar node:24-alpine-upgraded
 # This image is used as base for frontend-build stage
 
-FROM node:24-alpine
+ARG NODE_TAG=24-alpine
+FROM node:${NODE_TAG}
+# Record the base so publishers can verify an image matches its tag.
+ARG NODE_TAG
 
 # Cache-busting argument: change this to force fresh apk updates
 # Usage: docker build --build-arg CACHE_BUST=$(date +%s) ...
@@ -18,4 +21,5 @@ RUN echo "Cache bust: ${CACHE_BUST}" && \
     rm -rf /tmp/* /var/tmp/*
 
 # Set a label to identify this as a pre-cached image
-LABEL prebuild="true" purpose="base-image" updated="true"
+LABEL printfarmer-base-image="node:${NODE_TAG}" \
+      prebuild="true" purpose="base-image" updated="true"

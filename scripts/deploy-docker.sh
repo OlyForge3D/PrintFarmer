@@ -214,13 +214,24 @@ fi
 #
 # Note: SDK_TAG and ASPNET_TAG are sourced from container-versions.conf
 # Update that file to change .NET versions for future migrations
+
+# A generated .env records resolved tags such as NODE_TAG=22-alpine-upgraded,
+# which can come back as input. Name the upstream base without the suffix.
+upgraded_source_tag() {
+    local tag="$1"
+    while [[ "$tag" == *-upgraded ]]; do
+        tag=${tag%-upgraded}
+    done
+    printf '%s' "$tag"
+}
+
 declare -a DOCKER_IMAGES_CONFIG=(
     "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}|Dockerfile.base-sdk|mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
     "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
-    "ubuntu:${UBUNTU_TAG:-24.04}|Dockerfile.base-ubuntu|ubuntu:${UBUNTU_TAG:-24.04}-upgraded"
-    "node:${NODE_TAG:-24-alpine}|Dockerfile.base-node|node:${NODE_TAG:-24-alpine}-upgraded"
+    "ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")|Dockerfile.base-ubuntu|ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")-upgraded"
+    "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")|Dockerfile.base-node|node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")-upgraded"
     "postgres:16-alpine|Dockerfile.base-postgres|postgres:16-alpine-upgraded"
-    "nginx:${NGINX_TAG:-alpine}|Dockerfile.base-nginx|nginx:${NGINX_TAG:-alpine}-upgraded"
+    "nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")|Dockerfile.base-nginx|nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")-upgraded"
 )
 
 # BuildKit Dockerfile frontend parser (required for # syntax=docker/dockerfile:1)
@@ -269,19 +280,44 @@ test_image_exists() {
     return 1
 }
 
+# Upgraded Ubuntu, Node and nginx bases record the image they were built from
+# in printfarmer-base-image. Earlier builds had no label and always used the
+# default tags, so an unlabelled image is trusted only under its default name.
+upgraded_base_verified() {
+    local image="$1" expected base
+    case "$image" in
+        ubuntu:*-upgraded|node:*-upgraded|nginx:*-upgraded) ;;
+        *) return 0 ;;
+    esac
+    expected=${image%-upgraded}
+    base=$(docker image inspect --format '{{index .Config.Labels "printfarmer-base-image"}}' "$image" 2>/dev/null) || return 1
+    [[ "$base" == "$expected" ]] && return 0
+    [[ -z "$base" || "$base" == "<no value>" ]] || return 1
+    case "$expected" in
+        ubuntu:24.04|node:24-alpine|nginx:alpine) return 0 ;;
+    esac
+    return 1
+}
+
 # Resolve image tag to use upgraded version if available
-# Returns the tag with -upgraded suffix if that image exists, otherwise returns original tag
+# Returns the tag with -upgraded suffix if that image exists and matches its
+# base, otherwise returns original tag
 resolve_image_tag() {
     local image_prefix="$1"  # e.g., "mcr.microsoft.com/dotnet/sdk"
     local base_tag="$2"      # e.g., "10.0-noble"
+    case "$image_prefix" in
+        ubuntu|node|nginx) base_tag=$(upgraded_source_tag "$base_tag") ;;
+    esac
     local upgraded_tag="${base_tag}-upgraded"
 
     if test_image_exists "${image_prefix}:${upgraded_tag}"; then
-        echo "$upgraded_tag"
-    else
-        echo "$base_tag"
+        if upgraded_base_verified "${image_prefix}:${upgraded_tag}"; then
+            echo "$upgraded_tag"
+            return 0
+        fi
+        print_warning "Ignoring ${image_prefix}:${upgraded_tag}: it is not verifiably built from ${image_prefix}:${base_tag}. Remove it and rebuild with --prepare-offline." >&2
     fi
-
+    echo "$base_tag"
 }
 
 check_aspnet_base() {
@@ -1682,6 +1718,12 @@ save_images_to_tar() {
         if [[ "$image" == mcr.microsoft.com/dotnet/aspnet:* ]]; then
             check_aspnet_base "$image" || return 1
         fi
+        # A stale image left by an earlier build or a failed rebuild falls back
+        # to the standard base below.
+        if ! upgraded_base_verified "$image"; then
+            print_warning "  Skipping $image: it is not verifiably built from ${image%-upgraded}. Remove it and rebuild with --prepare-offline."
+            continue
+        fi
 
         # Replace special characters in image name for filename, add platform suffix
         local safe_name
@@ -2078,9 +2120,15 @@ build_base_images() {
 
         # Prepare build command with optional platform
         local build_cmd=(docker build -f "$docker_dir/$dockerfile" -t "$upgraded_image" --label="printfarmer-precache=true" --build-arg "CACHE_BUST=$cache_bust" --build-arg "SDK_TAG=$SDK_TAG")
-        if [[ "$dockerfile" == Dockerfile.base-aspnet ]]; then
-            build_cmd+=(--pull --build-arg "ASPNET_TAG=${ASPNET_TAG%-upgraded}")
-        fi
+        local base_tag=${upgraded_image#*:}
+        base_tag=${base_tag%-upgraded}
+        case "$dockerfile" in
+            Dockerfile.base-aspnet) build_cmd+=(--pull --build-arg "ASPNET_TAG=${ASPNET_TAG%-upgraded}") ;;
+            # Build each from the base its configured output tag names.
+            Dockerfile.base-ubuntu) build_cmd+=(--build-arg "UBUNTU_TAG=$base_tag") ;;
+            Dockerfile.base-node) build_cmd+=(--build-arg "NODE_TAG=$base_tag") ;;
+            Dockerfile.base-nginx) build_cmd+=(--build-arg "NGINX_TAG=$base_tag") ;;
+        esac
 
         # Add platform flag if DOCKER_BUILD_PLATFORM is set (e.g., on macOS Apple Silicon)
         if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
