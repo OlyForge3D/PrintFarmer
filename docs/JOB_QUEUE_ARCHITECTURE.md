@@ -114,7 +114,15 @@ with a busy indicator so keyboard focus and the event count do not disappear.
 
 History → **Rerun** queues one new copy of the stored G-code on the same printer,
 without re-slicing or editing the original job. Notes and harvesting do not
-invalidate the selection. Changing the printer requires fresh confirmation.
+invalidate the selection. Changing to another in-service printer requires fresh
+confirmation. A temporarily offline printer can still receive a queued job.
+Rerun never picks a replacement printer automatically.
+
+When the original printer is missing or unassigned, nothing is queued. The alert
+reads: “Original printer unavailable. Choose a file in the G-code library to queue a new print.”
+For an accessible printer marked **Out of Service**, the alert names the printer:
+“Printer Alpha is out of service. Return it to service or queue a new print from the G-code library.”
+
 If the original checksum is missing (including on older jobs), the file is
 unreadable, or its contents have changed, nothing is queued. The alert reads:
 “Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.”
@@ -806,8 +814,11 @@ insertion, then reopens and hashes the file before committing the job and outbox
 event together. The library and database are not one atomic store. Dispatch
 still checks the pinned digest and byte count to catch later replacements.
 Success returns `200` with the queued copy.
-An unverifiable file returns `400`; a changed or unavailable printer or a job
-that is no longer terminal returns `412`. A missing or inaccessible job returns `404`.
+An unverifiable file or a missing, unassigned or out-of-service printer returns
+`400` without a stale-selection prompt. An unresolved actor returns `403`; a
+missing job or inaccessible resource returns `404`. A changed in-service printer,
+a job that is no longer terminal, or a serialization conflict that aborts the write
+returns `412` and requires fresh review. Unexpected server failures return `500`.
 
 #### Authoritative Job Read
 

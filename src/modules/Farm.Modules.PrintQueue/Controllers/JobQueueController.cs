@@ -938,16 +938,19 @@ public class JobQueueController(
     [RequirePermission(PrintFarmerPermissions.Queue.Write)]
     [ProducesResponseType(typeof(QueuedPrintJobDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status412PreconditionFailed)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public Task<IActionResult> RerunFromHistoryAsync(
         Guid id,
         [FromBody] HistoryRerunIdentity reviewed,
         CancellationToken cancellationToken) =>
         ExecuteRerunAsync(id, actor => printJobManagementService.RerunFromHistoryAsync(
-            id, actor, reviewed, cancellationToken));
+            id, actor, reviewed, cancellationToken), fromHistory: true);
 
-    private async Task<IActionResult> ExecuteRerunAsync(Guid id, Func<string, Task<QueuedPrintJobDto>> rerun)
+    private async Task<IActionResult> ExecuteRerunAsync(
+        Guid id, Func<string, Task<QueuedPrintJobDto>> rerun, bool fromHistory = false)
     {
         try
         {
@@ -956,15 +959,15 @@ public class JobQueueController(
             WriteJobEtag(result.RowVersion);
             return Ok(result);
         }
-        catch (KeyNotFoundException)
+        catch (KeyNotFoundException) when (fromHistory)
         {
             return NotFound();
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException) when (fromHistory)
         {
-            return Unauthorized();
+            return StatusCode(StatusCodes.Status403Forbidden);
         }
-        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        catch (OperationCanceledException) when (fromHistory && HttpContext.RequestAborted.IsCancellationRequested)
         {
             throw;
         }
@@ -976,7 +979,7 @@ public class JobQueueController(
             telemetryService.RecordPrinterOperation("rerun", id.ToString(), false);
             return MapRevisionException(ex);
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (fromHistory ? ex is ValidationException : ex is InvalidOperationException)
         {
             telemetryService.RecordPrinterOperation("rerun", id.ToString(), false);
             logger.LogWarning("Cannot rerun job {Id}: {Message}", id, ex.Message);

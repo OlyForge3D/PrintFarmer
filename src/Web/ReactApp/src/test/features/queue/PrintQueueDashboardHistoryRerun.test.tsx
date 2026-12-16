@@ -408,6 +408,24 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'Original printer unavailable. Choose a file in the G-code library to queue a new print.',
+    'Voron is out of service. Return it to service or queue a new print from the G-code library.',
+  ])('shows “%s” without requiring another stale confirmation on a later attempt', async (message) => {
+    rerunFromHistory.mockRejectedValue({ statusCode: 400, message });
+    renderHistory('table');
+
+    await confirmRerun('table');
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await confirmRerun('table');
+    expect(rerunFromHistory).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
   it('does not requeue a changed printer and confirms again with the refreshed History row', async () => {
     rerunFromHistory.mockRejectedValueOnce({ statusCode: 412, message: 'Precondition failed' });
     renderHistory('table');

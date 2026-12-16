@@ -1,4 +1,5 @@
-﻿using System.Security.Cryptography;
+﻿using System.ComponentModel.DataAnnotations;
+using System.Security.Cryptography;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -31,6 +32,8 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     private readonly byte[] _bytes = "; test print\nG1 X10 Y20\n"u8.ToArray();
     private const string FileUnavailable =
         "Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.";
+    private const string PrinterUnavailable =
+        "Original printer unavailable. Choose a file in the G-code library to queue a new print.";
 
     public void Dispose() => _library.Delete(recursive: true);
 
@@ -99,10 +102,10 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         HistoryRerunIdentity reviewed = Assert.IsType<HistoryRerunIdentity>(
             (await service.GetQueueHistoryAsync()).Entries.Single(row => row.Id == copy.Id.ToString()).RerunIdentity);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAsync<ValidationException>(
             () => service.RerunFromHistoryAsync(copy.Id, "operator", first));
         await File.WriteAllBytesAsync(FilePath, "; test print\nG1 X99 Y20\n"u8.ToArray());
-        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
+        ValidationException error = await Assert.ThrowsAsync<ValidationException>(
             () => service.RerunFromHistoryAsync(copy.Id, "operator", reviewed));
         Assert.Equal(FileUnavailable, error.Message);
         Assert.Equal(2, await db.PrintJobs.CountAsync());
@@ -171,7 +174,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             reviewed = reviewed with { FileVersion = "another-selection" };
         }
 
-        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
+        ValidationException error = await Assert.ThrowsAsync<ValidationException>(
             () => service.RerunFromHistoryAsync(original.Id, "operator", reviewed));
 
         Assert.Equal(FileUnavailable, error.Message);
@@ -211,7 +214,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             changed = true;
         };
 
-        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
+        ValidationException error = await Assert.ThrowsAsync<ValidationException>(
             () => service.RerunFromHistoryAsync(original.Id, "operator", reviewed));
 
         Assert.True(changed);
@@ -222,8 +225,38 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     }
 
     [Theory]
+    [InlineData("40001", true)]
+    [InlineData("40P01", false)]
+    [InlineData("23503", true)]
+    public async Task RerunFromHistory_TransactionFailure_OnlyAbortsRequireReviewAsync(string code, bool wrapped)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        PrintJob original = await SeedJobAsync(db);
+        PrintJobManagementService service = CreateService(db);
+        HistoryRerunIdentity reviewed = await ReviewAsync(service);
+        var provider = new Npgsql.PostgresException("Simulated failure", "ERROR", "ERROR", code);
+        Exception failure = wrapped ? new DbUpdateException("Save failed", provider) : provider;
+        db.SavingChanges += (_, _) => throw failure;
+
+        Exception? observed = await Record.ExceptionAsync(
+            () => service.RerunFromHistoryAsync(original.Id, "operator", reviewed));
+
+        if (code == "23503")
+        {
+            Assert.Same(failure, observed);
+        }
+        else
+        {
+            Assert.Same(failure, Assert.IsType<QueueRevisionConflictException>(observed).InnerException);
+        }
+
+        Assert.Equal(1, await db.PrintJobs.CountAsync());
+        Assert.Empty(await db.QueueDispatchOutbox.ToListAsync());
+    }
+
+    [Theory]
     [InlineData("reassigned")]
-    [InlineData("unassigned")]
     [InlineData("active")]
     [InlineData("printer configuration")]
     public async Task RerunFromHistory_TargetChanged_RequiresFreshReviewAsync(string change)
@@ -238,9 +271,6 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         {
             case "reassigned":
                 current.AssignedPrinter = db.Printers.Add(NewPrinter()).Entity;
-                break;
-            case "unassigned":
-                current.AssignedPrinter = null;
                 break;
             case "active":
                 current.Status = PrintJobStatus.Queued;
@@ -260,12 +290,61 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             QueuedPrintJobDto copy = await service.RerunFromHistoryAsync(original.Id, "operator", await ReviewAsync(service));
             Assert.Equal(current.AssignedPrinterId.ToString(), copy.AssignedPrinterId);
         }
-        else if (change == "unassigned")
+    }
+
+    [Theory]
+    [InlineData("unassigned", PrinterUnavailable)]
+    [InlineData("guid name", PrinterUnavailable)]
+    [InlineData("out of service", "History printer is out of service. Return it to service or queue a new print from the G-code library.")]
+    public async Task RerunFromHistory_UnavailablePrinter_RejectsEvenAfterRefreshAsync(string reason, string expected)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        PrintJob original = await SeedJobAsync(db);
+        PrintJobManagementService service = CreateService(db);
+        HistoryRerunIdentity reviewed = await ReviewAsync(service);
+        PrintJob current = await db.PrintJobs.Include(job => job.AssignedPrinter).SingleAsync();
+        if (reason == "unassigned")
         {
-            HistoryRerunIdentity refreshed = await ReviewAsync(service);
-            await Assert.ThrowsAsync<QueueRevisionConflictException>(
-                () => service.RerunFromHistoryAsync(original.Id, "operator", refreshed));
+            current.AssignedPrinter = null;
         }
+        else
+        {
+            current.AssignedPrinter!.IsEnabled = false;
+            current.AssignedPrinter.ConfigurationRevision++;
+            if (reason == "guid name")
+            {
+                current.AssignedPrinter.Name = current.AssignedPrinter.Id.ToString();
+            }
+        }
+
+        await db.SaveChangesAsync();
+        foreach (HistoryRerunIdentity selection in new[] { reviewed, await ReviewAsync(service) })
+        {
+            ValidationException error = await Assert.ThrowsAsync<ValidationException>(
+                () => service.RerunFromHistoryAsync(original.Id, "operator", selection));
+            Assert.Equal(expected, error.Message);
+        }
+
+        Assert.Equal(1, await db.PrintJobs.CountAsync());
+        Assert.Empty(await db.QueueDispatchOutbox.ToListAsync());
+    }
+
+    [Fact]
+    public async Task RerunFromHistory_OfflineButInService_QueuesForThatPrinterAsync()
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        PrintJob original = await SeedJobAsync(db);
+        Guid printerId = original.AssignedPrinterId!.Value;
+        var offline = new PrinterStatusDto(printerId, IsOnline: false, State: "offline");
+        var cache = Mock.Of<IPrinterStatusCacheReader>(reader => reader.GetStatus(printerId) == offline);
+        PrintJobManagementService service = CreateService(db, statusCache: cache);
+
+        await service.RerunFromHistoryAsync(original.Id, "operator", await ReviewAsync(service));
+
+        PrintJob queued = await db.PrintJobs.SingleAsync(job => job.Status == PrintJobStatus.Queued);
+        Assert.Equal(printerId, queued.AssignedPrinterId);
     }
 
     [Fact]
@@ -287,8 +366,9 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         PrintJobManagementService service = CreateService(db, verifier: verifier.Object);
         HistoryRerunIdentity reviewed = await ReviewAsync(service);
 
-        await Assert.ThrowsAsync<QueueRevisionConflictException>(
+        ValidationException error = await Assert.ThrowsAsync<ValidationException>(
             () => service.RerunFromHistoryAsync(original.Id, "operator", reviewed));
+        Assert.Equal(PrinterUnavailable, error.Message);
         Assert.Equal(1, await db.PrintJobs.CountAsync());
         Assert.Empty(await db.QueueDispatchOutbox.ToListAsync());
     }
@@ -301,7 +381,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     {
         await using SqliteConnection connection = await OpenAsync();
         await using AppDbContext db = await CreateContextAsync(connection);
-        PrintJob original = await SeedJobAsync(db);
+        PrintJob original = await SeedJobAsync(db, job => job.AssignedPrinter!.IsEnabled = denied != "printer");
         PrintJobManagementService service = CreateService(db, denied);
         HistoryRerunIdentity reviewed = await ReviewAsync(service);
 
@@ -331,7 +411,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         PrintJobManagementService service = CreateService(db);
         HistoryRerunIdentity reviewed = await ReviewAsync(service);
 
-        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
+        ValidationException error = await Assert.ThrowsAsync<ValidationException>(
             () => service.RerunFromHistoryAsync(original.Id, "operator", reviewed));
         Assert.Contains("Calibration jobs cannot be rerun", error.Message, StringComparison.Ordinal);
         Assert.Equal(1, await db.PrintJobs.CountAsync());
@@ -424,7 +504,8 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         new(Mock.Of<IStoragePathService>(paths => paths.GetGcodeStorageDirectory() == _library.FullName));
 
     private PrintJobManagementService CreateService(
-        AppDbContext db, string? denied = null, IStoredGcodeIntegrityVerifier? verifier = null)
+        AppDbContext db, string? denied = null, IStoredGcodeIntegrityVerifier? verifier = null,
+        IPrinterStatusCacheReader? statusCache = null)
     {
         Mock<IQueueResourceAuthorizationService> access = new();
         access.Setup(a => a.CanActorAccessJobAsync("operator", It.IsAny<Guid>(), PrinterGroupAccessLevel.Submit,
@@ -451,7 +532,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             Mock.Of<IStoragePathService>(paths => paths.GetGcodeStorageDirectory() == _library.FullName),
             hub.Object,
             Mock.Of<IStoredFileOperationsService>(),
-            Mock.Of<IPrinterStatusCacheReader>(),
+            statusCache ?? Mock.Of<IPrinterStatusCacheReader>(),
             notificationService: Mock.Of<INotificationService>(),
             retryService: null,
             printerStatusRefreshService: null,

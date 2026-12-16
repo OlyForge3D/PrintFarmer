@@ -61,6 +61,13 @@ public class PrintJobManagementService(
     private const string OriginalGcodeUnavailable =
         "Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.";
 
+    private const string OriginalPrinterUnavailable =
+        "Original printer unavailable. Choose a file in the G-code library to queue a new print.";
+
+    private const string CalibrationRerunUnavailable =
+        "Calibration jobs cannot be rerun through the standard job queue. " +
+        "Create a new calibration attempt with a new idempotency key and acknowledgement.";
+
     private const string DispatchArtifactUnavailable =
         "The G-code artifact is unavailable for dispatch.";
 
@@ -2907,7 +2914,11 @@ public class PrintJobManagementService(
         GcodeFile? sourceGcode = originalJob.GcodeFileId.HasValue
             ? await _repository.GetGcodeFileAsync(originalJob.GcodeFileId.Value, cancellationToken)
             : null;
-        EnsureStandardRerun(originalJob, sourceGcode);
+        if (IsCalibrationRerun(originalJob, sourceGcode))
+        {
+            throw new InvalidOperationException(CalibrationRerunUnavailable);
+        }
+
         PrintJob copy = await QueueRerunCopyAsync(originalJob, sourceGcode, verifiedHistory: null, cancellationToken);
         return await ReportRerunAsync(originalJob.Id, copy, userId, cancellationToken);
     }
@@ -2922,17 +2933,10 @@ public class PrintJobManagementService(
             Fingerprint($"{job.Id:N}:printer:{job.AssignedPrinterId:N}:{job.AssignedPrinter?.ConfigurationRevision}:{job.AssignedPrinter?.Name}"));
     }
 
-    private static void EnsureStandardRerun(PrintJob job, GcodeFile? file)
-    {
-        // A legacy Standard row must not strip calibration provenance from its artifact.
-        if (job.JobKind == JobKind.FilamentCalibration ||
-            (file is not null && QueueJobClassifier.IsCalibrationArtifact(file)))
-        {
-            throw new InvalidOperationException(
-                "Calibration jobs cannot be rerun through the standard job queue. " +
-                "Create a new calibration attempt with a new idempotency key and acknowledgement.");
-        }
-    }
+    // A legacy Standard row must not strip calibration provenance from its artifact.
+    private static bool IsCalibrationRerun(PrintJob job, GcodeFile? file) =>
+        job.JobKind == JobKind.FilamentCalibration ||
+        (file is not null && QueueJobClassifier.IsCalibrationArtifact(file));
 
     /// <inheritdoc />
     public async Task<QueuedPrintJobDto> RerunFromHistoryAsync(
@@ -2953,15 +2957,17 @@ public class PrintJobManagementService(
         await VerifyBytesAsync();
 
         PrintJob copy;
-        await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken))
+        try
         {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+
             // Recheck against the same selection, not a new job revision, after file I/O.
             var (current, currentFile, _) = await ReadReviewedSourceAsync();
             if (currentFile.FilePath != file.FilePath ||
                 currentFile.FileName != file.FileName ||
                 currentFile.FileSizeBytes != file.FileSizeBytes)
             {
-                throw new InvalidOperationException(OriginalGcodeUnavailable);
+                throw new ValidationException(OriginalGcodeUnavailable);
             }
 
             copy = await QueueRerunCopyAsync(current, currentFile, (userId, digest, file.FileSizeBytes), cancellationToken);
@@ -2972,19 +2978,29 @@ public class PrintJobManagementService(
             await VerifyBytesAsync(stream);
             await transaction.CommitAsync(cancellationToken);
         }
+        catch (Exception ex) when (IsHistoryWriteConflict(ex))
+        {
+            throw new QueueRevisionConflictException("The queue changed during the rerun.", ex);
+        }
 
         return await ReportRerunAsync(jobId, copy, userId, cancellationToken);
+
+        // Only confirmed transaction aborts can safely ask the operator to review again.
+        static bool IsHistoryWriteConflict(Exception exception) =>
+            (exception is DbUpdateException ? exception.InnerException : exception) is
+                Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.SerializationFailure or Npgsql.PostgresErrorCodes.DeadlockDetected }
+                or Microsoft.Data.SqlClient.SqlException { Number: 1205 or 3960 };
 
         FileStream OpenCurrentFile(GcodeFile currentFile)
         {
             try
             {
                 return StoredGcodeIntegrityVerifier.OpenStoredFile(_storagePathService, currentFile)
-                    ?? throw new InvalidOperationException(OriginalGcodeUnavailable);
+                    ?? throw new ValidationException(OriginalGcodeUnavailable);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
-                throw new InvalidOperationException(OriginalGcodeUnavailable, ex);
+                throw new ValidationException(OriginalGcodeUnavailable, ex);
             }
         }
 
@@ -2997,12 +3013,12 @@ public class PrintJobManagementService(
                     : await StoredGcodeIntegrityVerifier.VerifyOpenedStreamAsync(stream, digest, file.FileSizeBytes, cancellationToken);
                 if (!result.Success)
                 {
-                    throw new InvalidOperationException(OriginalGcodeUnavailable);
+                    throw new ValidationException(OriginalGcodeUnavailable);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
-                throw new InvalidOperationException(OriginalGcodeUnavailable, ex);
+                throw new ValidationException(OriginalGcodeUnavailable, ex);
             }
         }
 
@@ -3028,13 +3044,12 @@ public class PrintJobManagementService(
                 !string.Equals(digest, string.IsNullOrWhiteSpace(gcode.ContentSha256) ? gcode.FileHash : gcode.ContentSha256,
                     StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException(OriginalGcodeUnavailable);
+                throw new ValidationException(OriginalGcodeUnavailable);
             }
 
-            if (job.AssignedPrinter is not { IsEnabled: true } printer ||
-                printer.Id == Guid.Empty || current.PrinterVersion != reviewed.PrinterVersion)
+            if (job.AssignedPrinter is not { } printer || printer.Id == Guid.Empty)
             {
-                throw new QueueRevisionConflictException("The assigned printer is unavailable or changed.");
+                throw new ValidationException(OriginalPrinterUnavailable);
             }
 
             await EnsureActorCanAccessPrinterAsync(userId, printer.Id, cancellationToken);
@@ -3044,7 +3059,23 @@ public class PrintJobManagementService(
                 throw new KeyNotFoundException();
             }
 
-            EnsureStandardRerun(job, gcode);
+            if (!printer.IsEnabled)
+            {
+                throw new ValidationException(string.IsNullOrWhiteSpace(printer.Name) || Guid.TryParse(printer.Name, out _)
+                    ? OriginalPrinterUnavailable
+                    : $"{printer.Name} is out of service. Return it to service or queue a new print from the G-code library.");
+            }
+
+            if (current.PrinterVersion != reviewed.PrinterVersion)
+            {
+                throw new QueueRevisionConflictException("The assigned printer changed.");
+            }
+
+            if (IsCalibrationRerun(job, gcode))
+            {
+                throw new ValidationException(CalibrationRerunUnavailable);
+            }
+
             return (job, gcode, digest);
         }
     }
