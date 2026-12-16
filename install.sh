@@ -671,8 +671,17 @@ installer_compose_setting() {
     [[ -n "$separator" ]] || separator=:
 }
 
-# During generation only, substitute a staged copy for the managed first
-# file. Keep all relative override paths rooted in the installation directory.
+# Compare names in the physical directory, not inodes: publishing with mv
+# replaces the managed pathname without changing any other hard link.
+is_installer_base() {
+    local base=$1 dir
+    [[ "${base##*/}" == docker-compose.yml ]] || return 1
+    [[ "$base" == */* ]] || return 0
+    dir=$(CDPATH='' cd -- "${base%/*}/" 2>/dev/null && pwd -P) && [[ "$dir" == "$(pwd -P)" ]]
+}
+
+# During generation substitute the candidate for every occurrence of the
+# managed file. Relative overrides still use the installation directory.
 installer_compose_files() {
     local files separator file staged=${1:-}
     installer_files=()
@@ -686,6 +695,7 @@ installer_compose_files() {
                 printf 'COMPOSE_FILE must name a file at every position.\n' >&2
                 return 1
             fi
+            if [[ -n "$staged" ]] && is_installer_base "$file"; then file=$staged; fi
             installer_files+=(-f "$file")
             [[ "$files" == *"$separator"* ]] || break
             files=${files#*"$separator"}
@@ -693,7 +703,7 @@ installer_compose_files() {
     else
         for file in compose.yaml compose.yml docker-compose.yml docker-compose.yaml ''; do
             if [[ -f "$file" || ( -n "$staged" && "$file" == docker-compose.yml ) ]]; then
-                installer_files+=(-f "$file")
+                installer_files+=(-f "${staged:-$file}")
                 break
             fi
         done
@@ -708,7 +718,6 @@ installer_compose_files() {
             fi
         done
     fi
-    if [[ -n "$staged" ]]; then installer_files[1]=$staged; fi
 }
 
 # Sets installer_compose, naming the Compose files every other command uses,
@@ -748,7 +757,7 @@ installer_service_images() {
 # migrations replace the file, and without Compose so it can run before
 # install.sh writes anything.
 require_installer_base() {
-    local files separator base dir
+    local files separator base
     installer_compose_setting
     if [[ -n "$files" ]]; then
         base=${files%%"$separator"*}
@@ -760,10 +769,7 @@ require_installer_base() {
         # Compose prefers docker-compose.yml to docker-compose.yaml.
         return 0
     fi
-    if [[ "${base##*/}" == docker-compose.yml ]]; then
-        [[ "$base" == */* ]] || return 0
-        dir=$(CDPATH='' cd -- "${base%/*}/" 2>/dev/null && pwd -P) && [[ "$dir" == "$(pwd -P)" ]] && return 0
-    fi
+    is_installer_base "$base" && return 0
     printf 'Compose would use %s, not the docker-compose.yml that install.sh manages here, as its base file. Start COMPOSE_FILE with docker-compose.yml, or remove the other default Compose file.\n' "$base" >&2
     return 1
 }
@@ -1922,6 +1928,7 @@ cd "\$(dirname "\$0")"
 CMD="${COMPOSE_CMD}"
 $(declare -f installer_dotenv_value)
 $(declare -f installer_compose_setting)
+$(declare -f is_installer_base)
 $(declare -f installer_compose_files)
 $(declare -f installer_service_images)
 $(declare -f resolve_installer_services)

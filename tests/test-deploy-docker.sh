@@ -3045,7 +3045,9 @@ test_installer_compose_file_selection() {
         assert_not_contains "$calls" " up " "$cmd" || return 0
     done
     # Other names for the managed file in this directory are still the managed base.
-    for setting in "COMPOSE_FILE=./docker-compose.yml:extra.yml" "COMPOSE_FILE='$work-fresh/docker-compose.yml'"; do
+    # A repeated base must also resolve on first install, before it exists on disk.
+    for setting in "COMPOSE_FILE=./docker-compose.yml:extra.yml" "COMPOSE_FILE='$work-fresh/docker-compose.yml'" \
+                   "COMPOSE_FILE='docker-compose.yml:extra.yml:./docker-compose.yml'"; do
         rm -rf "$work-fresh"
         mkdir -p "$work-fresh"
         cp "$work/extra.yml" "$work-fresh/extra.yml"

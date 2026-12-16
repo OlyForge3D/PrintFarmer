@@ -629,7 +629,7 @@ _load_tar_images() {
         # export left it here; deployment then uses the standard base.
         local archive_problem
         if ! archive_problem=$(check_upgraded_base_archive "$tar_file"); then
-            print_warning "Skipping $basename: ${archive_problem:-it cannot be checked}. Rebuild it with --prepare-offline."
+            print_warning "Skipping $basename: ${archive_problem:-it cannot be checked}. Verify Python 3.8+ is available and use a readable archive from --prepare-offline."
             ((++skipped_count)) || true
             continue
         fi

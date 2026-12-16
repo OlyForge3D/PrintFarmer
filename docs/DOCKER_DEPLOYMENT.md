@@ -123,6 +123,11 @@ On install or reinstall, including `--dry-run`, the installer runs Compose
 the installation directory before replacing files. If an override is missing
 or the combined configuration is invalid, correct the selection or override
 and rerun the installer. A successful dry run still writes the generated files.
+Repeated entries for the managed base use the proposed file at each position.
+Use direct overrides: references inside another file (such as `extends.file`)
+still read files on disk. The installer replaces the two files individually,
+not as one transaction. Reinstall replaces a symlink at `docker-compose.yml`
+with a regular file; both generated files are owner-only.
 
 `./printfarmer.sh restart` keeps the existing containers, so it checks the image
 each application container runs rather than its current tag. Like Compose's
