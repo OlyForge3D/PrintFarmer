@@ -226,7 +226,7 @@ upgraded_source_tag() {
 }
 
 declare -a DOCKER_IMAGES_CONFIG=(
-    "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}|Dockerfile.base-sdk|mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
+    "mcr.microsoft.com/dotnet/sdk:${SDK_TAG%-upgraded}|Dockerfile.base-sdk|mcr.microsoft.com/dotnet/sdk:${SDK_TAG%-upgraded}-upgraded"
     "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
     "ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")|Dockerfile.base-ubuntu|ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")-upgraded"
     "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")|Dockerfile.base-node|node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")-upgraded"
@@ -399,6 +399,7 @@ resolve_image_tag() {
     local image_prefix="$1"  # e.g., "mcr.microsoft.com/dotnet/sdk"
     local base_tag="$2"      # e.g., "10.0-noble"
     case "$image_prefix" in
+        mcr.microsoft.com/dotnet/sdk) base_tag=${base_tag%-upgraded} ;;
         ubuntu|node|nginx) base_tag=$(upgraded_source_tag "$base_tag") ;;
     esac
     local upgraded_tag="${base_tag}-upgraded"
@@ -1802,14 +1803,17 @@ pull_base_images() {
 # Filenames include platform information (e.g., image-name-linux-amd64.tar)
 save_images_to_tar() {
     local target_dir="${1:-.}"
+    local mode="${2:-partial}" incomplete=false
+    local manifest_path="$target_dir/manifest.txt"
 
     print_header "💾 Exporting Images to TAR Files"
     nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
 
     if [ ! -d "$target_dir" ]; then
-        mkdir -p "$target_dir"
+        mkdir -p "$target_dir" || return 1
         print_info "Created directory: $target_dir"
     fi
+    remove_export_archive "$manifest_path" || return 1
 
     # Determine platform suffix for filenames
     local platform_suffix=""
@@ -1831,16 +1835,7 @@ save_images_to_tar() {
     local fail_count=0
     local total_size=0
     local exported_images=()
-    # Track OrcaSlicer strict-attestation refusals separately so the caller can
-    # distinguish "some optional base image failed to save" (soft warning,
-    # return 0 to preserve partial-success semantics) from "the required
-    # OrcaSlicer binary layer refused strict attestation and MUST NOT ship in
-    # the offline bundle" (hard failure, propagate a non-zero return so the
-    # `--save-images` and `--pull-images --save-images` CLI paths exit non-
-    # zero as well). Without this split, a bad orcaslicer-binaries:* tag was
-    # silently downgraded to a warning and the outer script printed
-    # "Images exported successfully!" and returned 0, hiding a security-
-    # critical refusal from operators and CI.
+    # Strict attestation refusal takes precedence even for a partial save.
     local orca_attestation_refused=false
 
     # Export upgraded base images first (preferred)
@@ -1886,7 +1881,7 @@ save_images_to_tar() {
         if [ -n "$pinned_image" ]; then
             unpin_base_build_tags
         fi
-        if [ "$save_rc" -eq 0 ]; then
+        if [[ "$save_rc" -eq 0 && -f "$tar_file" && -s "$tar_file" ]]; then
             local archive_rc=0 archive_problem=""
             if [ -n "$pinned_image" ]; then
                 archive_problem=$(check_upgraded_base_archive "$tar_file" "$image" "$pinned_image") || archive_rc=$?
@@ -1916,30 +1911,32 @@ save_images_to_tar() {
     for i in "${!DOCKER_BASE_IMAGES[@]}"; do
         local base_image="${DOCKER_BASE_IMAGES[$i]}"
         local upgraded_image="${DOCKER_UPGRADED_IMAGES[$i]}"
+        local safe_name
+        safe_name=$(echo "$base_image" | sed 's|[:/ ]|-|g')
+        local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
 
-        # Skip if upgraded version was already exported
-        # Bash 3.2 treats an empty array as unset, as when every upgraded base was skipped.
-        if [[ " ${exported_images[*]+${exported_images[*]}} " =~ " ${upgraded_image} " ]]; then
+        # The loader scans TARs, not the manifest. BuildKit has only one name.
+        if [[ " ${exported_images[*]+${exported_images[*]}} " == *" $upgraded_image "* ]]; then
             print_info "  Skipping $base_image (using upgraded version)"
+            if [[ "$base_image" != "$upgraded_image" ]]; then
+                remove_export_archive "$tar_file" || return 1
+            fi
             continue
         fi
 
         # Check if base image exists
         if ! test_image_exists "$base_image"; then
-            print_info "  Skipping $base_image (not present)"
+            print_warning "  Missing base: $base_image (no upgraded or standard export)"
+            remove_export_archive "$tar_file" || return 1
+            incomplete=true
             continue
         fi
         if [[ "$base_image" == mcr.microsoft.com/dotnet/aspnet:* ]]; then
             check_aspnet_base "$base_image" || return 1
         fi
 
-        # Replace special characters in image name for filename, add platform suffix
-        local safe_name
-        safe_name=$(echo "$base_image" | sed 's|[:/ ]|-|g')
-        local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
-
         print_info "Exporting $base_image to $tar_file..."
-        if docker save -o "$tar_file" "$base_image" > /dev/null 2>&1; then
+        if docker save -o "$tar_file" "$base_image" > /dev/null 2>&1 && [[ -f "$tar_file" && -s "$tar_file" ]]; then
             local file_size
             file_size=$(stat -f%z "$tar_file" 2>/dev/null || stat -c%s "$tar_file" 2>/dev/null)
             local file_size_mb=$((file_size / 1048576))
@@ -1951,12 +1948,17 @@ save_images_to_tar() {
         else
             print_warning "✗ Failed to export $base_image"
             remove_export_archive "$tar_file" || return 1
+            incomplete=true
             ((fail_count++))
         fi
     done
 
     # Export OrcaSlicer binaries image if it exists
     for image in "${DOCKER_LOCAL_IMAGES[@]}"; do
+        local safe_name
+        safe_name=$(echo "$image" | sed 's|[:/ ]|-|g')
+        local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
+        remove_export_archive "$tar_file" || return 1
         # Check if image exists locally. `docker images --quiet <ref>` is NOT
         # a reliable presence test: it returns exit status 0 even when the
         # reference is missing (it just prints an empty line). Because
@@ -1971,6 +1973,7 @@ save_images_to_tar() {
         # present-but-unattested Orca tags.
         if ! docker image inspect "$image" >/dev/null 2>&1; then
             print_info "Skipping $image (not built locally)"
+            incomplete=true
             continue
         fi
 
@@ -2001,13 +2004,8 @@ save_images_to_tar() {
             fi
         fi
 
-        # Replace special characters in image name for filename, add platform suffix
-        local safe_name
-        safe_name=$(echo "$image" | sed 's|[:/ ]|-|g')
-        local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
-
         print_info "Exporting $image to $tar_file..."
-        if docker save -o "$tar_file" "$image" > /dev/null 2>&1; then
+        if docker save -o "$tar_file" "$image" > /dev/null 2>&1 && [[ -f "$tar_file" && -s "$tar_file" ]]; then
             local file_size
             file_size=$(stat -f%z "$tar_file" 2>/dev/null || stat -c%s "$tar_file" 2>/dev/null)
             local file_size_mb=$((file_size / 1048576))
@@ -2017,7 +2015,10 @@ save_images_to_tar() {
             exported_images+=("$image")
             ((success_count++))
         else
-            print_warning "⚠ Failed to export $image (optional)"
+            print_warning "⚠ Failed to export $image"
+            remove_export_archive "$tar_file" || return 1
+            incomplete=true
+            fail_count=$((fail_count + 1))
         fi
     done
 
@@ -2026,51 +2027,45 @@ save_images_to_tar() {
 
     echo
     print_header "Export Summary"
-    print_success "Successfully exported: $success_count images"
-    print_success "Total size: ${total_size_gb} GB - ${total_size_mb} MB"
+    print_info "Exported: $success_count images"
+    print_info "Total size: ${total_size_gb} GB - ${total_size_mb} MB"
 
     if [ $fail_count -gt 0 ]; then
         print_warning "Failed to export: $fail_count images"
-        # Don't fail completely if some export fails
     fi
 
-    # OrcaSlicer strict-attestation refusal MUST propagate as a hard failure.
-    # Preserve the partial-success semantics for other optional base images
-    # (which just warn and continue), but any orcaslicer-binaries:* rejection
-    # is security-critical: the offline bundle would otherwise ship an
-    # unverifiable OrcaSlicer binary layer. Return 2 to match the strict-
-    # attestation status code used by `prepare_offline_deployment` and
-    # `build_base_images`, and to give operator-facing callers (`--save-images`
-    # / `--pull-images --save-images`) a distinguishable non-zero exit.
+    # Keep a record of what was saved, even for an incomplete preparation.
+    if (( success_count > 0 )); then
+        if ! printf '%s\n' "${exported_images[@]}" > "$manifest_path"; then
+            print_error "Cannot write export manifest: $manifest_path"
+            if [[ "$orca_attestation_refused" != true ]]; then return 1; fi
+        else
+            print_info "Created manifest file: $manifest_path"
+        fi
+    fi
     if [ "$orca_attestation_refused" = "true" ]; then
         echo
         print_error "Refusing to complete image export: OrcaSlicer strict-attestation refusal detected above."
         print_error "The offline bundle will NOT be marked as successfully exported."
         print_info "TAR files (excluding the refused OrcaSlicer layer) remain at: $target_dir"
-        # Still write the manifest of what did export cleanly so the failure
-        # is auditable — but do not print the "Images exported successfully!"
-        # banner, and do not return 0.
-        local manifest_path="$target_dir/manifest.txt"
-        if [ "${#exported_images[@]}" -gt 0 ]; then
-            {
-                printf "%s\n" "${exported_images[@]}"
-            } > "$manifest_path"
-            print_info "Created partial manifest file (excludes refused images): $manifest_path"
-        fi
         return 2
+    fi
+    if (( success_count == 0 )); then
+        print_error "No images were exported. Populate the cache before saving."
+        return 1
+    fi
+    if [[ "$incomplete" == true ]]; then
+        if [[ "$mode" == complete ]]; then
+            print_error "Incomplete offline bundle. Refresh missing images and rerun --prepare-offline."
+            return 1
+        fi
+        print_warning "Partial export only. See $manifest_path for the saved images."
+        return 0
     fi
 
     print_success "Images exported successfully!"
     print_info "TAR files location: $target_dir"
     print_info "You can now transfer this folder to offline machines"
-
-    # Create manifest with actually exported images
-    local manifest_path="$target_dir/manifest.txt"
-    {
-        printf "%s\n" ${exported_images[@]+"${exported_images[@]}"}
-    } > "$manifest_path"
-    print_info "Created manifest file: $manifest_path"
-
     return 0
 }
 
@@ -2292,7 +2287,7 @@ build_base_images() {
         fi
 
         # Prepare build command with optional platform
-        local build_cmd=(docker build -f "$docker_dir/$dockerfile" -t "$upgraded_image" --label="printfarmer-precache=true" --build-arg "CACHE_BUST=$cache_bust" --build-arg "SDK_TAG=$SDK_TAG")
+        local build_cmd=(docker build -f "$docker_dir/$dockerfile" -t "$upgraded_image" --label="printfarmer-precache=true" --build-arg "CACHE_BUST=$cache_bust" --build-arg "SDK_TAG=${SDK_TAG%-upgraded}")
         case "$dockerfile" in
             Dockerfile.base-aspnet) build_cmd+=(--pull --build-arg "ASPNET_TAG=${ASPNET_TAG%-upgraded}") ;;
             # Build each from the base its configured output tag names.
@@ -2526,7 +2521,7 @@ prepare_offline_deployment() {
     if [ "$succeeded" = true ]; then
         echo
         print_header "STEP 3/4: Exporting All Images (including OrcaSlicer binaries) to TAR Files"
-        if ! save_images_to_tar "$target_dir"; then
+        if ! save_images_to_tar "$target_dir" complete; then
             print_error "Failed to export images to TAR"
             succeeded=false
         fi
@@ -3145,7 +3140,7 @@ MANUAL IMAGE MANAGEMENT OPTIONS (Advanced):
     --prepare-offline            Comprehensive prep: builds pre-upgraded base images + OrcaSlicer binaries, pulls images, exports TAR, caches OrcaSlicer AppImage
     --deploy-offline             Load cached images + OrcaSlicer binaries and proceed with deployment
     --pull-images                Download all base container images from registry
-    --save-images                Export downloaded images to TAR files for offline use
+    --save-images                Save cached images to TAR (partial saves allowed; empty saves fail)
     --load-images                Manually load saved images from TAR files
     --images-dir PATH            Directory for storing image TAR files (default: ./docker-images)
     --cache-orcaslicer           Download OrcaSlicer Linux AppImage for offline use

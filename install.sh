@@ -635,12 +635,12 @@ publish_installer_bind_configs() {
     done
 }
 
-# Prints the last value the project .env gives $1 as a literal KEY=value
-# entry, optionally exported or quoted.
+# Compose accepts both KEY=value and KEY: value, optionally exported or quoted.
 installer_dotenv_value() {
-    local line value found=false pattern="^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*(.*)$"
+    local line value found=false pattern="^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[:=][[:space:]]*(.*)$"
     [[ -f .env ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line#$'\xef\xbb\xbf'}
         line=${line%$'\r'}
         [[ "$line" =~ $pattern ]] || continue
         value=${BASH_REMATCH[2]} found=true
@@ -669,10 +669,14 @@ installer_compose_setting() {
         ''|0|false|False|FALSE|f|F) ;;
         *) printf 'Unset COMPOSE_DISABLE_ENV_FILE so Compose reads the installation .env.\n' >&2; return 1 ;;
     esac
-    if [[ -n "${COMPOSE_FILE+set}" ]]; then
-        files=$COMPOSE_FILE
+    if [[ -n "${COMPOSE_FILE+set}" ]] || files=$(installer_dotenv_value COMPOSE_FILE); then
+        files=${COMPOSE_FILE-$files}
+        if [[ -z "$files" ]]; then
+            printf 'COMPOSE_FILE is empty. Unset it for default discovery or specify the Compose files.\n' >&2
+            return 1
+        fi
     else
-        files=$(installer_dotenv_value COMPOSE_FILE) || files=''
+        files=''
     fi
     if [[ -n "${COMPOSE_PATH_SEPARATOR+set}" ]]; then
         separator=$COMPOSE_PATH_SEPARATOR
@@ -768,7 +772,14 @@ installer_service_images() {
 # migrations replace the file, and without Compose so it can run before
 # install.sh writes anything.
 require_installer_base() {
-    local files separator base
+    local files separator base target
+    # Staging hides these entries, and mv to a directory would succeed inside it.
+    for target in .env docker-compose.yml; do
+        if [[ -e "$target" && ! -f "$target" ]]; then
+            printf '%s must be a regular file in the installation directory.\n' "$target" >&2
+            return 1
+        fi
+    done
     installer_compose_setting || return 1
     if [[ -n "$files" ]]; then
         base=${files%%"$separator"*}
@@ -1926,6 +1937,8 @@ if ! (
 fi
 mv "$ENV_TEMP_FILE" "$INSTALL_DIR/.env"
 mv "$COMPOSE_TEMP_FILE" "$INSTALL_DIR/docker-compose.yml"
+[[ -f "$INSTALL_DIR/.env" && -f "$INSTALL_DIR/docker-compose.yml" ]] ||
+    die "Could not publish the generated files in $INSTALL_DIR."
 cleanup_generated_files
 trap - EXIT INT TERM HUP
 ok "Environment config"

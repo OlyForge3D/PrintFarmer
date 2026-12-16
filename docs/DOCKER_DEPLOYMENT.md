@@ -79,7 +79,8 @@ Earlier releases do not apply the `build: !reset null` that removes the
 registry services' build definitions (2.18 applies it to only some services).
 A kept definition can build a service locally, or fail with an unclear build
 error, instead of using the registry image. `--use-registry` checks the merged
-configuration and stops before pulling when Compose kept a build definition.
+configuration and stops before pulling registry services when Compose kept a
+build definition. An optional `--prepull` of common bases runs earlier.
 Older generated helpers do not gain this check automatically. Use the current
 `install.sh --upgrade` for those installations.
 
@@ -93,11 +94,15 @@ The installer and `printfarmer.sh` check, start, update and restart the Compose
 files that Compose itself selects, as `status`, `pull` and the other helper
 commands use them. `COMPOSE_FILE` is read from the environment or the
 installation's `.env` and split by `COMPOSE_PATH_SEPARATOR` (default `:`).
+Both `KEY=value` and `KEY: value` are accepted for literal selectors. To use
+default discovery, **unset** `COMPOSE_FILE` rather than setting it to an empty
+value. A directory at `.env` or `docker-compose.yml` stops the installer before
+it replaces files.
 Use the installation's `.env` for these commands. Unset `COMPOSE_ENV_FILES`
 and do not enable `COMPOSE_DISABLE_ENV_FILE`: the installer and checked helper
 commands refuse alternate environment sources rather than validate a different
 selection from the one Compose will use.
-Without it, they use the first of `compose.yaml`, `compose.yml`,
+Without `COMPOSE_FILE`, they use the first of `compose.yaml`, `compose.yml`,
 `docker-compose.yml` and `docker-compose.yaml` with the first of
 `compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`
 and `docker-compose.override.yaml`. Checked starts must name these files, so they
@@ -192,7 +197,9 @@ load it and continue deployment. `--prepare-offline` builds the upgraded Ubuntu,
 Node and nginx bases from the configured `UBUNTU_TAG`, `NODE_TAG` and
 `NGINX_TAG` and records each base in the image's `printfarmer-base-image` label.
 A tag that already ends in `-upgraded`, as a generated `.env` records it, names
-the same base. `scripts/docker/build-base-images.sh` and `build-base-images.ps1`
+the same base. This includes the SDK version selected by `global.json`:
+the Bash builders use the unsuffixed SDK source and the publisher looks for
+exactly one `-upgraded` suffix. `scripts/docker/build-base-images.sh` and `build-base-images.ps1`
 build only the default tags. They save each under the image name deployment and
 the publisher use, such as `node:24-alpine-upgraded` in
 `node-24-alpine-upgraded.tar`. `scripts/push-upgraded-to-registry.sh` publishes
@@ -215,7 +222,9 @@ Consumers use the checked image, not a tag that could move afterwards:
   not the deployment target. With the integrated Docker builder, the Node
   pin must match the engine's Linux amd64 or arm64 platform. For other
   builders, unavailable platform information or a mismatch, the build uses
-  the standard Node tag. For example, an arm64 Mac targeting amd64 needs
+  the standard Node tag. Upgraded Ubuntu and nginx pins are local to the
+  Docker engine; a separate `docker-container` builder cannot use that cache
+  and is not supported. For example, an arm64 Mac targeting amd64 needs
   the arm64 Node base available locally if building offline.
 - The registry `--build-missing` preflight, used by
   `deploy-docker.sh --use-registry`, `pfdev deploy` and `pfdev redeploy`, and
@@ -234,9 +243,15 @@ Consumers use the checked image, not a tag that could move afterwards:
   contain an image. Missing image descriptors, unreadable configurations or
   a conflicting source label on any platform reject the bundle. Loading
   removes the pinned tag again.
-- An export removes this platform's archive of any upgraded base it skipped
-  or failed to save, so a reused `--images-dir` does not ship an earlier one.
-  It fails if such an archive cannot be removed.
+- `--prepare-offline` requires a fresh archive for every configured base
+  (upgraded or standard), the BuildKit frontend and the attested OrcaSlicer
+  binaries. The separate AppImage download is optional. If preparation fails,
+  refresh missing images and retry before transferring anything.
+- `--save-images` can save a **partial cache**, not a complete deployment.
+  Check `manifest.txt` for the images actually saved. An empty export fails.
+  An export removes this platform's skipped or failed archives, including
+  unused standard fallbacks, because loading scans TARs rather than the
+  manifest. If a stale archive cannot be removed the export fails.
 - `--load-images` and automatic loading skip any archive that fails inspection,
   regardless of filename. This includes bundles containing a rejected base and
   compression formats the host Python cannot read. Use uncompressed `docker save`
@@ -244,7 +259,8 @@ Consumers use the checked image, not a tag that could move afterwards:
   `--load-images` fails; automatic loading can continue without the cache.
 
 If a script is interrupted, a leftover `upgraded-pinned-` tag names the checked
-image and is safe to remove. Loading also removes the
+image and is safe to remove. Windows importers that use `docker load`
+directly also leave these tags in place. Bash loading also removes the
 `<tag>-upgraded-pinned-<id>` tags that earlier exports saved.
 
 `NODE_TAG` may name an Alpine or Debian Node image. `NGINX_TAG` must name an

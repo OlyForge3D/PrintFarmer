@@ -6,6 +6,7 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/container-versions.conf"
+SDK_TAG="${SDK_TAG%-upgraded}"
 ASPNET_TAG="${ASPNET_TAG%-upgraded}"
 DOCKER_DIR="$SCRIPT_DIR/dockerfiles"
 CACHE_DIR="${CACHE_DIR:-./.docker-cache}"

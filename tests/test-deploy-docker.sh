@@ -1928,7 +1928,7 @@ dotenv_value() {
     [[ -f .env ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
         line=${line#export }
-        [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+        [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[:=][[:space:]]*(.*)$ ]] || continue
         key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
         # Single-quoted values are literal.
         if [[ "$value" == \'*\' ]]; then
@@ -2854,6 +2854,7 @@ test_installer_compose_file_selection() {
     printf 'services:\n  camera-bridge:\n    image: example/camera-relay:1\n' > "$work/bridge.yml"
     # environment|.env lines|files Compose uses|restarted services
     for scenario in "|COMPOSE_FILE=docker-compose.yml:extra.yml|-f docker-compose.yml -f extra.yml|printfarmer extra-worker" \
+                    "|COMPOSE_FILE: docker-compose.yml:extra.yml|-f docker-compose.yml -f extra.yml|printfarmer extra-worker" \
                     "|COMPOSE_PATH_SEPARATOR=;\nexport COMPOSE_FILE=\"docker-compose.yml;extra.yml\"|-f docker-compose.yml -f extra.yml|printfarmer extra-worker" \
                     "COMPOSE_PATH_SEPARATOR=';' COMPOSE_FILE='docker-compose.yml;extra.yml'||-f docker-compose.yml -f extra.yml|printfarmer extra-worker" \
                     "COMPOSE_FILE=docker-compose.yml|COMPOSE_FILE=docker-compose.yml:extra.yml|-f docker-compose.yml|printfarmer"; do
@@ -2930,6 +2931,7 @@ test_installer_compose_file_selection() {
     # environment|.env line|added file|refusal; Compose must also resolve the named files,
     # and the selection stored in .env, which later commands use, is checked too.
     for scenario in "|COMPOSE_FILE=custom.yml||" "COMPOSE_FILE=custom.yml|||" "|COMPOSE_FILE=custom.yml:docker-compose.yml||" \
+                    "|COMPOSE_FILE: custom.yml||" "|COMPOSE_FILE:||COMPOSE_FILE is empty" \
                     "COMPOSE_FILE=docker-compose.yml|COMPOSE_FILE=custom.yml||" \
                     "||compose.yaml|" "|COMPOSE_FILE=link.yml:extra.yml|link.yml|" "|COMPOSE_FILE=other/docker-compose.yml|other/docker-compose.yml|" \
                     "|COMPOSE_FILE=docker-compose.yml:missing.yml||Cannot name the Compose files"; do
@@ -2965,6 +2967,9 @@ test_installer_compose_file_selection() {
     # from the environment, an existing .env or a preferred default file, or one the
     # regenerated .env could not keep literally.
     for scenario in "COMPOSE_FILE=custom.yml|||" "|COMPOSE_FILE=custom.yml|.env|" "||compose.yaml|" "||compose.yml|" \
+                    "||bom|" \
+                    "|COMPOSE_FILE: custom.yml|.env|" "|COMPOSE_FILE=|.env|COMPOSE_FILE is empty" \
+                    "COMPOSE_FILE=|||COMPOSE_FILE is empty" "|COMPOSE_FILE: ''|.env|COMPOSE_FILE is empty" \
                     "|COMPOSE_FILE=docker-compose.yml:\$EXTRA|.env|Cannot keep COMPOSE_FILE=docker-compose.yml:\$EXTRA" \
                     "|COMPOSE_PATH_SEPARATOR='\\'|.env|Cannot keep COMPOSE_PATH_SEPARATOR=\\ in" \
                     "COMPOSE_FILE='docker-compose.yml:extra\\-1.yml'|||Cannot keep COMPOSE_FILE=docker-compose.yml:extra\\-1.yml in"; do
@@ -2973,6 +2978,7 @@ test_installer_compose_file_selection() {
         mkdir -p "$work-fresh"
         cp "$work/custom.yml" "$work-fresh/custom.yml"
         case "$file" in
+            bom) printf '\357\273\277COMPOSE_FILE: custom.yml\r\n' > "$work-fresh/.env" ;;
             .env) printf 'JWT_SECRET=keep\n%s\n' "$dotenv" > "$work-fresh/.env" ;;
             ?*) cp "$work/custom.yml" "$work-fresh/$file" ;;
         esac
@@ -2986,6 +2992,20 @@ test_installer_compose_file_selection() {
             calls=$(cat "$log")
             assert_not_contains "$calls" " pull" "$scenario" || return 0
             assert_not_contains "$calls" " up " "$scenario" || return 0
+        done
+    done
+    for file in .env docker-compose.yml; do
+        rm -rf "$work-fresh"
+        mkdir -p "$work-fresh/$file"
+        printf 'keep\n' > "$work-fresh/$file/sentinel"
+        before=$(installer_tree "$work-fresh")
+        for mode in "" --dry-run; do
+            : > "$log"
+            capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' $mode"
+            assert_not_equals "0" "$(get_output_exit_code)" "Accepted directory $file $mode" || return 0
+            assert_contains "$(get_output)" "$file must be a regular file" || return 0
+            assert_equals "$before" "$(installer_tree "$work-fresh")" "Modified tree for $file $mode" || return 0
+            assert_not_contains "$(cat "$log")" " pull" || return 0
         done
     done
     # An explicit --env-file during validation would suppress alternative
@@ -3072,6 +3092,7 @@ test_installer_compose_file_selection() {
     # files: not a compose.yaml Compose would otherwise prefer, not a stale .env value the
     # environment overrode, and not without the override.
     for scenario in "|COMPOSE_FILE=docker-compose.yml:extra.yml|compose.yaml" "|COMPOSE_FILE=docker-compose.yml:extra.yml|" \
+                    "|COMPOSE_FILE=custom.yml\nCOMPOSE_PATH_SEPARATOR: ;\nexport COMPOSE_FILE : docker-compose.yml;extra.yml|compose.yaml" \
                     "|COMPOSE_PATH_SEPARATOR=;\nexport COMPOSE_FILE=\"docker-compose.yml;extra.yml\"|" \
                     "COMPOSE_FILE='docker-compose.yml;extra.yml'|COMPOSE_PATH_SEPARATOR=;|compose.yaml" \
                     "COMPOSE_PATH_SEPARATOR=';' COMPOSE_FILE='docker-compose.yml;extra.yml'||compose.yaml" \
@@ -3082,6 +3103,13 @@ test_installer_compose_file_selection() {
         cp "$work/extra.yml" "$work-fresh/extra.yml"
         [[ -z "$file" ]] || cp "$work/custom.yml" "$work-fresh/$file"
         { cat "$work/.env.generated"; printf '%b\n' "$dotenv"; } > "$work-fresh/.env"
+        if [[ "$dotenv" == *"COMPOSE_FILE :"* ]]; then
+            capture_output "PATH='$bin:$PATH' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' --dry-run"
+            assert_equals "0" "$(get_output_exit_code)" "dry-run with $scenario: $(get_output)" || return 0
+            assert_file_has_exact_line "$work-fresh/.env" "COMPOSE_FILE='docker-compose.yml;extra.yml'" || return 0
+            assert_file_has_exact_line "$work-fresh/.env" "COMPOSE_PATH_SEPARATOR=';'" || return 0
+            { cat "$work/.env.generated"; printf '%b\n' "$dotenv"; } > "$work-fresh/.env"
+        fi
         : > "$log"
         capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh'"
         assert_equals "0" "$(get_output_exit_code)" "reinstall with $scenario: $(get_output)" || return 0
@@ -3217,16 +3245,17 @@ test_registry_publisher_uses_configured_aspnet_tag() {
     local bin="$TEST_TEMP_DIR/publisher-bin" log="$TEST_TEMP_DIR/publisher.log"
     local aspnet="mcr.microsoft.com/dotnet/aspnet" noble bookworm others sdk_tag scenario setting cache cached expected
     local configured defaults image id calls nl=$'\n'
-    local run_publisher="env -u ASPNET_TAG -u REGISTRY_HOST -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG PATH='$bin:$PATH' PUBLISH_LOG='$log'"
+    local run_publisher="env -u SDK_TAG -u ASPNET_TAG -u REGISTRY_HOST -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG PATH='$bin:$PATH' PUBLISH_LOG='$log'"
     noble="$aspnet:10.0-noble-upgraded"
     bookworm="$aspnet:10.0-bookworm-slim-upgraded"
-    sdk_tag=$(bash -c 'source "$1" >/dev/null && printf %s "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") || {
+    sdk_tag=$(env -u SDK_TAG bash -c 'source "$1" >/dev/null && printf %s "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") || {
         fail_test "Could not resolve SDK_TAG"; return 0; }
     others=$(printf '%s\n' "mcr.microsoft.com/dotnet/sdk:$sdk_tag-upgraded" ubuntu:24.04-upgraded node:24-alpine-upgraded \
         postgres:16-alpine-upgraded nginx:alpine-upgraded)
     create_registry_publisher_stubs "$bin"
     # setting|cached ASP.NET images|expected published image
     for scenario in "|$noble|$noble" "|$bookworm $noble|$noble" \
+                    "SDK_TAG=$sdk_tag-upgraded|$noble|$noble" \
                     "ASPNET_TAG=10.0-noble-upgraded|$noble $bookworm|$noble" \
                     "ASPNET_TAG=10.0-bookworm-slim|$noble $bookworm|$bookworm"; do
         IFS='|' read -r setting cache expected <<< "$scenario"
@@ -3241,6 +3270,7 @@ test_registry_publisher_uses_configured_aspnet_tag() {
         assert_contains "$calls" "$id --list-runtimes" || return 0
         assert_contains "$calls" "tag $id localhost:5001/$expected" || return 0
         assert_contains "$calls" "push localhost:5001/$expected" || return 0
+        assert_file_has_exact_line "$log" "push localhost:5001/mcr.microsoft.com/dotnet/sdk:$sdk_tag-upgraded" || return 0
         assert_not_contains "$calls" "-upgraded-upgraded" || return 0
         assert_contains "$(get_output)" "All upgraded images are now available" || return 0
     done
@@ -3445,6 +3475,8 @@ test_base_image_builds_follow_output_tags() {
     start_test "upgraded Ubuntu, Node and nginx bases are built from the base their tag names"
     local bin="$TEST_TEMP_DIR/base-build-bin" log="$TEST_TEMP_DIR/base-build.log" helper="$TEST_TEMP_DIR/base-build.sh"
     local setting tag record from label builds versions file cache="$TEST_TEMP_DIR/base-cache-sh" nl=$'\n'
+    versions=$(env -u SDK_TAG bash -c 'source "$1" > /dev/null && printf "%s %s" "${ASPNET_TAG%-upgraded}" "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") || {
+        fail_test "Could not resolve ASPNET_TAG and SDK_TAG"; return 0; }
     create_base_build_stubs "$bin"
     cat > "$helper" <<EOF
 #!/bin/bash
@@ -3459,12 +3491,14 @@ EOF
     # setting|expected output tags of deploy-docker.sh --prepare-offline. A generated .env
     # records resolved tags, which can come back as input.
     for setting in "|ubuntu:24.04-upgraded node:24-alpine-upgraded nginx:alpine-upgraded" \
+                   "SDK_TAG=${versions#* }-upgraded|ubuntu:24.04-upgraded node:24-alpine-upgraded nginx:alpine-upgraded" \
                    "UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine|ubuntu:22.04-upgraded node:22-alpine-upgraded nginx:1.27-alpine-upgraded" \
                    "UBUNTU_TAG=22.04-upgraded NODE_TAG=22-alpine-upgraded NGINX_TAG=1.27-alpine-upgraded-upgraded|ubuntu:22.04-upgraded node:22-alpine-upgraded nginx:1.27-alpine-upgraded" \
                    "NODE_TAG=24-bookworm|ubuntu:24.04-upgraded node:24-bookworm-upgraded nginx:alpine-upgraded"; do
         : > "$log"
         capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' ${setting%%|*} '$helper'"
         builds=$(cat "$log")
+        assert_contains "$builds" "mcr.microsoft.com/dotnet/sdk:${versions#* }-upgraded|mcr.microsoft.com/dotnet/sdk:${versions#* }|" || return 0
         assert_not_contains "$builds" "-upgraded-upgraded" "${setting%%|*}" || return 0
         assert_not_contains "$(cut -d'|' -f2 "$log")" "-upgraded" "Built from an upgraded image: $builds" || return 0
         for tag in ${setting#*|}; do
@@ -3485,9 +3519,8 @@ EOF
     # archives keeping their established names.
     : > "$log"
     rm -f "$log.saved"
-    capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG PATH='$bin:$PATH' BUILD_LOG='$log' CACHE_DIR='$cache' CACHED_IMAGES='ubuntu:24.04-upgraded=ubuntu:24.04${nl}node:24-alpine-upgraded=node:24-alpine${nl}nginx:alpine-upgraded=nginx:alpine' bash '$REPO_ROOT/scripts/docker/build-base-images.sh'"
-    versions=$(bash -c 'source "$1" > /dev/null && printf "%s %s" "${ASPNET_TAG%-upgraded}" "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") || {
-        fail_test "Could not resolve ASPNET_TAG and SDK_TAG"; return 0; }
+    capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG SDK_TAG=${versions#* }-upgraded PATH='$bin:$PATH' BUILD_LOG='$log' CACHE_DIR='$cache' CACHED_IMAGES='ubuntu:24.04-upgraded=ubuntu:24.04${nl}node:24-alpine-upgraded=node:24-alpine${nl}nginx:alpine-upgraded=nginx:alpine' bash '$REPO_ROOT/scripts/docker/build-base-images.sh'"
+    assert_contains "$(cat "$log")" "mcr.microsoft.com/dotnet/sdk:${versions#* }-upgraded|mcr.microsoft.com/dotnet/sdk:${versions#* }|" || return 0
     for record in "ubuntu:24.04-upgraded|ubuntu-24.04-upgraded.tar" "node:24-alpine-upgraded|node-24-alpine-upgraded.tar" \
                   "mcr.microsoft.com/dotnet/aspnet:${versions% *}-upgraded|aspnet-${versions% *}-upgraded.tar" \
                   "mcr.microsoft.com/dotnet/sdk:${versions#* }-upgraded|dotnet-sdk-${versions#* }-upgraded.tar" \
@@ -3543,11 +3576,12 @@ EOF
                     "ubuntu:22.04-upgraded=|ubuntu|22.04|22.04" \
                     "nginx:1.27-alpine-upgraded=|nginx|1.27-alpine|1.27-alpine" \
                     "nginx:alpine-upgraded=<no value>|nginx|alpine|alpine-upgraded" \
-                    "mcr.microsoft.com/dotnet/sdk:10.0-noble-upgraded=|mcr.microsoft.com/dotnet/sdk|10.0-noble|10.0-noble-upgraded"; do
+                    "mcr.microsoft.com/dotnet/sdk:10.0-noble-upgraded=|mcr.microsoft.com/dotnet/sdk|10.0-noble|10.0-noble-upgraded" \
+                    "mcr.microsoft.com/dotnet/sdk:10.0-noble-upgraded-upgraded=|mcr.microsoft.com/dotnet/sdk|10.0-noble-upgraded|10.0-noble"; do
         IFS='|' read -r cache image tag expected <<< "$scenario"
         capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' CACHED_IMAGES='$cache' '$helper' '$image' '$tag' 2>&1"
         assert_equals "RESOLVED=$expected" "$(grep '^RESOLVED=' <<< "$(get_output)")" "$scenario: $(get_output)" || return 0
-        if [[ "$expected" != *-upgraded ]]; then
+        if [[ "$expected" != *-upgraded && "$image" != mcr.microsoft.com/dotnet/sdk ]]; then
             assert_contains "$(get_output)" "Ignoring $image:$expected-upgraded: it is not verifiably built from $image:$expected" || return 0
         fi
     done
@@ -3574,6 +3608,82 @@ EOF
     pass_test
 }
 
+test_offline_export_completeness() {
+    start_test "empty exports fail, partial saves discard stale TARs and preparation requires every image"
+    local bin="$TEST_TEMP_DIR/export-bin" log="$TEST_TEMP_DIR/export.log" dir="$TEST_TEMP_DIR/export"
+    local run sdk cache scenario rc output helper="$TEST_TEMP_DIR/export.sh" nl=$'\n'
+    create_base_build_stubs "$bin"
+    mkdir -p "$dir"
+    sdk=$(env -u SDK_TAG bash -c 'source "$1" >/dev/null && printf %s "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") ||
+        { fail_test "Could not resolve SDK_TAG"; return 0; }
+    run="HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' SDK_TAG=$sdk-upgraded NODE_TAG=22-alpine UBUNTU_TAG=24.04 NGINX_TAG=alpine ASPNET_TAG=10.0-noble"
+    printf 'stale\n' > "$dir/manifest.txt"
+    capture_output "$run CACHED_IMAGES='node:22-alpine-upgraded=node:24-alpine' bash '$DEPLOY_SCRIPT' --save-images --images-dir '$dir'"
+    assert_equals "1" "$(get_output_exit_code)" "Empty direct save: $(get_output)" || return 0
+    assert_contains "$(get_output)" "No images were exported" || return 0
+    assert_not_contains "$(get_output)" "transfer this folder" || return 0
+    assert_file_not_exists "$dir/manifest.txt" || return 0
+    cat > "$helper" <<EOF
+#!/bin/bash
+set -euo pipefail
+source "$DEPLOY_SCRIPT"
+DOCKER_BUILD_PLATFORM=linux/amd64
+build_base_images() { return 0; }
+validate_orcaslicer_binary_image() { return 0; }
+cache_orcaslicer() { return 0; }
+"\$@" || exit \$?
+EOF
+    # This stale standard image would still be loaded: the loader scans TARs, not the manifest.
+    python3 "$bin/write-archive.py" "$dir/node-22-alpine-linux-amd64.tar" "" same node:22-alpine
+    capture_output "$run CACHED_IMAGES='ubuntu:24.04=${nl}node:22-alpine-upgraded=node:24-alpine' bash '$helper' save_images_to_tar '$dir'"
+    assert_equals "0" "$(get_output_exit_code)" "Partial save: $(get_output)" || return 0
+    assert_contains "$(get_output)" "Partial export only" || return 0
+    assert_not_contains "$(get_output)" "transfer this folder" || return 0
+    assert_file_not_exists "$dir/node-22-alpine-linux-amd64.tar" || return 0
+    assert_file_exists "$dir/ubuntu-24.04-linux-amd64.tar" || return 0
+    assert_equals "ubuntu:24.04" "$(cat "$dir/manifest.txt")" || return 0
+    cache=$(printf '%s\n' "mcr.microsoft.com/dotnet/sdk:$sdk-upgraded=" mcr.microsoft.com/dotnet/aspnet:10.0-noble= \
+        ubuntu:24.04= node:22-alpine-upgraded=node:22-alpine postgres:16-alpine= nginx:alpine= docker/dockerfile:1= orcaslicer-binaries:2.4.2=)
+    for scenario in complete missing fallback orca-failure; do
+        local save_settings='' cache_entries="$cache"
+        case "$scenario" in
+            missing|fallback) save_settings='SAVE_MOVES=node:22-alpine-upgraded SAVE_MOVED_LABEL=node:24-alpine' ;;
+            orca-failure) save_settings='SAVE_FAIL=orcaslicer-binaries:2.4.2' ;;
+        esac
+        if [[ "$scenario" == fallback ]]; then cache_entries+="${nl}node:22-alpine="; fi
+        capture_output "$run CACHED_IMAGES='$cache_entries' $save_settings bash '$helper' prepare_offline_deployment '$dir'"
+        rc=$(get_output_exit_code)
+        output=$(get_output)
+        if [[ "$scenario" == missing || "$scenario" == orca-failure ]]; then
+            assert_equals "1" "$rc" "$scenario: $output" || return 0
+            assert_contains "$output" "Incomplete offline bundle" || return 0
+            assert_not_contains "$output" "transfer this folder" || return 0
+            assert_not_contains "$output" "materials prepared successfully" || return 0
+            if [[ "$scenario" == missing ]]; then
+                assert_contains "$output" "saved from an image other than the one checked" || return 0
+                assert_not_contains "$(cat "$dir/manifest.txt")" "node:" || return 0
+                assert_file_not_exists "$dir/node-22-alpine-upgraded-linux-amd64.tar" || return 0
+            else
+                assert_file_not_exists "$dir/orcaslicer-binaries-2.4.2-linux-amd64.tar" || return 0
+            fi
+        else
+            assert_equals "0" "$rc" "$scenario: $output" || return 0
+            assert_contains "$output" "materials prepared successfully" || return 0
+            assert_file_exists "$dir/mcr.microsoft.com-dotnet-sdk-$sdk-upgraded-linux-amd64.tar" || return 0
+            assert_file_exists "$dir/docker-dockerfile-1-linux-amd64.tar" || return 0
+            assert_file_has_exact_line "$dir/manifest.txt" "mcr.microsoft.com/dotnet/sdk:$sdk-upgraded" || return 0
+            assert_not_contains "$(cat "$dir/manifest.txt")" "-upgraded-upgraded" || return 0
+            if [[ "$scenario" == fallback ]]; then
+                assert_file_has_exact_line "$dir/manifest.txt" node:22-alpine || return 0
+                assert_file_exists "$dir/node-22-alpine-linux-amd64.tar" || return 0
+            else
+                assert_file_has_exact_line "$dir/manifest.txt" node:22-alpine-upgraded || return 0
+            fi
+        fi
+    done
+    pass_test
+}
+
 # Offline export ships an upgraded base only as the image it checked, removes archives
 # it no longer exports from a reused directory, and loading skips rejected ones.
 test_offline_bundle_uses_only_checked_bases() {
@@ -3585,6 +3695,7 @@ test_offline_bundle_uses_only_checked_bases() {
 #!/bin/bash
 set -euo pipefail
 source "$DEPLOY_SCRIPT"
+DOCKER_BUILD_PLATFORM=linux/amd64
 if [[ -n "\${NO_ARCHIVE_PYTHON:-}" ]]; then resolve_python_cmd() { return 1; }; fi
 "\$@" || echo "rc=\$?"
 EOF
@@ -3592,7 +3703,7 @@ EOF
     archive() { python3 "$bin/write-archive.py" "$dir/$1" "$2" same "${@:3}"; }
     reset_bundle() { rm -rf "$dir" "$log".*; mkdir -p "$dir"; }
     pinned="node:upgraded-pinned-$(printf '%064d' 1)"
-    run="HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' DOCKER_BUILD_PLATFORM=linux/amd64 UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine"
+    run="HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine"
     cache="node:22-alpine-upgraded=node:22-alpine${nl}node:22-alpine=${nl}ubuntu:22.04=${nl}nginx:1.27-alpine="
     # The checked image is saved under its upgraded tag and a tag pinned to its ID.
     reset_bundle
@@ -4297,6 +4408,7 @@ run_all_tests() {
     test_base_image_builds_follow_output_tags
     test_upgraded_base_consumers_require_matching_base
     test_offline_bundle_uses_only_checked_bases
+    test_offline_export_completeness
     test_base_dockerfiles_match_package_managers
     test_redeploy_cleanup_prunes_only_unused_images_and_build_cache
     test_verification_uses_anonymous_api_endpoint

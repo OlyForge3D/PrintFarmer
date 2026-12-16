@@ -54,7 +54,7 @@ upgraded_source_tag() {
 # configured tags that deploy-docker.sh --prepare-offline builds.
 ASPNET_IMAGE="mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
 UPGRADED_IMAGES=(
-    "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
+    "mcr.microsoft.com/dotnet/sdk:${SDK_TAG%-upgraded}-upgraded"
     "$ASPNET_IMAGE"
     "ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")-upgraded"
     "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")-upgraded"
