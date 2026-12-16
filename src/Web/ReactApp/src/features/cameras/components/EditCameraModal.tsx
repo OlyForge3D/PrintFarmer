@@ -300,18 +300,15 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
   const handleSubmit = async () => {
     if (!camera || !config || configError || !validateForm()) return;
 
-    const request: UpdateCameraDto = {
-      name: formData.name.trim(),
-      description: formData.description.trim(),
-      sortOrder: formData.sortOrder,
-      isEnabled: formData.isEnabled,
-    };
+    const request: UpdateCameraDto = {};
+    if (formData.name !== camera.name) request.name = formData.name.trim();
+    if (formData.description !== (camera.description ?? '')) request.description = formData.description.trim();
+    if (formData.sortOrder !== camera.sortOrder) request.sortOrder = formData.sortOrder;
+    if (formData.isEnabled !== camera.isEnabled) request.isEnabled = formData.isEnabled;
     if (!sameIds(formData.printerIds, getInitialPrinterIds(camera))) {
       request.printerIds = formData.printerIds;
     }
-    // Unchanged links are omitted so the backend keeps every linked printer and the primary ordering.
-    // A camera linked to exactly one printer always follows that printer's location.
-    if (!derivedLocation) {
+    if (!derivedLocation && formData.locationId !== getInitialLocationId(camera)) {
       if (formData.locationId) {
         request.locationId = formData.locationId;
       } else if (camera.locationId || camera.effectiveLocationId) {
@@ -330,7 +327,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
       setError(null);
       await cameraService.updateCamera(camera.id, request);
       await onSuccess();
-      toast.success(`Camera "${request.name}" updated`);
+      toast.success(`Camera "${formData.name.trim()}" updated`);
       onClose();
     } catch (err) {
       const { fields, hasUnattributed } = getServerFieldErrors(err);

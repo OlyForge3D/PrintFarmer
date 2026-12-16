@@ -8,6 +8,9 @@ namespace Farm.Infrastructure.Services.Cameras;
 /// </summary>
 public delegate Task<bool> CameraAccessCheck(Camera camera, CancellationToken ct);
 
+/// <summary>Returns currently hidden links, or null if the camera or any requested printer is inaccessible.</summary>
+public delegate Task<IReadOnlyCollection<Guid>?> CameraUpdateAccessCheck(Camera camera, CancellationToken ct);
+
 /// <summary>
 /// Service for managing standalone cameras and aggregating all camera feeds.
 /// Provides CRUD operations for standalone cameras and retrieves combined
@@ -72,8 +75,8 @@ public interface ICameraService
     /// <param name="dto">The data transfer object containing updated camera data.</param>
     /// <param name="preservedPrinterIds">Existing printer links that must not be removed.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
-    /// <param name="canAccess">Checks current printer visibility before changing the camera.</param>
-    Task<CameraDto?> UpdateAsync(Guid id, UpdateCameraDto dto, IReadOnlyCollection<Guid> preservedPrinterIds, CancellationToken ct, CameraAccessCheck? canAccess = null);
+    /// <param name="checkAccess">Rechecks visibility and requested destinations under the camera write gate.</param>
+    Task<CameraDto?> UpdateAsync(Guid id, UpdateCameraDto dto, IReadOnlyCollection<Guid> preservedPrinterIds, CancellationToken ct, CameraUpdateAccessCheck? checkAccess = null);
 
     /// <summary>
     /// Deletes a camera by its ID.
@@ -150,11 +153,11 @@ public interface ICameraService
     /// <summary>
     /// Unlinks a camera from a printer, keeping the camera. Promotes another camera to primary when needed.
     /// </summary>
-    Task<CameraPrinterRemovalResult> UnlinkFromPrinterAsync(Guid cameraId, Guid printerId, CancellationToken ct);
+    Task<CameraPrinterRemovalResult> UnlinkFromPrinterAsync(Guid cameraId, Guid printerId, CancellationToken ct, CameraAccessCheck? canAccess = null);
 
     /// <summary>
     /// Printer-scoped removal used by Edit Printer: unlinks the camera from the printer and deletes it when it
     /// was auto-discovered (non-standalone source) and no printer links remain.
     /// </summary>
-    Task<CameraPrinterRemovalResult> RemoveFromPrinterAsync(Guid printerId, Guid cameraId, CancellationToken ct);
+    Task<CameraPrinterRemovalResult> RemoveFromPrinterAsync(Guid printerId, Guid cameraId, CancellationToken ct, CameraAccessCheck? canAccess = null);
 }

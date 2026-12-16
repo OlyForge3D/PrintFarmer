@@ -30,6 +30,9 @@ can retry by resubmitting the same `buddyCameraIp`. In the web editor,
 **Save Changes** requires an edit. Saving another printer change with the
 Buddy host unchanged also retries registration. If the printer revision
 or camera link changed during the edit, reload the printer before retrying.
+Clearing the Buddy host deletes its camera. After deletion commits, the
+server gives go2rtc up to ten seconds to remove the stream, even if the
+client disconnects.
 
 ## RTSP relay (go2rtc)
 
@@ -48,12 +51,17 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   keep or supply an independent snapshot URL, or replace the stream.
   Otherwise the edit is rejected before the relay changes, with error code
   `camera_source_required` on both the Stream URL and Snapshot URL fields.
+- The camera editor sends only changed fields. In `PUT /api/cameras/{id}`,
+  omit unchanged scalar fields or send `null`. An explicit value such as
+  `isEnabled: true` applies even if someone disabled the camera while your
+  edit was waiting.
 - The API serializes edits to the same camera within one server process.
-  Each edit re-reads the camera and its printer links. If a camera is
-  now linked only to printers you can't view, the edit returns 404
-  without changing the camera. Adding a printer or making the camera
-  primary preserves concurrent link reordering unless you explicitly
-  change the order. Echoing the old `printerId` won't restore a removed link.
+  Each edit rechecks camera and destination access before writing. If you
+  lose access to the camera or a requested printer while waiting, the edit
+  returns 404. Omitting a now-hidden printer won't unlink it. Adding a
+  printer or making the camera primary preserves concurrent insertions
+  and the representative printer unless you explicitly change the order.
+  Echoing the old `printerId` won't restore a removed link.
   If saving fails after a registration attempt, even when the relay's
   response was lost, PrintFarmer tries to restore the previous source
   before the next edit and logs unconfirmed rollbacks.

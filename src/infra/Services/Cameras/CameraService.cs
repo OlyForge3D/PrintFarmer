@@ -318,7 +318,7 @@ public class CameraService : ICameraService
         UpdateAsync(id, dto, [], ct);
 
     /// <inheritdoc />
-    public async Task<CameraDto?> UpdateAsync(Guid id, UpdateCameraDto dto, IReadOnlyCollection<Guid> preservedPrinterIds, CancellationToken ct, CameraAccessCheck? canAccess = null)
+    public async Task<CameraDto?> UpdateAsync(Guid id, UpdateCameraDto dto, IReadOnlyCollection<Guid> preservedPrinterIds, CancellationToken ct, CameraUpdateAccessCheck? checkAccess = null)
     {
         ArgumentNullException.ThrowIfNull(dto);
         ArgumentNullException.ThrowIfNull(preservedPrinterIds);
@@ -332,10 +332,8 @@ public class CameraService : ICameraService
         {
             using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(id, ct);
 
-            // Forms round-trip scalar fields even on a rename. Don't replay unchanged values
-            // over a competing edit when refreshing the source used for relay rollback.
+            // Only link lists can be round-trips. A supplied scalar is an explicit assignment.
             EntityEntry<Camera>? shown = _db.Cameras.Local.FindEntry(id);
-            Camera? loaded = (Camera?)shown?.OriginalValues.ToObject();
             List<Guid>? shownPrinterIds = shown?.Collection(c => c.PrinterLinks).IsLoaded == true
                 ? shown.Entity.OrderedPrinterLinks()
                     .Select(l => l.PrinterId)
@@ -343,8 +341,14 @@ public class CameraService : ICameraService
                     .ToList()
                 : null;
             Guid? shownPrimaryId = shownPrinterIds is { Count: > 0 } ? shownPrinterIds[0] : null;
-            Camera? camera = await FindForWriteAsync(id, ct, canAccess);
-            if (camera == null)
+            Camera? camera = await FindForWriteAsync(id, ct);
+            if (camera is null)
+            {
+                return null;
+            }
+
+            IReadOnlyCollection<Guid>? hidden = checkAccess is null ? [] : await checkAccess(camera, ct);
+            if (hidden is null)
             {
                 return null;
             }
@@ -365,19 +369,18 @@ public class CameraService : ICameraService
             }
 
             // Check for duplicate name if name is being changed
-            if (!string.IsNullOrWhiteSpace(dto.Name) &&
-                dto.Name.Trim() != loaded?.Name &&
-                !dto.Name.Equals(camera.Name, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(dto.Name))
             {
-                if (await ExistsByNameAsync(dto.Name, ct))
+                string name = dto.Name.Trim();
+                if (!name.Equals(camera.Name, StringComparison.OrdinalIgnoreCase) && await ExistsByNameAsync(name, ct))
                 {
                     throw new InvalidOperationException($"A camera with name '{dto.Name}' already exists");
                 }
 
-                camera.Name = dto.Name.Trim();
+                camera.Name = name;
             }
 
-            if (dto.Description is not null && (loaded is null || dto.Description.Trim() != (loaded.Description ?? string.Empty)))
+            if (dto.Description is not null)
             {
                 camera.Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim();
             }
@@ -385,27 +388,27 @@ public class CameraService : ICameraService
             camera.StreamUrl = stream;
             camera.SnapshotUrl = snapshot;
 
-            if (dto.IsEnabled.HasValue && dto.IsEnabled != loaded?.IsEnabled)
+            if (dto.IsEnabled.HasValue)
             {
                 camera.IsEnabled = dto.IsEnabled.Value;
             }
 
-            if (dto.SortOrder.HasValue && dto.SortOrder != loaded?.SortOrder)
+            if (dto.SortOrder.HasValue)
             {
                 camera.SortOrder = dto.SortOrder.Value;
             }
 
-            if (dto.Location is not null && (loaded is null || dto.Location.Trim() != (loaded.Location ?? string.Empty)))
+            if (dto.Location is not null)
             {
                 camera.Location = string.IsNullOrWhiteSpace(dto.Location) ? null : dto.Location.Trim();
             }
 
-            if (dto.Source.HasValue && dto.Source != loaded?.Source)
+            if (dto.Source.HasValue)
             {
                 camera.Source = dto.Source.Value;
             }
 
-            if (dto.CameraType.HasValue && dto.CameraType != loaded?.CameraType)
+            if (dto.CameraType.HasValue)
             {
                 camera.CameraType = dto.CameraType.Value;
             }
@@ -416,20 +419,20 @@ public class CameraService : ICameraService
             // Only apply the caller's changes. Neither DTO shape may restore a removed link
             // or drop a printer added since the access check.
             HashSet<Guid> removed = shownPrinterIds is null ? [] : [.. shownPrinterIds.Except(printersBefore)];
-            IReadOnlyCollection<Guid> preserved = shownPrinterIds is null
-                ? preservedPrinterIds
-                : [.. printersBefore.Except(shownPrinterIds)];
+            HashSet<Guid> preserved = [.. preservedPrinterIds, .. hidden];
+            if (shownPrinterIds is not null)
+            {
+                preserved.UnionWith(printersBefore.Except(shownPrinterIds));
+            }
+
             if (dto.PrinterIds is not null)
             {
                 if (dto.IsPrimary == true || shownPrinterIds is null || !dto.PrinterIds.SequenceEqual(shownPrinterIds))
                 {
-                    List<Guid> requested = dto.PrinterIds.Except(removed).ToList();
-                    if (shownPrinterIds is not null)
-                    {
-                        PreserveConcurrentOrder(requested, shownPrinterIds, printersBefore);
-                    }
-
-                    await ApplyPrinterLinksAsync(camera, requested, dto.IsPrimary == true, preserved, ct);
+                    List<Guid> requested = dto.PrinterIds.Where(p => p != Guid.Empty).Except(removed).ToList();
+                    List<Guid>? order = shownPrinterIds is null ? null : MergePrinterOrder(
+                        requested, shownPrinterIds, printersBefore.Except(preservedPrinterIds), preserved);
+                    await ApplyPrinterLinksAsync(camera, requested, dto.IsPrimary == true, preserved, ct, order);
                 }
             }
             else if (dto.PrinterId is Guid printerId && printerId != shownPrimaryId
@@ -445,8 +448,7 @@ public class CameraService : ICameraService
                 await ApplyPrinterLinksAsync(camera, [printer.Id], dto.IsPrimary == true, preserved, ct);
             }
 
-            Guid? locationId = dto.LocationId == loaded?.LocationId ? null : dto.LocationId;
-            await ApplyLocationRuleAsync(camera, locationId, dto.ClearLocationId == true, previousEffectiveLocationId, ct);
+            await ApplyLocationRuleAsync(camera, dto.LocationId, dto.ClearLocationId == true, previousEffectiveLocationId, ct);
 
             // Last step that can reject the save, so a rejected save never touches the relay.
             RelayUndo? relayUndo = await ApplyRelayAsync(camera, previousStreamUrl, ct);
@@ -503,10 +505,9 @@ public class CameraService : ICameraService
             List<Guid> affectedPrinters = camera.PrinterLinks.Select(l => l.PrinterId).ToList();
             _unitOfWork.Cameras.Remove(camera);
             await _unitOfWork.SaveChangesAsync(ct);
-            if (_go2RtcService is not null && IsRtsp(camera.StreamUrl)
-                && !await _go2RtcService.RemoveStreamAsync(camera.Id, ct))
+            if (_go2RtcService is not null && IsRtsp(camera.StreamUrl))
             {
-                _logger.LogWarning("go2rtc did not confirm removal of the stream for deleted camera {CameraId}; its source may remain registered until go2rtc restarts", camera.Id);
+                await _go2RtcService.RemoveAfterDeleteAsync(camera.Id, _logger);
             }
 
             await NotifyCamerasUpdatedAsync(affectedPrinters, ct);
@@ -749,10 +750,10 @@ public class CameraService : ICameraService
     }
 
     /// <inheritdoc />
-    public async Task<CameraPrinterRemovalResult> UnlinkFromPrinterAsync(Guid cameraId, Guid printerId, CancellationToken ct)
+    public async Task<CameraPrinterRemovalResult> UnlinkFromPrinterAsync(Guid cameraId, Guid printerId, CancellationToken ct, CameraAccessCheck? canAccess = null)
     {
         using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(cameraId, ct);
-        Camera? camera = await FindForWriteAsync(cameraId, ct);
+        Camera? camera = await FindForWriteAsync(cameraId, ct, canAccess);
         if (camera is null)
         {
             return CameraPrinterRemovalResult.CameraNotFound;
@@ -770,10 +771,10 @@ public class CameraService : ICameraService
     }
 
     /// <inheritdoc />
-    public async Task<CameraPrinterRemovalResult> RemoveFromPrinterAsync(Guid printerId, Guid cameraId, CancellationToken ct)
+    public async Task<CameraPrinterRemovalResult> RemoveFromPrinterAsync(Guid printerId, Guid cameraId, CancellationToken ct, CameraAccessCheck? canAccess = null)
     {
         using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(cameraId, ct);
-        Camera? camera = await FindForWriteAsync(cameraId, ct);
+        Camera? camera = await FindForWriteAsync(cameraId, ct, canAccess);
         if (camera is null)
         {
             return CameraPrinterRemovalResult.CameraNotFound;
@@ -818,39 +819,62 @@ public class CameraService : ICameraService
         return true;
     }
 
-    private static void PreserveConcurrentOrder(List<Guid> requested, List<Guid> shown, List<Guid> current)
+    private static List<Guid> MergePrinterOrder(
+        List<Guid> requested, List<Guid> shown, IEnumerable<Guid> current, HashSet<Guid> preserved)
     {
-        // Compare only surviving links. An addition or promotion is not a request to reorder them.
+        // An append or promotion isn't a request to reorder surviving links.
         List<Guid> retained = shown.Intersect(requested).ToList();
-        if (retained.Count < 2 || !requested.Where(retained.Contains).SequenceEqual(retained))
+        List<Guid> surviving = current.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
+        bool reordered = !requested.Where(retained.Contains).SequenceEqual(retained);
+        List<Guid> order = [.. requested];
+        if (!reordered)
         {
-            return;
-        }
-
-        // Leave new links in their submitted positions, including an explicitly chosen first printer.
-        var ordered = new Queue<Guid>(current.Where(retained.Contains));
-        for (int i = 0; i < requested.Count; i++)
-        {
-            if (retained.Contains(requested[i]))
+            var ordered = new Queue<Guid>(surviving.Where(retained.Contains));
+            for (int i = 0; i < order.Count; i++)
             {
-                requested[i] = ordered.Dequeue();
+                if (retained.Contains(order[i]))
+                {
+                    order[i] = ordered.Dequeue();
+                }
             }
         }
+
+        // Keep unseen insertions and newly restricted links in their current slots, except when
+        // the caller explicitly chose a different representative or prepended new printers.
+        int nextSlot = order.TakeWhile(p => !retained.Contains(p)).Count();
+        if (reordered && nextSlot == 0 && order[0] != retained[0])
+        {
+            nextSlot = 1;
+        }
+
+        for (int i = 0; i < surviving.Count; i++)
+        {
+            Guid id = surviving[i];
+            if (!requested.Contains(id))
+            {
+                int slot = Math.Max(nextSlot, i);
+                order.Insert(slot, id);
+                nextSlot = slot + 1;
+            }
+        }
+
+        return order;
     }
 
     /// <summary>
     /// Replaces the camera's printer links with <paramref name="printerIds"/> while keeping exactly one
     /// primary camera per affected printer. The submitted order is the camera's link order: each link's
     /// <see cref="CameraPrinter.SortOrder"/> is set from its position, so the first printer becomes the
-    /// representative printer. Links to <paramref name="preservedPrinterIds"/> (printers the caller cannot
-    /// see) are kept and ordered after the requested printers.
+    /// representative printer. Preserved links are not targets of a primary change. Concurrent insertions
+    /// keep their positions among surviving links; originally hidden links follow the requested printers.
     /// </summary>
     private async Task ApplyPrinterLinksAsync(
         Camera camera,
         IReadOnlyCollection<Guid> printerIds,
         bool makePrimary,
         IReadOnlyCollection<Guid>? preservedPrinterIds,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyList<Guid>? order = null)
     {
         List<Guid> requested = printerIds.Where(id => id != Guid.Empty).Distinct().ToList();
         HashSet<Guid> preserved = preservedPrinterIds is null ? [] : [.. preservedPrinterIds.Where(id => !requested.Contains(id))];
@@ -868,14 +892,15 @@ public class CameraService : ICameraService
             await RemoveLinkAsync(camera, link, ct);
         }
 
+        IEnumerable<Guid> hidden = camera.OrderedPrinterLinks().Select(l => l.PrinterId).Where(preserved.Contains);
         int sortOrder = 0;
-        foreach (Guid printerId in requested)
+        foreach (Guid printerId in (order ?? requested).Union(hidden).ToList())
         {
             CameraPrinter? existing = camera.PrinterLinks.FirstOrDefault(l => l.PrinterId == printerId);
             if (existing is not null)
             {
                 existing.SortOrder = sortOrder++;
-                if (makePrimary && !existing.IsPrimary)
+                if (makePrimary && !preserved.Contains(printerId) && !existing.IsPrimary)
                 {
                     existing.IsPrimary = true;
                     await DemoteOtherPrimariesAsync(printerId, camera.Id, ct);
@@ -891,15 +916,6 @@ public class CameraService : ICameraService
             {
                 await DemoteOtherPrimariesAsync(printerId, camera.Id, ct);
             }
-        }
-
-        foreach (CameraPrinter hidden in camera.PrinterLinks
-            .Where(l => preserved.Contains(l.PrinterId))
-            .OrderBy(l => l.SortOrder)
-            .ThenBy(l => l.PrinterId)
-            .ToList())
-        {
-            hidden.SortOrder = sortOrder++;
         }
     }
 

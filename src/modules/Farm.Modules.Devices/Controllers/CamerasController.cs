@@ -498,15 +498,17 @@ public class CamerasController(
                 return NotFound(new { message = "Camera not found" });
             }
 
-            if (!await CanAccessRequestedPrintersAsync(request.PrinterIds, request.PrinterId, ct))
+            Guid[] requested = RequestedPrinterIds(request.PrinterIds, request.PrinterId);
+            Task<IReadOnlyCollection<Guid>?> CheckAccessAsync(Camera camera, CancellationToken token) =>
+                CheckUpdateAccessAsync(camera, requested, token);
+
+            IReadOnlyCollection<Guid>? hiddenPrinterIds = await CheckAccessAsync(existing, ct);
+            if (hiddenPrinterIds is null)
             {
                 return InvalidCameraReference();
             }
 
-            // Links to printers the caller cannot see are redacted from reads, so a round-tripped printer
-            // list must not be able to remove them.
-            IReadOnlyCollection<Guid> hiddenPrinterIds = await GetInaccessibleLinkedPrinterIdsAsync(existing, ct);
-            CameraDto? camera = await _cameraService.UpdateAsync(id, request, hiddenPrinterIds, ct, CanAccessCameraPrinterAsync);
+            CameraDto? camera = await _cameraService.UpdateAsync(id, request, hiddenPrinterIds, ct, CheckAccessAsync);
             if (camera is null)
             {
                 return NotFound(new { message = "Camera not found" });
@@ -683,7 +685,7 @@ public class CamerasController(
 
         try
         {
-            CameraDto? updated = await _cameraService.LinkToPrinterAsync(id, printerId, request?.IsPrimary, ct, CanAccessCameraPrinterAsync);
+            CameraDto? updated = await _cameraService.LinkToPrinterAsync(id, printerId, request?.IsPrimary, ct, CheckLinkAccess(printerId));
             if (updated is null)
             {
                 return NotFound(new { message = "Camera not found" });
@@ -725,7 +727,7 @@ public class CamerasController(
             return NotFound(new { message = "Camera not found" });
         }
 
-        CameraPrinterRemovalResult result = await _cameraService.UnlinkFromPrinterAsync(id, printerId, ct);
+        CameraPrinterRemovalResult result = await _cameraService.UnlinkFromPrinterAsync(id, printerId, ct, CheckLinkAccess(printerId));
         return result == CameraPrinterRemovalResult.Unlinked
             ? NoContent()
             : NotFound(new { message = "Camera is not linked to this printer" });
@@ -760,7 +762,7 @@ public class CamerasController(
             return NotFound(new { message = "Printer not found" });
         }
 
-        CameraPrinterRemovalResult result = await _cameraService.RemoveFromPrinterAsync(printerId, cameraId, ct);
+        CameraPrinterRemovalResult result = await _cameraService.RemoveFromPrinterAsync(printerId, cameraId, ct, CheckLinkAccess(printerId));
         return result switch
         {
             CameraPrinterRemovalResult.Unlinked or CameraPrinterRemovalResult.Deleted =>
@@ -969,29 +971,33 @@ public class CamerasController(
         return allowed.Count > 0;
     }
 
-    /// <summary>
-    /// Returns the camera's linked printers the caller cannot view. These links are hidden from the caller's
-    /// reads and must be preserved when the caller replaces the camera's printer list.
-    /// </summary>
-    private async Task<IReadOnlyCollection<Guid>> GetInaccessibleLinkedPrinterIdsAsync(Camera camera, CancellationToken ct)
+    private CameraAccessCheck CheckLinkAccess(Guid printerId) =>
+        async (camera, ct) => await CanAccessCameraPrinterAsync(camera, ct) && await CanAccessCameraPrinterAsync(printerId, ct);
+
+    private async Task<IReadOnlyCollection<Guid>?> CheckUpdateAccessAsync(Camera camera, Guid[] requested, CancellationToken ct)
     {
-        Guid[] printerIds = camera.PrinterLinks.Select(l => l.PrinterId).Distinct().ToArray();
-        if (printerIds.Length == 0)
+        Guid[] linked = camera.PrinterLinks.Select(l => l.PrinterId).ToArray();
+        if (linked.Length == 0 && requested.Length == 0)
         {
             return [];
         }
 
         if (_queueResourceAuthorization is null)
         {
-            return printerIds;
+            return null;
         }
 
         IReadOnlySet<Guid> allowed = await _queueResourceAuthorization.FilterAccessiblePrinterIdsAsync(
             User,
-            printerIds,
+            linked.Union(requested).ToArray(),
             PrinterGroupAccessLevel.View,
             ct);
-        return printerIds.Where(id => !allowed.Contains(id)).ToArray();
+        if ((linked.Length > 0 && !linked.Any(allowed.Contains)) || !requested.All(allowed.Contains))
+        {
+            return null;
+        }
+
+        return linked.Except(allowed).ToArray();
     }
 
     /// <summary>
@@ -1075,19 +1081,18 @@ public class CamerasController(
         }
     }
 
-    /// <summary>
-    /// Verifies the caller can view every printer referenced by a create/update request, so cameras cannot be
-    /// attached to printers outside the caller's PrinterGroup scope.
-    /// </summary>
+    private static Guid[] RequestedPrinterIds(IReadOnlyCollection<Guid>? printerIds, Guid? legacyPrinterId) =>
+        (printerIds ?? (legacyPrinterId.HasValue ? [legacyPrinterId.Value] : []))
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToArray();
+
     private async Task<bool> CanAccessRequestedPrintersAsync(
         IReadOnlyCollection<Guid>? printerIds,
         Guid? legacyPrinterId,
         CancellationToken ct)
     {
-        Guid[] requested = (printerIds ?? (legacyPrinterId.HasValue ? [legacyPrinterId.Value] : []))
-            .Where(id => id != Guid.Empty)
-            .Distinct()
-            .ToArray();
+        Guid[] requested = RequestedPrinterIds(printerIds, legacyPrinterId);
         if (requested.Length == 0)
         {
             return true;

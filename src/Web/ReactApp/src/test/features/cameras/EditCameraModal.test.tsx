@@ -500,7 +500,7 @@ describe('EditCameraModal printer links and location', () => {
     isLocationDerived: false,
   };
 
-  it('keeps every linked printer and the primary when saving unrelated edits', async () => {
+  it('sends only the rename, not stale scalar, location or link values', async () => {
     await loadModal(multiPrinterCamera);
     expect(screen.getByLabelText('Voron')).toBeChecked();
     expect(screen.getByLabelText('Bambu')).toBeChecked();
@@ -509,9 +509,15 @@ describe('EditCameraModal printer links and location', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
     await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
     const request = service.updateCamera.mock.calls[0][1];
-    expect(request).not.toHaveProperty('printerIds');
-    expect(request).not.toHaveProperty('printerId');
-    expect(request).not.toHaveProperty('clearLocationId');
+    expect(request).toEqual({ name: 'Renamed' });
+  });
+
+  it('omits the untouched name without dropping it from the success message', async () => {
+    await loadModal(multiPrinterCamera);
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Bench' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(`Camera "${multiPrinterCamera.name}" updated`));
+    expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, { description: 'Bench' });
   });
 
   it('sends the full printer set when another printer is linked', async () => {

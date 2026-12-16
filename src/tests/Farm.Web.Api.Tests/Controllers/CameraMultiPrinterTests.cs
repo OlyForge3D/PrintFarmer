@@ -221,6 +221,87 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         }
     }
 
+    [Theory]
+    [InlineData("omit")]
+    [InlineData("replace")]
+    [InlineData("legacy")]
+    [InlineData("link")]
+    [InlineData("promote")]
+    [InlineData("unlink")]
+    [InlineData("remove")]
+    public async Task CameraWrite_PrinterAccessRevokedWhileWaiting_PreservesRestrictedLinks(string operation)
+    {
+        Printer visible = await CreatePrinterAsync("Visible");
+        Printer target = await CreatePrinterAsync("Target");
+        CameraDto primary = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = "Primary",
+            StreamUrl = "http://example.com/primary",
+            PrinterIds = [target.Id]
+        });
+        bool linked = operation is "omit" or "promote" or "unlink" or "remove";
+        CameraDto camera = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = "Shared",
+            StreamUrl = "http://example.com/stream",
+            PrinterIds = linked ? [visible.Id, target.Id] : [visible.Id]
+        });
+
+        bool revoked = false;
+        var access = new Mock<IQueueResourceAuthorizationService>();
+        access.Setup(a => a.CanAccessPrinterAsync(It.IsAny<ClaimsPrincipal>(), target.Id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => !revoked);
+        access.Setup(a => a.FilterAccessiblePrinterIdsAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<IReadOnlyCollection<Guid>>(),
+                PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ClaimsPrincipal _, IReadOnlyCollection<Guid> ids, PrinterGroupAccessLevel _, CancellationToken _) =>
+                ids.Where(id => !revoked || id != target.Id).ToHashSet());
+
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        CamerasController controller = ActivatorUtilities.CreateInstance<CamerasController>(scope.ServiceProvider, access.Object);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        CancellationToken ct = timeout.Token;
+        async Task<IActionResult?> WriteAsync() => operation switch
+        {
+            "omit" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { Name = "Edited", PrinterIds = [visible.Id] }, ct)).Result,
+            "replace" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { PrinterIds = [target.Id] }, ct)).Result,
+            "legacy" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { PrinterId = target.Id }, ct)).Result,
+            "link" or "promote" => (await controller.LinkCameraToPrinterAsync(camera.Id, target.Id, new LinkCameraPrinterRequest { IsPrimary = true }, ct)).Result,
+            "unlink" => await controller.UnlinkCameraFromPrinterAsync(camera.Id, target.Id, ct),
+            "remove" => (await controller.RemoveCameraFromPrinterAsync(target.Id, camera.Id, ct)).Result,
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        };
+
+        Task<IActionResult?> pending;
+        using (await CameraRelayWrites.Gate.AcquireAsync(camera.Id, ct))
+        {
+            pending = WriteAsync();
+            while (CameraRelayWrites.Gate.ReferenceCount(camera.Id) < 2 && !pending.IsCompleted)
+            {
+                ct.ThrowIfCancellationRequested();
+                await Task.Yield();
+            }
+            pending.IsCompleted.Should().BeFalse();
+            revoked = true;
+        }
+
+        IActionResult? result = await pending.WaitAsync(ct);
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Camera saved = await db.Cameras.AsNoTracking().Include(c => c.PrinterLinks).SingleAsync(c => c.Id == camera.Id, ct);
+        saved.OrderedPrinterLinks().Select(l => l.PrinterId).Should().Equal(camera.PrinterIds);
+        (await db.Set<CameraPrinter>().AsNoTracking().SingleAsync(l => l.PrinterId == target.Id && l.IsPrimary, ct))
+            .CameraId.Should().Be(primary.Id);
+        if (operation == "omit")
+        {
+            saved.Name.Should().Be("Edited");
+            result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CameraDto>().Which.PrinterIds.Should().Equal(visible.Id);
+        }
+        else
+        {
+            result.Should().BeOfType<NotFoundObjectResult>();
+        }
+    }
+
     [Fact]
     public async Task Update_DiscoveredCamera_SetsUserModified_StandaloneDoesNot()
     {
