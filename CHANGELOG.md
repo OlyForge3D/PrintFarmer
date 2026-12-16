@@ -8,6 +8,13 @@
   undo each other's printer links, and clearing a stream that leaves no
   usable source now explains the fix on both URL fields (#4112).
 
+- Pin Microsoft.Bcl.Cryptography to 10.0.16 for every project that uses the
+  shared infrastructure, replacing the 10.0.15 that Microsoft.Data.SqlClient
+  pulled in. This clears the NU1903 audit warning for GHSA-jhxf-6qff-p2jg
+  (CVE-2026-128145). The same advisory covers the .NET runtime, so the
+  deployment guide now names ASP.NET Core runtime 10.0.16 as the minimum for
+  every PrintFarmer .NET service (#4106).
+
 - Keep the slicer thumbnail visible in Focus and compact printer cards when
   Moonraker sends progress or duration updates without a print state (#4062).
 
