@@ -1,6 +1,9 @@
 import Foundation
 import notify
 import KeychainSwift
+#if DEBUG && targetEnvironment(simulator)
+import Darwin
+#endif
 #if DEBUG
 import UIKit
 #endif
@@ -397,6 +400,11 @@ enum UITestBootstrap {
         let services: ServiceContainer
         #if DEBUG
         if mode == .authenticatedIssue3259VisualAcceptance {
+            #if targetEnvironment(simulator)
+            if let expected = ProcessInfo.processInfo.environment["PF4115_SHELL"] {
+                CatalogShellDiagnostic.start(expected: expected)
+            }
+            #endif
             services = Self.issue3259VisualAcceptanceServices(
                 registry: registry,
                 defaults: resolvedDefaults
@@ -3062,6 +3070,142 @@ enum UITestSheetLifecycleProbe {
         var value: UInt64 = 0
         precondition(notify_get_state(token, &value) == NOTIFY_STATUS_OK)
         precondition(notify_set_state(token, value + 1) == NOTIFY_STATUS_OK)
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+private extension UITestMainThreadHeartbeat {
+    static var diagnosticCounter: UITestMainThreadBeatCounter { beats }
+}
+
+// #4115: read our own published heartbeat without changing the watchdog. Only
+// the private serial timer queue mutates the counters after start.
+private final class CatalogShellDiagnostic: @unchecked Sendable {
+    private let channel: String
+    private let beats: UITestMainThreadBeatCounter
+    private var timer: DispatchSourceTimer?
+    private let pid = ProcessInfo.processInfo.processIdentifier
+    private let mainThread = pthread_mach_thread_np(pthread_self())
+    private let startTime = ProcessInfo.processInfo.systemUptime
+    private var scope: Int32 = NOTIFY_TOKEN_INVALID
+    private var heartbeat: Int32 = NOTIFY_TOKEN_INVALID
+    private var response: Int32 = NOTIFY_TOKEN_INVALID
+    private var launch: UInt64 = 0
+    private var receipt: UInt64 { (UInt64(pid) << 2) | launch }
+    private var ticks = 0
+    private var sawOwnBeat = false
+    private var meter = UITestMainThreadStallMeter(limit: 8)
+    private var samples = 0
+    private var pending: (state: UInt64, counter: UInt64, requested: TimeInterval)?
+
+    @MainActor private init(channel: String) {
+        self.channel = channel
+        beats = UITestMainThreadHeartbeat.diagnosticCounter
+    }
+
+    @MainActor static func start(expected: String) {
+        let env = ProcessInfo.processInfo.environment
+        guard Thread.isMainThread, UUID(uuidString: expected) != nil,
+              env["SIMULATOR_UDID"] == expected, env["PFARM_UI_TESTING"] == "1",
+              let id = env["PF4115_LAUNCH"], UUID(uuidString: id) != nil,
+              UITestBootstrap.appStoreScreenshotDate != nil,
+              let size = CommandLine.arguments.firstIndex(of: "-UIPreferredContentSizeCategoryName"),
+              CommandLine.arguments.indices.contains(size + 1) else {
+            return NSLog("PF4115 rejected: invalid simulator or profile")
+        }
+        let sizes: [UInt64: String] = [1: "UICTContentSizeCategoryL", 2: "UICTContentSizeCategoryAccessibilityXXXL"]
+        let queue = DispatchQueue(label: "pf4115", qos: .utility)
+        let probe = CatalogShellDiagnostic(channel: "com.olyforge3d.printfarmer.4115.\(expected).\(id)")
+        let respond: @Sendable (Int32) -> Void = { [weak probe] _ in probe?.sample() }
+        guard notify_register_check(probe.channel, &probe.scope) == NOTIFY_STATUS_OK,
+              notify_get_state(probe.scope, &probe.launch) == NOTIFY_STATUS_OK,
+              sizes[probe.launch] == CommandLine.arguments[size + 1],
+              notify_register_check(UITestMainThreadHeartbeat.notificationName, &probe.heartbeat) == NOTIFY_STATUS_OK,
+              notify_register_dispatch(probe.channel + ".sample", &probe.response, queue, respond) == NOTIFY_STATUS_OK,
+              notify_set_state(probe.scope, probe.receipt) == NOTIFY_STATUS_OK else {
+            return NSLog("PF4115 rejected: missing launch scope or heartbeat channel")
+        }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { @Sendable in probe.tick() }
+        probe.timer = timer
+        timer.resume()
+    }
+
+    deinit {
+        if response != NOTIFY_TOKEN_INVALID { notify_cancel(response) }
+        if scope != NOTIFY_TOKEN_INVALID { notify_cancel(scope) }
+        if heartbeat != NOTIFY_TOKEN_INVALID { notify_cancel(heartbeat) }
+    }
+
+    private func stop(_ reason: String) {
+        timer?.cancel()
+        timer = nil
+        NSLog("PF4115 pid=\(pid) launch=\(launch) stop=\(reason) samples=\(samples)")
+    }
+
+    private func tick() {
+        guard timer != nil else { return }
+        guard pending == nil else { return stop("no-live-grant") }
+        ticks += 1
+        var permit: UInt64 = 0
+        var state: UInt64 = 0
+        guard notify_get_state(scope, &permit) == NOTIFY_STATUS_OK,
+              notify_get_state(heartbeat, &state) == NOTIFY_STATUS_OK else { return stop("channel-error") }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard ticks < 120, now - startTime < 120 else { return stop("deadline") }
+        guard permit == receipt else { return stop("scope-ended") }
+        let beat = state & UITestMainThreadHeartbeat.uptimeMask
+        guard state >> UITestMainThreadHeartbeat.uptimeBits == UInt64(pid),
+              beat >= UInt64(startTime * 1000), beat <= UInt64(now * 1000) else {
+            if sawOwnBeat { stop("publisher-changed") }
+            return
+        }
+        sawOwnBeat = true
+        let counter = beats.value
+        guard counter > 0, meter.tick(beat: counter, at: now), UInt64(now * 1000) >= beat + 8_000 else {
+            if samples > 0 { stop("beat-or-gap") }
+            return
+        }
+        pending = (state, counter, now)
+        if notify_post(channel) != NOTIFY_STATUS_OK { stop("request-failed") }
+    }
+
+    private func sample() {
+        guard timer != nil, let pending else { return }
+        self.pending = nil
+        func valid() -> Bool {
+            var permit: UInt64 = 0
+            var state: UInt64 = 0
+            let now = ProcessInfo.processInfo.systemUptime
+            return now - pending.requested < 0.5 && now - startTime < 120
+                && notify_get_state(scope, &permit) == NOTIFY_STATUS_OK && permit == receipt
+                && notify_get_state(heartbeat, &state) == NOTIFY_STATUS_OK && state == pending.state
+                && beats.value == pending.counter
+        }
+        guard valid() else { return stop("invalid-grant") }
+        let now = ProcessInfo.processInfo.systemUptime
+        let beat = pending.state & UITestMainThreadHeartbeat.uptimeMask
+        var info = thread_basic_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                thread_info(mainThread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
+            }
+        }
+        var usage = rusage()
+        guard result == KERN_SUCCESS, getrusage(RUSAGE_SELF, &usage) == 0 else { return stop("counter-error") }
+        guard valid() else { return stop("scope-or-beat-changed") }
+        let mainUs = (Int64(info.user_time.seconds) + Int64(info.system_time.seconds)) * 1_000_000
+            + Int64(info.user_time.microseconds + info.system_time.microseconds)
+        let appUs = Int64(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1_000_000
+            + Int64(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec)
+        samples += 1
+        NSLog("PF4115 pid=\(pid) launch=\(launch) upMs=\(UInt64(now * 1000)) beatMs=\(beat) "
+              + "mainUs=\(mainUs) state=\(info.run_state) appUs=\(appUs) "
+              + "inBlocks=\(usage.ru_inblock) outBlocks=\(usage.ru_oublock) majorFaults=\(usage.ru_majflt)")
+        if samples == 6 { stop("complete") }
     }
 }
 #endif

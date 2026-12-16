@@ -77,7 +77,15 @@ jobs:
               --output build/ui-coverage/report.json
             exit 1
           fi
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          if [[ "$GITHUB_REF" != refs/heads/jpapiez-ios-catalog-startup-stalls ||
+                "$GITHUB_REPOSITORY" != OlyForge3D/PrintFarmer || "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                "$GITHUB_RUN_ATTEMPT" != 1 || "$RUNNER_ENVIRONMENT" != github-hosted ]]; then
+            echo "::error::#4115 requires a first-attempt hosted dispatch on the isolated diagnostic branch."
+            exit 1
+          fi
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          echo "::warning::#4115 instrumented binary; not qualification evidence."
           xcodebuild -version | tee build/ui-coverage/xcode.txt
           test "$(head -n 1 build/ui-coverage/xcode.txt)" = "Xcode 26.6"
           test "$(sed -n '2s/^Build version //p' build/ui-coverage/xcode.txt)" = "17F113"
@@ -90,7 +98,8 @@ jobs:
           runtime=com.apple.CoreSimulator.SimRuntime.iOS-26-5
           if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" \
             '.runtimes[] | select(.identifier == $id and .buildversion == "23F77" and .isAvailable)' >/dev/null; then
-            sudo xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64
+            echo "::error::#4115 requires the approved runtime already installed."
+            exit 1
           fi
           xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
           xcrun simctl list devicetypes -j > build/ui-coverage/device-types.json
@@ -132,6 +141,25 @@ jobs:
         timeout-minutes: 46
         run: |
           set -o pipefail
+          export TEST_RUNNER_PF4115_UDID="${SIMULATOR_UDID:?Missing isolated simulator}"
+          check_activation() {
+            if ! awk '
+              /PF4115 rejected:/ { bad=1 }
+              /PF4115 shell begin/ {
+                n++
+                if (pending || n > 2 || !index($0, "begin launch=" n " ")) bad=1
+                pending=1
+              }
+              /PF4115 shell armed/ {
+                if (!pending || !index($0, "armed launch=" n " ") || !/ pid=[1-9][0-9]* endMs=/) bad=1
+                pending=0
+              }
+              END { exit (bad || !n || pending) }
+            ' build/ui-coverage/test.log; then
+              echo "::error::PF4115 blocked: unconfirmed shell scope. Discard diagnostics; keep the native result."
+            fi
+          }
+          trap check_activation EXIT
           python3 scripts/run-tests.py --invocation-timeout 2700 -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
             -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
             -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \

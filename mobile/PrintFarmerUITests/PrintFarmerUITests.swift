@@ -2022,7 +2022,81 @@ class PrintFarmerUITestCase: XCTestCase {
         launchConfiguredApp()
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    private final class ShellLease: Sendable {}
+    private var shellLease: ShellLease?
+    private static var sawCatalogMethod = false
+    private var diagnosticToken: Int32 = NOTIFY_TOKEN_INVALID
+    private var diagnosticLaunch = 0
+
+    private func beginCatalogDiagnostic() {
+        guard self is CatalogVisualAccessibilityUITests,
+              let expected = ProcessInfo.processInfo.environment["PF4115_UDID"] else { return }
+        guard UUID(uuidString: expected) != nil,
+              ProcessInfo.processInfo.environment["SIMULATOR_UDID"] == expected else {
+            return print("PF4115 rejected: wrong simulator")
+        }
+        if diagnosticLaunch == 0 {
+            guard !Self.sawCatalogMethod else { return }
+            Self.sawCatalogMethod = true
+            // A runner restart must not reacquire this simulator's first method.
+            do {
+                let files = FileManager.default
+                let storage = try files.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                try files.createDirectory(at: storage.appendingPathComponent("pf4115-\(expected)"), withIntermediateDirectories: false)
+            } catch {
+                return print("PF4115 rejected: first method already claimed or unavailable")
+            }
+        }
+        let id = UUID().uuidString
+        let channel = "com.olyforge3d.printfarmer.4115.\(expected).\(id)"
+        let lease = ShellLease()
+        // Only the live runner can answer a fresh request. A stale nonzero
+        // notify state cannot authorize a sample after teardown or runner loss.
+        let authorize: @Sendable (Int32) -> Void = { [weak lease] _ in
+            guard lease != nil else { return }
+            if notify_post(channel + ".sample") != NOTIFY_STATUS_OK {
+                print("PF4115 rejected: cannot confirm shell scope")
+            }
+        }
+        guard name.hasSuffix(" testAddSpoolAtLargestText]"), diagnosticLaunch < 2,
+              notify_register_dispatch(channel, &diagnosticToken, .global(qos: .utility), authorize) == NOTIFY_STATUS_OK,
+              notify_set_state(diagnosticToken, UInt64(diagnosticLaunch + 1)) == NOTIFY_STATUS_OK else {
+            print("PF4115 rejected: cannot establish first-method simulator scope")
+            endCatalogDiagnostic()
+            return
+        }
+        shellLease = lease
+        diagnosticLaunch += 1
+        app.launchEnvironment["PF4115_SHELL"] = expected
+        app.launchEnvironment["PF4115_LAUNCH"] = id
+        print("PF4115 shell begin launch=\(diagnosticLaunch) upMs=\(UInt64(ProcessInfo.processInfo.systemUptime * 1000))")
+    }
+
+    private func endCatalogDiagnostic() {
+        guard diagnosticToken != NOTIFY_TOKEN_INVALID else { return }
+        shellLease = nil
+        var receipt: UInt64 = 0
+        let received = notify_get_state(diagnosticToken, &receipt)
+        let cleared = notify_set_state(diagnosticToken, 0)
+        let cancelled = notify_cancel(diagnosticToken)
+        diagnosticToken = NOTIFY_TOKEN_INVALID
+        app?.launchEnvironment.removeValue(forKey: "PF4115_SHELL")
+        app?.launchEnvironment.removeValue(forKey: "PF4115_LAUNCH")
+        guard received == NOTIFY_STATUS_OK, receipt >> 2 > 0, receipt & 3 == UInt64(diagnosticLaunch),
+              cleared == NOTIFY_STATUS_OK, cancelled == NOTIFY_STATUS_OK else {
+            diagnosticLaunch = 0
+            return print("PF4115 rejected: missing activation receipt or failed disarm")
+        }
+        print("PF4115 shell armed launch=\(diagnosticLaunch) pid=\(receipt >> 2) endMs=\(UInt64(ProcessInfo.processInfo.systemUptime * 1000))")
+    }
+    #endif
+
     private func launchConfiguredApp() {
+        #if DEBUG && targetEnvironment(simulator)
+        beginCatalogDiagnostic()
+        defer { endCatalogDiagnostic() }
+        #endif
         appHeartbeat = .live(launchedAt: ProcessInfo.processInfo.systemUptime)
         app.launchForPrintFarmerUITest(willLaunch: launchWindow.begin)
         launchWindow.end()
@@ -2034,6 +2108,9 @@ class PrintFarmerUITestCase: XCTestCase {
     override func tearDown() {
         nonisolated(unsafe) let test = self
         MainActor.assumeIsolated {
+            #if DEBUG && targetEnvironment(simulator)
+            test.endCatalogDiagnostic()
+            #endif
             test.app = nil
             test.testBudget = nil
             test.appHeartbeat = nil
