@@ -1751,6 +1751,8 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
             attachScreen("heat-\(size.rawValue)-initial")
             let stopFrame = stop.frame
             let viewport = scroll.frame
+            // Heat shares PrinterInstrumentPanelControls.maximumJogPadWidth on wide screens.
+            let presetColumnWidth = min(viewport.width, 480)
             let bottom = min(stopFrame.minY, viewport.maxY)
             let controls = [
                 app.buttons["Preheat for PLA"], app.buttons["Preheat for PETG"], app.buttons["Preheat for ABS"],
@@ -1775,7 +1777,7 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
                 XCTAssertLessThanOrEqual(control.frame.maxY, bottom, name)
                 XCTAssertGreaterThanOrEqual(control.frame.height, 44, name)
                 if slot < 5 {
-                    XCTAssertGreaterThan(control.frame.width, viewport.width * 0.75, name)
+                    XCTAssertGreaterThan(control.frame.width, presetColumnWidth * 0.75, name)
                 }
                 XCTAssertTrue(stop.isHittable, name)
                 XCTAssertEqual(stop.frame, stopFrame, name)

@@ -82,8 +82,8 @@ the app console:
 | Run `49625175780`, iPad job `152885475055`, head `cbcb84d0` | PID `36333`; stalled thread 0 (`98952`); watchdog thread 11 (`99050`) | 24.40s; event synthesized 25.14s | 25.57s to 45.44s (19.87s) | 45.41s (21:54:32.113602Z) | Passed, 37.661s, 1.06s post-tap idle |
 
 Each idle wait ended when XCTest logged `Unable to monitor event loop` or
-`Unable to monitor animations` after the abort. The watchdog
-(`UITestBootstrap.swift:3187-3213`) samples a main-run-loop heartbeat once per
+`Unable to monitor animations` after the abort. `UITestMainThreadWatchdog`
+in `UITestBootstrap.swift` samples a main-run-loop heartbeat once per
 second and aborts after contiguous samples totalling 20 seconds
 (`UITestMainThreadHeartbeat.stallLimit`) in which the heartbeat has not advanced.
 These intervals reflect that threshold; they are not a measured compile. Thread
