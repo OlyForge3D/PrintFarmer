@@ -1841,7 +1841,8 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
         dto.DispatchStateRowVersion = ToBase64RowVersion(assignedDispatchState?.RowVersion);
         dto.DispatchStateRevision = assignedDispatchState?.Revision;
-        if (job.JobKind != JobKind.FilamentCalibration)
+        bool calibration = job.JobKind == JobKind.FilamentCalibration;
+        if (!calibration && assignedDispatchState?.AcknowledgedJobId != job.Id)
         {
             return;
         }
@@ -1852,6 +1853,11 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             .OrderByDescending(record => record.CreatedAtUtc)
             .ThenByDescending(record => record.Id)
             .FirstOrDefaultAsync(ct);
+        if (!calibration && command?.Status != BedClearCommandStatus.Pending)
+        {
+            return;
+        }
+
         if (command is null)
         {
             dto.BedClearState = assignedDispatchState?.AcknowledgedJobId == job.Id
@@ -1860,11 +1866,15 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             return;
         }
 
-        dto.BedClearCommandId = command.Id;
-        dto.BedClearIdempotencyKeySha256 =
-            BedClearCommandCorrelation.HashIdempotencyKey(
-                command.IdempotencyKey);
-        dto.BedClearExpiresAtUtc = command.ExpiresAtUtc;
+        if (calibration)
+        {
+            dto.BedClearCommandId = command.Id;
+            dto.BedClearIdempotencyKeySha256 =
+                BedClearCommandCorrelation.HashIdempotencyKey(
+                    command.IdempotencyKey);
+            dto.BedClearExpiresAtUtc = command.ExpiresAtUtc;
+        }
+
         if (command.Status is BedClearCommandStatus.Claimed or
             BedClearCommandStatus.Accepted or
             BedClearCommandStatus.Unknown)
@@ -1892,7 +1902,11 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
         if (commandDispatchState is null)
         {
-            dto.BedClearState = BedClearState.Invalidated;
+            if (calibration)
+            {
+                dto.BedClearState = BedClearState.Invalidated;
+            }
+
             return;
         }
 
@@ -1910,15 +1924,19 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             .Where(printer => printer.Id == command.PrinterId)
             .Select(printer => (long?)printer.ConfigurationRevision)
             .SingleOrDefaultAsync(ct);
-        dto.BedClearState = BedClearCommandValidity.IsCurrent(
+        dto.HasPendingBedClear = BedClearCommandValidity.IsCurrent(
             command,
             job,
             commandDispatchState,
             currentQueueHeadId,
             currentPrinterConfigRevision,
-            _timeProvider.GetUtcNow().UtcDateTime)
+            _timeProvider.GetUtcNow().UtcDateTime);
+        if (calibration)
+        {
+            dto.BedClearState = dto.HasPendingBedClear
                 ? BedClearState.Acknowledged
                 : BedClearState.Invalidated;
+        }
     }
 
     private static DateTime? NormalizeUtcDeadline(DateTime? value)

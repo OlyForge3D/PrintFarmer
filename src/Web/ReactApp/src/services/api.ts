@@ -262,6 +262,7 @@ import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from "axios";
 import axios from "axios";
 import { isApiError } from "@/common/utils/apiErrors";
 import { client as sharedHttpClient, type PfRequestConfig } from "@/services/api/httpClient";
+import { MANUAL_START_WAIT_MS } from "@/services/api/manualStart";
 import type {
   ModelCollection,
   ModelCollectionMembership,
@@ -279,6 +280,8 @@ export type { PfRequestConfig } from "@/services/api/httpClient";
 /** Revision fields of GET /job-queue/{id} (backend JobQueuePrintJobDto). */
 export interface QueueJobRevisions {
   id: string;
+  hasPendingBedClear?: boolean;
+  dispatchResult?: QueuedPrintJobDto["dispatchResult"];
   status?: string;
   blockedReasonCode?: string | null;
   rowVersion?: string | null;
@@ -2988,6 +2991,7 @@ export class ApiClient {
   /** Fetch one queue job with its current job and dispatch-state revisions. */
   async getQueueJob(jobId: string): Promise<QueueJobRevisions> {
     const response = await this.client.get<QueueJobRevisions>(`/job-queue/${jobId}`, {
+      timeout: MANUAL_START_WAIT_MS,
       headers: { "Cache-Control": "no-cache" },
     });
     return response.data;
@@ -2999,7 +3003,7 @@ export class ApiClient {
   ): Promise<import("@/types/api").DispatchReconciliationSnapshot> {
     const response = await this.client.get<import("@/types/api").DispatchReconciliation>(
       `/dispatch/${encodeURIComponent(printerId)}/reconciliation`,
-      { headers: { "Cache-Control": "no-cache" } }
+      { timeout: MANUAL_START_WAIT_MS, headers: { "Cache-Control": "no-cache" } }
     );
     const etag = response.headers?.etag;
     return {
@@ -3021,7 +3025,11 @@ export class ApiClient {
     await this.client.post(
       `/dispatch/${encodeURIComponent(printerId)}/reconciliation/recover`,
       request,
-      { headers: { "If-Match": etag, "Idempotency-Key": idempotencyKey } }
+      {
+        timeout: MANUAL_START_WAIT_MS,
+        allowAuthReplay: false,
+        headers: { "If-Match": etag, "Idempotency-Key": idempotencyKey },
+      }
     );
   }
 
@@ -3070,7 +3078,6 @@ export class ApiClient {
     reviewedRowVersion: string
   ): Promise<DispatchClientResult> {
     const etag = this.queueJobIfMatch(reviewedRowVersion);
-    // Dispatch can take longer than the global Axios timeout due to G-code upload time.
     let response: AxiosResponse<
       QueuedPrintJobDto | {
         error?: string;
@@ -3083,7 +3090,8 @@ export class ApiClient {
         `/job-queue/${jobId}/dispatch`,
         undefined,
         {
-          timeout: 0,
+          timeout: MANUAL_START_WAIT_MS,
+          allowAuthReplay: false,
           headers: { "If-Match": etag },
           validateStatus: (status) => [200, 202, 409, 412, 503].includes(status),
         }
@@ -3160,7 +3168,8 @@ export class ApiClient {
         `/job-queue/${jobId}/dispatch-to`,
         { printerId },
         {
-          timeout: 0,
+          timeout: MANUAL_START_WAIT_MS,
+          allowAuthReplay: false,
           headers: { "If-Match": etag },
           validateStatus: (status) => [200, 202, 409, 412, 503].includes(status),
         }
@@ -4501,7 +4510,7 @@ export class ApiClient {
     await this.client.post(
       `/job-queue/${jobId}/cancel`,
       undefined,
-      { headers: { "If-Match": etag, "X-Queue-Only": "true" } }
+      { allowAuthReplay: false, headers: { "If-Match": etag, "X-Queue-Only": "true" } }
     );
   }
 

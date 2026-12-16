@@ -18,6 +18,9 @@ public class QueuedPrintJobWithFileMetaDto
     /// <summary>Base-64 dispatch-state revision displayed with the assigned printer.</summary>
     public string? DispatchStateRowVersion { get; set; }
 
+    /// <summary>A saved bed-clear command is waiting for this job, not a confirmed start.</summary>
+    public bool HasPendingBedClear { get; set; }
+
     public DateTime? EstimatedStartTime { get; set; }
 
     public DateTime? EstimatedCompletionTime { get; set; }

@@ -1,8 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Modal } from '@/common/components/modals/Modal';
-import { Alert, Button, Checkbox, Spinner } from '@/common/components/ui';
+import { Alert, Button, Checkbox } from '@/common/components/ui';
+import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
+import { manualStartDeadline, needsStartCheck, startPrinterName } from '@/services/api/manualStart';
 import { mutationErrorMessage } from '@/common/utils/mutationError';
 import { apiClient } from '@/services/api';
 import { generateUUID } from '@/utils/uuid';
@@ -11,7 +13,6 @@ import {
   useDispatchReconciliation,
 } from '@/features/queue/hooks/useDispatchReconciliation';
 
-const FALLBACK_PRINTER_NAME = 'this printer';
 const CHECKBOX_ID = 'dispatch-recovery-physical-check';
 
 export interface DispatchRecoveryDialogProps {
@@ -60,15 +61,16 @@ export function DispatchRecoveryDialog({
   const queryClient = useQueryClient();
   // Each opening reads its own snapshot: a cached card probe may predate the 409 that opened us.
   const [openNonce, setOpenNonce] = useState<string | null>(null);
+  const [lastPrinter, setLastPrinter] = useState<{ id: string; name: string }>();
   const {
     data,
     isPending,
     error: loadError,
-    refetch,
   } = useDispatchReconciliation(printerId, isOpen, openNonce);
   const [physicalVersion, setPhysicalVersion] = useState('');
   const [isolationVersion, setIsolationVersion] = useState('');
   const [pendingAction, setPendingAction] = useState<'finish' | 'release' | null>(null);
+  const actionLock = useRef(false);
   const submitting = pendingAction !== null;
   const [error, setError] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState('');
@@ -83,67 +85,87 @@ export function DispatchRecoveryDialog({
     } else {
       setOpenNonce(null);
     }
-  }, [isOpen, printerId]);
+  }, [isOpen, printerId, jobId, dispatchAttemptId]);
 
   const reconciliation = data?.reconciliation;
-  const name = reconciliation?.printerName || printerName || FALLBACK_PRINTER_NAME;
+  const fallback = lastPrinter?.id === printerId ? lastPrinter.name : printerName;
+  const name = startPrinterName(reconciliation?.printerId === printerId ? reconciliation.printerName || fallback : fallback);
   const claimJobId = reconciliation?.jobId;
   const canRecover = reconciliation?.recoveryPermission === true;
   const hasClaim = reconciliation?.hasIndeterminateClaim === true &&
     reconciliation.printerId === printerId && reconciliation.dispatchAttemptId === dispatchAttemptId &&
     (claimJobId ?? null) === (jobId ?? null) && !!dispatchAttemptId;
-  const version = hasClaim && data?.etag ? `${dispatchAttemptId}:${reconciliation.claimRevision}:${data.etag}` : '';
+  const version = hasClaim && data?.etag?.trim() && reconciliation.claimRevision != null
+    ? `${dispatchAttemptId}:${reconciliation.claimRevision}:${data.etag}` : '';
   const needsIsolation = reconciliation?.senderSettled !== true;
   const checked = !!version && physicalVersion === version;
   const isolated = !!version && isolationVersion === version;
-  const ready = canRecover && checked && (!needsIsolation || isolated) && !submitting;
+  const ready = canRecover && checked && (!needsIsolation || isolated) && !submitting && !loadError;
   const canMarkFinished = !!claimJobId && reconciliation?.canMarkFinished === true;
 
+  const checkAgain = () => {
+    setLastPrinter({ id: printerId, name });
+    setPhysicalVersion('');
+    setIsolationVersion('');
+    setOpenNonce(generateUUID());
+    void queryClient.invalidateQueries({ queryKey: ['queue-jobs'] });
+    void queryClient.invalidateQueries({ queryKey: ['auto-dispatch'] });
+  };
+
   const handleRelease = async (finished: boolean) => {
-    if (!ready || !reconciliation?.dispatchAttemptId || reconciliation.claimRevision == null || !data ||
+    if (actionLock.current || !ready || !reconciliation?.dispatchAttemptId || reconciliation.claimRevision == null || !data ||
         (finished && !canMarkFinished)) return;
+    actionLock.current = true;
     setPendingAction(finished ? 'finish' : 'release');
     setError(null);
+    const wait = manualStartDeadline();
+    const { dispatchAttemptId: attempt, claimRevision } = reconciliation;
+    let released = false;
     try {
-      await apiClient.recoverDispatchClaim(printerId, data.etag, idempotencyKey, {
-        dispatchAttemptId: reconciliation.dispatchAttemptId,
-        claimRevision: reconciliation.claimRevision,
+      await wait(() => apiClient.recoverDispatchClaim(printerId, data.etag, idempotencyKey, {
+        dispatchAttemptId: attempt,
+        claimRevision,
         physicalCheckConfirmed: true,
         senderIsolationConfirmed: needsIsolation && isolated,
         ...(finished && { completedPrintConfirmed: true }),
-      });
-    } catch (err) {
-      setError(recoveryFailureMessage(err, name));
-      setPhysicalVersion('');
-      setIsolationVersion('');
-      setIdempotencyKey(generateUUID());
-      await queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
-      setPendingAction(null);
-      return;
-    }
-
-    try {
+      }));
+      released = true;
       if (finished) {
         toast.success(`One copy marked finished on ${name}. Check the bed before another start.`);
       } else if (claimJobId) {
-        const job = await apiClient.getQueueJob(claimJobId);
-        if (job.id !== claimJobId || !job.rowVersion || job.status !== 'Queued' ||
-            job.blockedReasonCode !== 'OperatorRecoveryRequired') {
-          throw new Error('The recovered job changed. Review it in the queue.');
+        const job = await wait(() => apiClient.getQueueJob(claimJobId));
+        const rowVersion = job.rowVersion;
+        if (job.id !== claimJobId || !rowVersion || job.status !== 'Queued' ||
+            job.blockedReasonCode !== 'OperatorRecoveryRequired' || job.assignedPrinterId !== printerId ||
+            job.dispatchResult?.attemptId !== attempt || job.dispatchResult.outcome !== 'OperatorRecovered') {
+          toast.error(`Released ${name}, but the recovered job changed. Review it in the queue.`);
+        } else {
+          await wait(() => apiClient.cancelPrintQueueJob(claimJobId, rowVersion));
+          toast.success(`Released ${name} and cancelled the job`);
         }
-        await apiClient.cancelPrintQueueJob(claimJobId, job.rowVersion);
-        toast.success(`Released ${name} and cancelled the job`);
       } else {
         toast.success(`Released ${name}`);
       }
     } catch (err) {
+      if (needsStartCheck(err)) {
+        checkAgain();
+        return;
+      }
+      if (!released) {
+        setError(recoveryFailureMessage(err, name));
+        setPhysicalVersion('');
+        setIsolationVersion('');
+        setIdempotencyKey(generateUUID());
+        return;
+      }
       toast.error(`Released ${name}, but failed to cancel the job: ${mutationErrorMessage(err, 'Unknown error')}`);
     } finally {
-      await queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
+      void queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
+      actionLock.current = false;
       setPendingAction(null);
-      onReleased?.();
-      onClose();
+      if (released) onReleased?.();
     }
+    onClose();
   };
 
   const title = blockedJobName ? `Resolve the previous print on ${name}` :
@@ -175,17 +197,9 @@ export function DispatchRecoveryDialog({
   );
 
   let body: ReactNode;
-  if (isPending && !loadError) {
-    body = <Spinner size="md" role="img" aria-label={`Loading ${name}'s status`} />;
-  } else if (loadError || !reconciliation) {
-    body = (
-      <Alert variant="error">
-        {mutationErrorMessage(loadError, `Failed to load ${name}'s status`)}{' '}
-        <Button variant="link" size="sm" onClick={() => void refetch()}>
-          Retry
-        </Button>
-      </Alert>
-    );
+  if (isPending || loadError || !reconciliation || reconciliation.printerId !== printerId ||
+      typeof reconciliation.hasIndeterminateClaim !== 'boolean' || (hasClaim && canRecover && !version)) {
+    body = <StartCheckStatus printerName={name} failed={!isPending || !!loadError} onCheck={checkAgain} />;
   } else if (!hasClaim) {
     body = <p className="text-sm text-pf-text-secondary">{name} is no longer waiting on this print.</p>;
   } else if (!canRecover) {

@@ -56,7 +56,7 @@ only when both modes are supported. Secondary metadata, probe health, preview
 failure status, and fallback details are available in tooltips rather than text
 chips. An unavailable preview retains one short placeholder. Stream-only cameras
 do not gain an invented snapshot endpoint.
-✅ **Job Queue Management** - Monitor and control print jobs across all printers  
+✅ **Job Queue Management** - Monitor jobs and [check an unconfirmed start](./docs/JOB_QUEUE_ARCHITECTURE.md#checking-a-manual-start) without resending the print.
 ✅ **Shadow Bed-Clear Evaluation** - Per-printer camera references and independently
 labeled false-clear metrics; human readiness remains the dispatch gate.
 See [camera bed-clear evidence](./docs/AUTO_DISPATCH.md#camera-bed-clear-evidence-shadow-only).

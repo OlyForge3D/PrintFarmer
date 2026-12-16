@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -70,7 +70,9 @@ describe('DispatchRecoveryDialog', () => {
     vi.clearAllMocks();
     apiMock.getDispatchReconciliation.mockResolvedValue({ reconciliation: reconciliation(), etag: '"rev-7"' });
     apiMock.recoverDispatchClaim.mockResolvedValue(undefined);
-    apiMock.getQueueJob.mockResolvedValue({ id: JOB_ID, rowVersion: 'row-1', status: 'Queued', blockedReasonCode: 'OperatorRecoveryRequired' });
+    apiMock.getQueueJob.mockResolvedValue({ id: JOB_ID, assignedPrinterId: PRINTER_ID, rowVersion: 'row-1',
+      status: 'Queued', blockedReasonCode: 'OperatorRecoveryRequired',
+      dispatchResult: { attemptId: ATTEMPT_ID, outcome: 'OperatorRecovered' } });
     apiMock.cancelPrintQueueJob.mockResolvedValue(undefined);
   });
 
@@ -150,6 +152,41 @@ describe('DispatchRecoveryDialog', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onReleased).toHaveBeenCalled();
     expect(toastMock.success).toHaveBeenCalled();
+  });
+
+  it('does not cancel a replacement recovery of the same job', async () => {
+    apiMock.getQueueJob.mockResolvedValue({ id: JOB_ID, assignedPrinterId: PRINTER_ID, rowVersion: 'row-2',
+      status: 'Queued', blockedReasonCode: 'OperatorRecoveryRequired',
+      dispatchResult: { attemptId: 'replacement', outcome: 'OperatorRecovered' } });
+    const { onReleased } = renderDialog();
+    fireEvent.click(await screen.findByLabelText(CHECKBOX_LABEL));
+    fireEvent.click(screen.getByRole('button', { name: 'Release printer and cancel job' }));
+    await waitFor(() => expect(onReleased).toHaveBeenCalledOnce());
+    expect(apiMock.cancelPrintQueueJob).not.toHaveBeenCalled();
+    expect(toastMock.error).toHaveBeenCalled();
+  });
+
+  it('bounds the entire Resolve action and never cancels after a late release', async () => {
+    let complete!: () => void;
+    apiMock.recoverDispatchClaim.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve; }));
+    renderDialog();
+    fireEvent.click(await screen.findByLabelText(CHECKBOX_LABEL));
+    vi.useFakeTimers();
+    try {
+      apiMock.getDispatchReconciliation.mockReturnValue(new Promise(() => {}));
+      fireEvent.click(screen.getByRole('button', { name: 'Release printer and cancel job' }));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(screen.getByRole('button', { name: 'Keep waiting' })).toBeEnabled();
+      expect(screen.getByText('Checking Voron 2.4…')).toBeInTheDocument();
+      await act(async () => complete());
+      await act(() => vi.advanceTimersByTimeAsync(10_010));
+      fireEvent.click(screen.getByRole('button', { name: /Check again/ }));
+      expect(apiMock.recoverDispatchClaim).toHaveBeenCalledTimes(1);
+      expect(apiMock.cancelPrintQueueJob).not.toHaveBeenCalled();
+      expect(toastMock.success).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('ignores a fresh cached snapshot and reads the current claim when opened', async () => {

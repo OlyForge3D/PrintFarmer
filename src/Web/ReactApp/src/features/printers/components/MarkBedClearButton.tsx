@@ -10,6 +10,7 @@ import {
 } from '@/features/printers/hooks/useAutoDispatch';
 import { useQueueSummaryFromFleet } from '@/features/printers/hooks/useQueueSummariesFleet';
 import { requiresBedClearConfirmation } from '@/common/utils/printerStateDisplay';
+import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 
 interface MarkBedClearButtonProps {
   printerId: string;
@@ -51,11 +52,14 @@ export function MarkBedClearButton({
     return null;
   }
 
+  const check = markBedClear.checks?.[printerId];
+  if (check) return <StartCheckStatus printerName={printerName} {...check} />;
+
   const isConfirmed = bedClear?.confirmed ?? false;
   const label = isConfirmed ? 'Bed marked clear' : 'Mark bed clear';
 
   const handleConfirm = () => {
-    markBedClear.mutate(printerId, {
+    markBedClear.mutate({ printerId }, {
       onSettled: () => setIsConfirmOpen(false),
     });
   };

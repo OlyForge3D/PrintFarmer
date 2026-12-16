@@ -15,6 +15,7 @@ import {
 import type { AutoDispatchDetailedStatus } from '@/types/api';
 import clsx from 'clsx';
 import { FilamentOverrideModal } from '@/features/printers/components/FilamentOverrideModal';
+import { StartCheckStatus, type StartCheckState } from '@/features/queue/components/StartCheckStatus';
 import { useAdminHubParent } from '@/features/admin/utils/adminHubParentState';
 
 /* ── Inline keyframe styles (injected once) ──────────────────────────── */
@@ -383,6 +384,7 @@ export function AutoDispatchDashboardPage() {
                   index={idx}
                   onToggle={handlePrinterToggle}
                   onMarkReady={handleMarkReady}
+                  check={readyFlow.checks?.[printer.printerId]}
                   onSkip={handleSkip}
                   onCancel={handleCancel}
                   onPreClear={handlePreClear}
@@ -485,6 +487,7 @@ interface PrinterStatusCardProps {
   index: number;
   onToggle: (printerId: string) => void;
   onMarkReady: (printerId: string) => void;
+  check?: StartCheckState;
   onSkip: (printerId: string) => void;
   onCancel: (printerId: string) => void;
   onPreClear: (printerId: string) => void;
@@ -496,6 +499,7 @@ function PrinterStatusCard({
   index,
   onToggle,
   onMarkReady,
+  check,
   onSkip,
   onCancel,
   onPreClear,
@@ -678,7 +682,8 @@ function PrinterStatusCard({
             Pre-Clear Bed
           </Button>
         )}
-        {isPendingReady && !isPrinting && (
+        {check && isPendingReady && !isPrinting && <StartCheckStatus printerName={printer.printerName} {...check} />}
+        {!check && isPendingReady && !isPrinting && (
           <Button
             variant="success"
             size="sm"

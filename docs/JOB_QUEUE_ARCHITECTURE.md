@@ -206,6 +206,26 @@ square for Abort. Abort stops the current print attempt but keeps the job in
 the queue; the red circled-X Cancel removes it. These actions retain their
 text labels in List and Cards.
 
+### Checking a manual start
+
+The web app waits up to ten seconds **per action** for bed clearance, Start
+or Resolve. This limits the browser wait, not the upload. **Checking**
+followed by the printer name means the app is reading saved state. If the
+read fails, **Check again** only reads; it never repeats a command. A
+timeout alone doesn't mean a print started or failed. Abort and Cancel
+remain available for active jobs.
+
+On reload the queue uses the latest `job.dispatchResult` and the
+`hasPendingBedClear` hint on each queue entry. `GET /api/job-queue/{id}`
+checks the exact job, current command validity and latest dispatch attempt.
+An in-progress attempt stays pending. Only an unknown start requiring
+reconciliation offers **Resolve**. Check the printer in person before
+releasing it or marking a copy finished. If the saved row is still queued
+and no command is pending, starting it requires another explicit action
+against the reviewed revision.
+
+### Reordering jobs
+
 The React active-queue dashboard offers Move up/Move down buttons and native
 pointer drag in table, list, and card views. Reordering is available only to
 users with `Queue.Write` while the dashboard shows the unfiltered priority

@@ -6,6 +6,7 @@ import { requiresBedClearConfirmation } from '@/common/utils/printerStateDisplay
 import { toast } from 'sonner';
 import type { AutoDispatchStatus } from '@/types/api';
 import { FilamentOverrideModal } from '@/features/printers/components/FilamentOverrideModal';
+import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 
 interface BedClearBannerProps {
   printerId: string;
@@ -28,6 +29,7 @@ export function BedClearBanner({
   const cancelAutoDispatch = useCancelAutoDispatch();
 
   const readyFlow = useBedClearReadyFlow(printerId);
+  const check = readyFlow.checks?.[printerId];
 
   if (!requiresBedClearConfirmation(autoDispatchStatus, printerState)) return null;
 
@@ -81,16 +83,16 @@ export function BedClearBanner({
         role="alert"
         aria-label="Bed clear confirmation required"
       >
-        <p className="text-xs font-medium text-pf-warning mb-0.5">
+        {check ? <StartCheckStatus printerName={printerName} {...check} /> : <p className="text-xs font-medium text-pf-warning mb-0.5">
           Confirm bed is clear before the next print
-        </p>
+        </p>}
         {autoDispatchStatus.queueDepth > 0 && (
           <p className="text-[10px] text-pf-text-secondary mb-2">
             {autoDispatchStatus.queueDepth} job{autoDispatchStatus.queueDepth !== 1 ? 's' : ''} queued
           </p>
         )}
         <div className="flex gap-2">
-          <Button
+          {!check && <Button
             variant="success"
             size="sm"
             onClick={handleConfirm}
@@ -100,7 +102,7 @@ export function BedClearBanner({
             aria-label={`Confirm bed clear for ${printerName}`}
             title={canConfirmBedClear ? 'Confirm bed is clear' : 'Bed-clear acknowledgement and start permissions required'}
             className="flex-1 h-9 p-0!"
-          />
+          />}
           {showAutoDispatchActions && (
             <>
               <Button

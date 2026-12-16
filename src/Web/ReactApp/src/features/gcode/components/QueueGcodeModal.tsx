@@ -1,7 +1,9 @@
-import React, { use, Suspense, useState, useMemo, useEffect } from 'react';
+import React, { use, Suspense, useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { Button, Checkbox, Select, Spinner } from '@/common/components/ui';
 import { Modal } from '@/common/components/modals/Modal';
-import { apiClient } from '@/services/api';
+import { apiClient, type QueueJobRevisions } from '@/services/api';
+import { manualStartDeadline, needsStartCheck, startPrinterName } from '@/services/api/manualStart';
+import { ManualStartCheck } from '@/features/queue/components/ManualStartCheck';
 import { printJobQueueService, EnqueuePrintJobRequest } from '@/services/printJobQueueService';
 import { ToolheadSpoolPicker } from '@/features/printers/components/ToolheadSpoolPicker';
 import { usePrinterDetails } from '@/common/hooks/useApi';
@@ -59,7 +61,8 @@ function QueueGcodeModalInner({ file, printerPromise, isOpen, onClose }: {
   const requiredModel = file.extractedPrinterModel || file.extractedPrinterModelName;
   
   return (
-    <QueueGcodeModalContent 
+    <QueueGcodeModalContent
+      key={file.id}
       file={file}
       printers={printers}
       requiredModel={requiredModel || undefined}
@@ -74,6 +77,9 @@ function QueueGcodeModalInner({ file, printerPromise, isOpen, onClose }: {
  */
 type SuccessState = {
   jobId: string;
+  printerId?: string;
+  checking?: boolean;
+  attemptId?: string | null;
   reviewedRowVersion?: string | null;
   printerName: string;
   isStarting: boolean;
@@ -98,7 +104,9 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   const [startNowLoading, setStartNowLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successState, setSuccessState] = useState<SuccessState | null>(null);
-  const [recovery, setRecovery] = useState<DispatchReconciliationRequiredError | null>(null);
+  const [recovery, setRecovery] = useState<Pick<DispatchReconciliationRequiredError,
+    'printerId' | 'printerName' | 'jobId' | 'dispatchAttemptId'> | null>(null);
+  const startLock = useRef(false);
 
   // Override state: allows user to bypass model matching and see all printers
   const [overrideModelFilter, setOverrideModelFilter] = useState(false);
@@ -207,6 +215,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       // Show success state instead of closing
       setSuccessState({
         jobId: result.id,
+        printerId: result.assignedPrinterId,
         reviewedRowVersion: result.rowVersion,
         printerName: result.assignedPrinterName || 'Unknown Printer',
         isStarting: false,
@@ -218,24 +227,32 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
     }
   };
 
-  const executeReviewedDispatch = async (
-    jobId: string,
-    reviewedRowVersion: string
-  ) => {
-    const result = await apiClient.dispatchPrintQueueJob(
-      jobId,
-      reviewedRowVersion
-    );
-    if (result.kind === 'accepted') return true;
-    if (result.kind === 'conflict' && result.recovery) {
-      setRecovery(result.recovery);
-      return false;
+  const dispatchReviewedJob = async (target: SuccessState) => {
+    const { jobId, reviewedRowVersion } = target;
+    if (!reviewedRowVersion) {
+      throw new Error('This job has no reviewed revision. Refresh and review it before starting.');
     }
-    if (result.kind === 'reconciliation') {
-      throw new Error(
-        result.dispatch.errorDetail ??
-          'The printer start requires reconciliation. Review queue status before retrying.'
-      );
+    let result;
+    try {
+      result = await manualStartDeadline()(() => apiClient.dispatchPrintQueueJob(jobId, reviewedRowVersion));
+    } catch (err) {
+      if (!needsStartCheck(err)) throw err;
+      setSuccessState({ ...target, isStarting: false, checking: true });
+      return;
+    }
+    if (result.kind === 'accepted') {
+      setSuccessState({ ...target, isStarting: false, isStarted: true });
+      return;
+    }
+    if (result.kind === 'conflict' && result.recovery) {
+      setSuccessState({ ...target, isStarting: false });
+      setRecovery(result.recovery);
+      return;
+    }
+    if (result.kind === 'reconciliation' ||
+        (result.kind === 'unavailable' && result.errorCode === 'dispatch_outcome_unavailable')) {
+      setSuccessState({ ...target, isStarting: false, checking: true, attemptId: result.job?.dispatchResult?.attemptId });
+      return;
     }
     if (!('errorCode' in result)) {
       throw new Error('Dispatch returned an unexpected outcome.');
@@ -249,29 +266,22 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
     );
   };
 
-  /** Dispatch a reviewed job. Spool and material state never block a start (issue #3947). */
-  const dispatchReviewedJob = async (
-    jobId: string,
-    printerName: string,
-    reviewedRowVersion?: string | null
-  ) => {
-    if (!reviewedRowVersion) {
-      throw new Error(
-        'This job has no reviewed revision. Refresh and review it before starting.'
-      );
-    }
-
-    const started = await executeReviewedDispatch(jobId, reviewedRowVersion);
-    setSuccessState({
-      jobId,
-      reviewedRowVersion,
-      printerName,
-      isStarting: false,
-      isStarted: started,
+  const handleSaved = useCallback((job: QueueJobRevisions) => {
+    setSuccessState(current => {
+      if (!current || current.jobId !== job.id) return current;
+      const started = job.dispatchResult?.outcome === 'Accepted' && (job.status === 'Printing' || job.status === 'Paused');
+      if (job.status === 'Queued' && job.rowVersion === current.reviewedRowVersion &&
+          !job.dispatchResult && job.hasPendingBedClear === false) {
+        return { ...current, checking: false };
+      }
+      return { ...current, checking: false, isStarted: started, reviewedRowVersion: null,
+        startError: started ? undefined : 'Review this job in the queue.' };
     });
-  };
+  }, []);
 
   const handleQueueAndStart = async () => {
+    if (startLock.current) return;
+    startLock.current = true;
     setStartNowLoading(true);
     setError(null);
     let queuedState: SuccessState | null = null;
@@ -281,6 +291,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       const printerName = result.assignedPrinterName || 'Unknown Printer';
       queuedState = {
         jobId: result.id,
+        printerId: result.assignedPrinterId,
         reviewedRowVersion: result.rowVersion,
         printerName,
         isStarting: true,
@@ -288,7 +299,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       };
       setSuccessState(queuedState);
 
-      await dispatchReviewedJob(result.id, printerName, result.rowVersion);
+      await dispatchReviewedJob(queuedState);
       setStartNowLoading(false);
     } catch (err) {
       setStartNowLoading(false);
@@ -302,25 +313,26 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       } else {
         setError(err instanceof Error ? err.message : 'Failed to queue and start job');
       }
+    } finally {
+      startLock.current = false;
     }
   };
 
   const handleStartNow = async () => {
-    if (!successState) return;
+    if (!successState || startLock.current || successState.checking) return;
+    startLock.current = true;
 
     setSuccessState({ ...successState, isStarting: true, startError: undefined });
     try {
-      await dispatchReviewedJob(
-        successState.jobId,
-        successState.printerName,
-        successState.reviewedRowVersion
-      );
+      await dispatchReviewedJob({ ...successState, startError: undefined });
     } catch (err) {
       setSuccessState({
         ...successState,
         isStarting: false,
         startError: err instanceof Error ? err.message : 'Failed to start print'
       });
+    } finally {
+      startLock.current = false;
     }
   };
 
@@ -359,7 +371,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
         title={successState.isStarted ? "Print Started!" : "Job Queued Successfully!"}
         footer={
           <div className="flex gap-2 justify-end">
-            {!successState.isStarted && (
+            {!successState.isStarted && !successState.checking && successState.reviewedRowVersion && (
               <Button 
                 variant="primary" 
                 onClick={handleStartNow}
@@ -395,14 +407,27 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
             </div>
             <div className="text-pf-text-secondary flex items-center justify-center gap-2">
               <PrinterIcon className="w-4 h-4" />
-              {successState.printerName}
+              {startPrinterName(successState.printerName)}
             </div>
-            {successState.isStarted ? (
+            {successState.checking ? (
+              <ManualStartCheck
+                key={successState.jobId}
+                jobId={successState.jobId}
+                printerId={successState.printerId}
+                printerName={successState.printerName}
+                reviewedVersion={successState.reviewedRowVersion}
+                attemptId={successState.attemptId}
+                onSettled={handleSaved}
+                onResolve={(printerId, dispatchAttemptId) => setRecovery({
+                  printerId, dispatchAttemptId, jobId: successState.jobId, printerName: successState.printerName,
+                })}
+              />
+            ) : successState.isStarted ? (
               <div className="text-pf-success font-medium flex items-center justify-center gap-2 mt-4">
                 <CheckCircleIcon className="w-5 h-5" />
                 Print job dispatched to printer
               </div>
-            ) : (
+            ) : !successState.reviewedRowVersion && successState.startError ? null : (
               <div className="text-pf-text-tertiary flex items-center justify-center gap-2 mt-4">
                 <ClockIcon className="w-4 h-4" />
                 Waiting in queue

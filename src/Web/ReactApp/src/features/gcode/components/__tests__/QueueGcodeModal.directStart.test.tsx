@@ -7,6 +7,7 @@ import type { GcodeFile } from '@/types/api';
 const { api, enqueue } = vi.hoisted(() => ({
   api: {
     getQueueOverview: vi.fn(),
+    getQueueJob: vi.fn(),
     getFilaments: vi.fn(),
     dispatchPrintQueueJob: vi.fn(),
     getPrinter: vi.fn(),
@@ -76,6 +77,31 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
     expect(api.getPrinter).not.toHaveBeenCalled();
     expect(screen.queryByText(/No Spool Loaded|Material Mismatch/i)).not.toBeInTheDocument();
     expect(await screen.findByText('Print job dispatched to printer')).toBeInTheDocument();
+  });
+
+  it('checks only the queued job after a lost response and ignores late success', async () => {
+    let finish!: (value: unknown) => void;
+    api.dispatchPrintQueueJob.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    api.getQueueJob.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
+      id: 'job-1', assignedPrinterId: 'printer-1', status: 'Printing', rowVersion: 'rv-2',
+      dispatchResult: { attemptId: 'first', outcome: 'Accepted' },
+    });
+    await act(async () => { render(<QueueGcodeModal file={file} isOpen onClose={vi.fn()} />); });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await act(async () => finish({ kind: 'accepted' }));
+      expect(screen.queryByText('Print job dispatched to printer')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Start Print Now/ })).toBeNull();
+      await act(async () => fireEvent.click(screen.getByLabelText('Check again for Printer 1')));
+      expect(screen.getByText('Print job dispatched to printer')).toBeInTheDocument();
+      expect(api.getQueueJob.mock.calls).toEqual([['job-1'], ['job-1']]);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(api.dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('recovers the blocking copy without enqueueing or dispatching the new print again', async () => {

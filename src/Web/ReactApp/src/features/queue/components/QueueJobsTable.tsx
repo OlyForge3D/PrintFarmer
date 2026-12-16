@@ -22,6 +22,7 @@ import { QueueJobActionButton, type IsJobControlPending } from "@/features/queue
 import type { QueueReorderInteractions } from "@/features/queue/components/QueueJobReorderControls";
 import { getQueueMoveNeighbors } from "@/features/queue/utils/queueReordering";
 import type { QueueMoveNeighbors } from "@/features/queue/utils/queueReordering";
+import type { RenderStartCheck } from "@/features/queue/components/ManualStartCheck";
 
 /**
  * Job counts at or under this threshold render every row directly. Above it,
@@ -112,9 +113,10 @@ function DetailChip({ icon, label, children }: { icon: React.ReactNode; label: s
 
 interface QueueJobRowGroupProps extends QueueReorderInteractions {
   jobWrapper: QueuedPrintJobWithFileMetaDto;
+  renderStartCheck?: RenderStartCheck;
   isLastJob: boolean;
   coverageByPrinterId: ReadonlyMap<string, PrinterFilamentCoverage>;
-  dispatchingJobId?: string | null;
+  dispatchingJobIds?: ReadonlySet<string>;
   isJobControlPending?: IsJobControlPending;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   printProgressByPrinterId?: Record<string, number>;
@@ -149,9 +151,10 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
   function QueueJobRowGroup(
     {
       jobWrapper,
+      renderStartCheck,
       isLastJob,
       coverageByPrinterId,
-      dispatchingJobId = null,
+      dispatchingJobIds,
       isJobControlPending,
       dispatchUploadProgressByJobId,
       printProgressByPrinterId,
@@ -252,9 +255,10 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
     const deadlineState = getDeadlineState(deadlineAtUtc, status);
     const deadlineDisplay = formatDateTime(deadlineAtUtc);
     const dispatchProgress = dispatchUploadProgressByJobId?.[jobId];
-    const canStart = (status === "Queued" || status === "Assigned") && Boolean(jobWrapper.assignedPrinter);
+    const startCheck = renderStartCheck?.(jobWrapper);
+    const canStart = !startCheck && (status === "Queued" || status === "Assigned") && Boolean(jobWrapper.assignedPrinter);
     const dispatchProgressText = (() => {
-      if (!canStart || dispatchingJobId !== jobId) return undefined;
+      if (!canStart || !dispatchingJobIds?.has(jobId)) return undefined;
       if (!dispatchProgress || dispatchProgress.isCompleted) {
         if (dispatchProgress?.isFailed) return "Failed";
         return "Starting...";
@@ -524,6 +528,11 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
         >
           <td aria-hidden="true" />
           <td colSpan={dispatchProgressText ? 6 : 7} className="px-2 pr-4 pb-2.5 pt-0.5">
+            {startCheck && (
+              <div className="sticky left-3 w-fit max-w-[calc(100vw-7rem)] whitespace-normal [overflow-wrap:anywhere]">
+                {startCheck}
+              </div>
+            )}
             <div className="flex items-center gap-x-4 gap-y-1 flex-wrap">
               {projectName && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium bg-pf-accent/10 text-pf-accent border border-pf-accent/20">
@@ -642,7 +651,8 @@ function QueueJobsTableFrame({ containerRef, ariaRowCount, onFocusCapture, onBlu
 type QueueJobsRowSharedProps = Pick<
   QueueJobRowGroupProps,
   | "coverageByPrinterId"
-  | "dispatchingJobId"
+  | "renderStartCheck"
+  | "dispatchingJobIds"
   | "isJobControlPending"
   | "dispatchUploadProgressByJobId"
   | "printProgressByPrinterId"
@@ -855,8 +865,9 @@ function VirtualizedQueueJobsTable({ jobs, ...rowProps }: QueueJobsTableVariantP
 
 export interface QueueJobsTableProps extends QueueReorderInteractions {
   jobs: QueuedPrintJobWithFileMetaDto[];
+  renderStartCheck?: RenderStartCheck;
   isLoading?: boolean;
-  dispatchingJobId?: string | null;
+  dispatchingJobIds?: ReadonlySet<string>;
   isJobControlPending?: IsJobControlPending;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   /** Live print progress (0-100) keyed by assigned printer id, from SignalR printer status. */
@@ -881,8 +892,9 @@ export interface QueueJobsTableProps extends QueueReorderInteractions {
  */
 export function QueueJobsTable({
   jobs,
+  renderStartCheck,
   isLoading = false,
-  dispatchingJobId = null,
+  dispatchingJobIds,
   isJobControlPending,
   dispatchUploadProgressByJobId,
   printProgressByPrinterId,
@@ -944,7 +956,8 @@ export function QueueJobsTable({
 
   const rowProps: QueueJobsRowSharedProps = {
     coverageByPrinterId,
-    dispatchingJobId,
+    renderStartCheck,
+    dispatchingJobIds,
     isJobControlPending,
     dispatchUploadProgressByJobId,
     printProgressByPrinterId,

@@ -17,6 +17,8 @@ vi.mock('@/services/api/autoDispatchApi', () => ({
   cancelAutoDispatch: vi.fn().mockResolvedValue(undefined),
   preClearAutoDispatchBed: vi.fn().mockResolvedValue({}),
   markPrinterBedClear: vi.fn().mockResolvedValue({}),
+  getPrinterBedClear: vi.fn(),
+  getPrinterDispatchStatus: vi.fn(),
   acknowledgeBedClearAndStart: vi.fn(),
 }));
 
@@ -86,6 +88,8 @@ import {
   cancelAutoDispatch,
   preClearAutoDispatchBed,
   markPrinterBedClear,
+  getPrinterBedClear,
+  getPrinterDispatchStatus,
   acknowledgeBedClearAndStart,
 } from '@/services/api/autoDispatchApi';
 import { toast } from 'sonner';
@@ -783,6 +787,41 @@ describe('BedClearBanner', () => {
     await waitFor(() => {
       expect(toast.info).toHaveBeenCalledWith('Auto-dispatch cancelled');
     });
+  });
+
+  it.each([true, false])('bounds the overlay wait and only reads on Check again (auto=%s)', async enabled => {
+    vi.useFakeTimers();
+    try {
+      const status = { ...baseStatus, enabled };
+      const read = enabled ? vi.mocked(getPrinterDispatchStatus) : vi.mocked(getPrinterBedClear);
+      const write = enabled ? vi.mocked(confirmAutoDispatchReady) : vi.mocked(markPrinterBedClear);
+      write.mockReturnValueOnce(new Promise<never>(() => {}));
+      read.mockReturnValueOnce(new Promise<never>(() => {}));
+      render(<BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={status} />,
+        { wrapper: createWrapper() });
+      const confirm = screen.getByLabelText('Confirm bed clear for MK4');
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      await act(() => vi.advanceTimersByTimeAsync(9999));
+      expect(read).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByRole('status')).toHaveTextContent('Checking MK4…');
+      expect(screen.queryByLabelText('Confirm bed clear for MK4')).toBeNull();
+      if (enabled) expect(screen.getByLabelText('Cancel auto-dispatch')).toBeEnabled();
+      await act(() => vi.advanceTimersByTimeAsync(10000));
+      expect(screen.getByText('Can’t confirm MK4.')).toBeInTheDocument();
+      if (enabled) vi.mocked(getPrinterDispatchStatus).mockResolvedValueOnce(status);
+      else vi.mocked(getPrinterBedClear).mockResolvedValueOnce({ printerId: 'printer-1', confirmed: false, dispatchInitiated: false });
+      await act(async () => fireEvent.click(screen.getByLabelText('Check again for MK4')));
+      expect(screen.getByLabelText('Confirm bed clear for MK4')).toBeEnabled();
+      expect(read.mock.calls).toEqual([['printer-1'], ['printer-1']]);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(acknowledgeBedClearAndStart).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows error toast on confirm failure', async () => {

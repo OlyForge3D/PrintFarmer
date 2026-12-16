@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- Web bed-clear, Start and Resolve actions return control after ten seconds.
+  Check again reads saved state without sending another print. The queue
+  restores Resolve after reload for an indeterminate start (#4144).
+
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without
   re-enabling a disabled camera. Concurrent camera edits no longer fail or
