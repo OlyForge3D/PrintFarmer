@@ -856,7 +856,8 @@ public class CameraService : ICameraService
     {
         // Infer intent before filtering removed links: [A,B] and [B,A] both become [B] if A disappeared.
         List<Guid> retained = shown.Intersect(submitted).ToList();
-        bool reordered = !submitted.Where(retained.Contains).SequenceEqual(retained);
+        bool reordered = representativePrinterId.HasValue
+            || !submitted.Where(retained.Contains).SequenceEqual(retained);
         int nextSlot = submitted.TakeWhile(p => !retained.Contains(p)).Count();
         if (reordered && nextSlot == 0 && submitted[0] != retained[0] && requested.Contains(submitted[0]))
         {

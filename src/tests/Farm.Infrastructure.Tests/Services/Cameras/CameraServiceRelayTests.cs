@@ -839,6 +839,81 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateAsync_RepresentativeIntentAfterConcurrentReorder_KeepsCorrectOrder(bool explicitRepresentative)
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer b = await AddPrinterAsync("voron");
+        Printer d = await AddPrinterAsync("snapmaker");
+        Printer untouchedPrinter = await AddPrinterAsync("bambu");
+        Camera untouched = await AddCameraAsync(RtspUrl, untouchedPrinter);
+        Camera camera = await AddCameraAsync(RtspUrl, a, b, d);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { PrinterIds = [d.Id, a.Id, b.Id] }, CancellationToken.None);
+
+        var untouchedLinksBefore = await _db.Set<CameraPrinter>().AsNoTracking()
+            .Where(link => link.CameraId == untouched.Id)
+            .OrderBy(link => link.SortOrder)
+            .Select(link => new { link.PrinterId, link.SortOrder, link.IsPrimary })
+            .ToListAsync();
+        Guid[] expected = explicitRepresentative ? [b.Id, d.Id] : [d.Id, b.Id];
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            PrinterIds = [b.Id, d.Id],
+            RepresentativePrinterId = explicitRepresentative ? b.Id : null
+        }, CancellationToken.None);
+
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        saved!.PrinterId.Should().Be(expected[0]);
+        saved.PrinterIds.Should().Equal(expected);
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(link => link.CameraId == camera.Id)
+            .OrderBy(link => link.SortOrder).Select(link => link.PrinterId).ToListAsync()).Should().Equal(expected);
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(link => link.CameraId == untouched.Id)
+            .OrderBy(link => link.SortOrder)
+            .Select(link => new { link.PrinterId, link.SortOrder, link.IsPrimary })
+            .ToListAsync()).Should().BeEquivalentTo(untouchedLinksBefore);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateAsync_ExplicitRepresentativeKeepsConcurrentInsertionFirstOnlyWhenRequested(bool explicitRepresentative)
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer b = await AddPrinterAsync("voron");
+        Printer c = await AddPrinterAsync("bambu");
+        Camera other = await AddCameraAsync(RtspUrl, c);
+        Camera camera = await AddCameraAsync(RtspUrl, a, b);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { PrinterIds = [c.Id, a.Id, b.Id] }, CancellationToken.None);
+
+        var otherLinksBefore = await _db.Set<CameraPrinter>().AsNoTracking()
+            .Where(link => link.CameraId == other.Id)
+            .OrderBy(link => link.SortOrder)
+            .Select(link => new { link.PrinterId, link.SortOrder, link.IsPrimary })
+            .ToListAsync();
+        Guid[] expected = explicitRepresentative ? [b.Id, c.Id] : [c.Id, b.Id];
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            PrinterIds = [b.Id],
+            RepresentativePrinterId = explicitRepresentative ? b.Id : null
+        }, CancellationToken.None);
+
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        saved!.PrinterId.Should().Be(expected[0]);
+        saved.PrinterIds.Should().Equal(expected);
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(link => link.CameraId == camera.Id)
+            .OrderBy(link => link.SortOrder).Select(link => link.PrinterId).ToListAsync()).Should().Equal(expected);
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(link => link.CameraId == other.Id)
+            .OrderBy(link => link.SortOrder)
+            .Select(link => new { link.PrinterId, link.SortOrder, link.IsPrimary })
+            .ToListAsync()).Should().BeEquivalentTo(otherLinksBefore);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
