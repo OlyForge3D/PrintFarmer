@@ -241,6 +241,13 @@ A confirmation workflow that ensures operators clear the print bed before the ne
 6. A `412` or `428` refreshes client state and requires a new confirmation
 7. The reviewed job is dispatched
 
+If the queue is empty when you confirm, a job added later (including a
+History rerun) waits for **Start**. The card keeps showing **Complete**
+without asking again while fresh, online telemetry still identifies the
+same uninterrupted completion. A new print, offline period, stale telemetry
+or state/file change invalidates that clearance. This does not grant
+auto-start permission or bypass other dispatch checks.
+
 ### 3. Auto-Print (Future Hardware Feature — Bed Clearing)
 **Status:** Not yet implemented. Planned for future releases.
 

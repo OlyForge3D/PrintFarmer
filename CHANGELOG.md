@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Keep the printer card from asking for bed clearance twice when a History
+  rerun is queued after confirmation. The rerun waits for Start (#4139).
+
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without
   re-enabling a disabled camera. Concurrent camera edits no longer fail or

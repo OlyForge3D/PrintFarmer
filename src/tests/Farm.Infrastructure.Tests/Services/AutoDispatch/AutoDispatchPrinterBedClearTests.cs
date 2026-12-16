@@ -101,6 +101,74 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetStatusAsync_QueuedAfterEmptyReady_HonorsClearanceWithoutAuthorizingStart(bool persistPending)
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        printer.DispatchState!.AutoDispatchState = AutoDispatchState.PendingReady;
+        PrintJob finished = AddQueuedJob(printer.Id);
+        finished.Status = PrintJobStatus.Completed;
+        finished.ActualStartTime = DateTime.UtcNow.AddHours(-1);
+        finished.ActualEndTime = DateTime.UtcNow.AddMinutes(-1);
+        await _db.SaveChangesAsync();
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        AutoDispatchService service = CreateService();
+        await service.MarkReadyAsync(printer.Id, printer.DispatchState.RowVersion!, false, Operator, null);
+
+        PrintJob later = AddQueuedJob(printer.Id);
+        await _db.SaveChangesAsync();
+        if (persistPending)
+        {
+            await service.TransitionToPendingReadyAsync(printer.Id);
+        }
+
+        _db.ChangeTracker.Clear();
+        AutoDispatchStatusDto detail = await service.GetStatusAsync(printer.Id);
+        AutoDispatchStatusDto fleet = (await service.GetAllStatusAsync()).Printers.Single();
+        foreach (AutoDispatchStatusDto status in new[] { detail, fleet })
+        {
+            status.NextJobId.Should().Be(later.Id);
+            status.State.Should().Be(nameof(AutoDispatchState.None));
+            status.IsReady.Should().BeFalse();
+            status.BedPreConfirmed.Should().BeFalse();
+            status.ReadyGateChecks.Single(check => check.Name == "Bed Clear Confirmed").Passed.Should().BeTrue();
+            status.AttentionMessage.Should().BeNull();
+        }
+
+        PrinterDispatchState stored = await _db.PrinterDispatchStates.SingleAsync();
+        stored.AutoDispatchState.Should().Be(persistPending ? AutoDispatchState.PendingReady : AutoDispatchState.None);
+        stored.BedPreConfirmed.Should().BeFalse();
+        (await _db.PrintJobs.SingleAsync(job => job.Id == later.Id)).Status.Should().Be(PrintJobStatus.Queued);
+        (await _db.BedClearEvaluations.SingleAsync()).ConfirmedAfterPrintJobId.Should().Be(finished.Id);
+
+        SetSnapshot(printer.Id, online: true, state: "Complete", epochStartedAtUtc: DateTime.UtcNow);
+        (await service.GetStatusAsync(printer.Id)).State.Should().Be(nameof(AutoDispatchState.PendingReady));
+        (await service.GetAllStatusAsync()).Printers.Single().ReadyGateChecks
+            .Single(check => check.Name == "Bed Clear Confirmed").Passed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetStatusAsync_NewerFinishedPrint_RequiresAnotherConfirmationEvenInSameEpoch()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        AutoDispatchService service = CreateService();
+        await service.MarkPrinterBedClearAsync(printer.Id, Operator);
+        PrintJob finished = AddQueuedJob(printer.Id);
+        finished.Status = PrintJobStatus.Completed;
+        finished.ActualStartTime = DateTime.UtcNow.AddMinutes(-1);
+        finished.ActualEndTime = DateTime.UtcNow;
+        AddQueuedJob(printer.Id);
+        await _db.SaveChangesAsync();
+
+        AutoDispatchStatusDto status = await service.GetStatusAsync(printer.Id);
+
+        status.State.Should().Be(nameof(AutoDispatchState.PendingReady));
+        status.ReadyGateChecks.Single(check => check.Name == "Bed Clear Confirmed").Passed.Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData(false, "Complete")]
     [InlineData(true, "Idle")]
     public async Task Mark_PrinterNotOnlineAndComplete_IsRejected(bool online, string state)
