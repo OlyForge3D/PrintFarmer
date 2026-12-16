@@ -782,9 +782,17 @@ export function PrintQueueDashboardPage() {
     };
   }, []);
 
-  const handleRerunJob = async (jobId: string, reviewedRowVersion: string | null) => {
+  const beginRerunReview = useCallback(() => rerunFailureSeq.current, []);
+
+  const handleRerunJob = async (
+    jobId: string,
+    reviewedRowVersion: string | null,
+    reviewMark?: number
+  ) => {
     if (!confirmRefreshedIntent([jobId], "rerun")) return;
-    const failuresBeforeStart = rerunFailureSeq.current;
+    // Failures recorded after the operator opened this rerun's dialog may have
+    // been hidden behind it, so they stay visible after this rerun succeeds.
+    const failuresBeforeReview = reviewMark ?? rerunFailureSeq.current;
     try {
       // History rows are terminal and absent from the active list; only the
       // revision of the row the operator confirmed may be sent.
@@ -793,12 +801,12 @@ export function PrintQueueDashboardPage() {
       }
       await apiClient.rerunPrintQueueJob(jobId, reviewedRowVersion);
       // History reruns of different jobs may overlap: a success clears the page
-      // error unless it shows another job's failure recorded while this rerun
-      // was in flight. Failures that finished before it started clear as usual.
+      // error unless it shows another job's failure recorded since this rerun
+      // was selected. Failures shown before then clear as usual.
       rerunFailures.current.delete(jobId);
       const concurrentFailures = new Set(
         [...rerunFailures.current.values()]
-          .filter((failure) => failure.seq > failuresBeforeStart)
+          .filter((failure) => failure.seq > failuresBeforeReview)
           .map((failure) => failure.message)
       );
       setError((current) =>
@@ -1025,6 +1033,7 @@ export function PrintQueueDashboardPage() {
           {/* Tab 3: History */}
           <Tabs.Panel id="history">
             <QueueHistoryTab
+              beginRerunReview={beginRerunReview}
               onRerun={handleRerunJob}
               onViewDetails={(jobId) => {
                 setSelectedJobId(jobId);

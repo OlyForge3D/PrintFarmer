@@ -36,6 +36,7 @@ export interface HistoryStats {
  * - Rerun completed jobs
  */
 export default function QueueHistoryTab({
+  beginRerunReview,
   onRerun,
   onViewDetails,
   dateFrom,
@@ -90,8 +91,14 @@ export default function QueueHistoryTab({
   
   // Modal: the revision is captured from the selected row so confirmation never
   // substitutes the active-queue value or a later, unseen History refresh.
-  const [rerunTarget, setRerunTarget] = useState<{ id: string; rowVersion: string | null } | null>(null);
+  const [rerunTarget, setRerunTarget] = useState<{
+    id: string;
+    rowVersion: string | null;
+    reviewMark?: number;
+  } | null>(null);
   const rerunsInFlight = useRef(new Set<string>());
+  const selectRerunTarget = (id: string, rowVersion: string | null) =>
+    setRerunTarget({ id, rowVersion, reviewMark: beginRerunReview?.() });
   
   // View mode (cards or table) - persisted to localStorage
   const STORAGE_KEY_VIEW_MODE = 'printfarmer-queue-history-viewmode';
@@ -280,7 +287,7 @@ export default function QueueHistoryTab({
 
     try {
       if (onRerun) {
-        await onRerun(submitted.id, submitted.rowVersion);
+        await onRerun(submitted.id, submitted.rowVersion, submitted.reviewMark);
       }
       // Close only the selection that was submitted, never a dialog opened since.
       setRerunTarget((current) => (current === submitted ? null : current));
@@ -344,10 +351,10 @@ export default function QueueHistoryTab({
           {viewMode === "table" ? (
             <HistoryJobTable
               jobs={filteredJobs}
-              onRerun={(jobId) => setRerunTarget({
-                id: jobId,
-                rowVersion: filteredJobs.find((job) => job.id === jobId)?.rowVersion ?? null,
-              })}
+              onRerun={(jobId) => selectRerunTarget(
+                jobId,
+                filteredJobs.find((job) => job.id === jobId)?.rowVersion ?? null
+              )}
               onViewDetails={onViewDetails}
               onHarvested={handleHarvested}
               onCloseAfterSuccess={loadHistory}
@@ -360,7 +367,7 @@ export default function QueueHistoryTab({
                 <HistoryJobCard
                   key={job.id}
                   job={job}
-                  onRerun={() => setRerunTarget({ id: job.id, rowVersion: job.rowVersion ?? null })}
+                  onRerun={() => selectRerunTarget(job.id, job.rowVersion ?? null)}
                   onViewDetails={onViewDetails}
                   onHarvested={handleHarvested}
                   onCloseAfterSuccess={loadHistory}
