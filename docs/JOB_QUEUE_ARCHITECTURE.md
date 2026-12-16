@@ -470,6 +470,21 @@ Acceptance is monotonic: notification, analytics, or other post-accept failures
 cannot turn an accepted physical print into `Unknown`. Persisted and client
 failure details are typed and redacted.
 
+Each reconciliation attempt shares one `BackendTimeouts:StatusPollTimeoutSeconds`
+budget (default 10 seconds) across status, history detail and all history pages.
+A timeout is inconclusive: the worker retains the claim, moves on to other
+printers and checks again on a later scan. It does not resend the start or
+change file transfer timeouts. The two-minute delay between scans is unchanged.
+Timed-out accepted ad-hoc claims rotate to the back of their 20-claim batch.
+Attempts skipped because a physical control is still outstanding do not rotate, so
+20 or more of them in one group can hold back the rest of that group until their
+controls are resolved.
+
+Attempts are still checked one at a time, and each result is saved before the next
+check. A scan covers at most 20 attempts in each of its five groups, so a scan where
+every printer stalls can take about 100 times the budget (about 17 minutes at the
+default) before the next scan.
+
 ### Indeterminate pre-start claim escape hatch (#2859)
 
 An indeterminate pre-start claim is the narrow state in which the dispatch claim

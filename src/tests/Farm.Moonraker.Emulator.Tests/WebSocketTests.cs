@@ -2,8 +2,11 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using Farm.Moonraker.Emulator.Domain;
 using FluentAssertions;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Moq;
 using Xunit;
 
 namespace Farm.Moonraker.Emulator.Tests;
@@ -299,6 +302,59 @@ public sealed class WebSocketTests : IClassFixture<ReadyPrinterFactory>
 
         // restore for other tests sharing this printer
         await ResetPrinterAsync();
+    }
+
+    [Theory]
+    [InlineData("scenario", "notify_klippy_shutdown")]
+    [InlineData("reset", "notify_status_update")]
+    public async Task PrinterControl_PeerDisposedDuringSend_NotifiesLiveSubscriber(string action, string expectedMethod)
+    {
+        using HttpClient client = _factory.CreateClient();
+        using HttpResponseMessage setup = await client.PostAsync(
+            "/__emulator/printer/scenario", TestRequests.Json("""{"scenario":"Printing"}"""));
+        setup.EnsureSuccessStatusCode();
+
+        using WebSocket live = await ConnectAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await SendAsync(live, """{"jsonrpc":"2.0","method":"printer.objects.subscribe","params":{"objects":{"print_stats":["state"]}},"id":1}""");
+        using JsonDocument baseline = await ReceiveAsync(live, timeout.Token);
+        baseline.RootElement.GetProperty("result").GetProperty("status").GetProperty("print_stats")
+            .GetProperty("state").GetString().Should().Be("printing");
+
+        // TestHost can still report Open after the peer disposes its receive buffer.
+        var stale = new Mock<WebSocket>(MockBehavior.Strict);
+        stale.SetupGet(socket => socket.State).Returns(WebSocketState.Open);
+        stale.Setup(socket => socket.SendAsync(It.IsAny<ArraySegment<byte>>(), WebSocketMessageType.Text, true, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new IOException("The remote end closed the connection.", new ObjectDisposedException("TestWebSocket")))
+            .Verifiable();
+        var subscription = new WsSubscription { Socket = stale.Object };
+        if (action == "reset")
+        {
+            subscription.Objects["print_stats"] = ["state"];
+        }
+
+        PrinterAggregate printer = _factory.Services.GetRequiredService<PrinterRegistry>().Printer;
+        Guid id = Guid.NewGuid();
+        printer.Connections[id] = subscription;
+        try
+        {
+            using HttpResponseMessage response = await client.PostAsync(
+                $"/__emulator/printer/{action}", action == "reset" ? null : TestRequests.Json("""{"scenario":"Shutdown"}"""));
+            response.EnsureSuccessStatusCode();
+            stale.Verify();
+            using JsonDocument notification = await ReceiveAsync(live, timeout.Token);
+            notification.RootElement.GetProperty("method").GetString().Should().Be(expectedMethod);
+            if (action == "reset")
+            {
+                notification.RootElement.GetProperty("params")[0].GetProperty("print_stats")
+                    .GetProperty("state").GetString().Should().Be("standby");
+            }
+        }
+        finally
+        {
+            printer.Connections.TryRemove(id, out _);
+            await ResetPrinterAsync();
+        }
     }
 
     [Fact]
