@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 @MainActor
 final class OperatorShellUITests: QueueUITestBase {
@@ -411,7 +412,12 @@ final class OperatorShellUITests: QueueUITestBase {
     }
 
     private func capture(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        // The app crop can discard half of a rotated screen before EXIF is applied.
+        let raw = XCUIScreen.main.screenshot().image
+        let upright = UIGraphicsImageRenderer(size: raw.size).image { _ in
+            raw.draw(in: CGRect(origin: .zero, size: raw.size))
+        }
+        let attachment = XCTAttachment(image: upright)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
