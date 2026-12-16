@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Modal } from '@/common/components/modals/Modal';
@@ -87,6 +87,9 @@ export function DispatchRecoveryDialog({
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  // This dialog's own release succeeded, so later reads can't make it uncertain again.
+  const [releaseConfirmed, setReleaseConfirmed] = useState(false);
+  const confirmQuestionId = useId();
   const keepJobRef = useRef<HTMLButtonElement>(null);
   const cancelJobRef = useRef<HTMLButtonElement>(null);
   const focusAfterConfirm = useRef<'keep' | 'cancel' | null>(null);
@@ -99,6 +102,7 @@ export function DispatchRecoveryDialog({
       setCheckCancellation(false);
       setConfirmCancel(null);
       setCancelError(null);
+      setReleaseConfirmed(false);
       setIdempotencyKey(generateUUID());
       setOpenNonce(generateUUID());
     } else {
@@ -223,6 +227,7 @@ export function DispatchRecoveryDialog({
     } catch (err) {
       if (needsStartCheck(err)) {
         setCheckCancellation(!finished && !!claimJobId);
+        setReleaseConfirmed(released);
         checkAgain();
         return;
       }
@@ -235,6 +240,7 @@ export function DispatchRecoveryDialog({
       }
       // Released, but the follow-up read or cancel failed: show what the queue holds now.
       setCheckCancellation(!finished && !!claimJobId);
+      setReleaseConfirmed(true);
       setCancelError(cancelFailureMessage(err));
       reread();
       return;
@@ -249,7 +255,7 @@ export function DispatchRecoveryDialog({
 
   // A verified cancellation is settled: nothing is pending, so don't ask to keep waiting.
   const resolved = verifyCancellation && cancelled;
-  const title = resolved || heldQueued ? `Released ${name}` : blockedJobName ? `Resolve the previous print on ${name}` :
+  const title = resolved || heldQueued || releaseConfirmed ? `Released ${name}` : blockedJobName ? `Resolve the previous print on ${name}` :
     `PrintFarmer can't confirm whether ${name} started this print.`;
   const pendingText = pendingAction === 'finish' ? 'Recording one finished copy…' :
     pendingAction === 'release' ? 'Releasing the printer…' :
@@ -259,7 +265,7 @@ export function DispatchRecoveryDialog({
     <div className="flex flex-wrap justify-end gap-2 [&_button]:min-h-11">
       <span className="sr-only" role="status">{pendingText}</span>
       <Button variant="secondary" onClick={onClose} disabled={submitting}>
-        {resolved ? 'Done' : heldQueued ? 'Close' : 'Keep waiting'}
+        {resolved ? 'Done' : heldQueued || releaseConfirmed ? 'Close' : 'Keep waiting'}
       </Button>
       {hasClaim && canRecover && canMarkFinished && (
         <Button variant="primary" onClick={() => void handleRelease(true)} disabled={!ready}>
@@ -279,18 +285,17 @@ export function DispatchRecoveryDialog({
   );
 
   let body: ReactNode;
-  if (isPending || loadError || !reconciliation || reconciliation.printerId !== printerId ||
-      typeof reconciliation.hasIndeterminateClaim !== 'boolean' || (hasClaim && canRecover && !version)) {
-    body = <StartCheckStatus printerName={name} failed={!isPending || !!loadError} onCheck={checkAgain} autoFocus />;
-  } else if (verifyCancellation && cancelled) {
+  if (verifyCancellation && cancelled) {
     body = <p role="status" className="text-sm text-pf-text-primary">Released {name} and cancelled the job.</p>;
   } else if (heldQueued) {
     body = (
       <div className="space-y-3 [&_button]:min-h-11">
         <p role="status" className="text-sm text-pf-text-primary">{name} released. Job still queued and on hold.</p>
         {confirming ? (
-          <div role="group" aria-label="Confirm cancel" className="space-y-2">
-            <p className="text-sm text-pf-text-primary">Cancel this job? It leaves the queue. Nothing is sent to {name}.</p>
+          <div role="group" aria-labelledby={confirmQuestionId} className="space-y-2">
+            <p id={confirmQuestionId} className="text-sm text-pf-text-primary">
+              Cancel this job? It leaves the queue. Nothing is sent to {name}.
+            </p>
             <div className="flex flex-wrap gap-2">
               <Button ref={keepJobRef} variant="secondary" disabled={submitting}
                 onClick={() => {
@@ -299,7 +304,12 @@ export function DispatchRecoveryDialog({
                 }}>
                 Keep job
               </Button>
-              <Button variant="danger" disabled={submitting} onClick={() => void cancelQueuedJob()}>
+              <Button variant="danger" disabled={submitting}
+                onClick={event => {
+                  // The rest of the double-click that opened this must not confirm it.
+                  if (event.detail > 1) return;
+                  void cancelQueuedJob();
+                }}>
                 {pendingAction === 'cancel' ? pendingText : 'Cancel queued job'}
               </Button>
             </div>
@@ -323,6 +333,22 @@ export function DispatchRecoveryDialog({
         {cancelError && <Alert variant="error">{cancelError}</Alert>}
       </div>
     );
+  } else if (releaseConfirmed) {
+    // Keep the refusal on screen across re-reads; only the job's state is uncertain.
+    body = (
+      <div className="space-y-3">
+        <p role="status" className="text-sm text-pf-text-primary">
+          {name} released.{cancelError && ' The job wasn’t cancelled. Review it in the queue.'}
+        </p>
+        {cancelError && <Alert variant="error">{cancelError}</Alert>}
+        <StartCheckStatus printerName={name} onCheck={reread} autoFocus
+          failed={!(verifyCancellation ? cancellation.isPending : isPending)}
+          checkingText="Checking the job…" failedText="Can’t confirm the job." />
+      </div>
+    );
+  } else if (isPending || loadError || !reconciliation || reconciliation.printerId !== printerId ||
+      typeof reconciliation.hasIndeterminateClaim !== 'boolean' || (hasClaim && canRecover && !version)) {
+    body = <StartCheckStatus printerName={name} failed={!isPending || !!loadError} onCheck={checkAgain} autoFocus />;
   } else if (verifyCancellation) {
     body = <StartCheckStatus printerName={name} failed={!cancellation.isPending} onCheck={checkAgain} autoFocus />;
   } else if (!hasClaim) {

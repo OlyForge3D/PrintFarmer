@@ -233,6 +233,7 @@ describe('DispatchRecoveryDialog', () => {
 
   describe('after a release that left the job on hold', () => {
     const HELD = 'Voron 2.4 released. Job still queued and on hold.';
+    const CONFIRM = { name: 'Cancel this job? It leaves the queue. Nothing is sent to Voron 2.4.' };
     const heldJob = (rowVersion = 'row-1') => ({ id: JOB_ID, assignedPrinterId: PRINTER_ID, rowVersion,
       status: 'Queued', blockedReasonCode: 'OperatorRecoveryRequired',
       dispatchResult: { attemptId: ATTEMPT_ID, outcome: 'OperatorRecovered' } });
@@ -260,17 +261,17 @@ describe('DispatchRecoveryDialog', () => {
       expect(apiMock.cancelPrintQueueJob).not.toHaveBeenCalled();
 
       await user.click(screen.getByRole('button', { name: 'Cancel queued job' }));
-      const confirm = screen.getByRole('group', { name: 'Confirm cancel' });
+      const confirm = screen.getByRole('group', CONFIRM);
       expect(confirm).toHaveTextContent('Cancel this job? It leaves the queue. Nothing is sent to Voron 2.4.');
       expect(within(confirm).getByRole('button', { name: 'Keep job' })).toHaveFocus();
       await user.click(within(confirm).getByRole('button', { name: 'Keep job' }));
-      expect(screen.queryByRole('group', { name: 'Confirm cancel' })).toBeNull();
+      expect(screen.queryByRole('group', CONFIRM)).toBeNull();
       expect(screen.getByRole('button', { name: 'Cancel queued job' })).toHaveFocus();
       expect(apiMock.cancelPrintQueueJob).not.toHaveBeenCalled();
 
       await user.click(screen.getByRole('button', { name: 'Cancel queued job' }));
       apiMock.getQueueJob.mockResolvedValueOnce({ ...heldJob('row-2'), status: 'Cancelled', blockedReasonCode: null });
-      await user.click(within(screen.getByRole('group', { name: 'Confirm cancel' }))
+      await user.click(within(screen.getByRole('group', CONFIRM))
         .getByRole('button', { name: 'Cancel queued job' }));
       expect(await screen.findByText('Released Voron 2.4 and cancelled the job.')).toBeInTheDocument();
       expect(apiMock.cancelPrintQueueJob).toHaveBeenCalledOnce();
@@ -286,11 +287,11 @@ describe('DispatchRecoveryDialog', () => {
       const user = userEvent.setup();
       await releaseWithoutResponse(queryClient);
       await user.click(await screen.findByRole('button', { name: 'Cancel queued job' }));
-      expect(screen.getByRole('group', { name: 'Confirm cancel' })).toBeInTheDocument();
+      expect(screen.getByRole('group', CONFIRM)).toBeInTheDocument();
 
       apiMock.getQueueJob.mockResolvedValue(heldJob('row-2'));
       await act(() => queryClient.refetchQueries({ queryKey: ['recovered-job'] }));
-      await waitFor(() => expect(screen.queryByRole('group', { name: 'Confirm cancel' })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('group', CONFIRM)).toBeNull());
       expect(apiMock.cancelPrintQueueJob).not.toHaveBeenCalled();
 
       await user.click(screen.getByRole('button', { name: 'Cancel queued job' }));
@@ -354,6 +355,55 @@ describe('DispatchRecoveryDialog', () => {
       expect(onReleased).toHaveBeenCalledOnce();
       expect(onClose).not.toHaveBeenCalled();
       expect(toastMock.error).not.toHaveBeenCalled();
+    });
+
+    it('does not confirm a cancel from the rest of the double-click that opened it', async () => {
+      await releaseWithoutResponse();
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel queued job' }), { detail: 1 });
+      const confirm = within(screen.getByRole('group', CONFIRM)).getByRole('button', { name: 'Cancel queued job' });
+      fireEvent.click(confirm, { detail: 2 });
+      expect(apiMock.cancelPrintQueueJob).not.toHaveBeenCalled();
+      fireEvent.click(confirm, { detail: 1 });
+      await waitFor(() => expect(apiMock.cancelPrintQueueJob).toHaveBeenCalledOnce());
+    });
+
+    it.each([
+      [412, 'The job changed after you reviewed it. Review it again before cancelling.', 'changed', true],
+      [409, 'Job is locked', 'changed', true],
+      [412, 'The job changed after you reviewed it. Review it again before cancelling.', 'unreadable', false],
+      [409, 'Job is locked', 'unreadable', false],
+    ])('keeps the release and a %s refusal visible when the job is then %s', async (status, message, _, readable) => {
+      apiMock.cancelPrintQueueJob.mockRejectedValueOnce({ statusCode: status, message: 'Job is locked' });
+      apiMock.getQueueJob.mockResolvedValueOnce(heldJob());
+      if (readable) apiMock.getQueueJob.mockResolvedValueOnce({ ...heldJob('row-2'), status: 'Printing' });
+      else apiMock.getQueueJob.mockRejectedValueOnce(new Error('offline'));
+      const user = userEvent.setup();
+      const { onClose } = renderDialog(undefined, ['queue:cancel']);
+      await user.click(await screen.findByLabelText(CHECKBOX_LABEL));
+      apiMock.getDispatchReconciliation.mockResolvedValue({
+        reconciliation: reconciliation({ hasIndeterminateClaim: false }), etag: '"rev-8"',
+      });
+      await user.click(screen.getByRole('button', { name: 'Release printer and cancel job' }));
+      expect(await screen.findByText('Can’t confirm the job.')).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'Released Voron 2.4' })).toBeInTheDocument();
+      expect(screen.getByText('Voron 2.4 released. The job wasn’t cancelled. Review it in the queue.'))
+        .toBeInTheDocument();
+      expect(screen.getByText(message)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Keep waiting' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Cancel queued job' })).toBeNull();
+
+      // Checking again re-reads the job but keeps the confirmed outcome.
+      apiMock.getQueueJob.mockRejectedValueOnce(new Error('offline'));
+      await user.click(screen.getByRole('button', { name: 'Check again for Voron 2.4' }));
+      await waitFor(() => expect(apiMock.getQueueJob).toHaveBeenCalledTimes(3));
+      expect(await screen.findByText('Can’t confirm the job.')).toBeInTheDocument();
+      expect(screen.getByText(message)).toBeInTheDocument();
+      expect(apiMock.cancelPrintQueueJob).toHaveBeenCalledOnce();
+      expect(apiMock.recoverDispatchClaim).toHaveBeenCalledOnce();
+      expect(toastMock.error).not.toHaveBeenCalled();
+      expect(toastMock.success).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
     });
   });
 
