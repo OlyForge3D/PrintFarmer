@@ -272,7 +272,7 @@ describe('EditCameraModal configuration', () => {
 
   it.each([
     [403, 'You do not have permission to change this camera.'],
-    [404, 'This camera no longer exists. Close this dialog and reload the camera list.'],
+    [404, 'This camera is no longer available. Close this dialog and reload the camera list.'],
     [503, 'The server could not save the camera. Try again in a moment.'],
   ])('gives a status-appropriate dialog-level message for HTTP %i', async (statusCode, expected) => {
     service.updateCamera.mockRejectedValue({ statusCode, data: { title: 'ignored server text' }, message: 'ignored server text' });

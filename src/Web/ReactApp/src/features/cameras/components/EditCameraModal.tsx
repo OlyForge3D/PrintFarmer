@@ -78,7 +78,7 @@ const relayUnavailableMessage = 'The go2rtc relay could not register this RTSP s
 function getSaveFailureMessage(err: unknown): string {
   const status = isApiError(err) ? err.statusCode : undefined;
   if (status === 403) return 'You do not have permission to change this camera.';
-  if (status === 404) return 'This camera no longer exists. Close this dialog and reload the camera list.';
+  if (status === 404) return 'This camera is no longer available. Close this dialog and reload the camera list.';
   if (status === 400 || status === 409 || status === 422) {
     return 'The camera could not be saved because some of its details are not valid. Check the printers and location, then try again.';
   }
