@@ -73,6 +73,13 @@ Before starting or replacing services, the deployment scripts run
 installation is not proof. A missing framework or failed probe stops startup.
 Use Docker Compose v2 and Python 3.8+ for checkout-based deployments. The
 standalone installer and its generated `printfarmer.sh` helper use `awk` instead.
+Registry deployments (`--use-registry`) and the manual
+`docker-compose.registry.yml` override need Docker Compose 2.19.0 or newer.
+Earlier releases do not apply the `build: !reset null` that removes the
+registry services' build definitions (2.18 applies it to only some services).
+A kept definition can build a service locally, or fail with an unclear build
+error, instead of using the registry image. `--use-registry` checks the merged
+configuration and stops before pulling when Compose kept a build definition.
 Older generated helpers do not gain this check automatically. Use the current
 `install.sh --upgrade` for those installations.
 
@@ -152,14 +159,18 @@ Consumers use the checked image, not a tag that could move afterwards:
   already written into the generated Compose file. The pinned tag is removed
   after the build.
 - The registry `--build-missing` preflight, used by
-  `deploy-docker.sh --use-registry`, `pfdev` and `runtime_preflight.ps1`,
-  pins upgraded tags in Compose build arguments the same way. It builds
-  rejected ones from the standard base.
+  `deploy-docker.sh --use-registry`, `pfdev deploy` and `pfdev redeploy`, and
+  `runtime_preflight.ps1`, pins upgraded tags in Compose build arguments the
+  same way. It builds rejected ones from the standard base. The builds that
+  `pfdev build` and `pfdev redeploy` run before it use Compose's own tags and
+  are not checked.
 - The export saves each verified base together with its pinned tag. It keeps
-  the archive only if Docker saved both names as one image, and loading
+  the archive only if Docker saved both names as one image and, where the
+  archive has an OCI `index.json`, as the same top-level image. Loading
   removes the pinned tag again.
 - An export removes this platform's archive of any upgraded base it skipped
   or failed to save, so a reused `--images-dir` does not ship an earlier one.
+  It fails if such an archive cannot be removed.
 - `--load-images` skips an upgraded Ubuntu, Node or nginx archive that is
   rejected or cannot be read, leaving the standard base in use.
 
@@ -168,8 +179,9 @@ checked image and is safe to remove.
 
 `NODE_TAG` may name an Alpine or Debian Node image. `NGINX_TAG` must name an
 Alpine nginx image, because the frontend runtime installs packages with apk.
-Deployment builds, `--prepare-offline` and the publisher refuse other nginx
-tags before building or pushing.
+Deployment builds, `--prepare-offline`, `--save-images`, the publisher and
+the registry `--build-missing` preflight (when it builds the frontend) refuse
+other nginx tags before building, exporting or pushing.
 
 The publisher publishes the ASP.NET base only after the same check, exits
 non-zero and lists every image it did not publish. For a failed registry

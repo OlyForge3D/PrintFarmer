@@ -660,6 +660,16 @@ _load_tar_images() {
     return 0
 }
 
+# Removes an archive this export did not produce, failing if it remains, so a
+# reused directory never ships one that was rejected or failed to save.
+remove_export_archive() {
+    rm -f -- "$1" 2> /dev/null || true
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        print_error "Cannot remove $1, left by an earlier export. Remove it before shipping or loading this directory."
+        return 1
+    fi
+}
+
 # Export saves each verified base with a tag pinned to its checked ID; the
 # intended tag remains after the pinned one is removed.
 remove_archive_pinned_tags() {
@@ -1770,6 +1780,7 @@ save_images_to_tar() {
     local target_dir="${1:-.}"
 
     print_header "💾 Exporting Images to TAR Files"
+    nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
 
     if [ ! -d "$target_dir" ]; then
         mkdir -p "$target_dir"
@@ -1819,7 +1830,7 @@ save_images_to_tar() {
         # reused directory ships and loads only what this export checked.
         if ! test_image_exists "$image"; then
             print_info "  Skipping $image (not built)"
-            rm -f "$tar_file"
+            remove_export_archive "$tar_file" || return 1
             continue
         fi
         if [[ "$image" == mcr.microsoft.com/dotnet/aspnet:* ]]; then
@@ -1833,12 +1844,12 @@ save_images_to_tar() {
             ubuntu:*-upgraded|node:*-upgraded|nginx:*-upgraded)
                 if ! checked_id=$(verified_upgraded_base_id "$image"); then
                     print_warning "  Skipping $image: it is not verifiably built from ${image%-upgraded}. Remove it and rebuild with --prepare-offline."
-                    rm -f "$tar_file"
+                    remove_export_archive "$tar_file" || return 1
                     continue
                 fi
                 if ! pin_checked_base "${image%%:*}" "$(upgraded_source_tag "${image#*:}")" "$checked_id"; then
                     print_warning "  Skipping $image: could not pin the checked image $checked_id."
-                    rm -f "$tar_file"
+                    remove_export_archive "$tar_file" || return 1
                     continue
                 fi
                 pinned_image="${image%%:*}:$PINNED_BASE_TAG"
@@ -1858,7 +1869,7 @@ save_images_to_tar() {
             fi
             if [ "$archive_rc" -ne 0 ]; then
                 print_warning "  Skipping $image: ${archive_problem:-the exported archive cannot be checked}. Remove it and rebuild with --prepare-offline."
-                rm -f "$tar_file"
+                remove_export_archive "$tar_file" || return 1
                 continue
             fi
             local file_size
@@ -1871,7 +1882,7 @@ save_images_to_tar() {
             ((success_count++))
         else
             print_warning "✗ Failed to export $image"
-            rm -f "$tar_file"
+            remove_export_archive "$tar_file" || return 1
             ((fail_count++))
         fi
     done
@@ -1915,7 +1926,7 @@ save_images_to_tar() {
             ((success_count++))
         else
             print_warning "✗ Failed to export $base_image"
-            rm -f "$tar_file"
+            remove_export_archive "$tar_file" || return 1
             ((fail_count++))
         fi
     done
@@ -2440,6 +2451,10 @@ prepare_offline_deployment() {
     print_info ""
     print_info "Total time: ~25-35 minutes (depends on internet speed and system performance)"
     echo
+
+    # A refused base would otherwise fail only its own build, and the bundle
+    # would still be exported with an nginx the frontend runtime cannot use.
+    nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
 
     local start_time
     start_time=$(date +%s)
@@ -3135,7 +3150,8 @@ REGISTRY DEPLOYMENT OPTIONS:
     Use pre-built images from GitHub Container Registry instead of building locally.
     Images are built and pushed via GitHub Actions on push to main/release or tags.
 
-    --use-registry              Pull pre-built images from container registry (skip local builds)
+    --use-registry              Pull pre-built images from container registry (skip local builds;
+                                requires Docker Compose 2.19.0 or newer)
     --registry-host HOST        Registry host (default: ghcr.io/olyforge3d)
     --registry-tag TAG          Image tag to pull (default: latest)
 
@@ -6129,6 +6145,17 @@ EOF
         print_info "Created registry override: $registry_override"
         compose_cmd+=( -f "$registry_override" )
 
+        # Compose releases before 2.19.0 keep the build definitions despite
+        # !reset (2.18 for only some services), so the preflight could build a
+        # registry service from source. Check the merged configuration first.
+        local reset_python
+        reset_python=$(resolve_python_cmd) || return 1
+        if ! "$reset_python" "$SCRIPT_DIR/registry/runtime_preflight.py" --registry-service api \
+            --registry-service frontend --registry-service printer-discovery "${compose_cmd[@]}"; then
+            print_error "Registry deployment stopped before pulling images (Docker Compose ${COMPOSE_VERSION:-version unknown})."
+            return 1
+        fi
+
         # Pull images from registry
         print_info "Pulling images from registry..."
         local images_to_pull=(
@@ -6414,20 +6441,9 @@ EOF
         # Now build all services
         # Support passing --platform to docker compose build when requested
         # Prepare build args including ORCA_ASSET_PATH for offline deployments.
-        # Generated Compose files can hold literal base tags from before the
-        # cache was checked, so name the verified upgraded or standard bases.
-        # Verified upgraded bases are pinned to their checked image IDs.
         nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
-        local ubuntu_build_tag node_build_tag nginx_build_tag
-        pin_base_build_tag "ubuntu" "${UBUNTU_TAG:-24.04}"
-        ubuntu_build_tag="$PINNED_BASE_TAG"
-        pin_base_build_tag "node" "${NODE_TAG:-24-alpine}"
-        node_build_tag="$PINNED_BASE_TAG"
-        pin_base_build_tag "nginx" "${NGINX_TAG:-alpine}"
-        nginx_build_tag="$PINNED_BASE_TAG"
         declare -a compose_build_args=(--build-arg "BUILD_VERBOSITY=${BUILD_VERBOSITY}" --build-arg "GIT_SHA=${GIT_SHA}"
-            --build-arg "ASPNET_TAG=$ASPNET_TAG" --build-arg "UBUNTU_TAG=$ubuntu_build_tag"
-            --build-arg "NODE_TAG=$node_build_tag" --build-arg "NGINX_TAG=$nginx_build_tag")
+            --build-arg "ASPNET_TAG=$ASPNET_TAG")
 
         # Add --no-cache if requested (useful when NuGet packages are corrupted from .NET version migrations)
         if [ "$NO_CACHE" = "true" ]; then
@@ -6458,6 +6474,17 @@ EOF
             compose_build_args+=(--build-arg "ALLOW_STUB=false" --build-arg "_SKIP_ORCA_BINARY_BUILD=1")
             print_info "Configuring build to use verified prebuilt orcaslicer-binaries (skip binary build)"
         fi
+
+        # Generated Compose files can hold literal base tags from before the
+        # cache was checked, so name the verified upgraded or standard bases.
+        # Verified upgraded bases are pinned to their checked image IDs only
+        # now, so every path from here removes the pins again.
+        pin_base_build_tag "ubuntu" "${UBUNTU_TAG:-24.04}"
+        compose_build_args+=(--build-arg "UBUNTU_TAG=$PINNED_BASE_TAG")
+        pin_base_build_tag "node" "${NODE_TAG:-24-alpine}"
+        compose_build_args+=(--build-arg "NODE_TAG=$PINNED_BASE_TAG")
+        pin_base_build_tag "nginx" "${NGINX_TAG:-alpine}"
+        compose_build_args+=(--build-arg "NGINX_TAG=$PINNED_BASE_TAG")
 
         if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
             print_info "Attempting docker compose build with platform ${DOCKER_BUILD_PLATFORM}"

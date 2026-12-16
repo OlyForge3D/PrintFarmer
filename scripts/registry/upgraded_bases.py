@@ -9,7 +9,8 @@ Usage:
       exits 0 when the docker save archive holds no rejected upgraded base,
       3 (printing the reason) when it does, and 1 when it cannot be read.
       --expect also requires one saved image to carry both names, proving that
-      IMAGE was saved as the checked image tagged PINNED.
+      IMAGE was saved as the checked image tagged PINNED. An OCI index.json
+      must also give both names the same top-level target.
   upgraded_bases.py pinned ARCHIVE
       prints the temporary pinned tags held by the archive.
 """
@@ -20,6 +21,7 @@ import sys
 import tarfile
 
 LABEL = "printfarmer-base-image"
+IMAGE_NAME_ANNOTATION = "io.containerd.image.name"
 LEGACY_DEFAULTS = {"ubuntu:24.04", "node:24-alpine", "nginx:alpine"}
 BASE_ARGS = (("UBUNTU_TAG", "ubuntu"), ("NODE_TAG", "node"), ("NGINX_TAG", "nginx"))
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -55,12 +57,40 @@ def _read_json(archive, name):
     return json.load(member)
 
 
+def nginx_supported(value):
+    """The frontend runtime installs packages with apk, so only Alpine nginx images work."""
+    return "alpine" in source_tag(value)
+
+
+def _index_targets(archive):
+    """Map each name in an OCI index.json to the digests it was saved as, or None without one."""
+    try:
+        index = _read_json(archive, "index.json")
+    except KeyError:
+        return None
+    targets = {}
+    for descriptor in index.get("manifests") or []:
+        name = (descriptor.get("annotations") or {}).get(IMAGE_NAME_ANNOTATION)
+        if name:
+            targets.setdefault(_normalize(name), set()).add(descriptor.get("digest"))
+    return targets
+
+
 def archive_problem(path, expect=None):
     """Return None when the archive holds only verified upgraded bases, otherwise the reason."""
     with tarfile.open(path) as archive:
         manifest = _read_json(archive, "manifest.json")
         if not isinstance(manifest, list):
             raise ValueError("manifest.json is not a list")
+        if expect is not None:
+            # manifest.json groups names by the host platform's manifest, so a tag
+            # moved to an index holding the checked image would still share an
+            # entry with the pinned tag. index.json keeps each name's own target.
+            targets = _index_targets(archive)
+            if targets is not None:
+                saved = targets.get(expect[0], set()) | targets.get(expect[1], set())
+                if not targets.get(expect[0]) or not targets.get(expect[1]) or len(saved) != 1:
+                    return "%s was saved from an image other than the one checked" % expect[0]
         expected_found = expect is None
         for entry in manifest:
             names = [_normalize(name) for name in entry.get("RepoTags") or []]

@@ -8,7 +8,30 @@ import sys
 
 from printfarmer_registry import (DIGEST_RE, RUNTIME_PINS_LABEL, MigrationError, Runner,
                                  TARGET_TO_COMPONENT, verify_dotnet_image)
-from upgraded_bases import BASE_ARGS, pin_build_base
+from upgraded_bases import BASE_ARGS, nginx_supported, pin_build_base
+
+# The first Compose release whose compose-go applies !reset to every service (v1.14.0).
+RESET_COMPOSE_VERSION = "2.19.0"
+
+
+def check_registry_services(compose, services):
+    """Fail unless Compose removed the build definitions of the registry SERVICES.
+
+    Registry overrides clear them with build: !reset null. Older Compose
+    releases keep them (2.18 for only some services), so a service could be
+    built locally, or fail to build, instead of using its registry image.
+    """
+    code, text = Runner().run(compose + ["config", "--format", "json"], check=False)
+    if code:
+        raise MigrationError("could not resolve the deployment's Compose configuration")
+    candidates = json.loads(text)["services"]
+    retained = sorted(name for name in services if (candidates.get(name) or {}).get("build"))
+    if retained:
+        raise MigrationError(
+            "Docker Compose kept the build definitions of %s despite the registry override's "
+            "'build: !reset null'. Registry deployments need Docker Compose %s or newer; upgrade "
+            "Docker Compose, or deploy without --use-registry to build locally."
+            % (", ".join(retained), RESET_COMPOSE_VERSION))
 
 
 def build_service(runner, compose, name, build_args):
@@ -58,6 +81,10 @@ def preflight(compose, services, build_missing):
                 if not build_missing:
                     raise MigrationError("expected local image %s for %s after build" % (image, name))
                 build_args = build.get("args") or {}
+                nginx_tag = build_args.get("NGINX_TAG") or "alpine"
+                if target == "frontend-runtime" and not nginx_supported(nginx_tag):
+                    raise MigrationError("NGINX_TAG=%s is not an Alpine nginx image. The frontend runtime installs "
+                                         "packages with apk; use a tag such as alpine or 1.27-alpine." % nginx_tag)
                 aspnet_tag = build_args.get("ASPNET_TAG") or ""
                 if aspnet_tag.endswith("-upgraded") and target != "frontend-runtime":
                     verify_dotnet_image(runner, "mcr.microsoft.com/dotnet/aspnet:" + aspnet_tag, platform)
@@ -90,11 +117,15 @@ def main():
     parser.add_argument("--platform")
     parser.add_argument("--service", action="append", default=[])
     parser.add_argument("--build-missing", action="store_true")
+    parser.add_argument("--registry-service", action="append", default=[],
+                        help="only check that Compose removed this registry service's build definition")
     parser.add_argument("compose", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
         if args.image:
             verify_dotnet_image(Runner(), args.image, args.platform)
+        elif args.compose[:2] == ["docker", "compose"] and args.registry_service:
+            check_registry_services(args.compose, args.registry_service)
         elif args.compose[:2] == ["docker", "compose"]:
             print(json.dumps(preflight(args.compose, args.service, args.build_missing)))
         else:

@@ -2170,6 +2170,64 @@ test_deployment_runtime_preflight() {
     pass_test
 }
 
+# Compose releases before 2.19.0 keep the registry services' build definitions despite
+# 'build: !reset null' (2.18 for only some), so --use-registry stops before pulling.
+# Stubs and exports below are consumed by the sourced deploy script inside each subshell.
+# shellcheck disable=SC1091,SC2030,SC2031,SC2329
+test_registry_deployment_requires_build_reset() {
+    start_test "registry deployment stops before pulling when Compose keeps registry build definitions"
+    local work="$TEST_TEMP_DIR/registry-reset" log="$TEST_TEMP_DIR/registry-reset.log" scenario config expected output rc calls
+    local api='"api":{"image":"example/printfarmer-api:latest"' worker='"orcaslicer-worker-2":{"image":"worker:current","build":{"target":"orcaslicer-worker"}}'
+    local -x PATH="$work/bin:$PATH"
+    create_installer_docker_stub "$work/bin"
+    touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
+    # Resolved configuration|services expected to be refused. Slicer workers keep their builds.
+    for scenario in "{$api,\"build\":{\"context\":\"null\",\"target\":\"api-runtime\"}},$worker}|api" \
+                    "{$api},\"frontend\":{\"image\":\"example/printfarmer-frontend:latest\",\"build\":{\"context\":\"null\"}},$worker}|frontend" \
+                    "{$api},$worker}|"; do
+        config="{\"services\":${scenario%%|*}}" expected=${scenario#*|}
+        : > "$log"
+        rc=0
+        output=$(
+            cd "$work" || exit 1
+            export RUNTIME_LOG="$log" STALE_IMAGE=none RUNTIME_CONFIG="$config"
+            set --
+            # shellcheck source=scripts/deploy-docker.sh
+            source "$DEPLOY_SCRIPT"
+            export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
+            export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
+            export USE_REGISTRY=true REGISTRY_HOST=example REGISTRY_IMAGE_TAG=latest
+            prepare_external_storage_directories() { echo "prepare mounts" >> "$RUNTIME_LOG"; }
+            prepare_orcaslicer_worker_temp_directories() { :; }
+            prepare_pgadmin_setup() { :; }
+            validate_external_storage_permissions() { :; }
+            ensure_tls_certificates() { :; }
+            wait_for_database() { :; }
+            wait_for_api() { :; }
+            check_nginx_proxy() { :; }
+            deploy_containers 2>&1
+        ) || rc=$?
+        calls=$(cat "$log")
+        if [[ -n "$expected" ]]; then
+            assert_not_equals "0" "$rc" "Registry deployment kept build definitions: $output" || return 0
+            assert_contains "$output" "Docker Compose kept the build definitions of $expected despite" || return 0
+            assert_contains "$output" "Registry deployments need Docker Compose 2.19.0 or newer" || return 0
+            if grep -Eq '^(pull|compose .* build) ' "$log"; then fail_test "Pulled or built before refusing: $calls"; return 0; fi
+            assert_not_contains "$calls" "prepare mounts" || return 0
+            assert_not_contains "$calls" " up " || return 0
+        else
+            assert_equals "0" "$rc" "$output" || return 0
+            # The check reads the merged registry configuration before the first pull.
+            checked=$(awk '/-f docker-compose.registry-override.yml config --format json/ {print NR; exit}' "$log")
+            pulled=$(awk '/^pull / {print NR; exit}' "$log")
+            [[ -n "$checked" && -n "$pulled" && "$checked" -lt "$pulled" ]] ||
+                { fail_test "Registry configuration not checked before pulling: $calls"; return 0; }
+            assert_contains "$calls" "up -d --no-build --pull never" || return 0
+        fi
+    done
+    pass_test
+}
+
 # With envsubst the generated Compose file holds the caller's literal base tags, which the
 # corrected .env cannot change, so the build itself must name the verified bases.
 # Stubs and exports below are consumed by the sourced deploy script inside each subshell.
@@ -2251,6 +2309,64 @@ test_deployment_builds_from_verified_bases() {
                 { fail_test "$setting: $image not pinned to $checked before the build and removed after it: $(cat "$log")"; return 0; }
         done
     done
+    # A failed build removes the pins too, with or without the DOCKER_DEFAULT_PLATFORM retry.
+    for setting in DOCKER_BUILD_PLATFORM= DOCKER_BUILD_PLATFORM=linux/amd64; do
+        : > "$log"
+        rc=0
+        output=$(
+            cd "$work" || exit 1
+            export RUNTIME_LOG="$log" STALE_IMAGE=none
+            set --
+            # shellcheck source=scripts/deploy-docker.sh
+            source "$DEPLOY_SCRIPT"
+            # Sourcing detects the host platform, so choose the build path afterwards.
+            export DOCKER_BUILD_PLATFORM=${setting#*=}
+            export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
+            export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
+            export ASPNET_TAG=10.0-noble
+            export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
+            resolve_local_build_git_sha() { printf '%040d' 1; }
+            resolve_orcaslicer_container_digest() { export ORCASLICER_CONTAINER_DIGEST=""; }
+            run_compose_build_with_snapshot_repair() { "$@"; return 1; }
+            deploy_containers 2>&1
+        ) || rc=$?
+        assert_not_equals "0" "$rc" "$setting: failed build reported success: $output" || return 0
+        expected=1
+        [[ "$setting" == *linux/amd64 ]] && expected=2
+        assert_equals "$expected" "$(grep -c -- '--progress=plain build ' "$log")" "$setting: $(cat "$log")" || return 0
+        built=$(awk '/--progress=plain build / {n = NR} END {print n}' "$log")
+        for image in "ubuntu:24.04$pin" "node:24-alpine$pin" "nginx:alpine$pin"; do
+            tagged=$(awk -v line="tag $checked $image" '$0 == line {print NR; exit}' "$log")
+            removed=$(awk -v line="image rm $image" '$0 == line {n = NR} END {print n}' "$log")
+            [[ -n "$tagged" && -n "$removed" && "$tagged" -lt "$built" && "$built" -lt "$removed" ]] ||
+                { fail_test "$setting: $image not removed after the failed build: $(cat "$log")"; return 0; }
+        done
+    done
+    # Steps that can still stop the deployment run before any base is pinned.
+    : > "$log"
+    rc=0
+    mkdir -p "$work/orca-assets"
+    output=$(
+        cd "$work" || exit 1
+        export RUNTIME_LOG="$log" STALE_IMAGE=none
+        set --
+        # shellcheck source=scripts/deploy-docker.sh
+        source "$DEPLOY_SCRIPT"
+        export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
+        export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
+        export ASPNET_TAG=10.0-noble
+        export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="$work/orca-assets" ORCA_ASSET_URL=""
+        resolve_local_build_git_sha() { printf '%040d' 1; }
+        resolve_orcaslicer_container_digest() { export ORCASLICER_CONTAINER_DIGEST=""; }
+        run_compose_build_with_snapshot_repair() { "$@"; }
+        # errexit ends a real deployment here; this capture runs without it, so exit explicitly.
+        mkdir() { [[ "$*" == *build_context/orcaslicer* ]] && exit 1; command mkdir "$@"; }
+        deploy_containers 2>&1
+    ) || rc=$?
+    rm -rf "$work/orca-assets" "$work/build_context"
+    assert_not_equals "0" "$rc" "failed build context reported success: $output" || return 0
+    assert_equals "0" "$(awk '/--progress=plain build |-upgraded-pinned-/ {n++} END {print n + 0}' "$log")" \
+        "a base was pinned before a step that stopped the deployment: $(cat "$log")" || return 0
     # The frontend runtime installs packages with apk, so a non-Alpine nginx stops before building.
     : > "$log"
     rc=0
@@ -2809,6 +2925,7 @@ EOF
     cat > "$mock_bin/docker" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+[[ -z "${BUILD_LOG:-}" ]] || printf '%s\n' "$*" >> "$BUILD_LOG.calls"
 cached() {
     local entry
     while IFS= read -r entry; do
@@ -3044,6 +3161,24 @@ EOF
     archive ubuntu-24.04-upgraded.tar "" ubuntu:24.04-upgraded
     capture_output "$run '$helper' _load_tar_images '$dir'"
     assert_equals "ubuntu-24.04-upgraded.tar" "$(cat "$log.loaded")" "$(get_output)" || return 0
+    # An archive the export cannot remove fails the export instead of being shipped.
+    reset_bundle
+    mkdir -p "$dir/node-22-alpine-upgraded-linux-amd64.tar/stale"
+    capture_output "$run CACHED_IMAGES='node:22-alpine=${nl}ubuntu:22.04=${nl}nginx:1.27-alpine=' '$helper' save_images_to_tar '$dir'"
+    assert_contains "$(get_output)" "rc=1" "Export succeeded with an archive it could not remove" || return 0
+    assert_contains "$(get_output)" "Cannot remove $dir/node-22-alpine-upgraded-linux-amd64.tar" || return 0
+    # A non-Alpine nginx stops --prepare-offline and --save-images before Docker builds,
+    # pulls or exports anything.
+    for file in prepare_offline_deployment save_images_to_tar; do
+        reset_bundle
+        capture_output "$run NGINX_TAG=stable CACHED_IMAGES='$cache' '$helper' $file '$dir'"
+        assert_contains "$(get_output)" "rc=1" "$file accepted NGINX_TAG=stable: $(get_output)" || return 0
+        assert_contains "$(get_output)" "NGINX_TAG=stable is not an Alpine nginx image" || return 0
+        if grep -Eq '^(build|pull|save|tag|buildx) ' "$log.calls" 2> /dev/null; then
+            fail_test "$file ran Docker with NGINX_TAG=stable: $(cat "$log.calls")"
+            return 0
+        fi
+    done
     pass_test
 }
 
@@ -3628,6 +3763,7 @@ run_all_tests() {
     test_dry_run_mode
     test_compose_helper_available_when_sourced
     test_deployment_runtime_preflight
+    test_registry_deployment_requires_build_reset
     test_deployment_builds_from_verified_bases
     test_installer_rejects_compose_v1
     test_redeploy_preserves_live_nginx_on_runtime_failure

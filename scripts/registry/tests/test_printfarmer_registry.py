@@ -1336,8 +1336,11 @@ class RealGeneratorTests(RegistryTestCase):
         self.check_provider("sqlserver")
 
 
-def write_image_archive(path, entries):
-    """Write a docker save style archive; ENTRIES are (repo tags, base label or None)."""
+def write_image_archive(path, entries, descriptors=None):
+    """Write a docker save style archive; ENTRIES are (repo tags, base label or None).
+
+    DESCRIPTORS, when given, lists (image name, digest) entries for an OCI index.json.
+    """
     import tarfile
     with tarfile.open(path, "w") as archive:
         def add(name, data):
@@ -1351,6 +1354,10 @@ def write_image_archive(path, entries):
             add(config, json.dumps({"config": {"Labels": labels}}).encode())
             manifest_entries.append({"Config": config, "RepoTags": tags, "Layers": []})
         add("manifest.json", json.dumps(manifest_entries).encode())
+        if descriptors is not None:
+            add("index.json", json.dumps({"schemaVersion": 2, "manifests": [
+                {"digest": digest, "annotations": {"io.containerd.image.name": name}} if name else {"digest": digest}
+                for name, digest in descriptors]}).encode())
 
 
 class UpgradedBaseTests(unittest.TestCase):
@@ -1480,6 +1487,119 @@ class UpgradedBaseTests(unittest.TestCase):
         self.assertEqual(build, ["docker", "compose", "build", "--build-arg", "NODE_TAG=22-alpine",
                                  "orcaslicer-worker"])
         self.assertFalse([call for call in calls if call[:2] == ["docker", "tag"]])
+
+    def test_index_must_give_both_names_the_same_top_level_image(self):
+        # containerd groups manifest.json by the host platform's manifest, so a tag moved to
+        # an index that holds the checked image still shares a legacy entry with the pin.
+        index_digest, manifest_digest = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+        entries = (["node:22-alpine-upgraded", self.PINNED], "node:22-alpine")
+        for names, code in (([("docker.io/library/node:22-alpine-upgraded", manifest_digest),
+                              ("docker.io/library/" + self.PINNED, manifest_digest)], 0),
+                            ([("docker.io/library/node:22-alpine-upgraded", index_digest),
+                              ("docker.io/library/" + self.PINNED, manifest_digest)], 3),
+                            ([("docker.io/library/node:22-alpine-upgraded", manifest_digest),
+                              (None, manifest_digest)], 3)):
+            path = os.path.join(self.tmp, "index.tar")
+            write_image_archive(path, [entries], descriptors=names)
+            result = self.check(path, "node:22-alpine-upgraded", self.PINNED)
+            self.assertEqual(result[0], code, (names, result))
+            if code:
+                self.assertIn("other than the one checked", result[1])
+
+    def preflight_config(self, config, build_missing=True, present=()):
+        import runtime_preflight
+        builds = []
+
+        class FakeRunner:
+            def run(self, command, check=True):
+                if "config" in command:
+                    return 0, json.dumps(config)
+                if command[:3] == ["docker", "image", "inspect"]:
+                    return (0, "sha256:" + "d" * 64) if command[-1] in present or builds else (1, "")
+                return 0, ""
+
+        def fake_run(command, check, stdout):
+            builds.append(command)
+
+        with unittest.mock.patch.object(runtime_preflight, "Runner", FakeRunner), \
+                unittest.mock.patch.object(runtime_preflight, "verify_dotnet_image"), \
+                unittest.mock.patch.object(runtime_preflight.subprocess, "run", fake_run):
+            runtime_preflight.preflight(["docker", "compose"], [], build_missing)
+        return builds
+
+    def test_build_missing_refuses_a_non_alpine_nginx_frontend(self):
+        import printfarmer_registry
+        frontend = {"image": "printfarmer-frontend:latest",
+                    "build": {"target": "frontend-runtime", "args": {"NGINX_TAG": "stable"}}}
+        api = {"image": "custom-api:current"}
+        with self.assertRaisesRegex(printfarmer_registry.MigrationError, "NGINX_TAG=stable is not an Alpine nginx image"):
+            self.preflight_config({"services": {"api": api, "frontend": frontend}}, present=["custom-api:current"])
+        # Only the frontend runtime uses NGINX_TAG; a worker build with the same arguments proceeds.
+        worker = {"image": "printfarmer-orcaslicer-worker:latest",
+                  "build": {"target": "orcaslicer-worker", "args": {"NGINX_TAG": "stable"}}}
+        builds = self.preflight_config({"services": {"api": api, "orcaslicer-worker": worker}}, present=["custom-api:current"])
+        self.assertEqual(builds, [["docker", "compose", "build", "orcaslicer-worker"]])
+
+    def check_registry(self, services, code=0):
+        import runtime_preflight
+        calls = []
+
+        class FakeRunner:
+            def run(self, command, check=True):
+                calls.append(command)
+                return code, json.dumps({"services": services})
+
+        with unittest.mock.patch.object(runtime_preflight, "Runner", FakeRunner):
+            runtime_preflight.check_registry_services(["docker", "compose"], ["api", "frontend", "printer-discovery"])
+        self.assertEqual(calls, [["docker", "compose", "config", "--format", "json"]])
+
+    def test_registry_services_must_lose_their_build_definitions(self):
+        import printfarmer_registry
+        registry = {"image": "example/printfarmer-api:latest"}
+        kept = {"image": "example/printfarmer-frontend:latest", "build": {"context": "null", "target": "frontend-runtime"}}
+        worker = {"image": "worker:current", "build": {"target": "orcaslicer-worker"}}
+        # Workers are still built locally, and an unconfigured discovery service is ignored.
+        self.check_registry({"api": registry, "orcaslicer-worker": worker})
+        # Compose before 2.19.0 keeps them all; 2.18 resets only some services.
+        for services, named in (({"api": dict(kept, image=registry["image"]), "frontend": kept}, "api, frontend"),
+                                ({"api": registry, "frontend": kept}, "frontend")):
+            with self.assertRaises(printfarmer_registry.MigrationError) as raised:
+                self.check_registry(services)
+            self.assertIn("kept the build definitions of %s despite" % named, str(raised.exception))
+            self.assertIn("Docker Compose 2.19.0 or newer", str(raised.exception))
+        with self.assertRaisesRegex(printfarmer_registry.MigrationError, "could not resolve"):
+            self.check_registry({}, code=1)
+
+
+@unittest.skipUnless(compose_available(), "docker compose CLI not available")
+class RealComposeResetTests(unittest.TestCase):
+    """The registry override's build: !reset null, as the installed Compose merges it."""
+
+    def test_registry_check_matches_the_installed_compose(self):
+        import printfarmer_registry
+        import runtime_preflight
+        import subprocess
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base, override = os.path.join(tmp.name, "base.yml"), os.path.join(tmp.name, "override.yml")
+        with open(base, "w") as handle:
+            handle.write("services:\n"
+                         "  api:\n    image: printfarmer-api:local\n    build: {context: ., target: api-runtime}\n"
+                         "  frontend:\n    image: printfarmer-frontend:local\n    build: {context: ., target: frontend-runtime}\n"
+                         "  orcaslicer-worker:\n    image: worker:local\n    build: {context: ., target: orcaslicer-worker}\n")
+        with open(override, "w") as handle:
+            handle.write("services:\n"
+                         "  api:\n    image: example/printfarmer-api:v1\n    build: !reset null\n\n"
+                         "  frontend:\n    image: example/printfarmer-frontend:v1\n    build: !reset null\n")
+        compose = ["docker", "compose", "-p", "pf-reset-check", "-f", base, "-f", override]
+        version = subprocess.run(["docker", "compose", "version", "--short"], stdout=subprocess.PIPE,
+                                 universal_newlines=True).stdout.strip().lstrip("v")
+        parts = tuple(int(part) for part in re.findall(r"\d+", version)[:3])
+        if parts >= (2, 19, 0):
+            runtime_preflight.check_registry_services(compose, ["api", "frontend", "printer-discovery"])
+        else:
+            with self.assertRaises(printfarmer_registry.MigrationError):
+                runtime_preflight.check_registry_services(compose, ["api", "frontend", "printer-discovery"])
 
 
 if __name__ == "__main__":

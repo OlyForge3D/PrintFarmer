@@ -7,6 +7,9 @@
 #   ./scripts/deploy-docker.sh --use-registry --registry-tag v1.2.3  # Specific version
 #   ./scripts/deploy-docker.sh --use-registry --registry-host my-registry.com --registry-tag latest
 #
+# Requires Docker Compose 2.19.0 or newer: earlier releases do not apply the
+# `build: !reset null` below and keep the local build definitions.
+#
 # Manual usage with docker compose:
 #   1. Set your registry: export REGISTRY_HOST=ghcr.io/olyforge3d
 #   2. Set image tag: export REGISTRY_IMAGE_TAG=latest
