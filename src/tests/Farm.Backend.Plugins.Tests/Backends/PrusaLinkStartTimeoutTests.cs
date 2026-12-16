@@ -151,6 +151,35 @@ public sealed class PrusaLinkStartTimeoutTests
         handler.Starts.Should().Be(duringUpload ? 1 : 0);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable, false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    [InlineData(HttpStatusCode.OK, false)]
+    [InlineData(HttpStatusCode.OK, true)]
+    public async Task StartPrintAsync_CallerCancelsDuringStorageFailure_PropagatesWithoutSending(
+        HttpStatusCode status, bool upload)
+    {
+        using var caller = new CancellationTokenSource();
+        using var handler = new StartHandler((_, _) =>
+        {
+            caller.Cancel();
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent("""{"storage_list":[]}"""),
+            });
+        });
+        await using var provider = CreateProvider(handler);
+        await using var content = new MemoryStream([1]);
+        var client = GetClient(provider);
+
+        var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => upload
+            ? client.UploadAndStartPrintAsync(BaseUrl, FileName, content, ct: caller.Token)
+            : client.StartPrintAsync(BaseUrl, FileName, ct: caller.Token));
+
+        cancelled.CancellationToken.Should().Be(caller.Token);
+        handler.Starts.Should().Be(0);
+    }
+
     [Fact]
     public async Task StartPrintAsync_StorageTimeout_DoesNotPost()
     {

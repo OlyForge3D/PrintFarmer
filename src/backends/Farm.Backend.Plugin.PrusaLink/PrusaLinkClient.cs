@@ -478,13 +478,9 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
             control.Token.ThrowIfCancellationRequested();
             return started;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            ct.ThrowIfCancellationRequested();
-            throw;
-        }
         catch (Exception ex)
         {
+            ct.ThrowIfCancellationRequested();
             _logger?.LogError(ex, "Failed to start print of {FileName} on {BaseUrl}", LogSanitizer.Sanitize(fileName), LogSanitizer.Sanitize(baseUrl));
             return false;
         }
@@ -531,13 +527,9 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
             progress?.Report(UploadAndPrintStage.Completed);
             return UploadAndPrintResult.Ok();
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            ct.ThrowIfCancellationRequested();
-            throw;
-        }
         catch (Exception ex) when (!startAttempted)
         {
+            ct.ThrowIfCancellationRequested();
             _logger?.LogWarning(ex, "PrusaLink upload could not start");
             progress?.Report(UploadAndPrintStage.Failed);
             string detail = ex is OperationCanceledException or TimeoutException
@@ -547,6 +539,7 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
         }
         catch (PrusaLinkCommandRejectedException ex)
         {
+            ct.ThrowIfCancellationRequested();
             _logger?.LogWarning(
                 "PrusaLink explicitly rejected upload-and-start for {FileName}: HTTP {StatusCode}",
                 fileName,
@@ -558,6 +551,7 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
         }
         catch (Exception ex)
         {
+            ct.ThrowIfCancellationRequested();
             _logger?.LogError(ex, "PrusaLink upload-and-start outcome is unknown; reconciliation required");
             progress?.Report(UploadAndPrintStage.Failed);
             return UploadAndPrintResult.Unknown(
