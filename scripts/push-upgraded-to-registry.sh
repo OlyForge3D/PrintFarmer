@@ -41,16 +41,16 @@ REGISTRY_PORT=${REGISTRY_PORT:-5001}
 
 print_header "Push Pre-Upgraded Images to Local Registry"
 
-# Pre-upgraded images that were built with --prepare-offline. The ASP.NET base
-# follows the configured tag, as the base-image builders do.
+# Pre-upgraded images that were built with --prepare-offline. Follow the
+# configured tags that deploy-docker.sh --prepare-offline builds.
 ASPNET_IMAGE="mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
 UPGRADED_IMAGES=(
     "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
     "$ASPNET_IMAGE"
-    "ubuntu:24.04-upgraded"
-    "node:24-alpine-upgraded"
+    "ubuntu:${UBUNTU_TAG:-24.04}-upgraded"
+    "node:${NODE_TAG:-24-alpine}-upgraded"
     "postgres:16-alpine-upgraded"
-    "nginx:alpine-upgraded"
+    "nginx:${NGINX_TAG:-alpine}-upgraded"
 )
 
 # Refuse to publish an ASP.NET base below the deployment runtime floor.

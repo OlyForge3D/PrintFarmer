@@ -83,10 +83,18 @@ mirrored `GO2RTC_IMAGE`. Every other service, including any other service in
 `docker-compose.override.yml`, must pass the .NET check.
 
 `./printfarmer.sh restart` keeps the existing containers, so it checks the image
-each application container runs rather than its current tag. It refuses before
-restarting anything when an application container is missing, cannot be
-inspected or is below the floor. Recreate containers from checked images with
-`./printfarmer.sh start` or `update`.
+each application container runs rather than its current tag. Like Compose's
+restart, it checks running and stopped service containers but not one-off
+`docker compose run` containers. A relay container is skipped only if it was
+also created from a go2rtc image. Restart refuses before restarting anything
+when an application container is missing, cannot be inspected, has unexpected
+Compose labels or is below the floor. Recreate containers from checked images
+with `./printfarmer.sh start` or `update`. Compose selects the containers again
+when it restarts them, so do not run other Compose commands for the
+installation during a restart: a container replaced in between is restarted
+without the check. `install.sh --upgrade` does not rewrite `printfarmer.sh`, so
+a helper generated before this check restarts without it; use
+`install.sh --upgrade` instead of that helper's `restart`.
 
 If the standalone installer rejects a first start, it leaves nginx and
 Prometheus defaults staged outside the live bind files. After selecting
@@ -113,9 +121,10 @@ If a cached `aspnet:10.0-noble-upgraded` fails, run
 on a connected host. Transfer the refreshed bundle, then run
 `./scripts/deploy-docker.sh --load-images --images-dir ./docker-images` to
 load it and continue deployment. `scripts/push-upgraded-to-registry.sh` publishes
-the upgraded ASP.NET base for the configured `ASPNET_TAG` (default
-`10.0-noble`) only after the same check. It exits non-zero and lists every
-image it did not publish. For a failed registry image, select a serviced release.
+the upgraded bases for the configured `ASPNET_TAG` (default `10.0-noble`),
+`UBUNTU_TAG`, `NODE_TAG` and `NGINX_TAG`, matching `--prepare-offline`. It
+publishes the ASP.NET base only after the same check, exits non-zero and lists
+every image it did not publish. For a failed registry image, select a serviced release.
 Use the deployment scripts rather than a direct `docker compose up`, which
 bypasses the check.
 

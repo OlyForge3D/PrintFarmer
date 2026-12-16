@@ -667,7 +667,7 @@ resolve_installer_services() {
 # so an unrecognized service fails closed. The go2rtc camera relay is exempt
 # only while its image repository is go2rtc.
 installer_dotnet_service() {
-    local relay='^([^/@]+/)*go2rtc([:@].*)?$'
+    local relay='^([^/@]+/)*go2rtc([:@][^/]*)?$'
     case "$1" in
         nginx-proxy|prometheus|frontend|database|grafana) return 1 ;;
         go2rtc) [[ ! "$2" =~ $relay ]] ;;
@@ -718,29 +718,59 @@ check_installer_runtimes() {
     fi
 }
 
-# 'compose restart' reuses existing containers, so check the image each one
-# runs rather than the image its tag names now.
+# 'compose restart' reuses existing containers, so classify and check each one
+# by the image it was created from and runs, not the image its tag names now.
 check_installer_containers() {
-    local service image containers container identity found=false
+    local service image containers container details identity oneoff created restarted found=false
     resolve_installer_services "$@" || return 1
     while read -r service image; do
         [[ -n "$service" && -n "$image" && "$image" != -* ]] || return 1
         case "$service" in api|printfarmer|monolith) found=true ;; esac
-        installer_dotnet_service "$service" "$image" || continue
-        containers=$("${installer_compose[@]}" ps -a -q "$service" < /dev/null) || return 1
-        if [[ -z "$containers" ]]; then
-            printf 'No %s container to restart. Use ./printfarmer.sh start.\n' "$service" >&2
+        # Skip only name-based exemptions here; the relay's depends on its image.
+        installer_dotnet_service "$service" "" || continue
+        # -a keeps stopped containers, which restart also starts.
+        if ! containers=$("${installer_compose[@]}" ps -a -q "$service" < /dev/null); then
+            printf 'Cannot list %s containers\n' "$service" >&2
             return 1
         fi
+        restarted=false
         while read -r container; do
-            [[ "$container" =~ ^[0-9a-f]{12,64}$ ]] || return 1
-            identity=$(docker inspect --format '{{.Image}}' "$container") || return 1
-            [[ "$identity" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+            [[ -n "$container" ]] || continue
+            if [[ ! "$container" =~ ^[0-9a-f]{12,64}$ ]]; then
+                printf 'Unexpected %s container ID\n' "$service" >&2
+                return 1
+            fi
+            if ! details=$(docker inspect --format '{{.Image}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{.Config.Image}}' "$container" < /dev/null); then
+                printf 'Cannot inspect %s container %s\n' "$service" "${container:0:12}" >&2
+                return 1
+            fi
+            IFS='|' read -r identity oneoff created <<< "$details"
+            # Like Compose restart, select only service containers, not 'compose run' ones.
+            case "$oneoff" in
+                False) ;;
+                True) continue ;;
+                *)
+                    printf 'Unexpected Compose metadata for %s container %s\n' "$service" "${container:0:12}" >&2
+                    return 1
+                    ;;
+            esac
+            if [[ ! "$identity" =~ ^sha256:[0-9a-f]{64}$ || -z "$created" ]]; then
+                printf 'Unexpected image for %s container %s\n' "$service" "${container:0:12}" >&2
+                return 1
+            fi
+            restarted=true
+            installer_dotnet_service "$service" "$created" || continue
             if ! check_installer_dotnet_image "$identity" "$service container ${container:0:12} ($identity)"; then
                 printf 'Not restarted. Recreate it from checked images with ./printfarmer.sh start or update.\n' >&2
                 return 1
             fi
         done <<< "$containers"
+        if [[ "$restarted" != true ]]; then
+            # An absent relay has nothing to restart.
+            installer_dotnet_service "$service" "$image" || continue
+            printf 'No %s container to restart. Use ./printfarmer.sh start.\n' "$service" >&2
+            return 1
+        fi
     done <<< "$installer_images"
     if [[ "$found" != true ]]; then
         printf 'No PrintFarmer application image in Compose configuration\n' >&2

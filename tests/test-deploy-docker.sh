@@ -1926,10 +1926,25 @@ case "${1:-}" in
         exit 0
         ;;
     inspect)
-        if [[ "${2:-}" == --format && "${3:-}" == '{{.Image}}' ]]; then
-            # Existing containers keep the image they were created from.
-            if [[ "${4:-}" == 0000000000a7 ]]; then image_id alexxit/go2rtc
-            else printf '%s\n' "${CONTAINER_IMAGE:-$(image_id example/printfarmer-monolith:latest)}"; fi
+        if [[ "${2:-}" == --format && "${3:-}" == '{{.Image}}'* ]]; then
+            # Existing containers keep the image they were created from;
+            # Compose labels service containers oneoff=False and 'compose run' ones True.
+            [[ -z "${INSPECT_FAIL:-}" ]] || exit 1
+            oneoff=${SERVICE_ONEOFF-False}
+            case "${4:-}" in
+                0000000000a3) created=${SECOND_CONTAINER_IMAGE:-} ;;
+                0000000000a7) created=${RELAY_CONTAINER_IMAGE:-alexxit/go2rtc:1.9.8} ;;
+                0000000000af) created=example/camera-relay:1 ;;
+                0000000000b1) created=$ONEOFF_CONTAINER_IMAGE oneoff=True ;;
+                *) created=${CONTAINER_IMAGE:-$(image_id example/printfarmer-monolith:latest)} ;;
+            esac
+            id=$created
+            [[ "$created" == sha256:* ]] || id=$(image_id "$created")
+            case "$3" in
+                '{{.Image}}') echo "$id" ;;
+                *com.docker.compose.oneoff*) echo "$id|$oneoff|$created" ;;
+                *) echo "$id $created" ;;
+            esac
         else
             echo healthy
         fi
@@ -1947,21 +1962,29 @@ case "${1:-}" in
             else
                 printf 'services:\n  printfarmer:\n    image: example/printfarmer-monolith:latest\n'
             fi
-            # Merge the repository's relay sidecar as Compose would.
+            # Merge the repository's relay sidecar, or another service, as Compose would.
             if [[ "$*" == *" -f docker-compose.override.yml "* ]] && grep -q '^  go2rtc:$' docker-compose.override.yml; then
                 printf '  go2rtc:\n    container_name: printfarmer-go2rtc\n    image: %s\n' "${GO2RTC_IMAGE:-alexxit/go2rtc:1.9.8}"
                 printf '    networks:\n      printfarmer-network:\n        aliases:\n          - go2rtc\n'
             fi
-        elif [[ "$*" == *" ps -a -q "* ]]; then
+            if [[ "$*" == *" -f docker-compose.override.yml "* ]] && grep -q '^  camera-bridge:$' docker-compose.override.yml; then
+                printf '  camera-bridge:\n    image: example/camera-relay:1\n'
+            fi
+        elif [[ "$*" == *" ps -a -q "* || "$*" == *" ps -q "* ]]; then
+            # -a adds stopped containers (the second replica) and 'compose run' one-offs.
+            [[ -z "${PS_FAIL:-}" ]] || exit 1
             case " ${MISSING_CONTAINERS:-} " in
                 *" ${!#} "*) ;;
                 *) case "${!#}" in
-                       printfarmer) echo 0000000000a1 ;;
+                       printfarmer)
+                           echo 0000000000a1
+                           if [[ -n "${SECOND_CONTAINER_IMAGE:-}" && "$*" == *" -a "* ]]; then echo 0000000000a3; fi ;;
                        api) echo 0000000000a2 ;;
                        go2rtc) echo 0000000000a7 ;;
                        *) echo 0000000000af ;;
                    esac ;;
             esac
+            if [[ "${!#}" == printfarmer && -n "${ONEOFF_CONTAINER_IMAGE:-}" && "$*" == *" -a "* ]]; then echo 0000000000b1; fi
         elif [[ "$*" == *"config --format json" ]]; then
             printf '%s\n' "$RUNTIME_CONFIG"
         elif [[ "$*" == *" up "* && -n "${RUNTIME_LOG:-}" ]]; then
@@ -2232,7 +2255,12 @@ test_installer_restart_checks_existing_containers() {
     # The configured tag stays supported; only the existing container differs.
     for scenario in "CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|requires Microsoft.AspNetCore.App 10.0.16" \
                     "CONTAINER_IMAGE=$(printf 'sha256:%064d' 7)|Cannot list .NET runtimes" \
-                    "MISSING_CONTAINERS=printfarmer|No printfarmer container"; do
+                    "MISSING_CONTAINERS=printfarmer|No printfarmer container" \
+                    "SECOND_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000a3" \
+                    "MISSING_CONTAINERS=printfarmer ONEOFF_CONTAINER_IMAGE=$supported|No printfarmer container" \
+                    "SERVICE_ONEOFF=|Unexpected Compose metadata for printfarmer container 0000000000a1" \
+                    "PS_FAIL=1|Cannot list printfarmer containers" \
+                    "INSPECT_FAIL=1|Cannot inspect printfarmer container"; do
         : > "$log"
         capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' ${scenario%%|*} '$work/printfarmer.sh' restart"
         assert_not_equals "0" "$(get_output_exit_code)" "Restart accepted ${scenario%%|*}: $(get_output)" || return 0
@@ -2242,9 +2270,10 @@ test_installer_restart_checks_existing_containers() {
         assert_not_contains "$calls" " up " || return 0
     done
     # A tag moved after the container was created: restart reuses the checked container image.
+    # Compose restart skips 'compose run' one-offs, so a stale one-off does not block it.
     : > "$log"
     touch "$log.retag"
-    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' CONTAINER_IMAGE=$supported STALE_IMAGE=$retagged '$work/printfarmer.sh' restart"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' CONTAINER_IMAGE=$supported STALE_IMAGE=$retagged ONEOFF_CONTAINER_IMAGE=$retagged '$work/printfarmer.sh' restart"
     rm -f "$log.retag"
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     calls=$(cat "$log")
@@ -2290,11 +2319,28 @@ test_installer_camera_relay_override() {
     capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' GO2RTC_IMAGE=registry.example:5000/mirror/go2rtc:1.9.8 '$work/printfarmer.sh' start"
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     assert_not_contains "$(cat "$log")" "$relay --list-runtimes" || return 0
-    : > "$log"
-    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' GO2RTC_IMAGE=example/camera-relay:1 '$work/printfarmer.sh' start"
-    assert_not_equals "0" "$(get_output_exit_code)" "Unrecognized relay image skipped validation" || return 0
-    assert_contains "$(cat "$log")" "$relay --list-runtimes" || return 0
-    assert_not_contains "$(cat "$log")" " up " || return 0
+    for cmd in "GO2RTC_IMAGE=example/camera-relay:1 '$work/printfarmer.sh' start" \
+               "GO2RTC_IMAGE=go2rtc:5000/example/printfarmer-monolith:latest '$work/printfarmer.sh' start" \
+               "RELAY_CONTAINER_IMAGE=example/camera-relay:1 '$work/printfarmer.sh' restart"; do
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $cmd"
+        assert_not_equals "0" "$(get_output_exit_code)" "Unrecognized relay image skipped validation: $cmd" || return 0
+        calls=$(cat "$log")
+        assert_contains "$calls" "$relay --list-runtimes" "$cmd" || return 0
+        assert_not_contains "$calls" " up " || return 0
+        assert_not_contains "$calls" " restart" || return 0
+    done
+    # Any other override service is still checked.
+    printf 'services:\n  camera-bridge:\n    image: example/camera-relay:1\n' > "$work/docker-compose.override.yml"
+    for cmd in start restart; do
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work/printfarmer.sh' $cmd"
+        assert_not_equals "0" "$(get_output_exit_code)" "Unknown override service skipped validation on $cmd" || return 0
+        calls=$(cat "$log")
+        assert_contains "$calls" "$relay --list-runtimes" || return 0
+        assert_not_contains "$calls" " up " || return 0
+        assert_not_contains "$calls" " restart" || return 0
+    done
     pass_test
 }
 
@@ -2306,17 +2352,25 @@ create_registry_publisher_stubs() {
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$PUBLISH_LOG"
+# Each tag moves to another image after its first inspection.
 cached_id() {
     local line
     line=$(grep -Fxn -- "$1" <<< "$CACHED_IMAGES") || return 1
-    printf 'sha256:%064d\n' "${line%%:*}"
+    line=${line%%:*}
+    if grep -Fxq -- "$1" "$PUBLISH_LOG.seen" 2>/dev/null; then line=$((line + 50)); fi
+    printf '%s\n' "$1" >> "$PUBLISH_LOG.seen"
+    printf 'sha256:%064d\n' "$line"
 }
 case "${1:-}" in
     ps) echo "0123456789ab registry:2 local-registry" ;;
     image)
         [[ "${2:-}" == inspect ]] || exit 1
         id=$(cached_id "${!#}") || { echo "No such image: ${!#}" >&2; exit 1; }
+        printf '%s\n' "$id" >> "$PUBLISH_LOG.ids"
         if [[ "$*" == *"--format {{.Id}} "* ]]; then echo "$id"; else echo '[{}]'; fi
+        ;;
+    tag)
+        grep -Fxq -- "${2:-}" "$PUBLISH_LOG.ids" || { echo "tag source ${2:-} is not an inspected image ID" >&2; exit 1; }
         ;;
     run)
         [[ "$*" == "run --rm --network none --pull never "*"--entrypoint dotnet "*' --list-runtimes' ]] || exit 2
@@ -2324,7 +2378,7 @@ case "${1:-}" in
         if [[ "${@: -2:1}" == "${STALE_ID:-none}" ]]; then printf 'Microsoft.AspNetCore.App 10.0.15 [/shared]\n'
         else printf 'Microsoft.AspNetCore.App 10.0.16 [/shared]\n'; fi
         ;;
-    tag|push) ;;
+    push) ;;
     *) exit 1 ;;
 esac
 EOF
@@ -2332,11 +2386,22 @@ EOF
     chmod +x "$mock_bin/docker" "$mock_bin/curl"
 }
 
+# The ID the publisher double returns for an image's first inspection.
+cached_image_id() {
+    printf 'sha256:%064d' "$(grep -Fxn -- "$1" <<< "$2" | head -1 | cut -d: -f1)"
+}
+
+reset_publisher_log() {
+    : > "$1"
+    rm -f "$1.seen" "$1.ids"
+}
+
 test_registry_publisher_uses_configured_aspnet_tag() {
-    start_test "offline registry publisher pushes the configured upgraded ASP.NET base exactly once"
+    start_test "offline registry publisher pushes the checked configured upgraded bases exactly once"
     local bin="$TEST_TEMP_DIR/publisher-bin" log="$TEST_TEMP_DIR/publisher.log"
-    local aspnet="mcr.microsoft.com/dotnet/aspnet" noble bookworm others sdk_tag scenario setting cache expected calls nl=$'\n'
-    local run_publisher="env -u ASPNET_TAG -u REGISTRY_HOST PATH='$bin:$PATH' PUBLISH_LOG='$log'"
+    local aspnet="mcr.microsoft.com/dotnet/aspnet" noble bookworm others sdk_tag scenario setting cache cached expected
+    local configured defaults image id calls nl=$'\n'
+    local run_publisher="env -u ASPNET_TAG -u REGISTRY_HOST -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG PATH='$bin:$PATH' PUBLISH_LOG='$log'"
     noble="$aspnet:10.0-noble-upgraded"
     bookworm="$aspnet:10.0-bookworm-slim-upgraded"
     sdk_tag=$(bash -c 'source "$1" >/dev/null && printf %s "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") || {
@@ -2349,18 +2414,41 @@ test_registry_publisher_uses_configured_aspnet_tag() {
                     "ASPNET_TAG=10.0-noble-upgraded|$noble $bookworm|$noble" \
                     "ASPNET_TAG=10.0-bookworm-slim|$noble $bookworm|$bookworm"; do
         IFS='|' read -r setting cache expected <<< "$scenario"
-        : > "$log"
-        capture_output "$run_publisher CACHED_IMAGES='$others
-${cache// /$nl}' $setting '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
+        cached="$others$nl${cache// /$nl}"
+        reset_publisher_log "$log"
+        capture_output "$run_publisher CACHED_IMAGES='$cached' $setting '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
         assert_equals "0" "$(get_output_exit_code)" "${setting:-default} failed: $(get_output)" || return 0
         calls=$(cat "$log")
         assert_equals "1" "$(grep -c "^push localhost:5001/$aspnet:" "$log" || true)" "${setting:-default}: $calls" || return 0
+        # Publish the checked image, not whatever its tag names by then.
+        id=$(cached_image_id "$expected" "$cached")
+        assert_contains "$calls" "$id --list-runtimes" || return 0
+        assert_contains "$calls" "tag $id localhost:5001/$expected" || return 0
         assert_contains "$calls" "push localhost:5001/$expected" || return 0
         assert_not_contains "$calls" "-upgraded-upgraded" || return 0
         assert_contains "$(get_output)" "All upgraded images are now available" || return 0
     done
+    # Companion bases follow the tags --prepare-offline builds, ignoring stale defaults.
+    configured=$(printf '%s\n' "mcr.microsoft.com/dotnet/sdk:$sdk_tag-upgraded" ubuntu:22.04-upgraded node:22-alpine-upgraded \
+        postgres:16-alpine-upgraded nginx:1.27-alpine-upgraded "$noble")
+    defaults=$(printf '%s\n' ubuntu:24.04-upgraded node:24-alpine-upgraded nginx:alpine-upgraded)
+    for cached in "$configured" "$configured$nl$defaults"; do
+        reset_publisher_log "$log"
+        capture_output "$run_publisher UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine CACHED_IMAGES='$cached' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
+        assert_equals "0" "$(get_output_exit_code)" "Configured cache failed: $(get_output)" || return 0
+        calls=$(cat "$log")
+        assert_equals "6" "$(grep -c '^push ' "$log" || true)" "$calls" || return 0
+        for image in ubuntu:22.04-upgraded node:22-alpine-upgraded nginx:1.27-alpine-upgraded; do
+            assert_contains "$calls" "tag $(cached_image_id "$image" "$cached") localhost:5001/$image" || return 0
+            assert_contains "$calls" "push localhost:5001/$image" || return 0
+        done
+        while IFS= read -r image; do
+            assert_not_contains "$calls" "localhost:5001/$image" "Published stale default $image" || return 0
+        done <<< "$defaults"
+        assert_contains "$(get_output)" "All upgraded images are now available" || return 0
+    done
     # A missing configured base is not reported as published, even beside an obsolete tag.
-    : > "$log"
+    reset_publisher_log "$log"
     capture_output "$run_publisher CACHED_IMAGES='$others
 $bookworm' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
     assert_not_equals "0" "$(get_output_exit_code)" "Missing $noble reported success" || return 0
@@ -2368,7 +2456,7 @@ $bookworm' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
     assert_not_contains "$(get_output)" "All upgraded images are now available" || return 0
     assert_not_contains "$(cat "$log")" "push localhost:5001/$aspnet:" || return 0
     # A stale configured base stops publication before anything is pushed.
-    : > "$log"
+    reset_publisher_log "$log"
     capture_output "$run_publisher STALE_ID=$(printf 'sha256:%064d' 6) CACHED_IMAGES='$others
 $noble' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
     assert_not_equals "0" "$(get_output_exit_code)" "Stale $noble published" || return 0
