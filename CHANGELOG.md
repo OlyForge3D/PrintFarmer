@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Prevent a disconnected Moonraker emulator subscriber from causing an HTTP
+  500 during scenario changes and resets (#4153).
+
 - Keep the printer card from asking for bed clearance twice when a History
   rerun is queued after confirmation. The rerun waits for Start (#4139).
 
