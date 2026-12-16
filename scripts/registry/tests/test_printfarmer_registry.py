@@ -1466,13 +1466,36 @@ class UpgradedBaseTests(unittest.TestCase):
                              "node:22-alpine"))
         self.assertEqual(self.bases.pinned_archive_tags(path), [self.PINNED, self.LEGACY_PINNED])
 
-    def build(self, args, inspect, fail=False):
+    def test_hub_aliases_check_the_source_and_remove_only_official_pins(self):
+        base = "node:22-alpine-upgraded"
+        for prefix in ("docker.io/", "index.docker.io/", "library/", "index.docker.io/library/"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.check(self.archive(([prefix + base], "node:24-alpine")))[0], 3)
+                path = os.path.join(self.tmp, "images.tar")
+                for label, expected in (("node:22-alpine", 0), ("node:24-alpine", 3)):
+                    write_image_archive(path, [([prefix + base, prefix + self.PINNED], label)],
+                                        [(base, (0,)), (prefix + self.PINNED, (0,))])
+                    for args in ((), (base, self.PINNED), (prefix + base, prefix + self.PINNED)):
+                        self.assertEqual(self.check(path, *args)[0], expected)
+                self.assertEqual(self.bases.pinned_archive_tags(path), [self.PINNED])
+        for prefix in ("docker.io/acme/", "mirror.example/library/", "library/team/"):
+            path = self.archive(([prefix + base, prefix + self.PINNED], "node:24-alpine"))
+            self.assertEqual(self.check(path), (0, ""))
+            self.assertEqual(self.bases.pinned_archive_tags(path), [])
+
+    def build(self, args, inspect, fail=False, builder="linux/x86_64", platform="linux/amd64", driver="docker"):
         import runtime_preflight
         calls = []
 
         class FakeRunner:
             def run(self, command, check=True):
                 calls.append(command)
+                if command == ["docker", "buildx", "inspect"]:
+                    return 0, "Driver:        " + driver
+                if command[:2] == ["docker", "info"]:
+                    return 0, builder
+                if command[:3] == ["docker", "image", "inspect"] and command[-1].startswith("sha256:"):
+                    return 0, platform
                 if command[:3] == ["docker", "image", "inspect"]:
                     found = inspect.get(command[-1])
                     return (0, found + "\n") if found else (1, "")
@@ -1509,7 +1532,13 @@ class UpgradedBaseTests(unittest.TestCase):
                 calls.append(command)
                 if "config" in command:
                     return 0, json.dumps(config)
+                if command == ["docker", "buildx", "inspect"]:
+                    return 0, "Driver: docker"
+                if command[:2] == ["docker", "info"]:
+                    return 0, "linux/x86_64"
                 if command[:3] == ["docker", "image", "inspect"]:
+                    if command[-1] == checked:
+                        return 0, "linux/amd64"
                     if command[-1] == worker:
                         return (0, "sha256:" + "d" * 64) if builds else (1, "")
                     return (0, bases[command[-1]]) if command[-1] in bases else (1, "")
@@ -1529,6 +1558,24 @@ class UpgradedBaseTests(unittest.TestCase):
         self.assertIn(["docker", "tag", checked, self.PINNED], calls)
         self.assertEqual(calls.index(["docker", "image", "rm", self.PINNED]), len(calls) - 2)
         self.assertEqual(pins["services"]["orcaslicer-worker"]["image"], "sha256:" + "d" * 64)
+
+    def test_node_pin_must_match_builder_not_requested_target(self):
+        checked = "sha256:" + "c" * 64
+        cached = {"node:22-alpine-upgraded": checked + "|node:22-alpine"}
+        for builder, platform, match in (("linux/aarch64", "linux/amd64", False),
+                                         ("linux/aarch64", "linux/arm64", True),
+                                         ("", "linux/amd64", False), ("linux/amd64", "", False),
+                                         ("linux/amd64", "windows/amd64", False)):
+            with self.subTest(builder=builder, platform=platform), \
+                    unittest.mock.patch.dict(os.environ, {"DOCKER_DEFAULT_PLATFORM": "linux/amd64"}):
+                build, calls = self.build({"NODE_TAG": "22-alpine-upgraded"}, cached,
+                                          builder=builder, platform=platform)
+                tag = self.PINNED.split(":")[1] if match else "22-alpine"
+                self.assertIn("NODE_TAG=" + tag, build)
+                self.assertEqual(["docker", "tag", checked, self.PINNED] in calls, match)
+                self.assertEqual(["docker", "image", "rm", self.PINNED] in calls, match)
+        build, _ = self.build({"NODE_TAG": "22-alpine-upgraded"}, cached, driver="docker-container")
+        self.assertIn("NODE_TAG=22-alpine", build)
 
     def test_build_missing_removes_pins_when_the_build_fails(self):
         identity = "sha256:" + "c" * 64

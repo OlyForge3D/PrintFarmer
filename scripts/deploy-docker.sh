@@ -326,6 +326,23 @@ pin_checked_base() {
     PINNED_BASE_IMAGES+=("$repo:$PINNED_BASE_TAG")
 }
 
+# frontend-build uses BUILDPLATFORM even when the requested target differs.
+# Only the integrated Docker builder can consume the local daemon's pins.
+node_matches_builder() {
+    local driver host image
+    driver=$(docker buildx inspect 2>/dev/null | awk '/^Driver:/ {print $2}') || return 1
+    [[ "$driver" == docker ]] || return 1
+    host=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null) || return 1
+    case "$host" in
+        linux/x86_64) host=linux/amd64 ;;
+        linux/aarch64) host=linux/arm64 ;;
+        linux/amd64|linux/arm64) ;;
+        *) return 1 ;;
+    esac
+    image=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$1" 2>/dev/null) || return 1
+    [[ "$image" == "$host" ]]
+}
+
 # Sets PINNED_BASE_TAG to the tag a build should use for a configured Ubuntu,
 # Node or nginx base: a pinned verified upgraded base, otherwise the standard one.
 pin_base_build_tag() {
@@ -335,6 +352,8 @@ pin_base_build_tag() {
     if test_image_exists "$upgraded"; then
         if ! id=$(verified_upgraded_base_id "$upgraded"); then
             print_warning "Ignoring $upgraded: it is not verifiably built from $repo:$source. Remove it and rebuild with --prepare-offline." >&2
+        elif [[ "$repo" == node ]] && ! node_matches_builder "$id"; then
+            print_warning "Ignoring $upgraded: cannot confirm the Node image matches the builder platform." >&2
         elif pin_checked_base "$repo" "$id"; then
             return 0
         else

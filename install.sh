@@ -744,7 +744,7 @@ resolve_installer_services() {
         printf 'Cannot name the Compose files this project uses. Set COMPOSE_FILE to a literal list of files.\n' >&2
         return 1
     fi
-    installer_images=$(installer_service_images <<< "$config")
+    installer_images=$(builtin printf '%s\n' "$config" | installer_service_images)
 }
 
 # Use Compose's canonical service -> image mapping, not the unordered --images list.

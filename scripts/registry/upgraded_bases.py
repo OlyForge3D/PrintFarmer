@@ -27,8 +27,8 @@ IMAGE_NAME_ANNOTATION = "io.containerd.image.name"
 LEGACY_DEFAULTS = {"ubuntu:24.04", "node:24-alpine", "nginx:alpine"}
 BASE_ARGS = (("UBUNTU_TAG", "ubuntu"), ("NODE_TAG", "node"), ("NGINX_TAG", "nginx"))
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-BASE_TAG_RE = re.compile(r"^(?:docker\.io/library/)?(ubuntu|node|nginx):(.+?)-upgraded(-pinned-[0-9a-f]{64})?$")
-PIN_TAG_RE = re.compile(r"^(?:docker\.io/library/)?(ubuntu|node|nginx):upgraded-pinned-[0-9a-f]{64}$")
+BASE_TAG_RE = re.compile(r"^(ubuntu|node|nginx):(.+?)-upgraded(-pinned-[0-9a-f]{64})?$")
+PIN_TAG_RE = re.compile(r"^(ubuntu|node|nginx):upgraded-pinned-[0-9a-f]{64}$")
 
 
 def source_tag(tag):
@@ -48,7 +48,9 @@ def pinned_tag(identity):
 
 
 def _normalize(name):
-    return name[len("docker.io/library/"):] if name.startswith("docker.io/library/") else name
+    # Docker expands a single-component Hub repository into library/<repo>.
+    # Never strip a mirror's hostname or an unrelated user namespace.
+    return re.sub(r"^(?:(?:index\.)?docker\.io/)?(?:library/)?(?=[^/]+$)", "", name)
 
 
 def _read_json(archive, name):
@@ -136,6 +138,8 @@ def _base_problem(name, config):
 
 def archive_problem(path, expect=None):
     """Return None when the archive holds only verified upgraded bases, otherwise the reason."""
+    if expect is not None:
+        expect = tuple(_normalize(name) for name in expect)
     with tarfile.open(path) as archive:
         manifest = _read_json(archive, "manifest.json")
         if not isinstance(manifest, list):
@@ -206,6 +210,21 @@ def pinned_archive_tags(path):
     return tags
 
 
+def _node_matches_builder(runner, identity):
+    # The frontend compiles on BUILDPLATFORM, not DOCKER_DEFAULT_PLATFORM.
+    # Only the integrated Docker builder can consume the local daemon's pins.
+    code, details = runner.run(["docker", "buildx", "inspect"], check=False)
+    if code or not re.search(r"^Driver:[ \t]+docker[ \t]*$", details, re.MULTILINE):
+        return False
+    code, host = runner.run(["docker", "info", "--format", "{{.OSType}}/{{.Architecture}}"], check=False)
+    if code:
+        return False
+    host = {"linux/x86_64": "linux/amd64", "linux/aarch64": "linux/arm64"}.get(host.strip(), host.strip())
+    code, image = runner.run(["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", identity],
+                             check=False)
+    return not code and host in ("linux/amd64", "linux/arm64") and image.strip() == host
+
+
 def pin_build_base(runner, repo, value):
     """Return the build argument value for a base named VALUE, and any temporary tag to remove.
 
@@ -225,6 +244,10 @@ def pin_build_base(runner, repo, value):
     if tag is None or not label_matches(repo, source, label):
         print("Ignoring %s: it is not verifiably built from %s:%s. Remove it and rebuild with --prepare-offline."
               % (upgraded, repo, source), file=sys.stderr)
+        return source, None
+    if repo == "node" and not _node_matches_builder(runner, identity):
+        print("Ignoring %s: cannot confirm the Node image matches the builder platform." % upgraded,
+              file=sys.stderr)
         return source, None
     code, _ = runner.run(["docker", "tag", identity, "%s:%s" % (repo, tag)], check=False)
     if code:

@@ -65,9 +65,12 @@
   Generation validates overrides before replacing files, including on dry
   runs. Service `env_file: .env` uses the proposed configuration. Alternate
   Compose environment sources are refused. Install, upgrade and helper
-  updates resolve files before pulling. Offline loads verify every indexed
-  platform of an upgraded base and skip uncheckable archives regardless of filename. The
-  relay is exempt only when its configured and container images are both
+  updates resolve files before pulling and pipe the interpolated configuration
+  to the parser instead of writing a temporary copy on Bash 3.2. Offline
+  loads verify every indexed platform of an upgraded base, including Docker
+  Hub aliases, and skip uncheckable archives regardless of filename. Builds
+  use an upgraded Node image only when it matches the builder platform.
+  The relay is exempt only when its configured and container images are both
   go2rtc, and a local build rejects a non-Alpine nginx before preparing
   OrcaSlicer. Verified bases
   with long tags are pinned, and `build-base-images.sh` saves the image names

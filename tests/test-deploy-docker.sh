@@ -1990,7 +1990,14 @@ case "${1:-}" in
     --version)
         echo "Docker version 27.0.0, build test"
         ;;
+    buildx)
+        [[ "${2:-}" == inspect ]] || exit 1
+        printf 'Driver:        %s\n' "${BUILDER_DRIVER-docker}"
+        ;;
     info)
+        if [[ "${3:-}" == '{{.OSType}}/{{.Architecture}}' ]]; then
+            echo "${BUILDER_PLATFORM-linux/x86_64}"
+        fi
         exit 0
         ;;
     inspect)
@@ -2025,13 +2032,17 @@ case "${1:-}" in
         fi
         ;;
     image)
-        if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"
+        if [[ "${4:-}" == '{{.Os}}/{{.Architecture}}' ]]; then
+            [[ "${!#}" == "${NODE_ID:-$(printf 'sha256:%064d' 3)}" ]] || exit 1
+            echo "${NODE_PLATFORM-linux/amd64}"
+        elif [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"
         elif [[ "$*" == "image inspect --format {{.Id}}|"* ]]; then
             label=""
             while IFS= read -r entry; do
                 if [[ "${entry%%=*}" == "${!#}" ]]; then label=${entry#*=}; fi
             done <<< "${BASE_LABELS:-}"
-            echo "$(image_id "${!#}")|$label"
+            if [[ "${!#}" == node:* && -n "${NODE_ID:-}" ]]; then echo "$NODE_ID|$label"
+            else echo "$(image_id "${!#}")|$label"; fi
             # Another image takes over the upgraded tag once it has been checked.
             if [[ "${!#}" == "${MOVE_AFTER_CHECK:-}" ]]; then touch "$RUNTIME_LOG.moved"; fi
         elif [[ "$*" == *printfarmer-base-image* ]]; then
@@ -2063,6 +2074,8 @@ case "${1:-}" in
             fi
             select_files "$@"
             services=$(configured_services)
+            if [[ -n "${LARGE_CONFIG:-}" ]]; then printf 'x-padding: %070000d\n' 0; fi
+            if [[ -n "${EMPTY_CONFIG:-}" ]]; then exit 0; fi
             echo services:
             # Merge the repository's relay sidecar, or another service, as Compose would.
             for service in $services; do
@@ -2318,9 +2331,10 @@ test_registry_deployment_requires_build_reset() {
 test_deployment_builds_from_verified_bases() {
     start_test "deployment builds from verified upgraded Ubuntu, Node and nginx bases despite literal Compose tags"
     local work="$TEST_TEMP_DIR/base-deploy" log="$TEST_TEMP_DIR/base-deploy.log" scenario setting expected output rc calls
-    local pin arg image tagged built removed checked long wanted repo from inspected
+    local pin arg image tagged built removed checked long wanted repo from inspected node_id id
     local -x PATH="$work/bin:$PATH"
     checked="sha256:$(printf '%064d' 3)"
+    node_id="sha256:$(printf '%064d' 4)"
     pin="upgraded-pinned-${checked#sha256:}"
     # The longest source whose upgraded tag is valid.
     long="24-alpine-$(printf '%0109d' 0)"
@@ -2341,6 +2355,10 @@ test_deployment_builds_from_verified_bases() {
     # setting|expected base build arguments. SOURCE+ is the verified SOURCE-upgraded base,
     # used through a tag pinned to the image ID that was checked, even if the upgraded tag moves.
     for scenario in "NODE_TAG=22-alpine-upgraded|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
+                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_PLATFORM=linux/aarch64 DOCKER_DEFAULT_PLATFORM=linux/amd64|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
+                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_PLATFORM=linux/aarch64 NODE_PLATFORM=linux/arm64 NODE_ID=$node_id DOCKER_DEFAULT_PLATFORM=linux/amd64|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
+                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_DRIVER=docker-container|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
+                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_PLATFORM=|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
                     "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
                     "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:22-alpine MOVE_AFTER_CHECK=node:22-alpine-upgraded|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
                     "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:24-alpine|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
@@ -2381,7 +2399,9 @@ test_deployment_builds_from_verified_bases() {
         calls=$(grep -- '--progress=plain build ' "$log" || true)
         wanted=''
         for arg in $expected; do
-            if [[ "$arg" == *+ ]]; then wanted+=" ${arg%%=*}=$pin"; else wanted+=" $arg"; fi
+            if [[ "$arg" == NODE_TAG=*+ && "$setting" == *NODE_ID=* ]]; then
+                wanted+=" NODE_TAG=upgraded-pinned-${node_id#sha256:}"
+            elif [[ "$arg" == *+ ]]; then wanted+=" ${arg%%=*}=$pin"; else wanted+=" $arg"; fi
         done
         assert_equals "${wanted# }" "$(grep -oE -- '--build-arg (UBUNTU|NODE|NGINX)_TAG=[^ ]+' <<< "$calls" | sed 's/^--build-arg //' | paste -sd ' ' -)" \
             "$setting: $calls" || return 0
@@ -2395,9 +2415,11 @@ test_deployment_builds_from_verified_bases() {
             [[ "$arg" == *+ ]] || continue
             repo=$(tr '[:upper:]' '[:lower:]' <<< "${arg%%_TAG=*}")
             from=${arg#*=}
-            image="$repo:$pin"
+            id=$checked
+            if [[ "$repo" == node && "$setting" == *NODE_ID=* ]]; then id=$node_id; fi
+            image="$repo:upgraded-pinned-${id#sha256:}"
             inspected=$(awk -v name="$repo:${from%+}-upgraded" 'index($0, "image inspect --format {{.Id}}|") == 1 && $NF == name {print NR; exit}' "$log")
-            tagged=$(awk -v line="tag $checked $image" '$0 == line {print NR; exit}' "$log")
+            tagged=$(awk -v line="tag $id $image" '$0 == line {print NR; exit}' "$log")
             removed=$(awk -v line="image rm $image" '$0 == line {n = NR} END {print n}' "$log")
             [[ -n "$inspected" && -n "$tagged" && -n "$removed" && "$inspected" -lt "$tagged" && "$tagged" -lt "$built" && "$built" -lt "$removed" ]] ||
                 { fail_test "$setting: $image not pinned to the $repo:${from%+}-upgraded check before the build and removed after it: $(cat "$log")"; return 0; }
@@ -2557,10 +2579,25 @@ test_installer_runtime_preflight() {
         assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
         assert_not_contains "$(cat "$log")" " up " || return 0
     done
-    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work/printfarmer.sh' start"
+    # Large here-strings can put the entire interpolated project on disk.
+    # Check the parser's input type without capturing the configuration.
+    cat > "$bin/awk" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *'services = 1'* && ! -p /dev/stdin ]]; then
+    echo 'Expected piped Compose input' >&2
+    exit 1
+fi
+exec /usr/bin/awk "$@"
+EOF
+    chmod +x "$bin/awk"
+    capture_output "PATH='$bin:$PATH' LARGE_CONFIG=1 RUNTIME_LOG='$log' '$work/printfarmer.sh' start"
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     assert_contains "$(cat "$log")" "-f - up -d --no-build --pull never" || return 0
     assert_contains "$(cat "$log")" "$(printf 'image: sha256:%064d' 1)" || return 0
+    : > "$log"
+    capture_output "PATH='$bin:$PATH' EMPTY_CONFIG=1 RUNTIME_LOG='$log' '$work/printfarmer.sh' update"
+    assert_not_equals "0" "$(get_output_exit_code)" "Empty Compose config passed the parser" || return 0
+    assert_not_contains "$(cat "$log")" " pull" || return 0
 
     mkdir -p "$work/nginx" "$work/monitoring/prometheus"
     echo existing-nginx > "$work/nginx/nginx-proxy.conf"

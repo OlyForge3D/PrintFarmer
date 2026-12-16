@@ -211,7 +211,12 @@ Consumers use the checked image, not a tag that could move afterwards:
   (`<repo>:upgraded-pinned-<id>`, which fits any valid source tag) and pass that
   tag to Compose, overriding tags
   already written into the generated Compose file. The pinned tag is removed
-  after the build.
+  after the build. The frontend compiles on the builder's native platform,
+  not the deployment target. With the integrated Docker builder, the Node
+  pin must match the engine's Linux amd64 or arm64 platform. For other
+  builders, unavailable platform information or a mismatch, the build uses
+  the standard Node tag. For example, an arm64 Mac targeting amd64 needs
+  the arm64 Node base available locally if building offline.
 - The registry `--build-missing` preflight, used by
   `deploy-docker.sh --use-registry`, `pfdev deploy` and `pfdev redeploy`, and
   `runtime_preflight.ps1`, pins upgraded tags in Compose build arguments the
@@ -222,7 +227,9 @@ Consumers use the checked image, not a tag that could move afterwards:
   the archive only if Docker saved both names as one image and, where the
   archive has an OCI `index.json`, as the same top-level image. Export and
   loading check each upgraded base across all indexed platforms, not just
-  the host. BuildKit's marked `unknown/unknown` attestation manifests are
+  the host. Official Docker Hub names such as `docker.io/node`, `library/node`
+  and `index.docker.io/library/node` receive the same checks and temporary
+  tag cleanup as `node`. BuildKit's marked `unknown/unknown` attestation manifests are
   metadata, not image platforms, and need not be bundled. Each index must
   contain an image. Missing image descriptors, unreadable configurations or
   a conflicting source label on any platform reject the bundle. Loading
