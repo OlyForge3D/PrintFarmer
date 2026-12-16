@@ -718,14 +718,17 @@ check_installer_runtimes() {
     fi
 }
 
-# 'compose restart' reuses existing containers, so classify and check each one
-# by the image it was created from and runs, not the image its tag names now.
-check_installer_containers() {
-    local service image containers container details identity oneoff created restarted version found=false
+# List what 'compose restart' selects for the configured services. Sets
+# installer_restart_services (services with a container), installer_restart_ids
+# ("service container" per service container), installer_restart_checks
+# ("service container image created" for every selected container, including
+# one-offs that Compose restarts before v2.7.0) and installer_missing
+# ("service image" without a service container).
+collect_installer_containers() {
+    local service image containers container details identity oneoff created present version
     local oneoffs_restarted=true release='^v?([0-9]+)\.([0-9]+)\.'
-    resolve_installer_services "$@" || return 1
-    # Compose restarts 'compose run' one-offs before v2.7.0; an unknown version
-    # is treated the same way.
+    installer_restart_services='' installer_restart_ids='' installer_restart_checks='' installer_missing=''
+    # An unknown version is treated like Compose before v2.7.0.
     if version=$("$@" version --short 2>/dev/null < /dev/null) &&
         [[ "$version" =~ $release ]] &&
         (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 7) )); then
@@ -733,15 +736,12 @@ check_installer_containers() {
     fi
     while read -r service image; do
         [[ -n "$service" && -n "$image" && "$image" != -* ]] || return 1
-        case "$service" in api|printfarmer|monolith) found=true ;; esac
-        # Skip only name-based exemptions here; the relay's depends on its image.
-        installer_dotnet_service "$service" "" || continue
         # -a keeps stopped containers, which restart also starts.
         if ! containers=$("${installer_compose[@]}" ps -a -q "$service" < /dev/null); then
             printf 'Cannot list %s containers\n' "$service" >&2
             return 1
         fi
-        restarted=false
+        present=false
         while read -r container; do
             [[ -n "$container" ]] || continue
             if [[ ! "$container" =~ ^[0-9a-f]{12,64}$ ]]; then
@@ -753,9 +753,12 @@ check_installer_containers() {
                 return 1
             fi
             IFS='|' read -r identity oneoff created <<< "$details"
-            # Check what Compose restart selects; a one-off never counts as the service.
+            # A one-off never counts as the service's container.
             case "$oneoff" in
-                False) restarted=true ;;
+                False)
+                    present=true
+                    installer_restart_ids+="$service $container"$'\n'
+                    ;;
                 True) [[ "$oneoffs_restarted" == true ]] || continue ;;
                 *)
                     printf 'Unexpected Compose metadata for %s container %s\n' "$service" "${container:0:12}" >&2
@@ -766,21 +769,52 @@ check_installer_containers() {
                 printf 'Unexpected image for %s container %s\n' "$service" "${container:0:12}" >&2
                 return 1
             fi
-            installer_dotnet_service "$service" "$created" || continue
-            if ! check_installer_dotnet_image "$identity" "$service container ${container:0:12} ($identity)"; then
-                printf 'Not restarted. Recreate it from checked images with ./printfarmer.sh start or update.\n' >&2
-                return 1
-            fi
+            installer_restart_checks+="$service $container $identity $created"$'\n'
         done <<< "$containers"
-        if [[ "$restarted" != true ]]; then
-            # An absent relay has nothing to restart.
-            installer_dotnet_service "$service" "$image" || continue
-            printf 'No %s container to restart. Use ./printfarmer.sh start.\n' "$service" >&2
-            return 1
+        if [[ "$present" == true ]]; then
+            installer_restart_services+="$service "
+        else
+            installer_missing+="$service $image"$'\n'
         fi
     done <<< "$installer_images"
+}
+
+# 'compose restart' reuses existing containers, so classify and check each one
+# by the image it was created from and runs, not the image its tag names now.
+check_installer_containers() {
+    local service image container identity created found=false
+    resolve_installer_services "$@" || return 1
+    collect_installer_containers "$@" || return 1
+    while read -r service image; do
+        [[ -n "$service" ]] || continue
+        # An absent relay or unchecked service has nothing to restart.
+        installer_dotnet_service "$service" "$image" || continue
+        printf 'No %s container to restart. Use ./printfarmer.sh start.\n' "$service" >&2
+        return 1
+    done <<< "$installer_missing"
+    while read -r service container identity created; do
+        [[ -n "$service" ]] || continue
+        case "$service" in api|printfarmer|monolith) found=true ;; esac
+        installer_dotnet_service "$service" "$created" || continue
+        if ! check_installer_dotnet_image "$identity" "$service container ${container:0:12} ($identity)"; then
+            printf 'Not restarted. Recreate it from checked images with ./printfarmer.sh start or update.\n' >&2
+            return 1
+        fi
+    done <<< "$installer_restart_checks"
     if [[ "$found" != true ]]; then
         printf 'No PrintFarmer application image in Compose configuration\n' >&2
+        return 1
+    fi
+}
+
+# Compose selects containers again when it restarts them. Report a service
+# container replaced in the meantime, which it may have restarted unchecked.
+check_installer_restarted() {
+    local checked=$1
+    shift
+    collect_installer_containers "$@" || return 1
+    if [[ "$installer_restart_ids" != "$checked" ]]; then
+        printf 'Containers changed during restart and may not have been checked. Recreate them from checked images with ./printfarmer.sh start.\n' >&2
         return 1
     fi
 }
@@ -1721,7 +1755,9 @@ $(declare -f resolve_installer_services)
 $(declare -f installer_dotnet_service)
 $(declare -f check_installer_dotnet_image)
 $(declare -f check_installer_runtimes)
+$(declare -f collect_installer_containers)
 $(declare -f check_installer_containers)
+$(declare -f check_installer_restarted)
 $(declare -f publish_installer_bind_configs)
 start_checked() {
     check_installer_runtimes \$CMD || return 1
@@ -1730,7 +1766,10 @@ start_checked() {
 }
 restart_checked() {
     check_installer_containers \$CMD || return 1
-    "\${installer_compose[@]}" restart
+    # Name the checked services: without them, Compose v2.3-v2.9 also restart
+    # containers of services no longer configured.
+    "\${installer_compose[@]}" restart \$installer_restart_services || return 1
+    check_installer_restarted "\$installer_restart_ids" \$CMD
 }
 case "\${1:-help}" in
     logs)    \$CMD logs -f --tail=100 ;;

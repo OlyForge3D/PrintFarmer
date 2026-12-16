@@ -1979,14 +1979,33 @@ case "${1:-}" in
                 *" ${!#} "*) ;;
                 *) case "${!#}" in
                        printfarmer)
-                           echo 0000000000a1
-                           if [[ -n "${SECOND_CONTAINER_IMAGE:-}" && "$*" == *" -a "* ]]; then echo 0000000000a3; fi ;;
+                           first=0000000000a1 second=0000000000a3
+                           if [[ -f "${RUNTIME_LOG:-}.replaced" ]]; then
+                               if [[ "$REPLACE_DURING_RESTART" == second ]]; then second=0000000000a8; else first=0000000000a9; fi
+                           fi
+                           echo "$first"
+                           if [[ -n "${SECOND_CONTAINER_IMAGE:-}" && "$*" == *" -a "* ]]; then echo "$second"; fi ;;
                        api) echo 0000000000a2 ;;
                        go2rtc) echo 0000000000a7 ;;
                        *) echo 0000000000af ;;
                    esac ;;
             esac
             if [[ "${!#}" == printfarmer && -n "${ONEOFF_CONTAINER_IMAGE:-}" && "$*" == *" -a "* ]]; then echo 0000000000b1; fi
+        elif [[ "$*" == *" restart" || "$*" == *" restart "* ]]; then
+            # Like Compose v2.3-v2.9, an unqualified restart also restarts containers of
+            # services no longer configured, and a named service needs a container.
+            restarted="$*"
+            restarted=${restarted#* restart}
+            if [[ -z "$restarted" && -n "${ORPHAN_SERVICE:-}" ]]; then
+                echo "restarted orphan $ORPHAN_SERVICE" >> "$RUNTIME_LOG"
+            fi
+            for service in $restarted; do
+                case " ${MISSING_CONTAINERS:-} " in
+                    *" $service "*) echo "no such service: \"$service\"" >&2; exit 1 ;;
+                esac
+            done
+            # Another Compose command replaces an app container meanwhile.
+            if [[ -n "${REPLACE_DURING_RESTART:-}" ]]; then touch "$RUNTIME_LOG.replaced"; fi
         elif [[ "$*" == *"config --format json" ]]; then
             printf '%s\n' "$RUNTIME_CONFIG"
         elif [[ "$*" == *" up "* && -n "${RUNTIME_LOG:-}" ]]; then
@@ -2247,7 +2266,7 @@ test_installer_bind_preservation() {
 test_installer_restart_checks_existing_containers() {
     start_test "generated helper restart checks the image each existing app container runs before restarting"
     local work="$TEST_TEMP_DIR/runtime-restart" bin="$TEST_TEMP_DIR/runtime-restart-bin" log="$TEST_TEMP_DIR/restart.log"
-    local supported stale retagged scenario calls version
+    local supported stale retagged scenario calls version replaced
     supported=$(printf 'sha256:%064d' 1)
     stale=$(printf 'sha256:%064d' 5)
     retagged=$(printf 'sha256:%064d' 99)
@@ -2276,18 +2295,35 @@ test_installer_restart_checks_existing_containers() {
     done
     # A tag moved after the container was created: restart reuses the checked container image.
     # Compose 2.7.0 and later restart no 'compose run' one-offs, so a stale one-off does not block it.
+    # Restart names the checked services, so a removed service's container stays stopped.
     for version in 2.7.0 2.29.0; do
         : > "$log"
         touch "$log.retag"
-        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' COMPOSE_VERSION=$version CONTAINER_IMAGE=$supported STALE_IMAGE=$retagged ONEOFF_CONTAINER_IMAGE=$retagged '$work/printfarmer.sh' restart"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' COMPOSE_VERSION=$version CONTAINER_IMAGE=$supported STALE_IMAGE=$retagged ONEOFF_CONTAINER_IMAGE=$retagged SECOND_CONTAINER_IMAGE=$supported ORPHAN_SERVICE=printer-discovery '$work/printfarmer.sh' restart"
         rm -f "$log.retag"
         assert_equals "0" "$(get_output_exit_code)" "Compose $version: $(get_output)" || return 0
         calls=$(cat "$log")
         assert_contains "$calls" "$supported --list-runtimes" || return 0
-        assert_contains "$calls" "compose -f docker-compose.yml restart" || return 0
+        assert_contains "$calls" "0000000000a3" "Stopped replica not checked" || return 0
+        assert_equals "1" "$(grep -c ' restart' "$log")" "$calls" || return 0
+        assert_contains "$calls" "compose -f docker-compose.yml restart printfarmer" || return 0
+        assert_not_contains "$calls" "restarted orphan" || return 0
         assert_not_contains "$calls" "$retagged --list-runtimes" || return 0
         assert_not_contains "$calls" " up " || return 0
         if grep -Eq '^pull | pull$' "$log"; then fail_test "Restart pulled images"; return 0; fi
+    done
+    # Every configured service with a container is restarted, including unchecked ones.
+    : > "$log"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' BIND_PROFILE=full '$work/printfarmer.sh' restart"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_contains "$(cat "$log")" "compose -f docker-compose.yml restart api nginx-proxy prometheus" || return 0
+    # A replacement Compose selects instead of a checked container is reported.
+    for replaced in first second; do
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' SECOND_CONTAINER_IMAGE=$supported REPLACE_DURING_RESTART=$replaced '$work/printfarmer.sh' restart"
+        rm -f "$log.replaced"
+        assert_not_equals "0" "$(get_output_exit_code)" "Restart reported success after replacing the $replaced replica" || return 0
+        assert_contains "$(get_output)" "Containers changed during restart" || return 0
     done
     pass_test
 }
@@ -2320,6 +2356,15 @@ test_installer_camera_relay_override() {
         calls=$(cat "$log")
         assert_not_contains "$calls" " up " || return 0
         assert_not_contains "$calls" " restart" || return 0
+    done
+    # Restart names the relay only when it has a container; Compose v2.3-v2.9 reject a named
+    # service without one.
+    for scenario in "|restart printfarmer go2rtc" "MISSING_CONTAINERS=go2rtc|restart printfarmer"; do
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' ${scenario%%|*} '$work/printfarmer.sh' restart"
+        assert_equals "0" "$(get_output_exit_code)" "${scenario%%|*}: $(get_output)" || return 0
+        assert_equals "compose -f docker-compose.yml -f docker-compose.override.yml ${scenario#*|}" \
+            "$(grep ' restart' "$log")" || return 0
     done
     # Only a go2rtc image is exempt: a mirror works, another relay image is still probed.
     : > "$log"

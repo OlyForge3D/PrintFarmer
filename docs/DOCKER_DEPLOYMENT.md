@@ -91,11 +91,16 @@ A relay container is skipped only if it was also created from a go2rtc image.
 Restart refuses before restarting anything when an application container is
 missing, cannot be inspected, has unexpected Compose labels or is below the
 floor. Recreate containers from checked images with `./printfarmer.sh start` or
-`update`. Compose selects the containers again when it restarts them, so do not
-run other Compose commands for the installation during a restart: a container
-replaced in between is restarted without the check. `install.sh --upgrade` does
-not rewrite `printfarmer.sh`, so a helper generated before this check restarts
-without it; use `install.sh --upgrade` instead of that helper's `restart`.
+`update`. Restart names only the configured services that have a container, so
+it does not start a container left by a service removed from the configuration,
+an override or an inactive profile. Compose still selects the containers itself
+when it restarts them. Running other Compose or Docker commands for the
+installation during a restart is not supported: a container replaced in between
+can be restarted without the check. Restart therefore lists the service
+containers again afterwards and fails if they differ from the checked ones.
+`install.sh --upgrade` does not rewrite `printfarmer.sh`, so a helper generated
+before this check restarts without it; use `install.sh --upgrade` instead of
+that helper's `restart`.
 
 If the standalone installer rejects a first start, it leaves nginx and
 Prometheus defaults staged outside the live bind files. After selecting
