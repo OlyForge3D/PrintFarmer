@@ -46,6 +46,25 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                 name: "IX_JobStateHistories_AbortedPrinterId_AbortedBackendJobId",
                 table: "JobStateHistories",
                 columns: new[] { "AbortedPrinterId", "AbortedBackendJobId" });
+
+            // Only a successful, matching attempt and its terminal transition prove a legacy Abort.
+            migrationBuilder.Sql("""
+                UPDATE "JobStateHistories" AS h
+                SET "AbortedPrinterId" = a."PrinterId", "AbortedBackendJobId" = a."BackendJobId",
+                    "AbortedStartMin" = floor(extract(epoch FROM a."ClaimedAtUtc"))::bigint,
+                    "AbortedStartMax" = floor(extract(epoch FROM CASE WHEN a."StartPathKind" = 'ExternalControlOwnership'
+                        THEN a."ClaimedAtUtc" ELSE a."TerminalAtUtc" END))::bigint
+                FROM "QueueDispatchAttempts" AS a
+                JOIN "QueueOperationAudits" AS u ON u."DispatchAttemptId" = a."Id"
+                    AND u."PrintJobId" = a."PrintJobId" AND u."PrinterId" = a."PrinterId"
+                WHERE u."Operation" = 'queue.abort' AND u."Outcome" = 'success'
+                    AND h."JobId" = a."PrintJobId" AND h."TransitionedAtUtc" = a."TerminalAtUtc" AND h."ToState" = 'Queued';
+
+                UPDATE "PrintJobs" AS j SET "ExternalJobId" = NULL
+                WHERE j."Status" = 0 AND j."ActualStartTime" IS NULL AND EXISTS (
+                    SELECT 1 FROM "JobStateHistories" AS h WHERE h."JobId" = j."Id"
+                        AND h."AbortedPrinterId" = j."SourcePrinterId" AND h."AbortedBackendJobId" = j."ExternalJobId");
+                """);
         }
 
         /// <inheritdoc />

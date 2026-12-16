@@ -362,7 +362,7 @@ public sealed class OperatorPrintControlService(
     {
         await using QueueOutboxTransactionScope transaction = await QueueOutboxTransactionScope.BeginAsync(db, ct);
         await BackendControlCommandConsumerService.LockPrinterAsync(db, printerId, ct);
-        QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.AsNoTracking()
+        QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.AsTracking()
             .Include(a => a.PrintJob)
             .SingleOrDefaultAsync(
                 a => a.Id == target.AttemptId && a.PrinterId == printerId &&
@@ -373,7 +373,7 @@ public sealed class OperatorPrintControlService(
         if (attempt?.PrintJob is not { } job || string.IsNullOrWhiteSpace(attempt.BackendJobId) ||
             job.AssignedPrinterId != printerId || !job.Status.OccupiesPrinter() || job.Status == PrintJobStatus.Starting ||
             job.ActualStartTime != target.StartedAt || job.ExternalJobId != target.ExternalJobId ||
-            !MatchesAbortEndpoint(attempt, printer) || !printer.Matches(await ControlPrinterSnapshot.ReadAsync(db, printerId, ct)))
+            !printer.Matches(await ControlPrinterSnapshot.ReadAsync(db, printerId, ct)) || !BindAbortEndpoint(attempt, target, printer))
         {
             return false;
         }
@@ -387,9 +387,22 @@ public sealed class OperatorPrintControlService(
         return true;
     }
 
-    private static bool MatchesAbortEndpoint(QueueDispatchAttempt attempt, ControlPrinterSnapshot printer) =>
-        attempt.StartPathKind != "ExternalControlOwnership" ||
-        (attempt.PrinterConfigRevision == printer.ConfigurationRevision && attempt.PrinterEndpointHashAtClaim == printer.EndpointHash);
+    private static bool BindAbortEndpoint(QueueDispatchAttempt attempt, Target target, ControlPrinterSnapshot printer)
+    {
+        if (attempt.StartPathKind != "ExternalControlOwnership")
+        {
+            return true;
+        }
+
+        // A fresh action can pin an upgraded, already-owned print to its verified request
+        // endpoint. Never bootstrap identity for a claim acquired after the snapshot.
+        if (attempt.Id == target.AttemptId && attempt.PrinterConfigRevision == printer.ConfigurationRevision)
+        {
+            attempt.PrinterEndpointHashAtClaim ??= printer.EndpointHash;
+        }
+
+        return attempt.PrinterConfigRevision == printer.ConfigurationRevision && attempt.PrinterEndpointHashAtClaim == printer.EndpointHash;
+    }
 
     private async Task<bool> RecordAsync(
         Guid printerId, ControlPrinterSnapshot printer, BackendControlOperation operation, string actor, Guid? requestedJobId,
@@ -483,7 +496,7 @@ public sealed class OperatorPrintControlService(
                 a => a.Id == activeAttemptId && a.PrinterId == printerId && a.PrintJobId == job.Id, ct)
             : await PrinterPhysicalActuationService.CreateLegacyAttemptAsync(db, job, state, actor, now, ct, printer);
         if (attempt is null || attempt.BackendCallPhase == DispatchBackendCallPhase.Terminal ||
-            (operation == BackendControlOperation.Abort && !MatchesAbortEndpoint(attempt, printer)))
+            (operation == BackendControlOperation.Abort && !BindAbortEndpoint(attempt, target!, printer)))
         {
             logger.LogWarning("Skipping {Operation} bookkeeping: attempt changed on {PrinterId}", operation, printerId);
             return startInProgress;

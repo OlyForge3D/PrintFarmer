@@ -26,6 +26,18 @@ internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRev
 
     internal bool Matches(ControlPrinterSnapshot? current) =>
         current is not null && ConfigurationRevision == current.ConfigurationRevision && EndpointHash == current.EndpointHash;
+
+    internal static async Task<bool> MatchesClaimAsync(AppDbContext db, QueueDispatchAttempt attempt, CancellationToken ct)
+    {
+        if (attempt.StartPathKind != "ExternalControlOwnership")
+        {
+            return true;
+        }
+
+        var printer = await ReadAsync(db, attempt.PrinterId, ct);
+        return printer is not null && printer.ConfigurationRevision == attempt.PrinterConfigRevision &&
+            printer.EndpointHash == attempt.PrinterEndpointHashAtClaim;
+    }
 }
 
 /// <summary>Result codes shared by all safety-sensitive printer actuation routes.</summary>

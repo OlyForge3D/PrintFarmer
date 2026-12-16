@@ -41,6 +41,8 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -2261,6 +2263,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("expired")]
     [InlineData("pruned")]
     [InlineData("reused-id")]
+    [InlineData("startless")]
+    [InlineData("startless-sync")]
+    [InlineData("upgrade-applied")]
+    [InlineData("upgrade-paused")]
+    [InlineData("endpoint-before-probe")]
+    [InlineData("endpoint-during-probe")]
+    [InlineData("mixed-page")]
     [Trait("Category", "DbHeavy")]
     public async Task OperatorAbort_SeededExternalPrint_OnlyExactHistorySettlesDespiteCompetingSync(string order)
     {
@@ -2280,7 +2289,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Resume, It.IsAny<CancellationToken>()))
             .ReturnsAsync(BackendControlOutcome.Accepted());
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(order is "active-sync" or "full-sync" or "pruned" or "reused-id"
+            .ReturnsAsync(order is "active-sync" or "full-sync" or "startless-sync" or "pruned" or "reused-id" or "upgrade-applied" or "upgrade-paused"
                 ? BackendControlOutcome.Accepted() : BackendControlOutcome.Unknown("Lost response"));
         var history = new HistoryJob
         {
@@ -2326,16 +2335,56 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         if (order != "unleased-orphan")
         {
-            (await controls.ExecuteAsync(controller.User, printerId, BackendControlOperation.Resume, default)).Accepted.Should().BeTrue();
+            if (order == "upgrade-paused")
+            {
+                printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(BackendControlOutcome.Accepted());
+                (await controls.ExecuteAsync(controller.User, printerId, BackendControlOperation.Pause, default)).Accepted.Should().BeTrue();
+                await UpgradeAsync();
+            }
+            else
+            {
+                (await controls.ExecuteAsync(controller.User, printerId, BackendControlOperation.Resume, default)).Accepted.Should().BeTrue();
+            }
         }
 
-        if (order is "pruned" or "reused-id")
+        async Task UpgradeAsync()
         {
-            (await controller.AbortPrintAsync(job.Id)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+            await using AppDbContext upgrade = CreateContext();
+            IMigrator migrator = upgrade.GetService<IMigrator>();
+            await migrator.MigrateAsync("20261210060127_PersistCatalogUpdateKeptValues");
+            if (order == "upgrade-applied")
+            {
+                // The previous version retained this unique key on a requeued external job.
+                await upgrade.Database.ExecuteSqlInterpolatedAsync($"UPDATE PrintJobs SET ExternalJobId = {uid} WHERE Id = {job.Id}");
+            }
+
+            await migrator.MigrateAsync();
+        }
+
+        if (order is "pruned" or "reused-id" or "upgrade-applied" or "upgrade-paused" or "startless")
+        {
+            bool startless = order == "startless";
+            if (startless)
+            {
+                history.StartTime = 0;
+            }
+
+            (await controller.AbortPrintAsync(job.Id)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(startless ? 503 : 200);
+            if (startless)
+            {
+                clock.Advance(TimeSpan.FromMinutes(6));
+                await RecoverAsync();
+            }
+            else if (order == "upgrade-applied")
+            {
+                await UpgradeAsync();
+            }
+
             await using AppDbContext accepted = CreateContext();
             Guid applied = (await accepted.QueueDispatchAttempts.SingleAsync()).Id;
             await AssertAbortedOnceAsync(accepted, job.Id, applied);
-            if (order == "pruned")
+            if (order != "reused-id")
             {
                 await using ServiceProvider services = new ServiceCollection()
                     .AddDbContext<AppDbContext>(o => o.UseSqlite(_connectionString)).BuildServiceProvider();
@@ -2358,9 +2407,17 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             await SyncAsync();
             (await accepted.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == job.Id)).Status.Should().Be(PrintJobStatus.Queued);
             var imported = await accepted.PrintJobs.AsNoTracking().Where(j => j.Id != job.Id && j.ExternalJobId == uid).ToListAsync();
-            if (order == "pruned")
+            if (order != "reused-id")
             {
                 imported.Should().BeEmpty();
+                if (startless)
+                {
+                    history.StartTime = history.EndTime!.Value + 60;
+                    history.Status = "completed";
+                    history.EndTime = history.StartTime + 120;
+                    await SyncAsync();
+                    (await accepted.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == uid)).Status.Should().Be(PrintJobStatus.Completed);
+                }
             }
             else
             {
@@ -2373,8 +2430,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             return;
         }
 
-        if (order is "active-sync" or "full-sync")
+        if (order is "active-sync" or "full-sync" or "startless-sync")
         {
+            if (order == "startless-sync")
+            {
+                history.StartTime = 0;
+            }
+
             race.BeforeHistoryLoad = async () =>
             {
                 (await controller.AbortPrintAsync(job.Id)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
@@ -2394,6 +2456,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             race.BeforeHistoryLoad.Should().BeNull();
             await using AppDbContext result = CreateContext();
             await AssertAbortedOnceAsync(result, job.Id, (await result.QueueDispatchAttempts.SingleAsync()).Id);
+            (await result.PrintJobs.AnyAsync(j => j.ExternalJobId == uid)).Should().BeFalse();
             return;
         }
 
@@ -2414,6 +2477,89 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         Guid attemptId = (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync()).Id;
+        async Task RecoverAsync()
+        {
+            await using ServiceProvider services = new ServiceCollection()
+                .AddDbContext<AppDbContext>(o => o.UseSqlite(_connectionString))
+                .AddScoped<IDbOutboxSequenceAllocator, DbOutboxSequenceAllocator>()
+                .AddSingleton(printers.Object)
+                .BuildServiceProvider();
+            using var worker = new BackendControlCommandConsumerService(
+                services.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackendControlCommandConsumerService>.Instance, clock);
+            await worker.RecoverStaleLeasesAsync(default);
+        }
+
+        if (order is "endpoint-before-probe" or "endpoint-during-probe")
+        {
+            async Task ReplaceAsync()
+            {
+                await using AppDbContext endpoint = CreateContext();
+                (await endpoint.Printers.SingleAsync()).BackendPort++;
+                await endpoint.SaveChangesAsync();
+            }
+
+            if (order == "endpoint-before-probe")
+            {
+                await ReplaceAsync();
+            }
+            else
+            {
+                printers.Setup(p => p.GetHistoryJobAsync(printerId, uid, It.IsAny<CancellationToken>())).Returns(async () =>
+                {
+                    await ReplaceAsync();
+                    return history;
+                });
+            }
+
+            clock.Advance(TimeSpan.FromMinutes(6));
+            await RecoverAsync();
+            (await db.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
+            (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
+            printers.Verify(p => p.GetHistoryJobAsync(printerId, uid, It.IsAny<CancellationToken>()),
+                order == "endpoint-before-probe" ? Times.Never : Times.Once);
+            return;
+        }
+
+        if (order == "mixed-page")
+        {
+            if (!await db.PrinterServiceStates.AnyAsync(s => s.PrinterId == printerId))
+            {
+                db.PrinterServiceStates.Add(new PrinterServiceState { PrinterId = printerId });
+                await db.SaveChangesAsync();
+            }
+
+            var later = new HistoryJob
+            {
+                JobId = uid,
+                Filename = file,
+                StartTime = history.StartTime + 900,
+                Status = "completed",
+            };
+            var newer = new HistoryJob
+            {
+                JobId = "other",
+                Filename = "other.gcode",
+                StartTime = later.StartTime + 120,
+                Status = "completed",
+            };
+            printers.Setup(p => p.GetHistoryListAsync(printerId, It.IsAny<int?>(), 0, It.IsAny<DateTime?>(), null, null, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new HistoryListResponse { Count = 2, Jobs = [later, newer] });
+            await using (AppDbContext pending = CreateContext())
+            {
+                await CreateManagementService(pending, printers.Object).SeedHistoryFromPrintersAsync();
+            }
+
+            clock.Advance(TimeSpan.FromMinutes(6));
+            await RecoverAsync();
+            await using AppDbContext settled = CreateContext();
+            await CreateManagementService(settled, printers.Object).SeedHistoryFromPrintersAsync();
+            (await settled.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == job.Id)).Status.Should().Be(PrintJobStatus.Queued);
+            (await settled.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == uid)).Status.Should().Be(PrintJobStatus.Completed);
+            (await settled.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should()
+                .Be(DateTimeOffset.FromUnixTimeSeconds((long)newer.StartTime).UtcDateTime);
+            return;
+        }
+
         await using (AppDbContext callback = CreateContext())
         {
             (await CreateCompletionService(callback).MarkCurrentJobAsFailedAsync(
@@ -2472,6 +2618,39 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await AssertAbortedOnceAsync(check, job.Id, attemptId);
         printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
         printers.Verify(p => p.GetHistoryJobAsync(printerId, "uid-7", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task OperatorAbort_NoProviderUid_DoesNotRelinkByFilenameAfterAcceptance()
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: true);
+        DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+        var claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+        (await claims.RecordBackendAcceptedAsync(claim.Attempt!.Id, null, "model.gcode")).Should().BeTrue();
+        var original = await db.PrintJobs.AsNoTracking().SingleAsync();
+        var history = new HistoryJob
+        {
+            JobId = "new-history-key",
+            Filename = original.Name,
+            StartTime = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeSeconds(),
+            Status = "cancelled",
+        };
+        var printers = new Mock<IPrintersService>(MockBehavior.Strict);
+        printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+        printers.Setup(p => p.GetHistoryListAsync(fixture.PrinterId, It.IsAny<int?>(), 0, null, null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HistoryListResponse { Count = 1, Jobs = [history] });
+        var controller = CreateJobQueueController(CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+            controls: CreateOperatorControls(fixture.PrinterId, printers.Object, new ManualTimeProvider()));
+        (await controller.AbortPrintAsync(original.Id)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+        await using AppDbContext sync = CreateContext();
+        await CreateManagementService(sync, printers.Object).SeedHistoryFromPrintersAsync();
+        (await sync.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == original.Id)).Status.Should().Be(PrintJobStatus.Queued);
+        (await sync.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == history.JobId)).Id.Should().NotBe(original.Id);
+        printers.VerifyAll();
     }
 
     [Theory]
@@ -9834,6 +10013,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("expired", "unknown", PrintJobStatus.Queued)]
     [InlineData("rejected", "unknown", PrintJobStatus.Queued)]
     [InlineData("abandoned", "unknown", PrintJobStatus.Queued)]
+    [InlineData("late-rejection", "unknown", PrintJobStatus.Failed)]
     [InlineData("expired", "completed", PrintJobStatus.Completed)]
     [InlineData("expired", "failed", PrintJobStatus.Failed)]
     [Trait("Category", "DbHeavy")]
@@ -9870,13 +10050,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
         else
         {
-            firstReply.SetResult(retirement == "rejected"
+            firstReply.SetResult(retirement is "rejected" or "late-rejection"
                 ? BackendControlOutcome.Rejected("rejected", "Rejected")
                 : BackendControlOutcome.Unknown("Lost reply"));
         }
 
         (await first).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(
-            retirement == "abandoned" ? 500 : retirement == "rejected" ? 502 : 503);
+            retirement == "abandoned" ? 500 : retirement is "rejected" or "late-rejection" ? 502 : 503);
         IQueryable<QueueDispatchOutbox> receipts = db.QueueDispatchOutbox.AsNoTracking()
             .Where(c => c.EventType == BackendControlCommandConsumerService.ObservationEventType && c.AttemptId == attemptId);
         QueueDispatchOutbox retiring = await receipts.SingleAsync();
@@ -9892,9 +10072,29 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         var race = new AbortRaceInterceptor();
+        var spoolman = new Mock<ISpoolmanService>();
+        var backend = new Mock<Farm.Infrastructure.Contracts.Printers.IBackendClient>();
+        backend.As<ISupportsFilamentUsageQuery>()
+            .Setup(q => q.GetLastJobFilamentUsageGramsAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(12.5);
+        var factory = new Mock<IBackendClientFactory>();
+        factory.Setup(f => f.GetClient(It.IsAny<int>())).Returns(backend.Object);
         if (retirement == "expired")
         {
             await RegisterPeerAsync();
+        }
+        else if (retirement == "late-rejection")
+        {
+            spoolman.Setup(s => s.GetSpoolByIdAsync(SpoolId, It.IsAny<CancellationToken>())).Returns(async () =>
+            {
+                if (peer is null)
+                {
+                    await RegisterPeerAsync();
+                }
+
+                return new SpoolmanSpoolDto(SpoolId, "PLA spool", Material, 500, null, false);
+            });
+            spoolman.Setup(s => s.ConsumeFilamentAsync(SpoolId, 12.5, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         }
         else
         {
@@ -9905,7 +10105,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await using ServiceProvider provider = new ServiceCollection()
             .AddDbContext<AppDbContext>(options => options.UseSqlite(_connectionString).AddInterceptors(new OrphanRaceInterceptor(race)))
             .AddScoped<IDbOutboxSequenceAllocator, DbOutboxSequenceAllocator>()
-            .AddScoped<IPrintJobCompletionService>(s => CreateCompletionService(s.GetRequiredService<AppDbContext>()))
+            .AddScoped<IPrintJobCompletionService>(s => new PrintJobCompletionService(
+                s.GetRequiredService<AppDbContext>(), CreateHubContext(), NullLogger<PrintJobCompletionService>.Instance,
+                backendFactory: factory.Object, spoolmanService: spoolman.Object, sequenceAllocator: new DbOutboxSequenceAllocator()))
             .AddSingleton(printers.Object)
             .BuildServiceProvider();
         using var consumer = new BackendControlCommandConsumerService(
@@ -9925,10 +10127,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
         finally
         {
-            peerReply.SetResult(BackendControlOutcome.Accepted());
+            bool rejected = retirement == "late-rejection";
+            peerReply.SetResult(rejected ? BackendControlOutcome.Rejected("rejected", "Rejected") : BackendControlOutcome.Accepted());
             if (peer is not null)
             {
-                (await peer.WaitAsync(TimeSpan.FromSeconds(10))).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+                (await peer.WaitAsync(TimeSpan.FromSeconds(10))).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(rejected ? 502 : 200);
             }
         }
 
@@ -9938,6 +10141,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         printers.Verify(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()),
             Times.Exactly(2));
         await using AppDbContext check = CreateContext();
+        if (retirement == "late-rejection")
+        {
+            spoolman.Verify(s => s.ConsumeFilamentAsync(SpoolId, 12.5, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
         if (expected == PrintJobStatus.Queued)
         {
             await AssertAbortedOnceAsync(check, fixture.JobId, attemptId);
@@ -9968,12 +10176,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         var factory = new Mock<IBackendClientFactory>();
         factory.Setup(f => f.GetClient(It.IsAny<int>())).Returns(backend.Object);
         var spoolman = new Mock<ISpoolmanService>();
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loaded = new TaskCompletionSource<SpoolmanSpoolDto?>(TaskCreationOptions.RunContinuationsAsynchronously);
         spoolman.Setup(s => s.GetSpoolByIdAsync(SpoolId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new SpoolmanSpoolDto(SpoolId, "PLA spool", Material, 500, null, false));
-        var consuming = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var consumed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        spoolman.Setup(s => s.ConsumeFilamentAsync(SpoolId, 12.5, It.IsAny<CancellationToken>()))
-            .Callback(() => consuming.TrySetResult()).Returns(consumed.Task);
+            .Callback(() => reading.TrySetResult()).Returns(loaded.Task);
+        spoolman.Setup(s => s.ConsumeFilamentAsync(SpoolId, 12.5, It.IsAny<CancellationToken>())).ReturnsAsync(true);
         await using AppDbContext callback = CreateContext();
         var completion = new PrintJobCompletionService(callback, CreateHubContext(), NullLogger<PrintJobCompletionService>.Instance,
             backendFactory: factory.Object, spoolmanService: spoolman.Object, sequenceAllocator: new DbOutboxSequenceAllocator());
@@ -9985,7 +10192,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         long queueRevision;
         try
         {
-            await consuming.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
             callback.Database.CurrentTransaction.Should().BeNull("network I/O must not hold the printer write lock");
             await using AppDbContext writer = CreateContext();
             PrinterDispatchState owner = await writer.PrinterDispatchStates.SingleAsync();
@@ -10019,14 +10226,15 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
         finally
         {
-            consumed.SetResult(true);
+            loaded.SetResult(new SpoolmanSpoolDto(SpoolId, "PLA spool", Material, 500, null, false));
         }
 
         (await terminal.WaitAsync(TimeSpan.FromSeconds(10))).Should().Be(!replace);
         await callback.SaveChangesAsync(); // A declined callback must not leave stale mutations for the next save.
         usage.Verify(q => q.GetLastJobFilamentUsageGramsAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()),
             Times.Once);
-        spoolman.Verify(s => s.ConsumeFilamentAsync(It.IsAny<int>(), It.IsAny<double>(), It.IsAny<CancellationToken>()), Times.Once);
+        spoolman.Verify(s => s.ConsumeFilamentAsync(It.IsAny<int>(), It.IsAny<double>(), It.IsAny<CancellationToken>()),
+            replace ? Times.Never : Times.Once);
         await using AppDbContext check = CreateContext();
         PrinterDispatchState state = await check.PrinterDispatchStates.SingleAsync();
         state.QueueRevision.Should().Be(queueRevision);

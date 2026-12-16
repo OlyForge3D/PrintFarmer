@@ -226,8 +226,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             }
         }
 
-        // Fetch actual filament usage from backend and record consumption in Spoolman
-        bool spoolWeightChanged = await FetchAndRecordFilamentUsageAsync(primaryJob, printerId, ct);
+        var debit = await PrepareFilamentUsageAsync(primaryJob, printerId, ct);
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(_db, ct);
@@ -277,6 +276,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        bool spoolWeightChanged = await ConsumeFilamentAsync(primaryJob.Id, debit, ct);
 
         // Calculate detailed cost breakdown after persistence without blocking the status update.
         ScheduleDetailedCostBreakdown(primaryJob.Id);
@@ -413,8 +413,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         PrintJob primaryJob = activeJobs[0];
 
-        // Record partial filament consumption for failed/cancelled prints
-        bool spoolWeightChanged = await FetchAndRecordFilamentUsageAsync(primaryJob, printerId, ct);
+        var debit = await PrepareFilamentUsageAsync(primaryJob, printerId, ct);
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(_db, ct);
@@ -438,6 +437,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        bool spoolWeightChanged = await ConsumeFilamentAsync(primaryJob.Id, debit, ct);
 
         _logger.LogInformation(
             "[PrintJobCompletionService] Job {JobId} ({JobName}) marked as failed. Reason: {FailureReason}",
@@ -487,15 +487,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         return true;
     }
 
-    /// <summary>
-    /// Fetches actual filament usage from the backend and records consumption in Spoolman.
-    /// Fire-and-forget — never fails the job completion if Spoolman is unavailable.
-    /// </summary>
-    private async Task<bool> FetchAndRecordFilamentUsageAsync(PrintJob job, Guid printerId, CancellationToken ct)
+    // Usage reads may race a new Abort. Only the committed terminal writer can apply an additive debit.
+    private async Task<FilamentDebit?> PrepareFilamentUsageAsync(PrintJob job, Guid printerId, CancellationToken ct)
     {
         if (_backendFactory is null || _spoolmanService is null)
         {
-            return false;
+            return null;
         }
 
         try
@@ -503,7 +500,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             Printer? printer = job.AssignedPrinter ?? await _db.Printers.FindAsync([printerId], ct);
             if (printer is null)
             {
-                return false;
+                return null;
             }
 
             // Try to get actual filament usage from the backend
@@ -592,15 +589,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
                 }
 
-                // Batch-consume all spools in a single operation
                 if (consumptions.Count > 0)
                 {
-                    int successCount = await _spoolmanService.ConsumeMultipleFilamentsAsync(consumptions, ct);
-                    _logger.LogInformation(
-                        "[PrintJobCompletionService] Batch-consumed filament from {SuccessCount}/{TotalCount} spools for multi-toolhead job {JobId}",
-                        successCount, consumptions.Count, job.Id);
-
-                    return successCount > 0;
+                    return new FilamentDebit(consumptions, Batch: true);
                 }
             }
             else
@@ -696,21 +687,11 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
                 if (activeSpoolId is int consumedSpoolId && usageGrams is > 0)
                 {
-                    bool consumed = await _spoolmanService.ConsumeFilamentAsync(
-                        consumedSpoolId, usageGrams.Value, ct);
-
-                    if (consumed)
-                    {
-                        _logger.LogInformation(
-                            "[PrintJobCompletionService] Recorded {UsedGrams:F1}g filament consumption on spool {SpoolId} for job {JobId}",
-                            usageGrams.Value, consumedSpoolId, job.Id);
-
-                        return true;
-                    }
+                    return new FilamentDebit([(consumedSpoolId, usageGrams.Value)], Batch: false);
                 }
             }
 
-            return false;
+            return null;
         }
         catch (Exception ex)
         {
@@ -718,6 +699,40 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 ex,
                 "[PrintJobCompletionService] Failed to fetch/record filament usage for job {JobId} — continuing completion",
                 job.Id);
+            return null;
+        }
+    }
+
+    private sealed record FilamentDebit(List<(int SpoolId, double Grams)> Items, bool Batch);
+
+    private async Task<bool> ConsumeFilamentAsync(Guid jobId, FilamentDebit? debit, CancellationToken ct)
+    {
+        if (debit is null || _spoolmanService is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (debit.Batch)
+            {
+                int count = await _spoolmanService.ConsumeMultipleFilamentsAsync(debit.Items, ct);
+                _logger.LogInformation("Consumed filament from {Count}/{Total} spools for job {JobId}", count, debit.Items.Count, jobId);
+                return count > 0;
+            }
+
+            var (spoolId, grams) = debit.Items.Single();
+            bool consumed = await _spoolmanService.ConsumeFilamentAsync(spoolId, grams, ct);
+            if (consumed)
+            {
+                _logger.LogInformation("Recorded {Grams:F1}g on spool {SpoolId} for job {JobId}", grams, spoolId, jobId);
+            }
+
+            return consumed;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Spoolman consumption failed after terminal commit for job {JobId}", jobId);
             return false;
         }
     }
@@ -1352,6 +1367,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             if (attempt?.PrintJobId is null || attempt.PrinterId != printerId ||
                 state.ActiveJobId != attempt.PrintJobId ||
                 (original is { } captured && captured.Job.Id != attempt.PrintJobId) ||
+                (observation.IsHistoryJobId && !await ControlPrinterSnapshot.MatchesClaimAsync(_db, attempt, ct)) ||
                 !MatchesAttemptIdentity(attempt, observation))
             {
                 _logger.LogWarning(

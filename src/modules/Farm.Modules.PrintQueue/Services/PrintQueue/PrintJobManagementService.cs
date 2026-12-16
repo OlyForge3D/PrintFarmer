@@ -3153,6 +3153,7 @@ public class PrintJobManagementService(
             int updated = 0;
             int skipped = 0;
             bool saveSucceeded = true;
+            bool revisitPage = false;
 
             bool hasWatermark = options.UseSharedHistoryWatermark;
             bool isInitialSeed = hasWatermark && options.AllowInitialBackfill && (!printer.ServiceState?.LastHistorySeedUtc.HasValue ?? true);
@@ -3231,10 +3232,15 @@ public class PrintJobManagementService(
                     break;
                 }
 
-                // Skip jobs without a valid external ID
-                if (string.IsNullOrWhiteSpace(historyJob.JobId) ||
-                    protection?.Protects(historyJob.JobId, (long)historyJob.StartTime) == true)
+                if (string.IsNullOrWhiteSpace(historyJob.JobId))
                 {
+                    skipped++;
+                    continue;
+                }
+
+                if (protection?.Protects(historyJob.JobId, (long)historyJob.StartTime) == true)
+                {
+                    revisitPage |= protection.IsPending(historyJob.JobId, (long)historyJob.StartTime);
                     skipped++;
                     continue;
                 }
@@ -3478,11 +3484,7 @@ public class PrintJobManagementService(
                         added -= excluded.Added;
                         updated -= excluded.Updated;
                         skipped += excluded.Added + excluded.Updated;
-                        if (excluded.Added + excluded.Updated > 0)
-                        {
-                            // Revisit the page after the racing observation settles, including real terminal outcomes.
-                            latestJobTimestamp = printer.ServiceState?.LastHistorySeedUtc ?? DateTime.MinValue;
-                        }
+                        revisitPage |= excluded.Added + excluded.Updated > 0;
                     }
 
                     await _repository.SaveChangesAsync(cancellationToken);
@@ -3509,6 +3511,7 @@ public class PrintJobManagementService(
 
             // Update the printer's last seed timestamp only when this sync mode owns the shared watermark.
             if (saveSucceeded
+                && !revisitPage
                 && options.PersistHistoryWatermark
                 && latestJobTimestamp > (printer.ServiceState?.LastHistorySeedUtc ?? DateTime.MinValue))
             {

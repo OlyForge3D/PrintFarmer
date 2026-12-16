@@ -46,6 +46,25 @@ namespace Farm.Migrations.Sqlite.Migrations
                 name: "IX_JobStateHistories_AbortedPrinterId_AbortedBackendJobId",
                 table: "JobStateHistories",
                 columns: new[] { "AbortedPrinterId", "AbortedBackendJobId" });
+
+            // Only a successful, matching attempt and its terminal transition prove a legacy Abort.
+            migrationBuilder.Sql("""
+                UPDATE JobStateHistories AS h
+                SET AbortedPrinterId = a.PrinterId, AbortedBackendJobId = a.BackendJobId,
+                    AbortedStartMin = unixepoch(substr(a.ClaimedAtUtc, 1, 19)),
+                    AbortedStartMax = CASE WHEN a.StartPathKind = 'ExternalControlOwnership'
+                        THEN unixepoch(substr(a.ClaimedAtUtc, 1, 19)) ELSE unixepoch(substr(a.TerminalAtUtc, 1, 19)) END
+                FROM QueueDispatchAttempts AS a
+                JOIN QueueOperationAudits AS u ON u.DispatchAttemptId = a.Id
+                    AND u.PrintJobId = a.PrintJobId AND u.PrinterId = a.PrinterId
+                WHERE u.Operation = 'queue.abort' AND u.Outcome = 'success'
+                    AND h.JobId = a.PrintJobId AND h.TransitionedAtUtc = a.TerminalAtUtc AND h.ToState = 'Queued';
+
+                UPDATE PrintJobs AS j SET ExternalJobId = NULL
+                WHERE j.Status = 0 AND j.ActualStartTime IS NULL AND EXISTS (
+                    SELECT 1 FROM JobStateHistories AS h WHERE h.JobId = j.Id
+                        AND h.AbortedPrinterId = j.SourcePrinterId AND h.AbortedBackendJobId = j.ExternalJobId);
+                """);
         }
 
         /// <inheritdoc />

@@ -46,6 +46,26 @@ namespace Farm.Migrations.SqlServer.Migrations
                 name: "IX_JobStateHistories_AbortedPrinterId_AbortedBackendJobId",
                 table: "JobStateHistories",
                 columns: new[] { "AbortedPrinterId", "AbortedBackendJobId" });
+
+            // Defer column binding: the idempotent script adds these columns in the same batch.
+            migrationBuilder.Sql("""
+                EXEC(N'
+                UPDATE h SET AbortedPrinterId = a.PrinterId, AbortedBackendJobId = a.BackendJobId,
+                    AbortedStartMin = DATEDIFF_BIG(second, ''19700101'', a.ClaimedAtUtc),
+                    AbortedStartMax = DATEDIFF_BIG(second, ''19700101'', CASE WHEN a.StartPathKind = ''ExternalControlOwnership''
+                        THEN a.ClaimedAtUtc ELSE a.TerminalAtUtc END)
+                FROM JobStateHistories AS h
+                JOIN QueueDispatchAttempts AS a ON h.JobId = a.PrintJobId AND h.TransitionedAtUtc = a.TerminalAtUtc
+                JOIN QueueOperationAudits AS u ON u.DispatchAttemptId = a.Id
+                    AND u.PrintJobId = a.PrintJobId AND u.PrinterId = a.PrinterId
+                WHERE u.Operation = ''queue.abort'' AND u.Outcome = ''success'' AND h.ToState = ''Queued'';
+
+                UPDATE j SET ExternalJobId = NULL FROM PrintJobs AS j
+                WHERE j.Status = 0 AND j.ActualStartTime IS NULL AND EXISTS (
+                    SELECT 1 FROM JobStateHistories AS h WHERE h.JobId = j.Id
+                        AND h.AbortedPrinterId = j.SourcePrinterId AND h.AbortedBackendJobId = j.ExternalJobId);
+                ');
+                """);
         }
 
         /// <inheritdoc />

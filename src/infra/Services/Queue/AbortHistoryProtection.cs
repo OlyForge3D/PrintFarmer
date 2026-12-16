@@ -22,17 +22,12 @@ public sealed class AbortHistoryProtection
         runs.Add((min, max));
     }
 
-    public bool Protects(string id, long startSecond)
-    {
-        if (_pending.TryGetValue(id, out var pending) &&
-            (!pending.Competing || startSecond == pending.Claim))
-        {
-            return true;
-        }
+    public bool IsPending(string id, long startSecond) =>
+        _pending.TryGetValue(id, out var pending) && (!pending.Competing || startSecond == pending.Claim);
 
-        return _applied.TryGetValue(id, out var runs) &&
-            runs.Any(run => startSecond >= run.Min && startSecond <= run.Max);
-    }
+    public bool Protects(string id, long startSecond) =>
+        IsPending(id, startSecond) || (_applied.TryGetValue(id, out var runs) &&
+            (startSecond == 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max)));
 
     internal bool Protects(PrintJob staged) =>
         _pending.Values.Any(p => p.Owner == staged.Id) ||

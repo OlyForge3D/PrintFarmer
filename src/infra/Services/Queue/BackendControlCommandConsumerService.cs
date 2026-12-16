@@ -637,6 +637,15 @@ public sealed class BackendControlCommandConsumerService(
         if (payload.Operation == "abort")
         {
             await LockPrinterAsync(db, payload.PrinterId, ct);
+            if (command.EventType == ObservationEventType &&
+                (await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct) is not { } owner ||
+                 !await ControlPrinterSnapshot.MatchesClaimAsync(db, owner, ct)))
+            {
+                RequireEndpointReview(command);
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return;
+            }
         }
 
         await ApplyTransitionAsync(db, allocator, command, job, dispatchState, payload, _timeProvider, ct, historyStart);
@@ -719,6 +728,7 @@ public sealed class BackendControlCommandConsumerService(
             ToState = job.Status.ToString(),
             TransitionedAtUtc = now,
             CreatedAt = now,
+            AbortedPrinterId = abort ? payload.PrinterId : null,
             Notes = $"Hardware {payload.Operation} accepted",
         };
         if (abort && attempt is not null && !string.IsNullOrWhiteSpace(attempt.BackendJobId))
@@ -738,7 +748,6 @@ public sealed class BackendControlCommandConsumerService(
                 job.ExternalJobId = null;
             }
 
-            transition.AbortedPrinterId = payload.PrinterId;
             transition.AbortedBackendJobId = attempt.BackendJobId;
             transition.AbortedStartMin = providerStart ?? claim;
             transition.AbortedStartMax = providerStart ?? Math.Max(claim, AbortHistoryProtection.UnixSecond(now));
@@ -993,6 +1002,15 @@ public sealed class BackendControlCommandConsumerService(
         logger.LogError("Backend control command {CommandId} requires manual reconciliation; the dispatch lease remains fenced", command.Id);
     }
 
+    private void RequireEndpointReview(QueueDispatchOutbox command)
+    {
+        command.Status = QueueOutboxEventStatus.DeadLettered;
+        command.FailureCode = "manual_control_reconciliation_required";
+        command.LastError = "Cannot confirm original printer endpoint; verify the print manually.";
+        command.CompletedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        logger.LogWarning("Abort {CommandId} requires manual review: printer endpoint changed or is unknown", command.Id);
+    }
+
     private async Task ReconcileProcessingCommandAsync(Guid commandId, CancellationToken ct)
     {
         BackendControlPayload payload;
@@ -1080,6 +1098,13 @@ public sealed class BackendControlCommandConsumerService(
 
                 if (attempt is not null)
                 {
+                    if (operatorAbort && !await ControlPrinterSnapshot.MatchesClaimAsync(db, attempt, ct))
+                    {
+                        RequireEndpointReview(command);
+                        await db.SaveChangesAsync(ct);
+                        return;
+                    }
+
                     if (abandoned && !payload.CancellationObserved)
                     {
                         // Save against the revision we inspected so a racing callback can still be recovered.

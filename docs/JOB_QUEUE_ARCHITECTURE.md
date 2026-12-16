@@ -706,7 +706,10 @@ can follow that ownership only when the synthetic claim captured the same
 job revision, printer configuration, backend endpoint and print identity
 as the original snapshot. Read the job and owner together. A synthetic
 claim stores an endpoint fingerprint, not the URL. A replacement attempt
-is not eligible. If an orphan check
+is not eligible. A fresh operator action may pin an already-owned
+pre-upgrade attempt to the endpoint verified for that request. Recovery
+alone never pins an endpoint; a missing or changed synthetic endpoint
+requires manual review. If an orphan check
 already completed the job, uncertain delivery cannot reclaim it.
 
 For a confirmed attempt with a history UID, Abort first tries to register
@@ -749,16 +752,26 @@ completion. After provider and filament I/O, terminal writers check the
 original job and attempt against fresh ownership before releasing a lease.
 Cancellation fallback checks for another live Abort in the same transaction,
 transferring the observation instead of failing that peer's print.
+Filament measurements and spool lookups precede this check. Only the
+terminal writer that saved the transition sends the best-effort Spoolman
+debit, after commit. A crash after commit can leave a debit unapplied.
 
 Registration, terminal fallback and the final history-import check serialize
 on the printer row, not a farm-wide sequence lock for a history batch.
 SQLite still serializes writers. A committed Abort stores the printer,
 provider ID and print start in job state history, separately from expiring
-receipts and audits. Where only the claim and acceptance times are known,
-they bound the start in UTC seconds. Publishing a receipt alone does not
+receipts and audits. Where only the claim and Abort times are known,
+they bound the start in UTC seconds; a skewed earlier provider timestamp
+is not proof. An absent start cannot establish a separate run of the same
+UID. Pending exclusions keep the page eligible for another sync. Without
+a UID the queued job is not linked by filename and queue time.
+Publishing a receipt alone does not
 exclude genuine completed or failed history. The aborted print releases
 its external import key so a later run, including an OctoPrint filename
 reuse, can be imported without changing the queued job.
+The `PreserveAbortedPrintIdentity` migration backfills older transitions
+when the matching attempt, terminal timestamp and success audit remain.
+Already-pruned evidence cannot be reconstructed.
 
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to
