@@ -154,6 +154,10 @@ public static class BroadcastService
         {
             // Best-effort: a broken/closing socket simply misses this notification.
         }
+        catch (IOException ex) when (ex.InnerException is ObjectDisposedException)
+        {
+            // TestHost reports a peer closing between the Open check and send this way.
+        }
         finally
         {
             sub.SendGate.Release();

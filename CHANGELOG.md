@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Prevent a disconnected Moonraker emulator subscriber from causing an HTTP
+  500 during scenario changes and resets (#4153).
+
 - Requeue the same print when Abort overlaps Pause or a Moonraker or
   PrusaLink cancellation arrives before exact Abort history. Preserve that
   outcome across history sync without hiding later prints (#4100).
