@@ -174,6 +174,7 @@ export function PrintQueueDashboardPage() {
     Record<string, DispatchUploadFence>
   >({});
   const reviewRequiredJobIds = useRef(new Set<string>());
+  const lastRerunFailure = useRef<{ jobId: string; message: string } | null>(null);
   const [printProgressByPrinterId, setPrintProgressByPrinterId] = useState<Record<string, number>>({});
   const [printThumbnailByPrinterId, setPrintThumbnailByPrinterId] = useState<Record<string, string>>({});
   const [scheduleModalJobId, setScheduleModalJobId] = useState<string | null>(null);
@@ -211,8 +212,7 @@ export function PrintQueueDashboardPage() {
     staleTime: 10_000,
   });
 
-  const invalidateQueue = useCallback(async () => {
-    setError(null);
+  const refreshQueueQueries = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['queue-jobs'] }),
       queryClient.invalidateQueries({ queryKey: ['queue-stats'] }),
@@ -224,6 +224,11 @@ export function PrintQueueDashboardPage() {
       queryClient.invalidateQueries({ queryKey: queueSummariesFleetQueryKey }),
     ]);
   }, [queryClient]);
+
+  const invalidateQueue = useCallback(async () => {
+    setError(null);
+    await refreshQueueQueries();
+  }, [refreshQueueQueries]);
 
   const refreshQueueAfterMove = useCallback(async () => {
     await queryClient.invalidateQueries(
@@ -785,9 +790,15 @@ export function PrintQueueDashboardPage() {
         throw new Error("This job has no reviewed revision. Refresh and review again.");
       }
       await apiClient.rerunPrintQueueJob(jobId, reviewedRowVersion);
-      setError(null);
-      invalidateQueue();
+      // History reruns of different jobs may overlap: a success clears its own
+      // earlier failure but never another job's failure still on screen.
+      const failure = lastRerunFailure.current;
+      if (failure?.jobId === jobId) lastRerunFailure.current = null;
+      const otherFailure = failure && failure.jobId !== jobId ? failure.message : null;
+      setError((current) => (otherFailure !== null && current === otherFailure ? current : null));
+      refreshQueueQueries();
     } catch (err) {
+      lastRerunFailure.current = { jobId, message: mutationErrorMessage(err, "Failed to rerun job") };
       await handleReviewedMutationFailure(
         err,
         [jobId],

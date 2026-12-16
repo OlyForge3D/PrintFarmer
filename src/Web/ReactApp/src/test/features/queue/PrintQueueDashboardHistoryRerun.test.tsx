@@ -213,6 +213,7 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     await act(async () => finishB());
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent('This item changed after you reviewed it.');
     expect(rerunPrintQueueJob).toHaveBeenCalledTimes(2);
     expect(confirmSpy).not.toHaveBeenCalled();
   });
@@ -249,6 +250,7 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     expect(confirmSpy).toHaveBeenCalledOnce();
     expect(rerunPrintQueueJob).toHaveBeenCalledTimes(2);
     expect(rerunPrintQueueJob).toHaveBeenLastCalledWith('job-1', 'hist-rv-2');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('keeps a rejected rerun visible as a failure', async () => {
