@@ -635,22 +635,79 @@ publish_installer_bind_configs() {
     done
 }
 
+# Prints the last value the project .env gives $1 as a literal KEY=value
+# entry, optionally exported or quoted.
+installer_dotenv_value() {
+    local line value found=false pattern="^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*(.*)$"
+    [[ -f .env ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line%$'\r'}
+        [[ "$line" =~ $pattern ]] || continue
+        value=${BASH_REMATCH[2]} found=true
+        case "$value" in
+            \"*\"*) value=${value#\"}; value=${value%%\"*} ;;
+            \'*\'*) value=${value#\'}; value=${value%%\'*} ;;
+            *) value=${value%%[[:space:]]#*}; value=${value%"${value##*[![:space:]]}"} ;;
+        esac
+    done < .env
+    [[ "$found" == true ]] && printf '%s' "$value"
+}
+
 # The curl installer and its generated helper must work without a checkout
 # or host Python. Inspect local images, not a running app or its volumes.
-# Sets installer_compose and installer_images, Compose's canonical
-# "service image" pairs.
+# Sets installer_compose, naming the Compose files every other command uses,
+# and installer_images, Compose's canonical "service image" pairs.
 resolve_installer_services() {
-    local override
-    installer_compose=("$@" -f docker-compose.yml)
-    for override in docker-compose.override.yml docker-compose.override.yaml; do
-        if [[ -f "$override" ]]; then
-            installer_compose+=(-f "$override")
-            break
+    local files separator file config
+    installer_compose=("$@")
+    # Like Compose: COMPOSE_FILE from the environment, else the project .env,
+    # split by COMPOSE_PATH_SEPARATOR; otherwise the first default file and
+    # the first default override.
+    if [[ -n "${COMPOSE_FILE+set}" ]]; then
+        files=$COMPOSE_FILE
+    else
+        files=$(installer_dotenv_value COMPOSE_FILE) || files=''
+    fi
+    if [[ -n "$files" ]]; then
+        if [[ -n "${COMPOSE_PATH_SEPARATOR+set}" ]]; then
+            separator=$COMPOSE_PATH_SEPARATOR
+        else
+            separator=$(installer_dotenv_value COMPOSE_PATH_SEPARATOR) || separator=''
         fi
-    done
+        [[ -n "$separator" ]] || separator=:
+        while [[ "$files" == *"$separator"* ]]; do
+            installer_compose+=(-f "${files%%"$separator"*}")
+            files=${files#*"$separator"}
+        done
+        installer_compose+=(-f "$files")
+    else
+        for file in compose.yaml compose.yml docker-compose.yml docker-compose.yaml ''; do
+            if [[ -f "$file" ]]; then
+                installer_compose+=(-f "$file")
+                break
+            fi
+        done
+        if [[ -z "$file" ]]; then
+            printf 'No Compose file in %s\n' "$PWD" >&2
+            return 1
+        fi
+        for file in compose.override.yml compose.override.yaml docker-compose.override.yml docker-compose.override.yaml; do
+            if [[ -f "$file" ]]; then
+                installer_compose+=(-f "$file")
+                break
+            fi
+        done
+    fi
+    # Pinned starts need the files named, so they must give the project
+    # Compose selects itself; .env references Compose expands, for example,
+    # are refused. Never print or save the interpolated config.
+    if ! config=$("$@" config < /dev/null) || [[ "$config" != "$("${installer_compose[@]}" config < /dev/null)" ]]; then
+        printf 'Cannot name the Compose files this project uses. Set COMPOSE_FILE to a literal list of files.\n' >&2
+        return 1
+    fi
     # Use Compose's canonical service -> image mapping, not the unordered
-    # --images list. Never print or save the rest of the interpolated config.
-    installer_images=$("${installer_compose[@]}" config | awk '
+    # --images list.
+    installer_images=$(awk '
         /^services:$/ { services = 1; next }
         /^[^ ]/ { services = 0 }
         services && /^  [^ ]/ {
@@ -660,7 +717,7 @@ resolve_installer_services() {
         }
         services && /^    image: / { print name, $2; images++ }
         END { if (!count || images != count) exit 1 }
-    ')
+    ' <<< "$config")
 }
 
 # Every service except the known non-.NET ones must pass the .NET inventory,
@@ -1762,6 +1819,7 @@ cat > "$INSTALL_DIR/printfarmer.sh" <<MGMTEOF
 set -euo pipefail
 cd "\$(dirname "\$0")"
 CMD="${COMPOSE_CMD}"
+$(declare -f installer_dotenv_value)
 $(declare -f resolve_installer_services)
 $(declare -f installer_dotnet_service)
 $(declare -f check_installer_dotnet_image)

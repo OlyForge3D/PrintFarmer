@@ -86,8 +86,20 @@ Older generated helpers do not gain this check automatically. Use the current
 The standalone checks skip only known non-.NET services: nginx, the frontend,
 the database, Prometheus, Grafana and the `go2rtc` camera relay from
 `docker-compose.go2rtc.yml` while its image repository is `go2rtc`, including a
-mirrored `GO2RTC_IMAGE`. Every other service, including any other service in
-`docker-compose.override.yml`, must pass the .NET check.
+mirrored `GO2RTC_IMAGE`. Every other service, including any service an
+override or `COMPOSE_FILE` adds, must pass the .NET check.
+
+The installer and `printfarmer.sh` check, start, update and restart the Compose
+files that Compose itself selects, as `status`, `pull` and the other helper
+commands use them. `COMPOSE_FILE` is read from the environment or the
+installation's `.env` and split by `COMPOSE_PATH_SEPARATOR` (default `:`).
+Without it, they use the first of `compose.yaml`, `compose.yml`,
+`docker-compose.yml` and `docker-compose.yaml` with the first of
+`compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`
+and `docker-compose.override.yaml`. Checked starts must name these files, so they
+stop before changing anything unless Compose resolves the same configuration
+from them. Give `COMPOSE_FILE` as a literal list of files, not with
+`${VARIABLE}` references.
 
 `./printfarmer.sh restart` keeps the existing containers, so it checks the image
 each application container runs rather than its current tag. Like Compose's
@@ -142,7 +154,9 @@ Node and nginx bases from the configured `UBUNTU_TAG`, `NODE_TAG` and
 `NGINX_TAG` and records each base in the image's `printfarmer-base-image` label.
 A tag that already ends in `-upgraded`, as a generated `.env` records it, names
 the same base. `scripts/docker/build-base-images.sh` and `build-base-images.ps1`
-build only the default tags. `scripts/push-upgraded-to-registry.sh` publishes
+build only the default tags. They save each under the image name deployment and
+the publisher use, such as `node:24-alpine-upgraded` in
+`node-24-alpine-upgraded.tar`. `scripts/push-upgraded-to-registry.sh` publishes
 the upgraded bases for the configured `ASPNET_TAG` (default `10.0-noble`),
 `UBUNTU_TAG`, `NODE_TAG` and `NGINX_TAG`. Builds without the label always used
 `ubuntu:24.04`, `node:24-alpine` and `nginx:alpine`, so before pushing anything
@@ -155,7 +169,8 @@ base instead, including after a failed rebuild.
 Consumers use the checked image, not a tag that could move afterwards:
 
 - Deployment builds tag each verified upgraded base with its checked image ID
-  (`<tag>-upgraded-pinned-<id>`) and pass that tag to Compose, overriding tags
+  (`<repo>:upgraded-pinned-<id>`, which fits any valid source tag) and pass that
+  tag to Compose, overriding tags
   already written into the generated Compose file. The pinned tag is removed
   after the build.
 - The registry `--build-missing` preflight, used by
@@ -174,8 +189,9 @@ Consumers use the checked image, not a tag that could move afterwards:
 - `--load-images` skips an upgraded Ubuntu, Node or nginx archive that is
   rejected or cannot be read, leaving the standard base in use.
 
-If a script is interrupted, a leftover `-upgraded-pinned-` tag names the
-checked image and is safe to remove.
+If a script is interrupted, a leftover `upgraded-pinned-` tag names the checked
+image and is safe to remove. Loading also removes the
+`<tag>-upgraded-pinned-<id>` tags that earlier exports saved.
 
 `NODE_TAG` may name an Alpine or Debian Node image. `NGINX_TAG` must name an
 Alpine nginx image, because the frontend runtime installs packages with apk.

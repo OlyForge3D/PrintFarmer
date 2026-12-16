@@ -1363,7 +1363,8 @@ def write_image_archive(path, entries, descriptors=None):
 class UpgradedBaseTests(unittest.TestCase):
     """Issue #4125: upgraded Ubuntu, Node and nginx bases are consumed only as checked images."""
 
-    PINNED = "node:22-alpine-upgraded-pinned-" + "c" * 64
+    PINNED = "node:upgraded-pinned-" + "c" * 64
+    LEGACY_PINNED = "node:22-alpine-upgraded-pinned-" + "c" * 64
 
     def setUp(self):
         import upgraded_bases
@@ -1399,7 +1400,7 @@ class UpgradedBaseTests(unittest.TestCase):
         self.assertEqual(self.check(self.archive((["node:22-alpine-upgraded"], "node:22-alpine"),
                                                  (["printfarmer-api:latest"], None)))[0], 0)
         for tags, label in ((["node:22-alpine-upgraded"], None), (["node:22-alpine-upgraded"], "node:24-alpine"),
-                            ([self.PINNED], "node:24-alpine"), (["nginx:1.27-alpine-upgraded"], "nginx:alpine")):
+                            ([self.LEGACY_PINNED], "node:24-alpine"), (["nginx:1.27-alpine-upgraded"], "nginx:alpine")):
             code, reason = self.check(self.archive((tags, label)))
             self.assertEqual(code, 3, (tags, label))
             self.assertIn("not verifiably built from", reason)
@@ -1408,9 +1409,25 @@ class UpgradedBaseTests(unittest.TestCase):
             handle.write("not an archive")
         self.assertEqual(self.check(broken)[0], 1)
 
+    def test_pinned_tag_is_trusted_only_beside_its_checked_upgraded_tag(self):
+        # A pin names only the image ID, so any source tag fits; earlier pins named the source.
+        self.assertEqual("node:" + self.bases.pinned_tag("sha256:" + "c" * 64), self.PINNED)
+        source = "24-alpine-" + "0" * 109
+        upgraded = "node:%s-upgraded" % source
+        self.assertEqual(len(upgraded), len("node:") + 128)
+        self.assertEqual(self.check(self.archive(([upgraded, self.PINNED], "node:" + source)), upgraded, self.PINNED),
+                         (0, ""))
+        for tags in ([self.PINNED], [self.PINNED, "ubuntu:24.04-upgraded"], [self.PINNED, "printfarmer-api:latest"]):
+            code, reason = self.check(self.archive((tags, "node:24-alpine")))
+            self.assertEqual(code, 3, tags)
+            self.assertIn("temporary tag without its upgraded base", reason)
+        legacy = self.archive((["node:22-alpine-upgraded", self.LEGACY_PINNED], "node:22-alpine"))
+        self.assertEqual(self.check(legacy, "node:22-alpine-upgraded", self.LEGACY_PINNED), (0, ""))
+
     def test_pinned_archive_tags_are_listed_for_removal_after_load(self):
-        path = self.archive((["node:22-alpine-upgraded", "docker.io/library/" + self.PINNED], "node:22-alpine"))
-        self.assertEqual(self.bases.pinned_archive_tags(path), [self.PINNED])
+        path = self.archive((["node:22-alpine-upgraded", "docker.io/library/" + self.PINNED, self.LEGACY_PINNED],
+                             "node:22-alpine"))
+        self.assertEqual(self.bases.pinned_archive_tags(path), [self.PINNED, self.LEGACY_PINNED])
 
     def build(self, args, inspect, fail=False):
         import runtime_preflight
@@ -1470,7 +1487,7 @@ class UpgradedBaseTests(unittest.TestCase):
             pins = runtime_preflight.preflight(["docker", "compose"], ["orcaslicer-worker"], True)
         # A rejected cached Ubuntu falls back to the standard base; the checked Node is pinned.
         self.assertEqual(builds, [["docker", "compose", "build", "--build-arg", "UBUNTU_TAG=22.04",
-                                   "--build-arg", "NODE_TAG=22-alpine-upgraded-pinned-" + "c" * 64,
+                                   "--build-arg", "NODE_TAG=upgraded-pinned-" + "c" * 64,
                                    "orcaslicer-worker"]])
         self.assertIn(["docker", "tag", checked, self.PINNED], calls)
         self.assertEqual(calls.index(["docker", "image", "rm", self.PINNED]), len(calls) - 2)
@@ -1480,6 +1497,16 @@ class UpgradedBaseTests(unittest.TestCase):
         identity = "sha256:" + "c" * 64
         _, calls = self.build({"NODE_TAG": "22-alpine-upgraded"},
                               {"node:22-alpine-upgraded": "%s|node:22-alpine" % identity}, fail=True)
+        self.assertEqual(calls[-1], ["docker", "image", "rm", self.PINNED])
+
+    def test_build_missing_pins_bases_with_long_source_tags(self):
+        identity = "sha256:" + "c" * 64
+        source = "24-alpine-" + "0" * 109
+        build, calls = self.build({"NODE_TAG": source + "-upgraded"},
+                                  {"node:%s-upgraded" % source: "%s|node:%s" % (identity, source)})
+        self.assertEqual(build, ["docker", "compose", "build", "--build-arg", "NODE_TAG=upgraded-pinned-" + "c" * 64,
+                                 "orcaslicer-worker"])
+        self.assertIn(["docker", "tag", identity, self.PINNED], calls)
         self.assertEqual(calls[-1], ["docker", "image", "rm", self.PINNED])
 
     def test_build_missing_uses_the_standard_base_when_no_upgraded_one_exists(self):

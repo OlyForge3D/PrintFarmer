@@ -12,7 +12,8 @@ Usage:
       IMAGE was saved as the checked image tagged PINNED. An OCI index.json
       must also give both names the same top-level target.
   upgraded_bases.py pinned ARCHIVE
-      prints the temporary pinned tags held by the archive.
+      prints the temporary pinned tags held by the archive: <repo>:upgraded-pinned-<id>,
+      or <repo>:<source>-upgraded-pinned-<id> from earlier exports.
 """
 
 import json
@@ -26,7 +27,7 @@ LEGACY_DEFAULTS = {"ubuntu:24.04", "node:24-alpine", "nginx:alpine"}
 BASE_ARGS = (("UBUNTU_TAG", "ubuntu"), ("NODE_TAG", "node"), ("NGINX_TAG", "nginx"))
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 BASE_TAG_RE = re.compile(r"^(?:docker\.io/library/)?(ubuntu|node|nginx):(.+?)-upgraded(-pinned-[0-9a-f]{64})?$")
-MAX_TAG_LENGTH = 128
+PIN_TAG_RE = re.compile(r"^(?:docker\.io/library/)?(ubuntu|node|nginx):upgraded-pinned-[0-9a-f]{64}$")
 
 
 def source_tag(tag):
@@ -40,10 +41,9 @@ def label_matches(repo, source, label):
     return label == expected or (not label and expected in LEGACY_DEFAULTS)
 
 
-def pinned_tag(source, identity):
-    """The tag that names one checked image, or None when it would be invalid."""
-    tag = "%s-upgraded-pinned-%s" % (source, identity[len("sha256:"):])
-    return tag if len(tag) <= MAX_TAG_LENGTH else None
+def pinned_tag(identity):
+    """The tag that names one checked image; its 80 characters fit any source tag."""
+    return "upgraded-pinned-%s" % identity[len("sha256:"):]
 
 
 def _normalize(name):
@@ -82,6 +82,7 @@ def archive_problem(path, expect=None):
         manifest = _read_json(archive, "manifest.json")
         if not isinstance(manifest, list):
             raise ValueError("manifest.json is not a list")
+        entries = [[_normalize(name) for name in entry.get("RepoTags") or []] for entry in manifest]
         if expect is not None:
             # manifest.json groups names by the host platform's manifest, so a tag
             # moved to an index holding the checked image would still share an
@@ -91,15 +92,20 @@ def archive_problem(path, expect=None):
                 saved = targets.get(expect[0], set()) | targets.get(expect[1], set())
                 if not targets.get(expect[0]) or not targets.get(expect[1]) or len(saved) != 1:
                     return "%s was saved from an image other than the one checked" % expect[0]
-        expected_found = expect is None
-        for entry in manifest:
-            names = [_normalize(name) for name in entry.get("RepoTags") or []]
+            holding = [names for names in entries if expect[0] in names]
+            if not holding:
+                return "%s is not in the archive" % expect[0]
+            if any(expect[1] not in names for names in holding):
+                return "%s was saved from an image other than the one checked" % expect[0]
+        for entry, names in zip(manifest, entries):
             bases = [(name, BASE_TAG_RE.match(name)) for name in names]
             bases = [(name, match) for name, match in bases if match]
-            if expect is not None and expect[0] in names:
-                if expect[1] not in names:
-                    return "%s was saved from an image other than the one checked" % expect[0]
-                expected_found = True
+            # A pinned tag names no source, so it is only trusted beside the
+            # upgraded tag whose label is checked below.
+            for name in names:
+                pin = PIN_TAG_RE.match(name)
+                if pin and not any(match.group(1) == pin.group(1) for _, match in bases):
+                    return "%s is a temporary tag without its upgraded base" % name
             if not bases:
                 continue
             config = _read_json(archive, entry["Config"])
@@ -108,8 +114,6 @@ def archive_problem(path, expect=None):
                 repo, source = match.group(1), match.group(2)
                 if not label_matches(repo, source, label):
                     return "%s is not verifiably built from %s:%s" % (name, repo, source)
-        if not expected_found:
-            return "%s is not in the archive" % expect[0]
     return None
 
 
@@ -119,9 +123,10 @@ def pinned_archive_tags(path):
     tags = []
     for entry in manifest:
         for name in entry.get("RepoTags") or []:
-            match = BASE_TAG_RE.match(_normalize(name))
-            if match and match.group(3):
-                tags.append(_normalize(name))
+            name = _normalize(name)
+            match = BASE_TAG_RE.match(name)
+            if PIN_TAG_RE.match(name) or (match and match.group(3)):
+                tags.append(name)
     return tags
 
 
@@ -140,7 +145,7 @@ def pin_build_base(runner, repo, value):
     identity, _, label = record.strip().partition("|")
     if label == "<no value>":
         label = ""
-    tag = pinned_tag(source, identity) if DIGEST_RE.fullmatch(identity) else None
+    tag = pinned_tag(identity) if DIGEST_RE.fullmatch(identity) else None
     if tag is None or not label_matches(repo, source, label):
         print("Ignoring %s: it is not verifiably built from %s:%s. Remove it and rebuild with --prepare-offline."
               % (upgraded, repo, source), file=sys.stderr)

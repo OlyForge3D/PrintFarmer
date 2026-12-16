@@ -1915,9 +1915,68 @@ image_id() {
         worker:current) printf 'sha256:%064d' 2 ;;
         # Camera relays ship no .NET host.
         *go2rtc*|*camera-relay*) printf 'sha256:%064d' 7 ;;
+        *extra-worker*) printf 'sha256:%064d' 6 ;;
         *) if [[ "$1" == "${MOVE_AFTER_CHECK:-}" && -f "$RUNTIME_LOG.moved" ]]; then printf 'sha256:%064d' 98
            else printf 'sha256:%064d' 3; fi ;;
     esac
+}
+# Compose's own file selection: -f files, else COMPOSE_FILE from the environment or
+# .env (split by COMPOSE_PATH_SEPARATOR; Compose 2.7+ expands .env references from
+# the environment), else the first default file and override. Sets selected.
+dotenv_value() {
+    local line key value result='' found=1
+    [[ -f .env ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line#export }
+        [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+        key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+        value=${value#\"}
+        value=${value%\"}
+        while [[ "$value" =~ \$\{([A-Za-z_][A-Za-z0-9_]*)\} ]]; do
+            value=${value//"${BASH_REMATCH[0]}"/$(printenv "${BASH_REMATCH[1]}")}
+        done
+        if [[ "$key" == "$1" ]]; then result=$value found=0; fi
+    done < .env
+    [[ "$found" == 0 ]] && printf '%s' "$result"
+}
+select_files() {
+    local files separator file previous=''
+    selected=()
+    for file in "$@"; do
+        if [[ "$previous" == -f ]]; then selected+=("$file"); fi
+        previous=$file
+    done
+    [[ ${#selected[@]} -eq 0 ]] || return 0
+    if [[ -n "${COMPOSE_FILE+set}" ]]; then files=$COMPOSE_FILE; else files=$(dotenv_value COMPOSE_FILE) || files=''; fi
+    if [[ -n "$files" ]]; then
+        if [[ -n "${COMPOSE_PATH_SEPARATOR+set}" ]]; then separator=$COMPOSE_PATH_SEPARATOR
+        else separator=$(dotenv_value COMPOSE_PATH_SEPARATOR) || separator=:; fi
+        IFS="$separator" read -r -a selected <<< "$files"
+        return 0
+    fi
+    for file in compose.yaml compose.yml docker-compose.yml docker-compose.yaml; do
+        if [[ -f "$file" ]]; then selected+=("$file"); break; fi
+    done
+    for file in compose.override.yml compose.override.yaml docker-compose.override.yml docker-compose.override.yaml; do
+        if [[ -f "$file" ]]; then selected+=("$file"); break; fi
+    done
+}
+# Services the selected files configure; any other file adds the services it names.
+configured_services() {
+    local file service
+    for file in ${selected[@]+"${selected[@]}"}; do
+        if [[ ! -f "$file" ]]; then
+            echo "open $file: no such file or directory" >&2
+            exit 1
+        elif [[ "$file" == docker-compose.yml ]]; then
+            if [[ -z "${BIND_PROFILE:-}" ]]; then echo printfarmer; else echo api nginx-proxy; fi
+            if [[ "${BIND_PROFILE:-}" == full ]]; then echo prometheus; fi
+        else
+            for service in go2rtc camera-bridge extra-worker; do
+                if grep -q "^  $service:\$" "$file"; then echo "$service"; fi
+            done
+        fi
+    done
 }
 case "${1:-}" in
     --version)
@@ -1938,6 +1997,7 @@ case "${1:-}" in
                 0000000000a7) label=go2rtc created=${RELAY_CONTAINER_IMAGE:-alexxit/go2rtc:1.9.8} ;;
                 0000000000ab) label=nginx-proxy created=nginx:alpine ;;
                 0000000000ac) label=prometheus created=prom/prometheus:latest ;;
+                0000000000ae) label=extra-worker created=example/extra-worker:1 ;;
                 0000000000af) label=camera-bridge created=example/camera-relay:1 ;;
                 0000000000b1) created=$ONEOFF_CONTAINER_IMAGE oneoff=True ;;
                 0000000000c1) label=$ORPHAN_SERVICE created=example/printfarmer-api:latest ;;
@@ -1978,21 +2038,25 @@ case "${1:-}" in
             echo "${COMPOSE_VERSION:-2.29.0}"
         elif [[ "${2:-}" == "version" ]]; then
             echo "Docker Compose version v2.29.0"
-        elif [[ "$*" == "compose -f docker-compose.yml"*" config" ]]; then
-            if [[ -n "${BIND_PROFILE:-}" ]]; then
-                printf 'services:\n  api:\n    image: example/printfarmer-api:latest\n  nginx-proxy:\n    image: nginx:alpine\n'
-                if [[ "$BIND_PROFILE" == full ]]; then printf '  prometheus:\n    image: prom/prometheus:latest\n'; fi
-            else
-                printf 'services:\n  printfarmer:\n    image: example/printfarmer-monolith:latest\n'
-            fi
+        elif [[ "${!#}" == config ]]; then
+            select_files "$@"
+            services=$(configured_services)
+            echo services:
             # Merge the repository's relay sidecar, or another service, as Compose would.
-            if [[ "$*" == *" -f docker-compose.override.yml "* ]] && grep -q '^  go2rtc:$' docker-compose.override.yml; then
-                printf '  go2rtc:\n    container_name: printfarmer-go2rtc\n    image: %s\n' "${GO2RTC_IMAGE:-alexxit/go2rtc:1.9.8}"
-                printf '    networks:\n      printfarmer-network:\n        aliases:\n          - go2rtc\n'
-            fi
-            if [[ "$*" == *" -f docker-compose.override.yml "* ]] && grep -q '^  camera-bridge:$' docker-compose.override.yml; then
-                printf '  camera-bridge:\n    image: example/camera-relay:1\n'
-            fi
+            for service in $services; do
+                case "$service" in
+                    printfarmer) printf '  printfarmer:\n    image: example/printfarmer-monolith:latest\n' ;;
+                    api) printf '  api:\n    image: example/printfarmer-api:latest\n' ;;
+                    nginx-proxy) printf '  nginx-proxy:\n    image: nginx:alpine\n' ;;
+                    prometheus) printf '  prometheus:\n    image: prom/prometheus:latest\n' ;;
+                    go2rtc)
+                        printf '  go2rtc:\n    container_name: printfarmer-go2rtc\n    image: %s\n' "${GO2RTC_IMAGE:-alexxit/go2rtc:1.9.8}"
+                        printf '    networks:\n      printfarmer-network:\n        aliases:\n          - go2rtc\n'
+                        ;;
+                    camera-bridge) printf '  camera-bridge:\n    image: example/camera-relay:1\n' ;;
+                    extra-worker) printf '  extra-worker:\n    image: example/extra-worker:1\n' ;;
+                esac
+            done
         elif [[ "$*" == *" ps -a -q" || "$*" == *" ps -a -q "* || "$*" == *" ps -q "* ]]; then
             # -a adds stopped containers (the second replica) and 'compose run' one-offs.
             [[ -z "${PS_FAIL:-}" ]] || exit 1
@@ -2011,6 +2075,7 @@ case "${1:-}" in
                            nginx-proxy) echo 0000000000ab ;;
                            prometheus) echo 0000000000ac ;;
                            go2rtc) echo 0000000000a7 ;;
+                           extra-worker) echo 0000000000ae ;;
                            *) echo 0000000000af ;;
                        esac ;;
                 esac
@@ -2021,12 +2086,8 @@ case "${1:-}" in
             if [[ "${!#}" == -q ]]; then
                 # The whole project, like every Compose v2 release: services no longer
                 # configured included.
-                if [[ -n "${BIND_PROFILE:-}" ]]; then services='api nginx-proxy'; else services=printfarmer; fi
-                if [[ "${BIND_PROFILE:-}" == full ]]; then services+=' prometheus'; fi
-                if [[ "$*" == *" -f docker-compose.override.yml "* ]]; then
-                    if grep -q '^  go2rtc:$' docker-compose.override.yml; then services+=' go2rtc'; fi
-                    if grep -q '^  camera-bridge:$' docker-compose.override.yml; then services+=' camera-bridge'; fi
-                fi
+                select_files "$@"
+                services=$(configured_services)
                 for service in $services; do containers "$service"; done
                 if [[ -n "${ORPHAN_SERVICE:-}" ]]; then echo 0000000000c1; fi
             else
@@ -2235,10 +2296,12 @@ test_registry_deployment_requires_build_reset() {
 test_deployment_builds_from_verified_bases() {
     start_test "deployment builds from verified upgraded Ubuntu, Node and nginx bases despite literal Compose tags"
     local work="$TEST_TEMP_DIR/base-deploy" log="$TEST_TEMP_DIR/base-deploy.log" scenario setting expected output rc calls
-    local pin arg image tagged built removed checked
+    local pin arg image tagged built removed checked long wanted repo from inspected
     local -x PATH="$work/bin:$PATH"
     checked="sha256:$(printf '%064d' 3)"
-    pin="-upgraded-pinned-${checked#sha256:}"
+    pin="upgraded-pinned-${checked#sha256:}"
+    # The longest source whose upgraded tag is valid.
+    long="24-alpine-$(printf '%0109d' 0)"
     create_installer_docker_stub "$work/bin"
     touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
     if command -v envsubst > /dev/null 2>&1; then
@@ -2253,14 +2316,15 @@ test_deployment_builds_from_verified_bases() {
     else
         test_info "envsubst unavailable; Compose template population not exercised"
     fi
-    # setting|expected base build arguments. Verified upgraded bases are used through a
-    # tag pinned to the image ID that was checked, even if the upgraded tag moves.
-    for scenario in "NODE_TAG=22-alpine-upgraded|UBUNTU_TAG=24.04$pin NODE_TAG=22-alpine NGINX_TAG=alpine$pin" \
-                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine|UBUNTU_TAG=24.04$pin NODE_TAG=22-alpine$pin NGINX_TAG=alpine$pin" \
-                    "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:22-alpine MOVE_AFTER_CHECK=node:22-alpine-upgraded|UBUNTU_TAG=24.04$pin NODE_TAG=22-alpine$pin NGINX_TAG=alpine$pin" \
-                    "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:24-alpine|UBUNTU_TAG=24.04$pin NODE_TAG=22-alpine NGINX_TAG=alpine$pin" \
-                    "UBUNTU_TAG=22.04 NGINX_TAG=1.27-alpine BASE_LABELS=ubuntu:22.04-upgraded=ubuntu:22.04|UBUNTU_TAG=22.04$pin NODE_TAG=24-alpine$pin NGINX_TAG=1.27-alpine" \
-                    "UBUNTU_TAG=22.04-upgraded|UBUNTU_TAG=22.04 NODE_TAG=24-alpine$pin NGINX_TAG=alpine$pin"; do
+    # setting|expected base build arguments. SOURCE+ is the verified SOURCE-upgraded base,
+    # used through a tag pinned to the image ID that was checked, even if the upgraded tag moves.
+    for scenario in "NODE_TAG=22-alpine-upgraded|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
+                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
+                    "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:22-alpine MOVE_AFTER_CHECK=node:22-alpine-upgraded|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
+                    "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:24-alpine|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
+                    "UBUNTU_TAG=22.04 NGINX_TAG=1.27-alpine BASE_LABELS=ubuntu:22.04-upgraded=ubuntu:22.04|UBUNTU_TAG=22.04+ NODE_TAG=24-alpine+ NGINX_TAG=1.27-alpine" \
+                    "UBUNTU_TAG=22.04-upgraded|UBUNTU_TAG=22.04 NODE_TAG=24-alpine+ NGINX_TAG=alpine+" \
+                    "NODE_TAG=$long BASE_LABELS=node:$long-upgraded=node:$long|UBUNTU_TAG=24.04+ NODE_TAG=$long+ NGINX_TAG=alpine+"; do
         setting=${scenario%%|*} expected=${scenario#*|}
         rm -f "$log.moved"
         : > "$log"
@@ -2293,20 +2357,28 @@ test_deployment_builds_from_verified_bases() {
         ) || rc=$?
         assert_equals "0" "$rc" "$setting: $output" || return 0
         calls=$(grep -- '--progress=plain build ' "$log" || true)
-        assert_equals "$expected" "$(grep -oE -- '--build-arg (UBUNTU|NODE|NGINX)_TAG=[^ ]+' <<< "$calls" | sed 's/^--build-arg //' | paste -sd ' ' -)" \
+        wanted=''
+        for arg in $expected; do
+            if [[ "$arg" == *+ ]]; then wanted+=" ${arg%%=*}=$pin"; else wanted+=" $arg"; fi
+        done
+        assert_equals "${wanted# }" "$(grep -oE -- '--build-arg (UBUNTU|NODE|NGINX)_TAG=[^ ]+' <<< "$calls" | sed 's/^--build-arg //' | paste -sd ' ' -)" \
             "$setting: $calls" || return 0
         if [[ "$expected" == *"NODE_TAG=22-alpine "* ]]; then
             assert_contains "$output" "Ignoring node:22-alpine-upgraded" || return 0
         fi
-        # Each pinned tag names the checked ID before the build and is removed after it.
+        # Each pinned tag names the ID checked for its source's upgraded tag before the
+        # build and is removed after it.
         built=$(awk '/--progress=plain build / {n = NR} END {print n}' "$log")
         for arg in $expected; do
-            [[ "$arg" == *-pinned-* ]] || continue
-            image="$(tr '[:upper:]' '[:lower:]' <<< "${arg%%_TAG=*}"):${arg#*=}"
+            [[ "$arg" == *+ ]] || continue
+            repo=$(tr '[:upper:]' '[:lower:]' <<< "${arg%%_TAG=*}")
+            from=${arg#*=}
+            image="$repo:$pin"
+            inspected=$(awk -v name="$repo:${from%+}-upgraded" 'index($0, "image inspect --format {{.Id}}|") == 1 && $NF == name {print NR; exit}' "$log")
             tagged=$(awk -v line="tag $checked $image" '$0 == line {print NR; exit}' "$log")
             removed=$(awk -v line="image rm $image" '$0 == line {n = NR} END {print n}' "$log")
-            [[ -n "$tagged" && -n "$removed" && "$tagged" -lt "$built" && "$built" -lt "$removed" ]] ||
-                { fail_test "$setting: $image not pinned to $checked before the build and removed after it: $(cat "$log")"; return 0; }
+            [[ -n "$inspected" && -n "$tagged" && -n "$removed" && "$inspected" -lt "$tagged" && "$tagged" -lt "$built" && "$built" -lt "$removed" ]] ||
+                { fail_test "$setting: $image not pinned to the $repo:${from%+}-upgraded check before the build and removed after it: $(cat "$log")"; return 0; }
         done
     done
     # A failed build removes the pins too, with or without the DOCKER_DEFAULT_PLATFORM retry.
@@ -2335,7 +2407,7 @@ test_deployment_builds_from_verified_bases() {
         [[ "$setting" == *linux/amd64 ]] && expected=2
         assert_equals "$expected" "$(grep -c -- '--progress=plain build ' "$log")" "$setting: $(cat "$log")" || return 0
         built=$(awk '/--progress=plain build / {n = NR} END {print n}' "$log")
-        for image in "ubuntu:24.04$pin" "node:24-alpine$pin" "nginx:alpine$pin"; do
+        for image in "ubuntu:$pin" "node:$pin" "nginx:$pin"; do
             tagged=$(awk -v line="tag $checked $image" '$0 == line {print NR; exit}' "$log")
             removed=$(awk -v line="image rm $image" '$0 == line {n = NR} END {print n}' "$log")
             [[ -n "$tagged" && -n "$removed" && "$tagged" -lt "$built" && "$built" -lt "$removed" ]] ||
@@ -2365,7 +2437,7 @@ test_deployment_builds_from_verified_bases() {
     ) || rc=$?
     rm -rf "$work/orca-assets" "$work/build_context"
     assert_not_equals "0" "$rc" "failed build context reported success: $output" || return 0
-    assert_equals "0" "$(awk '/--progress=plain build |-upgraded-pinned-/ {n++} END {print n + 0}' "$log")" \
+    assert_equals "0" "$(awk '/--progress=plain build |upgraded-pinned-/ {n++} END {print n + 0}' "$log")" \
         "a base was pinned before a step that stopped the deployment: $(cat "$log")" || return 0
     # The frontend runtime installs packages with apk, so a non-Alpine nginx stops before building.
     : > "$log"
@@ -2683,6 +2755,92 @@ test_installer_camera_relay_override() {
     pass_test
 }
 
+# The installer and its helper check, pin and restart the files Compose itself selects:
+# COMPOSE_FILE from the environment or .env, split by COMPOSE_PATH_SEPARATOR, else the
+# first default file and override, as status, pull and the other commands use.
+test_installer_compose_file_selection() {
+    start_test "standalone upgrade and helper commands check, pin and restart the Compose files Compose selects"
+    local work="$TEST_TEMP_DIR/runtime-files" bin="$TEST_TEMP_DIR/runtime-files-bin" log="$TEST_TEMP_DIR/files.log"
+    local extra relay scenario setting dotenv files services cmd calls expected nl=$'\n'
+    extra=$(printf 'sha256:%064d' 6)
+    relay=$(printf 'sha256:%064d' 7)
+    create_installer_docker_stub "$bin"
+    capture_output "PATH='$bin:$PATH' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18921 --dir '$work' --dry-run"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    cp "$work/.env" "$work/.env.generated"
+    printf 'services:\n  extra-worker:\n    image: example/extra-worker:1\n' > "$work/extra.yml"
+    printf 'services:\n  camera-bridge:\n    image: example/camera-relay:1\n' > "$work/bridge.yml"
+    # environment|.env lines|files Compose uses|restarted services
+    for scenario in "|COMPOSE_FILE=docker-compose.yml:extra.yml|-f docker-compose.yml -f extra.yml|printfarmer extra-worker" \
+                    "|COMPOSE_PATH_SEPARATOR=;\nexport COMPOSE_FILE=\"docker-compose.yml;extra.yml\"|-f docker-compose.yml -f extra.yml|printfarmer extra-worker" \
+                    "COMPOSE_PATH_SEPARATOR=';' COMPOSE_FILE='docker-compose.yml;extra.yml'||-f docker-compose.yml -f extra.yml|printfarmer extra-worker" \
+                    "COMPOSE_FILE=docker-compose.yml|COMPOSE_FILE=docker-compose.yml:extra.yml|-f docker-compose.yml|printfarmer"; do
+        IFS='|' read -r setting dotenv files services <<< "$scenario"
+        cp "$work/.env.generated" "$work/.env"
+        printf '%b\n' "$dotenv" >> "$work/.env"
+        for cmd in "'$work/printfarmer.sh' restart" "'$work/printfarmer.sh' start" "'$work/printfarmer.sh' update" \
+                   "'$INSTALL_SCRIPT' --upgrade --dir '$work'"; do
+            : > "$log"
+            capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting $cmd"
+            assert_equals "0" "$(get_output_exit_code)" "$setting $dotenv $cmd: $(get_output)" || return 0
+            calls=$(cat "$log")
+            if [[ "$cmd" == *restart ]]; then
+                assert_equals "compose $files restart $services" "$(grep ' restart' "$log")" "$setting $dotenv" || return 0
+            else
+                assert_contains "$calls" "compose $files -f - up -d" "$setting $dotenv $cmd" || return 0
+            fi
+            if [[ "$services" == *extra-worker ]]; then
+                assert_contains "$calls" "$extra --list-runtimes" "$cmd did not check the extra service" || return 0
+                if [[ "$cmd" != *restart ]]; then
+                    assert_contains "$calls" "extra-worker:${nl}    image: $extra" "$cmd did not pin the extra service" || return 0
+                fi
+            else
+                assert_not_contains "$calls" "$extra --list-runtimes" "$cmd checked a file Compose does not use" || return 0
+            fi
+        done
+    done
+    # An added service is checked like any other: a stale or unknown one stops every command,
+    # as do .env references Compose expands from the environment, which cannot be named as files.
+    for scenario in "STALE_IMAGE=example/extra-worker:1|COMPOSE_FILE=docker-compose.yml:extra.yml|requires Microsoft.AspNetCore.App 10.0.16" \
+                    "|COMPOSE_FILE=docker-compose.yml:bridge.yml|Cannot list .NET runtimes" \
+                    "EXTRA_FILE=extra.yml|COMPOSE_FILE=docker-compose.yml:\${EXTRA_FILE}|Cannot name the Compose files this project uses"; do
+        IFS='|' read -r setting dotenv expected <<< "$scenario"
+        cp "$work/.env.generated" "$work/.env"
+        printf '%b\n' "$dotenv" >> "$work/.env"
+        for cmd in "'$work/printfarmer.sh' restart" "'$work/printfarmer.sh' start" "'$work/printfarmer.sh' update" \
+                   "'$INSTALL_SCRIPT' --upgrade --dir '$work'"; do
+            : > "$log"
+            capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting $cmd"
+            assert_not_equals "0" "$(get_output_exit_code)" "$cmd accepted $setting $dotenv" || return 0
+            assert_contains "$(get_output)" "$expected" "$cmd" || return 0
+            calls=$(cat "$log")
+            assert_not_contains "$calls" " restart" "$cmd restarted with $dotenv" || return 0
+            assert_not_contains "$calls" " up " "$cmd started with $dotenv" || return 0
+            if [[ "$dotenv" == *bridge.yml ]]; then
+                assert_contains "$calls" "$relay --list-runtimes" "$cmd" || return 0
+            fi
+        done
+    done
+    # Without COMPOSE_FILE, Compose prefers compose.override.yml to docker-compose.override.yml.
+    cp "$work/.env.generated" "$work/.env"
+    cp "$work/bridge.yml" "$work/docker-compose.override.yml"
+    cp "$work/extra.yml" "$work/compose.override.yml"
+    : > "$log"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work/printfarmer.sh' restart"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_equals "compose -f docker-compose.yml -f compose.override.yml restart printfarmer extra-worker" "$(grep ' restart' "$log")" || return 0
+    assert_not_contains "$(cat "$log")" "$relay --list-runtimes" || return 0
+    # Compose would fall back to a parent directory's file, which cannot be named here.
+    mv "$work/docker-compose.yml" "$work/docker-compose.yml.saved"
+    : > "$log"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work/printfarmer.sh' start"
+    mv "$work/docker-compose.yml.saved" "$work/docker-compose.yml"
+    assert_not_equals "0" "$(get_output_exit_code)" || return 0
+    assert_contains "$(get_output)" "No Compose file in" || return 0
+    assert_not_contains "$(cat "$log")" " up " || return 0
+    pass_test
+}
+
 # Doubles for the local registry publisher: only CACHED_IMAGES exist locally.
 create_registry_publisher_stubs() {
     local mock_bin="$1"
@@ -2975,7 +3133,7 @@ EOF
 test_base_image_builds_follow_output_tags() {
     start_test "upgraded Ubuntu, Node and nginx bases are built from the base their tag names"
     local bin="$TEST_TEMP_DIR/base-build-bin" log="$TEST_TEMP_DIR/base-build.log" helper="$TEST_TEMP_DIR/base-build.sh"
-    local setting tag record from label builds
+    local setting tag record from label builds versions file cache="$TEST_TEMP_DIR/base-cache-sh" nl=$'\n'
     create_base_build_stubs "$bin"
     cat > "$helper" <<EOF
 #!/bin/bash
@@ -3012,10 +3170,30 @@ EOF
     assert_not_contains "$(cat "$log")" "nginx:" "Built a non-Alpine nginx base" || return 0
     assert_contains "$(cat "$log")" "node:24-alpine-upgraded|node:24-alpine|" "$(get_output)" || return 0
     # The other builders name only default tags; their bases follow the Dockerfile defaults.
+    # The shell builder builds and saves the images deployment and the publisher use, in
+    # archives keeping their established names.
     : > "$log"
-    capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG PATH='$bin:$PATH' BUILD_LOG='$log' CACHE_DIR='$TEST_TEMP_DIR/base-cache-sh' bash '$REPO_ROOT/scripts/docker/build-base-images.sh'"
-    for record in "ubuntu-24.04-upgraded|ubuntu:24.04" "node-24-alpine-upgraded|node:24-alpine" "nginx-alpine-upgraded|nginx:alpine"; do
-        assert_contains "$(cat "$log")" "$record|${record#*|}" "build-base-images.sh: $(get_output)" || return 0
+    rm -f "$log.saved"
+    capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG PATH='$bin:$PATH' BUILD_LOG='$log' CACHE_DIR='$cache' CACHED_IMAGES='ubuntu:24.04-upgraded=ubuntu:24.04${nl}node:24-alpine-upgraded=node:24-alpine${nl}nginx:alpine-upgraded=nginx:alpine' bash '$REPO_ROOT/scripts/docker/build-base-images.sh'"
+    versions=$(bash -c 'source "$1" > /dev/null && printf "%s %s" "${ASPNET_TAG%-upgraded}" "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") || {
+        fail_test "Could not resolve ASPNET_TAG and SDK_TAG"; return 0; }
+    for record in "ubuntu:24.04-upgraded|ubuntu-24.04-upgraded.tar" "node:24-alpine-upgraded|node-24-alpine-upgraded.tar" \
+                  "mcr.microsoft.com/dotnet/aspnet:${versions% *}-upgraded|aspnet-${versions% *}-upgraded.tar" \
+                  "mcr.microsoft.com/dotnet/sdk:${versions#* }-upgraded|dotnet-sdk-${versions#* }-upgraded.tar" \
+                  "postgres:16-alpine-upgraded|postgres-16-alpine-upgraded.tar" "nginx:alpine-upgraded|nginx-alpine-upgraded.tar"; do
+        tag=${record%%|*}
+        assert_equals "1" "$(awk -F'|' -v tag="$tag" '$1 == tag {n++} END {print n + 0}' "$log")" "build-base-images.sh did not build $tag: $(get_output)" || return 0
+        assert_file_has_exact_line "$log.saved" "$tag" || return 0
+        assert_equals "$tag" "$(python3 -c 'import json, sys, tarfile; print(" ".join(json.load(tarfile.open(sys.argv[1]).extractfile("manifest.json"))[0]["RepoTags"]))' "$cache/${record#*|}")" \
+            "${record#*|} does not hold $tag" || return 0
+    done
+    assert_equals "" "$(awk -F'|' '$1 !~ /:/' "$log")" "build-base-images.sh built a repository named like an archive" || return 0
+    for record in "ubuntu:24.04-upgraded|ubuntu:24.04|ubuntu-24.04-upgraded.tar" "node:24-alpine-upgraded|node:24-alpine|node-24-alpine-upgraded.tar" \
+                  "nginx:alpine-upgraded|nginx:alpine|nginx-alpine-upgraded.tar"; do
+        IFS='|' read -r tag from file <<< "$record"
+        assert_contains "$(cat "$log")" "$tag|$from|$from" "build-base-images.sh: $(get_output)" || return 0
+        python3 "$REPO_ROOT/scripts/registry/upgraded_bases.py" check "$cache/$file" > /dev/null ||
+            { fail_test "Deployment rejects $file from build-base-images.sh"; return 0; }
     done
     if command -v pwsh > /dev/null 2>&1; then
         : > "$log"
@@ -3090,7 +3268,7 @@ EOF
 test_offline_bundle_uses_only_checked_bases() {
     start_test "offline export and load use only upgraded bases proven to be the checked images"
     local bin="$TEST_TEMP_DIR/bundle-bin" log="$TEST_TEMP_DIR/bundle.log" helper="$TEST_TEMP_DIR/bundle.sh"
-    local dir="$TEST_TEMP_DIR/bundle" cache pinned file run nl=$'\n'
+    local dir="$TEST_TEMP_DIR/bundle" cache pinned file run long nl=$'\n'
     create_base_build_stubs "$bin"
     cat > "$helper" <<EOF
 #!/bin/bash
@@ -3101,7 +3279,7 @@ EOF
     chmod +x "$helper"
     archive() { python3 "$bin/write-archive.py" "$dir/$1" "$2" same "${@:3}"; }
     reset_bundle() { rm -rf "$dir" "$log".*; mkdir -p "$dir"; }
-    pinned="node:22-alpine-upgraded-pinned-$(printf '%064d' 1)"
+    pinned="node:upgraded-pinned-$(printf '%064d' 1)"
     run="HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' DOCKER_BUILD_PLATFORM=linux/amd64 UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine"
     cache="node:22-alpine-upgraded=node:22-alpine${nl}node:22-alpine=${nl}ubuntu:22.04=${nl}nginx:1.27-alpine="
     # The checked image is saved under its upgraded tag and a tag pinned to its ID.
@@ -3114,6 +3292,19 @@ EOF
     assert_contains "$(cat "$log.tags")" "sha256:$(printf '%064d' 1) $pinned" || return 0
     assert_contains "$(cat "$log.rm")" "$pinned" "Pinned tag left behind" || return 0
     assert_not_contains "$(cat "$log.saved")$nl" "node:22-alpine$nl" || return 0
+    # The pinned tag fits the longest valid source, so an upgraded-only cache still exports and loads.
+    reset_bundle
+    long="24-alpine-$(printf '%0109d' 0)"
+    capture_output "$run NODE_TAG=$long CACHED_IMAGES='node:$long-upgraded=node:$long${nl}ubuntu:22.04=${nl}nginx:1.27-alpine=' '$helper' save_images_to_tar '$dir'"
+    file="$dir/node-$long-upgraded-linux-amd64.tar"
+    assert_file_exists "$file" "$(get_output)" || return 0
+    python3 "$REPO_ROOT/scripts/registry/upgraded_bases.py" check "$file" --expect "node:$long-upgraded" "$pinned" > /dev/null ||
+        { fail_test "Archive does not prove the checked long-tag image: $(get_output)"; return 0; }
+    assert_contains "$(cat "$log.rm")" "$pinned" "Pinned tag left behind" || return 0
+    rm -f "$log.rm" "$log.loaded"
+    capture_output "$run NODE_TAG=$long '$helper' _load_tar_images '$dir'"
+    assert_contains "$(cat "$log.loaded")" "node-$long-upgraded-linux-amd64.tar" "$(get_output)" || return 0
+    assert_equals "$pinned" "$(cat "$log.rm")" || return 0
     # The upgraded tag moves to a stale image during the save: the standard base ships instead.
     reset_bundle
     capture_output "$run CACHED_IMAGES='$cache' SAVE_MOVES=node:22-alpine-upgraded SAVE_MOVED_LABEL=node:24-alpine '$helper' save_images_to_tar '$dir'"
@@ -3142,7 +3333,7 @@ EOF
     # loads unrelated archives, and removes the pinned tag after loading a checked one.
     reset_bundle
     archive node-22-alpine-upgraded-linux-amd64.tar node:24-alpine node:22-alpine-upgraded
-    archive ubuntu-22.04-upgraded-linux-amd64.tar ubuntu:22.04 ubuntu:22.04-upgraded "ubuntu:22.04-upgraded-pinned-$(printf '%064d' 1)"
+    archive ubuntu-22.04-upgraded-linux-amd64.tar ubuntu:22.04 ubuntu:22.04-upgraded "ubuntu:upgraded-pinned-$(printf '%064d' 1)"
     printf 'not an archive' > "$dir/nginx-1.27-alpine-upgraded-linux-amd64.tar"
     archive printfarmer-api-linux-amd64.tar "" printfarmer-api:latest
     printf 'not an archive' > "$dir/custom-linux-amd64.tar"
@@ -3154,13 +3345,15 @@ EOF
         "$(sort "$log.loaded" | paste -sd ' ' -)" "$(get_output)" || return 0
     assert_contains "$(get_output)" "Skipping node-22-alpine-upgraded-linux-amd64.tar: node:22-alpine-upgraded is not verifiably built from node:22-alpine" || return 0
     assert_contains "$(get_output)" "Skipping nginx-1.27-alpine-upgraded-linux-amd64.tar: it cannot be read" || return 0
-    assert_equals "ubuntu:22.04-upgraded-pinned-$(printf '%064d' 1)" "$(cat "$log.rm")" || return 0
-    # Legacy archives without a platform suffix are checked the same way.
+    assert_equals "ubuntu:upgraded-pinned-$(printf '%064d' 1)" "$(cat "$log.rm")" || return 0
+    # Legacy archives without a platform suffix are checked the same way, and the pinned
+    # tags of earlier exports, which named the source, are removed too.
     reset_bundle
     archive node-22-alpine-upgraded.tar node:24-alpine node:22-alpine-upgraded
-    archive ubuntu-24.04-upgraded.tar "" ubuntu:24.04-upgraded
+    archive ubuntu-24.04-upgraded.tar "" ubuntu:24.04-upgraded "ubuntu:24.04-upgraded-pinned-$(printf '%064d' 1)"
     capture_output "$run '$helper' _load_tar_images '$dir'"
     assert_equals "ubuntu-24.04-upgraded.tar" "$(cat "$log.loaded")" "$(get_output)" || return 0
+    assert_equals "ubuntu:24.04-upgraded-pinned-$(printf '%064d' 1)" "$(cat "$log.rm")" || return 0
     # An archive the export cannot remove fails the export instead of being shipped.
     reset_bundle
     mkdir -p "$dir/node-22-alpine-upgraded-linux-amd64.tar/stale"
@@ -3772,6 +3965,7 @@ run_all_tests() {
     test_installer_bind_preservation
     test_installer_restart_checks_existing_containers
     test_installer_camera_relay_override
+    test_installer_compose_file_selection
     test_registry_publisher_uses_configured_aspnet_tag
     test_base_image_builds_follow_output_tags
     test_upgraded_base_consumers_require_matching_base

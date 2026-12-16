@@ -315,13 +315,13 @@ verified_upgraded_base_id() {
     printf '%s' "$id"
 }
 
-# Tags a checked image ID as <repo>:<source>-upgraded-pinned-<id>, so consumers
-# use that image even if the upgraded tag moves. Sets PINNED_BASE_TAG.
+# Tags a checked image ID as <repo>:upgraded-pinned-<id>, so consumers use that
+# image even if the upgraded tag moves. The 80-character tag fits any source
+# tag. Sets PINNED_BASE_TAG.
 PINNED_BASE_IMAGES=()
 pin_checked_base() {
-    local repo="$1" source="$2" id="$3"
-    PINNED_BASE_TAG="$source-upgraded-pinned-${id#sha256:}"
-    [ "${#PINNED_BASE_TAG}" -le 128 ] || return 1
+    local repo="$1" id="$2"
+    PINNED_BASE_TAG="upgraded-pinned-${id#sha256:}"
     docker tag "$id" "$repo:$PINNED_BASE_TAG" > /dev/null 2>&1 || return 1
     PINNED_BASE_IMAGES+=("$repo:$PINNED_BASE_TAG")
 }
@@ -335,7 +335,7 @@ pin_base_build_tag() {
     if test_image_exists "$upgraded"; then
         if ! id=$(verified_upgraded_base_id "$upgraded"); then
             print_warning "Ignoring $upgraded: it is not verifiably built from $repo:$source. Remove it and rebuild with --prepare-offline." >&2
-        elif pin_checked_base "$repo" "$source" "$id"; then
+        elif pin_checked_base "$repo" "$id"; then
             return 0
         else
             print_warning "Ignoring $upgraded: could not pin the checked image $id." >&2
@@ -1847,7 +1847,7 @@ save_images_to_tar() {
                     remove_export_archive "$tar_file" || return 1
                     continue
                 fi
-                if ! pin_checked_base "${image%%:*}" "$(upgraded_source_tag "${image#*:}")" "$checked_id"; then
+                if ! pin_checked_base "${image%%:*}" "$checked_id"; then
                     print_warning "  Skipping $image: could not pin the checked image $checked_id."
                     remove_export_archive "$tar_file" || return 1
                     continue
