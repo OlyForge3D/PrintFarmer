@@ -443,6 +443,14 @@ Acceptance is monotonic: notification, analytics, or other post-accept failures
 cannot turn an accepted physical print into `Unknown`. Persisted and client
 failure details are typed and redacted.
 
+PrusaLink starts use the backend **Command timeout** to find writable storage.
+Only an unsupported storage endpoint (HTTP 404 or 405) permits the legacy USB
+fallback. Discovery timeout or cancellation never starts a transfer. Once
+discovery succeeds, an upload-and-start uses the **File upload timeout** for
+the whole PUT, including its response. Starting an existing file instead uses
+the **Print control timeout**. A lost acknowledgement after a possible start
+means `Unknown`, not permission to retry.
+
 ### Indeterminate pre-start claim escape hatch (#2859)
 
 An indeterminate pre-start claim is the narrow state in which the dispatch claim

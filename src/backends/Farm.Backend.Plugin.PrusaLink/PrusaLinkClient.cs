@@ -1,11 +1,13 @@
 ﻿#pragma warning disable S1006, CS1998, S1939 // Default parameters, async methods, and explicit interface inheritance are intentional
 
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.PrusaLink;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -37,18 +39,21 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
         Justification = "The direct-construction API client borrows HttpClient; DI owns injected API clients.")]
     private readonly IPrusaLinkApiClient _apiClient;
     private readonly ILogger<PrusaLinkClient>? _logger;
+    private readonly BackendTimeoutSettings _timeouts;
 
     public PrusaLinkClient(HttpClient http, ILogger<PrusaLinkClient>? logger = null)
+        : this(new PrusaLinkApiClient(http, NullLogger<PrusaLinkApiClient>.Instance), logger)
     {
-        _apiClient = new PrusaLinkApiClient(http, NullLogger<PrusaLinkApiClient>.Instance);
-        _logger = logger;
     }
 
-    // For testability: allow injection of mock API client
-    internal PrusaLinkClient(IPrusaLinkApiClient apiClient, ILogger<PrusaLinkClient>? logger = null)
+    internal PrusaLinkClient(
+        IPrusaLinkApiClient apiClient,
+        ILogger<PrusaLinkClient>? logger = null,
+        BackendTimeoutSettings? timeouts = null)
     {
         _apiClient = apiClient;
         _logger = logger;
+        _timeouts = timeouts ?? new BackendTimeoutSettings();
     }
 
     public async Task<HistoryListResponse?> GetHistoryListAsync(
@@ -383,35 +388,50 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
 
     /// <summary>
     /// Queries the printer's storage API and returns the path of the first available,
-    /// writable storage (e.g. "/usb/" or "/local/"). Falls back to "/usb/" if the
-    /// query fails, since most Prusa printers with PrusaLink use USB storage.
+    /// writable storage. Starts can use the legacy USB default only when the
+    /// storage endpoint is explicitly unsupported, never after a failed probe.
     /// </summary>
-    private async Task<string> ResolveStoragePathAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct)
+    private async Task<string> ResolveStoragePathAsync(
+        string baseUrl, PrinterCredential? credential, CancellationToken ct, bool forStart = false)
     {
+        using var lookup = forStart ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
+        lookup?.CancelAfter(_timeouts.CommandTimeout);
+        CancellationToken token = lookup?.Token ?? ct;
+        string path = "/usb";
         try
         {
-            StorageListResponse storage = await _apiClient.GetStorageAsync(baseUrl, credential, ct: ct);
+            token.ThrowIfCancellationRequested();
+            StorageListResponse storage = await _apiClient.GetStorageAsync(baseUrl, credential, ct: token);
             Storage? writable = storage.StorageList
                 .FirstOrDefault(s => s.Available && !s.ReadOnly);
-            if (writable != null)
+            if (writable is not null && !string.IsNullOrWhiteSpace(writable.Path?.Trim('/')))
             {
                 // Ensure path is in the format "/usb" (no trailing slash) for URL composition
-                string path = writable.Path.TrimEnd('/');
+                path = writable.Path.TrimEnd('/');
                 if (!path.StartsWith('/'))
                 {
                     path = "/" + path;
                 }
 
                 _logger?.LogInformation("Resolved PrusaLink storage path: {Path}", path);
-                return path;
+            }
+            else if (forStart)
+            {
+                throw new InvalidOperationException("PrusaLink reported no writable storage.");
             }
         }
-        catch (Exception ex)
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+        {
+            _logger?.LogInformation("PrusaLink storage discovery unsupported (HTTP {StatusCode}); using /usb", ex.StatusCode);
+        }
+        catch (Exception ex) when (!forStart && ex is not OperationCanceledException)
         {
             _logger?.LogWarning(ex, "Failed to query PrusaLink storage, falling back to /usb");
         }
 
-        return "/usb";
+        // Even a valid response or an unsupported-endpoint fallback can race cancellation.
+        token.ThrowIfCancellationRequested();
+        return path;
     }
 
     // File upload and management methods - Using comprehensive API client
@@ -450,8 +470,18 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
             // Build a rooted path using Uri to avoid manual separators
             // Note: Uri(Uri, string) requires the baseUri to be absolute
             string filePath = new Uri(new Uri("http://localhost/"), fileName).LocalPath;
-            string storagePath = await ResolveStoragePathAsync(baseUrl, credential, ct);
-            return await _apiClient.StartPrintAsync(baseUrl, storagePath, filePath, credential, ct);
+            string storagePath = await ResolveStoragePathAsync(baseUrl, credential, ct, forStart: true);
+            using var control = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            control.CancelAfter(_timeouts.PrintControlTimeout);
+            control.Token.ThrowIfCancellationRequested();
+            bool started = await _apiClient.StartPrintAsync(baseUrl, storagePath, filePath, credential, control.Token);
+            control.Token.ThrowIfCancellationRequested();
+            return started;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw;
         }
         catch (Exception ex)
         {
@@ -472,6 +502,7 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
     /// </summary>
     public async Task<UploadAndPrintResult> UploadAndStartPrintAsync(string baseUrl, string fileName, Stream fileContent, PrinterCredential? credential = null, IProgress<UploadAndPrintStage>? progress = null, CancellationToken ct = default)
     {
+        bool startAttempted = false;
         try
         {
             ArgumentNullException.ThrowIfNull(fileName);
@@ -481,8 +512,15 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
             progress?.Report(UploadAndPrintStage.Uploading);
 
             string filePath = new Uri(new Uri("http://localhost/"), fileName).LocalPath;
-            string storagePath = await ResolveStoragePathAsync(baseUrl, credential, ct);
-            bool success = await _apiClient.UploadFileAsync(baseUrl, storagePath, filePath, fileContent, credential, printAfterUpload: true, overwrite: true, ct);
+            string storagePath = await ResolveStoragePathAsync(baseUrl, credential, ct, forStart: true);
+            using var upload = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            upload.CancelAfter(_timeouts.FileUploadTimeout);
+            upload.Token.ThrowIfCancellationRequested();
+
+            // The PUT itself can start printing. From this point a timeout is not a rejection.
+            startAttempted = true;
+            bool success = await _apiClient.UploadFileAsync(baseUrl, storagePath, filePath, fileContent, credential, printAfterUpload: true, overwrite: true, upload.Token);
+            upload.Token.ThrowIfCancellationRequested();
 
             if (!success)
             {
@@ -492,6 +530,20 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
 
             progress?.Report(UploadAndPrintStage.Completed);
             return UploadAndPrintResult.Ok();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw;
+        }
+        catch (Exception ex) when (!startAttempted)
+        {
+            _logger?.LogWarning(ex, "PrusaLink upload could not start");
+            progress?.Report(UploadAndPrintStage.Failed);
+            string detail = ex is OperationCanceledException or TimeoutException
+                ? "PrusaLink storage discovery timed out before upload."
+                : "PrusaLink could not prepare storage for upload.";
+            return UploadAndPrintResult.FailedBeforeStart(UploadAndPrintStage.Uploading, detail);
         }
         catch (PrusaLinkCommandRejectedException ex)
         {
@@ -506,9 +558,11 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "Failed to upload and start print of {FileName} on {BaseUrl}", fileName, baseUrl);
+            _logger?.LogError(ex, "PrusaLink upload-and-start outcome is unknown; reconciliation required");
             progress?.Report(UploadAndPrintStage.Failed);
-            return UploadAndPrintResult.Unknown(UploadAndPrintStage.StartingPrint, ex.Message);
+            return UploadAndPrintResult.Unknown(
+                UploadAndPrintStage.StartingPrint,
+                "PrusaLink may have started the print before the upload response was lost.");
         }
     }
 

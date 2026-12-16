@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- PrusaLink no longer sends a delayed print after storage discovery times
+  out. A stalled upload-and-start now uses the configured upload timeout
+  and retains the claim for reconciliation (#4143).
+
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without
   re-enabling a disabled camera. Concurrent camera edits no longer fail or
