@@ -106,7 +106,13 @@ export function PrintQueueDashboardPage() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { startTour } = usePageTour({ tourId: 'print-queue', steps: printQueueTour });
-  const [error, setError] = useState<QueueError | null>(null);
+  const [pageError, setPageError] = useState<{ value: QueueError; revision: number } | null>(null);
+  const error = pageError?.value;
+  const errorRevision = useRef(0);
+  const setError = useCallback((next: QueueError | null) => {
+    // A second report with identical text is still a new warning.
+    setPageError(next === null ? null : { value: next, revision: ++errorRevision.current });
+  }, []);
   const alertRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!error || typeof error === "string" || !alertRef.current) return;
@@ -174,8 +180,6 @@ export function PrintQueueDashboardPage() {
     Record<string, DispatchUploadFence>
   >({});
   const reviewRequiredJobIds = useRef(new Set<string>());
-  const rerunFailures = useRef(new Map<string, { message: string; seq: number }>());
-  const rerunFailureSeq = useRef(0);
   const [printProgressByPrinterId, setPrintProgressByPrinterId] = useState<Record<string, number>>({});
   const [printThumbnailByPrinterId, setPrintThumbnailByPrinterId] = useState<Record<string, string>>({});
   const [scheduleModalJobId, setScheduleModalJobId] = useState<string | null>(null);
@@ -229,7 +233,7 @@ export function PrintQueueDashboardPage() {
   const invalidateQueue = useCallback(async () => {
     setError(null);
     await refreshQueueQueries();
-  }, [refreshQueueQueries]);
+  }, [refreshQueueQueries, setError]);
 
   const refreshQueueAfterMove = useCallback(async () => {
     await queryClient.invalidateQueries(
@@ -282,7 +286,7 @@ export function PrintQueueDashboardPage() {
       message ??
         "This job changed after you reviewed it. Review refreshed state and confirm again."
     );
-  }, [invalidateQueue]);
+  }, [invalidateQueue, setError]);
 
   /** Opens the recovery dialog when cancel/abort hit an unconfirmed start; returns whether it did. */
   const openDispatchRecovery = useCallback((error: unknown, jobId: string) => {
@@ -311,7 +315,7 @@ export function PrintQueueDashboardPage() {
       return;
     }
     setError(message);
-  }, [requireFreshReview]);
+  }, [requireFreshReview, setError]);
 
   const confirmRefreshedIntent = useCallback((
     jobIds: string[],
@@ -464,7 +468,7 @@ export function PrintQueueDashboardPage() {
       return;
     }
     setJobToCancel({ jobId, rowVersion: entry.job.rowVersion });
-  }, [confirmRefreshedIntent, jobs]);
+  }, [confirmRefreshedIntent, jobs, setError]);
 
   const runActiveJobControl = useCallback(async (
     action: QueueJobControl, { jobId }: ActiveJobTarget
@@ -647,7 +651,7 @@ export function PrintQueueDashboardPage() {
         return copy;
       });
     }
-  }, [handleReviewedMutationFailure, invalidateQueue, requireFreshReview]);
+  }, [handleReviewedMutationFailure, invalidateQueue, requireFreshReview, setError]);
 
   /** Dispatch a reviewed job. Spool and material state never block a start (issue #3947). */
   const handleDispatchJob = useCallback(async (jobId: string) => {
@@ -664,7 +668,7 @@ export function PrintQueueDashboardPage() {
       return;
     }
     await executeDispatch(jobId, reviewedRowVersion, target);
-  }, [confirmRefreshedIntent, jobs, executeDispatch]);
+  }, [confirmRefreshedIntent, jobs, executeDispatch, setError]);
 
   /** Acknowledge the cleared bed for exactly the reviewed job and start it. */
   const handleConfirmBedClear = useCallback(async () => {
@@ -719,7 +723,7 @@ export function PrintQueueDashboardPage() {
     } finally {
       setIsConfirmingBedClear(false);
     }
-  }, [bedClearPrompt, handleReviewedMutationFailure, invalidateQueue, requireFreshReview]);
+  }, [bedClearPrompt, handleReviewedMutationFailure, invalidateQueue, requireFreshReview, setError]);
 
   // Dispatch upload progress subscription (SignalR)
   useEffect(() => {
@@ -782,7 +786,7 @@ export function PrintQueueDashboardPage() {
     };
   }, []);
 
-  const beginRerunReview = useCallback(() => rerunFailureSeq.current, []);
+  const beginRerunReview = () => pageError?.revision ?? 0;
   // History unmounts when another tab is shown, so the page keeps the per-job
   // in-flight guard until each rerun request settles.
   const rerunsInFlight = useRef(new Set<string>());
@@ -796,9 +800,7 @@ export function PrintQueueDashboardPage() {
     if (rerunsInFlight.current.has(jobId)) return;
     if (!confirmRefreshedIntent([jobId], "rerun")) return;
     rerunsInFlight.current.add(jobId);
-    // Failures recorded after the operator opened this rerun's dialog may have
-    // been hidden behind it, so they stay visible after this rerun succeeds.
-    const failuresBeforeReview = reviewMark ?? rerunFailureSeq.current;
+    const reviewedErrorRevision = reviewMark ?? beginRerunReview();
     try {
       // History rows are terminal and absent from the active list; only the
       // revision of the row the operator confirmed may be sent.
@@ -806,25 +808,11 @@ export function PrintQueueDashboardPage() {
         throw new Error("This job has no reviewed revision. Refresh and review again.");
       }
       await apiClient.rerunPrintQueueJob(jobId, reviewedRowVersion);
-      // History reruns of different jobs may overlap: a success clears the page
-      // error unless it shows another job's failure recorded since this rerun
-      // was selected. Failures shown before then clear as usual.
-      rerunFailures.current.delete(jobId);
-      const concurrentFailures = new Set(
-        [...rerunFailures.current.values()]
-          .filter((failure) => failure.seq > failuresBeforeReview)
-          .map((failure) => failure.message)
-      );
-      setError((current) =>
-        typeof current === "string" && concurrentFailures.has(current) ? current : null
-      );
+      // Only clear the alert visible at selection, never a warning that arrived
+      // behind the dialog or while the request was in flight.
+      setPageError(current => current?.revision === reviewedErrorRevision ? null : current);
       refreshQueueQueries();
     } catch (err) {
-      rerunFailureSeq.current += 1;
-      rerunFailures.current.set(jobId, {
-        message: mutationErrorMessage(err, "Failed to rerun job"),
-        seq: rerunFailureSeq.current,
-      });
       await handleReviewedMutationFailure(
         err,
         [jobId],

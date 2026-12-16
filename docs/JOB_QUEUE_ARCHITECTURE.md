@@ -109,6 +109,11 @@ available from keyboard- and touch-operable information buttons.
 Changing the grouping preserves horizontal position. History retains all existing
 sort modes; Dispatch Log sorts its whole
 filtered result before pagination (see [dispatch history](AUTO_DISPATCH.md#dispatch-dashboard)).
+
+History captures the job revision when the operator opens **Rerun**. Switching
+queue tabs does not allow another request for that job while the first is pending.
+A successful rerun clears only the alert visible when the dialog opened. Newer
+warnings, including dispatch warnings and repeated messages, stay visible.
 Dispatch keeps its current rows and controls mounted during page/sort requests,
 with a busy indicator so keyboard focus and the event count do not disappear.
 

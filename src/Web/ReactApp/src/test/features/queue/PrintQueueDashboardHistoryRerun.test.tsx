@@ -3,11 +3,13 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
 
-const { getAnalyticsQueueHistory, rerunPrintQueueJob, queuedJobs } = vi.hoisted(() => ({
+const { getAnalyticsQueueHistory, rerunPrintQueueJob, dispatchPrintQueueJob, queuedJobs } = vi.hoisted(() => ({
   getAnalyticsQueueHistory: vi.fn(),
   rerunPrintQueueJob: vi.fn(),
+  dispatchPrintQueueJob: vi.fn(),
   queuedJobs: [] as unknown[],
 }));
+let reportMoveError: (message: string | null) => void;
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() } }));
 vi.mock('@tanstack/react-query', () => ({
@@ -48,7 +50,11 @@ vi.mock('@/common/hooks/usePageTour', () => ({ usePageTour: () => ({ startTour: 
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: () => true }) }));
 vi.mock('@/features/harvest/components/HarvestJobAction', () => ({ HarvestJobAction: () => null }));
 vi.mock('@/features/queue/components/QueueFiltersBar', () => ({ TableFiltersBar: () => null }));
-vi.mock('@/features/queue/components/QueueJobsTable', () => ({ QueueJobsTable: () => null }));
+vi.mock('@/features/queue/components/QueueJobsTable', () => ({
+  QueueJobsTable: ({ onDispatch }: { onDispatch: (jobId: string) => void }) => (
+    <button type="button" onClick={() => onDispatch('job-2')}>Start Gear</button>
+  ),
+}));
 vi.mock('@/features/queue/components/QueueJobsCollectionViews', () => ({
   QueueJobsCardView: () => null,
   QueueJobsListView: () => null,
@@ -60,7 +66,7 @@ vi.mock('@/features/queue/components/DispatchLogTab', () => ({ default: () => nu
 vi.mock('@/features/queue/components/QueueTimelineTab', () => ({ default: () => null }));
 vi.mock('@/features/queue/components/AutoDispatchGlobalToggle', () => ({ AutoDispatchGlobalToggle: () => null }));
 vi.mock('@/features/scheduling/components/ScheduleModal', () => ({ ScheduleModal: () => null }));
-vi.mock('@/services/api', () => ({ apiClient: { getAnalyticsQueueHistory, rerunPrintQueueJob } }));
+vi.mock('@/services/api', () => ({ apiClient: { getAnalyticsQueueHistory, rerunPrintQueueJob, dispatchPrintQueueJob } }));
 vi.mock('@/services/api/autoDispatchApi', () => ({ acknowledgeBedClearAndStart: vi.fn() }));
 vi.mock('@/services/printer-signalr', () => ({
   printerSignalRService: {
@@ -74,17 +80,20 @@ vi.mock('@/features/printers/hooks/useQueueSummariesFleet', () => ({
   queueSummariesFleetQueryKey: ['queue-summaries-fleet'],
 }));
 vi.mock('@/features/queue/hooks/useQueueReordering', () => ({
-  useQueueReordering: ({ jobs }: { jobs: unknown[] }) => ({
-    jobs,
-    announcement: '',
-    isMoving: false,
-    draggedJobId: null,
-    moveJob: () => undefined,
-    startDraggingJob: () => undefined,
-    stopDraggingJob: () => undefined,
-    canDropOnJob: () => false,
-    reorderNeighbors: undefined,
-  }),
+  useQueueReordering: ({ jobs, onError }: { jobs: unknown[]; onError: typeof reportMoveError }) => {
+    reportMoveError = onError;
+    return {
+      jobs,
+      announcement: '',
+      isMoving: false,
+      draggedJobId: null,
+      moveJob: () => undefined,
+      startDraggingJob: () => undefined,
+      stopDraggingJob: () => undefined,
+      canDropOnJob: () => false,
+      reorderNeighbors: undefined,
+    };
+  },
 }));
 
 function historyPage(rowVersion: string | null | undefined, extraEntries: object[] = []) {
@@ -132,6 +141,7 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
 
   beforeEach(() => {
     queuedJobs.length = 0;
+    dispatchPrintQueueJob.mockReset();
     getAnalyticsQueueHistory.mockReset().mockResolvedValue(historyPage('hist-rv-1'));
     rerunPrintQueueJob.mockReset().mockResolvedValue({ id: 'new-job' });
     confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -319,6 +329,54 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     expect(rerunPrintQueueJob.mock.calls).toEqual([['job-1', 'hist-rv-1'], ['job-2', 'hist-rv-b']]);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('Calibration jobs cannot be rerun.');
+  });
+
+  it('keeps a dispatch warning raised on the Print Queue tab while a rerun is pending', async () => {
+    queuedJobs.push({ job: { id: 'job-2', name: 'Gear', rowVersion: 'queue-rv-2' } });
+    dispatchPrintQueueJob.mockResolvedValue({ kind: 'reconciliation', dispatch: {} });
+    let finish!: () => void;
+    rerunPrintQueueJob.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    renderHistory('table');
+    fireEvent.click(await rerunButton('table'));
+    fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Print Queue' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Start Gear' }));
+    const warning = 'Check the printer and queue while reconciliation runs.';
+    expect(await screen.findByRole('alert')).toHaveTextContent(warning);
+
+    await act(async () => finish());
+
+    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(dispatchPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-2', 'queue-rv-2');
+    expect(screen.getByRole('alert')).toHaveTextContent(warning);
+  });
+
+  it('keeps a queue error reported again with identical text behind the rerun dialog', async () => {
+    renderHistory('table');
+    const warning = 'Could not move job.';
+    act(() => reportMoveError(warning));
+    expect(screen.getByRole('alert')).toHaveTextContent(warning);
+    fireEvent.click(await rerunButton('table'));
+    act(() => reportMoveError(warning));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+    });
+
+    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(screen.getByRole('alert')).toHaveTextContent(warning);
+  });
+
+  it('clears a queue error already visible when the rerun dialog opened', async () => {
+    renderHistory('table');
+    act(() => reportMoveError('Could not move job.'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not move job.');
+
+    await confirmRerun('table');
+
+    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('enqueues nothing without a History revision and requires a fresh confirmation', async () => {
