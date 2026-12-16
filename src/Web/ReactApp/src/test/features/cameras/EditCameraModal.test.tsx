@@ -450,17 +450,19 @@ describe('EditCameraModal printer links and location', () => {
 
   const accessGuidance = 'Keep at least one printer you can access linked to this camera, then try again.';
   const invalidDetails = 'The camera could not be saved because some of its details are not valid. Check the printers and location, then try again.';
+  const accessProblem = { type: 'https://printfarmer.dev/problems/camera_printer_access_required', code: 'camera_printer_access_required' };
   it.each([
-    ['the printer-access code', { type: 'https://printfarmer.dev/problems/camera_printer_access_required', code: 'camera_printer_access_required' }, accessGuidance, invalidDetails],
-    ['no code', { type: 'https://tools.ietf.org/html/rfc9110#section-15.5.1' }, invalidDetails, accessGuidance],
-  ])('gives static guidance when unlinking the last visible printer is rejected with %s', async (_label, problemType, expected, other) => {
+    ['the printer-access code', 400, accessProblem, accessGuidance, invalidDetails],
+    ['no code', 400, { type: 'https://tools.ietf.org/html/rfc9110#section-15.5.1' }, invalidDetails, accessGuidance],
+    ['the printer-access code on HTTP 422', 422, accessProblem, invalidDetails, accessGuidance],
+  ])('gives static guidance when unlinking the last visible printer is rejected with %s', async (_label, statusCode, problemType, expected, other) => {
     const serverMessage = 'Keep at least one printer you can access linked to this camera.';
     // Shape produced by httpClient for the API's ValidationProblemDetails.
     service.updateCamera.mockRejectedValue({
       message: serverMessage,
-      statusCode: 400,
+      statusCode,
       details: serverMessage,
-      data: { ...problemType, title: 'One or more validation errors occurred.', status: 400, errors: { PrinterIds: [serverMessage] }, traceId: '00-trace-p-hidden' },
+      data: { ...problemType, title: 'One or more validation errors occurred.', status: statusCode, errors: { PrinterIds: [serverMessage] }, traceId: '00-trace-p-hidden' },
       isAxiosError: true,
       isTimeout: false,
     });
