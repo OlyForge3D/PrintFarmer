@@ -1077,9 +1077,9 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try require(scan)
         let printerList = app.scrollViews["farm.printerList"]
         let list = printerList.exists ? printerList : app.scrollViews["farm.root"]
-        // XCTest taps the card's frame centre, but hittability ignores the opaque Scan footer,
-        // which starts 8 pt above its only accessible element, the button. A card whose centre
-        // is beneath the footer can report hittable while the tap lands on the footer (#4103).
+        // Hittability ignores the opaque Scan footer, which starts 8 pt above its only accessible
+        // element, the button. XCTest can still tap a hittable card's frame centre when that
+        // centre is beneath the footer, so the tap lands on the footer instead (#4103).
         let footerTop = scan.frame.minY - 8
         let centreClearsFooter = { card.isHittable && card.frame.midY < footerTop }
         var isClear = centreClearsFooter()
