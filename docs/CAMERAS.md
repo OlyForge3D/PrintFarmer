@@ -61,12 +61,20 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   returns 404. Omitting a now-hidden printer won't unlink it. Adding a
   printer or making the camera primary preserves concurrent insertions
   and the representative printer unless you explicitly change the order.
+  Hidden printers keep their place in the camera's printer order.
   Echoing the old `printerId` won't restore a removed link.
+  An edit that would leave the camera linked only to printers you can't
+  view is rejected before anything is saved, with error code
+  `camera_printer_access_required` on `printerIds`. Unlinking every printer
+  is still allowed when no hidden printer remains.
   An update may include `representativePrinterId` alongside `printerIds` to
   explicitly select the representative printer; it must be in that submitted
-  link set. Omit it to preserve the representative implied by the submitted
-  order and concurrent changes. This is separate from `isPrimary`, which
-  controls whether the camera becomes primary on linked printers.
+  link set, or the edit is rejected with a validation error on
+  `representativePrinterId`. Selecting a printer that was removed while you
+  edited has no effect. Omit it to preserve the representative implied by
+  the submitted order and concurrent changes. This is separate from
+  `isPrimary`, which controls whether the camera becomes primary on linked
+  printers.
   If saving fails after a registration attempt, even when the relay's
   response was lost, PrintFarmer tries to restore the previous source
   before the next edit and logs unconfirmed rollbacks.

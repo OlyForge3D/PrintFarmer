@@ -223,6 +223,7 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
 
     [Theory]
     [InlineData("omit")]
+    [InlineData("clear")]
     [InlineData("replace")]
     [InlineData("legacy")]
     [InlineData("link")]
@@ -239,7 +240,7 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
             StreamUrl = "http://example.com/primary",
             PrinterIds = [target.Id]
         });
-        bool linked = operation is "omit" or "promote" or "unlink" or "remove";
+        bool linked = operation is "omit" or "clear" or "promote" or "unlink" or "remove";
         CameraDto camera = await CreateCameraAsync(new CreateCameraDto
         {
             Name = "Shared",
@@ -264,6 +265,7 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         async Task<IActionResult?> WriteAsync() => operation switch
         {
             "omit" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { Name = "Edited", PrinterIds = [visible.Id] }, ct)).Result,
+            "clear" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { Name = "Edited", PrinterIds = [] }, ct)).Result,
             "replace" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { PrinterIds = [target.Id] }, ct)).Result,
             "legacy" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { PrinterId = target.Id }, ct)).Result,
             "link" or "promote" => (await controller.LinkCameraToPrinterAsync(camera.Id, target.Id, new LinkCameraPrinterRequest { IsPrimary = true }, ct)).Result,
@@ -295,6 +297,15 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         {
             saved.Name.Should().Be("Edited");
             result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CameraDto>().Which.PrinterIds.Should().Equal(visible.Id);
+        }
+        else if (operation == "clear")
+        {
+            // Removing the last visible link would hide the camera from its editor, so nothing is saved.
+            saved.Name.Should().Be("Shared");
+            ValidationProblemDetails problem = result.Should().BeOfType<ObjectResult>().Which.Value.Should().BeOfType<ValidationProblemDetails>().Subject;
+            problem.Errors.Keys.Should().Equal("PrinterIds");
+            problem.Extensions.Should().ContainKey("code").WhoseValue.Should().Be("camera_printer_access_required");
+            JsonSerializer.Serialize(problem).Should().NotContain(target.Id.ToString());
         }
         else
         {

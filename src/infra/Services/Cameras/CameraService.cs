@@ -359,6 +359,50 @@ public class CameraService : ICameraService
                 return null;
             }
 
+            List<Guid> printersBefore = camera.OrderedPrinterLinks().Select(l => l.PrinterId).ToList();
+
+            // Only apply the caller's changes. Neither DTO shape may restore a removed link
+            // or drop a printer added since the access check.
+            HashSet<Guid> removed = shownPrinterIds is null ? [] : [.. shownPrinterIds.Except(printersBefore)];
+            HashSet<Guid> restricted = [.. preservedPrinterIds, .. hidden];
+            HashSet<Guid> preserved = [.. restricted];
+            if (shownPrinterIds is not null)
+            {
+                preserved.UnionWith(printersBefore.Except(shownPrinterIds));
+            }
+
+            List<Guid>? submitted = null;
+            Guid? representativePrinterId = null;
+            if (dto.PrinterIds is not null && (dto.IsPrimary == true || dto.RepresentativePrinterId.HasValue
+                || shownPrinterIds is null || !dto.PrinterIds.SequenceEqual(shownPrinterIds)))
+            {
+                submitted = dto.PrinterIds.Where(p => p != Guid.Empty).Distinct().ToList();
+                representativePrinterId = dto.RepresentativePrinterId is Guid representative
+                    && !removed.Contains(representative)
+                        ? representative
+                        : null;
+                if (representativePrinterId is Guid selected)
+                {
+                    submitted.Remove(selected);
+                    submitted.Insert(0, selected);
+                }
+            }
+
+            Guid? legacyPrinterId = dto.PrinterIds is null && dto.PrinterId is Guid assigned && assigned != shownPrimaryId
+                && assigned != camera.GetPrimaryPrinterId() && !removed.Contains(assigned)
+                    ? assigned
+                    : null;
+            List<Guid>? requested = submitted?.Except(removed).ToList() ?? (legacyPrinterId is Guid legacy ? [legacy] : null);
+            if (requested is not null)
+            {
+                List<Guid> linked = [.. requested.Union(printersBefore.Where(preserved.Contains))];
+                if (linked.Count > 0 && linked.All(restricted.Contains))
+                {
+                    // Rejected before anything is staged: the caller could not see the camera it saved.
+                    throw new CameraPrinterAccessRequiredException();
+                }
+            }
+
             string? previousStreamUrl = camera.StreamUrl;
             string? stream = dto.StreamUrl is null ? previousStreamUrl : CameraContractClassifier.NormalizeTarget(dto.StreamUrl);
             string? snapshot = dto.SnapshotUrl is null ? camera.SnapshotUrl : CameraContractClassifier.NormalizeTarget(dto.SnapshotUrl);
@@ -420,44 +464,15 @@ public class CameraService : ICameraService
             }
 
             Guid? previousEffectiveLocationId = camera.GetEffectiveLocationId();
-            List<Guid> printersBefore = camera.OrderedPrinterLinks().Select(l => l.PrinterId).ToList();
-
-            // Only apply the caller's changes. Neither DTO shape may restore a removed link
-            // or drop a printer added since the access check.
-            HashSet<Guid> removed = shownPrinterIds is null ? [] : [.. shownPrinterIds.Except(printersBefore)];
-            HashSet<Guid> restricted = [.. preservedPrinterIds, .. hidden];
-            HashSet<Guid> preserved = [.. restricted];
-            if (shownPrinterIds is not null)
+            if (submitted is not null && requested is not null)
             {
-                preserved.UnionWith(printersBefore.Except(shownPrinterIds));
+                List<Guid>? order = shownPrinterIds is null ? null : MergePrinterOrder(
+                    submitted, requested, shownPrinterIds, printersBefore.Except(restricted), preserved,
+                    representativePrinterId);
+                await ApplyPrinterLinksAsync(
+                    camera, requested, dto.IsPrimary == true, preserved, ct, order, restricted);
             }
-
-            if (dto.PrinterIds is not null)
-            {
-                if (dto.IsPrimary == true || dto.RepresentativePrinterId.HasValue
-                    || shownPrinterIds is null || !dto.PrinterIds.SequenceEqual(shownPrinterIds))
-                {
-                    List<Guid> submitted = dto.PrinterIds.Where(p => p != Guid.Empty).Distinct().ToList();
-                    Guid? representativePrinterId = dto.RepresentativePrinterId is Guid representative
-                        && !removed.Contains(representative)
-                            ? representative
-                            : null;
-                    if (representativePrinterId is Guid selected)
-                    {
-                        submitted.Remove(selected);
-                        submitted.Insert(0, selected);
-                    }
-
-                    List<Guid> requested = submitted.Except(removed).ToList();
-                    List<Guid>? order = shownPrinterIds is null ? null : MergePrinterOrder(
-                        submitted, requested, shownPrinterIds, printersBefore.Except(restricted), preserved,
-                        representativePrinterId);
-                    await ApplyPrinterLinksAsync(
-                        camera, requested, dto.IsPrimary == true, preserved, ct, order, restricted);
-                }
-            }
-            else if (dto.PrinterId is Guid printerId && printerId != shownPrimaryId
-                && printerId != camera.GetPrimaryPrinterId() && !removed.Contains(printerId))
+            else if (legacyPrinterId is Guid printerId)
             {
                 Printer? printer = await _printersService.FindByIdAsync(printerId, ct);
                 if (printer == null)
@@ -854,15 +869,15 @@ public class CameraService : ICameraService
         HashSet<Guid> preserved,
         Guid? representativePrinterId = null)
     {
-        // Infer intent before filtering removed links: [A,B] and [B,A] both become [B] if A disappeared.
+        // Infer intent before filtering removed links: [A,B] and [B,A] both become [B] if A disappeared,
+        // but only [B,A] still asks for B to lead. A move involving only vanished links asks for nothing.
         List<Guid> retained = shown.Intersect(submitted).ToList();
-        bool reordered = representativePrinterId.HasValue
-            || !submitted.Where(retained.Contains).SequenceEqual(retained);
-        int nextSlot = submitted.TakeWhile(p => !retained.Contains(p)).Count();
-        if (reordered && nextSlot == 0 && submitted[0] != retained[0] && requested.Contains(submitted[0]))
-        {
-            nextSlot = 1;
-        }
+        List<Guid> kept = retained.Where(requested.Contains).ToList();
+        bool movedFirst = retained.Count > 0 && submitted[0] != retained[0] && kept.Contains(submitted[0]);
+        bool reordered = movedFirst
+            || (representativePrinterId is Guid representative && kept.Contains(representative))
+            || !submitted.Where(kept.Contains).SequenceEqual(kept);
+        int nextSlot = movedFirst ? 1 : submitted.TakeWhile(p => !retained.Contains(p)).Count();
 
         List<Guid> surviving = current.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
         List<Guid> order = [.. requested];
@@ -901,24 +916,9 @@ public class CameraService : ICameraService
                         }
                     }
 
-                    if (previousIndex >= 0)
-                    {
-                        slot = previousIndex + 1;
-                    }
-                    else
-                    {
-                        int nextIndex = -1;
-                        for (int next = i + 1; next < surviving.Count; next++)
-                        {
-                            nextIndex = order.IndexOf(surviving[next]);
-                            if (nextIndex >= 0)
-                            {
-                                break;
-                            }
-                        }
-
-                        slot = nextIndex >= 0 ? nextIndex : Math.Min(i, order.Count);
-                    }
+                    // A link that leads the current order keeps leading, even if the link the caller
+                    // placed a new one after has since disappeared.
+                    slot = previousIndex + 1;
                 }
 
                 int minimumSlot = representativePrinterId.HasValue && order.Count > 0
@@ -936,8 +936,8 @@ public class CameraService : ICameraService
     /// Replaces the camera's printer links with <paramref name="printerIds"/> while keeping exactly one
     /// primary camera per affected printer. The submitted order is the camera's link order: each link's
     /// <see cref="CameraPrinter.SortOrder"/> is set from its position, so the first printer becomes the
-    /// representative printer. Restricted links retain their sort order and are not targets of a primary
-    /// change. Concurrent insertions keep their positions among surviving links.
+    /// representative printer. Restricted links retain their sort order and position and are not targets
+    /// of a primary change. Concurrent insertions keep their positions among surviving links.
     /// </summary>
     private async Task ApplyPrinterLinksAsync(
         Camera camera,
@@ -969,8 +969,22 @@ public class CameraService : ICameraService
             .Where(l => restrictedPrinterIds?.Contains(l.PrinterId) == true)
             .Select(l => l.SortOrder)
             .ToHashSet();
+
+        // Restricted links keep their positions among the camera's links, so a gap in sort orders
+        // cannot move them behind visible links that are renumbered from zero.
+        List<Guid> current = camera.OrderedPrinterLinks().Select(l => l.PrinterId).ToList();
+        bool IsRestrictedLink(Guid printerId) => restrictedPrinterIds?.Contains(printerId) == true && current.Contains(printerId);
+        List<Guid> linked = (order ?? requested).Union(hidden).Where(id => !IsRestrictedLink(id)).ToList();
+        for (int position = 0; position < current.Count; position++)
+        {
+            if (IsRestrictedLink(current[position]))
+            {
+                linked.Insert(Math.Min(position, linked.Count), current[position]);
+            }
+        }
+
         int sortOrder = 0;
-        foreach (Guid printerId in (order ?? requested).Union(hidden).ToList())
+        foreach (Guid printerId in linked)
         {
             bool restricted = restrictedPrinterIds?.Contains(printerId) == true;
             if (!restricted)

@@ -471,6 +471,7 @@ public class CamerasController(
     /// <param name="ct">Cancellation token for the operation</param>
     /// <returns>The updated camera</returns>
     /// <response code="200">Returns the updated camera</response>
+    /// <response code="400">If the request is invalid, or would leave the camera linked only to printers the caller cannot access</response>
     /// <response code="404">If the camera is not found</response>
     /// <response code="503">If the system is still initializing</response>
     [RequirePermission("cameras", "admin")]
@@ -490,6 +491,15 @@ public class CamerasController(
             if (request == null)
             {
                 return BadRequest(new { message = "Request body cannot be null" });
+            }
+
+            if (request.RepresentativePrinterId is Guid representative
+                && (representative == Guid.Empty || request.PrinterIds?.Contains(representative) != true))
+            {
+                ModelState.AddModelError(
+                    nameof(UpdateCameraDto.RepresentativePrinterId),
+                    "The representative printer must be one of the printers in PrinterIds.");
+                return ValidationProblem(ModelState);
             }
 
             Camera? existing = await _cameraService.FindByIdAsync(id, ct);
@@ -528,6 +538,10 @@ public class CamerasController(
         catch (CameraSourceRequiredException ex)
         {
             return SourceRequiredProblem(ex);
+        }
+        catch (CameraPrinterAccessRequiredException ex)
+        {
+            return PrinterAccessRequiredProblem(ex);
         }
         catch (InvalidOperationException ex)
         {
@@ -906,6 +920,16 @@ public class CamerasController(
             type: "https://printfarmer.dev/problems/camera_source_required",
             modelStateDictionary: ModelState,
             extensions: new Dictionary<string, object?> { ["code"] = "camera_source_required" });
+    }
+
+    /// <summary>The edit would hide the camera from its editor. The problem names no restricted printer.</summary>
+    private ActionResult PrinterAccessRequiredProblem(CameraPrinterAccessRequiredException ex)
+    {
+        ModelState.AddModelError(nameof(UpdateCameraDto.PrinterIds), ex.Message);
+        return ValidationProblem(
+            type: "https://printfarmer.dev/problems/camera_printer_access_required",
+            modelStateDictionary: ModelState,
+            extensions: new Dictionary<string, object?> { ["code"] = "camera_printer_access_required" });
     }
 
     private ObjectResult CameraProblem(
