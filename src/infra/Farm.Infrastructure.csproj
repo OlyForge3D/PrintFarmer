@@ -51,7 +51,9 @@
   </ItemGroup>
 
   <!-- ASP.NET Core supplies CBOR here, but pruning the pin prevents it from
-       flowing to Fido2 consumers without a direct framework reference (#4110). -->
+       flowing to Fido2 consumers without a direct framework reference (#4110).
+       On SDK upgrades, recheck the AddPrunePackageReferences hook and confirm
+       the CBOR runtime asset still resolves in Farm.Migrations.PostgreSQL. -->
   <Target Name="KeepFido2CborReference" AfterTargets="AddPrunePackageReferences">
     <ItemGroup>
       <PrunePackageReference Remove="System.Formats.Cbor" />
