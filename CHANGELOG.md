@@ -49,7 +49,9 @@
   Check again reads saved state without sending another print. The queue
   restores Resolve after reload for an indeterminate start. G-code Queue &
   Start Now finds its own queued job after a lost reply and never starts it
-  automatically. Upgrade all AppDbContext providers with
+  automatically. If Resolve releases the printer but its cancel doesn't land,
+  the dialog says the job is still queued and on hold and offers a confirmed,
+  queue-only cancel. Upgrade all AppDbContext providers with
   `AddPrintJobRequestIdIndex` (#4144).
 
 - Correct the Prusa CORE One L catalog build volume to Prusa's published

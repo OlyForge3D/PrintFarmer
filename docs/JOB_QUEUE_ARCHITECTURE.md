@@ -224,6 +224,14 @@ releasing it or marking a copy finished. If the saved row is still queued
 and no command is pending, starting it requires another explicit action
 against the reviewed revision.
 
+If **Release printer and cancel job** releases the printer but the cancel
+doesn't land, the dialog stays open on that exact job: the printer is
+released and the job is still queued and on hold. **Check again** only
+reads. **Cancel queued job** (requires `queue:cancel`) asks for confirmation,
+then sends one queue-only cancel against the reviewed revision and reads the
+job back. A stale or refused cancel is reported, not retried. Nothing is sent
+to the printer.
+
 **Queue & Start Now** on a G-code file sends a new request ID with its create
 call. If no reply arrives within ten seconds, the dialog never starts the job
 and stays locked against a second submission. It reads back only the job that
