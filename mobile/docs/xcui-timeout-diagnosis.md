@@ -531,6 +531,27 @@ the live query. No device assumption or second hit test is needed. This
 removes the wrong-surface probe; it does not explain the remote latency or
 guarantee a fast snapshot. A late snapshot is diagnostic only.
 
+On the first correction head (`d53087339a4204630fda5350f6695e0005f2ad3c`),
+the [iPhone catalog first attempt](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49749168107/job/153256130236)
+regressed `testShellDestinationsAtLargestText`. After the real Queue and
+Filament taps, about 32 snapshots from t33.30 to t43.19 reported only
+`roots=["tab.queue", "tab.filament"]` until the 10.0267s deadline
+([artifact](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49749168107/artifacts/16982350298)).
+At accessibility sizes the custom `navigation.tabBar` scrolls horizontally
+and centers the selected tab, so Farm sat beside the visible row. The
+snapshot correctly withheld it. The old helper's raw `.exists` found it,
+and XCTest then scrolled it into view during the tap
+([control job; this method passed in 26.174s](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49719764836/job/153160695064)).
+The artifact has no hierarchy dump; this cause rests on the product layout,
+the final roots and that control.
+
+The lookup now scrolls only that custom bar's row, at most twice, toward an
+enabled stable-ID tab that lies wholly beside it. A fresh in-budget snapshot
+must then show the tab before the caller taps it. Hidden tabs never
+authorize navigation, and disabled, title-only, off-row, loading and system
+tab bar nodes never scroll. Compact diagnostics list `hidden=` nodes with
+their frames.
+
 ### Login and cold-offline readiness (#2829)
 
 Navigation readiness has a 60-second child budget, bounded by the existing
