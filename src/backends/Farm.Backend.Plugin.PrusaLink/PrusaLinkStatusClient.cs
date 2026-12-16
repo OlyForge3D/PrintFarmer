@@ -105,6 +105,10 @@ public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
                 ThumbnailCacheIdentity: status.ThumbnailCacheIdentity);
             return status.Sensors is null ? dto : dto with { Sensors = status.Sensors };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException)
         {
             _logger.LogWarning("[PrusaLink] Status timeout for printer {PrinterId}", printer.Id);

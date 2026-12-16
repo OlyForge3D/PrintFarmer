@@ -392,7 +392,7 @@ public sealed class PrusaLinkPollingService(
                     state.ConsecutiveFailures = 0;
 
                     // One-time sync of PrusaLink printer info (NozzleDiameter, HasMmu) to the entity
-                    if (!state.HasSyncedPrinterInfo)
+                    if (status.IsOnline && !state.HasSyncedPrinterInfo)
                     {
                         state.HasSyncedPrinterInfo = await SyncPrinterInfoAsync(printer, ct);
                     }
@@ -489,6 +489,10 @@ public sealed class PrusaLinkPollingService(
                         .ConfigureAwait(false);
 
                     state.LastPollTime = DateTime.UtcNow;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
