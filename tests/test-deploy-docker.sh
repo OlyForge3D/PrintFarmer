@@ -2163,15 +2163,22 @@ test_installer_bind_preservation() {
     assert_not_equals "0" "$(get_output_exit_code)" || return 0
     assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
     echo '# edited upstream api_backend' > "$nginx"
-    echo '# edited scrape_configs:' > "$prom"
+    echo '# edited scrape_configs:' > "$root/operator.yml"
+    ln -s "$root/operator.yml" "$prom"
     local retry
-    for retry in "'$work/printfarmer.sh' update" "$install"; do
+    for retry in "'$work/printfarmer.sh' update" "'$INSTALL_SCRIPT' --upgrade --dir '$work'" "$install"; do
         capture_output "$command $retry"
         assert_equals "0" "$(get_output_exit_code)" "Retry failed with edited bind files" || return 0
         assert_file_has_exact_line "$nginx" '# edited upstream api_backend' || return 0
+        assert_equals "$root/operator.yml" "$(readlink "$prom")" "Operator symlink replaced" || return 0
         assert_file_has_exact_line "$prom" '# edited scrape_configs:' || return 0
     done
     : > "$root/calls"
+    mv "$root/operator.yml" "$root/operator.saved"
+    capture_output "$command '$work/printfarmer.sh' start"
+    assert_not_equals "0" "$(get_output_exit_code)" || return 0
+    assert_contains "$(get_output)" "broken link" || return 0
+    assert_not_contains "$(cat "$root/calls")" " up " || return 0
     mv "$prom" "$prom.saved"
     mkdir "$prom"
     capture_output "$command '$work/printfarmer.sh' start"

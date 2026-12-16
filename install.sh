@@ -621,12 +621,11 @@ publish_installer_bind_configs() {
     for path in "$root/nginx/nginx-proxy.conf" "$root/monitoring/prometheus/prometheus.yml"; do
         if [[ "$profile" != full && "$path" == */prometheus.yml ]]; then continue; fi
         pending="${path%/*}/.printfarmer-${path##*/}.pending"
-        if [[ -L "$path" || ( -e "$path" && ! -f "$path" ) ]]; then
-            printf 'Expected a regular bind-source file, not a directory or link: %s\n' "$path" >&2
-            return 1
-        fi
         if [[ -f "$path" ]]; then
             rm -f "$pending" || return 1
+        elif [[ -e "$path" || -L "$path" ]]; then
+            printf 'Expected a regular bind-source file, not a directory, special file or broken link: %s\n' "$path" >&2
+            return 1
         elif [[ -f "$pending" && ! -L "$pending" ]]; then
             mv -n "$pending" "$path" || return 1
         else

@@ -80,8 +80,11 @@ If the standalone installer rejects a first start, it leaves nginx and
 Prometheus defaults staged outside the live bind files. After selecting
 serviced images, retry `install.sh --upgrade` or `./printfarmer.sh update`.
 The retry checks the images before installing missing defaults. Reinstalling
-also preserves existing nginx and Prometheus files. If a directory or link
-occupies a required file path, restore a regular file before retrying.
+preserves existing nginx and Prometheus files, including symlinks to regular
+files. Restore a regular file if a required path is a directory or a broken
+link. To compare newer defaults without overwriting edits, run `install.sh`
+with the same profile and `--dry-run --dir <new-empty-directory>`, then
+review and merge the configuration changes manually.
 
 The probe uses local images without pulling or mounting application data.
 Startup uses the checked .NET image IDs through a temporary Compose override

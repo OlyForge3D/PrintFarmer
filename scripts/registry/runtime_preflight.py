@@ -60,8 +60,8 @@ def preflight(compose, services, build_missing):
                 verify_dotnet_image(runner, identity, platform, display_name=image)
                 checked.add((identity, platform))
             pins[name] = {"image": identity, "labels": {RUNTIME_PINS_LABEL: "v1"}}
-    # Only the pins travel on stdout, as an in-memory Compose override (-f -).
-    return {"services": pins}
+    # A targeted infrastructure-only deploy needs no stdin Compose file.
+    return {"services": pins} if pins else None
 
 
 def main():

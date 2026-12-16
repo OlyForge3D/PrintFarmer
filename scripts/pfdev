@@ -382,7 +382,7 @@ deploy_service() {
 
     echo "🚀 Deploying $service... [$(date '+%H:%M:%S')]"
     cd "$REPO_ROOT"
-    if ! docker compose "${compose_files[@]}" -f - up "${compose_args[@]}" "$compose_service" <<< "$runtime_pins"; then
+    if ! docker compose "${compose_files[@]}" up "${compose_args[@]}" "$compose_service" <<< "$runtime_pins"; then
         echo "❌ docker compose up failed for $compose_service"
         return 1
     fi
@@ -441,6 +441,11 @@ case "$COMMAND" in
             fi
         done
         runtime_pins=$("$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" --build-missing "${preflight_args[@]}" docker compose "${compose_files[@]}") || exit 1
+        # An empty override would leave an unmarked stdin file in Compose's
+        # project labels and prevent migration of an existing unpinned stack.
+        if [[ "$runtime_pins" != null ]]; then
+            compose_files+=(-f -)
+        fi
         for SERVICE in "$@"; do
             deploy_service "$SERVICE" || exit 1
         done

@@ -80,6 +80,9 @@ fi
 shift
 
 case "$*" in
+    "-f docker-compose.yml config --format json database")
+        echo '{"services":{"database":{"image":"postgres:16"}}}'
+        ;;
     "-f docker-compose.yml config --format json "*)
         echo '{"services":{"api":{"image":"my-api"},"frontend":{"image":"my-ui"},"nginx-proxy":{"image":"nginx"}}}'
         ;;
@@ -276,7 +279,34 @@ test_multi_service_runtime_failure() {
     pass_test
 }
 
+test_database_only_preserves_migration_files() {
+    start_test "database-only deploy keeps the unmarked project's Compose files migratable"
+    run_pfdev deploy database
+    assert_equals "0" "$PFDEV_RC" "database deploy failed: $PFDEV_OUTPUT" || return 0
+    assert_contains "$(docker_calls)" "compose -f docker-compose.yml up -d --remove-orphans --no-build --pull never --force-recreate database" || return 0
+    assert_not_contains "$(docker_calls)" "--list-runtimes" || return 0
+    if ! PYTHONPATH="$FIXTURE_ROOT/scripts/registry" python3 - "$FIXTURE_ROOT" "$DOCKER_LOG" <<'PY'
+import sys
+from printfarmer_registry import Controller
+
+root, log = sys.argv[1:]
+with open(log) as calls:
+    args = next(line.split() for line in calls if " up " in line)
+files = [args[i + 1] for i, arg in enumerate(args) if arg == "-f"]
+containers = [{"Config": {"Labels": {"com.docker.compose.project.working_dir": root,
+                                      "com.docker.compose.project.config_files": config}}}
+              for config in ("docker-compose.yml", ",".join(files))]
+Controller(root).original_compose_files(containers)
+PY
+    then
+        fail_test "migration could not recover the original compose files"
+        return 0
+    fi
+    pass_test
+}
+
 run_tests() {
+    test_database_only_preserves_migration_files
     test_multi_service_runtime_failure
     test_redeploy_frontend_validates_then_reloads_nginx
     test_deploy_api_reloads_nginx
