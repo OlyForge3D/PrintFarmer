@@ -429,9 +429,10 @@ public class CameraService : ICameraService
             {
                 if (dto.IsPrimary == true || shownPrinterIds is null || !dto.PrinterIds.SequenceEqual(shownPrinterIds))
                 {
-                    List<Guid> requested = dto.PrinterIds.Where(p => p != Guid.Empty).Except(removed).ToList();
+                    List<Guid> submitted = dto.PrinterIds.Where(p => p != Guid.Empty).Distinct().ToList();
+                    List<Guid> requested = submitted.Except(removed).ToList();
                     List<Guid>? order = shownPrinterIds is null ? null : MergePrinterOrder(
-                        requested, shownPrinterIds, printersBefore.Except(preservedPrinterIds), preserved);
+                        submitted, requested, shownPrinterIds, printersBefore.Except(preservedPrinterIds), preserved);
                     await ApplyPrinterLinksAsync(camera, requested, dto.IsPrimary == true, preserved, ct, order);
                 }
             }
@@ -792,6 +793,11 @@ public class CameraService : ICameraService
             await SnapshotCleanupHelper.DeleteSnapshotsForCameraAsync(camera.Id, _db, _storagePathService, _logger, ct);
             _unitOfWork.Cameras.Remove(camera);
             await _unitOfWork.SaveChangesAsync(ct);
+            if (_go2RtcService is not null && IsRtsp(camera.StreamUrl))
+            {
+                await _go2RtcService.RemoveAfterDeleteAsync(camera.Id, _logger);
+            }
+
             await NotifyCamerasUpdatedAsync([printerId], ct);
             _logger.LogInformation("Deleted auto-discovered camera {CameraId} after removing it from printer {PrinterId}", camera.Id, printerId);
             return CameraPrinterRemovalResult.Deleted;
@@ -820,12 +826,18 @@ public class CameraService : ICameraService
     }
 
     private static List<Guid> MergePrinterOrder(
-        List<Guid> requested, List<Guid> shown, IEnumerable<Guid> current, HashSet<Guid> preserved)
+        List<Guid> submitted, List<Guid> requested, List<Guid> shown, IEnumerable<Guid> current, HashSet<Guid> preserved)
     {
-        // An append or promotion isn't a request to reorder surviving links.
-        List<Guid> retained = shown.Intersect(requested).ToList();
+        // Infer intent before filtering removed links: [A,B] and [B,A] both become [B] if A disappeared.
+        List<Guid> retained = shown.Intersect(submitted).ToList();
+        bool reordered = !submitted.Where(retained.Contains).SequenceEqual(retained);
+        int nextSlot = submitted.TakeWhile(p => !retained.Contains(p)).Count();
+        if (reordered && nextSlot == 0 && submitted[0] != retained[0] && requested.Contains(submitted[0]))
+        {
+            nextSlot = 1;
+        }
+
         List<Guid> surviving = current.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
-        bool reordered = !requested.Where(retained.Contains).SequenceEqual(retained);
         List<Guid> order = [.. requested];
         if (!reordered)
         {
@@ -841,12 +853,6 @@ public class CameraService : ICameraService
 
         // Keep unseen insertions and newly restricted links in their current slots, except when
         // the caller explicitly chose a different representative or prepended new printers.
-        int nextSlot = order.TakeWhile(p => !retained.Contains(p)).Count();
-        if (reordered && nextSlot == 0 && order[0] != retained[0])
-        {
-            nextSlot = 1;
-        }
-
         for (int i = 0; i < surviving.Count; i++)
         {
             Guid id = surviving[i];

@@ -455,10 +455,15 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
     }
 
-    [Fact]
-    public async Task DeleteAsync_DisconnectAfterCommit_StillAttemptsCleanupAndLogsRelayTimeout()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeleteAsync_DisconnectAfterCommit_StillAttemptsCleanupAndLogsRelayTimeout(bool removeLastLink)
     {
-        Camera camera = await AddCameraAsync(RtspUrl);
+        Printer printer = await AddPrinterAsync("prusa");
+        Camera camera = await AddCameraAsync(RtspUrl, printer);
+        camera.Source = CameraSource.Moonraker;
+        await _db.SaveChangesAsync();
         using var request = new CancellationTokenSource();
         _db.SavedChanges += (_, _) => request.Cancel();
         _relay.Setup(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()))
@@ -471,7 +476,15 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             .ThrowsAsync(new OperationCanceledException());
         var logger = new Mock<ILogger<CameraService>>();
 
-        (await CreateSut(logger: logger.Object).DeleteAsync(camera.Id, request.Token)).Should().BeTrue();
+        CameraService sut = CreateSut(logger: logger.Object);
+        if (removeLastLink)
+        {
+            (await sut.RemoveFromPrinterAsync(printer.Id, camera.Id, request.Token)).Should().Be(CameraPrinterRemovalResult.Deleted);
+        }
+        else
+        {
+            (await sut.DeleteAsync(camera.Id, request.Token)).Should().BeTrue();
+        }
 
         (await _db.Cameras.AnyAsync()).Should().BeFalse();
         _relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
@@ -722,6 +735,36 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
 
         saved!.PrinterIds.Should().Equal(second.Id, concurrent.Id, first.Id);
         (await _db.Set<CameraPrinter>().AsNoTracking().SingleAsync(l => l.PrinterId == concurrent.Id && l.IsPrimary))
+            .CameraId.Should().Be(original.Id);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task UpdateAsync_RemovedOriginalLinks_DistinguishesAppendFromExplicitFirst(bool twoOriginals, bool explicitFirst)
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer b = await AddPrinterAsync("voron");
+        Printer c = await AddPrinterAsync("bambu");
+        Printer d = await AddPrinterAsync("snapmaker");
+        Camera original = await AddCameraAsync(RtspUrl, c);
+        Camera camera = await AddCameraAsync(RtspUrl, twoOriginals ? [a, b] : [a]);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        List<Guid> current = twoOriginals && explicitFirst ? [c.Id, b.Id] : [c.Id];
+        await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { PrinterIds = current }, CancellationToken.None);
+
+        List<Guid> submitted = explicitFirst ? [b.Id, a.Id] : twoOriginals ? [a.Id, b.Id, d.Id] : [a.Id, b.Id];
+        CameraDto? saved = await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = submitted, IsPrimary = true }, CancellationToken.None);
+
+        Guid[] expected = explicitFirst ? [b.Id, c.Id] : [c.Id, twoOriginals ? d.Id : b.Id];
+        saved!.PrinterId.Should().Be(expected[0]);
+        saved.PrinterIds.Should().Equal(expected);
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == camera.Id)
+            .OrderBy(l => l.SortOrder).Select(l => l.PrinterId).ToListAsync()).Should().Equal(expected);
+        (await _db.Set<CameraPrinter>().AsNoTracking().SingleAsync(l => l.PrinterId == c.Id && l.IsPrimary))
             .CameraId.Should().Be(original.Id);
     }
 
