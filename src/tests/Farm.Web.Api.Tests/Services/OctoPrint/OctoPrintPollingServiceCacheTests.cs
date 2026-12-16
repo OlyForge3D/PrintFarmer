@@ -133,7 +133,7 @@ public class OctoPrintPollingServiceCacheTests : IDisposable
     {
         using CancellationTokenSource cts = new();
         _octoPrintClient
-            .Setup(c => c.GetPrinterStateAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>()))
+            .Setup(c => c.GetPrinterStateAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
                 cts.Cancel();

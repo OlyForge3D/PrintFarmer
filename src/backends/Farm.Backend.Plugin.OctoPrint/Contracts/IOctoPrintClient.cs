@@ -22,16 +22,18 @@ public interface IOctoPrintClient : IBackendClient, ISupportsFileDownload, ISupp
     /// </summary>
     /// <param name="baseUrl">Base URL of OctoPrint server.</param>
     /// <param name="credential">Printer credential for authentication.</param>
+    /// <param name="ct">Cancellation token for the observation.</param>
     /// <returns>Printer state information, or null if unavailable.</returns>
-    Task<OctoPrintPrinterState?> GetPrinterStateAsync(string baseUrl, PrinterCredential? credential);
+    Task<OctoPrintPrinterState?> GetPrinterStateAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct = default);
 
     /// <summary>
     /// Gets the current job status including progress and file information.
     /// </summary>
     /// <param name="baseUrl">Base URL of OctoPrint server.</param>
     /// <param name="credential">Printer credential for authentication.</param>
+    /// <param name="ct">Cancellation token for the observation.</param>
     /// <returns>Job status information, or null if unavailable.</returns>
-    Task<OctoPrintJobStatus?> GetJobStatusAsync(string baseUrl, PrinterCredential? credential);
+    Task<OctoPrintJobStatus?> GetJobStatusAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct = default);
 
     /// <summary>
     /// Starts printing a file by name.
