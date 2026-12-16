@@ -381,7 +381,17 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     {
         await using SqliteConnection connection = await OpenAsync();
         await using AppDbContext db = await CreateContextAsync(connection);
-        PrintJob original = await SeedJobAsync(db, job => job.AssignedPrinter!.IsEnabled = denied != "printer");
+        PrintJob original = await SeedJobAsync(db, job =>
+        {
+            if (denied == "file")
+            {
+                job.AssignedPrinter = null;
+            }
+            else if (denied == "printer")
+            {
+                job.AssignedPrinter!.IsEnabled = false;
+            }
+        });
         PrintJobManagementService service = CreateService(db, denied);
         HistoryRerunIdentity reviewed = await ReviewAsync(service);
 
@@ -391,9 +401,11 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task RerunFromHistory_CalibrationJobOrArtifact_DoesNotQueueAsync(bool classified)
+    [InlineData(true, "enabled")]
+    [InlineData(false, "enabled")]
+    [InlineData(true, "out of service")]
+    [InlineData(false, "unassigned")]
+    public async Task RerunFromHistory_CalibrationJobOrArtifact_DoesNotQueueAsync(bool classified, string target)
     {
         await using SqliteConnection connection = await OpenAsync();
         await using AppDbContext db = await CreateContextAsync(connection);
@@ -406,6 +418,15 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             else
             {
                 job.GcodeFile!.CalibrationAttemptId = Guid.NewGuid();
+            }
+
+            if (target == "unassigned")
+            {
+                job.AssignedPrinter = null;
+            }
+            else if (target == "out of service")
+            {
+                job.AssignedPrinter!.IsEnabled = false;
             }
         });
         PrintJobManagementService service = CreateService(db);

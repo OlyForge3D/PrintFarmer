@@ -3047,16 +3047,26 @@ public class PrintJobManagementService(
                 throw new ValidationException(OriginalGcodeUnavailable);
             }
 
-            if (job.AssignedPrinter is not { } printer || printer.Id == Guid.Empty)
+            Printer? printer = job.AssignedPrinter;
+            if (printer is not null && printer.Id != Guid.Empty)
             {
-                throw new ValidationException(OriginalPrinterUnavailable);
+                await EnsureActorCanAccessPrinterAsync(userId, printer.Id, cancellationToken);
             }
 
-            await EnsureActorCanAccessPrinterAsync(userId, printer.Id, cancellationToken);
             if (!await _resourceAuthorization.CanActorAccessGcodeFileAsync(
                     userId, gcode.Id, PrinterGroupAccessLevel.Submit, cancellationToken))
             {
                 throw new KeyNotFoundException();
+            }
+
+            if (IsCalibrationRerun(job, gcode))
+            {
+                throw new ValidationException(CalibrationRerunUnavailable);
+            }
+
+            if (printer is null || printer.Id == Guid.Empty)
+            {
+                throw new ValidationException(OriginalPrinterUnavailable);
             }
 
             if (!printer.IsEnabled)
@@ -3069,11 +3079,6 @@ public class PrintJobManagementService(
             if (current.PrinterVersion != reviewed.PrinterVersion)
             {
                 throw new QueueRevisionConflictException("The assigned printer changed.");
-            }
-
-            if (IsCalibrationRerun(job, gcode))
-            {
-                throw new ValidationException(CalibrationRerunUnavailable);
             }
 
             return (job, gcode, digest);

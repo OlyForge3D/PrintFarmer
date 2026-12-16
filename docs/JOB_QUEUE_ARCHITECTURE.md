@@ -116,7 +116,8 @@ History → **Rerun** queues one new copy of the stored G-code on the same print
 without re-slicing or editing the original job. Notes and harvesting do not
 invalidate the selection. Changing to another in-service printer requires fresh
 confirmation. A temporarily offline printer can still receive a queued job.
-Rerun never picks a replacement printer automatically.
+Rerun never picks a replacement printer automatically. Calibration jobs require
+a new calibration attempt, even if the printer is also unavailable.
 
 When the original printer is missing or unassigned, nothing is queued. The alert
 reads: “Original printer unavailable. Choose a file in the G-code library to queue a new print.”
