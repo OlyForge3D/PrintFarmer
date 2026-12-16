@@ -16,6 +16,7 @@ Usage:
       or <repo>:<source>-upgraded-pinned-<id> from earlier exports.
 """
 
+import hashlib
 import json
 import re
 import sys
@@ -68,12 +69,56 @@ def _index_targets(archive):
         index = _read_json(archive, "index.json")
     except KeyError:
         return None
+    if index.get("schemaVersion") != 2 or not isinstance(index.get("manifests"), list):
+        raise ValueError("invalid OCI index")
     targets = {}
-    for descriptor in index.get("manifests") or []:
-        name = (descriptor.get("annotations") or {}).get(IMAGE_NAME_ANNOTATION)
-        if name:
-            targets.setdefault(_normalize(name), set()).add(descriptor.get("digest"))
+    for descriptor in index["manifests"]:
+        annotations = descriptor.get("annotations") or {}
+        for key in (IMAGE_NAME_ANNOTATION, "org.opencontainers.image.ref.name"):
+            name = annotations.get(key)
+            if name:
+                targets.setdefault(_normalize(name), set()).add(descriptor["digest"])
     return targets
+
+
+def _oci_blob(archive, digest):
+    if not DIGEST_RE.fullmatch(digest):
+        raise ValueError("invalid OCI digest")
+    with archive.extractfile("blobs/" + digest.replace(":", "/")) as member:
+        data = member.read()
+    if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("OCI blob digest mismatch")
+    return json.loads(data)
+
+
+def _oci_configs(archive, targets):
+    """Follow nested platform indexes, not just docker save's host manifest."""
+    pending = set(targets)
+    seen = set()
+    while pending:
+        digest = pending.pop()
+        seen.add(digest)
+        document = _oci_blob(archive, digest)
+        if document.get("schemaVersion") != 2 or ("config" in document) == ("manifests" in document):
+            raise ValueError("invalid OCI target")
+        if "config" in document:
+            config = _oci_blob(archive, document["config"]["digest"])
+            if not isinstance(config.get("config"), dict):
+                raise ValueError("missing OCI image config")
+            yield config
+        else:
+            children = document["manifests"]
+            if not isinstance(children, list) or not children:
+                raise ValueError("empty OCI index")
+            pending.update(child["digest"] for child in children if child["digest"] not in seen)
+
+
+def _base_problem(name, config):
+    repo, source, _ = BASE_TAG_RE.fullmatch(name).groups()
+    label = ((config.get("config") or {}).get("Labels") or {}).get(LABEL) or ""
+    if not label_matches(repo, source, label):
+        return "%s is not verifiably built from %s:%s" % (name, repo, source)
+    return None
 
 
 def archive_problem(path, expect=None):
@@ -83,11 +128,11 @@ def archive_problem(path, expect=None):
         if not isinstance(manifest, list):
             raise ValueError("manifest.json is not a list")
         entries = [[_normalize(name) for name in entry.get("RepoTags") or []] for entry in manifest]
+        targets = _index_targets(archive)
         if expect is not None:
             # manifest.json groups names by the host platform's manifest, so a tag
             # moved to an index holding the checked image would still share an
             # entry with the pinned tag. index.json keeps each name's own target.
-            targets = _index_targets(archive)
             if targets is not None:
                 saved = targets.get(expect[0], set()) | targets.get(expect[1], set())
                 if not targets.get(expect[0]) or not targets.get(expect[1]) or len(saved) != 1:
@@ -97,8 +142,27 @@ def archive_problem(path, expect=None):
                 return "%s is not in the archive" % expect[0]
             if any(expect[1] not in names for names in holding):
                 return "%s was saved from an image other than the one checked" % expect[0]
+        if targets is not None:
+            # Both Docker archive readers must restore the same upgraded names,
+            # including the temporary tags removed after a successful load.
+            def upgraded(names):
+                return {name for name in names if BASE_TAG_RE.fullmatch(name) or PIN_TAG_RE.fullmatch(name)}
+
+            if upgraded(targets) != upgraded(name for names in entries for name in names):
+                return "OCI and Docker upgraded image names disagree"
+            for name in upgraded(targets):
+                pin = PIN_TAG_RE.fullmatch(name)
+                if pin:
+                    if not any(base.startswith(pin.group(1) + ":") and BASE_TAG_RE.fullmatch(base)
+                               and targets[base] == targets[name] for base in targets):
+                        return "%s is a temporary tag without its upgraded base" % name
+                    continue
+                for config in _oci_configs(archive, targets[name]):
+                    problem = _base_problem(name, config)
+                    if problem:
+                        return problem
         for entry, names in zip(manifest, entries):
-            bases = [(name, BASE_TAG_RE.match(name)) for name in names]
+            bases = [(name, BASE_TAG_RE.fullmatch(name)) for name in names]
             bases = [(name, match) for name, match in bases if match]
             # A pinned tag names no source, so it is only trusted beside the
             # upgraded tag whose label is checked below.
@@ -109,11 +173,10 @@ def archive_problem(path, expect=None):
             if not bases:
                 continue
             config = _read_json(archive, entry["Config"])
-            label = ((config.get("config") or {}).get("Labels") or {}).get(LABEL) or ""
-            for name, match in bases:
-                repo, source = match.group(1), match.group(2)
-                if not label_matches(repo, source, label):
-                    return "%s is not verifiably built from %s:%s" % (name, repo, source)
+            for name, _ in bases:
+                problem = _base_problem(name, config)
+                if problem:
+                    return problem
     return None
 
 

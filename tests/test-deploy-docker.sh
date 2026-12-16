@@ -2054,6 +2054,12 @@ case "${1:-}" in
                 [[ -f "$3" && -f "$5" ]] || exit 1
                 grep -q '^WebAuthn__Origin=' "$3" || exit 1
                 grep -q '^# PrintFarmer .*generated' "$5" || exit 1
+                # Service env_file paths resolve against the first file's project
+                # directory, independently of --env-file interpolation.
+                if [[ "${7:-}" == service.yml ]]; then
+                    cmp -s "$3" "${5%/*}/.env" || exit 1
+                    cmp -s extra.env "${5%/*}/extra.env" || exit 1
+                fi
             fi
             select_files "$@"
             services=$(configured_services)
@@ -2945,8 +2951,51 @@ test_installer_compose_file_selection() {
             assert_not_contains "$calls" " up " "$scenario" || return 0
         done
     done
-    # The generated project, including all overrides, must resolve before a reinstall
-    # replaces anything. A valid first override must not hide a missing second one.
+    # An explicit --env-file during validation would suppress alternative
+    # Compose environment sources. Refuse these before generating files.
+    for setting in "COMPOSE_ENV_FILES=alternate.env" "COMPOSE_DISABLE_ENV_FILE=1"; do
+        for scenario in fresh reinstall; do
+            rm -rf "$work-fresh"
+            mkdir -p "$work-fresh"
+            printf 'COMPOSE_FILE=another.yml\n' > "$work-fresh/alternate.env"
+            if [[ "$scenario" == reinstall ]]; then
+                cp "$work/.env.generated" "$work-fresh/.env"
+                cp "$work/docker-compose.yml" "$work-fresh/docker-compose.yml"
+            fi
+            before=$(installer_tree "$work-fresh")
+            for mode in "" --dry-run; do
+                : > "$log"
+                capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' $mode"
+                assert_not_equals "0" "$(get_output_exit_code)" "$scenario accepted $setting $mode" || return 0
+                assert_contains "$(get_output)" "${setting%%=*}" || return 0
+                assert_equals "$before" "$(installer_tree "$work-fresh")" "$scenario changed files with $setting $mode" || return 0
+                assert_not_contains "$(cat "$log")" " pull" || return 0
+                assert_not_contains "$(cat "$log")" " up " || return 0
+            done
+            if [[ "$scenario" == reinstall ]]; then
+                printf '%s\n' "$setting" >> "$work-fresh/.env"
+                before=$(installer_tree "$work-fresh")
+                capture_output "PATH='$bin:$PATH' '$INSTALL_SCRIPT' --upgrade --dir '$work-fresh'"
+                assert_not_equals "0" "$(get_output_exit_code)" "upgrade accepted stored $setting" || return 0
+                assert_contains "$(get_output)" "${setting%%=*}" || return 0
+                assert_equals "$before" "$(installer_tree "$work-fresh")" "upgrade changed files with $setting" || return 0
+            fi
+        done
+    done
+    for mode in --dry-run ""; do
+        rm -rf "$work-fresh"
+        mkdir -p "$work-fresh"
+        printf 'services:\n  printfarmer:\n    env_file: [.env, extra.env]\n' > "$work-fresh/service.yml"
+        printf 'EXTRA=value\n' > "$work-fresh/extra.env"
+        for scenario in fresh reinstall; do
+            if [[ "$scenario" == reinstall ]]; then printf 'STALE=old\n' > "$work-fresh/.env"; fi
+            capture_output "PATH='$bin:$PATH' COMPOSE_FILE=docker-compose.yml:service.yml '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' $mode"
+            assert_equals "0" "$(get_output_exit_code)" "$scenario service env_file $mode: $(get_output)" || return 0
+            assert_not_contains "$(cat "$work-fresh/.env")" "STALE=old" || return 0
+            assert_equals "EXTRA=value" "$(cat "$work-fresh/extra.env")" || return 0
+        done
+    done
+    # A valid first override must not hide a missing second one.
     for scenario in "COMPOSE_FILE=docker-compose.yml:missing.yml||fresh" \
                     "COMPOSE_FILE=docker-compose.yml:extra.yml:missing.yml||" \
                     "|COMPOSE_PATH_SEPARATOR=;\nCOMPOSE_FILE=docker-compose.yml;missing.yml|" \
@@ -3907,6 +3956,8 @@ test_installer_env_write_is_atomic() {
     local temp_count
     temp_count=$(find "$install_dir" -maxdepth 1 -name '.env.tmp.*' -type f | wc -l | tr -d ' ')
     assert_equals "0" "$temp_count" "Failed replacement should clean the mode-600 temporary file"
+    temp_count=$(find "$TEST_TEMP_DIR" -maxdepth 2 -name '.printfarmer-stage.*' | wc -l | tr -d ' ')
+    assert_equals "0" "$temp_count" "Failed replacement should clean the staging directory"
 
     pass_test
 }

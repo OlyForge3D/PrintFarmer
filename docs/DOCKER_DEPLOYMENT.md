@@ -93,6 +93,10 @@ The installer and `printfarmer.sh` check, start, update and restart the Compose
 files that Compose itself selects, as `status`, `pull` and the other helper
 commands use them. `COMPOSE_FILE` is read from the environment or the
 installation's `.env` and split by `COMPOSE_PATH_SEPARATOR` (default `:`).
+Use the installation's `.env` for these commands. Unset `COMPOSE_ENV_FILES`
+and do not enable `COMPOSE_DISABLE_ENV_FILE`: the installer and checked helper
+commands refuse alternate environment sources rather than validate a different
+selection from the one Compose will use.
 Without it, they use the first of `compose.yaml`, `compose.yml`,
 `docker-compose.yml` and `docker-compose.yaml` with the first of
 `compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`
@@ -119,8 +123,14 @@ entries as they are and also refuses when the selection stored there has
 another base file.
 
 On install or reinstall, including `--dry-run`, the installer runs Compose
-`config` with the proposed `.env`, generated base and selected overrides in
-the installation directory before replacing files. If an override is missing
+`config` with the proposed `.env`, generated base and selected overrides
+before replacing files. A private staging directory exposes the proposed files
+under their final names, so both interpolation and service `env_file: .env`
+use the new environment. Other entries in the installation directory are
+linked into staging. Use relative paths within the project for these inputs:
+absolute paths still read the installed files, and `../` paths can resolve
+differently if the parent is not writable and staging must be inside the
+installation directory. If an override is missing
 or the combined configuration is invalid, correct the selection or override
 and rerun the installer. A successful dry run still writes the generated files.
 Repeated entries for the managed base use the proposed file at each position.
@@ -210,8 +220,11 @@ Consumers use the checked image, not a tag that could move afterwards:
   are not checked.
 - The export saves each verified base together with its pinned tag. It keeps
   the archive only if Docker saved both names as one image and, where the
-  archive has an OCI `index.json`, as the same top-level image. Loading
-  removes the pinned tag again.
+  archive has an OCI `index.json`, as the same top-level image. Export and
+  loading check each upgraded base across all indexed platforms, not just
+  the host. Missing descriptors, unreadable configurations or a conflicting
+  source label on any platform reject the bundle. Loading removes the pinned
+  tag again.
 - An export removes this platform's archive of any upgraded base it skipped
   or failed to save, so a reused `--images-dir` does not ship an earlier one.
   It fails if such an archive cannot be removed.

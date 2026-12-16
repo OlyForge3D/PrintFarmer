@@ -1339,25 +1339,47 @@ class RealGeneratorTests(RegistryTestCase):
 def write_image_archive(path, entries, descriptors=None):
     """Write a docker save style archive; ENTRIES are (repo tags, base label or None).
 
-    DESCRIPTORS, when given, lists (image name, digest) entries for an OCI index.json.
+    DESCRIPTORS lists (image name, tuple of platform config indices or digest).
     """
     import tarfile
+    import hashlib
     with tarfile.open(path, "w") as archive:
+        saved = set()
+
         def add(name, data):
             info = tarfile.TarInfo(name)
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
-        manifest_entries = []
-        for index, (tags, label) in enumerate(entries):
+        def blob(value):
+            data = json.dumps(value).encode()
+            digest = hashlib.sha256(data).hexdigest()
+            if digest not in saved:
+                add("blobs/sha256/" + digest, data)
+                saved.add(digest)
+            return {"digest": "sha256:" + digest, "size": len(data)}
+
+        manifest_entries, platforms = [], []
+        for tags, label in entries:
             labels = {"printfarmer-base-image": label} if label is not None else None
-            config = "blobs/sha256/%064d" % index
-            add(config, json.dumps({"config": {"Labels": labels}}).encode())
-            manifest_entries.append({"Config": config, "RepoTags": tags, "Layers": []})
+            config = blob({"config": {"Labels": labels}})
+            platforms.append(blob({"schemaVersion": 2, "config": config, "layers": []}))
+            if tags:
+                manifest_entries.append({"Config": "blobs/" + config["digest"].replace(":", "/"),
+                                         "RepoTags": tags, "Layers": []})
         add("manifest.json", json.dumps(manifest_entries).encode())
         if descriptors is not None:
-            add("index.json", json.dumps({"schemaVersion": 2, "manifests": [
-                {"digest": digest, "annotations": {"io.containerd.image.name": name}} if name else {"digest": digest}
-                for name, digest in descriptors]}).encode())
+            targets = []
+            for name, indices in descriptors:
+                if isinstance(indices, str):
+                    target = {"digest": indices}
+                elif len(indices) == 1:
+                    target = platforms[indices[0]].copy()
+                else:
+                    target = blob({"schemaVersion": 2, "manifests": [platforms[i] for i in indices]})
+                if name:
+                    target["annotations"] = {"io.containerd.image.name": name}
+                targets.append(target)
+            add("index.json", json.dumps({"schemaVersion": 2, "manifests": targets}).encode())
 
 
 class UpgradedBaseTests(unittest.TestCase):
@@ -1518,7 +1540,7 @@ class UpgradedBaseTests(unittest.TestCase):
     def test_index_must_give_both_names_the_same_top_level_image(self):
         # containerd groups manifest.json by the host platform's manifest, so a tag moved to
         # an index that holds the checked image still shares a legacy entry with the pin.
-        index_digest, manifest_digest = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+        index_digest, manifest_digest = (0, 0), (0,)
         entries = (["node:22-alpine-upgraded", self.PINNED], "node:22-alpine")
         for names, code in (([("docker.io/library/node:22-alpine-upgraded", manifest_digest),
                               ("docker.io/library/" + self.PINNED, manifest_digest)], 0),
@@ -1532,6 +1554,20 @@ class UpgradedBaseTests(unittest.TestCase):
             self.assertEqual(result[0], code, (names, result))
             if code:
                 self.assertIn("other than the one checked", result[1])
+
+    def test_every_upgraded_oci_platform_must_match_even_on_generic_load(self):
+        tag = "node:22-alpine-upgraded"
+        path = os.path.join(self.tmp, "images.tar")
+        for label, expected in (("node:22-alpine", 0), ("node:24-alpine", 3), (None, 3)):
+            write_image_archive(path, [([tag, self.PINNED], "node:22-alpine"), ([], label)],
+                                [(tag, (0, 1)), (self.PINNED, (0, 1))])
+            for args in ((), (tag, self.PINNED)):
+                self.assertEqual(self.check(path, *args)[0], expected, (label, args))
+        for target in ("sha256:" + "e" * 64, "bad", ()):
+            write_image_archive(path, [([tag], "node:22-alpine")], [(tag, target)])
+            self.assertNotEqual(self.check(path)[0], 0, target)
+        write_image_archive(path, [(["example/app:latest"], None), ([], "node:24-alpine")], [(tag, (1,))])
+        self.assertNotEqual(self.check(path)[0], 0)
 
     def preflight_config(self, config, build_missing=True, present=()):
         import runtime_preflight

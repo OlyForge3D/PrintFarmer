@@ -658,6 +658,17 @@ installer_dotenv_value() {
 # Like Compose, sets the caller's files and separator from COMPOSE_FILE and
 # COMPOSE_PATH_SEPARATOR (default :) in the environment, else the project .env.
 installer_compose_setting() {
+    local alternate disabled
+    alternate=$(installer_dotenv_value COMPOSE_ENV_FILES) || alternate=''
+    disabled=$(installer_dotenv_value COMPOSE_DISABLE_ENV_FILE) || disabled=''
+    if [[ -n "${COMPOSE_ENV_FILES:-$alternate}" ]]; then
+        printf 'Unset COMPOSE_ENV_FILES and use the installation .env before continuing.\n' >&2
+        return 1
+    fi
+    case "${COMPOSE_DISABLE_ENV_FILE:-$disabled}" in
+        ''|0|false|False|FALSE|f|F) ;;
+        *) printf 'Unset COMPOSE_DISABLE_ENV_FILE so Compose reads the installation .env.\n' >&2; return 1 ;;
+    esac
     if [[ -n "${COMPOSE_FILE+set}" ]]; then
         files=$COMPOSE_FILE
     else
@@ -687,7 +698,7 @@ installer_compose_files() {
     installer_files=()
     # Like Compose: the COMPOSE_FILE list, otherwise the first default file
     # and the first default override.
-    installer_compose_setting
+    installer_compose_setting || return 1
     if [[ -n "$files" ]]; then
         while :; do
             file=${files%%"$separator"*}
@@ -758,7 +769,7 @@ installer_service_images() {
 # install.sh writes anything.
 require_installer_base() {
     local files separator base
-    installer_compose_setting
+    installer_compose_setting || return 1
     if [[ -n "$files" ]]; then
         base=${files%%"$separator"*}
     elif [[ -f compose.yaml ]]; then
@@ -1343,9 +1354,14 @@ fi
 GENERATED_AT="$(date '+%Y-%m-%d %H:%M:%S')"
 ENV_TEMP_FILE="$(mktemp "$INSTALL_DIR/.env.tmp.XXXXXX")"
 COMPOSE_TEMP_FILE=""
+STAGED_PROJECT=""
 cleanup_generated_files() {
     rm -f "$ENV_TEMP_FILE"
     if [[ -n "$COMPOSE_TEMP_FILE" ]]; then rm -f "$COMPOSE_TEMP_FILE"; fi
+    if [[ -n "$STAGED_PROJECT" ]]; then
+        find "$STAGED_PROJECT" -maxdepth 1 -type l -delete
+        rmdir "$STAGED_PROJECT"
+    fi
 }
 trap cleanup_generated_files EXIT
 trap 'exit 1' INT TERM HUP
@@ -1885,10 +1901,24 @@ COMPOSEEOF
 
 fi
 
-# Validate the candidate environment and base together with every selected
-# override before publishing any files, including on a dry run.
+# --env-file handles interpolation, but service env_file paths are relative
+# to the first Compose file. Give both files their final names and keep
+# neighboring inputs (including hidden env files) available by reference.
+# A sibling also keeps ../ paths relative to the same parent. The generated
+# files themselves stay on the destination filesystem for atomic replacement.
+stage_parent=${INSTALL_DIR%/*}/
+if [[ ! -w "$stage_parent" ]]; then stage_parent="$INSTALL_DIR/"; fi
+STAGED_PROJECT=$(mktemp -d "${stage_parent}.printfarmer-stage.XXXXXX")
+ln -s "$ENV_TEMP_FILE" "$STAGED_PROJECT/.env"
+ln -s "$COMPOSE_TEMP_FILE" "$STAGED_PROJECT/docker-compose.yml"
+for input in "$INSTALL_DIR"/* "$INSTALL_DIR"/.[!.]* "$INSTALL_DIR"/..?*; do
+    [[ -e "$input" && "$input" != "$STAGED_PROJECT" ]] || continue
+    [[ "$input" != "$ENV_TEMP_FILE" && "$input" != "$COMPOSE_TEMP_FILE" ]] || continue
+    case "${input##*/}" in .env|docker-compose.yml) continue ;; esac
+    ln -s "$input" "$STAGED_PROJECT/"
+done
 if ! (
-    cd "$INSTALL_DIR" && installer_compose_files "$COMPOSE_TEMP_FILE" &&
+    cd "$INSTALL_DIR" && installer_compose_files "$STAGED_PROJECT/docker-compose.yml" &&
         $COMPOSE_CMD --env-file "$ENV_TEMP_FILE" "${installer_files[@]}" config < /dev/null |
         installer_service_images > /dev/null
 ); then
@@ -1896,6 +1926,7 @@ if ! (
 fi
 mv "$ENV_TEMP_FILE" "$INSTALL_DIR/.env"
 mv "$COMPOSE_TEMP_FILE" "$INSTALL_DIR/docker-compose.yml"
+cleanup_generated_files
 trap - EXIT INT TERM HUP
 ok "Environment config"
 ok "docker-compose.yml"

@@ -63,8 +63,10 @@
   would use a base file other than the installer's `docker-compose.yml`; a
   fresh install records the Compose file selection it checked in `.env`.
   Generation validates overrides before replacing files, including on dry
-  runs. Install, upgrade and helper updates resolve files before pulling.
-  Offline loads skip uncheckable archives regardless of filename. The
+  runs. Service `env_file: .env` uses the proposed configuration. Alternate
+  Compose environment sources are refused. Install, upgrade and helper
+  updates resolve files before pulling. Offline loads verify every indexed
+  platform of an upgraded base and skip uncheckable archives regardless of filename. The
   relay is exempt only when its configured and container images are both
   go2rtc, and a local build rejects a non-Alpine nginx before preparing
   OrcaSlicer. Verified bases
