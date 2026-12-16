@@ -251,6 +251,13 @@ public interface IPrintJobManagementService
         string? ifMatchJobRowVersion,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Queues one verified copy of the reviewed History file on its assigned printer.</summary>
+    Task<QueuedPrintJobDto> RerunFromHistoryAsync(
+        Guid jobId,
+        string userId,
+        HistoryRerunIdentity reviewed,
+        CancellationToken cancellationToken = default);
+
     // ============= JOB DETAILS OPERATIONS (Phase 3) =============
 
     /// <summary>

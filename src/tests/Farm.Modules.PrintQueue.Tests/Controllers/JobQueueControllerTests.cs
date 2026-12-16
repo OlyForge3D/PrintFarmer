@@ -79,6 +79,65 @@ public class JobQueueControllerTests
     }
 
     [Fact]
+    public async Task RerunFromHistory_PrinterChanged_ReturnsPreconditionFailureWithoutRetryAsync()
+    {
+        Guid jobId = Guid.NewGuid();
+        string actor = _controller.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+        HistoryRerunIdentity reviewed = new("reviewed-file", "reviewed-printer");
+        _printJobManagementServiceMock.Setup(service => service.RerunFromHistoryAsync(
+            jobId, actor, reviewed, CancellationToken.None))
+            .ThrowsAsync(new QueueRevisionConflictException("The assigned printer changed."));
+
+        IActionResult result = await _controller.RerunFromHistoryAsync(jobId, reviewed, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status412PreconditionFailed, Assert.IsType<ObjectResult>(result).StatusCode);
+        _printJobManagementServiceMock.Verify(service => service.RerunFromHistoryAsync(
+            jobId, actor, reviewed, CancellationToken.None), Times.Once);
+        _printJobManagementServiceMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task RerunFromHistory_PrinterUnavailable_ReturnsAlertNotPreconditionFailureAsync()
+    {
+        const string message = "Original printer unavailable. Choose a file in the G-code library to queue a new print.";
+        Guid jobId = Guid.NewGuid();
+        HistoryRerunIdentity reviewed = new("file", "printer");
+        _printJobManagementServiceMock.Setup(service => service.RerunFromHistoryAsync(
+            jobId, It.IsAny<string>(), reviewed, CancellationToken.None))
+            .ThrowsAsync(new ValidationException(message));
+
+        IActionResult result = await _controller.RerunFromHistoryAsync(jobId, reviewed, CancellationToken.None);
+
+        var body = Assert.IsType<BadRequestObjectResult>(result).Value;
+        Assert.Equal(message, System.Text.Json.JsonSerializer.SerializeToElement(body).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task RerunFromHistory_MissingActor_RejectsWithoutCallingServiceAsync()
+    {
+        _controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([], "TestAuth"));
+        IActionResult result = await _controller.RerunFromHistoryAsync(
+            Guid.NewGuid(), new("file", "printer"), CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<StatusCodeResult>(result).StatusCode);
+        _printJobManagementServiceMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task RerunFromHistory_VerifierNotConfigured_DoesNotExposeServerFailureAsClientErrorAsync()
+    {
+        Guid jobId = Guid.NewGuid();
+        HistoryRerunIdentity reviewed = new("file", "printer");
+        _printJobManagementServiceMock.Setup(service => service.RerunFromHistoryAsync(
+            jobId, It.IsAny<string>(), reviewed, CancellationToken.None))
+            .ThrowsAsync(new InvalidOperationException("History rerun verification is unavailable."));
+
+        IActionResult result = await _controller.RerunFromHistoryAsync(jobId, reviewed, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, Assert.IsType<ObjectResult>(result).StatusCode);
+    }
+
+    [Fact]
     public void Constructor_WithValidDependencies_CreatesInstance()
     {
         // Arrange & Act

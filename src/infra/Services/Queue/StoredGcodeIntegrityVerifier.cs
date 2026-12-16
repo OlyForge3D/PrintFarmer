@@ -58,29 +58,15 @@ public sealed class StoredGcodeIntegrityVerifier(
                 "The queue job does not pin a G-code content digest.");
         }
 
-        string root = Path.GetFullPath(_storagePaths.GetGcodeStorageDirectory());
-        string relativeDirectory = (file.FilePath ?? string.Empty)
-            .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        string fullPath = Path.GetFullPath(Path.Join(root, relativeDirectory, file.FileName));
-        string rootedPrefix = root.EndsWith(Path.DirectorySeparatorChar)
-            ? root
-            : $"{root}{Path.DirectorySeparatorChar}";
-        if (!fullPath.StartsWith(rootedPrefix, StringComparison.OrdinalIgnoreCase))
-        {
-            return StoredGcodeIntegrityResult.Invalid(
-                "gcode_storage_path_invalid",
-                "The stored G-code path is outside the configured library root.");
-        }
-
         try
         {
-            await using FileStream stream = new(
-                fullPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                bufferSize: 128 * 1024,
-                useAsync: true);
+            await using FileStream? stream = OpenStoredFile(_storagePaths, file);
+            if (stream is null)
+            {
+                return StoredGcodeIntegrityResult.Invalid(
+                    "gcode_storage_path_invalid",
+                    "The stored G-code path is outside the configured library root.");
+            }
 
             if (expectedSizeBytes.HasValue && stream.Length != expectedSizeBytes.Value)
             {
@@ -115,6 +101,22 @@ public sealed class StoredGcodeIntegrityVerifier(
                 "gcode_bytes_unavailable",
                 "The exact stored G-code bytes could not be opened for verification.");
         }
+    }
+
+    /// <summary>
+    /// Opens the current library path for verification, or returns null for a path outside the root.
+    /// The caller owns the handle and can retain it until the operation completes.
+    /// </summary>
+    public static FileStream? OpenStoredFile(IStoragePathService storagePaths, GcodeFile file)
+    {
+        string? fullPath = StoredGcodePath.Resolve(storagePaths, file);
+        if (fullPath is null)
+        {
+            return null;
+        }
+
+        return new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 128 * 1024, useAsync: true);
     }
 
     /// <summary>
