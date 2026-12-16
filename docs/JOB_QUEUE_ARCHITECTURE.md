@@ -709,7 +709,10 @@ claim stores an endpoint fingerprint, not the URL. A replacement attempt
 is not eligible. A fresh operator action may pin an already-owned
 pre-upgrade attempt to the endpoint verified for that request. Recovery
 alone never pins an endpoint; a missing or changed synthetic endpoint
-requires manual review. If an orphan check
+requires manual review. Endpoint continuity before upgrade is unknown.
+Recovery discards evidence if the printer row revision changes during
+provider reads, even when a temporary URL or port edit was reverted.
+If an orphan check
 already completed the job, uncertain delivery cannot reclaim it.
 
 For a confirmed attempt with a history UID, Abort first tries to register
@@ -763,7 +766,9 @@ provider ID and print start in job state history, separately from expiring
 receipts and audits. Where only the claim and Abort times are known,
 they bound the start in UTC seconds; a skewed earlier provider timestamp
 is not proof. An absent start cannot establish a separate run of the same
-UID. Pending exclusions keep the page eligible for another sync. Without
+UID. Pending exclusions, including unresolved manual reviews, and
+concurrently released import keys keep the page eligible for another
+sync. The shared watermark can stall until manual review is resolved. Without
 a UID the queued job is not linked by filename and queue time.
 Publishing a receipt alone does not
 exclude genuine completed or failed history. The aborted print releases

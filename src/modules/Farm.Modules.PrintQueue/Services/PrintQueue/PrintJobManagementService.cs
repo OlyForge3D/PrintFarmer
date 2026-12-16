@@ -3154,6 +3154,7 @@ public class PrintJobManagementService(
             int skipped = 0;
             bool saveSucceeded = true;
             bool revisitPage = false;
+            HashSet<string> skippedKnownIds = new(StringComparer.OrdinalIgnoreCase);
 
             bool hasWatermark = options.UseSharedHistoryWatermark;
             bool isInitialSeed = hasWatermark && options.AllowInitialBackfill && (!printer.ServiceState?.LastHistorySeedUtc.HasValue ?? true);
@@ -3340,8 +3341,7 @@ public class PrintJobManagementService(
                             }
                         }
 
-                        // Otherwise, update the seeded job only on initial seed (for completeness).
-                        if (isInitialSeed)
+                        if (isInitialSeed || options.UpdateKnownJobsOnIncremental)
                         {
                             seededJob ??= await _repository.GetByExternalIdAsync(
                                 printer.Id, historyJob.JobId, cancellationToken);
@@ -3356,34 +3356,12 @@ public class PrintJobManagementService(
                                 }
 
                                 updated++;
+                                continue;
                             }
                         }
-                        else if (options.UpdateKnownJobsOnIncremental)
-                        {
-                            seededJob ??= await _repository.GetByExternalIdAsync(
-                                printer.Id, historyJob.JobId, cancellationToken);
 
-                            if (seededJob != null)
-                            {
-                                UpdatePrintJobFromHistory(seededJob, historyJob);
-                                seededJob.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
-                                if (hasValidStartTime)
-                                {
-                                    existingActualStartTimes.Add(startTimeUtc);
-                                }
-
-                                updated++;
-                            }
-                            else
-                            {
-                                skipped++;
-                            }
-                        }
-                        else
-                        {
-                            // On incremental, skip already-known jobs
-                            skipped++;
-                        }
+                        skippedKnownIds.Add(historyJob.JobId);
+                        skipped++;
                     }
                     else
                     {
@@ -3515,6 +3493,15 @@ public class PrintJobManagementService(
                 && options.PersistHistoryWatermark
                 && latestJobTimestamp > (printer.ServiceState?.LastHistorySeedUtc ?? DateTime.MinValue))
             {
+                // Recheck skipped positives in one page-scoped read, not one query per job.
+                // A concurrent Abort can free an ID for a later print between snapshots.
+                if (_appDbContext is not null && skippedKnownIds.Count > 0 &&
+                    !skippedKnownIds.IsSubsetOf(await _repository.GetExternalJobIdsForPrinterAsync(
+                        printer.Id, skippedKnownIds, cancellationToken)))
+                {
+                    return (added, updated, skipped);
+                }
+
                 await _repository.UpdatePrinterLastHistorySeedAsync(printer.Id, latestJobTimestamp, cancellationToken);
                 _logger.LogDebug(
                     "[{LogPrefix}] Updated LastHistorySeedUtc for printer {PrinterName} to {Timestamp}",

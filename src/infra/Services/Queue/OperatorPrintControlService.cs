@@ -401,7 +401,7 @@ public sealed class OperatorPrintControlService(
             attempt.PrinterEndpointHashAtClaim ??= printer.EndpointHash;
         }
 
-        return attempt.PrinterConfigRevision == printer.ConfigurationRevision && attempt.PrinterEndpointHashAtClaim == printer.EndpointHash;
+        return printer.MatchesClaim(attempt);
     }
 
     private async Task<bool> RecordAsync(

@@ -2269,7 +2269,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("upgrade-paused")]
     [InlineData("endpoint-before-probe")]
     [InlineData("endpoint-during-probe")]
+    [InlineData("endpoint-restored")]
+    [InlineData("endpoint-restored-status")]
     [InlineData("mixed-page")]
+    [InlineData("settle-during-initial")]
+    [InlineData("settle-during-incremental")]
     [Trait("Category", "DbHeavy")]
     public async Task OperatorAbort_SeededExternalPrint_OnlyExactHistorySettlesDespiteCompetingSync(string order)
     {
@@ -2489,24 +2493,38 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             await worker.RecoverStaleLeasesAsync(default);
         }
 
-        if (order is "endpoint-before-probe" or "endpoint-during-probe")
+        if (order is "endpoint-before-probe" or "endpoint-during-probe" or "endpoint-restored" or "endpoint-restored-status")
         {
-            async Task ReplaceAsync()
+            async Task ChangePortAsync(int delta)
             {
                 await using AppDbContext endpoint = CreateContext();
-                (await endpoint.Printers.SingleAsync()).BackendPort++;
+                (await endpoint.Printers.SingleAsync()).BackendPort += delta;
                 await endpoint.SaveChangesAsync();
             }
 
             if (order == "endpoint-before-probe")
             {
-                await ReplaceAsync();
+                await ChangePortAsync(1);
+            }
+            else if (order == "endpoint-restored-status")
+            {
+                printers.Setup(p => p.GetStatusDtoAsync(printerId, It.IsAny<CancellationToken>())).Returns(async () =>
+                {
+                    await ChangePortAsync(1);
+                    await ChangePortAsync(-1);
+                    return new PrinterStatusDto(printerId, true, "idle");
+                });
             }
             else
             {
                 printers.Setup(p => p.GetHistoryJobAsync(printerId, uid, It.IsAny<CancellationToken>())).Returns(async () =>
                 {
-                    await ReplaceAsync();
+                    await ChangePortAsync(1);
+                    if (order == "endpoint-restored")
+                    {
+                        await ChangePortAsync(-1);
+                    }
+
                     return history;
                 });
             }
@@ -2516,15 +2534,22 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             (await db.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
             (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
             printers.Verify(p => p.GetHistoryJobAsync(printerId, uid, It.IsAny<CancellationToken>()),
-                order == "endpoint-before-probe" ? Times.Never : Times.Once);
+                order is "endpoint-before-probe" or "endpoint-restored-status" ? Times.Never : Times.Once);
+            printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
             return;
         }
 
-        if (order == "mixed-page")
+        if (order is "mixed-page" or "settle-during-initial" or "settle-during-incremental")
         {
             if (!await db.PrinterServiceStates.AnyAsync(s => s.PrinterId == printerId))
             {
                 db.PrinterServiceStates.Add(new PrinterServiceState { PrinterId = printerId });
+                await db.SaveChangesAsync();
+            }
+
+            if (order == "settle-during-incremental")
+            {
+                (await db.PrinterServiceStates.SingleAsync()).LastHistorySeedUtc = job.ActualStartTime;
                 await db.SaveChangesAsync();
             }
 
@@ -2544,13 +2569,23 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             };
             printers.Setup(p => p.GetHistoryListAsync(printerId, It.IsAny<int?>(), 0, It.IsAny<DateTime?>(), null, null, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new HistoryListResponse { Count = 2, Jobs = [later, newer] });
-            await using (AppDbContext pending = CreateContext())
+            clock.Advance(TimeSpan.FromMinutes(6));
+            if (order != "mixed-page")
+            {
+                race.BeforeHistoryProtection = RecoverAsync;
+            }
+
+            await using (AppDbContext pending = CreateContext(race))
             {
                 await CreateManagementService(pending, printers.Object).SeedHistoryFromPrintersAsync();
             }
 
-            clock.Advance(TimeSpan.FromMinutes(6));
-            await RecoverAsync();
+            race.BeforeHistoryProtection.Should().BeNull();
+            if (order == "mixed-page")
+            {
+                await RecoverAsync();
+            }
+
             await using AppDbContext settled = CreateContext();
             await CreateManagementService(settled, printers.Object).SeedHistoryFromPrintersAsync();
             (await settled.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == job.Id)).Status.Should().Be(PrintJobStatus.Queued);
@@ -11023,6 +11058,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     {
         public Func<Task>? BeforeJobRead { get; set; }
         public Func<Task>? BeforeMarkerWrite { get; set; }
+        public Func<Task>? BeforeHistoryProtection { get; set; }
         public Func<Task>? BeforeHistoryLoad { get; set; }
         public Func<Task>? BeforeOrphanCommit { get; set; }
         private bool _readExclusions;
@@ -11032,6 +11068,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         {
             if (command.CommandText.Contains("PayloadJson", StringComparison.Ordinal))
             {
+                if (BeforeHistoryProtection is { } settle)
+                {
+                    BeforeHistoryProtection = null;
+                    await settle();
+                }
+
                 _readExclusions = true;
                 return result;
             }

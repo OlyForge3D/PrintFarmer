@@ -14,11 +14,11 @@ using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Queue;
 
-internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRevision, string EndpointHash)
+internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRevision, string EndpointHash, long Revision)
 {
     internal static Task<ControlPrinterSnapshot?> ReadAsync(AppDbContext db, Guid printerId, CancellationToken ct) =>
         db.Printers.AsNoTracking().Where(p => p.Id == printerId)
-            .Select(p => new ControlPrinterSnapshot(p.Name, p.ConfigurationRevision, Fingerprint(p.Backend, p.BackendPort, p.ServerUrl)))
+            .Select(p => new ControlPrinterSnapshot(p.Name, p.ConfigurationRevision, Fingerprint(p.Backend, p.BackendPort, p.ServerUrl), p.Revision))
             .SingleOrDefaultAsync(ct);
 
     private static string Fingerprint(int backend, int port, string url) =>
@@ -27,17 +27,12 @@ internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRev
     internal bool Matches(ControlPrinterSnapshot? current) =>
         current is not null && ConfigurationRevision == current.ConfigurationRevision && EndpointHash == current.EndpointHash;
 
-    internal static async Task<bool> MatchesClaimAsync(AppDbContext db, QueueDispatchAttempt attempt, CancellationToken ct)
-    {
-        if (attempt.StartPathKind != "ExternalControlOwnership")
-        {
-            return true;
-        }
+    internal bool MatchesClaim(QueueDispatchAttempt attempt) =>
+        ConfigurationRevision == attempt.PrinterConfigRevision && EndpointHash == attempt.PrinterEndpointHashAtClaim;
 
-        var printer = await ReadAsync(db, attempt.PrinterId, ct);
-        return printer is not null && printer.ConfigurationRevision == attempt.PrinterConfigRevision &&
-            printer.EndpointHash == attempt.PrinterEndpointHashAtClaim;
-    }
+    internal static async Task<bool> MatchesClaimAsync(AppDbContext db, QueueDispatchAttempt attempt, CancellationToken ct) =>
+        attempt.StartPathKind != "ExternalControlOwnership" ||
+        (await ReadAsync(db, attempt.PrinterId, ct))?.MatchesClaim(attempt) == true;
 }
 
 /// <summary>Result codes shared by all safety-sensitive printer actuation routes.</summary>

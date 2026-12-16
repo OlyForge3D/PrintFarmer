@@ -1015,6 +1015,7 @@ public sealed class BackendControlCommandConsumerService(
     {
         BackendControlPayload payload;
         QueueDispatchAttempt? abortAttempt = null;
+        ControlPrinterSnapshot? probeEndpoint = null;
         RetiringAbort? rejectedWithCancellation = null;
         bool abandoned;
         await using (AsyncServiceScope scope = scopeFactory.CreateAsyncScope())
@@ -1098,11 +1099,15 @@ public sealed class BackendControlCommandConsumerService(
 
                 if (attempt is not null)
                 {
-                    if (operatorAbort && !await ControlPrinterSnapshot.MatchesClaimAsync(db, attempt, ct))
+                    if (operatorAbort && attempt.StartPathKind == "ExternalControlOwnership")
                     {
-                        RequireEndpointReview(command);
-                        await db.SaveChangesAsync(ct);
-                        return;
+                        probeEndpoint = await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct);
+                        if (probeEndpoint?.MatchesClaim(attempt) != true)
+                        {
+                            RequireEndpointReview(command);
+                            await db.SaveChangesAsync(ct);
+                            return;
+                        }
                     }
 
                     if (abandoned && !payload.CancellationObserved)
@@ -1156,6 +1161,26 @@ public sealed class BackendControlCommandConsumerService(
         await using AsyncServiceScope printerScope = scopeFactory.CreateAsyncScope();
         IPrintersService printers =
             printerScope.ServiceProvider.GetRequiredService<IPrintersService>();
+
+        async Task<bool> ProbeChangedAsync()
+        {
+            if (probeEndpoint is null)
+            {
+                return false;
+            }
+
+            // Provider reads resolve by ID. Even a port change that is reverted mid-read
+            // advances the row revision, unlike the calibration configuration revision.
+            AppDbContext db = printerScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            if (probeEndpoint == await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct))
+            {
+                return false;
+            }
+
+            await ApplyUnknownAsync(commandId, "Printer changed during Abort reconciliation.", ct);
+            return true;
+        }
+
         PrinterStatusDto status;
         try
         {
@@ -1164,6 +1189,11 @@ public sealed class BackendControlCommandConsumerService(
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             await ApplyUnknownAsync(commandId, ex.Message, ct);
+            return;
+        }
+
+        if (await ProbeChangedAsync())
+        {
             return;
         }
 
@@ -1178,7 +1208,7 @@ public sealed class BackendControlCommandConsumerService(
 
         if (abortAttempt is not null)
         {
-            await ReconcileAbortAsync(commandId, payload, abortAttempt, printers, status, ct);
+            await ReconcileAbortAsync(commandId, payload, abortAttempt, printers, status, ProbeChangedAsync, ct);
             return;
         }
 
@@ -1249,7 +1279,7 @@ public sealed class BackendControlCommandConsumerService(
 
     private async Task ReconcileAbortAsync(
         Guid commandId, BackendControlPayload payload, QueueDispatchAttempt attempt,
-        IPrintersService printers, PrinterStatusDto status, CancellationToken ct)
+        IPrintersService printers, PrinterStatusDto status, Func<Task<bool>> probeChangedAsync, CancellationToken ct)
     {
         bool idle = status.IsOnline && QueueReconciliationService.IsExplicitlyIdleOrTerminalState(status.State);
         if (idle && !string.IsNullOrWhiteSpace(payload.BackendJobId))
@@ -1261,7 +1291,16 @@ public sealed class BackendControlCommandConsumerService(
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                await ApplyUnknownAsync(commandId, ex.Message, ct, allowCancellationFallback: true);
+                if (!await probeChangedAsync())
+                {
+                    await ApplyUnknownAsync(commandId, ex.Message, ct, allowCancellationFallback: true);
+                }
+
+                return;
+            }
+
+            if (await probeChangedAsync())
+            {
                 return;
             }
 
