@@ -3,6 +3,16 @@ import { generateUUID } from '@/utils/uuid';
 import { CameraSource, CameraType } from '@/types/api';
 import type { CreateCameraDto } from '@/types/api';
 
+/** A stream URL may also be RTSP, which the server carries through the go2rtc relay; a snapshot URL may not. */
+function isSupportedStreamUrl(value: string): boolean {
+  if (isSafeHttpUrl(value)) return true;
+  try {
+    return new URL(value).protocol === 'rtsp:';
+  } catch {
+    return false;
+  }
+}
+
 /** A manually-entered camera that will be linked to a single printer (location derived from the printer). */
 export interface ManualCameraDraft {
   key: string;
@@ -45,8 +55,8 @@ export function validateManualCameraDraft(draft: ManualCameraDraft): ManualCamer
     errors.streamUrl = 'Add a stream URL or snapshot URL.';
     errors.snapshotUrl = 'Add a stream URL or snapshot URL.';
   } else {
-    if (streamUrl && !isSafeHttpUrl(streamUrl)) {
-      errors.streamUrl = 'Enter a valid http:// or https:// stream URL.';
+    if (streamUrl && !isSupportedStreamUrl(streamUrl)) {
+      errors.streamUrl = 'Enter a valid http://, https:// or rtsp:// stream URL.';
     }
     if (snapshotUrl && !isSafeHttpUrl(snapshotUrl)) {
       errors.snapshotUrl = 'Enter a valid http:// or https:// snapshot URL.';

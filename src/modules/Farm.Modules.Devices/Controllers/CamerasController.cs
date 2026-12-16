@@ -440,6 +440,10 @@ public class CamerasController(
         {
             return InvalidCameraReference();
         }
+        catch (CameraRelayException ex)
+        {
+            return StreamRelayProblem(ex);
+        }
         catch (InvalidOperationException ex)
         {
             if (ex.Message.Contains("already exists"))
@@ -514,6 +518,10 @@ public class CamerasController(
         catch (ArgumentException)
         {
             return InvalidCameraReference();
+        }
+        catch (CameraRelayException ex)
+        {
+            return StreamRelayProblem(ex);
         }
         catch (InvalidOperationException ex)
         {
@@ -875,6 +883,12 @@ public class CamerasController(
                 "The camera is unavailable.",
                 StatusCodes.Status502BadGateway);
         }
+    }
+
+    private ActionResult StreamRelayProblem(CameraRelayException ex)
+    {
+        ModelState.AddModelError(nameof(CreateCameraDto.StreamUrl), ex.Message);
+        return ValidationProblem(ModelState);
     }
 
     private ObjectResult CameraProblem(

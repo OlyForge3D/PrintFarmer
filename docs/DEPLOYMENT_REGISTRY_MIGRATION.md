@@ -102,6 +102,10 @@ identity, and changes nothing. `update` then:
    `--allow-unsafe-downgrade` only after a deliberate review. The host is
    therefore not air-gapped-capable without that override.
 3. Pulls and verifies every selected image by digest before stopping anything.
+   Updates and rollbacks both enforce the [runtime floor](DOCKER_DEPLOYMENT.md#net-runtime-preflight).
+   An older release without both serviced .NET 10 frameworks cannot be used
+   as a rollback target. Installations migrated before this check was added
+   must replace the pinned controller to enforce it.
 4. Re-checks storage identity, then runs `docker compose up -d --no-build --pull never`.
 5. Waits for container health (`--health-timeout`, default 600 seconds) and only
    then records the release as current.

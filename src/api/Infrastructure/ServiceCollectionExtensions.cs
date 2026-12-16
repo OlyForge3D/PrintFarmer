@@ -699,7 +699,11 @@ public static class ServiceCollectionExtensions
         _ = services.AddSingleton<Farm.Infrastructure.Services.Cameras.PrinterCameraSyncGate>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Cameras.IPrinterCameraSynchronizer, Farm.Infrastructure.Services.Cameras.PrinterCameraSynchronizer>();
 
-        // Register go2rtc service - RTSP-to-WebRTC/HLS/MSE transcoding integration
+        // Register go2rtc service - RTSP-to-WebRTC/HLS/MSE transcoding integration.
+        // Stream registration puts the camera source URL (credentials included) in the request
+        // query, so the default request logger is removed and TelemetryStartup redacts the span.
+        _ = services.AddHttpClient("go2rtc", client => client.Timeout = TimeSpan.FromSeconds(10))
+            .RemoveAllLoggers();
         _ = services.AddScoped<Farm.Infrastructure.Services.Cameras.IGo2RtcService, Farm.Infrastructure.Services.Cameras.Go2RtcService>();
 
         // Register camera snapshot service - captures snapshots on print events

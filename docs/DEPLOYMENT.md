@@ -46,13 +46,17 @@ cd Web/ReactApp && npm run dev
 
 ## Docker Deployment
 
-Backend plugins use the shared ASP.NET Core framework. Use ASP.NET Core runtime
-10.0.15 or a later 10.0 patch to address
-[CVE-2026-114146](https://github.com/advisories/GHSA-67wp-ghc2-fw2g);
-verify the runtime in the deployed image rather than relying on its tag. Updating
+PrintFarmer's .NET services and backend plugins use the shared ASP.NET Core
+framework. Use ASP.NET Core runtime 10.0.16 or a later 10.0 patch to address
+[CVE-2026-114146](https://github.com/advisories/GHSA-67wp-ghc2-fw2g) and
+[CVE-2026-128145](https://github.com/advisories/GHSA-jhxf-6qff-p2jg);
+verify the runtime in the deployed image rather than relying on its tag, for
+example with `docker exec <container> dotnet --list-runtimes`. Updating
 a framework-dependent container normally means rebuilding or pulling an updated
-image and replacing the container. Self-contained applications must be rebuilt
-and redeployed.
+image and replacing the container. `deploy-docker.sh` prefers a locally cached
+`aspnet:<tag>-upgraded` base image but stops deployment if the base fails the
+runtime check. [Rebuild the cached base](DOCKER_DEPLOYMENT.md#net-runtime-preflight)
+before retrying. Self-contained applications must be rebuilt and redeployed.
 
 ### Docker (Automated)
 
