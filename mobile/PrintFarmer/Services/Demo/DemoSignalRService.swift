@@ -32,9 +32,9 @@ final class DemoSignalRService: SignalRServiceProtocol, @unchecked Sendable {
     var connectionState: SignalRConnectionState { connectionStateHub.snapshot() }
 
     func connect() async throws {
-        connectionStateHub.setStateSync(.connected)
-        if simulatesProgress {
-            startSimulation()
+        connect { _ in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            return !Task.isCancelled
         }
     }
 
@@ -98,7 +98,18 @@ final class DemoSignalRService: SignalRServiceProtocol, @unchecked Sendable {
 
     // MARK: - Simulation
 
-    private func startSimulation() {
+    #if DEBUG
+    func connectForTesting(ticks: Int) async {
+        connect { $0 <= ticks }
+        await simulationTask?.value
+        // Drain queued hub deliveries before the test inspects its subscribers.
+        coordinator.sync {}
+    }
+    #endif
+
+    private func connect(waitForTick: @escaping @Sendable (Int) async -> Bool) {
+        connectionStateHub.setStateSync(.connected)
+        guard simulatesProgress else { return }
         simulationTask?.cancel()
 
         let printerHub = self.printerUpdateHub
@@ -120,8 +131,7 @@ final class DemoSignalRService: SignalRServiceProtocol, @unchecked Sendable {
             ]
 
             var tick = 0
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            while !Task.isCancelled, await waitForTick(tick + 1) {
                 guard self != nil, !Task.isCancelled else { return }
                 tick += 1
 
@@ -143,7 +153,7 @@ final class DemoSignalRService: SignalRServiceProtocol, @unchecked Sendable {
 
                     let update = PrinterStatusUpdate(
                         id: id, isOnline: true, state: state,
-                        progress: printerProgress[id].map { $0 / 100.0 },
+                        progress: printerProgress[id],
                         jobName: isPrinting ? config.jobName : nil,
                         fileName: nil, thumbnailUrl: nil, cameraStreamUrl: nil,
                         x: nil, y: nil, z: nil,
