@@ -4,11 +4,14 @@ using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Diagnostics;
+using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Settings;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -112,6 +115,60 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public async Task HostedPoller_StalledStatus_PreservesWarmAssignedSpoolInCacheAndBroadcast()
+    {
+        await using WebApplication app = CreateServer();
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.MapGet("/api/v1/status", async context =>
+        {
+            using var registration = context.RequestAborted.Register(() => disconnected.TrySetResult());
+            await Task.Delay(TimeSpan.FromSeconds(8), context.RequestAborted);
+        });
+        await app.StartAsync();
+        var printer = CreatePrinter(app);
+        printer.Toolheads.Add(new Toolhead { CurrentSpoolId = 42 });
+        var upstream = new Mock<ISpoolmanService>();
+        upstream.Setup(s => s.GetSpoolByIdAsync(42, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(42, "Sample", "PLA", 850, "336699", true, "Blue", "Synthetic"));
+        var sent = new TaskCompletionSource<PrinterStatusUpdate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proxy = new Mock<IClientProxy>();
+        proxy.Setup(p => p.SendCoreAsync("printerupdated", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()))
+            .Callback<string, object?[], CancellationToken>((_, args, _) => sent.TrySetResult((PrinterStatusUpdate)args.Single()!))
+            .Returns(Task.CompletedTask);
+        var hub = new Mock<IHubContext<PrinterHub>>();
+        hub.Setup(h => h.Clients.Group(It.IsAny<string>())).Returns(proxy.Object);
+        await using ServiceProvider provider = CreateServices(printer, configure: services =>
+        {
+            services.AddMemoryCache();
+            services.AddSingleton(TimeProvider.System);
+            services.AddSingleton(upstream.Object);
+            services.AddSingleton<ISpoolmanStatusCache, SpoolmanStatusCache>();
+            services.AddSingleton(hub.Object);
+        });
+        var poller = provider.GetServices<IHostedService>().OfType<PrusaLinkPollingService>().Single();
+        try
+        {
+            var spools = provider.GetRequiredService<ISpoolmanStatusCache>();
+            (await spools.GetSpoolAsync(42, CancellationToken.None)).Should().NotBeNull();
+            await poller.StartAsync(CancellationToken.None);
+            var update = await sent.Task.WaitAsync(TimeSpan.FromSeconds(PollSeconds + 1));
+            await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var cached = provider.GetRequiredService<PrinterStatusCache>().GetSnapshot(printer.Id)!;
+            cached.Status.IsOnline.Should().BeFalse();
+            update.IsOnline.Should().BeFalse();
+            var expected = new PrinterSpoolInfoDto(true, 42, "Blue", "PLA", "#336699", "Blue", "Synthetic", 850);
+            cached.Status.SpoolInfo.Should().Be(expected);
+            update.SpoolInfo.Should().Be(expected);
+            upstream.Verify(s => s.GetSpoolByIdAsync(42, It.IsAny<CancellationToken>()), Times.Once);
+        }
+        finally
+        {
+            await poller.StopAsync(CancellationToken.None);
+            await app.StopAsync();
+        }
+    }
+
     [Theory]
     [InlineData("/api/v1/status")]
     [InlineData("/api/v1/info")]
@@ -159,10 +216,11 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
         if (stalledPath == "spool")
         {
             printer.Toolheads.Add(new Toolhead { CurrentSpoolId = 42 });
+            int lookups = 0;
             spools.Setup(s => s.GetSpoolAsync(42, It.IsAny<CancellationToken>()))
                 .Returns(async (int _, CancellationToken ct) =>
                 {
-                    if (Volatile.Read(ref polls) == 1)
+                    if (Interlocked.Increment(ref lookups) == 1)
                     {
                         await StallAsync(ct);
                     }
@@ -338,7 +396,8 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
         ServerUrl = app.GetLoopbackBaseUrl()
     };
 
-    private static ServiceProvider CreateServices(Printer printer, ISpoolmanStatusCache? spools = null)
+    private static ServiceProvider CreateServices(
+        Printer printer, ISpoolmanStatusCache? spools = null, Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -357,6 +416,7 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
             .ReturnsAsync([printer]);
         services.AddSingleton(unitOfWork.Object);
         new PrusaLinkBackendPlugin().RegisterAdditionalServices(services);
+        configure?.Invoke(services);
         return services.BuildServiceProvider();
     }
 }

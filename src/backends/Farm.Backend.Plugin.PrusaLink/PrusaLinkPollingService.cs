@@ -368,10 +368,14 @@ public sealed class PrusaLinkPollingService(
                     // must not turn a successful status into an outage or cancel a database write.
                     using var optionalReads = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     optionalReads.CancelAfter(_statusPollTimeout);
-                    PrusaCompositeStatus status = await prusaLinkClient.GetCompositeStatusAsync(
-                        printer.ServerUrl,
-                        printer.Credential,
-                        ct);
+
+                    // Read the assigned spool while the budget is live: an already-cancelled
+                    // cache lookup would discard even an unexpired entry on a stalled poll.
+                    var statusTask = ReadStatusAndSyncInfoAsync(prusaLinkClient, printer, state, optionalReads.Token, ct);
+                    var spoolTask = spoolProvider.GetManagedSpoolInfoAsync(printer, optionalReads.Token);
+                    await Task.WhenAll(statusTask, spoolTask);
+                    PrusaCompositeStatus status = await statusTask;
+                    PrinterSpoolInfoDto? spoolInfo = await spoolTask;
 
                     _logger.LogDebug("PrusaLink {PrinterId}: Got status - Online={StatusIsOnline}, State={StatusState}, Progress={StatusProgress}, JobName={StatusJobName}", printerId, status.IsOnline, status.State, status.Progress, status.JobName);
 
@@ -400,12 +404,6 @@ public sealed class PrusaLinkPollingService(
                     state.LastKnownJobName = status.JobName;
                     state.ConsecutiveFailures = 0;
 
-                    // One-time sync of PrusaLink printer info (NozzleDiameter, HasMmu) to the entity
-                    if (status.IsOnline && !state.HasSyncedPrinterInfo && !optionalReads.IsCancellationRequested)
-                    {
-                        state.HasSyncedPrinterInfo = await SyncPrinterInfoAsync(printer, optionalReads.Token, ct);
-                    }
-
                     // Check for print completion/failure transitions
                     if (stateChanged && previousState != null)
                     {
@@ -416,9 +414,6 @@ public sealed class PrusaLinkPollingService(
                             previousJobName,
                             ct);
                     }
-
-                    // Resolve spool info from DB assignment
-                    PrinterSpoolInfoDto? spoolInfo = await spoolProvider.GetManagedSpoolInfoAsync(printer, optionalReads.Token);
 
                     // Update cache before broadcasting to clients
                     var cacheUpdate = new PrinterStatusDto(
@@ -654,6 +649,22 @@ public sealed class PrusaLinkPollingService(
         {
             _logger.LogError(ex, "[PrusaLinkPollingService] Failed to sync job completion for printer {PrinterId}", printerId);
         }
+    }
+
+    private async Task<PrusaCompositeStatus> ReadStatusAndSyncInfoAsync(
+        IPrusaLinkClient client,
+        Printer printer,
+        PrinterPollingState state,
+        CancellationToken readToken,
+        CancellationToken ct)
+    {
+        PrusaCompositeStatus status = await client.GetCompositeStatusAsync(printer.ServerUrl, printer.Credential, ct);
+        if (status.IsOnline && !state.HasSyncedPrinterInfo && !readToken.IsCancellationRequested)
+        {
+            state.HasSyncedPrinterInfo = await SyncPrinterInfoAsync(printer, readToken, ct);
+        }
+
+        return status;
     }
 
     /// <summary>
