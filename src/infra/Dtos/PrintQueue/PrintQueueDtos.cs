@@ -631,6 +631,7 @@ public class QueueHistoryEntryDto
     /// <summary>
     /// Base-64 job revision (same public ETag as <see cref="QueuedPrintJobDto.RowVersion"/>).
     /// Sent as <c>If-Match</c> when an operator reruns the reviewed history row.
+    /// Null for non-terminal jobs, which the history query can return but not rerun.
     /// </summary>
     public string? RowVersion { get; set; }
 

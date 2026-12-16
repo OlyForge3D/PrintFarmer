@@ -540,11 +540,14 @@ public class PrintJobManagementService(
             (List<PrintJob> jobs, int totalCount, int completedCount, int failedCount, int cancelledCount, long totalPrintTimeSeconds) =
                 await _repository.GetHistoryAsync(limit, offset, sortBy, statuses, dateStart, dateEnd, deadlineStart, deadlineEnd, cancellationToken);
 
+            // Only terminal rows carry the ETag a History rerun needs. The history query
+            // accepts any status but is not resource-scoped, so it must not hand out
+            // preconditions for active jobs the actor may not be able to list.
             var entries = jobs
                 .Select(pj => new QueueHistoryEntryDto
                 {
                     Id = pj.Id.ToString(),
-                    RowVersion = pj.RowVersion is { Length: > 0 }
+                    RowVersion = IsTerminalStatus(pj.Status) && pj.RowVersion is { Length: > 0 }
                         ? Convert.ToBase64String(pj.RowVersion)
                         : null,
                     JobName = pj.GcodeFile?.Name ?? pj.Name,

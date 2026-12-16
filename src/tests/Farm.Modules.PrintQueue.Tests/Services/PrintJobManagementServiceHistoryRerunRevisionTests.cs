@@ -65,6 +65,23 @@ public class PrintJobManagementServiceHistoryRerunRevisionTests
         Assert.Equal(1, await db.PrintJobs.CountAsync());
     }
 
+    [Fact]
+    public async Task HistoryEntryRevision_IsOmittedForActiveJobsAsync()
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        PrintJob active = await SeedCompletedJobAsync(db);
+        active.Status = PrintJobStatus.Queued;
+        db.PrintJobs.Update(active);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        QueueHistoryEntryDto entry = (await CreateService(db).GetQueueHistoryAsync(statuses: ["queued"])).Entries.Single();
+
+        Assert.Equal(active.Id.ToString(), entry.Id);
+        Assert.Null(entry.RowVersion);
+    }
+
     private static async Task<PrintJob> SeedCompletedJobAsync(AppDbContext db)
     {
         PrintJob job = new()

@@ -87,7 +87,7 @@ vi.mock('@/features/queue/hooks/useQueueReordering', () => ({
   }),
 }));
 
-function historyPage(rowVersion: string | null | undefined) {
+function historyPage(rowVersion: string | null | undefined, extraEntries: object[] = []) {
   return {
     entries: [{
       id: 'job-1',
@@ -99,8 +99,8 @@ function historyPage(rowVersion: string | null | undefined) {
       completedAtUtc: '2026-12-01T11:00:00Z',
       actualPrintTimeSeconds: 3600,
       ...(rowVersion === undefined ? {} : { rowVersion }),
-    }],
-    totalCount: 1,
+    }, ...extraEntries],
+    totalCount: 1 + extraEntries.length,
     stats: null,
   };
 }
@@ -181,6 +181,40 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     await act(async () => finish());
 
     expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+  });
+
+  it('submits a different job on its first confirmation while an earlier rerun is in flight', async () => {
+    getAnalyticsQueueHistory.mockResolvedValue(historyPage('hist-rv-1', [{
+      id: 'job-2', rowVersion: 'hist-rv-b', jobName: 'Gear', printerName: 'Voron', status: 'Completed',
+      completionPercentage: 100, startedAtUtc: '2026-12-01T12:00:00Z', completedAtUtc: '2026-12-01T13:00:00Z',
+      actualPrintTimeSeconds: 3600,
+    }]));
+    let rejectA!: (reason: unknown) => void;
+    let finishB!: () => void;
+    rerunPrintQueueJob
+      .mockReturnValueOnce(new Promise<void>((_resolve, reject) => { rejectA = reject; }))
+      .mockReturnValueOnce(new Promise<void>((resolve) => { finishB = resolve; }));
+    renderHistory('table');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Rerun Benchy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rerun Gear' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+
+    expect(rerunPrintQueueJob.mock.calls).toEqual([['job-1', 'hist-rv-1'], ['job-2', 'hist-rv-b']]);
+
+    await act(async () => rejectA({ statusCode: 412, message: 'Precondition failed' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('This item changed after you reviewed it.');
+    expect(screen.getByRole('dialog', { name: 'Rerun Print Job' })).toBeInTheDocument();
+
+    await act(async () => finishB());
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(rerunPrintQueueJob).toHaveBeenCalledTimes(2);
+    expect(confirmSpy).not.toHaveBeenCalled();
   });
 
   it('enqueues nothing without a History revision and requires a fresh confirmation', async () => {

@@ -91,7 +91,7 @@ export default function QueueHistoryTab({
   // Modal: the revision is captured from the selected row so confirmation never
   // substitutes the active-queue value or a later, unseen History refresh.
   const [rerunTarget, setRerunTarget] = useState<{ id: string; rowVersion: string | null } | null>(null);
-  const rerunSubmitting = useRef(false);
+  const rerunsInFlight = useRef(new Set<string>());
   
   // View mode (cards or table) - persisted to localStorage
   const STORAGE_KEY_VIEW_MODE = 'printfarmer-queue-history-viewmode';
@@ -272,20 +272,24 @@ export default function QueueHistoryTab({
    * Handle rerun confirmation
    */
   const handleRerunConfirm = async () => {
-    if (!rerunTarget || rerunSubmitting.current) return;
-    rerunSubmitting.current = true;
+    // Suppress only a repeat confirmation for a job whose rerun is already in
+    // flight; a different job submits on its own first confirmation.
+    if (!rerunTarget || rerunsInFlight.current.has(rerunTarget.id)) return;
+    const submitted = rerunTarget;
+    rerunsInFlight.current.add(submitted.id);
 
     try {
       if (onRerun) {
-        await onRerun(rerunTarget.id, rerunTarget.rowVersion);
+        await onRerun(submitted.id, submitted.rowVersion);
       }
-      setRerunTarget(null);
+      // Close only the selection that was submitted, never a dialog opened since.
+      setRerunTarget((current) => (current === submitted ? null : current));
       // Reload history after rerun
       await loadHistory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to rerun job");
     } finally {
-      rerunSubmitting.current = false;
+      rerunsInFlight.current.delete(submitted.id);
     }
   };
 
