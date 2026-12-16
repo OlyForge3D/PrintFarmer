@@ -61,7 +61,9 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   returns 404. Omitting a now-hidden printer won't unlink it. Adding a
   printer or making the camera primary preserves concurrent insertions
   and the representative printer unless you explicitly change the order.
-  Hidden printers keep their place in the camera's printer order.
+  Hidden printers keep their place and sort rank, including negative or
+  nonconsecutive ranks. If the requested order cannot fit around those
+  ranks, the edit is rejected before saving rather than silently reordered.
   Echoing the old `printerId` won't restore a removed link.
   An edit that would leave the camera linked only to printers you can't
   view is rejected before anything is saved, with error code
@@ -72,8 +74,11 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   An update may include `representativePrinterId` alongside `printerIds` to
   explicitly select the representative printer; it must be in that submitted
   link set, or the edit is rejected with a validation error keyed
-  `RepresentativePrinterId`. Selecting a printer that was removed while you
-  edited has no effect. Omit it to preserve the representative implied by
+  `RepresentativePrinterId`. Switching **Primary Printer** and then choosing
+  the original printer again counts as an explicit selection and enables
+  **Save Camera**. Unchecking that printer clears the selection.
+  Selecting a printer removed while you edited has no effect.
+  Omit `representativePrinterId` to preserve the representative implied by
   the submitted order and concurrent changes. This is separate from
   `isPrimary`, which controls whether the camera becomes primary on linked
   printers.

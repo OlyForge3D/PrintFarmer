@@ -588,6 +588,24 @@ describe('EditCameraModal printer links and location', () => {
     });
   });
 
+  it.each([
+    { remove: null, expected: { printerIds: ['p2', 'p1'], representativePrinterId: 'p2' } },
+    { remove: 'Voron', expected: { printerIds: ['p2'], representativePrinterId: 'p2' } },
+    { remove: 'Bambu', expected: { printerIds: ['p1'] } },
+  ])('saves a reselected original representative unless unlinked (remove: $remove)', async ({ remove, expected }) => {
+    await loadModal(multiPrinterCamera);
+    const primary = screen.getByLabelText('Primary Printer');
+    const save = screen.getByRole('button', { name: 'Save Camera' });
+    expect(save).toBeDisabled();
+    fireEvent.change(primary, { target: { value: 'p1' } });
+    fireEvent.change(primary, { target: { value: 'p2' } });
+    if (remove) fireEvent.click(screen.getByLabelText(remove));
+
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, expected));
+  });
+
   it('omits the untouched name without dropping it from the success message', async () => {
     await loadModal(multiPrinterCamera);
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Bench' } });
@@ -602,7 +620,7 @@ describe('EditCameraModal printer links and location', () => {
     fireEvent.click(screen.getByLabelText('Prusa'));
     fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
     await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
-    expect(service.updateCamera.mock.calls[0][1].printerIds).toEqual(['p2', 'p1', 'p3']);
+    expect(service.updateCamera.mock.calls[0][1]).toEqual({ printerIds: ['p2', 'p1', 'p3'] });
   });
 
   it('shows the derived location read-only whenever the server reports it as derived', async () => {
