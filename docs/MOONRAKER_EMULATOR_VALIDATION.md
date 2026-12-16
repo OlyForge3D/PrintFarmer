@@ -203,6 +203,8 @@ they do not return success-shaped placeholders.
 The endpoint accepts fragmented client messages, preserves JSON-RPC request IDs,
 returns standard parse/invalid-request/method-not-found errors, serializes concurrent
 subscriber writes, and broadcasts mutations to every applicable subscription.
+If a subscriber disconnects during a broadcast, the printer change still succeeds
+and other subscribers continue to receive their notifications.
 
 ### Standard Klipper sensor fixtures
 
