@@ -16,6 +16,9 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Demo print progress (#4116)** — Farm and printer details now show the
+  advancing demo percentage instead of dropping to 1% or 0% on the first update.
+
 - **Active print controls (#4065)** — An unrelated request no longer blocks
   cancellation. Printer and job details distinguish backend acceptance,
   rejection and unknown outcomes without replaying commands. Emergency Stop
