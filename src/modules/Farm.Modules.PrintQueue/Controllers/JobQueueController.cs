@@ -111,7 +111,7 @@ public class JobQueueController(
     /// <param name="request">The print job request containing G-code file ID and optional settings.</param>
     /// <param name="idempotencyKey">Stable command key from the HTTP header: the calibration command key, or a
     /// caller-scoped request ID that makes a standard create retry-safe and readable via
-    /// <c>GET /api/job-queue/requests/{requestId}</c>.</param>
+    /// <c>GET /api/job-queue/requests?requestId=</c>.</param>
     [HttpPost]
     [RequirePermission(PrintFarmerPermissions.Queue.Write)]
     [ProducesResponseType(typeof(JobQueuePrintJobDto), 201)]
@@ -150,6 +150,19 @@ public class JobQueueController(
             if (added == null)
             {
                 return NotFound($"G-code file with ID {request.GcodeFileId} not found or no available printer");
+            }
+
+            // A replay reveals the job's current state, so it needs the same View access as the
+            // read-back endpoint; access may have been revoked since the original create.
+            if (added.IsIdempotentReplay &&
+                resourceAuthorization is not null &&
+                !await resourceAuthorization.CanAccessJobAsync(
+                    User,
+                    added.Id,
+                    PrinterGroupAccessLevel.View,
+                    CancellationToken.None))
+            {
+                return NotFound();
             }
 
             if (!string.IsNullOrWhiteSpace(added.RowVersion))
@@ -252,17 +265,19 @@ public class JobQueueController(
     /// <c>Idempotency-Key</c>, for recovering after a lost or late create reply. Never creates,
     /// replays, or starts a job; other callers' request IDs are not visible.
     /// </summary>
-    /// <param name="requestId">The <c>Idempotency-Key</c> sent with <c>POST /api/job-queue</c>.</param>
-    [HttpGet("requests/{requestId}")]
+    /// <param name="requestId">The <c>Idempotency-Key</c> sent with <c>POST /api/job-queue</c>. A query
+    /// parameter rather than a path segment, so every accepted key (including <c>/</c> and dot
+    /// segments) round-trips exactly.</param>
+    [HttpGet("requests")]
     [RequirePermission(PrintFarmerPermissions.Queue.Read)]
     [ProducesResponseType(typeof(JobQueuePrintJobDto), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(403)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
-    public async Task<ActionResult<JobQueuePrintJobDto>> GetJobByRequestIdAsync(string requestId)
+    public async Task<ActionResult<JobQueuePrintJobDto>> GetJobByRequestIdAsync([FromQuery] string? requestId)
     {
-        if (!IdempotencyKeyUtilities.IsValidKey(requestId))
+        if (requestId is null || !IdempotencyKeyUtilities.IsValidKey(requestId))
         {
             return BadRequest(new { error = "invalid_request_id" });
         }

@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom';
 import React from 'react';
-import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AutoDispatchReadyResult, AutoDispatchStatus } from '@/types/api';
@@ -875,6 +875,34 @@ describe('BedClearBanner', () => {
     }
   });
 
+  it('keeps the confirmed calibration text steady while background polls read', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(acknowledgeBedClearAndStart).mockResolvedValueOnce({ kind: 'accepted', httpStatus: 202 });
+      const status = { ...baseStatus, nextJobKind: 'FilamentCalibration' as const };
+      vi.mocked(getPrinterDispatchStatus).mockResolvedValue(status);
+      const waiting = { id: 'job-1', assignedPrinterId: 'printer-1', rowVersion: 'rv-2', hasPendingBedClear: true, status: 'Queued' };
+      const reads: Array<(value: typeof waiting) => void> = [];
+      vi.mocked(apiClient.getQueueJob).mockResolvedValueOnce(waiting)
+        .mockImplementation(() => new Promise(resolve => { reads.push(resolve); }));
+      render(<BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={status} />,
+        { wrapper: createWrapper() });
+      await act(async () => fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4')));
+      expect(screen.getByText('Waiting in queue')).toBeVisible();
+      for (let poll = 1; poll <= 2; poll++) {
+        await act(() => vi.advanceTimersByTimeAsync(3000));
+        expect(reads).toHaveLength(poll);
+        expect(screen.getByText('Waiting in queue')).toBeVisible();
+        expect(screen.queryByText('Checking MK4…')).toBeNull();
+        await act(async () => reads[poll - 1](waiting));
+        expect(screen.getByText('Waiting in queue')).toBeVisible();
+      }
+      expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ignores a late read when the same printer has a replacement calibration to check', async () => {
     const first = { ...baseStatus, nextJobKind: 'FilamentCalibration' as const };
     const second = { ...first, nextJobId: 'job-2', nextJobETag: 'job-v2', dispatchStateETag: 'ds2' };
@@ -1035,8 +1063,10 @@ describe('BedClearBanner', () => {
       <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
       { wrapper: createWrapper() },
     );
-    const alert = screen.getByRole('alert');
-    expect(alert).toHaveAttribute('aria-label', 'Bed clear confirmation required');
+    const banner = screen.getByRole('group', { name: 'Bed clear confirmation required' });
+    expect(within(banner).getByRole('alert')).toHaveTextContent('Confirm bed is clear before the next print');
+    // The check status mounts its own live regions, so the container must not be a second alert.
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
   });
 
   it('does not announce successful pre-clear when filament confirmation blocks it', async () => {

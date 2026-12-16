@@ -12,7 +12,7 @@ import { usePrinterDetails } from '@/common/hooks/useApi';
 import { GcodeFile, SpoolmanFilament } from '@/types/api';
 import type { DispatchReconciliationRequiredError } from '@/types/api';
 import { DispatchRecoveryDialog } from '@/features/queue/components/DispatchRecoveryDialog';
-import { CheckCircleIcon, PrinterIcon, ClockIcon } from '@/common/components/icons/MdiIcons';
+import { AlertCircleIcon, CheckCircleIcon, PrinterIcon, ClockIcon } from '@/common/components/icons/MdiIcons';
 
 interface Props {
   file: GcodeFile;
@@ -87,6 +87,8 @@ type SuccessState = {
   isStarting: boolean;
   isStarted: boolean;
   startError?: string;
+  /** Entered from a request check: move focus to the summary, never to Start. */
+  focusSummary?: boolean;
 };
 
 /**
@@ -112,6 +114,11 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   const [requestCheck, setRequestCheck] = useState<{ requestId: string; printerName?: string } | null>(null);
   const enqueueUnknown = requestCheck !== null;
   useLayoutEffect(() => () => { startLock.current = false; }, []);
+  const summaryRef = useRef<HTMLDivElement>(null);
+  const focusSummary = successState?.focusSummary;
+  useLayoutEffect(() => {
+    if (focusSummary) summaryRef.current?.focus({ preventScroll: true });
+  }, [focusSummary]);
   const closeForm = () => {
     startLock.current = false;
     onClose(false);
@@ -299,6 +306,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       isStarting: false,
       isStarted: started,
       startError: started || untouched ? undefined : 'Review this job in the queue.',
+      focusSummary: true,
     });
   }, []);
 
@@ -394,11 +402,14 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
 
   // Success state - show after job is queued
   if (successState) {
+    // A found job that changed after creation is not a success to celebrate.
+    const reviewOnly = !successState.isStarted && !successState.checking &&
+      !successState.reviewedRowVersion && !!successState.startError;
     return (
       <Modal
         isOpen={isOpen}
         onClose={() => onClose(true)}
-        title={successState.isStarted ? "Print Started!" : "Job Queued Successfully!"}
+        title={successState.isStarted ? "Print Started!" : reviewOnly ? "Review This Job" : "Job Queued Successfully!"}
         footer={
           <div className="flex gap-2 justify-end">
             {!successState.isStarted && !successState.checking && successState.reviewedRowVersion && (
@@ -422,16 +433,18 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
           <div className={`w-16 h-16 mx-auto mb-4 rounded-full flex items-center justify-center ${
             successState.isStarted 
               ? 'bg-pf-success-bg/20' 
-              : 'bg-pf-accent-bg/20'
+              : reviewOnly ? 'bg-pf-warning/10' : 'bg-pf-accent-bg/20'
           }`}>
             {successState.isStarted ? (
               <PrinterIcon className="w-8 h-8 text-pf-success" />
+            ) : reviewOnly ? (
+              <AlertCircleIcon className="w-8 h-8 text-pf-warning" ariaLabel="Needs review" />
             ) : (
               <CheckCircleIcon className="w-8 h-8 text-pf-accent" />
             )}
           </div>
           
-          <div className="space-y-2">
+          <div ref={summaryRef} tabIndex={-1} className="space-y-2">
             <div className="text-lg font-medium text-pf-text-primary">
               {file.name}
             </div>
@@ -447,6 +460,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
                 printerName={successState.printerName}
                 reviewedVersion={successState.reviewedRowVersion}
                 attemptId={successState.attemptId}
+                centered
                 onSettled={handleSaved}
                 onResolve={(printerId, dispatchAttemptId) => setRecovery({
                   printerId, dispatchAttemptId, jobId: successState.jobId, printerName: successState.printerName,
@@ -529,7 +543,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
               variant="secondary"
               className="mt-2"
               onClick={handleShowAllPrinters}
-              disabled={loadingAllPrinters}
+              disabled={loadingAllPrinters || startNowLoading || enqueueUnknown}
             >
               {loadingAllPrinters ? (
                 <span className="flex items-center gap-2">
@@ -571,6 +585,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
             <Checkbox 
               label="Auto-assign best available printer (recommended)" 
               checked={autoAssign} 
+              disabled={startNowLoading || enqueueUnknown}
               onChange={(e) => setAutoAssign((e.target as HTMLInputElement).checked)} 
             />
           </div>
@@ -707,6 +722,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
         <div className="mt-4">
           <EnqueueRequestCheck
             requestId={requestCheck.requestId}
+            fileName={file.name}
             printerName={requestCheck.printerName}
             onFound={handleRequestFound}
           />

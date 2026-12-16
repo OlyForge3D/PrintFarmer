@@ -1800,6 +1800,13 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             requiredNozzleDiameter = request.RequiredNozzleDiameter,
             requiredMaterialType = request.RequiredMaterialType,
             requiredPrinterModel = request.RequiredPrinterModel,
+
+            // Order and case insensitive, as documented on QueuePrintJobDto.RequiredCapabilities.
+            requiredCapabilities = request.RequiredCapabilities?
+                .Select(capability => capability?.ToLowerInvariant())
+                .Order(StringComparer.Ordinal)
+                .ToArray(),
+            gcodeContentSha256 = request.GcodeContentSha256,
             projectId = request.ProjectId,
             projectName = request.ProjectName,
             spoolmanFilamentId = request.SpoolmanFilamentId,

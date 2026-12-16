@@ -274,6 +274,7 @@ const QueueJobRowGroup = forwardRef<HTMLTableSectionElement, QueueJobRowGroupPro
         ref={ref}
         data-index={virtualIndex}
         data-job-id={jobId}
+        data-start-check-focus
         {...(canDrag ? { draggable: true } : {})}
         aria-label={`Print job: ${fileName}${deadlineState === "overdue" ? ", overdue deadline" : deadlineState === "due-soon" ? ", due soon" : ""}`}
         tabIndex={0}

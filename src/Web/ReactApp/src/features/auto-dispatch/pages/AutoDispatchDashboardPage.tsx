@@ -667,7 +667,7 @@ function PrinterStatusCard({
       <div className="flex-1" />
 
       {/* Actions bar — dark recessed footer */}
-      <div className={clsx(
+      <div role="group" tabIndex={-1} data-start-check-focus aria-label={`${printer.printerName} actions`} className={clsx(
         'relative px-4 pb-4 pt-3 flex gap-2 flex-wrap items-center min-h-[48px]',
         'border-t border-white/[0.04] bg-gradient-to-b from-transparent to-pf-bg-0/30',
       )}>

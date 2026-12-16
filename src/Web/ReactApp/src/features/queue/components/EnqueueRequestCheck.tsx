@@ -5,6 +5,7 @@ import { manualStartDeadline, startPrinterName } from '@/services/api/manualStar
 
 interface EnqueueRequestCheckProps {
   requestId: string;
+  fileName: string;
   printerName?: string;
   onFound: (job: QueueJobRevisions) => void;
 }
@@ -13,7 +14,7 @@ interface EnqueueRequestCheckProps {
  * Reads back the one job a create request made, by its exact request ID. Read-only: a missing,
  * late, or unreadable job never retries the create or starts anything.
  */
-export function EnqueueRequestCheck({ requestId, printerName, onFound }: EnqueueRequestCheckProps) {
+export function EnqueueRequestCheck({ requestId, fileName, printerName, onFound }: EnqueueRequestCheckProps) {
   const found = useEffectEvent(onFound);
   const [check, setCheck] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -37,6 +38,10 @@ export function EnqueueRequestCheck({ requestId, printerName, onFound }: Enqueue
     return () => { current = false; };
   }, [requestId, check]);
 
-  return <StartCheckStatus printerName={startPrinterName(printerName)} failed={failed}
+  // The uncertainty is whether the file was queued, not the printer's state.
+  return <StartCheckStatus printerName={startPrinterName(printerName)} failed={failed} autoFocus
+    checkingText={`Checking whether ${fileName} was queued…`}
+    failedText={`Can’t confirm whether ${fileName} was queued. Check the queue before queueing it again.`}
+    checkLabel={`Check again whether ${fileName} was queued`}
     onCheck={() => { setFailed(false); setCheck(value => value + 1); }} />;
 }

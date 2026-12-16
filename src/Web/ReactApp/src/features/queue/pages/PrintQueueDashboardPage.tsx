@@ -229,6 +229,9 @@ export function PrintQueueDashboardPage() {
     const observation = observations[entry.job.id];
     if (!observation || observation.key !== startSnapshotKey(entry)) return entry;
     const { saved } = observation;
+    // Without the same printer the row can't take the read's controls; wait for the collection.
+    const listedPrinterId = entry.job.assignedPrinterId ?? entry.assignedPrinter?.id;
+    if (!listedPrinterId || saved.assignedPrinterId !== listedPrinterId) return entry;
     return {
       ...entry, hasPendingBedClear: false,
       job: { ...entry.job, status: saved.status ?? entry.job.status, rowVersion: saved.rowVersion, dispatchResult: saved.dispatchResult },

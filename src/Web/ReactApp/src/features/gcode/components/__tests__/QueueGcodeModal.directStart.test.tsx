@@ -97,7 +97,8 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
       if (exit === 'deadline') {
         await act(() => vi.advanceTimersByTimeAsync(10_000));
         await act(async () => {});
-        expect(screen.getByRole('alert')).toHaveTextContent('Can’t confirm this printer.');
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          'Can’t confirm whether benchy.gcode was queued. Check the queue before queueing it again.');
         expect(screen.getByRole('button', { name: 'Queue & Start Now' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Queue for Later' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
@@ -122,7 +123,8 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
       expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       await act(async () => {});
-      expect(screen.getByRole('alert')).toHaveTextContent('Can’t confirm Printer 1.');
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Can’t confirm whether benchy.gcode was queued. Check the queue before queueing it again.');
       expect(screen.getByRole('button', { name: 'Queue & Start Now' })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Queue for Later' })).toBeDisabled();
 
@@ -130,9 +132,12 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
         id: 'job-7', status: 'Queued', rowVersion: 'rv-7', hasPendingBedClear: false,
         assignedPrinterId: 'printer-1', assignedPrinterName: 'Printer 1',
       });
-      await act(async () => fireEvent.click(screen.getByLabelText('Check again for Printer 1')));
+      await act(async () => fireEvent.click(screen.getByLabelText('Check again whether benchy.gcode was queued')));
       await act(async () => complete({ id: 'job-7', rowVersion: 'rv-7', assignedPrinterName: 'Printer 1' }));
       expect(screen.getByText('Job Queued Successfully!')).toBeInTheDocument();
+      // Focus lands on the summary, never on Start Print Now, so a repeated Enter can't start it.
+      expect(document.activeElement).toHaveTextContent('benchy.gcode');
+      expect(document.activeElement).not.toHaveRole('button');
       expect(api.getQueueJobByRequestId.mock.calls).toEqual([[requestId], [requestId]]);
       expect(api.getQueueJob).not.toHaveBeenCalled();
       expect(api.dispatchPrintQueueJob).not.toHaveBeenCalled();
@@ -140,6 +145,30 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
 
       await act(async () => fireEvent.click(screen.getByRole('button', { name: /Start Print Now/ })));
       expect(api.dispatchPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-7', 'rv-7');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows a found job that changed after it was queued as one to review, not a success', async () => {
+    enqueue.mockReturnValueOnce(new Promise(() => {}));
+    let read!: (value: unknown) => void;
+    api.getQueueJobByRequestId.mockReturnValueOnce(new Promise(resolve => { read = resolve; }));
+    await act(async () => { render(<QueueGcodeModal file={file} isOpen onClose={vi.fn()} />); });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(screen.getByText('Checking whether benchy.gcode was queued…')).toBeInTheDocument();
+      await act(async () => read({
+        id: 'job-7', status: 'Cancelled', rowVersion: 'rv-8', hasPendingBedClear: false,
+        assignedPrinterId: 'printer-1', assignedPrinterName: 'Printer 1',
+      }));
+      expect(screen.getByRole('dialog', { name: 'Review This Job' })).toBeInTheDocument();
+      expect(screen.queryByText('Job Queued Successfully!')).toBeNull();
+      expect(screen.getByRole('alert')).toHaveTextContent('Review this job in the queue.');
+      expect(screen.queryByRole('button', { name: /Start Print Now/ })).toBeNull();
+      expect(api.dispatchPrintQueueJob).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

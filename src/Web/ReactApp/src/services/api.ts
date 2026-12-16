@@ -3002,8 +3002,8 @@ export class ApiClient {
   async getQueueJobByRequestId(requestId: string): Promise<QueueJobRevisions | null> {
     try {
       const response = await this.client.get<QueueJobRevisions>(
-        `/job-queue/requests/${encodeURIComponent(requestId)}`,
-        { timeout: MANUAL_START_WAIT_MS, headers: { "Cache-Control": "no-cache" } }
+        "/job-queue/requests",
+        { params: { requestId }, timeout: MANUAL_START_WAIT_MS, headers: { "Cache-Control": "no-cache" } }
       );
       return response.data;
     } catch (error) {

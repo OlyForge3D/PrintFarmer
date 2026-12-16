@@ -242,6 +242,7 @@ function QueueJobCommon({
   return (
     <article
       role="listitem"
+      data-start-check-focus
       aria-label={`Print job: ${fileName}${deadlineState === "overdue" ? ", overdue deadline" : deadlineState === "due-soon" ? ", due soon" : ""}`}
       tabIndex={0}
       {...(canDrag ? { draggable: true } : {})}

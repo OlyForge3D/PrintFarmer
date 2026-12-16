@@ -227,7 +227,7 @@ against the reviewed revision.
 **Queue & Start Now** on a G-code file sends a new request ID with its create
 call. If no reply arrives within ten seconds, the dialog never starts the job
 and stays locked against a second submission. It reads back only the job that
-request created, through `GET /api/job-queue/requests/{requestId}`. A late
+request created, through `GET /api/job-queue/requests?requestId=`. A late
 reply is ignored. Finding the job shows it as queued; starting it is a
 separate click.
 

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -41,7 +42,7 @@ public sealed class QueueRequestIdTests : IAsyncLifetime
         Guid createdJobId = createdJson.RootElement.GetProperty("id").GetGuid();
         string? createdRowVersion = createdJson.RootElement.GetProperty("rowVersion").GetString();
 
-        using HttpResponseMessage found = await client.GetAsync($"/api/job-queue/requests/{requestId}");
+        using HttpResponseMessage found = await LookupAsync(client, requestId);
         _ = found.StatusCode.Should().Be(HttpStatusCode.OK);
         using JsonDocument foundJson = JsonDocument.Parse(await found.Content.ReadAsStringAsync());
         JsonElement job = foundJson.RootElement;
@@ -50,7 +51,7 @@ public sealed class QueueRequestIdTests : IAsyncLifetime
         _ = job.GetProperty("rowVersion").GetString().Should().Be(createdRowVersion);
         _ = found.Headers.ETag?.Tag.Should().Be($"\"{createdRowVersion}\"");
 
-        using HttpResponseMessage unknown = await client.GetAsync($"/api/job-queue/requests/{Guid.NewGuid()}");
+        using HttpResponseMessage unknown = await LookupAsync(client, Guid.NewGuid().ToString());
         _ = unknown.StatusCode.Should().Be(HttpStatusCode.NotFound);
 
         using IServiceScope scope = _factory.Services.CreateScope();
@@ -67,7 +68,13 @@ public sealed class QueueRequestIdTests : IAsyncLifetime
             username: "request-id-replay",
             email: "request-id-replay@example.com");
         string requestId = Guid.NewGuid().ToString();
-        object body = new { gcodeFileId, assignedPrinterId = printerId, priority = "Normal" };
+        object body = new
+        {
+            gcodeFileId,
+            assignedPrinterId = printerId,
+            priority = "Normal",
+            requiredCapabilities = new[] { "enclosure", "hardened_nozzle" },
+        };
 
         using HttpResponseMessage first = await EnqueueAsync(client, body, requestId);
         _ = first.StatusCode.Should().Be(HttpStatusCode.Created);
@@ -76,11 +83,35 @@ public sealed class QueueRequestIdTests : IAsyncLifetime
         _ = second.Headers.GetValues("Idempotency-Replayed").Should().ContainSingle().Which.Should().Be("true");
         _ = (await ReadIdAsync(second)).Should().Be(await ReadIdAsync(first));
 
+        using HttpResponseMessage reordered = await EnqueueAsync(
+            client,
+            new
+            {
+                gcodeFileId,
+                assignedPrinterId = printerId,
+                priority = "Normal",
+                requiredCapabilities = new[] { "HARDENED_NOZZLE", "Enclosure" },
+            },
+            requestId);
+        _ = reordered.StatusCode.Should().Be(HttpStatusCode.OK);
+
         using HttpResponseMessage changed = await EnqueueAsync(
             client,
-            new { gcodeFileId, assignedPrinterId = printerId, priority = "High" },
+            new
+            {
+                gcodeFileId,
+                assignedPrinterId = printerId,
+                priority = "High",
+                requiredCapabilities = new[] { "enclosure", "hardened_nozzle" },
+            },
             requestId);
         _ = changed.StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        using HttpResponseMessage capabilitiesOnly = await EnqueueAsync(
+            client,
+            new { gcodeFileId, assignedPrinterId = printerId, priority = "Normal", requiredCapabilities = new[] { "enclosure" } },
+            requestId);
+        _ = capabilitiesOnly.StatusCode.Should().Be(HttpStatusCode.Conflict);
 
         using IServiceScope scope = _factory.Services.CreateScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -104,12 +135,93 @@ public sealed class QueueRequestIdTests : IAsyncLifetime
         using HttpResponseMessage created = await EnqueueAsync(owner, body, requestId);
         _ = created.StatusCode.Should().Be(HttpStatusCode.Created);
 
-        using HttpResponseMessage hidden = await stranger.GetAsync($"/api/job-queue/requests/{requestId}");
+        using HttpResponseMessage hidden = await LookupAsync(stranger, requestId);
         _ = hidden.StatusCode.Should().Be(HttpStatusCode.NotFound);
 
         using HttpResponseMessage separate = await EnqueueAsync(stranger, body, requestId);
         _ = separate.StatusCode.Should().Be(HttpStatusCode.Created);
         _ = (await ReadIdAsync(separate)).Should().NotBe(await ReadIdAsync(created));
+    }
+
+    [Fact]
+    public async Task RequestId_WithReservedUrlCharacters_RoundTripsThroughTheLookupAsync()
+    {
+        (Guid printerId, Guid gcodeFileId) = await SeedPrinterAndFileAsync();
+        using HttpClient client = await _factory.CreateAdminClientAsync(
+            username: "request-id-reserved",
+            email: "request-id-reserved@example.com");
+        object body = new { gcodeFileId, assignedPrinterId = printerId, priority = "Normal" };
+
+        foreach (string requestId in new[] { "a/b", "..", ".", "%2F", "q?x=1&y=2#z", "a+b" })
+        {
+            using HttpResponseMessage created = await EnqueueAsync(client, body, requestId);
+            _ = created.StatusCode.Should().Be(HttpStatusCode.Created, requestId);
+
+            using HttpResponseMessage found = await LookupAsync(client, requestId);
+            _ = found.StatusCode.Should().Be(HttpStatusCode.OK, requestId);
+            _ = (await ReadIdAsync(found)).Should().Be(await ReadIdAsync(created), requestId);
+        }
+    }
+
+    [Fact]
+    public async Task Replay_AfterJobAccessIsRevoked_ReturnsNotFoundLikeTheLookupAsync()
+    {
+        await using CustomWebApplicationFactory factory = new(
+            new Dictionary<string, string?>
+            {
+                ["Testing:UseTestAuthentication"] = "true",
+                ["Security:DevModeBypassAuth"] = "false",
+            });
+        (Guid printerId, Guid gcodeFileId) = await SeedPrinterAndFileAsync(factory);
+        using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-User-Id", Guid.NewGuid().ToString());
+        client.DefaultRequestHeaders.Add("X-Test-Roles", "operator");
+        client.DefaultRequestHeaders.Add(
+            "X-Test-Permissions",
+            $"{PrintFarmerPermissions.Queue.Read},{PrintFarmerPermissions.Queue.Write}");
+        string requestId = Guid.NewGuid().ToString();
+        object body = new { gcodeFileId, assignedPrinterId = printerId, priority = "Normal" };
+
+        using HttpResponseMessage created = await EnqueueAsync(client, body, requestId);
+        _ = created.StatusCode.Should().Be(HttpStatusCode.Created);
+
+        await using (AsyncServiceScope scope = factory.Services.CreateAsyncScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            DateTime now = DateTime.UtcNow;
+            PrinterGroup restricted = new() { Id = Guid.NewGuid(), Name = "Request ID restricted" };
+            Role other = new()
+            {
+                Id = Guid.NewGuid(),
+                Name = $"request-id-other-{Guid.NewGuid():N}",
+                DisplayName = "Request ID other",
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+            _ = db.PrinterGroups.Add(restricted);
+            _ = db.Roles.Add(other);
+            _ = db.PrinterGroupAccesses.Add(new PrinterGroupAccess
+            {
+                Id = Guid.NewGuid(),
+                PrinterGroupId = restricted.Id,
+                RoleId = other.Id,
+                AccessLevel = PrinterGroupAccessLevel.View,
+            });
+            Printer printer = await db.Printers.SingleAsync(p => p.Id == printerId);
+            printer.PrinterGroupId = restricted.Id;
+            _ = await db.SaveChangesAsync();
+        }
+
+        using HttpResponseMessage replay = await EnqueueAsync(client, body, requestId);
+        _ = replay.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        _ = (await replay.Content.ReadAsStringAsync()).Should().NotContain(printerId.ToString());
+        using HttpResponseMessage lookup = await LookupAsync(client, requestId);
+        _ = lookup.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        await using AsyncServiceScope verify = factory.Services.CreateAsyncScope();
+        int jobs = await verify.ServiceProvider.GetRequiredService<AppDbContext>()
+            .PrintJobs.CountAsync(j => j.GcodeFileId == gcodeFileId);
+        _ = jobs.Should().Be(1);
     }
 
     [Fact]
@@ -155,13 +267,18 @@ public sealed class QueueRequestIdTests : IAsyncLifetime
         return await client.SendAsync(request);
     }
 
+    private static Task<HttpResponseMessage> LookupAsync(HttpClient client, string requestId) =>
+        client.GetAsync($"/api/job-queue/requests?requestId={Uri.EscapeDataString(requestId)}");
+
     private static async Task<Guid> ReadIdAsync(HttpResponseMessage response)
     {
         using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         return json.RootElement.GetProperty("id").GetGuid();
     }
 
-    private async Task<(Guid PrinterId, Guid GcodeFileId)> SeedPrinterAndFileAsync()
+    private Task<(Guid PrinterId, Guid GcodeFileId)> SeedPrinterAndFileAsync() => SeedPrinterAndFileAsync(_factory);
+
+    private static async Task<(Guid PrinterId, Guid GcodeFileId)> SeedPrinterAndFileAsync(CustomWebApplicationFactory factory)
     {
         Guid printerId = Guid.NewGuid();
         Guid manufacturerId = Guid.NewGuid();
@@ -170,7 +287,7 @@ public sealed class QueueRequestIdTests : IAsyncLifetime
         Guid gcodeFileId = Guid.NewGuid();
         DateTime now = DateTime.UtcNow;
 
-        using IServiceScope scope = _factory.Services.CreateScope();
+        using IServiceScope scope = factory.Services.CreateScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         _ = db.Manufacturers.Add(new Manufacturer { Id = manufacturerId, Name = "Request ID Manufacturer" });
         _ = db.PrinterModels.Add(new PrinterModel { Id = modelId, ManufacturerId = manufacturerId, Name = "Request ID Model" });

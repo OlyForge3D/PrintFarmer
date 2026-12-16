@@ -187,7 +187,9 @@ export function DispatchRecoveryDialog({
     onClose();
   };
 
-  const title = blockedJobName ? `Resolve the previous print on ${name}` :
+  // A verified cancellation is settled: nothing is pending, so don't ask to keep waiting.
+  const resolved = verifyCancellation && cancelled;
+  const title = resolved ? `Released ${name}` : blockedJobName ? `Resolve the previous print on ${name}` :
     `PrintFarmer can't confirm whether ${name} started this print.`;
   const pendingText = pendingAction === 'finish' ? 'Recording one finished copy…' :
     pendingAction === 'release' ? 'Releasing the printer…' : '';
@@ -196,7 +198,7 @@ export function DispatchRecoveryDialog({
     <div className="flex flex-wrap justify-end gap-2 [&_button]:min-h-11">
       <span className="sr-only" role="status">{pendingText}</span>
       <Button variant="secondary" onClick={onClose} disabled={submitting}>
-        Keep waiting
+        {resolved ? 'Done' : 'Keep waiting'}
       </Button>
       {hasClaim && canRecover && canMarkFinished && (
         <Button variant="primary" onClick={() => void handleRelease(true)} disabled={!ready}>
@@ -221,7 +223,7 @@ export function DispatchRecoveryDialog({
     body = <StartCheckStatus printerName={name} failed={!isPending || !!loadError} onCheck={checkAgain} />;
   } else if (verifyCancellation) {
     body = cancelled
-      ? <p role="status">Released {name} and cancelled the job</p>
+      ? <p role="status" className="text-sm text-pf-text-primary">Released {name} and cancelled the job.</p>
       : <StartCheckStatus printerName={name} failed={!cancellation.isPending} onCheck={checkAgain} />;
   } else if (!hasClaim) {
     body = <p className="text-sm text-pf-text-secondary">{name} is no longer waiting on this print.</p>;

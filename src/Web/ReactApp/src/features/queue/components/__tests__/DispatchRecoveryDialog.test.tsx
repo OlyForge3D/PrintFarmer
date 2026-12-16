@@ -208,7 +208,10 @@ describe('DispatchRecoveryDialog', () => {
       dispatchResult: { attemptId: ATTEMPT_ID, outcome: 'OperatorRecovered' },
     });
     fireEvent.click(retry);
-    expect(await screen.findByText('Released Voron 2.4 and cancelled the job')).toBeInTheDocument();
+    expect(await screen.findByText('Released Voron 2.4 and cancelled the job.')).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Released Voron 2.4' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Keep waiting' })).toBeNull();
     expect(apiMock.recoverDispatchClaim).toHaveBeenCalledTimes(1);
     expect(apiMock.cancelPrintQueueJob).toHaveBeenCalledTimes(step === 'read' ? 0 : 1);
   });

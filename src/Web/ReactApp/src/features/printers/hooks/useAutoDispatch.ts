@@ -410,7 +410,12 @@ function useBedClearChecks(printerOnly: boolean) {
     const onCheck = () => { void check(printerId, reviewed); };
     const update = (failed: boolean, pendingText?: string, poll = false) =>
       setChecks(previous => ({ ...previous, [printerId]: { failed, onCheck, reviewed, pendingText, poll } }));
-    update(false);
+    // A background poll keeps the last confirmed text; only a first or operator check says Checking.
+    setChecks(previous => {
+      const prior = previous[printerId];
+      const kept = prior?.reviewed === reviewed && !prior.failed ? prior.pendingText : undefined;
+      return { ...previous, [printerId]: { failed: false, onCheck, reviewed, pendingText: kept } };
+    });
     const wait = manualStartDeadline();
     try {
       // A status poll already in flight when the operator clicked is not

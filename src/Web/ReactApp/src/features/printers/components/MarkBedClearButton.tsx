@@ -53,8 +53,6 @@ export function MarkBedClearButton({
   }
 
   const check = markBedClear.checks?.[printerId];
-  if (check) return <StartCheckStatus printerName={printerName} {...check} />;
-
   const isConfirmed = bedClear?.confirmed ?? false;
   const label = isConfirmed ? 'Bed marked clear' : 'Mark bed clear';
 
@@ -66,7 +64,9 @@ export function MarkBedClearButton({
 
   return (
     <>
-      <Button
+      {/* Persists across the check so focus has somewhere to return when it ends. */}
+      <span role="group" aria-label={`Bed clear for ${printerName}`} tabIndex={-1} data-start-check-focus className="inline-flex min-w-0">
+      {check ? <StartCheckStatus printerName={printerName} {...check} /> : <Button
         type="button"
         variant="ghost"
         size="sm"
@@ -80,7 +80,8 @@ export function MarkBedClearButton({
         aria-label={isConfirmed ? `Bed marked clear for ${printerName}` : `Mark bed clear for ${printerName}`}
         title={isConfirmed ? CONFIRMED_TITLE : label}
         iconCenter={<CheckCircle className="h-4 w-4" aria-hidden="true" />}
-      />
+      />}
+      </span>
       <ConfirmationModal
         isOpen={isConfirmOpen}
         title="Mark bed clear?"

@@ -9,10 +9,27 @@ export interface StartCheckState {
   poll?: boolean;
 }
 
-export function StartCheckStatus({ printerName, failed, onCheck, compact, pendingText, poll, onResolve }: StartCheckState & {
+/** Marks a stable ancestor that takes focus when a check holding focus ends. */
+const START_CHECK_FOCUS_ATTR = 'data-start-check-focus';
+
+function focusLost() {
+  const active = document.activeElement;
+  return !active || active === document.body || active.matches(':disabled');
+}
+
+export function StartCheckStatus({
+  printerName, failed, onCheck, compact, pendingText, poll, onResolve,
+  checkingText, failedText, checkLabel, centered, autoFocus,
+}: StartCheckState & {
   printerName: string;
   compact?: boolean;
   onResolve?: () => void;
+  checkingText?: string;
+  failedText?: string;
+  checkLabel?: string;
+  centered?: boolean;
+  /** Takes focus on mount when the control that started the check was disabled or removed. */
+  autoFocus?: boolean;
 }) {
   const name = startPrinterName(printerName);
   const region = useRef<HTMLDivElement>(null);
@@ -27,22 +44,43 @@ export function StartCheckStatus({ printerName, failed, onCheck, compact, pendin
       region.current?.querySelector('button')?.focus();
     }
   }, [actionable]);
+  useLayoutEffect(() => {
+    const node = region.current;
+    if (autoFocus && focusLost()) node?.focus({ preventScroll: true });
+    return () => {
+      if (!node?.contains(document.activeElement)) return;
+      const scope = node.parentElement?.closest<HTMLElement>(`[${START_CHECK_FOCUS_ATTR}]`);
+      // After the commit, unless something else already took focus.
+      queueMicrotask(() => {
+        if (scope?.isConnected && focusLost()) scope.focus({ preventScroll: true });
+      });
+    };
+  }, [autoFocus]);
 
+  const text = onResolve ? `PrintFarmer can't confirm whether ${name} started this print.`
+    : failed ? failedText ?? `Can’t confirm ${name}.` : pendingText ?? checkingText ?? `Checking ${name}…`;
+  const layout = `flex items-center ${compact ? 'min-w-0 gap-1 text-xs' : 'flex-wrap gap-2 text-sm'} ${
+    centered ? 'justify-center text-center' : ''}`;
+  const label = <span className={compact ? 'truncate' : '[overflow-wrap:anywhere]'} title={text}>{text}</span>;
+
+  // The focus holder never changes role; each announcement mounts as its own live region.
   return (
-    <div ref={region} tabIndex={-1} role={actionable ? 'alert' : 'status'}
-      className={`flex items-center ${compact ? 'min-w-0 gap-1 text-xs' : 'flex-wrap gap-2 text-sm'} ${actionable ? 'text-pf-warning-text' : 'text-pf-text-secondary'}`}>
-      <span className={compact ? 'truncate' : '[overflow-wrap:anywhere]'} title={name}>
-        {onResolve ? `PrintFarmer can't confirm whether ${name} started this print.`
-          : failed ? `Can’t confirm ${name}.` : pendingText ?? `Checking ${name}…`}
-      </span>
-      {actionable && <Button variant="secondary" size="sm" className="min-h-11 shrink-0"
-        onClick={event => {
-          event.stopPropagation();
-          if (onResolve) return onResolve();
-          region.current?.focus({ preventScroll: true });
-          onCheck();
-        }}
-        aria-label={onResolve ? `Resolve ${name}` : `Check again for ${name}`}>{onResolve ? 'Resolve' : 'Check again'}</Button>}
+    <div ref={region} tabIndex={-1} className={compact ? 'min-w-0' : undefined}>
+      {actionable ? (
+        <div key="alert" role="alert" className={`${layout} text-pf-warning-text`}>
+          {label}
+          <Button variant="secondary" size="sm" className="min-h-11 shrink-0"
+            onClick={event => {
+              event.stopPropagation();
+              if (onResolve) return onResolve();
+              region.current?.focus({ preventScroll: true });
+              onCheck();
+            }}
+            aria-label={onResolve ? `Resolve ${name}` : checkLabel ?? `Check again for ${name}`}>{onResolve ? 'Resolve' : 'Check again'}</Button>
+        </div>
+      ) : (
+        <div key="status" role="status" className={`${layout} text-pf-text-secondary`}>{label}</div>
+      )}
     </div>
   );
 }

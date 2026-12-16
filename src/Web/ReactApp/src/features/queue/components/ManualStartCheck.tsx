@@ -21,13 +21,14 @@ interface ManualStartCheckProps extends StartCheckTarget {
   indeterminate?: boolean;
   onResolve: (printerId: string, attemptId: string) => void;
   onStarting?: (job: QueueJobRevisions) => void;
+  centered?: boolean;
   onSettled: (job: QueueJobRevisions) => void | Promise<boolean>;
 }
 
 /** This component only observes. A late or superseded read cannot launch any command. */
 export function ManualStartCheck({
   jobId, printerId, printerName, attemptId, previousAttemptId, reviewedVersion,
-  indeterminate, onResolve, onStarting, onSettled,
+  indeterminate, onResolve, onStarting, onSettled, centered,
 }: ManualStartCheckProps) {
   const name = startPrinterName(printerName);
   const settle = useEffectEvent(onSettled);
@@ -43,8 +44,8 @@ export function ManualStartCheck({
     if (indeterminate) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Background polls keep the last confirmed text; only a new check says Checking.
     const read = async () => {
-      setPendingText(undefined);
       try {
         const saved = await manualStartDeadline()(() => apiClient.getQueueJob(jobId));
         if (!current) return;
@@ -94,7 +95,7 @@ export function ManualStartCheck({
     };
   }, [jobId, printerId, attemptId, previousAttemptId, reviewedVersion, indeterminate, check]);
 
-  return <StartCheckStatus printerName={name} failed={failed} pendingText={pendingText}
+  return <StartCheckStatus printerName={name} failed={failed} pendingText={pendingText} centered={centered}
     onResolve={claim ? () => onResolve(claim.printer, claim.attempt) : undefined}
-    onCheck={() => { setFailed(false); setCheck(value => value + 1); }} />;
+    onCheck={() => { setFailed(false); setPendingText(undefined); setCheck(value => value + 1); }} />;
 }

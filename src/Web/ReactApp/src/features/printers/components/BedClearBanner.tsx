@@ -80,10 +80,12 @@ export function BedClearBanner({
     <>
       <div
         className="rounded-lg border border-pf-warning/30 bg-pf-warning/10 p-2.5"
-        role="alert"
+        role="group"
         aria-label="Bed clear confirmation required"
+        tabIndex={-1}
+        data-start-check-focus
       >
-        {check ? <StartCheckStatus printerName={printerName} {...check} /> : <p className="text-xs font-medium text-pf-warning mb-0.5">
+        {check ? <StartCheckStatus printerName={printerName} {...check} /> : <p role="alert" className="text-xs font-medium text-pf-warning mb-0.5">
           Confirm bed is clear before the next print
         </p>}
         {autoDispatchStatus.queueDepth > 0 && (
