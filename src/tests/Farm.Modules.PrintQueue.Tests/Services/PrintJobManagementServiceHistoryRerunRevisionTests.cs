@@ -75,6 +75,9 @@ public class PrintJobManagementServiceHistoryRerunRevisionTests
         db.PrintJobs.Update(active);
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
+        byte[]? stored = (await db.PrintJobs.AsNoTracking().SingleAsync(job => job.Id == active.Id)).RowVersion;
+        Assert.NotNull(stored);
+        Assert.NotEmpty(stored);
 
         QueueHistoryEntryDto entry = (await CreateService(db).GetQueueHistoryAsync(statuses: ["queued"])).Entries.Single();
 

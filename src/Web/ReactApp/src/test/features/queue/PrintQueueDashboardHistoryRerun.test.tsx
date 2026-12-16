@@ -218,6 +218,34 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 
+  it('keeps a later job failure visible when an earlier in-flight rerun then succeeds', async () => {
+    getAnalyticsQueueHistory.mockResolvedValue(historyPage('hist-rv-1', [{
+      id: 'job-2', rowVersion: 'hist-rv-b', jobName: 'Gear', printerName: 'Voron', status: 'Completed',
+      completionPercentage: 100, startedAtUtc: '2026-12-01T12:00:00Z', completedAtUtc: '2026-12-01T13:00:00Z',
+      actualPrintTimeSeconds: 3600,
+    }]));
+    let finishA!: () => void;
+    rerunPrintQueueJob
+      .mockReturnValueOnce(new Promise<void>((resolve) => { finishA = resolve; }))
+      .mockRejectedValueOnce({ statusCode: 400, message: 'Calibration jobs cannot be rerun.' });
+    renderHistory('table');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Rerun Benchy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rerun Gear' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+    });
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Calibration jobs cannot be rerun.');
+
+    await act(async () => finishA());
+
+    expect(rerunPrintQueueJob.mock.calls).toEqual([['job-1', 'hist-rv-1'], ['job-2', 'hist-rv-b']]);
+    expect(screen.getByRole('alert')).toHaveTextContent('Calibration jobs cannot be rerun.');
+  });
+
   it('enqueues nothing without a History revision and requires a fresh confirmation', async () => {
     getAnalyticsQueueHistory.mockResolvedValue(historyPage(undefined));
     renderHistory('cards');
