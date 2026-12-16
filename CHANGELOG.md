@@ -2,6 +2,12 @@
 
 ### Fixed
 
+- Keep camera previews available across RTSP edits and failed saves. Saving
+  the same Buddy host restores the preview after go2rtc recovers without
+  re-enabling a disabled camera. Concurrent camera edits no longer fail or
+  undo each other's printer links, and clearing a stream that leaves no
+  usable source now explains the fix on both URL fields (#4112).
+
 - Pin Fido2's System.Formats.Cbor dependency to 10.0.16 instead of the
   unsupported 9.0.24 release. The API uses ASP.NET Core's copy, so keep
   the [runtime](docs/DEPLOYMENT.md#docker-deployment) at 10.0.16 or a

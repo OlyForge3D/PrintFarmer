@@ -1,12 +1,18 @@
 ﻿using System.Net;
+using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Cameras;
+using Farm.Infrastructure.Services.Queue;
+using Farm.Modules.Devices.Controllers;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
 
 namespace Farm.Web.Api.Tests.Controllers;
 
@@ -137,6 +143,82 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         camera.IsLocationDerived.Should().BeFalse();
         camera.LocationId.Should().Be(location.Id);
         camera.EffectiveLocationName.Should().Be("Room");
+    }
+
+    [Theory]
+    [InlineData("update", "restricted")]
+    [InlineData("toggle", "restricted")]
+    [InlineData("delete", "restricted")]
+    [InlineData("link", "restricted")]
+    [InlineData("update", "shared")]
+    [InlineData("update", "standalone")]
+    public async Task CameraWrite_VisiblePrinterUnlinkedAfterAccessCheck_UsesCurrentVisibility(string operation, string remaining)
+    {
+        Printer visible = await CreatePrinterAsync("Visible");
+        Printer hidden = await CreatePrinterAsync("Restricted");
+        Printer otherVisible = await CreatePrinterAsync("Other visible");
+        List<Guid> kept = remaining switch
+        {
+            "restricted" => [hidden.Id],
+            "shared" => [hidden.Id, otherVisible.Id],
+            "standalone" => [],
+            _ => throw new ArgumentOutOfRangeException(nameof(remaining))
+        };
+        CameraDto camera = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = "Shared",
+            StreamUrl = "http://example.com/stream",
+            PrinterIds = [visible.Id, .. kept]
+        });
+        var access = new Mock<IQueueResourceAuthorizationService>();
+        access.Setup(a => a.CanAccessPrinterAsync(It.IsAny<ClaimsPrincipal>(), visible.Id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        bool unlinked = false;
+        access.Setup(a => a.FilterAccessiblePrinterIdsAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<IReadOnlyCollection<Guid>>(),
+                PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .Returns<ClaimsPrincipal, IReadOnlyCollection<Guid>, PrinterGroupAccessLevel, CancellationToken>(async (_, ids, _, ct) =>
+            {
+                if (!unlinked)
+                {
+                    // Commit through a second context after the controller read, before the gated write.
+                    await using AsyncServiceScope other = _factory.Services.CreateAsyncScope();
+                    ICameraService writer = other.ServiceProvider.GetRequiredService<ICameraService>();
+                    unlinked = await writer.UnlinkFromPrinterAsync(camera.Id, visible.Id, ct) == CameraPrinterRemovalResult.Unlinked;
+                }
+
+                return ids.Where(id => id == visible.Id || id == otherVisible.Id).ToHashSet();
+            });
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        CamerasController controller = ActivatorUtilities.CreateInstance<CamerasController>(scope.ServiceProvider, access.Object);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        CancellationToken ct = CancellationToken.None;
+
+        IActionResult? result = operation switch
+        {
+            "update" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { Name = "Changed" }, ct)).Result,
+            "toggle" => (await controller.ToggleCameraAsync(camera.Id, new ToggleCameraDto { IsEnabled = false }, ct)).Result,
+            "delete" => await controller.DeleteCameraAsync(camera.Id, ct),
+            "link" => (await controller.LinkCameraToPrinterAsync(camera.Id, visible.Id, null, ct)).Result,
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        };
+
+        unlinked.Should().BeTrue();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Camera? persisted = await db.Cameras.AsNoTracking().Include(c => c.PrinterLinks).SingleOrDefaultAsync(c => c.Id == camera.Id);
+        persisted.Should().NotBeNull();
+        persisted!.IsEnabled.Should().BeTrue();
+        persisted.PrinterLinks.Select(l => l.PrinterId).Should().BeEquivalentTo(kept);
+        if (remaining == "restricted")
+        {
+            persisted.Name.Should().Be("Shared");
+            result.Should().BeOfType<NotFoundObjectResult>();
+        }
+        else
+        {
+            persisted.Name.Should().Be("Changed");
+            CameraDto response = result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CameraDto>().Which;
+            response.PrinterIds.Should().Equal(kept.Where(id => id != hidden.Id));
+        }
     }
 
     [Fact]

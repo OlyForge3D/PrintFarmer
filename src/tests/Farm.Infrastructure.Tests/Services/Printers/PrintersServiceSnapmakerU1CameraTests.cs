@@ -16,7 +16,7 @@ namespace Farm.Infrastructure.Tests.Services.Printers;
 public class PrintersServiceSnapmakerU1CameraTests
 {
     [Fact]
-    public async Task SyncBuddyCameraAsync_WhenRelayRemovalFails_LogsWarningAndRemovesCamera()
+    public async Task SaveWithBuddyCameraAsync_WhenRelayRemovalFails_LogsWarningAndRemovesCamera()
     {
         Printer printer = CreatePrinter("Prusa", "Buddy");
         Camera camera = new() { Id = Guid.NewGuid(), Name = "Buddy", Source = CameraSource.PrusaLink, StreamUrl = "rtsp://camera.example/live" };
@@ -28,7 +28,7 @@ public class PrintersServiceSnapmakerU1CameraTests
         PrintersService service = await CreateServiceAsync(
             db, printer, [], CreateDetectionClient((null, null)).Object, relay: relay.Object, logger: logger.Object);
 
-        await service.SyncBuddyCameraAsync(printer, "", CancellationToken.None);
+        await service.SaveWithBuddyCameraAsync(printer, "", CancellationToken.None);
 
         relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
         printer.BuddyCameraIp.Should().BeNull();
