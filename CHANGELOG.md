@@ -2,9 +2,8 @@
 
 ### Fixed
 
-- PrusaLink no longer sends a delayed print after storage discovery times
-  out. A stalled upload-and-start now uses the configured upload timeout
-  and retains the claim for reconciliation (#4143).
+- Prevent a disconnected Moonraker emulator subscriber from causing an HTTP
+  500 during scenario changes and resets (#4153).
 
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without
@@ -33,6 +32,10 @@
 
 - Keep steady Moonraker heaters current in printer gauges and Focus history
   while the live subscription advances. Replayed readings still age out (#4063).
+
+- PrusaLink no longer sends a delayed print after storage discovery times
+  out. A stalled upload-and-start now uses the configured upload timeout
+  and retains the claim for reconciliation (#4143).
 
 - Let signed-in users operate visible printers without print-start or Submit
   privileges. Read-only API keys, saved settings and print dispatch keep their
