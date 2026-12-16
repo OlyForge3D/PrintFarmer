@@ -37,6 +37,7 @@ export interface HistoryStats {
  */
 export default function QueueHistoryTab({
   beginRerunReview,
+  isRerunInFlight,
   onRerun,
   onViewDetails,
   dateFrom,
@@ -280,8 +281,13 @@ export default function QueueHistoryTab({
    */
   const handleRerunConfirm = async () => {
     // Suppress only a repeat confirmation for a job whose rerun is already in
-    // flight; a different job submits on its own first confirmation.
-    if (!rerunTarget || rerunsInFlight.current.has(rerunTarget.id)) return;
+    // flight, including one submitted before History remounted; a different
+    // job submits on its own first confirmation.
+    if (
+      !rerunTarget ||
+      rerunsInFlight.current.has(rerunTarget.id) ||
+      isRerunInFlight?.(rerunTarget.id)
+    ) return;
     const submitted = rerunTarget;
     rerunsInFlight.current.add(submitted.id);
 

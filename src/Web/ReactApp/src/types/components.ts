@@ -85,6 +85,8 @@ export interface ModelFiltersBarProps {
 export interface QueueHistoryTabProps {
   /** Returns a mark taken when the operator selects a job to rerun; it is passed back to onRerun. */
   beginRerunReview?: () => number;
+  /** Reports a rerun still in flight for a job, including one submitted before History remounted. */
+  isRerunInFlight?: (jobId: string) => boolean;
   onRerun?: (jobId: string, reviewedRowVersion: string | null, reviewMark?: number) => Promise<void>;
   onViewDetails?: (jobId: string) => void;
   dateFrom: Date | null;

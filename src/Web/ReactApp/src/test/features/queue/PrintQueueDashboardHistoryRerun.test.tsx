@@ -183,6 +183,31 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
   });
 
+  it('keeps suppressing a pending rerun of the same job after History remounts', async () => {
+    let finishA!: () => void;
+    rerunPrintQueueJob.mockReturnValueOnce(new Promise<void>((resolve) => { finishA = resolve; }));
+    renderHistory('table');
+    fireEvent.click(await rerunButton('table'));
+    fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Print Queue' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Rerun Benchy' })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('tab', { name: 'History' }));
+    fireEvent.click(await rerunButton('table'));
+    fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+
+    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(screen.getByRole('dialog', { name: 'Rerun Print Job' })).toBeInTheDocument();
+
+    await act(async () => finishA());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
+    });
+
+    expect(rerunPrintQueueJob.mock.calls).toEqual([['job-1', 'hist-rv-1'], ['job-1', 'hist-rv-1']]);
+  });
+
   it('submits a different job on its first confirmation while an earlier rerun is in flight', async () => {
     getAnalyticsQueueHistory.mockResolvedValue(historyPage('hist-rv-1', [{
       id: 'job-2', rowVersion: 'hist-rv-b', jobName: 'Gear', printerName: 'Voron', status: 'Completed',

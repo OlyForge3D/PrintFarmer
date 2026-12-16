@@ -783,13 +783,19 @@ export function PrintQueueDashboardPage() {
   }, []);
 
   const beginRerunReview = useCallback(() => rerunFailureSeq.current, []);
+  // History unmounts when another tab is shown, so the page keeps the per-job
+  // in-flight guard until each rerun request settles.
+  const rerunsInFlight = useRef(new Set<string>());
+  const isRerunInFlight = useCallback((jobId: string) => rerunsInFlight.current.has(jobId), []);
 
   const handleRerunJob = async (
     jobId: string,
     reviewedRowVersion: string | null,
     reviewMark?: number
   ) => {
+    if (rerunsInFlight.current.has(jobId)) return;
     if (!confirmRefreshedIntent([jobId], "rerun")) return;
+    rerunsInFlight.current.add(jobId);
     // Failures recorded after the operator opened this rerun's dialog may have
     // been hidden behind it, so they stay visible after this rerun succeeds.
     const failuresBeforeReview = reviewMark ?? rerunFailureSeq.current;
@@ -824,6 +830,8 @@ export function PrintQueueDashboardPage() {
         [jobId],
         "Failed to rerun job"
       );
+    } finally {
+      rerunsInFlight.current.delete(jobId);
     }
   };
 
@@ -1034,6 +1042,7 @@ export function PrintQueueDashboardPage() {
           <Tabs.Panel id="history">
             <QueueHistoryTab
               beginRerunReview={beginRerunReview}
+              isRerunInFlight={isRerunInFlight}
               onRerun={handleRerunJob}
               onViewDetails={(jobId) => {
                 setSelectedJobId(jobId);
