@@ -43,6 +43,36 @@ public class OctoPrintClientTests
     }
 
     [Fact]
+    public async Task GetPrinterStatusAsync_BreakerTimeout_CountsAsPrinterFailure()
+    {
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Name = "OctoPrint",
+            ServerUrl = "http://octo",
+            Backend = (int)PrinterBackend.OctoPrint,
+        };
+        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
+        CircuitBreaker breaker = breakers.GetCircuitBreaker($"octoprint-{printer.Id}", timeout: TimeSpan.FromMilliseconds(100));
+        var client = new Mock<IOctoPrintClient>();
+        client.Setup(c => c.GetPrinterStateAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
+            .Returns(async Task<OctoPrintPrinterState?> (string _, PrinterCredential? _, CancellationToken token) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return new OctoPrintPrinterState();
+            });
+        var status = new OctoPrintStatusClient(client.Object, breakers,
+            new ManagedSpoolProviderHelper(Mock.Of<Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache>(),
+                NullLogger<ManagedSpoolProviderHelper>.Instance), NullLogger<OctoPrintStatusClient>.Instance);
+
+        PrinterStatusDto result = await status.GetPrinterStatusAsync(printer, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        result.IsOnline.Should().BeFalse();
+        breaker.FailureCount.Should().Be(1);
+    }
+
+    [Fact]
     public async Task GetPrinterStateAsync_ParsesStateAndTemps()
     {
         (OctoPrintClient? client, _, List<HttpRequestMessage>? _) = CreateClient(req =>
