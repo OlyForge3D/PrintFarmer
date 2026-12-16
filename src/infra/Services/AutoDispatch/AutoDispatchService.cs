@@ -1356,29 +1356,13 @@ public class AutoDispatchService(
         return ToBedClearStatus(printerId, confirmation, dispatchInitiated: false);
     }
 
-    private async Task<BedClearEvaluation?> FindCurrentBedClearAsync(Guid printerId, CancellationToken ct)
+    private Task<BedClearEvaluation?> FindCurrentBedClearAsync(Guid printerId, CancellationToken ct)
     {
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         PrinterStatusSnapshot? snapshot = statusReader?.GetStatusSnapshot(printerId);
-        if (!IsFreshCompleteSnapshot(snapshot, now))
-        {
-            return null;
-        }
-
-        BedClearEvaluation? confirmation = await PrinterBedClearConfirmation.FindValidAsync(db, printerId, snapshot, now, ct);
-
-        // Accepted recovery explicitly resets the bed gate. A finished intermediate copy
-        // returns to Queued, so the latest terminal job alone cannot detect that reset.
-        if (confirmation is not null && await db.DispatchRecoveryJournalEntries.AnyAsync(
-            entry => entry.PrinterId == printerId &&
-                     entry.Transition == DispatchRecoveryService.TransitionAccepted &&
-                     entry.ServerRecordedAtUtc >= confirmation.AcknowledgedAtUtc,
-            ct))
-        {
-            return null;
-        }
-
-        return confirmation;
+        return IsFreshCompleteSnapshot(snapshot, now)
+            ? PrinterBedClearConfirmation.FindValidAsync(db, printerId, snapshot, now, ct)
+            : Task.FromResult<BedClearEvaluation?>(null);
     }
 
     private static bool IsFreshCompleteSnapshot(PrinterStatusSnapshot? snapshot, DateTime utcNow)
