@@ -267,29 +267,32 @@ jobs:
                   raise SystemExit(f"{side}: invalid native status, stream or first-attempt inventory")
 
               if baseline:
-                  titles = []
+                  # The pinned fixture attaches at line 784, then checks these five facts.
+                  assertions = {
+                      785: ("XCTAssertEqual failed", "Mark Printer Ready?", "Action Failed"),
+                      786: ("XCTAssertEqual failed", "Clear the bed and confirm", "This printer has an active job."),
+                      787: ("XCTAssertEqual failed", "Mark Ready", "Cancel", "OK"),
+                      788: ("XCTAssertFalse failed",),
+                      789: ("XCTAssertNil failed", "AutoDispatchStatus"),
+                  }
+                  missing = {(test, line) for test in expected for line in assertions}
                   for line in stream.read_text().splitlines():
                       event = json.loads(line)
                       if event["name"]["_value"] != "issueEmitted":
                           continue
                       issue = event["structuredPayload"]["issue"]
                       test = "/".join(issue["testCaseName"]["_value"].split(".")[-2:])
+                      location = issue["documentLocationInCreatingWorkspace"]["url"]["_value"]
+                      site = re.search(r"/PrinterDetailPanelsTests\.swift#.*\bStartingLineNumber=(\d+)\b", location)
+                      if not site or (test, int(site[1])) not in missing:
+                          raise SystemExit("Unexpected, misplaced or duplicate baseline failure")
+                      number = int(site[1])
                       message = issue["message"]["_value"]
-                      if "XCTAssertEqual failed" in message and "Mark Printer Ready?" in message and "Action Failed" in message:
-                          titles.append(test)
-                      elif "XCTAssertFalse failed" in message:
-                          # Only showNFCReadyConfirmation may fail, not the later readyBlocksStart assertion.
-                          location = issue["documentLocationInCreatingWorkspace"]["url"]["_value"]
-                          if not re.search(r"PrinterDetailPanelsTests\.swift#.*\bStartingLineNumber=788\b", location):
-                              raise SystemExit("Unexpected baseline state assertion")
-                      elif not any(all(token in message for token in tokens) for tokens in (
-                          ("XCTAssertEqual failed", "Clear the bed and confirm", "This printer has an active job."),
-                          ("XCTAssertEqual failed", "Mark Ready", "Cancel", "OK"),
-                          ("XCTAssertNil failed", "AutoDispatchStatus"),
-                      )):
-                          raise SystemExit("Unexpected baseline failure; inspect the raw events")
-                  if sorted(titles) != sorted(expected):
-                      raise SystemExit("Missing explicit wrong-title failure for a baseline method")
+                      if not all(token in message for token in assertions[number]):
+                          raise SystemExit(f"Unexpected baseline assertion at line {number}")
+                      missing.remove((test, number))
+                  if missing:
+                      raise SystemExit("Incomplete baseline assertion inventory")
 
               folder = out / "attachments"
               images = {}
@@ -300,6 +303,9 @@ jobs:
                       if not match:
                           continue
                       state = match[1]
+                      test = f"PrinterDetailPanelsTests/testDelayedReadyLinkWhile{state}()"
+                      if test not in expected or group["testIdentifier"] not in (test, "PrintFarmerTests/" + test):
+                          raise SystemExit(f"{side}: capture does not belong to {test}")
                       image = folder / item["exportedFileName"]
                       if (state in images or item["isAssociatedWithFailure"] is not False or image.parent != folder
                               or not image.is_file() or image.is_symlink() or image in images.values()):
