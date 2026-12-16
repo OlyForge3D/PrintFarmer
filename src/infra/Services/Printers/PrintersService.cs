@@ -6883,7 +6883,10 @@ public class PrintersService(
             printer.BuddyCameraIp = null;
             if (existing != null)
             {
-                await _go2RtcService.RemoveStreamAsync(existing.Id, ct);
+                if (!await _go2RtcService.RemoveStreamAsync(existing.Id, ct))
+                {
+                    _logger.LogWarning("[BuddyCamera] go2rtc did not confirm removal of camera {CameraId}; its source may remain registered until go2rtc restarts", existing.Id);
+                }
 
                 // Pre-delete snapshot files and DB rows before removing the camera entity.
                 // Camera→CameraSnapshot FK is Restrict, so SaveChanges would throw
@@ -6898,12 +6901,12 @@ public class PrintersService(
             return;
         }
 
-        string rtspUrl = $"rtsp://{FormatRtspHost(trimmedIp)}:554/live/";
+        string rtspUrl = BuildBuddyRtspUrl(trimmedIp);
         printer.BuddyCameraIp = trimmedIp;
 
         if (existing != null)
         {
-            // Update existing camera's stream URL if IP changed
+            // Update stale URLs as well as changed hosts.
             if (existing.StreamUrl != rtspUrl)
             {
                 existing.StreamUrl = rtspUrl;
@@ -6917,6 +6920,11 @@ public class PrintersService(
                 if (snapshotUrl != null)
                 {
                     existing.SnapshotUrl = snapshotUrl;
+                }
+                else if (Farm.Infrastructure.Services.Cameras.Go2RtcService.IsRelaySnapshotUrl(existing.SnapshotUrl, existing.Id))
+                {
+                    // The relay may still serve the previous host under this name; do not preview it as the new camera.
+                    existing.SnapshotUrl = null;
                 }
 
                 _logger.LogInformation("[BuddyCamera] Updated Buddy camera {CameraId} stream URL to {RtspUrl}", existing.Id, LogSanitizer.Sanitize(rtspUrl));
@@ -6974,6 +6982,12 @@ public class PrintersService(
             ? (camera.StreamUrl, camera.SnapshotUrl)
             : (null, null);
     }
+
+    /// <summary>
+    /// Builds the Buddy camera stream URL. The path is exactly <c>/live</c>: the firmware serves
+    /// the stream there and does not answer <c>/live/</c>.
+    /// </summary>
+    internal static string BuildBuddyRtspUrl(string host) => $"rtsp://{FormatRtspHost(host)}:554/live";
 
     /// <summary>
     /// Formats a host string for use in an RTSP URL, bracketing bare IPv6 addresses

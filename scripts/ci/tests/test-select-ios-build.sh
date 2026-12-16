@@ -197,6 +197,9 @@ case_ios_support_paths_run_build() {
   local out="$1" repo base_sha path
   for path in \
       ".github/workflows/ios-pr-ci.yml" \
+      ".github/workflows/ci.yml" \
+      ".github/workflows/testflight-beta.yml" \
+      "scripts/ci/tests/test-ios-distribution-workflows.mjs" \
       "scripts/ci/resolve-ios-simulator.sh" \
       "scripts/ci/test-resolve-ios-simulator.sh" \
       "scripts/ci/select-ios-build.sh" \
@@ -229,6 +232,8 @@ case_lookalike_paths_do_not_run_build() {
       "mobile/docs/distill/PLAN.md" \
       "mobile/docs/distill/mockups.html" \
       "mobile/README.md" \
+      ".github/workflows/testflight-beta.yml.disabled" \
+      "scripts/ci/tests/test-ios-distribution-workflows.mjs.backup" \
       "fixtures/wire-contracts/README.md" \
       "fixtures/wire-contracts/manifest.json.lock" \
       "fixtures/other/api/inventory/parts.populated.json" \

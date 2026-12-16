@@ -73,8 +73,16 @@ public static class TelemetryStartup
                     // RequestUri, so a DelegatingHandler can't scrub it — the OWNER
                     // of that tag is the runtime's primary handler, below every
                     // DelegatingHandler. We must redact on the span itself.
-                    options.EnrichWithHttpRequestMessage = EnrichApnsHttpRequest;
-                    options.EnrichWithHttpResponseMessage = EnrichApnsHttpResponse;
+                    options.EnrichWithHttpRequestMessage = (activity, request) =>
+                    {
+                        EnrichApnsHttpRequest(activity, request);
+                        RedactGo2RtcActivity(activity, request.RequestUri);
+                    };
+                    options.EnrichWithHttpResponseMessage = (activity, response) =>
+                    {
+                        EnrichApnsHttpResponse(activity, response);
+                        RedactGo2RtcActivity(activity, response.RequestMessage?.RequestUri);
+                    };
                 })
                 .AddEntityFrameworkCoreInstrumentation(options =>
                 {
@@ -218,6 +226,27 @@ public static class TelemetryStartup
 
         // APNs does not use query strings. Remove both current and legacy OTel
         // query tags rather than retaining attacker-controlled/token-bearing data.
+        _ = activity.SetTag("url.query", null);
+        _ = activity.SetTag("http.request.query", null);
+    }
+
+    /// <summary>
+    /// go2rtc stream registration carries the camera source URL, credentials included, in the
+    /// <c>src</c> query parameter. Strip the query from the span so it never reaches a trace backend.
+    /// </summary>
+    internal static void RedactGo2RtcActivity(
+        System.Diagnostics.Activity activity,
+        System.Uri? uri)
+    {
+        ArgumentNullException.ThrowIfNull(activity);
+        if (uri is null || !uri.AbsolutePath.EndsWith("/api/streams", StringComparison.OrdinalIgnoreCase) || uri.Query.Length == 0)
+        {
+            return;
+        }
+
+        string redactedFull = uri.GetLeftPart(System.UriPartial.Path);
+        _ = activity.SetTag("url.full", redactedFull);
+        _ = activity.SetTag("http.url", redactedFull);
         _ = activity.SetTag("url.query", null);
         _ = activity.SetTag("http.request.query", null);
     }

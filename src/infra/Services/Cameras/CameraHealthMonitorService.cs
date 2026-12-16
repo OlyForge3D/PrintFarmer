@@ -4,6 +4,7 @@ using System.Text;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Logging;
+using Farm.Infrastructure.Normalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -166,7 +167,7 @@ public sealed class CameraHealthMonitorService(
         {
             _logger.LogWarning(
                 "Camera {CameraId} ({CameraName}) has an unsafe URL, skipping probe: {Url}",
-                camera.Id, camera.Name, probeUrl);
+                camera.Id, camera.Name, LogSanitizer.Sanitize(UrlCredentialRedactor.Redact(probeUrl)));
             camera.HealthStatus = CameraHealthStatus.Unhealthy;
             camera.LastHealthCheck = DateTime.UtcNow;
             camera.HealthMessage = "URL blocked by safety validation";
