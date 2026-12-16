@@ -24,6 +24,7 @@
     <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
     <PackageReference Include="CsvHelper" Version="34.1.0" />
     <PackageReference Include="Fido2" Version="4.3.3" />
+    <PackageReference Include="System.Formats.Cbor" Version="10.0.16" />
     <PackageReference Include="Microsoft.AspNetCore.DataProtection.Extensions" Version="10.0.15" />
     <PackageReference Include="Microsoft.AspNetCore.Authorization" Version="10.0.15" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15" />
@@ -42,4 +43,11 @@
     <!-- Note: Newtonsoft.Json, WebSocket packages, and Refit are globally overridden in Directory.Build.props -->
   </ItemGroup>
 
+  <!-- ASP.NET Core supplies CBOR here, but pruning the pin prevents it from
+       flowing to Fido2 consumers without a direct framework reference (#4110). -->
+  <Target Name="KeepFido2CborReference" AfterTargets="AddPrunePackageReferences">
+    <ItemGroup>
+      <PrunePackageReference Remove="System.Formats.Cbor" />
+    </ItemGroup>
+  </Target>
 </Project>
