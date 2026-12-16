@@ -64,7 +64,7 @@ final class SpoolInventoryViewModel {
     private let logger = Logger(subsystem: "com.printfarmer.ios", category: "SpoolInventory")
     @ObservationIgnored private var spoolService: (any SpoolServiceProtocol)?
     @ObservationIgnored private var loadGeneration = 0
-    @ObservationIgnored private var loadingScanTarget = false
+    @ObservationIgnored private var loadingHighlightTarget = false
     @ObservationIgnored private var printerService: (any PrinterServiceProtocol)?
     @ObservationIgnored private var nfcScanner: (any SpoolScannerProtocol)?
     @ObservationIgnored weak var inventoryRouter: AppRouter?
@@ -168,7 +168,7 @@ final class SpoolInventoryViewModel {
         searchText = ""
     }
 
-    func loadSpools(revealing spoolId: Int? = nil, forScan: Bool = false, isCurrent: () -> Bool = { true }) async {
+    func loadSpools(revealing spoolId: Int? = nil, isCurrent: () -> Bool = { true }) async {
         guard let spoolService else {
             errorMessage = "Spool service not available"
             return
@@ -180,29 +180,27 @@ final class SpoolInventoryViewModel {
             generation == loadGeneration && !Task.isCancelled && isCurrent()
         }
         isLoading = true
-        loadingScanTarget = forScan
+        loadingHighlightTarget = spoolId != nil
         errorMessage = nil
         if spoolId != nil { scanError = nil }
         defer {
             if generation == loadGeneration {
                 isLoading = false
-                loadingScanTarget = false
+                loadingHighlightTarget = false
             }
         }
 
-        // A newer cached scan can retire this lookup at either suspension.
-        // Keep the last complete inventory and assignments together until then.
-        var scanPage: [SpoolmanSpool]?
+        // Both links and scans can be superseded while awaiting assignments.
+        // Keep the last complete inventory visible until the target is current.
+        var targetPage: [SpoolmanSpool]?
         do {
             let result = try await spoolService.listSpools(limit: 200, offset: 0)
             guard canPublish() else { return }
-            if forScan { scanPage = result.items } else { spools = result.items }
+            if spoolId != nil { targetPage = result.items } else { spools = result.items }
             if let spoolId, !result.items.contains(where: { $0.id == spoolId }), result.totalCount > result.items.count {
                 let target = try await spoolService.spool(id: spoolId)
                 guard canPublish() else { return }
-                if let target {
-                    if forScan { scanPage?.append(target) } else { spools.append(target) }
-                }
+                if let target { targetPage?.append(target) }
             }
         } catch {
             guard canPublish() else { return }
@@ -212,7 +210,7 @@ final class SpoolInventoryViewModel {
         }
 
         if let printerService {
-            if !forScan { printerAssignmentsLoaded = false }
+            if spoolId == nil { printerAssignmentsLoaded = false }
             do {
                 let printers = try await printerService.list()
                 guard canPublish() else { return }
@@ -235,7 +233,7 @@ final class SpoolInventoryViewModel {
             printerAssignmentsLoaded = false
         }
 
-        if let scanPage { spools = scanPage }
+        if let targetPage { spools = targetPage }
         guard let spoolId, errorMessage == nil else { return }
         revealSpool(spoolId)
     }
@@ -256,17 +254,19 @@ final class SpoolInventoryViewModel {
 
     @discardableResult
     func handleNFCScan() -> Task<Void, Never>? {
+        guard isInventoryVisible else { return nil }
         guard let nfcScanner, nfcScanner.isAvailable else {
             scanError = "NFC scanning is not available on this device."
             return nil
         }
 
         scanGeneration &+= 1
-        // Retire only the superseded scan's lookup. A normal inventory refresh
-        // still owns its read and will drain the newest result on completion.
-        if loadingScanTarget {
+        // An explicit scan replaces an older link, including its pending retry.
+        // A plain refresh still owns its read and drains the result on completion.
+        inventoryRouter?.pendingSpoolHighlightId = nil
+        if loadingHighlightTarget {
             loadGeneration &+= 1
-            loadingScanTarget = false
+            loadingHighlightTarget = false
             isLoading = false
         }
         let generation = scanGeneration
@@ -292,11 +292,14 @@ final class SpoolInventoryViewModel {
         }
     }
 
-    private var canPresentScan: Bool {
+    private var isInventoryVisible: Bool {
         guard isViewActive else { return false }
         guard let router = inventoryRouter else { return true }
-        return router.selectedTab == .filament && !router.hasDeferredRoute
-            && !router.isScanFlowDismissing && router.pendingSpoolHighlightId == nil
+        return router.selectedTab == .filament && !router.hasDeferredRoute && !router.isScanFlowDismissing
+    }
+
+    private var canPresentScan: Bool {
+        isInventoryVisible && inventoryRouter?.pendingSpoolHighlightId == nil
     }
 
     // A retained tab can finish the lookup offscreen. Keep the resolved result,
@@ -312,7 +315,7 @@ final class SpoolInventoryViewModel {
         case .spool(let id):
             if findSpool(byId: id) == nil {
                 let generation = scanGeneration
-                await loadSpools(revealing: id, forScan: true) {
+                await loadSpools(revealing: id) {
                     self.canPresentScan && self.scanGeneration == generation
                         && self.pendingScan != nil && pendingScan.epoch == self.inventoryRouter?.navigationEpoch
                 }

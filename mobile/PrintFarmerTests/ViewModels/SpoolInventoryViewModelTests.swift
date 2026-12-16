@@ -777,6 +777,14 @@ final class SpoolInventoryViewModelTests: XCTestCase {
     }
 
     func testNewScanDoesNotWaitForSupersededMissingSpoolLookup() async throws {
+        try await checkScanSupersedesLookup(routed: false)
+    }
+
+    func testNewScanSupersedesSuspendedSpoolRoute() async throws {
+        try await checkScanSupersedesLookup(routed: true)
+    }
+
+    private func checkScanSupersedesLookup(routed: Bool) async throws {
         for stage in ["spools", "printers"] {
             let router = AppRouter()
             router.selectedTab = .filament
@@ -805,8 +813,14 @@ final class SpoolInventoryViewModelTests: XCTestCase {
                 if stage == "printers" { await lookup.arriveAndWait() }
                 return []
             }
-            scanner.scanResultToReturn = .spoolId(1)
-            let first = try XCTUnwrap(model.handleNFCScan())
+            let first: Task<Void, Never>
+            if routed {
+                router.navigate(to: .spoolDetail(id: 1), capabilities: .defaults)
+                first = Task { await SpoolInventoryView.reloadInventory(viewModel: model, router: router) }
+            } else {
+                scanner.scanResultToReturn = .spoolId(1)
+                first = try XCTUnwrap(model.handleNFCScan())
+            }
             await lookup.waitUntilArrived()
             scanner.scanResultToReturn = .spoolId(current.id)
             let second = try XCTUnwrap(model.handleNFCScan())
@@ -817,6 +831,7 @@ final class SpoolInventoryViewModelTests: XCTestCase {
             }
             await fulfillment(of: [completed], timeout: 5)
             @MainActor func checkCurrent() {
+                XCTAssertNil(router.pendingSpoolHighlightId, stage)
                 XCTAssertFalse(model.isScanning, stage)
                 XCTAssertFalse(model.isLoading, stage)
                 XCTAssertNil(model.scanError, stage)
@@ -832,9 +847,48 @@ final class SpoolInventoryViewModelTests: XCTestCase {
             await first.value
             await second.value
             checkCurrent()
-            XCTAssertEqual(scanner.scanCallCount, 2)
+            XCTAssertEqual(scanner.scanCallCount, routed ? 1 : 2)
             XCTAssertEqual(service.listSpoolsCallHistory.count, 2)
         }
+    }
+
+    func testNewScanReplacesFailedSpoolRouteButYieldsToNextLink() async throws {
+        let router = AppRouter()
+        let routed = makeSpool(id: 1, material: "PLA")
+        let cached = makeSpool(id: 2, material: "PETG")
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [cached], totalCount: 1)
+        router.selectedTab = .filament
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        router.navigate(to: .spoolDetail(id: routed.id), capabilities: .defaults)
+        mockService.errorToThrow = NetworkError.timeout
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNotNil(viewModel.scanError)
+        XCTAssertEqual(router.pendingSpoolHighlightId, routed.id)
+        viewModel.scanError = nil
+        mockService.errorToThrow = nil
+
+        let expiry = AsyncBarrier()
+        defer { viewModel.clearHighlight(); expiry.close() }
+        viewModel._highlightExpirySleepOverride = { _, _ in await expiry.arriveAndWait() }
+        mockScanner.scanResultToReturn = .spoolId(cached.id)
+        let scan = try XCTUnwrap(viewModel.handleNFCScan())
+        await scan.value
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, cached.id)
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [routed, cached], totalCount: 2)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(viewModel.highlightedSpoolId, cached.id)
+        XCTAssertEqual(viewModel.highlightGeneration, 1)
+
+        router.navigate(to: .spoolDetail(id: routed.id), capabilities: .defaults)
+        router.selectedTab = .queue
+        XCTAssertNil(viewModel.handleNFCScan())
+        XCTAssertEqual(router.pendingSpoolHighlightId, routed.id)
+        router.selectedTab = .filament
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, routed.id)
+        XCTAssertEqual(viewModel.highlightGeneration, 2)
     }
 
     func testHiddenNFCMatchWaitsForVisibleInventoryAndYieldsToNewerRoutes() async throws {
