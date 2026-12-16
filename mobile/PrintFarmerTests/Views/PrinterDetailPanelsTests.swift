@@ -737,6 +737,67 @@ final class PrinterDetailPanelsTests: XCTestCase {
         add(attachment)
     }
 
+    func testDelayedReadyLinkWhileStarting() async throws {
+        try await checkOccupiedReadyLink(.starting)
+    }
+
+    func testDelayedReadyLinkWhilePrinting() async throws {
+        try await checkOccupiedReadyLink(.printing)
+    }
+
+    func testDelayedReadyLinkWhilePaused() async throws {
+        try await checkOccupiedReadyLink(.paused)
+    }
+
+    private func checkOccupiedReadyLink(_ state: PrintJobStatus) async throws {
+        let fixture = try detailHostFixture(printerState: state.rawValue.lowercased())
+        await fixture.services.awaitActiveServerSettled()
+        let printerID = fixture.printer.id
+        let statusPath = "/api/auto-dispatch/\(printerID)/status"
+        let occupied = AutoDispatchStatus(
+            printerId: printerID, enabled: true, currentJobName: "Bracket", queueDepth: 0,
+            state: state.rawValue, dispatchStateETag: "occupied"
+        )
+        let response = try JSONEncoder().encode(occupied)
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        fixture.api.asyncRequestHandler = { request in
+            if request.url?.path == statusPath, request.httpMethod == "GET" {
+                return (TestData.httpResponse(url: request.url, statusCode: 200), response)
+            }
+            return try await existing(request)
+        }
+        let router = AppRouter()
+        let url = try XCTUnwrap(URL(string: "printfarmer://printer/\(printerID)/ready"))
+        router.navigate(to: try XCTUnwrap(DeepLinkHandler.parse(url: url)), capabilities: .defaults)
+        XCTAssertEqual(router.pendingNFCReadyPrinterId, printerID)
+        let detail = PrinterDetailViewModel(printerId: printerID)
+        let controller = DetailHostingController(rootView: try host(
+            PrinterDetailView(viewModel: detail), services: fixture.services, registry: fixture.registry, router: router
+        ))
+        let (window, restore) = try showRouteState(controller)
+        defer { restore() }
+        try await waitForHost("Ready response shown on printer detail", in: controller.view) {
+            !router.printersPath.isEmpty && controller.presentedViewController?.view.window === window
+                && controller.presentedViewController?.isBeingPresented == false
+        }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        attachRouteState(window, name: "Ready-occupied-\(state.rawValue)")
+        XCTAssertEqual(alert.title, "Action Failed")
+        XCTAssertEqual(alert.message, "This printer has an active job. Wait until it ends before marking the printer ready.")
+        XCTAssertEqual(alert.actions.compactMap(\.title), ["OK"])
+        XCTAssertFalse(detail.showNFCReadyConfirmation)
+        XCTAssertNil(detail.reviewedReadyStatus)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertEqual(router.selectedTab, .farm)
+        XCTAssertEqual(detail.printer?.id, printerID)
+        XCTAssertEqual(detail.printer?.state?.lowercased(), state.rawValue.lowercased())
+        XCTAssertFalse(detail.readyBlocksStart)
+        XCTAssertTrue(detail.printControls.pendingKinds.isEmpty)
+        let requests = fixture.api.capturedRequests.filter { $0.url?.path.hasPrefix("/api/auto-dispatch/") == true }
+        XCTAssertEqual(requests.map(\.url?.path), [statusPath])
+        XCTAssertEqual(requests.map(\.httpMethod), ["GET"])
+    }
+
     func testUnconfirmedReadyIsParkedWhileItsRetainedTabIsHidden() async throws {
         let fixture = try detailHostFixture()
         await fixture.services.awaitActiveServerSettled()

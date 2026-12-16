@@ -369,6 +369,12 @@ not zero. A printer configured without a heated bed omits the bed reading.
 At accessibility text sizes the readings stack vertically.
 Navigation remains Farm grid → pushed printer detail.
 
+When you open a bed-clear notification or Ready link, PrintFarmer checks
+the printer's current dispatch status. If a job is starting, printing or
+paused, the app explains why you need to wait instead of asking you to
+clear the bed. It sends no Ready command and does not retry automatically.
+Open the link again after the job ends to review the latest status.
+
 After **Mark Ready** from a bed-clear notification or ready link, **Status**
 and **Queue** show when the printer has not yet confirmed the start. PrintFarmer
 checks that job for up to a minute without sending another start. The server

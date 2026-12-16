@@ -304,6 +304,84 @@ final class AutoDispatchViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.dispatchMessage)
     }
 
+    func testOccupiedReadyCannotSubmitAndLaterExplicitReviewCanStageCalibration() async throws {
+        let detail = PrinterDetailViewModel(printerId: testPrinterId)
+        detail.configureAutoDispatch(mockAutoDispatchService)
+        var statuses = ["Starting", "Printing", "Paused"].map {
+            AutoDispatchStatus(printerId: testPrinterId, enabled: true, queueDepth: 0, state: $0, dispatchStateETag: "occupied")
+        }
+        var calibration = AutoDispatchStatus(
+            printerId: testPrinterId, enabled: true, queueDepth: 1, state: "Printing",
+            dispatchStateETag: "occupied", nextJobId: jobID, nextJobETag: "review",
+            nextJobKind: "FilamentCalibration", nextJobPrinterConfigRevision: 5
+        )
+        statuses.append(calibration)
+        for occupied in statuses {
+            mockAutoDispatchService.statusToReturn = occupied
+            mockAutoDispatchService.readyResultToReturn = AutoDispatchReadyResult(
+                status: occupied, nextJob: nil, filamentCheck: nil
+            )
+            let handled = await detail.prepareReadyConfirmation()
+            XCTAssertTrue(handled)
+            XCTAssertTrue(try XCTUnwrap(detail.actionError).contains("active job"))
+            XCTAssertFalse(detail.showNFCReadyConfirmation)
+            XCTAssertNil(detail.reviewedReadyStatus)
+            XCTAssertFalse(detail.readyBlocksStart)
+            await detail.markPrinterReady()
+            XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 0)
+            detail.actionError = nil
+        }
+        calibration.state = "PendingReady"
+        calibration.dispatchStateETag = "eligible"
+        mockAutoDispatchService.statusToReturn = calibration
+        await detail.prepareReadyConfirmation()
+        XCTAssertTrue(detail.showNFCReadyConfirmation)
+        XCTAssertNil(detail.actionError)
+        XCTAssertEqual(detail.reviewedReadyStatus?.dispatchStateETag, "eligible")
+        XCTAssertEqual(detail.reviewedReadyStatus?.nextJobId, jobID)
+        detail.dismissReadyConfirmation()
+        XCTAssertNil(detail.reviewedReadyStatus)
+        XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 0)
+    }
+
+    func testLateOccupiedReadyDoesNotReportAnErrorAfterCancellationOrReplacement() async throws {
+        for replace in [false, true] {
+            let detail = PrinterDetailViewModel(printerId: testPrinterId)
+            let api = MockAPIClient()
+            let started = expectation(description: "In-flight status read")
+            let gate = AsyncBarrier()
+            defer { gate.close() }
+            let data = try JSONEncoder().encode(AutoDispatchStatus(
+                printerId: testPrinterId, enabled: true, queueDepth: 0, state: "Paused"
+            ))
+            api.asyncRequestHandler = { request in
+                started.fulfill()
+                await gate.arriveAndWait()
+                return (TestData.httpResponse(url: request.url, statusCode: 200), data)
+            }
+            detail.configureAutoDispatch(AutoDispatchService(apiClient: api.apiClient))
+            let old = Task { await detail.prepareReadyConfirmation() }
+            await fulfillment(of: [started], timeout: 2)
+            if replace {
+                detail.configureAutoDispatch(mockAutoDispatchService)
+                mockAutoDispatchService.statusToReturn = AutoDispatchStatus(
+                    printerId: testPrinterId, enabled: true, queueDepth: 0, state: "PendingReady"
+                )
+                await detail.prepareReadyConfirmation()
+            } else {
+                old.cancel()
+            }
+            gate.release()
+            let handled = await old.value
+            XCTAssertFalse(handled)
+            XCTAssertNil(detail.actionError)
+            XCTAssertEqual(detail.showNFCReadyConfirmation, replace)
+            XCTAssertEqual(detail.reviewedReadyStatus?.state, replace ? "PendingReady" : nil)
+            XCTAssertEqual(api.capturedRequests.map(\.httpMethod), ["GET"])
+            XCTAssertEqual(mockAutoDispatchService.markReadyCallCount, 0)
+        }
+    }
+
     func testReadyBaselineFromReplacedServiceCannotStageAConfirmation() async throws {
         let jobs = MockJobService()
         let job = try priorFailure()

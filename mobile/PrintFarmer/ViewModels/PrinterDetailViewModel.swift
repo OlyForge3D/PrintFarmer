@@ -252,7 +252,7 @@ final class PrinterDetailViewModel {
     var pendingNFCTagLink: ScannedNFCTag?
     var nfcTagLinkData: ScannedSpoolData?
     var showNFCReadyConfirmation = false
-    var reviewedReadyStatus: AutoDispatchStatus?
+    private(set) var reviewedReadyStatus: AutoDispatchStatus?
     let readyFollowUp = ReadyDispatchFollowUp()
     private var readyBaseline: ReadyDispatchFollowUp.Baseline?
     private var readyRequestID: UUID?
@@ -756,6 +756,14 @@ final class PrinterDetailViewModel {
             )
             guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
             guard status.printerId == printerId else { throw NetworkError.invalidResponse }
+            // The dispatch status projects the occupying job ahead of any stored Ready state.
+            if ["starting", "printing", "paused"].contains(status.state.lowercased()) {
+                setOperationError(
+                    "This printer has an active job. Wait until it ends before marking the printer ready.",
+                    source: .prepareReadyConfirmation
+                )
+                return true
+            }
             let baseline = try await ReadyDispatchFollowUp.baseline(for: status, using: jobService)
             guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
             readyBaseline = baseline

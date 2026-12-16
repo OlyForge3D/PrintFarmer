@@ -23,6 +23,10 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   requeueing a job as cancellation. Accepted Cancel and Abort requests warn
   when a print may still start.
 
+- **Delayed Ready links (#4119)** — If the server reports a job starting,
+  printing or paused, the app now asks you to wait instead of offering
+  to mark the printer ready.
+
 - **Mark Ready (#3945)** — Status and Queue now follow a pending start for
   up to a minute. They show the job's latest failure or explain when the
   outcome is uncertain. Start next job waits for fresh printer and queue
