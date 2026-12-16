@@ -62,7 +62,11 @@ following set:
 
 Repositories are `ghcr.io/olyforge3d/printfarmer-<suffix>`. Builds push by digest
 with BuildKit provenance and SBOMs. Every expected platform and its source/version
-labels are verified; ARM64 runtime smoke checks precede release creation.
+labels are verified. Before producing release manifests, the build runs
+`dotnet --list-runtimes` against each .NET platform digest, including the
+amd64-only worker. Both `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App`
+must have a stable 10.0 patch at or above 10.0.16. The frontend retains its
+ARM64 nginx smoke check.
 
 Only after all builds and the isolated signing job succeed does the publisher create the permanent
 `v<version>` Git tag and a draft GitHub release, upload and check its asset

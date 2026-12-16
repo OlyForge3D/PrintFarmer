@@ -54,9 +54,9 @@ verify the runtime in the deployed image rather than relying on its tag, for
 example with `docker exec <container> dotnet --list-runtimes`. Updating
 a framework-dependent container normally means rebuilding or pulling an updated
 image and replacing the container. `deploy-docker.sh` prefers a locally cached
-`aspnet:<tag>-upgraded` base image when one exists, so rebuild that base as well
-or it keeps the older runtime. Self-contained applications must be rebuilt
-and redeployed.
+`aspnet:<tag>-upgraded` base image but stops deployment if the base fails the
+runtime check. [Rebuild the cached base](DOCKER_DEPLOYMENT.md#net-runtime-preflight)
+before retrying. Self-contained applications must be rebuilt and redeployed.
 
 ### Docker (Automated)
 

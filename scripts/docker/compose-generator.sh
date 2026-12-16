@@ -1456,10 +1456,15 @@ main() {
     # Create output directory if it doesn't exist
     mkdir -p "$OUTPUT_DIR"
     
-    # Generate the configuration
-    copy_dockerfiles "$OUTPUT_DIR"
-    generate_compose "$OUTPUT_DIR"
-    copy_configs "$OUTPUT_DIR"
+    # The deployer needs the Compose model to build and check images before
+    # replacing any files already bind-mounted by the live project.
+    if [[ "${PF_GENERATOR_STAGE:-all}" != configs ]]; then
+        copy_dockerfiles "$OUTPUT_DIR"
+        generate_compose "$OUTPUT_DIR"
+    fi
+    if [[ "${PF_GENERATOR_STAGE:-all}" != compose ]]; then
+        copy_configs "$OUTPUT_DIR"
+    fi
     
     log_success "Successfully generated Docker configuration"
     log_info "Files generated in: $OUTPUT_DIR"

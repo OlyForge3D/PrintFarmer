@@ -104,15 +104,31 @@ export function buildImages(release, source, assets, run = command, rejectImages
   for (const file of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) copyFileSync(join(source, file), join(assets, file));
   const imageDetails = verifyImages(release.version, release.sourceCommit, digests, run);
   const smokeCommands = {
-    api: 'test -f /app/Farm.Web.Api.dll && dotnet --info >/dev/null',
-    'slicer-host': 'test -f /app/Farm.Slicer.Host.dll && test -d /app/plugins/slicer && dotnet --info >/dev/null',
-    frontend: 'nginx -t',
-    'printer-discovery': 'test -f /app/PrinterDiscoveryService.dll && dotnet --info >/dev/null',
-    monolith: 'test -f /app/Farm.Web.Api.dll && test -f /app/wwwroot/index.html && dotnet --info >/dev/null',
+    api: 'test -f /app/Farm.Web.Api.dll',
+    'slicer-host': 'test -f /app/Farm.Slicer.Host.dll && test -d /app/plugins/slicer',
+    'printer-discovery': 'test -f /app/PrinterDiscoveryService.dll',
+    'orcaslicer-worker': 'test -f /app/Farm.OrcaSlicer.Worker.dll',
+    monolith: 'test -f /app/Farm.Web.Api.dll && test -f /app/wwwroot/index.html',
   };
-  for (const [name, smoke] of Object.entries(smokeCommands)) {
-    execute('docker', ['run', '--rm', '--platform', 'linux/arm64', '--entrypoint', '/bin/sh',
-      `${imageRepository(name)}@${digests[name]}`, '-c', smoke]);
+  for (const [name, { platformDigests }] of Object.entries(imageDetails)) {
+    for (const [platform, digest] of Object.entries(platformDigests)) {
+      const reference = `${imageRepository(name)}@${digest}`;
+      const args = ['run', '--rm', '--platform', platform, '--entrypoint', '/bin/sh', reference, '-c'];
+      if (name === 'frontend') {
+        if (platform === 'linux/arm64') execute('docker', [...args, 'nginx -t']);
+        continue;
+      }
+      requireThat(smokeCommands[name], `Missing runtime smoke check for ${name}`);
+      const inventory = run('docker', [...args, `${smokeCommands[name]} && dotnet --list-runtimes`]);
+      for (const framework of ['Microsoft.NETCore.App', 'Microsoft.AspNetCore.App']) {
+        const supported = inventory.split(/\r?\n/).some(line => {
+          const [id, version] = line.trim().split(/\s+/);
+          const patch = /^10\.0\.(0|[1-9]\d*)$/.exec(version);
+          return id === framework && patch && Number(patch[1]) >= 16;
+        });
+        requireThat(supported, `${name} ${platform} (${reference}) requires ${framework} 10.0.16 or a later stable 10.0 patch`);
+      }
+    }
   }
   writeFileSync(join(assets, 'container-images.json'), `${JSON.stringify({
     schema: 1, ...release, managedUpdateEligible: false, images: Object.fromEntries(

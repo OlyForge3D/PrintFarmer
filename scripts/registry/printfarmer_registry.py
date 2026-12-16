@@ -59,6 +59,7 @@ PENDING_ACTIONS = {"update", "rollback"}
 PENDING_PHASES = {"pulling", "copying", "starting", "health", "failed-copying", "failed-starting", "failed-health"}
 ORCA_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 PROFILE_COPY_LABEL = "org.printfarmer.profile-copy.source"
+RUNTIME_PINS_LABEL = "org.printfarmer.runtime-pins"
 COMPOSE_VOLUME_LABELS = ("com.docker.compose.project", "com.docker.compose.volume")
 PROFILE_COPIES_FILE = "orca-volumes.json"
 PENDING_HELP = (". Nothing was changed. Check `docker compose ps` to see which images are running, keep a copy of "
@@ -74,6 +75,21 @@ SHIELD_TOKEN_RE = re.compile(r"\$\{__PFREG_EXPR_(\d+)__\}")
 
 class MigrationError(Exception):
     """Fail-closed condition. Messages never contain secret values."""
+
+
+def verify_dotnet_image(runner, reference, platform=None, display_name=None):
+    args = ["docker", "run", "--rm", "--network", "none", "--pull", "never"]
+    if platform:
+        args.extend(["--platform", platform])
+    code, inventory = runner.run(args + ["--entrypoint", "dotnet", reference, "--list-runtimes"], check=False)
+    image = display_name or reference
+    if code:
+        raise MigrationError("cannot list .NET runtimes in %s (exit %d)" % (image, code))
+    # Framework-dependent net10.0 apps roll forward to the highest stable 10.0 patch.
+    versions = re.findall(r"^(\S+)[ \t]+10\.0\.(0|[1-9][0-9]*)(?=\s|$)", inventory, re.MULTILINE)
+    for framework in ("Microsoft.NETCore.App", "Microsoft.AspNetCore.App"):
+        if not any(name == framework and int(patch) >= 16 for name, patch in versions):
+            raise MigrationError("%s requires %s 10.0.16 or a later stable 10.0 patch" % (image, framework))
 
 
 def image_var(component):
@@ -337,7 +353,17 @@ class Controller:
         return found[0]
 
     def original_compose_files(self, containers):
-        sets = {c["Config"]["Labels"].get("com.docker.compose.project.config_files", "") for c in containers}
+        sets = set()
+        pinned = set()
+        for container in containers:
+            labels = container["Config"]["Labels"]
+            files = labels.get("com.docker.compose.project.config_files", "")
+            sets.add(files)
+            if labels.get(RUNTIME_PINS_LABEL) == "v1" and files.endswith(",-"):
+                pinned.add(files)
+        # Compose records stdin on every service in the same file set. Only
+        # .NET services carry the marker so other containers needn't be recreated.
+        sets = {files[:-2] if files in pinned else files for files in sets}
         dirs = {c["Config"]["Labels"].get("com.docker.compose.project.working_dir", "") for c in containers}
         if len(sets) != 1 or not next(iter(sets)):
             raise MigrationError("running containers were created from different compose file sets; redeploy once "
@@ -1131,6 +1157,8 @@ class Controller:
                             % (labels.get("orcaslicer.version"), orca_version, labels.get("orcaslicer.version")))
         if problems:
             raise MigrationError("%s image does not match the release: %s" % (component, "; ".join(problems)))
+        if component != "frontend":
+            verify_dotnet_image(self.runner, reference, host)
 
     def wait_healthy(self, deployment, resolved, timeout, rollback_available=False):
         deadline = self.clock() + timeout
