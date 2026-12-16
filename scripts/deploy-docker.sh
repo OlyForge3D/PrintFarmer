@@ -6274,9 +6274,16 @@ EOF
 
         # Now build all services
         # Support passing --platform to docker compose build when requested
-        # Prepare build args including ORCA_ASSET_PATH for offline deployments
+        # Prepare build args including ORCA_ASSET_PATH for offline deployments.
+        # Generated Compose files can hold literal base tags from before the
+        # cache was checked, so name the verified upgraded or standard bases.
+        local ubuntu_build_tag node_build_tag nginx_build_tag
+        ubuntu_build_tag=$(resolve_image_tag "ubuntu" "${UBUNTU_TAG:-24.04}")
+        node_build_tag=$(resolve_image_tag "node" "${NODE_TAG:-24-alpine}")
+        nginx_build_tag=$(resolve_image_tag "nginx" "${NGINX_TAG:-alpine}")
         declare -a compose_build_args=(--build-arg "BUILD_VERBOSITY=${BUILD_VERBOSITY}" --build-arg "GIT_SHA=${GIT_SHA}"
-            --build-arg "ASPNET_TAG=$ASPNET_TAG")
+            --build-arg "ASPNET_TAG=$ASPNET_TAG" --build-arg "UBUNTU_TAG=$ubuntu_build_tag"
+            --build-arg "NODE_TAG=$node_build_tag" --build-arg "NGINX_TAG=$nginx_build_tag")
 
         # Add --no-cache if requested (useful when NuGet packages are corrupted from .NET version migrations)
         if [ "$NO_CACHE" = "true" ]; then

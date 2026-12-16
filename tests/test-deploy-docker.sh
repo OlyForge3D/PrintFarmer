@@ -1956,7 +1956,13 @@ case "${1:-}" in
         fi
         ;;
     image)
-        if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"; fi
+        if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"
+        elif [[ "$*" == *printfarmer-base-image* ]]; then
+            # BASE_LABELS lines "image=base" label upgraded bases; others are unlabelled.
+            while IFS= read -r entry; do
+                if [[ "${entry%%=*}" == "${!#}" ]]; then echo "${entry#*=}"; fi
+            done <<< "${BASE_LABELS:-}"
+        fi
         ;;
     compose)
         if [[ "${2:-}" == "version" && "${3:-}" == --short ]]; then
@@ -2150,6 +2156,74 @@ test_deployment_runtime_preflight() {
             else
                 assert_contains "$output" "--pull-images" || return 0
             fi
+        fi
+    done
+    pass_test
+}
+
+# With envsubst the generated Compose file holds the caller's literal base tags, which the
+# corrected .env cannot change, so the build itself must name the verified bases.
+# Stubs and exports below are consumed by the sourced deploy script inside each subshell.
+# shellcheck disable=SC1091,SC2030,SC2031,SC2329
+test_deployment_builds_from_verified_bases() {
+    start_test "deployment builds from verified upgraded Ubuntu, Node and nginx bases despite literal Compose tags"
+    local work="$TEST_TEMP_DIR/base-deploy" log="$TEST_TEMP_DIR/base-deploy.log" scenario setting expected output rc calls
+    local -x PATH="$work/bin:$PATH"
+    create_installer_docker_stub "$work/bin"
+    touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
+    if command -v envsubst > /dev/null 2>&1; then
+        cp "$REPO_ROOT/scripts/docker/compose-templates/docker-compose.yml" "$work/generated.yml"
+        (
+            export NODE_TAG=22-alpine-upgraded
+            # shellcheck source=scripts/docker/compose-generator.sh
+            source "$REPO_ROOT/scripts/docker/compose-generator.sh" > /dev/null 2>&1
+            populate_container_version_variables "$work/generated.yml" > /dev/null 2>&1
+        ) || { fail_test "Could not populate the Compose template"; return 0; }
+        assert_contains "$(cat "$work/generated.yml")" "NODE_TAG: 22-alpine-upgraded" || return 0
+    else
+        test_info "envsubst unavailable; Compose template population not exercised"
+    fi
+    # setting|expected base build arguments
+    for scenario in "NODE_TAG=22-alpine-upgraded|UBUNTU_TAG=24.04-upgraded NODE_TAG=22-alpine NGINX_TAG=alpine-upgraded" \
+                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine|UBUNTU_TAG=24.04-upgraded NODE_TAG=22-alpine-upgraded NGINX_TAG=alpine-upgraded" \
+                    "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:24-alpine|UBUNTU_TAG=24.04-upgraded NODE_TAG=22-alpine NGINX_TAG=alpine-upgraded" \
+                    "UBUNTU_TAG=22.04 NGINX_TAG=1.27-alpine BASE_LABELS=ubuntu:22.04-upgraded=ubuntu:22.04|UBUNTU_TAG=22.04-upgraded NODE_TAG=24-alpine-upgraded NGINX_TAG=1.27-alpine" \
+                    "UBUNTU_TAG=22.04-upgraded|UBUNTU_TAG=22.04 NODE_TAG=24-alpine-upgraded NGINX_TAG=alpine-upgraded"; do
+        setting=${scenario%%|*} expected=${scenario#*|}
+        : > "$log"
+        rc=0
+        output=$(
+            cd "$work" || exit 1
+            export RUNTIME_LOG="$log" STALE_IMAGE=none
+            # shellcheck disable=SC2163,SC2086
+            export $setting
+            set --
+            # shellcheck source=scripts/deploy-docker.sh
+            source "$DEPLOY_SCRIPT"
+            export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
+            export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
+            export ASPNET_TAG=10.0-noble
+            export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
+            export RUNTIME_CONFIG='{"services":{"api":{"image":"custom-api:current"},"frontend":{"image":"nginx"},"database":{"image":"postgres"},"orcaslicer-worker-2":{"image":"worker:current"}}}'
+            resolve_local_build_git_sha() { printf '%040d' 1; }
+            resolve_orcaslicer_container_digest() { export ORCASLICER_CONTAINER_DIGEST=""; }
+            run_compose_build_with_snapshot_repair() { "$@"; }
+            prepare_external_storage_directories() { :; }
+            prepare_orcaslicer_worker_temp_directories() { :; }
+            prepare_pgadmin_setup() { :; }
+            validate_external_storage_permissions() { :; }
+            ensure_tls_certificates() { :; }
+            wait_for_database() { :; }
+            wait_for_api() { :; }
+            check_nginx_proxy() { :; }
+            deploy_containers 2>&1
+        ) || rc=$?
+        assert_equals "0" "$rc" "$setting: $output" || return 0
+        calls=$(grep -- '--progress=plain build ' "$log" || true)
+        assert_equals "$expected" "$(grep -oE -- '--build-arg (UBUNTU|NODE|NGINX)_TAG=[^ ]+' <<< "$calls" | sed 's/^--build-arg //' | paste -sd ' ' -)" \
+            "$setting: $calls" || return 0
+        if [[ "$expected" == *"NODE_TAG=22-alpine "* ]]; then
+            assert_contains "$output" "Ignoring node:22-alpine-upgraded" || return 0
         fi
     done
     pass_test
@@ -2731,7 +2805,7 @@ EOF
             assert_contains "$(cat "$log")" "$tag|${tag%-upgraded}|${tag%-upgraded}" "build-base-images.ps1: $(get_output)" || return 0
         done
     else
-        log_info "pwsh unavailable; build-base-images.ps1 not run"
+        test_info "pwsh unavailable; build-base-images.ps1 not run"
     fi
     pass_test
 }
@@ -3338,6 +3412,7 @@ run_all_tests() {
     test_dry_run_mode
     test_compose_helper_available_when_sourced
     test_deployment_runtime_preflight
+    test_deployment_builds_from_verified_bases
     test_installer_rejects_compose_v1
     test_redeploy_preserves_live_nginx_on_runtime_failure
     test_installer_runtime_preflight

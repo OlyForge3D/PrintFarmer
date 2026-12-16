@@ -143,7 +143,9 @@ the publisher refuses an upgraded Ubuntu, Node or nginx base whose label names
 another base, or an unlabelled one under any other tag. Remove such an image
 with `docker image rm`, then rebuild it with `--prepare-offline` on a connected
 host. Until then deployment and the `--prepare-offline` export use the standard
-base instead, including after a failed rebuild. The publisher publishes the
+base instead, including after a failed rebuild. Deployment builds pass the
+checked base tags to Compose, overriding tags already written into the
+generated Compose file. The publisher publishes the
 ASP.NET base only after the same check, exits non-zero and lists every image it
 did not publish. For a failed registry image, select a serviced release.
 Use the deployment scripts rather than a direct `docker compose up`, which
