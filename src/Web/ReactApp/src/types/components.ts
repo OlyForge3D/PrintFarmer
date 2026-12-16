@@ -5,7 +5,7 @@
 
 import type { HistoryJob, HistoryStats, JobAction, JobStatus, JobDetails } from './queue';
 import type { FileEntry } from './gcode';
-import type { GcodeFile, Printer, JobQueuePrintJob } from './api';
+import type { GcodeFile, HistoryRerunIdentity, Printer, JobQueuePrintJob } from './api';
 import type { Model } from './models';
 
 // ====================================
@@ -83,7 +83,11 @@ export interface ModelFiltersBarProps {
 }
 
 export interface QueueHistoryTabProps {
-  onRerun?: (jobId: string) => Promise<void>;
+  /** Returns a mark taken when the operator selects a job to rerun; it is passed back to onRerun. */
+  beginRerunReview?: () => number;
+  /** Reports a rerun still in flight for a job, including one submitted before History remounted. */
+  isRerunInFlight?: (jobId: string) => boolean;
+  onRerun?: (jobId: string, reviewed: HistoryRerunIdentity | null, reviewMark?: number) => Promise<void>;
   onViewDetails?: (jobId: string) => void;
   dateFrom: Date | null;
   dateTo: Date | null;

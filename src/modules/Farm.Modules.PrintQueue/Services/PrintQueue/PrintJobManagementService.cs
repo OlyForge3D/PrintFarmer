@@ -1,6 +1,8 @@
 ﻿using System.Collections.Concurrent;
 using System.ComponentModel.DataAnnotations;
 using System.Data;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -21,6 +23,7 @@ using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Settings;
 using Farm.Modules.PrintQueue.DTOs.SignalR;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -53,8 +56,20 @@ public class PrintJobManagementService(
     IDbOutboxSequenceAllocator? outboxSequenceAllocator = null,
     IQueuePositionAllocator? queuePositionAllocator = null,
     IQueueResourceAuthorizationService? resourceAuthorization = null,
-    TimeProvider? timeProvider = null) : IPrintJobManagementService
+    TimeProvider? timeProvider = null,
+    IStoredGcodeIntegrityVerifier? integrityVerifier = null,
+    IDataProtectionProvider? dataProtectionProvider = null) : IPrintJobManagementService
 {
+    private const string OriginalGcodeUnavailable =
+        "Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.";
+
+    private const string OriginalPrinterUnavailable =
+        "Original printer unavailable. Choose a file in the G-code library to queue a new print.";
+
+    private const string CalibrationRerunUnavailable =
+        "Calibration jobs cannot be rerun through the standard job queue. " +
+        "Create a new calibration attempt with a new idempotency key and acknowledgement.";
+
     private const string DispatchArtifactUnavailable =
         "The G-code artifact is unavailable for dispatch.";
 
@@ -86,6 +101,9 @@ public class PrintJobManagementService(
     private readonly IQueuePositionAllocator? _queuePositionAllocator = queuePositionAllocator;
     private readonly IQueueResourceAuthorizationService? _resourceAuthorization =
         resourceAuthorization;
+
+    private readonly IDataProtector? _historyPrinterProtector =
+        dataProtectionProvider?.CreateProtector("PrintFarmer.Queue.HistoryRerun.Printer.v1");
 
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
@@ -540,10 +558,13 @@ public class PrintJobManagementService(
             (List<PrintJob> jobs, int totalCount, int completedCount, int failedCount, int cancelledCount, long totalPrintTimeSeconds) =
                 await _repository.GetHistoryAsync(limit, offset, sortBy, statuses, dateStart, dateEnd, deadlineStart, deadlineEnd, cancellationToken);
 
+            // History isn't resource-scoped. Don't expose job ETags, file hashes or
+            // resource IDs here; the rerun command also checks access at submission.
             var entries = jobs
                 .Select(pj => new QueueHistoryEntryDto
                 {
                     Id = pj.Id.ToString(),
+                    RerunIdentity = IsTerminalStatus(pj.Status) ? HistoryIdentity(pj) : null,
                     JobName = pj.GcodeFile?.Name ?? pj.Name,
                     PrinterName = pj.AssignedPrinter?.Name ?? "Unassigned",
                     Status = pj.Status.ToString(),
@@ -1644,9 +1665,7 @@ public class PrintJobManagementService(
             string printerFileName = claimResult.Attempt.BackendFileName
                 ?? throw new InvalidOperationException("Dispatch claim did not persist a backend file identity.");
 
-            // Resolve the full local file path: StorageRoot + VirtualPath + FileName
-            string gcodeStorageRoot = _storagePathService.GetGcodeStorageDirectory();
-            string localFilePath = Path.Join(gcodeStorageRoot, job.GcodeFile.FilePath.TrimStart('/'), job.GcodeFile.FileName);
+            string? localFilePath = StoredGcodePath.Resolve(_storagePathService, job.GcodeFile);
 
             _logger.LogInformation(
                 "Dispatching print job {JobId} to printer {PrinterId}: uploading {OriginalName}",
@@ -2214,11 +2233,7 @@ public class PrintJobManagementService(
 
         string printerFileName = dispatchAttempt.BackendFileName
             ?? throw new InvalidOperationException("Dispatch claim did not persist a backend file identity.");
-        string gcodeStorageRoot = _storagePathService.GetGcodeStorageDirectory();
-        string localFilePath = Path.Join(
-            gcodeStorageRoot,
-            job.GcodeFile.FilePath.TrimStart('/'),
-            job.GcodeFile.FileName);
+        string? localFilePath = StoredGcodePath.Resolve(_storagePathService, job.GcodeFile);
 
         _logger.LogInformation(
             "DispatchJobWithAckAsync: Uploading job {JobId} to printer {PrinterId}",
@@ -2885,65 +2900,237 @@ public class PrintJobManagementService(
         string? ifMatchJobRowVersion,
         CancellationToken cancellationToken = default)
     {
+        if (string.IsNullOrEmpty(jobId))
+        {
+            throw new ArgumentException("Job ID is required");
+        }
+
+        PrintJob originalJob = await _repository.GetByIdAsync(Guid.Parse(jobId), cancellationToken)
+            ?? throw new InvalidOperationException($"Job {jobId} not found");
+        await EnsureActorCanAccessJobAsync(userId, originalJob.Id, cancellationToken);
+        QueueRevisionGuard.EnsureIfMatch(ifMatchJobRowVersion, originalJob.RowVersion, "job rerun");
+
+        GcodeFile? sourceGcode = originalJob.GcodeFileId.HasValue
+            ? await _repository.GetGcodeFileAsync(originalJob.GcodeFileId.Value, cancellationToken)
+            : null;
+        if (IsCalibrationRerun(originalJob, sourceGcode))
+        {
+            throw new InvalidOperationException(CalibrationRerunUnavailable);
+        }
+
+        PrintJob copy = await QueueRerunCopyAsync(originalJob, sourceGcode, verifiedHistory: null, cancellationToken);
+        return await ReportRerunAsync(originalJob.Id, copy, userId, cancellationToken);
+    }
+
+    private IDataProtector HistoryPrinterProtector => _historyPrinterProtector
+        ?? throw new InvalidOperationException("History printer selection protection is unavailable.");
+
+    private HistoryRerunIdentity HistoryIdentity(PrintJob job) =>
+        new(HistoryFileVersion(job), HistoryPrinterProtector.Protect(HistoryPrinterFingerprint(job)));
+
+    private static string HistoryFileVersion(PrintJob job) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"{job.Id:N}:file:{job.GcodeFileId:N}:{job.GcodeContentSha256?.ToUpperInvariant()}")));
+
+    // Protect the fingerprint before returning it: printer addresses are easy to guess.
+    private static string HistoryPrinterFingerprint(PrintJob job)
+    {
+        Printer? printer = job.AssignedPrinter;
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            job.Id,
+            job.AssignedPrinterId,
+            ConfigurationRevision = printer?.ConfigurationRevision,
+            Name = printer?.Name,
+            Backend = printer?.Backend,
+            BackendPort = printer?.BackendPort,
+            ServerUrl = printer?.ServerUrl,
+        })));
+    }
+
+    // A legacy Standard row must not strip calibration provenance from its artifact.
+    private static bool IsCalibrationRerun(PrintJob job, GcodeFile? file) =>
+        job.JobKind == JobKind.FilamentCalibration ||
+        (file is not null && QueueJobClassifier.IsCalibrationArtifact(file));
+
+    /// <inheritdoc />
+    public async Task<QueuedPrintJobDto> RerunFromHistoryAsync(
+        Guid jobId,
+        string userId,
+        HistoryRerunIdentity reviewed,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reviewed);
+        AppDbContext db = _appDbContext ?? throw new InvalidOperationException("Queue storage is unavailable.");
+        if (integrityVerifier is null || _resourceAuthorization is null || _outboxSequenceAllocator is null)
+        {
+            throw new InvalidOperationException("History rerun verification is unavailable.");
+        }
+
+        // Reject missing or changed files before taking queue write locks.
+        var (_, file, digest) = await ReadReviewedSourceAsync();
+        await VerifyBytesAsync();
+
+        PrintJob copy;
         try
         {
-            if (string.IsNullOrEmpty(jobId))
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+
+            // Recheck against the same selection, not a new job revision, after file I/O.
+            var (current, currentFile, _) = await ReadReviewedSourceAsync();
+            if (currentFile.FilePath != file.FilePath ||
+                currentFile.FileName != file.FileName ||
+                currentFile.FileSizeBytes != file.FileSizeBytes)
             {
-                throw new ArgumentException("Job ID is required");
+                throw new ValidationException(OriginalGcodeUnavailable);
             }
 
-            // Find the job to rerun
-            PrintJob originalJob = await _repository.GetByIdAsync(Guid.Parse(jobId), cancellationToken)
-                ?? throw new InvalidOperationException($"Job {jobId} not found");
+            copy = await QueueRerunCopyAsync(current, currentFile, (userId, digest, file.FileSizeBytes), cancellationToken);
 
-            await EnsureActorCanAccessJobAsync(
-                userId,
-                originalJob.Id,
-                cancellationToken);
+            // A same-size replacement need not touch the library row. Reopen the path
+            // after insertion and retain the verified handle through the outer commit.
+            await using FileStream stream = OpenCurrentFile(currentFile);
+            await VerifyBytesAsync(stream);
 
-            QueueRevisionGuard.EnsureIfMatch(
-                ifMatchJobRowVersion,
-                originalJob.RowVersion,
-                "job rerun");
+            // Don't hold the farm-wide outbox counter while hashing a potentially large file.
+            await AddRerunOutboxEventAsync(copy, cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (Exception ex) when (IsHistoryWriteConflict(ex))
+        {
+            throw new QueueRevisionConflictException("The queue changed during the rerun.", ex);
+        }
 
-            GcodeFile? sourceGcode = originalJob.GcodeFileId.HasValue
-                ? await _repository.GetGcodeFileAsync(
-                    originalJob.GcodeFileId.Value,
-                    cancellationToken)
-                : null;
+        return await ReportRerunAsync(jobId, copy, userId, cancellationToken);
 
-            // Reclassify from authoritative artifact lineage. A legacy or tampered row whose
-            // JobKind says Standard still cannot clone a promoted calibration artifact.
-            // A calibration rerun must go through a new calibration workflow (new idempotency
-            // key, new acknowledgement, new provenance) — provenance must not be stripped.
-            if (originalJob.JobKind == JobKind.FilamentCalibration ||
-                (sourceGcode is not null &&
-                 QueueJobClassifier.Classify(sourceGcode).JobKind == JobKind.FilamentCalibration))
+        // Only confirmed transaction aborts can safely ask the operator to review again.
+        static bool IsHistoryWriteConflict(Exception exception) =>
+            (exception is DbUpdateException ? exception.InnerException : exception) is
+                Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.SerializationFailure or Npgsql.PostgresErrorCodes.DeadlockDetected }
+                or Microsoft.Data.SqlClient.SqlException { Number: 1205 or 3960 };
+
+        FileStream OpenCurrentFile(GcodeFile currentFile)
+        {
+            try
             {
-                throw new InvalidOperationException(
-                    "Calibration jobs cannot be rerun through the standard job queue. " +
-                    "Create a new calibration attempt with a new idempotency key and acknowledgement.");
+                return StoredGcodeIntegrityVerifier.OpenStoredFile(_storagePathService, currentFile)
+                    ?? throw new ValidationException(OriginalGcodeUnavailable);
             }
-
-            // Prefer a user-friendly name (original filename) when the linked G-code file still exists.
-            string newJobName = originalJob.Name;
-            GcodeFile? rerunGcodeFile = null;
-            if (originalJob.GcodeFileId.HasValue)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
-                rerunGcodeFile = sourceGcode;
-                if (rerunGcodeFile != null)
+                throw new ValidationException(OriginalGcodeUnavailable, ex);
+            }
+        }
+
+        async Task VerifyBytesAsync(FileStream? stream = null)
+        {
+            try
+            {
+                StoredGcodeIntegrityResult result = stream is null
+                    ? await integrityVerifier.VerifyAsync(file, digest, file.FileSizeBytes, cancellationToken)
+                    : await StoredGcodeIntegrityVerifier.VerifyOpenedStreamAsync(stream, digest, file.FileSizeBytes, cancellationToken);
+                if (!result.Success)
                 {
-                    newJobName = rerunGcodeFile.Name;
+                    throw new ValidationException(OriginalGcodeUnavailable);
                 }
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                throw new ValidationException(OriginalGcodeUnavailable, ex);
+            }
+        }
 
+        async Task<(PrintJob Job, GcodeFile File, string Digest)> ReadReviewedSourceAsync()
+        {
+            await EnsureActorCanAccessJobAsync(userId, jobId, cancellationToken);
+            PrintJob job = await db.PrintJobs.AsNoTracking()
+                .Include(candidate => candidate.GcodeFile)
+                .Include(candidate => candidate.AssignedPrinter)
+                .SingleOrDefaultAsync(candidate => candidate.Id == jobId, cancellationToken)
+                ?? throw new KeyNotFoundException();
+            if (!IsTerminalStatus(job.Status))
+            {
+                throw new QueueRevisionConflictException("The job is no longer in History.");
+            }
+
+            if (job.GcodeFile is not { } gcode ||
+                job.GcodeContentSha256 is not { Length: 64 } digest ||
+                !digest.All(char.IsAsciiHexDigit) ||
+                HistoryFileVersion(job) != reviewed.FileVersion ||
+                (job.PinnedGcodeFileSizeBytes.HasValue && job.PinnedGcodeFileSizeBytes != gcode.FileSizeBytes) ||
+                !string.Equals(digest, string.IsNullOrWhiteSpace(gcode.ContentSha256) ? gcode.FileHash : gcode.ContentSha256,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ValidationException(OriginalGcodeUnavailable);
+            }
+
+            Printer? printer = job.AssignedPrinter;
+            if (printer is not null && printer.Id != Guid.Empty)
+            {
+                await EnsureActorCanAccessPrinterAsync(userId, printer.Id, cancellationToken);
+            }
+
+            if (!await _resourceAuthorization.CanActorAccessGcodeFileAsync(
+                    userId, gcode.Id, PrinterGroupAccessLevel.Submit, cancellationToken))
+            {
+                throw new KeyNotFoundException();
+            }
+
+            if (IsCalibrationRerun(job, gcode))
+            {
+                throw new ValidationException(CalibrationRerunUnavailable);
+            }
+
+            if (printer is null || printer.Id == Guid.Empty)
+            {
+                throw new ValidationException(OriginalPrinterUnavailable);
+            }
+
+            if (!printer.IsEnabled)
+            {
+                throw new ValidationException(string.IsNullOrWhiteSpace(printer.Name) || Guid.TryParse(printer.Name, out _)
+                    ? OriginalPrinterUnavailable
+                    : $"{printer.Name} is out of service. Return it to service or queue a new print from the G-code library.");
+            }
+
+            string reviewedPrinter;
+            try
+            {
+                reviewedPrinter = HistoryPrinterProtector.Unprotect(reviewed.PrinterVersion);
+            }
+            catch (CryptographicException ex)
+            {
+                throw new QueueRevisionConflictException("The printer selection is no longer valid.", ex);
+            }
+
+            if (HistoryPrinterFingerprint(job) != reviewedPrinter)
+            {
+                throw new QueueRevisionConflictException("The assigned printer changed.");
+            }
+
+            return (job, gcode, digest);
+        }
+    }
+
+    private async Task<PrintJob> QueueRerunCopyAsync(
+        PrintJob originalJob,
+        GcodeFile? rerunGcodeFile,
+        (string Actor, string Digest, long Size)? verifiedHistory,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
             // Calibration provenance is intentionally not copied on rerun.
             // A rerun produces a normal print job; calibration jobs must be recreated by a new calibration workflow.
             var newJob = new PrintJob
             {
                 Id = Guid.NewGuid(),
-                Name = newJobName,
+                Name = rerunGcodeFile?.Name ?? originalJob.Name,
                 GcodeFileId = originalJob.GcodeFileId,
+                CreatorSubject = verifiedHistory?.Actor,
+                GcodeContentSha256 = verifiedHistory?.Digest,
+                PinnedGcodeFileSizeBytes = verifiedHistory?.Size,
                 AssignedPrinterId = originalJob.AssignedPrinterId,
                 JobKind = JobKind.Standard,
                 Status = PrintJobStatus.Queued,
@@ -2979,40 +3166,50 @@ public class PrintJobManagementService(
                     cancellationToken);
             }
 
-            // A rerun creates a new active job, so it is membership-changing: emit JobQueued
-            // (not JobUpdated) so subscribers re-reconcile their resource subscriptions (#3296).
-            // The new job is not tracked yet (AddAsync below adds and saves both rows), so the
-            // row's job columns are stamped explicitly rather than resolved from the context.
-            await AddJobChangeOutboxEventAsync(
-                newJob,
-                QueueLifecycleEventWriter.EventTypeJobQueued,
-                QueueLifecycleEventWriter.JobChangeKindRerun,
-                cancellationToken);
+            // History stages its event after the final byte check in its outer transaction.
+            if (verifiedHistory is null)
+            {
+                await AddRerunOutboxEventAsync(newJob, cancellationToken);
+            }
+
             await _repository.AddAsync(newJob, cancellationToken);
             if (outboxScope is not null)
             {
                 await outboxScope.CommitAsync(cancellationToken);
             }
 
-            if (_coverageBroadcaster is not null && newJob.AssignedPrinterId.HasValue)
-            {
-                await _coverageBroadcaster.BroadcastPrinterChangedAsync(
-                    newJob.AssignedPrinterId.Value,
-                    Farm.Infrastructure.Services.Spoolman.FilamentCoverageChangeReasons.JobAssignment,
-                    cancellationToken).ConfigureAwait(false);
-            }
-
-            _logger.LogInformation(
-                "Job {JobId} rerun as {NewJobId} by user {UserId}",
-                originalJob.Id, newJob.Id, userId);
-
-            return MapToQueuedPrintJobDto(newJob);
+            return newJob;
         }
-        catch (Exception ex)
+        catch (DbUpdateException ex)
         {
-            _logger.LogError(ex, "Error rerunning job {JobId}", LogSanitizer.Sanitize(jobId));
+            _logger.LogError(ex, "Error rerunning job {JobId}", originalJob.Id);
             throw;
         }
+    }
+
+    // A new active job changes membership: JobQueued makes subscribers reconcile (#3296).
+    private Task AddRerunOutboxEventAsync(PrintJob job, CancellationToken cancellationToken) =>
+        AddJobChangeOutboxEventAsync(
+            job,
+            QueueLifecycleEventWriter.EventTypeJobQueued,
+            QueueLifecycleEventWriter.JobChangeKindRerun,
+            cancellationToken);
+
+    private async Task<QueuedPrintJobDto> ReportRerunAsync(
+        Guid originalJobId, PrintJob newJob, string userId, CancellationToken cancellationToken)
+    {
+        if (_coverageBroadcaster is not null && newJob.AssignedPrinterId.HasValue)
+        {
+            await _coverageBroadcaster.BroadcastPrinterChangedAsync(
+                newJob.AssignedPrinterId.Value,
+                Farm.Infrastructure.Services.Spoolman.FilamentCoverageChangeReasons.JobAssignment,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        _logger.LogInformation(
+            "Job {JobId} rerun as {NewJobId} by user {UserId}",
+            originalJobId, newJob.Id, userId);
+        return MapToQueuedPrintJobDto(newJob);
     }
 
     // ============= HISTORY OPERATIONS (Phase 2) =============
