@@ -180,6 +180,48 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RerunFromHistory_FileChangedDuringInsert_RollsBackJobAndOutboxAsync(bool delete)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        PrintJob original = await SeedJobAsync(db);
+        PrintJobManagementService service = CreateService(db);
+        HistoryRerunIdentity reviewed = await ReviewAsync(service);
+        bool changed = false;
+        db.SavedChanges += (_, _) =>
+        {
+            if (!db.PrintJobs.Local.Any(job => job.Id != original.Id && job.Status == PrintJobStatus.Queued))
+            {
+                return;
+            }
+
+            if (delete)
+            {
+                File.Delete(FilePath);
+            }
+            else
+            {
+                byte[] replacement = "; test print\nG1 X99 Y20\n"u8.ToArray();
+                Assert.Equal(_bytes.Length, replacement.Length);
+                File.WriteAllBytes(FilePath, replacement);
+            }
+
+            changed = true;
+        };
+
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.RerunFromHistoryAsync(original.Id, "operator", reviewed));
+
+        Assert.True(changed);
+        Assert.Equal(FileUnavailable, error.Message);
+        await using AppDbContext persisted = await CreateContextAsync(connection);
+        Assert.Equal(original.Id, (await persisted.PrintJobs.SingleAsync()).Id);
+        Assert.Empty(await persisted.QueueDispatchOutbox.ToListAsync());
+    }
+
+    [Theory]
     [InlineData("reassigned")]
     [InlineData("unassigned")]
     [InlineData("active")]
@@ -406,7 +448,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             new EfPrintJobManagementRepository(db),
             NullLogger<PrintJobManagementService>.Instance,
             Mock.Of<IPrintersService>(),
-            Mock.Of<IStoragePathService>(),
+            Mock.Of<IStoragePathService>(paths => paths.GetGcodeStorageDirectory() == _library.FullName),
             hub.Object,
             Mock.Of<IStoredFileOperationsService>(),
             Mock.Of<IPrinterStatusCacheReader>(),

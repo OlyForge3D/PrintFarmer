@@ -2948,23 +2948,9 @@ public class PrintJobManagementService(
             throw new InvalidOperationException("History rerun verification is unavailable.");
         }
 
-        // Stream large files outside the write transaction. Only the original job's
-        // checksum is trusted; the library metadata alone cannot prove byte identity.
+        // Reject missing or changed files before taking queue write locks.
         var (_, file, digest) = await ReadReviewedSourceAsync();
-        StoredGcodeIntegrityResult result;
-        try
-        {
-            result = await integrityVerifier.VerifyAsync(file, digest, file.FileSizeBytes, cancellationToken);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            throw new InvalidOperationException(OriginalGcodeUnavailable, ex);
-        }
-
-        if (!result.Success)
-        {
-            throw new InvalidOperationException(OriginalGcodeUnavailable);
-        }
+        await VerifyBytesAsync();
 
         PrintJob copy;
         await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken))
@@ -2979,10 +2965,46 @@ public class PrintJobManagementService(
             }
 
             copy = await QueueRerunCopyAsync(current, currentFile, (userId, digest, file.FileSizeBytes), cancellationToken);
+
+            // A same-size replacement need not touch the library row. Reopen the path
+            // after insertion and retain the verified handle through the outer commit.
+            await using FileStream stream = OpenCurrentFile(currentFile);
+            await VerifyBytesAsync(stream);
             await transaction.CommitAsync(cancellationToken);
         }
 
         return await ReportRerunAsync(jobId, copy, userId, cancellationToken);
+
+        FileStream OpenCurrentFile(GcodeFile currentFile)
+        {
+            try
+            {
+                return StoredGcodeIntegrityVerifier.OpenStoredFile(_storagePathService, currentFile)
+                    ?? throw new InvalidOperationException(OriginalGcodeUnavailable);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                throw new InvalidOperationException(OriginalGcodeUnavailable, ex);
+            }
+        }
+
+        async Task VerifyBytesAsync(FileStream? stream = null)
+        {
+            try
+            {
+                StoredGcodeIntegrityResult result = stream is null
+                    ? await integrityVerifier.VerifyAsync(file, digest, file.FileSizeBytes, cancellationToken)
+                    : await StoredGcodeIntegrityVerifier.VerifyOpenedStreamAsync(stream, digest, file.FileSizeBytes, cancellationToken);
+                if (!result.Success)
+                {
+                    throw new InvalidOperationException(OriginalGcodeUnavailable);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                throw new InvalidOperationException(OriginalGcodeUnavailable, ex);
+            }
+        }
 
         async Task<(PrintJob Job, GcodeFile File, string Digest)> ReadReviewedSourceAsync()
         {
