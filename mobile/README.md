@@ -296,8 +296,10 @@ its destination. During editing, including on a printer opened from History,
 finish or dismiss the sheet first. Farm also closes History before returning
 to the printer list. If you tap Farm or open a link during a spool assignment
 (including NFC), navigation waits for the request to finish and for you to
-acknowledge the result.
-Only the newest link is kept. A server change discards that pending destination.
+acknowledge the result. A swipe already in progress cannot displace the
+waiting link. Only the newest link is kept. A server change discards that
+pending destination. If you leave Filament during an inventory NFC lookup,
+the result waits for your return unless a newer scan or link replaces it.
 
 Queue groups the active print, queued jobs and recent failures. For an eligible
 failed job, **Retry** rechecks its current status and row version before
@@ -403,8 +405,13 @@ stays available during unrelated commands. It reports the backend response
 for the named printer. Even if accepted, check that the printer has stopped.
 On Status, **Pause**, **Resume** and confirmed **Cancel** control a running
 print even when the printer is Out of Service. Active job details offer
-**Pause**, **Resume** and **Abort**. Abort requeues the job rather than
-cancelling it. Each command waits only for its own
+**Pause**, **Resume** and **Abort**. On return, these controls wait for
+a fresh job status. Abort remains available during a pending Pause or
+Resume and requeues the job rather than cancelling it. If the status
+check fails after acceptance, refresh before repeating Pause or Resume.
+An interrupted refresh also keeps Start Print and Cancel disabled and
+clears any open cancellation prompt until you can review the refreshed job.
+Each command waits only for its own
 response, so another pending request does not block cancellation. The app
 sends these controls directly for signed-in users on visible printers,
 without checking queue permissions or replaying a request. Acceptance

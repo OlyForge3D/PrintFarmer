@@ -64,8 +64,19 @@ final class SpoolInventoryViewModel {
     private let logger = Logger(subsystem: "com.printfarmer.ios", category: "SpoolInventory")
     @ObservationIgnored private var spoolService: (any SpoolServiceProtocol)?
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var loadingScanTarget = false
     @ObservationIgnored private var printerService: (any PrinterServiceProtocol)?
     @ObservationIgnored private var nfcScanner: (any SpoolScannerProtocol)?
+    @ObservationIgnored weak var inventoryRouter: AppRouter?
+    @ObservationIgnored private var scanGeneration = 0
+    @ObservationIgnored private var pendingScan: (epoch: Int?, outcome: ScanOutcome)?
+
+    private enum ScanOutcome {
+        case spool(Int)
+        case add(ScannedSpoolData)
+        case link(ScannedNFCTag, ScannedSpoolData?)
+        case error(String)
+    }
 
     func configure(spoolService: any SpoolServiceProtocol) {
         self.spoolService = spoolService
@@ -157,7 +168,7 @@ final class SpoolInventoryViewModel {
         searchText = ""
     }
 
-    func loadSpools(revealing spoolId: Int? = nil, isCurrent: () -> Bool = { true }) async {
+    func loadSpools(revealing spoolId: Int? = nil, forScan: Bool = false, isCurrent: () -> Bool = { true }) async {
         guard let spoolService else {
             errorMessage = "Spool service not available"
             return
@@ -169,20 +180,29 @@ final class SpoolInventoryViewModel {
             generation == loadGeneration && !Task.isCancelled && isCurrent()
         }
         isLoading = true
+        loadingScanTarget = forScan
         errorMessage = nil
         if spoolId != nil { scanError = nil }
         defer {
-            if generation == loadGeneration { isLoading = false }
+            if generation == loadGeneration {
+                isLoading = false
+                loadingScanTarget = false
+            }
         }
 
+        // A newer cached scan can retire this lookup at either suspension.
+        // Keep the last complete inventory and assignments together until then.
+        var scanPage: [SpoolmanSpool]?
         do {
             let result = try await spoolService.listSpools(limit: 200, offset: 0)
             guard canPublish() else { return }
-            spools = result.items
-            if let spoolId, findSpool(byId: spoolId) == nil, result.totalCount > spools.count {
+            if forScan { scanPage = result.items } else { spools = result.items }
+            if let spoolId, !result.items.contains(where: { $0.id == spoolId }), result.totalCount > result.items.count {
                 let target = try await spoolService.spool(id: spoolId)
                 guard canPublish() else { return }
-                if let target { spools.append(target) }
+                if let target {
+                    if forScan { scanPage?.append(target) } else { spools.append(target) }
+                }
             }
         } catch {
             guard canPublish() else { return }
@@ -192,7 +212,7 @@ final class SpoolInventoryViewModel {
         }
 
         if let printerService {
-            printerAssignmentsLoaded = false
+            if !forScan { printerAssignmentsLoaded = false }
             do {
                 let printers = try await printerService.list()
                 guard canPublish() else { return }
@@ -208,13 +228,19 @@ final class SpoolInventoryViewModel {
             } catch {
                 guard canPublish() else { return }
                 printerAssignments = [:]
+                printerAssignmentsLoaded = false
                 logger.warning("Failed to load printer spool assignments: \(error.localizedDescription)")
             }
         } else {
             printerAssignmentsLoaded = false
         }
 
+        if let scanPage { spools = scanPage }
         guard let spoolId, errorMessage == nil else { return }
+        revealSpool(spoolId)
+    }
+
+    private func revealSpool(_ spoolId: Int) {
         guard let target = findSpool(byId: spoolId) else {
             scanError = "Spool #\(spoolId) not found in inventory."
             return
@@ -228,22 +254,83 @@ final class SpoolInventoryViewModel {
 
     // MARK: - NFC Scanning
 
-    func handleNFCScan() {
+    @discardableResult
+    func handleNFCScan() -> Task<Void, Never>? {
         guard let nfcScanner, nfcScanner.isAvailable else {
             scanError = "NFC scanning is not available on this device."
-            return
+            return nil
         }
 
+        scanGeneration &+= 1
+        // Retire only the superseded scan's lookup. A normal inventory refresh
+        // still owns its read and will drain the newest result on completion.
+        if loadingScanTarget {
+            loadGeneration &+= 1
+            loadingScanTarget = false
+            isLoading = false
+        }
+        let generation = scanGeneration
+        let epoch = inventoryRouter?.navigationEpoch
+        let highlight = highlightGeneration
+        pendingScan = nil
         isScanning = true
         scanError = nil
 
-        Task {
-            guard isViewActive else { return }
+        return Task {
+            defer {
+                if generation == scanGeneration { isScanning = false }
+            }
+            @MainActor func isCurrent() -> Bool {
+                self.isViewActive && generation == self.scanGeneration && epoch == self.inventoryRouter?.navigationEpoch
+                    && highlight == self.highlightGeneration
+            }
+            guard isCurrent() else { return }
             let result = await nfcScanner.scan()
-            guard isViewActive else { return }
-            await handleScanResult(result)
-            isScanning = false
+            guard isCurrent(), let outcome = await resolveScan(result), isCurrent() else { return }
+            pendingScan = (epoch, outcome)
+            await presentPendingScan()
         }
+    }
+
+    private var canPresentScan: Bool {
+        guard isViewActive else { return false }
+        guard let router = inventoryRouter else { return true }
+        return router.selectedTab == .filament && !router.hasDeferredRoute
+            && !router.isScanFlowDismissing && router.pendingSpoolHighlightId == nil
+    }
+
+    // A retained tab can finish the lookup offscreen. Keep the resolved result,
+    // not the scanner request, until the visible inventory has finished loading.
+    func presentPendingScan() async {
+        guard let pendingScan else { return }
+        guard pendingScan.epoch == inventoryRouter?.navigationEpoch else {
+            self.pendingScan = nil
+            return
+        }
+        guard canPresentScan, !isLoading, !Task.isCancelled else { return }
+        switch pendingScan.outcome {
+        case .spool(let id):
+            if findSpool(byId: id) == nil {
+                let generation = scanGeneration
+                await loadSpools(revealing: id, forScan: true) {
+                    self.canPresentScan && self.scanGeneration == generation
+                        && self.pendingScan != nil && pendingScan.epoch == self.inventoryRouter?.navigationEpoch
+                }
+                guard generation == scanGeneration, canPresentScan, !Task.isCancelled,
+                      !isLoading, errorMessage == nil else { return }
+            } else {
+                revealSpool(id)
+            }
+        case .add(let data):
+            scannedSpoolData = data
+            showScannedDataSheet = true
+        case .link(let tag, let data):
+            nfcTagLinkData = data
+            pendingNFCTagLink = tag
+        case .error(let message):
+            scanError = message
+        }
+        self.pendingScan = nil
     }
 
     func findSpool(byId id: Int) -> SpoolmanSpool? {
@@ -262,9 +349,12 @@ final class SpoolInventoryViewModel {
     /// authority. Callers must not modify `highlightedSpoolId` directly for
     /// production highlight assignments; use this method instead.
     func setHighlight(spoolId: Int) {
+        pendingScan = nil
         highlightExpiryTask?.cancel()
         highlightGeneration &+= 1
         let capturedGeneration = highlightGeneration
+        let epoch = inventoryRouter?.navigationEpoch
+        let scan = scanGeneration
         highlightedSpoolId = spoolId
 
         let duration = highlightExpiryDuration
@@ -275,7 +365,13 @@ final class SpoolInventoryViewModel {
             } else {
                 try? await Task.sleep(for: duration)
             }
-            self?.clearHighlightIfCurrent(generation: capturedGeneration, spoolId: spoolId)
+            guard let self, capturedGeneration == self.highlightGeneration else { return }
+            // A tab switch can also race the last visible frame before expiry.
+            if !self.canPresentScan, self.isViewActive, self.pendingScan == nil,
+               epoch == self.inventoryRouter?.navigationEpoch, scan == self.scanGeneration {
+                self.pendingScan = (epoch, .spool(spoolId))
+            }
+            self.clearHighlightIfCurrent(generation: capturedGeneration, spoolId: spoolId)
         }
     }
 
@@ -307,30 +403,17 @@ final class SpoolInventoryViewModel {
         highlightedSpoolId = nil
     }
 
-    private func handleScanResult(_ result: SpoolScanResult) async {
+    private func resolveScan(_ result: SpoolScanResult) async -> ScanOutcome? {
         switch result {
         case .printerId:
-            scanError = "This is a printer tag. Use Scan from the farm navigation to open it."
+            return .error("This is a printer tag. Use Scan from the farm navigation to open it.")
         case .spoolId(let id):
-            if let existing = findSpool(byId: id) {
-                setHighlight(spoolId: existing.id)
-            } else {
-                // Reload and try again
-                await loadSpools()
-                if let existing = findSpool(byId: id) {
-                    setHighlight(spoolId: existing.id)
-                } else {
-                    scanError = "Spool #\(id) not found in inventory."
-                }
-            }
-
+            return .spool(id)
         case .newSpoolData(let data):
-            scannedSpoolData = data
-            showScannedDataSheet = true
+            return .add(data)
         case .nfcTag(let tag):
             guard let spoolService else {
-                scanError = "Spool service not available"
-                return
+                return .error("Spool service not available")
             }
             do {
                 let response = try await spoolService.scanTag(
@@ -338,20 +421,10 @@ final class SpoolInventoryViewModel {
                     format: tag.openPrintTagPayload == nil ? nil : "openprinttag",
                     payloadB64: tag.openPrintTagPayload?.base64EncodedString()
                 )
-                guard isViewActive else { return }
                 if let spoolID = response.matchedSpoolId {
-                    if let spool = findSpool(byId: spoolID) {
-                        setHighlight(spoolId: spool.id)
-                    } else {
-                        await loadSpools()
-                        if let spool = findSpool(byId: spoolID) {
-                            setHighlight(spoolId: spool.id)
-                        } else {
-                            scanError = "Spool #\(spoolID) not found in inventory."
-                        }
-                    }
+                    return .spool(spoolID)
                 } else if let filament = response.filament {
-                    scannedSpoolData = ScannedSpoolData(
+                    return .add(ScannedSpoolData(
                         material: filament.material,
                         colorHex: filament.colorHex,
                         vendor: filament.vendor,
@@ -360,41 +433,33 @@ final class SpoolInventoryViewModel {
                         temperature: filament.settingsExtruderTemp,
                         spoolmanId: nil,
                         filamentId: response.matchedFilamentId ?? filament.id
-                    )
-                    showScannedDataSheet = true
+                    ))
                 } else if response.matchedFilamentId != nil {
-                    scanError = "Spoolman matched this tag to a filament but returned no filament details."
+                    return .error("Spoolman matched this tag to a filament but returned no filament details.")
                 } else if let data = tag.openPrintTagPayload.flatMap(NFCTagParser.parseOpenPrintTag) {
-                    pendingNFCTagLink = tag
-                    nfcTagLinkData = data
+                    return .link(tag, data)
                 } else {
                     switch tag.legacyContent {
                     case .spoolId(let id):
-                        if let spool = findSpool(byId: id) {
-                            setHighlight(spoolId: spool.id)
-                        } else {
-                            scanError = "Spool #\(id) not found in inventory."
-                        }
+                        return .spool(id)
                     case .newSpoolData(let data):
-                        pendingNFCTagLink = tag
-                        nfcTagLinkData = data
+                        return .link(tag, data)
                     case .printerId:
-                        scanError = "This is a printer tag. Use Scan from the farm navigation to open it."
+                        return .error("This is a printer tag. Use Scan from the farm navigation to open it.")
                     case nil:
-                        pendingNFCTagLink = tag
-                        nfcTagLinkData = nil
+                        return .link(tag, nil)
                     }
                 }
             } catch {
                 logger.warning("NFC tag lookup failed: \(error.localizedDescription)")
-                scanError = error.localizedDescription
+                return .error(error.localizedDescription)
             }
 
         case .cancelled:
-            break
+            return nil
 
         case .error(let error):
-            scanError = error.localizedDescription
+            return .error(error.localizedDescription)
         }
     }
 

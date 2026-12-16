@@ -168,15 +168,17 @@ struct SpoolInventoryView: View {
     }
 
     static func reloadInventory(viewModel: SpoolInventoryViewModel, router: AppRouter) async {
+        viewModel.inventoryRouter = router
         let epoch = router.navigationEpoch
         func isCurrent() -> Bool {
-            !Task.isCancelled && router.selectedTab == .filament && !router.hasDeferredRoute
+            !Task.isCancelled && router.selectedTab == .filament && !router.hasDeferredRoute && !router.isScanFlowDismissing
                 && router.navigationEpoch == epoch
         }
         guard isCurrent() else { return }
         await viewModel.loadSpools(revealing: router.pendingSpoolHighlightId, isCurrent: isCurrent)
-        guard isCurrent(), !viewModel.isLoading, viewModel.errorMessage == nil else { return }
-        router.pendingSpoolHighlightId = nil
+        guard isCurrent(), !viewModel.isLoading else { return }
+        if viewModel.errorMessage == nil { router.pendingSpoolHighlightId = nil }
+        await viewModel.presentPendingScan()
     }
 
     private var inventoryFilters: some View {

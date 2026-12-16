@@ -619,6 +619,269 @@ final class PrinterDetailPanelsTests: XCTestCase {
                        [toolhead == nil ? "POST" : "PUT"])
     }
 
+    private struct JobReadProbe: ViewModifier {
+        let model: JobDetailViewModel
+        let loading: OSAllocatedUnfairLock<Bool>
+
+        func body(content: Content) -> some View {
+            content.onChange(of: model.isLoading) { _, value in loading.withLock { $0 = value } }
+        }
+    }
+
+    func testReturningJobDisablesVisibleControlsUntilRefreshCompletes() async throws {
+        for status in ["Printing", "Paused", "Starting", "Queued", "Assigned"] {
+            let fixture = try detailHostFixture()
+            await fixture.services.awaitActiveServerSettled()
+            let json = TestJSON.printJob
+                .replacingOccurrences(of: "\"Printing\"", with: "\"\(status)\"")
+                .replacingOccurrences(of: "\"880e8400-e29b-41d4-a716-446655440003\"", with: "null")
+            let retained = try TestData.decodePrintJob(from: json)
+            let path = "/api/job-queue/\(retained.id)"
+            let read = AsyncBarrier()
+            defer { read.close() }
+            let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+            fixture.api.asyncRequestHandler = { request in
+                guard request.url?.path == path else { return try await existing(request) }
+                await read.arriveAndWait()
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(json.utf8))
+            }
+            let model = JobDetailViewModel(jobId: retained.id)
+            model.job = retained
+            let content = JobDetailView(viewModel: model).environment(fixture.services)
+            let disappeared = OSAllocatedUnfairLock(initialState: false)
+            let loading = OSAllocatedUnfairLock(initialState: false)
+            @MainActor func page(_ active: Bool) -> some View {
+                content.environment(\.isShellTabSelected, active)
+                    .modifier(JobReadProbe(model: model, loading: loading))
+                    .onDisappear { disappeared.withLock { $0 = true } }
+            }
+            let controller = DetailHostingController(rootView: page(false))
+            let (window, restore) = try showRouteState(controller)
+            defer { restore() }
+            try await waitForHost("Retained job mounted", in: controller.view) { controller.hasAppeared }
+            controller.rootView = page(true)
+            try await waitForHost("Return read started", in: controller.view) { loading.withLock { $0 } }
+            let expected: [String]
+            switch status {
+            case "Starting": expected = ["Abort"]
+            case "Queued": expected = ["Start Print", "Cancel"]
+            case "Assigned": expected = ["Cancel"]
+            default: expected = [status == "Paused" ? "Resume" : "Pause", "Abort"]
+            }
+            let jobActions = ["Start Print", "Cancel", "Pause", "Resume", "Abort"]
+            @MainActor func controls() -> [NSObject] {
+                VisibleText.elements(in: controller.view).filter {
+                    $0.accessibilityTraits.contains(.button)
+                        && jobActions.contains($0.accessibilityLabel ?? "")
+                }
+            }
+            @MainActor func capture(_ state: String) async throws {
+                let scroll = try XCTUnwrap(views(UIScrollView.self, in: controller.view).first)
+                try await waitForHost("Job actions visible", in: controller.view) {
+                    let bottom = max(-scroll.adjustedContentInset.top,
+                                     scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+                    scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+                    let buttons = controls()
+                    return !buttons.isEmpty
+                        && buttons.allSatisfy { !$0.accessibilityFrame.isEmpty && window.frame.contains($0.accessibilityFrame) }
+                }
+                attachRouteState(window, name: "Job-return-\(status)-\(state)")
+                XCTAssertEqual(controls().compactMap { $0.accessibilityLabel }.sorted(),
+                               expected.sorted(), "\(status) \(state)")
+            }
+            try await capture("loading")
+            XCTAssertTrue(controls().allSatisfy { $0.accessibilityTraits.contains(.notEnabled) }, status)
+            read.release()
+            try await waitForHost("Current job actions restored", in: controller.view) {
+                let buttons = controls()
+                return !loading.withLock { $0 } && model.errorMessage == nil
+                    && !buttons.isEmpty
+                    && buttons.allSatisfy { !$0.accessibilityTraits.contains(.notEnabled) }
+            }
+            try await capture("loaded")
+            let service = MockJobService()
+            model.configure(jobService: service)
+            model.job = retained
+            let cancelled = AsyncBarrier()
+            defer { cancelled.close() }
+            service.getHandler = { _ in
+                await cancelled.arriveAndWait()
+                return retained
+            }
+            let refreshing = Task { await model.loadJob() }
+            await cancelled.waitUntilArrived()
+            try await waitForHost("Refresh rendered", in: controller.view) { loading.withLock { $0 } }
+            refreshing.cancel()
+            cancelled.release()
+            await refreshing.value
+            XCTAssertFalse(model.isLoading)
+            try await waitForHost("Cancellation rendered", in: controller.view) { !loading.withLock { $0 } }
+            try await capture("cancelled")
+            XCTAssertTrue(controls().allSatisfy { $0.accessibilityTraits.contains(.notEnabled) }, status)
+            if status == "Printing" || status == "Paused" {
+                try await exerciseAcceptedControlRefreshes(model, job: retained, in: controller.view) { state, allowAbort in
+                    if state == "pending" {
+                        try await waitForHost("Pending action disabled", in: controller.view) {
+                            controls().contains {
+                                $0.accessibilityLabel != "Abort" && $0.accessibilityTraits.contains(.notEnabled)
+                            }
+                        }
+                    }
+                    try await capture(state)
+                    for button in controls() {
+                        XCTAssertEqual(button.accessibilityTraits.contains(.notEnabled),
+                                       state != "recovered" && !(allowAbort && button.accessibilityLabel == "Abort"),
+                                       "\(status) \(state)")
+                    }
+                }
+                // The accepted GET is still in flight when the real tab task
+                // starts a newer return read on this same service and model.
+                fixture.services.jobService = service
+                model.configure(jobService: service)
+                model.job = retained
+                service.jobToReturn = retained
+                service.getHandler = nil
+                await model.loadJob()
+                let followUp = AsyncBarrier()
+                let returning = AsyncBarrier()
+                defer { followUp.close(); returning.close() }
+                service.getHandler = { _ in
+                    await followUp.arriveAndWait()
+                    return retained
+                }
+                let pending = Task {
+                    if status == "Printing" { await model.pauseJob() } else { await model.resumeJob() }
+                }
+                await followUp.waitUntilArrived()
+                // Both versions clear this flag in the deselected tab task.
+                // Do not reselect until that task has run and no alert remains.
+                model.showCancelConfirmation = true
+                controller.rootView = page(false)
+                try await waitForHost("Retained tab deselected", in: controller.view) {
+                    !model.showCancelConfirmation && controller.presentedViewController == nil
+                }
+                XCTAssertTrue(model.isViewActive)
+                XCTAssertTrue(model.isLoading)
+                XCTAssertFalse(disappeared.withLock { $0 })
+                XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+                let started = OSAllocatedUnfairLock(initialState: false)
+                service.getHandler = { _ in
+                    started.withLock { $0 = true }
+                    await returning.arriveAndWait()
+                    return retained
+                }
+                controller.rootView = page(true)
+                try await waitForHost("Newer return GET started", in: controller.view) { started.withLock { $0 } }
+                XCTAssertFalse(disappeared.withLock { $0 })
+                XCTAssertNil(controller.presentedViewController)
+                followUp.release()
+                await pending.value
+                XCTAssertTrue(model.isLoading)
+                XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+                try await capture("return-supersedes")
+                XCTAssertTrue(controls().allSatisfy { $0.accessibilityTraits.contains(.notEnabled) })
+                service.actionErrorToThrow = NetworkError.notFound
+                await model.abortJob()
+                XCTAssertNil(service.abortCalledWith)
+                returning.release()
+                try await waitForHost("Return GET completed", in: controller.view) { !model.isLoading }
+                await model.abortJob()
+                XCTAssertEqual(service.abortCalledWith, retained.id)
+            }
+            XCTAssertTrue(fixture.api.capturedRequests.allSatisfy { $0.httpMethod == "GET" })
+            XCTAssertEqual(fixture.api.capturedRequests.filter { $0.url?.path == path }.count, 1)
+        }
+    }
+
+    private func exerciseAcceptedControlRefreshes(
+        _ model: JobDetailViewModel, job: PrintJob, in view: UIView,
+        capture: @MainActor (String, Bool) async throws -> Void
+    ) async throws {
+        let kind: JobPrintControlKind = job.status == .printing ? .pause : .resume
+        for overlap in [true, false] {
+            let service = MockJobService()
+            model.configure(jobService: service)
+            model.job = job
+            service.jobToReturn = job
+            await model.loadJob()
+            let command = AsyncBarrier()
+            let read = AsyncBarrier()
+            defer { command.close(); read.close() }
+            service.beforePause = { await command.arriveAndWait() }
+            service.beforeResume = { await command.arriveAndWait() }
+            let pending = Task {
+                if kind == .pause { await model.pauseJob() } else { await model.resumeJob() }
+            }
+            await command.waitUntilArrived()
+            var returning: Task<Void, Never>?
+            if overlap {
+                service.getHandler = { _ in
+                    await read.arriveAndWait()
+                    return job
+                }
+                returning = Task { await model.loadJob() }
+                await read.waitUntilArrived()
+                try await capture("pending", true)
+            }
+            service.getHandler = { _ in throw NetworkError.serverError(500) }
+            command.release()
+            await pending.value
+            XCTAssertNotNil(model.errorMessage)
+            XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+            try await waitForHost("Accepted control and failed read visible", in: view) {
+                VisibleText.collect(in: view).contains { $0.contains("Status may be out of date.") }
+            }
+            try await capture(overlap ? "overlap-failed" : "control-failed", !overlap)
+            service.pauseCalledWith = nil
+            service.resumeCalledWith = nil
+            service.actionErrorToThrow = NetworkError.notFound
+            await model.pauseJob()
+            await model.resumeJob()
+            if overlap {
+                await model.abortJob()
+                read.release()
+                await returning?.value
+                XCTAssertNotNil(model.errorMessage, "A superseded read cannot restore authority")
+                await model.pauseJob()
+                await model.resumeJob()
+                await model.abortJob()
+                XCTAssertNil(service.abortCalledWith)
+            }
+            XCTAssertNil(service.pauseCalledWith)
+            XCTAssertNil(service.resumeCalledWith)
+            XCTAssertEqual(model.printControls.feedback.map(\.kind), [kind])
+            XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+            if !overlap {
+                await model.abortJob()
+                XCTAssertEqual(service.abortCalledWith, job.id)
+            }
+            service.getHandler = nil
+            await model.loadJob()
+            try await waitForHost("Fresh status removed the stale warning", in: view) {
+                model.errorMessage == nil && !VisibleText.collect(in: view).contains { $0.contains("Status may be out of date.") }
+            }
+            if overlap { try await capture("recovered", true) }
+            service.beforePause = nil
+            service.beforeResume = nil
+            service.actionErrorToThrow = nil
+            service.getJobCalledWith = nil
+            service.pauseCalledWith = nil
+            service.resumeCalledWith = nil
+            if kind == .pause {
+                await model.pauseJob()
+                XCTAssertEqual(service.pauseCalledWith, job.id)
+            } else {
+                await model.resumeJob()
+                XCTAssertEqual(service.resumeCalledWith, job.id)
+            }
+            XCTAssertEqual(model.printControls.feedback.map(\.kind), [kind])
+            XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+            XCTAssertEqual(service.getJobCalledWith, job.id)
+            XCTAssertNil(model.errorMessage)
+            XCTAssertFalse(model.isLoading)
+        }
+    }
+
     func testAcceptedJobControlShowsFailedRefreshAlongsideRetainedJob() async throws {
         let fixture = try detailHostFixture()
         await fixture.services.awaitActiveServerSettled()

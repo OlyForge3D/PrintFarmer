@@ -72,10 +72,8 @@ struct JobDetailView: View {
             }
         }
         .task(id: isShellTabSelected) {
-            guard isShellTabSelected else {
-                viewModel.showCancelConfirmation = false
-                return
-            }
+            viewModel.isTabSelected = isShellTabSelected
+            guard isShellTabSelected else { return }
             viewModel.isViewActive = true
             viewModel.configure(jobService: services.jobService)
             await viewModel.loadJob()
@@ -337,7 +335,7 @@ struct JobDetailView: View {
                         .fontWeight(.semibold)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(viewModel.isPerformingAction || viewModel.isLoading)
+                .disabled(!viewModel.canSendQueueAction)
             }
 
             // Printing: Pause + Abort side-by-side
@@ -353,7 +351,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfWarningFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.pause))
+                    .disabled(!viewModel.canSend(.pause))
 
                     Button(role: .destructive) {
                         let task = Task { await viewModel.abortJob() }
@@ -364,7 +362,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
+                    .disabled(!viewModel.canSend(.abort(job.id)))
                 }
             } else {
                 if viewModel.canPause {
@@ -378,7 +376,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfWarningFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.pause))
+                    .disabled(!viewModel.canSend(.pause))
                 }
             }
 
@@ -394,7 +392,7 @@ struct JobDetailView: View {
                             .fontWeight(.semibold)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.resume))
+                    .disabled(!viewModel.canSend(.resume))
 
                     Button(role: .destructive) {
                         let task = Task { await viewModel.abortJob() }
@@ -405,7 +403,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
+                    .disabled(!viewModel.canSend(.abort(job.id)))
                 }
             } else {
                 if viewModel.canResume {
@@ -418,10 +416,10 @@ struct JobDetailView: View {
                             .fontWeight(.semibold)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.resume))
+                    .disabled(!viewModel.canSend(.resume))
                 }
 
-                if viewModel.canAbort {
+                if viewModel.canAbort && !viewModel.canPause {
                     Button(role: .destructive) {
                         let task = Task { await viewModel.abortJob() }
                         activeTasks.append(task)
@@ -431,7 +429,7 @@ struct JobDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.pfErrorFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
+                    .disabled(!viewModel.canSend(.abort(job.id)))
                 }
             }
 
@@ -443,7 +441,7 @@ struct JobDetailView: View {
                         .fullWidthActionButton()
                 }
                 .buttonStyle(.bordered)
-                .disabled(viewModel.isPerformingAction || viewModel.isLoading)
+                .disabled(!viewModel.canSendQueueAction)
             }
         }
     }

@@ -16,6 +16,13 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Job Detail (#4138)** — Printing shows one Abort button beside Pause,
+  without a second full-width Abort below the row.
+
+- **Retained tabs (#4089)** — Late swipes no longer discard a link waiting
+  for assignment acknowledgement. Job controls wait for refreshed status
+  on return, and Filament holds offscreen NFC results until visible.
+
 - **Demo print progress (#4116)** — Farm and printer details now show the
   advancing demo percentage instead of dropping to 1% or 0% on the first update.
 

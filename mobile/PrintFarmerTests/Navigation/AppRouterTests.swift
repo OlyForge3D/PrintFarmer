@@ -70,6 +70,25 @@ final class AppRouterTests: XCTestCase {
         XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
     }
 
+    func testLateSwipeCannotEraseLinkAwaitingAssignmentAcknowledgement() {
+        let router = AppRouter()
+        let assignment = UUID()
+        var paging = CompactTabPaging()
+        XCTAssertNil(paging.align(.farm, width: 402, router: router))
+        XCTAssertNil(paging.align(nil, width: 402, router: router))
+        router.tabSheetPresented(assignment)
+        router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+
+        XCTAssertEqual(paging.align(.queue, width: 402, router: router), .farm)
+        XCTAssertEqual(router.selectedTab, .farm)
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        router.tabSheetDismissed(assignment)
+        XCTAssertEqual(router.selectedTab, .filament)
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+        XCTAssertFalse(router.hasDeferredRoute)
+    }
+
     func testAttentionPushRoutesToFarmFilterEvenWhenAttentionIsDisabled() {
         var disabled = capabilities
         disabled.attentionEnabled = false

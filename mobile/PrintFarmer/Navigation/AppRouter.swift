@@ -41,6 +41,8 @@ final class AppRouter {
     var canDismissHistoryForRoute: Bool { hasDeferredRoute && tabSheets.count == 1 }
     private(set) var navigationEpoch = 0 {
         didSet {
+            // Even a route parked behind a sheet supersedes a decelerating swipe.
+            tabSelectionRevision &+= 1
             deferredRoute = nil
             pendingNFCReadyPrinterId = nil
             pendingSpoolHighlightId = nil

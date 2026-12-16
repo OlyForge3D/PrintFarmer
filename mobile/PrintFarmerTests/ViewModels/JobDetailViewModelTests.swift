@@ -69,6 +69,159 @@ final class JobDetailViewModelTests: XCTestCase {
         XCTAssertNotNil(viewModel.errorMessage)
     }
 
+    func testRetainedJobCannotSendPrintControlsDuringOrdinaryRefresh() async throws {
+        for status in ["Printing", "Paused", "Starting"] {
+            let service = MockJobService()
+            viewModel.configure(jobService: service)
+            viewModel.job = try TestData.decodePrintJob(from: TestJSON.printJob
+                .replacingOccurrences(of: "\"Printing\"", with: "\"\(status)\""))
+            let read = AsyncBarrier()
+            defer { read.close() }
+            let queued = try TestData.decodePrintJob(from: TestJSON.printJob
+                .replacingOccurrences(of: "\"Printing\"", with: "\"Queued\""))
+            service.getHandler = { _ in
+                await read.arriveAndWait()
+                return queued
+            }
+            // A regressed command must not start another suspended GET.
+            service.actionErrorToThrow = NetworkError.notFound
+            let refresh = Task { await viewModel.loadJob() }
+            await read.waitUntilArrived()
+            XCTAssertTrue(viewModel.isLoading)
+            XCTAssertNotNil(viewModel.job)
+            await viewModel.pauseJob()
+            await viewModel.resumeJob()
+            await viewModel.abortJob()
+            XCTAssertNil(service.pauseCalledWith, status)
+            XCTAssertNil(service.resumeCalledWith, status)
+            XCTAssertNil(service.abortCalledWith, status)
+            XCTAssertTrue(viewModel.printControls.feedback.isEmpty)
+            read.release()
+            await refresh.value
+            XCTAssertTrue(viewModel.canDispatch)
+            await viewModel.abortJob()
+            XCTAssertNil(service.abortCalledWith, "The refreshed waiting job is no longer abortable")
+        }
+    }
+
+    func testCancelledReturnCannotAuthorizeCachedJobOrConfirmation() async throws {
+        for status in ["Queued", "Assigned", "Printing", "Paused", "Starting"] {
+            let job = try TestData.decodePrintJob(from: TestJSON.printJob
+                .replacingOccurrences(of: "\"Printing\"", with: "\"\(status)\""))
+            let service = MockJobService()
+            viewModel.configure(jobService: service)
+            viewModel.job = job
+            viewModel.showCancelConfirmation = viewModel.canCancel
+            let read = AsyncBarrier()
+            defer { read.close() }
+            service.getHandler = { _ in
+                await read.arriveAndWait()
+                return job
+            }
+            let refresh = Task { await viewModel.loadJob() }
+            await read.waitUntilArrived()
+            XCTAssertFalse(viewModel.showCancelConfirmation)
+            refresh.cancel()
+            read.release()
+            await refresh.value
+            XCTAssertFalse(viewModel.isLoading)
+            service.actionErrorToThrow = NetworkError.notFound
+            if viewModel.canDispatch { await viewModel.dispatchJob() }
+            if viewModel.canCancel { await viewModel.cancelJob() }
+            await viewModel.pauseJob()
+            await viewModel.resumeJob()
+            await viewModel.abortJob()
+            XCTAssertNil(service.dispatchCalledWith)
+            XCTAssertNil(service.cancelCalledWith)
+            XCTAssertNil(service.pauseCalledWith)
+            XCTAssertNil(service.resumeCalledWith)
+            XCTAssertNil(service.abortCalledWith)
+            await viewModel.loadJob()
+            if viewModel.canDispatch {
+                await viewModel.dispatchJob()
+                XCTAssertEqual(service.dispatchCalledWith, testJobId)
+            }
+            if viewModel.canCancel {
+                await viewModel.cancelJob()
+                XCTAssertEqual(service.cancelCalledWith, testJobId)
+            }
+            service.getHandler = nil
+            service.jobToReturn = try TestData.decodePrintJob()
+            await viewModel.loadJob()
+            service.dispatchCalledWith = nil
+            service.cancelCalledWith = nil
+            await viewModel.dispatchJob()
+            await viewModel.cancelJob()
+            XCTAssertNil(service.dispatchCalledWith)
+            XCTAssertNil(service.cancelCalledWith)
+        }
+    }
+
+    func testCancelledAcceptedControlReadCannotRestoreRepeatAction() async throws {
+        for status in ["Printing", "Paused"] {
+            let job = try TestData.decodePrintJob(from: TestJSON.printJob
+                .replacingOccurrences(of: "\"Printing\"", with: "\"\(status)\""))
+            let service = MockJobService()
+            viewModel.configure(jobService: service)
+            viewModel.job = job
+            let followUp = AsyncBarrier()
+            defer { followUp.close() }
+            service.getHandler = { _ in
+                await followUp.arriveAndWait()
+                return job
+            }
+            let accepted = Task {
+                if status == "Printing" { await viewModel.pauseJob() } else { await viewModel.resumeJob() }
+            }
+            await followUp.waitUntilArrived()
+            accepted.cancel()
+            followUp.release()
+            await accepted.value
+            XCTAssertFalse(viewModel.isLoading)
+            service.pauseCalledWith = nil
+            service.resumeCalledWith = nil
+            service.actionErrorToThrow = NetworkError.notFound
+            await viewModel.pauseJob()
+            await viewModel.resumeJob()
+            XCTAssertNil(service.pauseCalledWith)
+            XCTAssertNil(service.resumeCalledWith)
+            XCTAssertEqual(viewModel.printControls.feedback.map(\.accepted), [true])
+            await viewModel.abortJob()
+            XCTAssertEqual(service.abortCalledWith, testJobId)
+        }
+    }
+
+    func testReturnRefreshKeepsAbortForPendingPauseOnly() async throws {
+        let job = try TestData.decodePrintJob()
+        viewModel.job = job
+        let pause = AsyncBarrier()
+        let read = AsyncBarrier()
+        defer { pause.close(); read.close() }
+        mockJobService.beforePause = { await pause.arriveAndWait() }
+        let command = Task { await viewModel.pauseJob() }
+        await pause.waitUntilArrived()
+        mockJobService.getHandler = { _ in
+            await read.arriveAndWait()
+            return job
+        }
+        let refresh = Task { await viewModel.loadJob() }
+        await read.waitUntilArrived()
+        mockJobService.actionErrorToThrow = NetworkError.serverError(502)
+        await viewModel.abortJob()
+        XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+        pause.release()
+        await command.value
+        mockJobService.abortCalledWith = nil
+        await viewModel.abortJob()
+        XCTAssertNil(mockJobService.abortCalledWith)
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.abort(testJobId), .pause])
+        read.release()
+        await refresh.value
+        await viewModel.abortJob()
+        XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
+    }
+
     func testFailedPostControlRefreshRetainsAbortWarningButNotWaitingEdits() async throws {
         let api = MockAPIClient()
         viewModel.configure(jobService: JobService(apiClient: api.apiClient))
@@ -106,8 +259,13 @@ final class JobDetailViewModelTests: XCTestCase {
 
     // MARK: - Dispatch
 
+    private func waitingJob() throws -> PrintJob {
+        try TestData.decodePrintJob(from: TestJSON.printJob
+            .replacingOccurrences(of: "\"Printing\"", with: "\"Queued\""))
+    }
+
     func testDispatchJobCallsService() async throws {
-        let job = try TestData.decodePrintJob()
+        let job = try waitingJob()
         mockJobService.jobToReturn = job
         await viewModel.loadJob()
 
@@ -118,7 +276,7 @@ final class JobDetailViewModelTests: XCTestCase {
     }
 
     func testDispatchJobSetsActionError() async {
-        mockJobService.jobToReturn = try? TestData.decodePrintJob()
+        mockJobService.jobToReturn = try? waitingJob()
         await viewModel.loadJob()
         mockJobService.actionErrorToThrow = NetworkError.serverError(500)
 
@@ -129,7 +287,7 @@ final class JobDetailViewModelTests: XCTestCase {
     }
 
     func testDispatchReloadsJobOnSuccess() async throws {
-        let job = try TestData.decodePrintJob()
+        let job = try waitingJob()
         mockJobService.jobToReturn = job
         await viewModel.loadJob()
 
@@ -139,7 +297,7 @@ final class JobDetailViewModelTests: XCTestCase {
     }
 
     func testDispatchUnknownShowsReconciliationNotice() async throws {
-        let job = try TestData.decodePrintJob()
+        let job = try waitingJob()
         mockJobService.jobToReturn = job
         await viewModel.loadJob()
         mockJobService.dispatchResultToReturn = .reconciliation(
@@ -159,7 +317,7 @@ final class JobDetailViewModelTests: XCTestCase {
     }
 
     func testDispatchRejectedShowsTypedConflict() async throws {
-        let job = try TestData.decodePrintJob()
+        let job = try waitingJob()
         mockJobService.jobToReturn = job
         await viewModel.loadJob()
         mockJobService.dispatchResultToReturn = .rejected(
@@ -178,7 +336,7 @@ final class JobDetailViewModelTests: XCTestCase {
     // MARK: - Cancel
 
     func testCancelJobCallsService() async throws {
-        let job = try TestData.decodePrintJob()
+        let job = try waitingJob()
         mockJobService.jobToReturn = job
         await viewModel.loadJob()
 
@@ -188,7 +346,7 @@ final class JobDetailViewModelTests: XCTestCase {
     }
 
     func testCancelJobSetsActionError() async {
-        mockJobService.jobToReturn = try? TestData.decodePrintJob()
+        mockJobService.jobToReturn = try? waitingJob()
         await viewModel.loadJob()
         mockJobService.actionErrorToThrow = NetworkError.serverError(500)
 
@@ -198,7 +356,7 @@ final class JobDetailViewModelTests: XCTestCase {
     }
 
     func testCancelJobStaleRevisionReloadsAndRequiresReconfirmation() async throws {
-        mockJobService.jobToReturn = try TestData.decodePrintJob()
+        mockJobService.jobToReturn = try waitingJob()
         await viewModel.loadJob()
         mockJobService.actionErrorToThrow = NetworkError.preconditionRequired(nil)
 
