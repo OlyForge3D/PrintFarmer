@@ -24,6 +24,8 @@
     <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
     <PackageReference Include="CsvHelper" Version="34.1.0" />
     <PackageReference Include="Fido2" Version="4.3.3" />
+    <!-- Fido2 4.3.3 accepts CBOR >= 9.0.24. Recheck this pin when updating
+         Fido2: NU1605 is suppressed, so a higher minimum could be missed. -->
     <PackageReference Include="System.Formats.Cbor" Version="10.0.16" />
     <PackageReference Include="Microsoft.AspNetCore.DataProtection.Extensions" Version="10.0.15" />
     <PackageReference Include="Microsoft.AspNetCore.Authorization" Version="10.0.15" />
