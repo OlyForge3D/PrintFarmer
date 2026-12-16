@@ -1078,17 +1078,18 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let printerList = app.scrollViews["farm.printerList"]
         let list = printerList.exists ? printerList : app.scrollViews["farm.root"]
         // Hittability ignores the opaque Scan footer, which starts 8 pt above its only accessible
-        // element, the button. XCTest can still tap a hittable card's frame centre when that
-        // centre is beneath the footer, so the tap lands on the footer instead (#4103).
+        // element, the button. Where the list scrolls beneath that footer, XCTest can still tap a
+        // hittable card's frame centre beneath it, so the tap lands on the footer instead (#4103).
         let footerTop = scan.frame.minY - 8
-        let centreClearsFooter = { card.isHittable && card.frame.midY < footerTop }
-        var isClear = centreClearsFooter()
+        let footerCoversList = list.frame.maxY > footerTop
+        let cardIsClear = { card.isHittable && (!footerCoversList || card.frame.midY < footerTop) }
+        var isClear = cardIsClear()
         for _ in 0..<12 where !isClear {
             list.swipeUp()
-            isClear = centreClearsFooter()
+            isClear = cardIsClear()
         }
         guard isClear else {
-            XCTFail("Printer card centre is still beneath the Scan footer.\n\(app.debugDescription)")
+            XCTFail("Printer card is not hittable clear of the Scan footer.\n\(app.debugDescription)")
             throw CatalogNavigationError.missingElement
         }
         try tapRequired(card)
