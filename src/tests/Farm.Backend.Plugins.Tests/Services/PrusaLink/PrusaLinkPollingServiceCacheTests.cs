@@ -194,6 +194,43 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
     }
 
     [Theory]
+    [InlineData("same", 2)]
+    [InlineData("revision", 1)]
+    [InlineData("file", 1)]
+    [InlineData("intervening", 1)]
+    public async Task PollPrinterAsync_FailedStop_OnlyRetriesConsecutiveMatchingStops(string scenario, int expected)
+    {
+        Guid id = Guid.NewGuid();
+        var printer = new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", BackendPort = 80, Backend = (int)PrinterBackend.PrusaLink };
+        SeedCachedPrinter(id, printer);
+        _printersRepository.Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
+        _completion.SetupSequence(c => c.MarkCurrentJobAsFailedAsync(id, It.IsAny<string>(),
+            It.IsAny<PrinterTerminalObservation>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Receipt rolled back"))
+            .ReturnsAsync(true);
+
+        var stop = IdleStatus() with { State = "STOPPED" };
+        await RunOneTickAsync(id, IdleStatus() with { State = "PRINTING", JobName = "original.gcode" });
+        await RunOneTickAsync(id, stop);
+        if (scenario == "revision")
+        {
+            printer.Revision++;
+            _onPrinterInvalidated.Invoke(_service, [id]);
+        }
+        else if (scenario == "intervening")
+        {
+            await RunOneTickAsync(id, IdleStatus());
+        }
+
+        await RunOneTickAsync(id, stop with { State = "stopped", JobName = scenario == "file" ? "other.gcode" : "original.gcode" });
+        await RunOneTickAsync(id, stop);
+        _completion.Verify(c => c.MarkCurrentJobAsFailedAsync(id, It.IsAny<string>(),
+            It.Is<PrinterTerminalObservation>(o => o.IsCancellation && o.BackendIdentity == "original.gcode"),
+            It.IsAny<CancellationToken>()), Times.Exactly(expected));
+        _completion.VerifyNoOtherCalls();
+    }
+
+    [Theory]
     [InlineData("info")]
     [InlineData("terminal")]
     public async Task PollPrinterAsync_InvalidationAfterStatus_DiscardsStalePublicationAndPreservesTransition(string boundary)

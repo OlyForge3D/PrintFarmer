@@ -803,8 +803,11 @@ completion. PrusaLink uses the configured backend port for status and
 printer information. Both observations must share the endpoint and row
 revision, even after an edit is reverted. The terminal writer rechecks
 that source and the poll generation under the printer lock. A rolled-back
-STOPPED receipt can retry on the same revision; a committed one cannot
-replay. If a broadcast is invalidated in flight, the next current status
+STOPPED receipt can retry only on another matching STOPPED poll from
+that revision. An intervening READY or IDLE cannot turn the rolled-back
+stop into copy credit, even if invalidation prevented publication or
+Abort was rejected. A committed receipt cannot replay. If a broadcast
+is invalidated in flight, the next current status
 is sent even if it matches the last confirmed frame.
 After provider and filament I/O, terminal writers check the
 original job and attempt against fresh ownership before releasing a lease.

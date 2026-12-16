@@ -70,6 +70,8 @@ public sealed class PrusaLinkPollingService(
 
     private Task? _mainLoop;
 
+    private sealed record StoppedRetry((string Url, int Port, long Revision) Source, string ActiveState, string? JobName);
+
     /// <summary>
     /// Persistent state for each PrusaLink printer to track changes and avoid redundant updates.
     /// </summary>
@@ -89,6 +91,8 @@ public sealed class PrusaLinkPollingService(
         public string? LastKnownJobName { get; set; }
 
         public (string Url, int Port, long Revision)? LastPollSource { get; set; }
+
+        public StoppedRetry? PendingStop { get; set; }
 
         public bool LastKnownIsOnline { get; set; }
 
@@ -439,36 +443,45 @@ public sealed class PrusaLinkPollingService(
                         || progressChanged
                         || state.LastKnownJobName != status.JobName;
 
-                    // Check for state transition from printing to idle/finished for job completion sync
-                    string? previousState = state.LastPollSource == source ? state.LastKnownState : null;
-                    string? previousJobName = state.LastKnownJobName;
-                    bool stateChanged = status.State != previousState;
-                    bool retryStopped = false;
-
                     bool synced = (state.LastPollSource == source && state.HasSyncedPrinterInfo) ||
                         await SyncPrinterInfoAsync(printer, ct);
 
-                    // Check for print completion/failure transitions
-                    if (stateChanged && previousState != null && IsCurrentPoll())
+                    bool stopped = string.Equals(status.State, "stopped", StringComparison.OrdinalIgnoreCase);
+                    string? previousState = state.LastPollSource == source ? state.LastKnownState : null;
+                    string? previousJobName = state.LastKnownJobName;
+                    if (state.PendingStop is { } retry && IsCurrentPoll())
+                    {
+                        if (stopped && status.IsOnline && retry.Source == source &&
+                            (string.IsNullOrWhiteSpace(status.JobName) ||
+                             string.Equals(status.JobName, retry.JobName, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            previousState = retry.ActiveState;
+                            previousJobName = retry.JobName;
+                        }
+                        else
+                        {
+                            state.PendingStop = null;
+                        }
+                    }
+
+                    if (previousState is not null && status.State != previousState && IsCurrentPoll())
                     {
                         var observation = PrinterTerminalObservation.FromPoll(printer, previousJobName, IsCurrentPoll) with
                         {
-                            IsCancellation = string.Equals(status.State, "stopped", StringComparison.OrdinalIgnoreCase),
+                            IsCancellation = stopped,
                         };
                         bool? marked = await CheckAndSyncJobCompletionAsync(printerId, previousState, status.State!, observation, ct);
                         lock (gate)
                         {
-                            if (marked == true || observation.PollCommitted)
+                            bool committed = marked == true || observation.PollCommitted;
+                            if (committed || stopped)
                             {
-                                // A committed transition must not be replayed if a later
-                                // invalidation prevents this tick's status publication.
+                                // Retire the active baseline even if invalidation skips publication.
+                                // A failed STOPPED write is never evidence for READY/IDLE completion.
                                 state.LastPollSource = null;
-                            }
-                            else if (marked is null && observation.IsCancellation)
-                            {
-                                // Publish the observed status, but retain the transition
-                                // for a fresh STOPPED poll after a failed receipt write.
-                                retryStopped = true;
+                                state.PendingStop = !committed && (marked is null || observation.PollSourceChanged)
+                                    ? new StoppedRetry(source, previousState, previousJobName)
+                                    : null;
                             }
 
                             if (observation.PollSourceChanged && IsCurrentPoll())
@@ -555,9 +568,9 @@ public sealed class PrusaLinkPollingService(
                             state.PreviousState = previousState;
                             state.LastPollSource = source;
                             state.LastKnownIsOnline = status.IsOnline;
-                            state.LastKnownState = retryStopped ? previousState : status.State;
+                            state.LastKnownState = status.State;
                             state.LastKnownProgress = status.Progress;
-                            state.LastKnownJobName = retryStopped ? previousJobName : status.JobName;
+                            state.LastKnownJobName = status.JobName;
                             state.HasSyncedPrinterInfo = synced;
                             state.ConsecutiveFailures = 0;
                         });
