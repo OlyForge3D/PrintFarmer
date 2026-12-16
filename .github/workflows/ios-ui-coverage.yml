@@ -33,7 +33,7 @@ jobs:
   candidates:
     name: iOS capture and accessibility (${{ matrix.family }})
     needs: contract
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 141
     strategy:
       fail-fast: false
@@ -47,7 +47,7 @@ jobs:
     env:
       IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
       IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
-      IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 26.5
+      IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 27.2
     defaults:
       run:
         working-directory: mobile
@@ -69,28 +69,32 @@ jobs:
         run: |
           set -euo pipefail
           sw_vers | tee build/ui-coverage/host.txt
-          if [ ! -d /Applications/Xcode_26.6.app ]; then
-            echo "::error::Pinned Xcode 26.6 is unavailable on this hosted macos-26 image."
+          if [ ! -d /Applications/Xcode_27.2.app ]; then
+            echo "::error::Pinned Xcode 27.2 is unavailable on this hosted xcode-27 image."
             python3 scripts/report-ui-coverage.py \
               --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-              --blocked-reason "Hosted macos-26 image lacks /Applications/Xcode_26.6.app; native execution blocked." \
+              --blocked-reason "Hosted xcode-27 image lacks /Applications/Xcode_27.2.app; native execution blocked." \
               --output build/ui-coverage/report.json
             exit 1
           fi
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain
           xcodebuild -version | tee build/ui-coverage/xcode.txt
-          test "$(head -n 1 build/ui-coverage/xcode.txt)" = "Xcode 26.6"
-          test "$(sed -n '2s/^Build version //p' build/ui-coverage/xcode.txt)" = "17F113"
+          test "$(head -n 1 build/ui-coverage/xcode.txt)" = "Xcode 27.2"
+          test "$(sed -n '2s/^Build version //p' build/ui-coverage/xcode.txt)" = "27B52"
       - name: Prepare approved simulator
         id: simulator
-        timeout-minutes: 30
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           exec > >(tee build/ui-coverage/simulator-preparation.log) 2>&1
-          runtime=com.apple.CoreSimulator.SimRuntime.iOS-26-5
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
+          # Preinstalled on xcode-27; never download or substitute a runtime.
           if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" \
-            '.runtimes[] | select(.identifier == $id and .buildversion == "23F77" and .isAvailable)' >/dev/null; then
-            sudo xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64
+            '.runtimes[] | select(.identifier == $id and .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' >/dev/null; then
+            echo "::error::Preinstalled iOS 27.2 runtime $runtime build 24B8117 is unavailable on this runner; no download or fallback is attempted."
+            xcrun simctl list runtimes -j | jq -c '.runtimes[] | {identifier, version, buildversion, isAvailable}'
+            exit 1
           fi
           xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
           xcrun simctl list devicetypes -j > build/ui-coverage/device-types.json
@@ -103,7 +107,7 @@ jobs:
           export IOS_SIMULATOR_DEVICE_PREFERENCE="$name"
           # The resolver still enforces the approved runtime, but the UUID returned
           # by create is authoritative: a preinstalled device can share the name.
-          ../scripts/ci/resolve-ios-simulator.sh --xcode-26-udid > /dev/null
+          ../scripts/ci/resolve-ios-simulator.sh --udid > /dev/null
           printf '%s\n' "$created_udid" > build/ui-coverage/simulator-udid.txt
           echo "SIMULATOR_UDID=$created_udid" >> "$GITHUB_ENV"
           xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json

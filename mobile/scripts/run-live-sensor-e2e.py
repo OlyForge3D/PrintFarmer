@@ -314,11 +314,12 @@ def create_isolated_simulator(source_udid, devices_path, runtimes_path, run_dir)
     runtime = next((item for item in runtimes if item.get("identifier") == runtime_id), None)
     if (
         runtime is None
-        or runtime.get("version") != "26.5"
-        or runtime.get("buildversion") != "23F77"
-        or not runtime.get("isAvailable")
+        or runtime_id != "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+        or runtime.get("version") != "27.2"
+        or runtime.get("buildversion") != "24B8117"
+        or runtime.get("isAvailable") is not True
     ):
-        raise RuntimeError("The resolved simulator is not on the approved iOS 26.5 (23F77) runtime.")
+        raise RuntimeError("The resolved simulator is not on the approved iOS 27.2 (24B8117) runtime.")
 
     name = f"Sensor E2E {run_dir.name}"
     command = [

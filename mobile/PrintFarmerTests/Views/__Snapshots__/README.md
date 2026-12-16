@@ -85,8 +85,8 @@ sensor contracts only. It has no reference directory.
 ## Regenerating
 
 Baselines are SDK-sensitive. Generate them with Xcode 27.2 build 27B52 and the approved
-iOS 26.5 (23F77) simulator runtime. PR CI uses the `xcode-27` arm64 runner image and
-installs iOS 26.5 when it is not preinstalled. Select the simulator with the
+standard iOS 27.2 (24B8117) simulator runtime. PR CI uses the `xcode-27` arm64 runner
+image, where that runtime is preinstalled. Select the simulator with the
 same workflow steps and preference variables used by
 `.github/workflows/ios-pr-ci.yml`, then run only the affected snapshot test
 class (`PrinterDetailControlsSnapshotTests`).

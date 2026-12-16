@@ -74,13 +74,16 @@ Type assertions) are intentionally removed rather than mapped to empty suites.
 `scripts/tests/test_run_tests.py` checks every selected class/method against
 Swift sources and rejects selected classes without real test methods.
 
-Use **Xcode 27.2 (27B52)** and **iOS 26.5 (23F77)** for authoritative snapshot
-and simulator test evidence. CI uses GitHub's `xcode-27` runner and downloads iOS 26.5 when that
-runtime is not already installed. The unchanged-snapshot default is supported by
-[the original evidence](https://github.com/OlyForge3D/PrintFarmer/issues/2536#issuecomment-5573657441).
-Install iOS 26.5 in Xcode Settings > Components and create an available iPhone
-simulator. The shared resolver requires Python 3, rejects beta/unapproved
-builds even in fallbacks, and works without `GITHUB_ENV`.
+Use **Xcode 27.2 (27B52)** and the standard **iOS 27.2** runtime
+(`com.apple.CoreSimulator.SimRuntime.iOS-27-2`, build **24B8117**) for
+authoritative snapshot and simulator test evidence. CI uses GitHub's `xcode-27`
+runner, where that runtime is preinstalled; CI never downloads a runtime and
+fails closed if it is missing. A same-named iPhone Duo runtime
+(`iOS-27-2-iPhone19-4`, 24B91016s) is not approved.
+Install iOS 27.2 (24B8117) in Xcode Settings > Components and create an available
+iPhone simulator. The shared resolver requires Python 3, rejects beta/unapproved
+builds even in fallbacks, and works without `GITHUB_ENV`. The app still targets
+iOS 17.0.
 Use macOS 27.x; the resolver rejects other hosts before simulator discovery.
 For live-sensor tests, set `PRINTFARM_SENSOR_E2E_DEVELOPER_DIR` if your
 Xcode bundle differs from `/Applications/Xcode_27.2.app/Contents/Developer`.
@@ -198,9 +201,11 @@ cd mobile
 python3 scripts/app-store-screenshots.py
 ```
 
-To preserve the capture profile, use Xcode 26.6 (17F113) on macOS 26.2-26.x,
-Python 3 and approved **iOS 26.5 (23F77)** simulators:
+Use Xcode 27.2 (27B52) on macOS 27.x, Python 3 and simulators on the approved
+**iOS 27.2 (24B8117)** runtime:
 **iPhone 17 Pro Max** (1320x2868) and **iPad Pro 13-inch (M5)** (2064x2752).
+The `xcode-27` image does not preinstall an iPhone 17 Pro Max; create one with
+that exact device type on the iOS 27.2 runtime.
 The script captures Farm, printer Status, Queue, Filament, Scan, printer
 Control (Tune) and the camera header once per device in dark mode with default
 Dynamic Type, using DEBUG-only API fixtures. The camera still is a project-owned
@@ -678,9 +683,9 @@ state-inventory blockers remain explicit. New adapters are candidates,
 not native execution evidence. A captured image and passing audit
 do not promote an entire broad row to covered. See each row's `reason`.
 
-The separate `ios-ui-coverage.yml` check keeps its `macos-26` render profile,
-Xcode 26.6 (17F113) via `--xcode-26-udid`, and the existing isolated UI-test
-bootstrap. It selects only
+The separate `ios-ui-coverage.yml` check runs on `xcode-27` with Xcode 27.2
+(27B52), the iOS 27.2 (24B8117) render profile, the shared `--udid` resolver
+policy, and the existing isolated UI-test bootstrap. It selects only
 `PrintFarmerUITests/CatalogVisualAccessibilityUITests` and
 `PrintFarmerUITests/CatalogRootVisualAccessibilityUITests`
 in its own test plan, in separate bounded invocations on each device family.

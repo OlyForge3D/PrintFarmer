@@ -432,20 +432,26 @@ may not be. These checks reduce omissions, not guarantee good design.
 
 ## iOS toolchain
 
-The iOS PR unit and XCUI jobs and both live-sensor proofs use GitHub's
+The iOS PR unit and XCUI jobs, both live-sensor proofs and the visual
+accessibility catalog use GitHub's
 [`xcode-27` arm64 image](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md).
 They select `/Applications/Xcode_27.2.app` explicitly, then run the shared
 resolver with `--verify-toolchain` to require macOS 27.x and Xcode 27.2
-(27B52) before building. The label does not freeze the installed Xcode.
+(27B52) before building. The label does not freeze the installed Xcode: the
+image default is Xcode 27.1, and later images can add release candidates such
+as Xcode 27.3 (27C47). Neither is approved.
 [Hosted inventory](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49456630536)
-confirmed image `20261123.0387.2`, macOS 27.0.1, that exact Xcode, and
-iPhone 15 and iPad Pro 13-inch (M5) boots after installing iOS 26.5.
+confirmed image `20261123.0387.2`, macOS 27.0.1 and that exact Xcode. Retained
+`runtimes.json` evidence from live-sensor run
+[49532300322](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49532300322)
+records the preinstalled iOS 27.2 runtimes described below.
 
 Use `resolve-ios-simulator.sh --udid` locally for the same test policy.
 Passing a UDID directly to `run-tests.py` bypasses that preflight.
-The visual accessibility catalog and App Store screenshots explicitly use
-`--xcode-26-udid` to preserve their existing render profile (macOS 26.2-26.x,
-Xcode 26.6 build 17F113). Neither profile falls back to the other.
+The App Store screenshot script uses the same `--udid` policy and still
+requires the exact iPhone 17 Pro Max and iPad Pro 13-inch (M5) device types
+and native dimensions. The catalog render profile in
+`mobile/ui-coverage/catalog.json` names the same Xcode and runtime builds.
 Device archives use the independent [distribution SDK guard](#release-eligibility).
 
 Both live-sensor proofs build for testing and boot their fresh simulator
@@ -459,22 +465,29 @@ when the control request succeeded. For TestEmulator, each poll can refresh
 the nozzle and bed measurement times; the proof checks them against the
 corresponding readings and rejects time regressions or unrelated field changes.
 
-The simulator jobs use the shared resolver's approved iOS 26.5 (23F77) runtime.
-CI downloads iOS 26.5 with `xcodebuild` when build 23F77 is absent and creates the preferred
-device for that runtime when needed; the resolver then validates the exact
-approved build before selecting a destination. Runtime setup is bounded to
-30 minutes per simulator runner. The download step checks the iOS runtime
-identifier and build again afterward, and fails closed with a diagnostic if
-23F77 did not become available. Inspect the Xcode download output and installed
-runtime list, then retry or repair the runner's runtime installation; do not
-substitute iOS 27.0 or change the approved resolver build without a separate
-decision.
+The simulator jobs use the shared resolver's approved standard iOS 27.2
+runtime: identifier `com.apple.CoreSimulator.SimRuntime.iOS-27-2`, version
+27.2, build 24B8117. The `xcode-27` image preinstalls it together with
+iPhone 17 and iPad Pro 13-inch (M5) devices, the default destinations. It also
+carries `com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4` (24B91016s),
+an iPhone Duo runtime with the same display name and version, plus iOS 27.0
+and 27.1. Only the identifier-and-build tuple approves a runtime.
+
+Each simulator job checks that exact preinstalled runtime before creating a
+missing preferred device, with a 10-minute bound. It never downloads a runtime:
+if 24B8117 is missing or unavailable, the job fails closed and prints the
+installed runtime list. Do not substitute another 27.x runtime, a downloaded
+image or the retired iOS 26.5 (23F77) runtime; changing the approved build
+needs fresh hosted inventory and review. The resolver validates the tuple
+again before selecting a destination. The iOS 17.0 deployment target is
+unchanged.
 
 For a missing destination or runtime bundle, compare the `simctl runtime list`
-entries for 23F77 after setup and on failure in unit, XCUI and live-sensor job
-logs. A `Ready` state alone does not prove the mount stayed available. Record
-the image version, mount paths, device UDID and last completed test before
-classifying a failure. See [the hosted runtime investigation](https://github.com/actions/runner-images/issues/15374).
+entries after setup and on failure in unit, XCUI and live-sensor job logs. A
+`Ready` state alone does not prove the mount stayed available. Record the
+image version, mount paths, device UDID and last completed test before
+classifying a failure. Earlier iOS 26.5 qualification lost the downloaded
+23F77 runtime mid-run; see [the hosted runtime investigation](https://github.com/actions/runner-images/issues/15374).
 
 ### Release eligibility
 

@@ -21,7 +21,7 @@ permissions:
 env:
   # Preferences only order devices/runtimes; the resolver enforces build approval.
   IOS_SIMULATOR_DEVICE_PREFERENCE: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
-  IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 26.5
+  IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 27.2
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -234,27 +234,20 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
           ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain
 
-      - name: Install approved iOS 26.5 simulator runtime
-        timeout-minutes: 30
+      - name: Verify preinstalled iOS 27.2 simulator runtime
+        timeout-minutes: 10
         run: |
-          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
           DEVICE_PREFIX="${IOS_SIMULATOR_DEVICE_PREFIX:-${IOS_SIMULATOR_DEVICE_FAMILY} }"
-          has_approved_runtime() {
-            xcrun simctl list runtimes -j | jq -e \
-              --arg runtime "$RUNTIME_ID" \
-              '.runtimes[] | select(.identifier == $runtime and .buildversion == "23F77" and .isAvailable)' \
-              >/dev/null
-          }
-          if ! has_approved_runtime; then
-            # Request the exact build: "-buildVersion 26.5" is resolved
-            # server-side and has served both 23F77 and 23F73 (#3286).
-            sudo xcodebuild -downloadPlatform iOS \
-              -buildVersion 23F77 \
-              -architectureVariant arm64
-            if ! has_approved_runtime; then
-              echo "::error::iOS 26.5 runtime build 23F77 remained unavailable after download; inspect the download output and install the exact approved runtime."
-              exit 1
-            fi
+          # The xcode-27 image preinstalls this exact runtime. Never download or
+          # substitute one: iOS-27-2-iPhone19-4 (24B91016s) shares name/version.
+          if ! xcrun simctl list runtimes -j | jq -e \
+            --arg runtime "$RUNTIME_ID" \
+            '.runtimes[] | select(.identifier == $runtime and .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            >/dev/null; then
+            echo "::error::Preinstalled iOS 27.2 runtime $RUNTIME_ID build 24B8117 is unavailable on this runner; no download or fallback is attempted."
+            xcrun simctl list runtimes -j | jq -c '.runtimes[] | {identifier, version, buildversion, isAvailable}'
+            exit 1
           fi
           if ! xcrun simctl list devices available -j | jq -e \
             --arg runtime "$RUNTIME_ID" --arg prefix "$DEVICE_PREFIX" \
@@ -473,31 +466,24 @@ jobs:
             -resolvePackageDependencies \
             -clonedSourcePackagesDirPath "build-${{ matrix.key }}/SourcePackages"
 
-      - name: Install approved iOS 26.5 simulator runtime
-        timeout-minutes: 30
+      - name: Verify preinstalled iOS 27.2 simulator runtime
+        timeout-minutes: 10
         env:
           IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
           IOS_SIMULATOR_DEVICE_PREFIX: ${{ matrix.prefix }}
           IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
         run: |
-          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
           DEVICE_PREFIX="${IOS_SIMULATOR_DEVICE_PREFIX:-${IOS_SIMULATOR_DEVICE_FAMILY} }"
-          has_approved_runtime() {
-            xcrun simctl list runtimes -j | jq -e \
-              --arg runtime "$RUNTIME_ID" \
-              '.runtimes[] | select(.identifier == $runtime and .buildversion == "23F77" and .isAvailable)' \
-              >/dev/null
-          }
-          if ! has_approved_runtime; then
-            # Request the exact build: "-buildVersion 26.5" is resolved
-            # server-side and has served both 23F77 and 23F73 (#3286).
-            sudo xcodebuild -downloadPlatform iOS \
-              -buildVersion 23F77 \
-              -architectureVariant arm64
-            if ! has_approved_runtime; then
-              echo "::error::iOS 26.5 runtime build 23F77 remained unavailable after download; inspect the download output and install the exact approved runtime."
-              exit 1
-            fi
+          # The xcode-27 image preinstalls this exact runtime. Never download or
+          # substitute one: iOS-27-2-iPhone19-4 (24B91016s) shares name/version.
+          if ! xcrun simctl list runtimes -j | jq -e \
+            --arg runtime "$RUNTIME_ID" \
+            '.runtimes[] | select(.identifier == $runtime and .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            >/dev/null; then
+            echo "::error::Preinstalled iOS 27.2 runtime $RUNTIME_ID build 24B8117 is unavailable on this runner; no download or fallback is attempted."
+            xcrun simctl list runtimes -j | jq -c '.runtimes[] | {identifier, version, buildversion, isAvailable}'
+            exit 1
           fi
           if ! xcrun simctl list devices available -j | jq -e \
             --arg runtime "$RUNTIME_ID" --arg prefix "$DEVICE_PREFIX" \

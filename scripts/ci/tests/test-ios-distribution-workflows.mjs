@@ -92,7 +92,8 @@ test('manual PR archive qualification cannot shadow protected checks or launch s
     assert.match(pr.jobs[name].if, /github\.event_name == 'pull_request'/);
     assert.equal(pr.jobs[name]['runs-on'], 'xcode-27');
     assert.ok(stepIndex(pr.jobs[name], 'resolve-ios-simulator.sh --verify-toolchain') <
-      stepIndex(pr.jobs[name], '-buildVersion 23F77'));
+      stepIndex(pr.jobs[name], '.buildversion == "24B8117"'));
+    assert.doesNotMatch(JSON.stringify(pr.jobs[name]), /-downloadPlatform|23F77|iOS-26-5/);
   }
   const manual = pr.jobs.select.steps.find(step => step.id === 'manual');
   assert.equal(manual.if, "github.event_name == 'workflow_dispatch'");

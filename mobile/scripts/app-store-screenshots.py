@@ -39,7 +39,7 @@ def resolve(family):
                IOS_SIMULATOR_DEVICE_PREFIX=name,
                IOS_SIMULATOR_DEVICE_PREFERENCE=preferred)
     env.pop("GITHUB_ENV", None)
-    udid = run(["bash", str(RESOLVER), "--xcode-26-udid"], env=env).strip()
+    udid = run(["bash", str(RESOLVER), "--udid"], env=env).strip()
     devices = json.loads(run(["xcrun", "simctl", "list", "devices", "available", "-j"]))
     device = next(
         (d for runtime_devices in devices["devices"].values() for d in runtime_devices

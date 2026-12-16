@@ -132,6 +132,47 @@ class SimulatorPreflightTests(unittest.TestCase):
             self.assertEqual((run_dir / "runtimes.json").read_bytes(), b'{"runtimes": []}')
             self.assertEqual((run_dir / "devices.json").read_bytes(), b'{"devices": {}}')
 
+    def test_isolated_simulator_requires_standard_ios_27_2_runtime(self):
+        standard = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+        variant = standard + "-iPhone19-4"
+        cases = [
+            (standard, "24B8117", True),
+            (variant, "24B91016s", False),
+            (variant, "24B8117", False),
+            (standard, "24B91016s", False),
+            ("com.apple.CoreSimulator.SimRuntime.iOS-26-5", "23F77", False),
+        ]
+        for runtime_id, build, approved in cases:
+            with self.subTest(runtime=runtime_id, build=build), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                run_dir = root / "sensor-e2e-run"
+                run_dir.mkdir()
+                version = runtime_id.rsplit("iOS-", 1)[1][:4].replace("-", ".")
+                (root / "devices.json").write_text(json.dumps({"devices": {runtime_id: [{
+                    "udid": "TEMPLATE", "name": "iPhone 17", "isAvailable": True,
+                    "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+                }]}}))
+                (root / "runtimes.json").write_text(json.dumps({"runtimes": [{
+                    "identifier": runtime_id, "version": version,
+                    "buildversion": build, "isAvailable": True,
+                }]}))
+                created = subprocess.CompletedProcess(
+                    [], 0, stdout="11111111-2222-3333-4444-555555555555\n", stderr="")
+                with patch.object(harness.subprocess, "run", return_value=created) as run, \
+                        redirect_stdout(StringIO()):
+                    if approved:
+                        udid = harness.create_isolated_simulator(
+                            "TEMPLATE", root / "devices.json", root / "runtimes.json", run_dir)
+                        self.assertEqual(udid, "11111111-2222-3333-4444-555555555555")
+                        self.assertEqual(run.call_args.args[0][-1], standard)
+                        identity = json.loads((run_dir / "isolated-simulator.json").read_text())
+                        self.assertEqual(identity["runtimeBuild"], "24B8117")
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, r"approved iOS 27\.2 \(24B8117\)"):
+                            harness.create_isolated_simulator(
+                                "TEMPLATE", root / "devices.json", root / "runtimes.json", run_dir)
+                        run.assert_not_called()
+
 
 class MoonrakerClockTests(unittest.TestCase):
     def test_live_clock_step_is_explicit_and_reports_emulator_failures(self):

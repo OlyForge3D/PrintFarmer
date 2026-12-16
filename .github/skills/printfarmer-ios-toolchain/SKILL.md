@@ -5,15 +5,16 @@ description: "Diagnose PrintFarmer iOS builds, simulator selection, snapshots, a
 
 ## Pinned evidence
 
-- PR, live-sensor and snapshot tests require Xcode **27.2 (27B52)**, iOS **26.5
-  (23F77)**, on macOS **27.x**. CI uses the explicit `xcode-27` runner
-  and verifies the Xcode version and build.
-- Xcode 26.6 is unsupported on macOS 27 or later. If DTServiceHub rejects
-  that combination before XCTest connects (#3627), treat it as a host
-  compatibility problem, not an app failure.
-- The catalog and App Store captures keep `--xcode-26-udid` for their render
-  profile. Those captures use Xcode 26.6 (17F113) on macOS
-  26.2-26.x. Never use `--local-exploratory-udid` for acceptance evidence.
+- PR, live-sensor, snapshot, catalog and App Store captures require Xcode
+  **27.2 (27B52)** and the standard iOS **27.2** runtime
+  (`com.apple.CoreSimulator.SimRuntime.iOS-27-2`, build **24B8117**) on macOS
+  **27.x**. CI uses the explicit `xcode-27` runner, verifies the Xcode version
+  and build, and requires the preinstalled runtime; it never downloads one.
+- Identify the runtime by identifier and build, not display version. The image
+  also carries `iOS-27-2-iPhone19-4` (24B91016s), an iPhone Duo runtime with
+  the same name and version. Xcode 27.3 release candidates, iOS 27.0/27.1,
+  Xcode 26.6 and iOS 26.5 are not approved test toolchains.
+- Never use `--local-exploratory-udid` for acceptance evidence.
 - Distribution is separate: TestFlight, PR and canonical unsigned Release device
   archives use hosted **xcode-27**, Xcode **27.2 (27B52)**, with iPhoneOS SDK
   **27+**. The guard validates the selected SDK and actual app/Scan Widgets
@@ -46,7 +47,7 @@ description: "Diagnose PrintFarmer iOS builds, simulator selection, snapshots, a
    ```
 
    If no destination resolves, inspect the installed runtime and available
-   devices; install iOS 26.5 (23F77) and create an available matching simulator.
+   devices; install iOS 27.2 (24B8117) and create an available matching simulator.
    Device/runtime preferences only order candidates; they cannot approve a
    different build. Do not erase or terminate another user's busy simulator.
    Keep Xcode/simulator work serialized on a host.

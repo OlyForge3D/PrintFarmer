@@ -102,10 +102,11 @@ API integration:
 - The mobile app consumes the same `/api/*` JSON contract as the React frontend — camelCase property names, string enums (see Serialization Rules below). Do not introduce mobile-only DTOs unless absolutely required; extend the shared API instead.
 
 Common commands (start at the repository root). Use Xcode 27.2 build 27B52 on macOS 27.x;
-the shared resolver approves only iOS 26.5 (23F77). Install that runtime in Xcode
-Settings > Components and create an available matching simulator. It fails
-before tests if no approved destination exists. Only the visual catalog and App Store
-captures retain Xcode 26.6 (17F113) on macOS 26.2-26.x. Distribution archives use
+the shared resolver approves only the standard iOS 27.2 runtime
+(`com.apple.CoreSimulator.SimRuntime.iOS-27-2`, build 24B8117). Install that runtime in
+Xcode Settings > Components and create an available matching simulator. It fails
+before tests if no approved destination exists. The visual catalog and App Store
+captures use the same toolchain. Distribution archives use
 `xcode-27` with Xcode 27.2 (27B52) and the iPhoneOS SDK 27+ guard. Python 3 is
 required; no GitHub Actions state is needed locally. The
 [exploratory mode](../mobile/README.md#local-exploration-on-macos-27)
