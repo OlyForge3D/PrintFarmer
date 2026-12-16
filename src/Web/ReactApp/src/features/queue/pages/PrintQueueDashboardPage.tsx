@@ -776,14 +776,15 @@ export function PrintQueueDashboardPage() {
     };
   }, []);
 
-  const handleRerunJob = async (jobId: string) => {
+  const handleRerunJob = async (jobId: string, reviewedRowVersion: string | null) => {
     if (!confirmRefreshedIntent([jobId], "rerun")) return;
     try {
-      const rowVersion = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-      if (!rowVersion) {
+      // History rows are terminal and absent from the active list; only the
+      // revision of the row the operator confirmed may be sent.
+      if (!reviewedRowVersion) {
         throw new Error("This job has no reviewed revision. Refresh and review again.");
       }
-      await apiClient.rerunPrintQueueJob(jobId, rowVersion);
+      await apiClient.rerunPrintQueueJob(jobId, reviewedRowVersion);
       setError(null);
       invalidateQueue();
     } catch (err) {

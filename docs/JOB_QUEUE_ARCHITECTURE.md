@@ -834,7 +834,7 @@ revalidates every fence authoritatively.
 | GET | `/printer/{printerId}` | Jobs for specific printer with full details |
 | GET | `/stats` | Overall queue statistics (pending, printing, completed counts) |
 | GET | `/stats/models` | Stats grouped by printer model |
-| GET | `/history` | Historical jobs with pagination and sorting |
+| GET | `/history` | Historical jobs with pagination and sorting; each entry's `rowVersion` is the job ETag a History rerun sends as `If-Match` |
 | GET | `/jobs/{jobId}` | Full job details with metadata, notes, tags |
 | GET | `/timeline` | Timeline events for visualization |
 | GET | `/jobs/{jobId}/state-history` | Complete state transition history |

@@ -31,6 +31,8 @@ export interface JobTag {
  */
 export interface HistoryJob {
   id: string;
+  /** Job revision from the History row, captured when the operator selects Rerun. */
+  rowVersion?: string | null;
   name: string;
   printerName: string;
   status: 'completed' | 'failed' | 'cancelled';

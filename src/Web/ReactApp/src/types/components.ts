@@ -83,7 +83,7 @@ export interface ModelFiltersBarProps {
 }
 
 export interface QueueHistoryTabProps {
-  onRerun?: (jobId: string) => Promise<void>;
+  onRerun?: (jobId: string, reviewedRowVersion: string | null) => Promise<void>;
   onViewDetails?: (jobId: string) => void;
   dateFrom: Date | null;
   dateTo: Date | null;

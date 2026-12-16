@@ -3274,6 +3274,8 @@ export interface QueueHistoryStatsDto {
 
 export interface QueueHistoryEntryDto {
   id: string;
+  /** Base-64 job revision; sent as If-Match when rerunning this reviewed row. */
+  rowVersion?: string | null;
   jobName: string;
   printerName: string;
   status: string;

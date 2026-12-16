@@ -544,6 +544,9 @@ public class PrintJobManagementService(
                 .Select(pj => new QueueHistoryEntryDto
                 {
                     Id = pj.Id.ToString(),
+                    RowVersion = pj.RowVersion is { Length: > 0 }
+                        ? Convert.ToBase64String(pj.RowVersion)
+                        : null,
                     JobName = pj.GcodeFile?.Name ?? pj.Name,
                     PrinterName = pj.AssignedPrinter?.Name ?? "Unassigned",
                     Status = pj.Status.ToString(),

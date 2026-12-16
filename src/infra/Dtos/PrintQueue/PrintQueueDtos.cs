@@ -628,6 +628,12 @@ public class QueueHistoryEntryDto
 {
     public string Id { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Base-64 job revision (same public ETag as <see cref="QueuedPrintJobDto.RowVersion"/>).
+    /// Sent as <c>If-Match</c> when an operator reruns the reviewed history row.
+    /// </summary>
+    public string? RowVersion { get; set; }
+
     public string JobName { get; set; } = string.Empty;
 
     public string PrinterName { get; set; } = string.Empty;

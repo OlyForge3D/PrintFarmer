@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert } from "@/common/components/ui/Alert";
 import { Pagination } from "@/common/components/ui/toolbar";
 import HistoryFiltersBar from "./HistoryFiltersBar";
@@ -88,8 +88,10 @@ export default function QueueHistoryTab({
     setCurrentPage(0);
   };
   
-  // Modal
-  const [rerunJobId, setRerunJobId] = useState<string | null>(null);
+  // Modal: the revision is captured from the selected row so confirmation never
+  // substitutes the active-queue value or a later, unseen History refresh.
+  const [rerunTarget, setRerunTarget] = useState<{ id: string; rowVersion: string | null } | null>(null);
+  const rerunSubmitting = useRef(false);
   
   // View mode (cards or table) - persisted to localStorage
   const STORAGE_KEY_VIEW_MODE = 'printfarmer-queue-history-viewmode';
@@ -125,6 +127,7 @@ export default function QueueHistoryTab({
       // Convert API response to HistoryJob format
       interface HistoryEntryResponse {
         id: string;
+        rowVersion?: string | null;
         jobName: string;
         printerName?: string;
         status?: string;
@@ -147,6 +150,7 @@ export default function QueueHistoryTab({
       const entries = (response?.entries || []) as HistoryEntryResponse[];
       const historyJobs: HistoryJob[] = entries.map((job) => ({
         id: job.id,
+        rowVersion: job.rowVersion ?? null,
         name: job.jobName,
         printerName: job.printerName || "Unknown",
         status: (job.status?.toLowerCase() || "completed") as "completed" | "failed" | "cancelled",
@@ -268,17 +272,20 @@ export default function QueueHistoryTab({
    * Handle rerun confirmation
    */
   const handleRerunConfirm = async () => {
-    if (!rerunJobId) return;
-    
+    if (!rerunTarget || rerunSubmitting.current) return;
+    rerunSubmitting.current = true;
+
     try {
       if (onRerun) {
-        await onRerun(rerunJobId);
+        await onRerun(rerunTarget.id, rerunTarget.rowVersion);
       }
-      setRerunJobId(null);
+      setRerunTarget(null);
       // Reload history after rerun
       await loadHistory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to rerun job");
+    } finally {
+      rerunSubmitting.current = false;
     }
   };
 
@@ -333,7 +340,10 @@ export default function QueueHistoryTab({
           {viewMode === "table" ? (
             <HistoryJobTable
               jobs={filteredJobs}
-              onRerun={(jobId) => setRerunJobId(jobId)}
+              onRerun={(jobId) => setRerunTarget({
+                id: jobId,
+                rowVersion: filteredJobs.find((job) => job.id === jobId)?.rowVersion ?? null,
+              })}
               onViewDetails={onViewDetails}
               onHarvested={handleHarvested}
               onCloseAfterSuccess={loadHistory}
@@ -346,7 +356,7 @@ export default function QueueHistoryTab({
                 <HistoryJobCard
                   key={job.id}
                   job={job}
-                  onRerun={() => setRerunJobId(job.id)}
+                  onRerun={() => setRerunTarget({ id: job.id, rowVersion: job.rowVersion ?? null })}
                   onViewDetails={onViewDetails}
                   onHarvested={handleHarvested}
                   onCloseAfterSuccess={loadHistory}
@@ -368,14 +378,14 @@ export default function QueueHistoryTab({
 
       {/* Rerun Confirmation Modal */}
       <ConfirmationModal
-        isOpen={rerunJobId !== null}
+        isOpen={rerunTarget !== null}
         title="Rerun Print Job"
         message="Are you sure you want to rerun this completed job? It will be added to the print queue."
         confirmButtonText="Rerun Job"
         cancelButtonText="Cancel"
         isDangerous={false}
         onConfirm={handleRerunConfirm}
-        onCancel={() => setRerunJobId(null)}
+        onCancel={() => setRerunTarget(null)}
       />
     </div>
   );
