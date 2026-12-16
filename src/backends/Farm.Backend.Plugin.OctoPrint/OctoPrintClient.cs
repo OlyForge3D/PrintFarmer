@@ -278,7 +278,7 @@ public partial class OctoPrintClient(HttpClient httpClient, ILogger<OctoPrintCli
         }
     }
 
-    public async Task<OctoPrintPrinterState?> GetPrinterStateAsync(string baseUrl, PrinterCredential? credential)
+    public async Task<OctoPrintPrinterState?> GetPrinterStateAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct = default)
     {
         baseUrl = NormalizeBaseUrl(baseUrl);
         using HttpRequestMessage request = new(HttpMethod.Get, $"{baseUrl}/api/printer");
@@ -286,9 +286,13 @@ public partial class OctoPrintClient(HttpClient httpClient, ILogger<OctoPrintCli
 
         try
         {
-            HttpResponseMessage response = await SendWithRetryAsync(request);
-            string content = await response.Content.ReadAsStringAsync();
+            using HttpResponseMessage response = await SendWithRetryAsync(request, cancellationToken: ct);
+            string content = await response.Content.ReadAsStringAsync(ct);
             return ParsePrinterState(content);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -297,7 +301,7 @@ public partial class OctoPrintClient(HttpClient httpClient, ILogger<OctoPrintCli
         }
     }
 
-    public async Task<OctoPrintJobStatus?> GetJobStatusAsync(string baseUrl, PrinterCredential? credential)
+    public async Task<OctoPrintJobStatus?> GetJobStatusAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct = default)
     {
         baseUrl = NormalizeBaseUrl(baseUrl);
         using HttpRequestMessage request = new(HttpMethod.Get, $"{baseUrl}/api/job");
@@ -305,9 +309,13 @@ public partial class OctoPrintClient(HttpClient httpClient, ILogger<OctoPrintCli
 
         try
         {
-            HttpResponseMessage response = await SendWithRetryAsync(request);
-            string content = await response.Content.ReadAsStringAsync();
+            using HttpResponseMessage response = await SendWithRetryAsync(request, cancellationToken: ct);
+            string content = await response.Content.ReadAsStringAsync(ct);
             return ParseJobStatus(content);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -916,7 +924,7 @@ public partial class OctoPrintClient(HttpClient httpClient, ILogger<OctoPrintCli
 
         try
         {
-            HttpResponseMessage response = await SendWithRetryAsync(request);
+            using HttpResponseMessage response = await SendWithRetryAsync(request, cancellationToken: ct);
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
                 throw new HistoryJobNotFoundException(
@@ -924,7 +932,7 @@ public partial class OctoPrintClient(HttpClient httpClient, ILogger<OctoPrintCli
             }
 
             response.EnsureSuccessStatusCode();
-            string content = await response.Content.ReadAsStringAsync();
+            string content = await response.Content.ReadAsStringAsync(ct);
             HistoryJob? parsed = ParseOctoPrintHistoryJob(content);
             if (parsed is null || string.IsNullOrWhiteSpace(parsed.JobId))
             {

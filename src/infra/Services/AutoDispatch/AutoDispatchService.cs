@@ -1352,12 +1352,17 @@ public class AutoDispatchService(
             throw new KeyNotFoundException($"Printer {printerId} not found");
         }
 
+        BedClearEvaluation? confirmation = await FindCurrentBedClearAsync(printerId, ct);
+        return ToBedClearStatus(printerId, confirmation, dispatchInitiated: false);
+    }
+
+    private Task<BedClearEvaluation?> FindCurrentBedClearAsync(Guid printerId, CancellationToken ct)
+    {
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         PrinterStatusSnapshot? snapshot = statusReader?.GetStatusSnapshot(printerId);
-        BedClearEvaluation? confirmation = IsFreshCompleteSnapshot(snapshot, now)
-            ? await PrinterBedClearConfirmation.FindValidAsync(db, printerId, snapshot, now, ct)
-            : null;
-        return ToBedClearStatus(printerId, confirmation, dispatchInitiated: false);
+        return IsFreshCompleteSnapshot(snapshot, now)
+            ? PrinterBedClearConfirmation.FindValidAsync(db, printerId, snapshot, now, ct)
+            : Task.FromResult<BedClearEvaluation?>(null);
     }
 
     private static bool IsFreshCompleteSnapshot(PrinterStatusSnapshot? snapshot, DateTime utcNow)
@@ -1486,20 +1491,24 @@ public class AutoDispatchService(
         List<AutoDispatchStatusDto> statuses = [];
         foreach (Printer printer in printers)
         {
+            OccupyingJobSelection? currentJob = currentJobs.GetValueOrDefault(printer.Id);
+            QueuedJobSelection? queuedJobs = null;
             try
             {
-                QueuedJobSelection queuedJobs =
-                    await GetQueuedJobSelectionAsync(printer.Id, includeGcodeFile: false, scoringContext, ct);
-                statuses.Add(BuildStatusDto(
+                queuedJobs = await GetQueuedJobSelectionAsync(printer.Id, includeGcodeFile: false, scoringContext, ct);
+                statuses.Add(await BuildStatusDtoAsync(
                     printer,
                     queuedJobs.QueueDepth,
-                    currentJobs.GetValueOrDefault(printer.Id),
-                    queuedJobs.NextJob));
+                    currentJob,
+                    queuedJobs.NextJob,
+                    ct));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 logger.LogError(ex, "Failed to build auto-dispatch status for printer {PrinterId} ({PrinterName})", printer.Id, printer.Name);
-                statuses.Add(BuildStatusDto(printer, queuedJobCount: 0, currentJob: null));
+                int depth = queuedJobs?.QueueDepth ?? 0;
+                statuses.Add(BuildStatusDto(printer, depth, currentJob, queuedJobs?.NextJob,
+                    ResolveEffectiveState(printer, depth, currentJob?.Status)));
             }
         }
 
@@ -1564,10 +1573,12 @@ public class AutoDispatchService(
         foreach (Printer printer in printers)
         {
             QueuedJobSelection queuedJobs = await GetQueuedJobSelectionAsync(printer.Id, includeGcodeFile: false, ct);
-            statuses.Add(BuildStatusDto(
+            statuses.Add(await BuildStatusDtoAsync(
                 printer,
                 queuedJobs.QueueDepth,
-                currentJobs.GetValueOrDefault(printer.Id)));
+                currentJobs.GetValueOrDefault(printer.Id),
+                nextJob: null,
+                ct));
         }
 
         return statuses;
@@ -1601,17 +1612,37 @@ public class AutoDispatchService(
         }
     }
 
-    private AutoDispatchStatusDto BuildStatusDto(
+    private async Task<AutoDispatchStatusDto> BuildStatusDtoAsync(
         Printer printer,
         int queuedJobCount,
-        OccupyingJobSelection? currentJob = null,
-        PrintJob? nextJob = null)
+        OccupyingJobSelection? currentJob,
+        PrintJob? nextJob,
+        CancellationToken ct)
     {
-        string now = _timeProvider.GetUtcNow().UtcDateTime.ToString("o");
         EffectiveAutoDispatchState effectiveState = ResolveEffectiveState(
             printer,
             queuedJobCount,
             currentJob?.Status);
+
+        // A valid clearance retires both stored and inferred prompts. It is not permission
+        // to start work queued later, so neither Ready nor BedPreConfirmed is set.
+        if (effectiveState.WorkflowState == AutoDispatchState.PendingReady &&
+            await FindCurrentBedClearAsync(printer.Id, ct) is not null)
+        {
+            effectiveState = new EffectiveAutoDispatchState(AutoDispatchState.None, nameof(AutoDispatchState.None));
+        }
+
+        return BuildStatusDto(printer, queuedJobCount, currentJob, nextJob, effectiveState);
+    }
+
+    private AutoDispatchStatusDto BuildStatusDto(
+        Printer printer,
+        int queuedJobCount,
+        OccupyingJobSelection? currentJob,
+        PrintJob? nextJob,
+        EffectiveAutoDispatchState effectiveState)
+    {
+        string now = _timeProvider.GetUtcNow().UtcDateTime.ToString("o");
         bool isReady = printer.AutoDispatchEnabled
             && effectiveState.WorkflowState == AutoDispatchState.Ready;
         var gateChecks = BuildReadyGateChecks(
@@ -1712,11 +1743,12 @@ public class AutoDispatchService(
                 j.ActualStartTime ?? j.QueuedAt))
             .FirstOrDefaultAsync(ct);
 
-        return BuildStatusDto(
+        return await BuildStatusDtoAsync(
             printer,
             queuedJobs.QueueDepth,
             currentJob,
-            queuedJobs.NextJob);
+            queuedJobs.NextJob,
+            ct);
     }
 
     private static EffectiveAutoDispatchState ResolveEffectiveState(
