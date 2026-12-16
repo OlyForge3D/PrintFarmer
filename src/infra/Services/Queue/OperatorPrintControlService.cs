@@ -153,10 +153,10 @@ public sealed class OperatorPrintControlService(
             logger.LogWarning(ex, "No queue snapshot for {Operation} on {PrinterId}; sending without a job transition", operation, printerId);
         }
 
-        // Only an already confirmed, UID-backed print can reconcile a callback during delivery.
+        // A Starting job can acquire its provider UID during delivery.
         // This receipt is never a hardware command; failure to record it must not veto the send.
         Guid? receiptId = null;
-        if (operation == BackendControlOperation.Abort && target is { AttemptId: not null, WasStarting: false })
+        if (operation == BackendControlOperation.Abort && target is { AttemptId: not null })
         {
             // SQLite's synchronous BEGIN IMMEDIATE busy loop does not observe cancellation.
             SqliteConnection? sqlite = db.Database.IsSqlite() ? (SqliteConnection)db.Database.GetDbConnection() : null;
@@ -366,14 +366,21 @@ public sealed class OperatorPrintControlService(
             .Include(a => a.PrintJob)
             .SingleOrDefaultAsync(
                 a => a.Id == target.AttemptId && a.PrinterId == printerId &&
-                a.PrintJobId == target.JobId && a.Outcome == DispatchAttemptOutcome.Accepted &&
+                a.PrintJobId == target.JobId &&
                 a.BackendCallPhase != DispatchBackendCallPhase.Terminal &&
                 db.PrinterDispatchStates.Any(s => s.PrinterId == printerId &&
                     s.ActiveJobId == target.JobId && s.ActiveDispatchAttemptId == a.Id), ct);
-        if (attempt?.PrintJob is not { } job || string.IsNullOrWhiteSpace(attempt.BackendJobId) ||
-            job.AssignedPrinterId != printerId || !job.Status.OccupiesPrinter() || job.Status == PrintJobStatus.Starting ||
+        if (attempt?.PrintJob is not { } job || job.AssignedPrinterId != printerId || !job.Status.OccupiesPrinter() ||
             job.ActualStartTime != target.StartedAt || job.ExternalJobId != target.ExternalJobId ||
-            !printer.Matches(await ControlPrinterSnapshot.ReadAsync(db, printerId, ct)) || !BindAbortEndpoint(attempt, target, printer))
+            printer != await ControlPrinterSnapshot.ReadAsync(db, printerId, ct))
+        {
+            return false;
+        }
+
+        bool starting = target.WasStarting && job.Status == PrintJobStatus.Starting &&
+            attempt.Outcome is DispatchAttemptOutcome.InProgress or DispatchAttemptOutcome.Unknown;
+        bool confirmed = attempt.Outcome == DispatchAttemptOutcome.Accepted && !string.IsNullOrWhiteSpace(attempt.BackendJobId);
+        if ((!starting && !confirmed) || !BindAbortEndpoint(attempt, target, printer))
         {
             return false;
         }
@@ -427,10 +434,15 @@ public sealed class OperatorPrintControlService(
             await BackendControlCommandConsumerService.LockPrinterAsync(db, printerId, ct);
         }
 
-        if (job is not null && (operation == BackendControlOperation.Abort || state?.ActiveDispatchAttemptId is null) &&
-            !printer.Matches(await ControlPrinterSnapshot.ReadAsync(db, printerId, ct)))
+        if (job is not null && (operation == BackendControlOperation.Abort || state?.ActiveDispatchAttemptId is null))
         {
-            job = null;
+            // The provider lookup resolves by ID after the snapshot. A reverted
+            // port or URL change advances Revision but not ConfigurationRevision.
+            ControlPrinterSnapshot? current = await ControlPrinterSnapshot.ReadAsync(db, printerId, ct);
+            if (operation == BackendControlOperation.Abort ? printer != current : !printer.Matches(current))
+            {
+                job = null;
+            }
         }
 
         QueueDispatchOutbox? receipt = receiptId.HasValue

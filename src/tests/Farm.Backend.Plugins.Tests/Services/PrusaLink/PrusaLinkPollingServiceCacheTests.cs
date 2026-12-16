@@ -158,11 +158,15 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
     }
 
     [Theory]
-    [InlineData("STOPPED", true)]
-    [InlineData("stopped", true)]
-    [InlineData("ERROR", false)]
-    public async Task PollPrinterAsync_PrintingToFailure_IdentifiesOnlyStoppedAsCancellation(
-        string terminal, bool cancellation)
+    [InlineData("PRINTING", "STOPPED", true)]
+    [InlineData("PRINTING", "stopped", true)]
+    [InlineData("PRINTING", "ERROR", false)]
+    [InlineData("PAUSED", "STOPPED", true)]
+    [InlineData("paused", "ERROR", false)]
+    [InlineData("PAUSED", "IDLE", null)]
+    [InlineData("PAUSED", "READY", null)]
+    public async Task PollPrinterAsync_ActiveToTerminal_IdentifiesOnlyStoppedAsCancellation(
+        string source, string terminal, bool? cancellation)
     {
         Guid printerId = Guid.NewGuid();
         SeedCachedPrinter(printerId, new Printer
@@ -173,12 +177,16 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
             Backend = (int)PrinterBackend.PrusaLink,
         });
 
-        await RunOneTickAsync(printerId, IdleStatus() with { State = "PRINTING", JobName = "parts/model.gcode" });
+        await RunOneTickAsync(printerId, IdleStatus() with { State = source, JobName = "parts/model.gcode" });
         await RunOneTickAsync(printerId, IdleStatus() with { State = terminal });
 
-        _completion.Verify(c => c.MarkCurrentJobAsFailedAsync(printerId, It.IsAny<string>(),
-            It.Is<PrinterTerminalObservation>(o => o.BackendIdentity == "parts/model.gcode" &&
-                o.IsCancellation == cancellation && !o.IsHistoryJobId), It.IsAny<CancellationToken>()), Times.Once);
+        if (cancellation.HasValue)
+        {
+            _completion.Verify(c => c.MarkCurrentJobAsFailedAsync(printerId, It.IsAny<string>(),
+                It.Is<PrinterTerminalObservation>(o => o.BackendIdentity == "parts/model.gcode" &&
+                    o.IsCancellation == cancellation && !o.IsHistoryJobId), It.IsAny<CancellationToken>()), Times.Once);
+        }
+
         _completion.VerifyNoOtherCalls();
     }
 

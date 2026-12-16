@@ -3238,15 +3238,24 @@ public class PrintJobManagementService(
                     continue;
                 }
 
-                if (protection?.Protects(historyJob.JobId, (long)historyJob.StartTime) == true)
+                long startSecond = (long)historyJob.StartTime;
+                DateTime startTimeUtc = DateTimeOffset.FromUnixTimeSeconds(startSecond).UtcDateTime;
+                bool hasValidStartTime = startTimeUtc > DateTime.UnixEpoch;
+                if (protection?.Protects(historyJob.JobId, startSecond) == true)
                 {
-                    revisitPage |= protection.IsPending(historyJob.JobId, (long)historyJob.StartTime);
+                    if (protection.IsPending(historyJob.JobId, startSecond))
+                    {
+                        revisitPage = true;
+                    }
+                    else if (hasWatermark && hasValidStartTime && startTimeUtc > latestJobTimestamp)
+                    {
+                        latestJobTimestamp = startTimeUtc;
+                    }
+
                     skipped++;
                     continue;
                 }
 
-                DateTime startTimeUtc = DateTimeOffset.FromUnixTimeSeconds((long)historyJob.StartTime).UtcDateTime;
-                bool hasValidStartTime = startTimeUtc > DateTime.UnixEpoch;
                 DateTime? endTimeUtc = historyJob.EndTime.HasValue
                     ? DateTimeOffset.FromUnixTimeSeconds((long)historyJob.EndTime.Value).UtcDateTime
                     : null;

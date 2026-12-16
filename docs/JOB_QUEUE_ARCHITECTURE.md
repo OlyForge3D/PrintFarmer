@@ -693,7 +693,11 @@ history without replay. An accepted Cancel or Abort overlapping Start returns
 An active print keeps its ownership; only matching cancellation evidence can
 apply the requested cancellation or requeue. If recovery or a newer attempt ends ownership, the
 observation closes as `observation_superseded`, not a printer rejection.
-Once an uncertain Start sender has settled, the Start reconciler also
+While Abort delivery is pending, the Start reconciler defers cancellation
+and absence for the same attempt, not a proven completion or failure.
+It checks the receipt under the printer lock after the provider probe.
+An abandoned registration stops deferring after five minutes and is not
+evidence of delivery. Once an uncertain Start sender has settled, the Start reconciler also
 honors direct Abort on proven cancellation. The provider must return the
 claimed UID or, if none was known, a unique matching history entry with
 a UID that started more than 30 seconds after claim. A mismatched detail
@@ -710,12 +714,13 @@ is not eligible. A fresh operator action may pin an already-owned
 pre-upgrade attempt to the endpoint verified for that request. Recovery
 alone never pins an endpoint; a missing or changed synthetic endpoint
 requires manual review. Endpoint continuity before upgrade is unknown.
-Recovery discards evidence if the printer row revision changes during
-provider reads, even when a temporary URL or port edit was reverted.
+Direct Abort settlement and recovery discard evidence if the printer row
+revision changes during delivery or the synthetic provider probe, even
+when a temporary URL or port edit was reverted.
 If an orphan check
 already completed the job, uncertain delivery cannot reclaim it.
 
-For a confirmed attempt with a history UID, Abort first tries to register
+For a Starting attempt or a confirmed attempt with a history UID, Abort first tries to register
 a non-sendable observation so it can retain a matching Moonraker cancellation
 or PrusaLink `STOPPED` notification
 even before the reply. Registration failure does not veto delivery. Neither
@@ -730,12 +735,16 @@ request awaiting its reply or reconciling uncertain delivery. Without
 one, an abandoned registration restores the
 ordinary cancellation failure only for an idle or offline printer with a
 retained callback; otherwise it goes to manual review.
-Without a UID, ordinary callback handling applies.
+Without a UID, ordinary callback handling applies; the Start reconciler
+can still learn a UID from attributable history.
 
 After a lost response, requeue requires an inactive printer and explicit
 cancellation for the exact history UID. A missing start time is allowed
 on this lookup, but an explicit timestamp before the claim second rules
-out the entry. Synthetic ownership uses the original print start when known.
+out the entry. Moonraker's online `error` state permits that lookup but is
+not evidence of cancellation or of an absent Start. For a seeded print,
+a supplied start must match its original UTC second. A filename-based
+ID such as OctoPrint's requires that positive match, not just a name.
 Cached idle states and background history imports must not decide the
 pending Abort. Explicit completion and failure still use normal terminal
 processing. A retained cancellation falls back to ordinary failure on
@@ -749,7 +758,7 @@ even when dispatch acceptance predates the retention window. Explicit terminal c
 and new operator controls remain available.
 
 Idle notifications (`standby`, `idle`, `ready`, `operational`, regardless
-of case) cannot credit a copy while Abort is unresolved. Moonraker can
+of case) cannot credit a copy while Abort is unresolved. Moonraker and PrusaLink can
 report failure or cancellation from paused, but paused to idle is not
 completion. After provider and filament I/O, terminal writers check the
 original job and attempt against fresh ownership before releasing a lease.
@@ -758,6 +767,8 @@ transferring the observation instead of failing that peer's print.
 Filament measurements and spool lookups precede this check. Only the
 terminal writer that saved the transition sends the best-effort Spoolman
 debit, after commit. A crash after commit can leave a debit unapplied.
+Completion allocates the outbox sequence before auto-tagging can save
+the job, matching the lock order used by Pause and Resume.
 
 Registration, terminal fallback and the final history-import check serialize
 on the printer row, not a farm-wide sequence lock for a history batch.
@@ -766,9 +777,13 @@ and watermark write, including pages with no new rows.
 SQLite still serializes writers. A committed Abort stores the printer,
 provider ID and print start in job state history, separately from expiring
 receipts and audits. Where only the claim and Abort times are known,
-they bound the start in UTC seconds; a skewed earlier provider timestamp
+they bound the start in UTC seconds. A seeded Unix epoch means unknown,
+not an exact start; both new markers and migration backfills cover
+the interval through Abort. A skewed earlier provider timestamp
 is not proof. An absent start cannot establish a separate run of the same
-UID. Pending exclusions, including unresolved manual reviews, and
+UID. A known applied exclusion with a valid start counts toward the
+history watermark even on an otherwise empty page. Pending exclusions,
+including unresolved manual reviews, and
 concurrently released import keys keep the page eligible for another
 sync. The shared watermark can stall until manual review is resolved. Without
 a UID the queued job is not linked by filename and queue time.

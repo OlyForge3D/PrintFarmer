@@ -53,6 +53,7 @@ namespace Farm.Migrations.Sqlite.Migrations
                 SET AbortedPrinterId = a.PrinterId, AbortedBackendJobId = a.BackendJobId,
                     AbortedStartMin = unixepoch(substr(a.ClaimedAtUtc, 1, 19)),
                     AbortedStartMax = CASE WHEN a.StartPathKind = 'ExternalControlOwnership'
+                        AND unixepoch(substr(a.ClaimedAtUtc, 1, 19)) > 0
                         THEN unixepoch(substr(a.ClaimedAtUtc, 1, 19)) ELSE unixepoch(substr(a.TerminalAtUtc, 1, 19)) END
                 FROM QueueDispatchAttempts AS a
                 JOIN QueueOperationAudits AS u ON u.DispatchAttemptId = a.Id

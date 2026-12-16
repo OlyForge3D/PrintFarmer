@@ -349,9 +349,20 @@ public sealed class QueueReconciliationService(
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
-        if (outcome == BackendReconciliationOutcome.CancelledOnBackend)
+        if (attempt.PrintJobId.HasValue &&
+            outcome is BackendReconciliationOutcome.CancelledOnBackend or BackendReconciliationOutcome.AbsentFromBackend)
         {
             await BackendControlCommandConsumerService.LockPrinterAsync(db, attempt.PrinterId, ct);
+
+            // Serialize with registration and settlement after the probe. An in-flight
+            // request can defer cancellation, but cannot authorize a requeue.
+            if (await BackendControlCommandConsumerService.HasLiveAbortAsync(
+                db, attempt, _timeProvider.GetUtcNow().UtcDateTime, ct))
+            {
+                // Discard provisional identity learned from a list; retry with fresh evidence.
+                await db.Entry(attempt).ReloadAsync(ct);
+                return;
+            }
         }
 
         activeState.Revision = Math.Max(1, activeState.Revision) + 1;

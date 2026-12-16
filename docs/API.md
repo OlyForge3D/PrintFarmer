@@ -191,7 +191,10 @@ including when Pause settles first on the same print; Cancel does not.
 After an unknown Abort, a cancellation notification alone is not proof.
 The server checks [exact backend history](JOB_QUEUE_ARCHITECTURE.md)
 without repeating the command. A matching history ID with a timestamp
-before the print attempt does not confirm cancellation. After a
+before the print attempt does not confirm cancellation. Filename-based
+IDs require the same known print start, not a later run of the file.
+An endpoint edit during delivery prevents Abort from releasing the
+original print, even if the edit is reverted. After a
 `start_in_progress` warning, proven cancellation of that same print
 honors Abort (Queued) rather than Cancel (Cancelled).
 PrusaLink `STOPPED` allows that check but does not prove delivery.

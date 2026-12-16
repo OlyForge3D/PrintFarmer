@@ -149,6 +149,14 @@ public sealed class BackendControlCommandConsumerService(
         return observations.FirstOrDefault(o => ReadAbort(o.PayloadJson, attempt) is not null);
     }
 
+    internal static async Task<bool> HasLiveAbortAsync(
+        AppDbContext db, QueueDispatchAttempt attempt, DateTime now, CancellationToken ct)
+    {
+        var observations = await LoadObservationsAsync(db, attempt, forCallback: true, ct);
+        return observations.Any(o => o.FailureCode == "abort_in_flight" && o.LastAttemptedAtUtc >= now - StaleLeaseAge &&
+            ReadAbort(o.PayloadJson, attempt) is not null);
+    }
+
     private static Task<List<QueueDispatchOutbox>> LoadObservationsAsync(
         AppDbContext db, QueueDispatchAttempt attempt, bool forCallback, CancellationToken ct)
     {
@@ -728,7 +736,7 @@ public sealed class BackendControlCommandConsumerService(
             long? providerStart = historyStart is > 0 ? (long)historyStart.Value : null;
             if (job.SourcePrinterId == payload.PrinterId && job.ExternalJobId == attempt.BackendJobId)
             {
-                if (originalStart.HasValue)
+                if (originalStart > DateTime.UnixEpoch)
                 {
                     providerStart ??= AbortHistoryProtection.UnixSecond(originalStart.Value);
                 }
@@ -1271,7 +1279,11 @@ public sealed class BackendControlCommandConsumerService(
         IPrintersService printers, PrinterStatusDto status, Func<Task<bool>> probeChangedAsync, CancellationToken ct)
     {
         bool idle = status.IsOnline && QueueReconciliationService.IsExplicitlyIdleOrTerminalState(status.State);
-        if (idle && !string.IsNullOrWhiteSpace(payload.BackendJobId))
+
+        // Moonraker can stay online in print_stats.error. This permits a detail
+        // probe, not a conclusion about absence or a cancellation by itself.
+        bool error = status.IsOnline && string.Equals(status.State?.Trim(), "error", StringComparison.OrdinalIgnoreCase);
+        if ((idle || error) && !string.IsNullOrWhiteSpace(payload.BackendJobId))
         {
             HistoryJob history;
             try
@@ -1282,7 +1294,7 @@ public sealed class BackendControlCommandConsumerService(
             {
                 if (!await probeChangedAsync())
                 {
-                    await ApplyUnknownAsync(commandId, ex.Message, ct, allowCancellationFallback: true);
+                    await ApplyUnknownAsync(commandId, ex.Message, ct, allowCancellationFallback: idle);
                 }
 
                 return;
@@ -1293,7 +1305,8 @@ public sealed class BackendControlCommandConsumerService(
                 return;
             }
 
-            if (history.JobId == payload.BackendJobId && !string.IsNullOrWhiteSpace(history.Status))
+            if (history.JobId == payload.BackendJobId && !string.IsNullOrWhiteSpace(history.Status) &&
+                MatchesAbortOccurrence(attempt, history))
             {
                 // Some exact-UID providers omit start_time. A supplied pre-claim timestamp
                 // contradicts attribution even if the provider has recycled the same UID.
@@ -1319,6 +1332,20 @@ public sealed class BackendControlCommandConsumerService(
         // review without disturbing that lease, even after the usual cancellation deadline.
         await ApplyUnknownAsync(commandId, "Exact history has not confirmed the Abort outcome.", ct,
             allowCancellationFallback: idle || !status.IsOnline);
+    }
+
+    private static bool MatchesAbortOccurrence(QueueDispatchAttempt attempt, HistoryJob history)
+    {
+        // OctoPrint uses the filename as the history ID. Only a seeded claim
+        // captures the original provider start, at the importer's UTC-second precision.
+        bool filenameId = history.JobId == history.Filename || history.JobId == attempt.BackendFileIdentity;
+        if (attempt.StartPathKind != "ExternalControlOwnership" || attempt.ClaimedAtUtc <= DateTime.UnixEpoch ||
+            history.StartTime.Equals(0d))
+        {
+            return !filenameId;
+        }
+
+        return (long)history.StartTime == AbortHistoryProtection.UnixSecond(attempt.ClaimedAtUtc);
     }
 
     private async Task<bool> RecordTerminalAsync(

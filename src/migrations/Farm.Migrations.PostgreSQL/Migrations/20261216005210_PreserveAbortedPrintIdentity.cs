@@ -53,6 +53,7 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                 SET "AbortedPrinterId" = a."PrinterId", "AbortedBackendJobId" = a."BackendJobId",
                     "AbortedStartMin" = floor(extract(epoch FROM a."ClaimedAtUtc"))::bigint,
                     "AbortedStartMax" = floor(extract(epoch FROM CASE WHEN a."StartPathKind" = 'ExternalControlOwnership'
+                        AND a."ClaimedAtUtc" > TIMESTAMPTZ 'epoch'
                         THEN a."ClaimedAtUtc" ELSE a."TerminalAtUtc" END))::bigint
                 FROM "QueueDispatchAttempts" AS a
                 JOIN "QueueOperationAudits" AS u ON u."DispatchAttemptId" = a."Id"

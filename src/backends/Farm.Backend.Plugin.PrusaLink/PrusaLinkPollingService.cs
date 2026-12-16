@@ -598,8 +598,10 @@ public sealed class PrusaLinkPollingService(
     {
         try
         {
-            // Only act on transitions FROM "printing" state
-            if (!PrintJobCompletionService.IsPrintingState(previousState))
+            // A paused job can be stopped or fail, but paused-to-idle is not completion.
+            if (!PrintJobCompletionService.IsPrintingState(previousState) &&
+                !(string.Equals(previousState, "paused", StringComparison.OrdinalIgnoreCase) &&
+                  PrintJobCompletionService.IsFailureState(newState)))
             {
                 return;
             }

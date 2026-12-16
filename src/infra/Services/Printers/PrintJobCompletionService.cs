@@ -235,19 +235,6 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             return false;
         }
 
-        // Tag creation can save the shared context. Keep it inside the validated transaction.
-        if (_autoTagService is not null && primaryJob.Status == PrintJobStatus.Completed)
-        {
-            try
-            {
-                await _autoTagService.GenerateTagsAsync(primaryJob, printerId, ct);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "[PrintJobCompletionService] Auto-tagging failed for job {JobId}", primaryJob.Id);
-            }
-        }
-
         // Atomically release the matching queue lease in the same terminal transaction.
         await ReleaseLeaseForTerminalJobsAsync(printerId, activeJobs, DispatchAttemptOutcome.Accepted, ct);
 
@@ -273,6 +260,20 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             failureCode: null,
             extraDetails: new { completionState, allCopiesDone },
             ct);
+
+        // Missing tags can flush the shared context. Like Pause/Resume, take the
+        // outbox sequence lock before the first write to the job.
+        if (_autoTagService is not null && allCopiesDone)
+        {
+            try
+            {
+                await _autoTagService.GenerateTagsAsync(primaryJob, printerId, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[PrintJobCompletionService] Auto-tagging failed for job {JobId}", primaryJob.Id);
+            }
+        }
 
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);

@@ -53,6 +53,7 @@ namespace Farm.Migrations.SqlServer.Migrations
                 UPDATE h SET AbortedPrinterId = a.PrinterId, AbortedBackendJobId = a.BackendJobId,
                     AbortedStartMin = DATEDIFF_BIG(second, ''19700101'', a.ClaimedAtUtc),
                     AbortedStartMax = DATEDIFF_BIG(second, ''19700101'', CASE WHEN a.StartPathKind = ''ExternalControlOwnership''
+                        AND a.ClaimedAtUtc > ''19700101''
                         THEN a.ClaimedAtUtc ELSE a.TerminalAtUtc END)
                 FROM JobStateHistories AS h
                 JOIN QueueDispatchAttempts AS a ON h.JobId = a.PrintJobId AND h.TransitionedAtUtc = a.TerminalAtUtc
