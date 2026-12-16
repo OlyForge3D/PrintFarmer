@@ -112,6 +112,10 @@ _tag_remove() {
 }
 
 case "${1:-}" in
+    run)
+        [[ "${!#}" == --list-runtimes ]] || exit 2
+        printf 'Microsoft.NETCore.App 10.0.16 [/shared]\nMicrosoft.AspNetCore.App %s [/shared]\n' "${MOCK_ASPNET_VERSION:-10.0.16}"
+        ;;
     image)
         subcommand="${2:-}"
         if [[ "$subcommand" == "ls" ]]; then
@@ -1702,6 +1706,23 @@ _orca_test_run_cli_direct_save() {
     printf 'RC=%s\n%s' "$rc" "$combined"
 }
 
+test_cli_save_images_rejects_stale_aspnet() {
+    start_test "CLI --save-images refuses stale upgraded and fallback ASP.NET images"
+    local ref export_dir output rc
+    for ref in mcr.microsoft.com/dotnet/aspnet:10.0-noble{,-upgraded}; do
+        export_dir=$(create_test_temp_dir)
+        rc=0
+        output=$(PATH="$MOCK_BIN:$PATH" MOCK_LOCAL_TAGS="$ref" MOCK_STATE_DIR="$export_dir/state" \
+            MOCK_SAVE_LOG="$export_dir/save.log" MOCK_ASPNET_VERSION=10.0.15 \
+            bash "$REPO_ROOT/scripts/deploy-docker.sh" --save-images --images-dir "$export_dir" 2>&1) || rc=$?
+        assert_not_equals "0" "$rc" || return 0
+        assert_contains "$output" "$ref requires Microsoft.AspNetCore.App 10.0.16" || return 0
+        if [[ -s "$export_dir/save.log" ]]; then fail_test "Exported stale $ref"; return 0; fi
+        cleanup_test_temp_dir "$export_dir"
+    done
+    pass_test
+}
+
 test_cli_save_images_propagates_orca_attestation_refusal() {
     start_test "CLI --save-images propagates non-zero exit on OrcaSlicer strict-attestation refusal"
 
@@ -1942,6 +1963,7 @@ run_tests() {
     # CLI-path exit-code propagation — blocker C, second half: both
     # `--save-images` and `--pull-images --save-images` CLI paths must
     # propagate the non-zero refusal instead of `exit 0`.
+    test_cli_save_images_rejects_stale_aspnet
     test_cli_save_images_propagates_orca_attestation_refusal
     test_cli_pull_and_save_images_propagates_orca_attestation_refusal
 }

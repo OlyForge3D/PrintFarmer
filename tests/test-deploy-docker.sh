@@ -1906,6 +1906,7 @@ create_installer_docker_stub() {
     cat > "$mock_bin/docker" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n "${RUNTIME_LOG:-}" ]]; then printf '%s\n' "$*" >> "$RUNTIME_LOG"; fi
 case "${1:-}" in
     --version)
         echo "Docker version 27.0.0, build test"
@@ -1916,12 +1917,106 @@ case "${1:-}" in
     compose)
         if [[ "${2:-}" == "version" ]]; then
             echo "Docker Compose version v2.29.0"
+        elif [[ "$*" == "compose config --images" ]]; then
+            printf '%s\n' 'example/printfarmer-monolith:latest' 'nginx:alpine'
+        elif [[ "$*" == *"config --format json" ]]; then
+            printf '%s\n' "$RUNTIME_CONFIG"
+        fi
+        ;;
+    run)
+        [[ "$*" == "run --rm --network none --pull never "*"--entrypoint dotnet "*' --list-runtimes' ]] || exit 2
+        printf 'Microsoft.NETCore.App 10.0.16 [/shared]\n'
+        if [[ "${@: -2:1}" == "${STALE_IMAGE:-unused}" ]]; then
+            printf 'Microsoft.AspNetCore.App 10.0.15 [/shared]\n'
+        else
+            printf 'Microsoft.AspNetCore.App 10.0.100 [/shared]\n'
         fi
         ;;
 esac
 exit 0
 EOF
     chmod +x "$mock_bin/docker"
+}
+
+test_deployment_runtime_preflight() {
+    start_test "cached bases and resolved service candidates must pass before bind mounts or containers change"
+    local work="$TEST_TEMP_DIR/runtime-deploy" log="$TEST_TEMP_DIR/runtime.log"
+    local base="mcr.microsoft.com/dotnet/aspnet:10.0-noble-upgraded" output stale rc
+    create_installer_docker_stub "$work/bin"
+    touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
+    for stale in "$base" 'custom-api:current' 'worker:current' 'example/printfarmer-api:latest' 'none'; do
+        : > "$log"
+        rc=0
+        output=$(
+            cd "$work" || exit 1
+            export PATH="$work/bin:$PATH" RUNTIME_LOG="$log" STALE_IMAGE="$stale"
+            set --
+            # shellcheck source=scripts/deploy-docker.sh
+            source "$DEPLOY_SCRIPT"
+            export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
+            export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
+            export ASPNET_TAG=10.0-noble
+            export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
+            export RUNTIME_CONFIG='{"services":{"api":{"image":"custom-api:current"},"frontend":{"image":"nginx"},"database":{"image":"postgres"},"orcaslicer-worker-2":{"image":"worker:current"}}}'
+            if [[ "$stale" == example/* ]]; then
+                export USE_REGISTRY=true REGISTRY_HOST=example REGISTRY_IMAGE_TAG=latest
+                RUNTIME_CONFIG='{"services":{"api":{"image":"example/printfarmer-api:latest"}}}'
+            fi
+            resolve_local_build_git_sha() { printf '%040d' 1; }
+            resolve_orcaslicer_container_digest() { export ORCASLICER_CONTAINER_DIGEST=""; }
+            run_compose_build_with_snapshot_repair() { "$@"; }
+            prepare_external_storage_directories() { echo "prepare mounts" >> "$RUNTIME_LOG"; }
+            prepare_orcaslicer_worker_temp_directories() { :; }
+            prepare_pgadmin_setup() { :; }
+            validate_external_storage_permissions() { :; }
+            ensure_tls_certificates() { :; }
+            wait_for_database() { :; }
+            wait_for_api() { :; }
+            check_nginx_proxy() { :; }
+            deploy_containers 2>&1
+        ) || rc=$?
+        local calls
+        calls=$(cat "$log")
+        if [[ "$stale" == none ]]; then
+            assert_equals "0" "$rc" "$output" || return 0
+            assert_contains "$calls" "--build-arg ASPNET_TAG=10.0-noble-upgraded" || return 0
+            assert_contains "$calls" "worker:current --list-runtimes" || return 0
+            assert_contains "$calls" "up -d --no-build --pull never" || return 0
+            assert_not_contains "$calls" "nginx --list-runtimes" || return 0
+            if grep -q '^pull ' "$log"; then fail_test "Offline preflight pulled images"; return 0; fi
+        else
+            assert_not_equals "0" "$rc" "Stale $stale accepted: $output" || return 0
+            assert_contains "$output" "$stale requires Microsoft.AspNetCore.App 10.0.16" || return 0
+            assert_not_contains "$calls" "prepare mounts" || return 0
+            assert_not_contains "$calls" " up " || return 0
+            assert_not_contains "$calls" "rm -f" || return 0
+            if [[ "$stale" == "$base" ]]; then
+                assert_not_contains "$calls" " build " || return 0
+            elif [[ "$stale" == example/* ]]; then
+                assert_contains "$calls" "-f docker-compose.registry-override.yml config --format json" || return 0
+            fi
+        fi
+    done
+    pass_test
+}
+
+test_installer_runtime_preflight() {
+    start_test "standalone install, upgrade and generated helper refuse a stale monolith before up"
+    local work="$TEST_TEMP_DIR/runtime-install" bin="$TEST_TEMP_DIR/runtime-bin" log="$TEST_TEMP_DIR/installer.log"
+    local cmd
+    create_installer_docker_stub "$bin"
+    for cmd in "'$INSTALL_SCRIPT' --non-interactive --profile lite --port 18918 --dir '$work'" \
+               "'$INSTALL_SCRIPT' --upgrade --dir '$work'" "'$work/printfarmer.sh' start" "'$work/printfarmer.sh' update"; do
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' STALE_IMAGE=example/printfarmer-monolith:latest $cmd"
+        assert_not_equals "0" "$(get_output_exit_code)" || return 0
+        assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
+        assert_not_contains "$(cat "$log")" "compose up" || return 0
+    done
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work/printfarmer.sh' start"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_contains "$(cat "$log")" "compose up -d --no-build --pull never" || return 0
+    pass_test
 }
 
 create_failing_command_stubs() {
@@ -2469,6 +2564,8 @@ run_all_tests() {
     test_basic_execution
     test_dry_run_mode
     test_compose_helper_available_when_sourced
+    test_deployment_runtime_preflight
+    test_installer_runtime_preflight
     test_redeploy_cleanup_prunes_only_unused_images_and_build_cache
     test_verification_uses_anonymous_api_endpoint
     test_verification_uses_loopback_with_lan_server_host

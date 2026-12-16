@@ -284,6 +284,19 @@ resolve_image_tag() {
 
 }
 
+check_aspnet_base() {
+    local python_cmd
+    local platform=()
+    python_cmd=$(resolve_python_cmd) || return 1
+    if [[ -n "${DOCKER_BUILD_PLATFORM:-}" ]]; then
+        platform=(--platform "$DOCKER_BUILD_PLATFORM")
+    fi
+    if ! "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" --image "$1" "${platform[@]}"; then
+        print_error "Refresh the ASP.NET base on a connected host and regenerate any offline cache before retrying."
+        return 1
+    fi
+}
+
 # Resolve ORCASLICER_CONTAINER_DIGEST from the local OrcaSlicer worker image's
 # repository digest, so the worker can attest a pinned build (issue #2164).
 # A registry-sourced image -- pulled via pull-from-registry.sh, or pushed via
@@ -1658,9 +1671,12 @@ save_images_to_tar() {
     print_info "Exporting pre-upgraded base images (with tools pre-installed)..."
     for image in "${DOCKER_UPGRADED_IMAGES[@]}"; do
         # Check if upgraded image exists
-        if ! docker images --quiet "$image" >/dev/null 2>&1; then
+        if ! test_image_exists "$image"; then
             print_info "  Skipping $image (not built)"
             continue
+        fi
+        if [[ "$image" == mcr.microsoft.com/dotnet/aspnet:* ]]; then
+            check_aspnet_base "$image" || return 1
         fi
 
         # Replace special characters in image name for filename, add platform suffix
@@ -1697,9 +1713,12 @@ save_images_to_tar() {
         fi
 
         # Check if base image exists
-        if ! docker images --quiet "$base_image" >/dev/null 2>&1; then
+        if ! test_image_exists "$base_image"; then
             print_info "  Skipping $base_image (not present)"
             continue
+        fi
+        if [[ "$base_image" == mcr.microsoft.com/dotnet/aspnet:* ]]; then
+            check_aspnet_base "$base_image" || return 1
         fi
 
         # Replace special characters in image name for filename, add platform suffix
@@ -2055,6 +2074,9 @@ build_base_images() {
 
         # Prepare build command with optional platform
         local build_cmd=(docker build -f "$docker_dir/$dockerfile" -t "$upgraded_image" --label="printfarmer-precache=true" --build-arg "CACHE_BUST=$cache_bust" --build-arg "SDK_TAG=$SDK_TAG")
+        if [[ "$dockerfile" == Dockerfile.base-aspnet ]]; then
+            build_cmd+=(--pull --build-arg "ASPNET_TAG=$ASPNET_TAG")
+        fi
 
         # Add platform flag if DOCKER_BUILD_PLATFORM is set (e.g., on macOS Apple Silicon)
         if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
@@ -5871,7 +5893,9 @@ deploy_containers() {
     local compose_cmd=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
 
     # Registry deployment: pull pre-built images instead of building locally
-    if [ "$USE_REGISTRY" = "true" ]; then
+    if [ "$DRY_RUN" = "true" ]; then
+        print_info "Dry-run mode: skipping image build. (Would run: docker compose build)"
+    elif [ "$USE_REGISTRY" = "true" ]; then
         print_header "📦 Using Pre-built Images from Registry"
         print_info "Registry: $REGISTRY_HOST"
         print_info "Tag: $REGISTRY_IMAGE_TAG"
@@ -5894,9 +5918,11 @@ deploy_containers() {
 services:
   api:
     image: ${REGISTRY_HOST}/printfarmer-api:${REGISTRY_IMAGE_TAG}
+    build: !reset null
 
   frontend:
     image: ${REGISTRY_HOST}/printfarmer-frontend:${REGISTRY_IMAGE_TAG}
+    build: !reset null
 EOF
 
         # Add printer-discovery if discovery is enabled
@@ -5905,6 +5931,7 @@ EOF
 
   printer-discovery:
     image: ${REGISTRY_HOST}/printfarmer-printer-discovery:${REGISTRY_IMAGE_TAG}
+    build: !reset null
 EOF
         fi
 
@@ -5946,9 +5973,15 @@ EOF
         # Skip the local build process
         print_info "Skipping local build (using registry images)"
 
-    elif [ "$DRY_RUN" = "true" ]; then
-        print_info "Dry-run mode: skipping image build. (Would run: docker compose build)"
     else
+        # Auto-loading cached tar files can have installed the upgraded base
+        # after generation of the Compose file and its environment.
+        if [[ "$ASPNET_TAG" != *-upgraded ]]; then
+            ASPNET_TAG=$(resolve_image_tag "mcr.microsoft.com/dotnet/aspnet" "$ASPNET_TAG")
+        fi
+        if [[ "$ASPNET_TAG" == *-upgraded ]]; then
+            check_aspnet_base "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG" || return 1
+        fi
         if ! GIT_SHA="$(resolve_local_build_git_sha "$REPO_ROOT" "${GIT_SHA:-}")"; then
             return 1
         fi
@@ -6190,7 +6223,8 @@ EOF
         # Now build all services
         # Support passing --platform to docker compose build when requested
         # Prepare build args including ORCA_ASSET_PATH for offline deployments
-        declare -a compose_build_args=(--build-arg "BUILD_VERBOSITY=${BUILD_VERBOSITY}" --build-arg "GIT_SHA=${GIT_SHA}")
+        declare -a compose_build_args=(--build-arg "BUILD_VERBOSITY=${BUILD_VERBOSITY}" --build-arg "GIT_SHA=${GIT_SHA}"
+            --build-arg "ASPNET_TAG=$ASPNET_TAG")
 
         # Add --no-cache if requested (useful when NuGet packages are corrupted from .NET version migrations)
         if [ "$NO_CACHE" = "true" ]; then
@@ -6284,6 +6318,24 @@ EOF
         final_compose_cmd+=(--profile orca)
     fi
 
+    if [ "$DRY_RUN" != "true" ]; then
+        local python_cmd
+        local preflight_options=()
+        python_cmd=$(resolve_python_cmd) || return 1
+        # Registry mode still has locally built slicer services on some profiles.
+        if [ "$USE_REGISTRY" = "true" ]; then
+            preflight_options+=(--build-missing)
+        fi
+        "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" "${preflight_options[@]}" "${final_compose_cmd[@]}" || return 1
+    fi
+
+    # These can modify live bind mounts. Delay until every candidate has passed.
+    prepare_external_storage_directories || print_warning "Some external storage directories could not be prepared - Docker will attempt to create them"
+    prepare_orcaslicer_worker_temp_directories || print_warning "OrcaSlicer worker temp directories could not be prepared - Docker will attempt to create them"
+    prepare_pgadmin_setup || print_warning "pgAdmin setup could not be fully prepared"
+    validate_external_storage_permissions || print_warning "External storage permission validation found issues - attempting deployment anyway"
+    ensure_tls_certificates
+
     # Bring up services
     if [ "$DRY_RUN" = "true" ]; then
         print_info "Dry-run mode: not starting containers."
@@ -6351,7 +6403,7 @@ EOF
                 fi
             fi
 
-            if "${infra_compose[@]}" up -d ${remove_orphans_flag} "${infra_services[@]}"; then
+            if "${infra_compose[@]}" up -d --no-build --pull never ${remove_orphans_flag} "${infra_services[@]}"; then
                 print_success "Database service started"
             else
                 print_warning "Failed to start infra services - continuing to full bring-up"
@@ -6375,7 +6427,7 @@ EOF
 
             # Start API first, wait for it to become healthy, then start remaining services
             print_info "Starting API service first so it can initialize before frontend/workers"
-            if "${final_compose_cmd[@]}" up -d api; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never api; then
                 print_success "API container started (initial)"
             else
                 print_warning "Failed to start API alone; will attempt full bring-up for all services"
@@ -6389,7 +6441,7 @@ EOF
             fi
 
             # Now start the remaining services (frontend, workers, etc.)
-            if "${final_compose_cmd[@]}" up -d; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never; then
                 print_success "All containers started successfully"
 
                 # Verify the docker-compose nginx-proxy is working
@@ -6404,7 +6456,7 @@ EOF
                 exit 1
             fi
         else
-            if "${final_compose_cmd[@]}" up -d; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never; then
                 print_success "Containers started successfully"
             else
                 print_error "Failed to start containers"
@@ -7923,24 +7975,6 @@ redeploy_existing() {
         rm -f docker-compose.override.yml
     fi
 
-    # Pre-create external storage directories with proper ownership on the host
-    # CRITICAL: Must happen BEFORE docker compose up
-    prepare_external_storage_directories || print_warning "Some external storage directories could not be prepared - Docker will attempt to create them"
-
-    # Pre-create the OrcaSlicer worker's temp directory(ies). Unlike external storage,
-    # this bind mount is not optional when the worker is enabled, so it runs regardless
-    # of USE_EXTERNAL_STORAGE (issue #1908).
-    prepare_orcaslicer_worker_temp_directories || print_warning "OrcaSlicer worker temp directories could not be prepared - Docker will attempt to create them"
-
-    # Prepare pgAdmin volume and configuration
-    prepare_pgadmin_setup || print_warning "pgAdmin setup could not be fully prepared"
-
-    # Validate that external storage directories have correct permissions
-    validate_external_storage_permissions || print_warning "External storage permission validation found issues - attempting deployment anyway"
-
-    # Generate self-signed TLS certificates if HTTPS is enabled and certs don't exist
-    ensure_tls_certificates
-
     # Deploy with rebuild
     deploy_containers
 
@@ -8335,26 +8369,6 @@ main() {
 
     # Auto-load OrcaSlicer AppImage if available
     auto_load_orcaslicer ""
-
-    # Pre-create external storage directories with proper ownership on the host
-    # This prevents Docker from creating them as root when bind-mounting
-    # CRITICAL: Must happen BEFORE docker compose up
-    prepare_external_storage_directories || print_warning "Some external storage directories could not be prepared - Docker will attempt to create them"
-
-    # Pre-create the OrcaSlicer worker's temp directory(ies). Unlike external storage,
-    # this bind mount is not optional when the worker is enabled, so it runs regardless
-    # of USE_EXTERNAL_STORAGE (issue #1908).
-    prepare_orcaslicer_worker_temp_directories || print_warning "OrcaSlicer worker temp directories could not be prepared - Docker will attempt to create them"
-
-    # Prepare pgAdmin volume and configuration
-    prepare_pgadmin_setup || print_warning "pgAdmin setup could not be fully prepared"
-
-    # Validate that external storage directories have correct permissions
-    # This is a safety check before deployment to catch permission issues early
-    validate_external_storage_permissions || print_warning "External storage permission validation found issues - attempting deployment anyway"
-
-    # Generate self-signed TLS certificates if HTTPS is enabled and certs don't exist
-    ensure_tls_certificates
 
     deploy_containers
 

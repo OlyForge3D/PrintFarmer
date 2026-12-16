@@ -64,6 +64,27 @@ The main user-facing deployment script that handles interactive setup, validatio
   dangling images, and reapplies the cache bound without pruning volumes or tagged
   offline assets
 
+#### .NET runtime preflight
+
+Before starting or replacing services, the deployment scripts run
+`dotnet --list-runtimes` in each selected PrintFarmer .NET image. Both
+`Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` must offer a stable
+10.0 patch of **10.0.16 or later**. A tag, SDK version, preview, or .NET 11
+installation is not proof. A missing framework or failed probe stops startup.
+Use Docker Compose v2 and Python 3.8+ for checkout-based deployments. The
+standalone installer and its generated `printfarmer.sh` helper use `awk` instead.
+Older generated helpers do not gain this check automatically. Use the current
+`install.sh --upgrade` for those installations.
+
+The probe uses local images without pulling or mounting application data.
+If a cached `aspnet:10.0-noble-upgraded` fails, run
+`./scripts/deploy-docker.sh --prepare-offline --images-dir ./docker-images`
+on a connected host. Transfer the refreshed bundle, then run
+`./scripts/deploy-docker.sh --load-images --images-dir ./docker-images` to
+load it and continue deployment. For a failed registry image, select a serviced release.
+Use the deployment scripts rather than a direct `docker compose up`, which
+bypasses the check.
+
 ### 2. Generation Layer: `scripts/docker/compose-generator.sh`
 
 Dynamically generates `docker-compose.yml` from reusable YAML templates based on deployment options.

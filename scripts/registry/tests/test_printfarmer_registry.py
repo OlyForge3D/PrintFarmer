@@ -109,6 +109,7 @@ class FakeDocker:
         self.volumes = set()
         self.images = {}
         self.pull_failures = set()
+        self.runtime_results = {}
         self.unhealthy_after_up = set()
         self.tracked = None
         self.platform = "linux/x86_64"
@@ -270,6 +271,12 @@ class FakeDocker:
             self.volume_label_map[name] = labels
             return 0, name
         if args[0] == "run":
+            if args[-1] == "--list-runtimes":
+                assert args[args.index("--entrypoint") + 1] == "dotnet"
+                assert args[args.index("--network") + 1] == "none"
+                assert args[args.index("--pull") + 1] == "never"
+                return self.runtime_results.get(args[-2], (
+                    0, "Microsoft.NETCore.App 10.0.16 [/shared]\nMicrosoft.AspNetCore.App 10.0.100 [/shared]\n"))
             return self.profile_copy(args)
         if args[0] == "info":
             return 0, self.platform + "\n"
@@ -541,6 +548,9 @@ class UpdateTests(RegistryTestCase):
         pulls = [i for i, c in enumerate(calls) if c[1] == "pull"]
         self.assertEqual(len(pulls), 3)  # api, frontend, orcaslicer-worker
         self.assertTrue(all(i < up_index for i in pulls))
+        probes = [c for c in calls[:up_index] if c[-1] == "--list-runtimes"]
+        self.assertCountEqual([c[-2] for c in probes],
+                              [data["images"][name]["reference"] for name in ("api", "orcaslicer-worker")])
         self.assertEqual(self.docker.containers["api"]["Config"]["Image"], data["images"]["api"]["reference"])
         self.assertEqual(self.docker.containers["postgres"]["Config"]["Image"], "postgres:16")
         state = self.release_state()
@@ -557,6 +567,26 @@ class UpdateTests(RegistryTestCase):
         self.assertEqual(worker_env["ORCASLICER_CONTAINER_DIGEST"],
                          data["images"]["orcaslicer-worker"]["reference"].partition("@")[2])
         self.assertNotIn("9" * 64, worker_env["ORCASLICER_CONTAINER_DIGEST"])
+
+    def test_runtime_failure_leaves_running_project_and_last_good_release_untouched(self):
+        data = self.publish("1.2.0")
+        reference = data["images"]["orcaslicer-worker"]["reference"]
+        before = self.snapshot()
+        for code, inventory, reason in (
+                (0, "Microsoft.NETCore.App 10.0.16", "Microsoft.AspNetCore.App"),
+                (0, "Microsoft.NETCore.App 10.0.9\nMicrosoft.NETCore.App 11.0.0\n"
+                    "Microsoft.AspNetCore.App 10.0.16", "Microsoft.NETCore.App"),
+                (0, "Microsoft.NETCore.App 10.0.16\nMicrosoft.AspNetCore.App 10.0.16-rc.1", "Microsoft.AspNetCore.App"),
+                (1, "Microsoft.NETCore.App 10.0.16\nMicrosoft.AspNetCore.App 10.0.16", "cannot list")):
+            with self.subTest(reason=reason, inventory=inventory):
+                self.docker.runtime_results[reference] = (code, inventory)
+                status, err = self.main("update", "--version", "1.2.0", "--backup-confirmed")
+                self.assertEqual(status, 2)
+                self.assertIn(reason, err)
+                self.assertIn(reference, err)
+                self.assertEqual(self.compose_commands("up"), [])
+                self.assertEqual(self.docker.copy_runs, [])
+                self.assertEqual(self.snapshot(), before)
 
     def test_failed_pull_changes_nothing(self):
         data = self.publish("1.2.0")
@@ -845,7 +875,7 @@ class OrcaProfileAdoptionTests(RegistryTestCase):
         self.assertIn("%s:/from:ro" % OLD_VOLUME, run)
         self.assertFalse({"-e", "--env", "--env-file"} & set(run))
         calls = self.docker.calls
-        copy_index = next(i for i, c in enumerate(calls) if c[1] == "run")
+        copy_index = calls.index(["docker"] + run)
         up_index = next(i for i, c in enumerate(calls) if c[:2] == ["docker", "compose"] and "up" in c)
         self.assertLess(copy_index, up_index)
         # Later updates stay on the adopted volume without repeating the flags, despite the stale .env value.

@@ -606,6 +606,37 @@ if [[ "$DO_UNINSTALL" == "true" ]]; then
     exit 0
 fi
 
+# The curl installer and its generated helper must work without a checkout
+# or host Python. Inspect the pulled images, not a running app or its volumes.
+check_installer_runtimes() {
+    local images image inventory framework found=false
+    images=$("$@" config --images) || return 1
+    while IFS= read -r image; do
+        [[ -n "$image" && "$image" != -* ]] || return 1
+        if ! docker image inspect --format '{{.Id}}' "$image" >/dev/null 2>&1; then
+            docker pull "$image" || return 1
+        fi
+        case "${image##*/}" in
+            printfarmer-api:*|printfarmer-monolith:*) found=true ;;
+            printfarmer-frontend:*|nginx:*|postgres:*|prometheus:*|grafana:*) continue ;;
+        esac
+        inventory=$(docker run --rm --network none --pull never --entrypoint dotnet "$image" --list-runtimes) || return 1
+        for framework in Microsoft.NETCore.App Microsoft.AspNetCore.App; do
+            if ! awk -v name="$framework" '
+                $1 == name && $2 ~ /^10\.0\.[1-9][0-9]*$/ && substr($2, 6) + 0 >= 16 { ok = 1 }
+                END { exit !ok }
+            ' <<< "$inventory"; then
+                printf '%s requires %s 10.0.16 or a later stable 10.0 patch\n' "$image" "$framework" >&2
+                return 1
+            fi
+        done
+    done <<< "$images"
+    if [[ "$found" != true ]]; then
+        printf 'No PrintFarmer application image in Compose configuration\n' >&2
+        return 1
+    fi
+}
+
 # --upgrade
 if [[ "$DO_UPGRADE" == "true" ]]; then
     resolve_install_dir
@@ -626,8 +657,9 @@ if [[ "$DO_UPGRADE" == "true" ]]; then
     ensure_upgrade_loopback_binding "docker-compose.yml"
     ensure_upgrade_slicer_worker_key ".env" "docker-compose.yml"
     run_with_spinner "Pulling latest images" $COMPOSE_CMD pull || die "Pull failed"
+    check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; existing containers were not restarted."
     info "Restarting containers..."
-    $COMPOSE_CMD up -d --remove-orphans 2>/dev/null
+    $COMPOSE_CMD up -d --remove-orphans --no-build --pull never
     ok "Upgrade complete"
     echo ""
     exit 0
@@ -1528,13 +1560,14 @@ cat > "$INSTALL_DIR/printfarmer.sh" <<MGMTEOF
 set -euo pipefail
 cd "\$(dirname "\$0")"
 CMD="${COMPOSE_CMD}"
+$(declare -f check_installer_runtimes)
 case "\${1:-help}" in
     logs)    \$CMD logs -f --tail=100 ;;
     status)  \$CMD ps ;;
     stop)    \$CMD down ;;
-    start)   \$CMD up -d ;;
+    start)   check_installer_runtimes \$CMD && \$CMD up -d --no-build --pull never ;;
     restart) \$CMD restart ;;
-    update)  \$CMD pull && \$CMD up -d --remove-orphans ;;
+    update)  \$CMD pull && check_installer_runtimes \$CMD && \$CMD up -d --remove-orphans --no-build --pull never ;;
     backup)
         echo "Backing up data volumes..."
         ts=\$(date +%Y%m%d_%H%M%S)
@@ -1592,7 +1625,7 @@ echo ""
 if [[ "$DRY_RUN" == "true" ]]; then
     info "Dry run complete — files generated but containers not started."
     echo ""
-    printf "  To start: ${BOLD}cd %s && %s up -d${NC}\n" "$INSTALL_DIR" "$COMPOSE_CMD"
+    printf "  To start: ${BOLD}cd %s && ./printfarmer.sh start${NC}\n" "$INSTALL_DIR"
     echo ""
     exit 0
 fi
@@ -1611,8 +1644,9 @@ if [[ "$START" == "true" ]]; then
     run_with_spinner "Pulling container images (first run takes 2-5 min)" $COMPOSE_CMD pull \
         || die "Failed to pull images. Check your internet connection and try again."
 
+    check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; containers were not started."
     info "Starting containers..."
-    $COMPOSE_CMD up -d --remove-orphans 2>/dev/null
+    $COMPOSE_CMD up -d --remove-orphans --no-build --pull never
 
     # Wait for health
     echo ""
@@ -1677,6 +1711,6 @@ if [[ "$START" == "true" ]]; then
     echo ""
 else
     printf "  To start later:\n"
-    printf "    ${BOLD}cd %s && %s up -d${NC}\n" "$INSTALL_DIR" "$COMPOSE_CMD"
+    printf "    ${BOLD}cd %s && ./printfarmer.sh start${NC}\n" "$INSTALL_DIR"
     echo ""
 fi

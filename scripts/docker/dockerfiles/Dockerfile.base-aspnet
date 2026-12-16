@@ -3,7 +3,8 @@
 # Then: docker save -o aspnet-10.0-noble-upgraded.tar mcr.microsoft.com/dotnet/aspnet:10.0-noble-upgraded
 # This image is used as base for api-runtime, slicer-base, and printer-discovery stages
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble
+ARG ASPNET_TAG=10.0-noble
+FROM mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG}
 
 # Cache-busting argument: change this to force fresh apt updates
 # Usage: docker build --build-arg CACHE_BUST=$(date +%s) ...

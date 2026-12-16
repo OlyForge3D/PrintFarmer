@@ -30,11 +30,13 @@ setup() {
     mkdir -p "$FIXTURE_ROOT/scripts" "$MOCK_BIN"
     cp "$REPO_ROOT/scripts/pfdev" "$REPO_ROOT/scripts/build-metadata.sh" \
         "$REPO_ROOT/scripts/common-utils.sh" "$FIXTURE_ROOT/scripts/"
+    mkdir -p "$FIXTURE_ROOT/scripts/registry"
+    cp "$REPO_ROOT/scripts/registry/"{runtime_preflight,printfarmer_registry}.py "$FIXTURE_ROOT/scripts/registry/"
     chmod +x "$FIXTURE_ROOT/scripts/pfdev"
 
     # Certificate generator stub: frontend/nginx deploys call it when the
     # fixture has no certificates; it must never touch real certificates.
-    printf '#!/bin/bash\nexit 0\n' > "$FIXTURE_ROOT/scripts/generate-certs.sh"
+    printf '#!/bin/bash\necho generate-certs >> "$MOCK_DOCKER_LOG"\n' > "$FIXTURE_ROOT/scripts/generate-certs.sh"
     chmod +x "$FIXTURE_ROOT/scripts/generate-certs.sh"
 
     : > "$FIXTURE_ROOT/Dockerfile.multistage"
@@ -64,12 +66,19 @@ set -euo pipefail
 
 printf '%s\n' "$*" >> "$MOCK_DOCKER_LOG"
 
+if [[ "${1:-}" == run && "${!#}" == --list-runtimes ]]; then
+    printf 'Microsoft.NETCore.App %s [/shared]\nMicrosoft.AspNetCore.App 10.0.16 [/shared]\n' "${MOCK_CORE:-10.0.16}"
+    exit 0
+fi
 if [[ "${1:-}" != "compose" ]]; then
     exit 0
 fi
 shift
 
 case "$*" in
+    "config --format json "*)
+        echo '{"services":{"api":{"image":"my-api"},"frontend":{"image":"my-ui"},"nginx-proxy":{"image":"nginx"}}}'
+        ;;
     "config --services")
         printf '%s\n' api frontend database
         if [[ "${MOCK_NO_PROXY_SERVICE:-false}" != "true" ]]; then
@@ -143,7 +152,7 @@ test_redeploy_frontend_validates_then_reloads_nginx() {
     run_pfdev redeploy frontend
     local calls up_line test_line reload_line
     calls=$(docker_calls)
-    up_line=$(first_call_line "compose up -d --remove-orphans frontend")
+    up_line=$(first_call_line "compose up -d --remove-orphans --no-build --pull never frontend")
     test_line=$(first_call_line "compose exec -T nginx-proxy nginx -t")
     reload_line=$(first_call_line "compose exec -T nginx-proxy nginx -s reload")
 
@@ -176,7 +185,7 @@ test_deploy_nginx_alias_still_reloads() {
     local calls
     calls=$(docker_calls)
     assert_equals "0" "$PFDEV_RC" "deploy should succeed: $PFDEV_OUTPUT" || return 0
-    assert_contains "$calls" "compose up -d --remove-orphans --force-recreate nginx-proxy" || return 0
+    assert_contains "$calls" "compose up -d --remove-orphans --no-build --pull never --force-recreate nginx-proxy" || return 0
     assert_contains "$calls" "compose exec -T nginx-proxy nginx -s reload" || return 0
     pass_test
 }
@@ -251,7 +260,19 @@ test_compose_up_failure_is_surfaced() {
     pass_test
 }
 
+test_multi_service_runtime_failure() {
+    start_test "stale API blocks the entire redeploy, including an earlier frontend"
+    run_pfdev MOCK_CORE=10.0.15 redeploy frontend api
+    assert_not_equals "0" "$PFDEV_RC" || return 0
+    assert_contains "$PFDEV_OUTPUT" "my-api requires Microsoft.NETCore.App 10.0.16" || return 0
+    assert_not_contains "$(docker_calls)" "generate-certs" || return 0
+    assert_not_contains "$(docker_calls)" "compose up" || return 0
+    assert_not_contains "$(docker_calls)" "compose exec" || return 0
+    pass_test
+}
+
 run_tests() {
+    test_multi_service_runtime_failure
     test_redeploy_frontend_validates_then_reloads_nginx
     test_deploy_api_reloads_nginx
     test_deploy_nginx_alias_still_reloads

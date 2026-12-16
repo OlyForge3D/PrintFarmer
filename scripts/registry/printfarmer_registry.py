@@ -76,6 +76,20 @@ class MigrationError(Exception):
     """Fail-closed condition. Messages never contain secret values."""
 
 
+def verify_dotnet_image(runner, reference, platform=None):
+    args = ["docker", "run", "--rm", "--network", "none", "--pull", "never"]
+    if platform:
+        args.extend(["--platform", platform])
+    code, inventory = runner.run(args + ["--entrypoint", "dotnet", reference, "--list-runtimes"], check=False)
+    if code:
+        raise MigrationError("cannot list .NET runtimes in %s (exit %d)" % (reference, code))
+    # Framework-dependent net10.0 apps roll forward to the highest stable 10.0 patch.
+    versions = re.findall(r"^(\S+)[ \t]+10\.0\.(0|[1-9][0-9]*)(?=\s|$)", inventory, re.MULTILINE)
+    for framework in ("Microsoft.NETCore.App", "Microsoft.AspNetCore.App"):
+        if not any(name == framework and int(patch) >= 16 for name, patch in versions):
+            raise MigrationError("%s requires %s 10.0.16 or a later stable 10.0 patch" % (reference, framework))
+
+
 def image_var(component):
     return "PRINTFARMER_%s_IMAGE" % component.upper().replace("-", "_")
 
@@ -1131,6 +1145,8 @@ class Controller:
                             % (labels.get("orcaslicer.version"), orca_version, labels.get("orcaslicer.version")))
         if problems:
             raise MigrationError("%s image does not match the release: %s" % (component, "; ".join(problems)))
+        if component != "frontend":
+            verify_dotnet_image(self.runner, reference, host)
 
     def wait_healthy(self, deployment, resolved, timeout, rollback_available=False):
         deadline = self.clock() + timeout
