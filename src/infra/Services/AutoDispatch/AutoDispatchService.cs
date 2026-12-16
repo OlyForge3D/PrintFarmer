@@ -1356,13 +1356,29 @@ public class AutoDispatchService(
         return ToBedClearStatus(printerId, confirmation, dispatchInitiated: false);
     }
 
-    private Task<BedClearEvaluation?> FindCurrentBedClearAsync(Guid printerId, CancellationToken ct)
+    private async Task<BedClearEvaluation?> FindCurrentBedClearAsync(Guid printerId, CancellationToken ct)
     {
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         PrinterStatusSnapshot? snapshot = statusReader?.GetStatusSnapshot(printerId);
-        return IsFreshCompleteSnapshot(snapshot, now)
-            ? PrinterBedClearConfirmation.FindValidAsync(db, printerId, snapshot, now, ct)
-            : Task.FromResult<BedClearEvaluation?>(null);
+        if (!IsFreshCompleteSnapshot(snapshot, now))
+        {
+            return null;
+        }
+
+        BedClearEvaluation? confirmation = await PrinterBedClearConfirmation.FindValidAsync(db, printerId, snapshot, now, ct);
+
+        // Accepted recovery explicitly resets the bed gate. A finished intermediate copy
+        // returns to Queued, so the latest terminal job alone cannot detect that reset.
+        if (confirmation is not null && await db.DispatchRecoveryJournalEntries.AnyAsync(
+            entry => entry.PrinterId == printerId &&
+                     entry.Transition == DispatchRecoveryService.TransitionAccepted &&
+                     entry.ServerRecordedAtUtc >= confirmation.AcknowledgedAtUtc,
+            ct))
+        {
+            return null;
+        }
+
+        return confirmation;
     }
 
     private static bool IsFreshCompleteSnapshot(PrinterStatusSnapshot? snapshot, DateTime utcNow)
@@ -1491,21 +1507,24 @@ public class AutoDispatchService(
         List<AutoDispatchStatusDto> statuses = [];
         foreach (Printer printer in printers)
         {
+            OccupyingJobSelection? currentJob = currentJobs.GetValueOrDefault(printer.Id);
+            QueuedJobSelection? queuedJobs = null;
             try
             {
-                QueuedJobSelection queuedJobs =
-                    await GetQueuedJobSelectionAsync(printer.Id, includeGcodeFile: false, scoringContext, ct);
+                queuedJobs = await GetQueuedJobSelectionAsync(printer.Id, includeGcodeFile: false, scoringContext, ct);
                 statuses.Add(await BuildStatusDtoAsync(
                     printer,
                     queuedJobs.QueueDepth,
-                    currentJobs.GetValueOrDefault(printer.Id),
+                    currentJob,
                     queuedJobs.NextJob,
                     ct));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 logger.LogError(ex, "Failed to build auto-dispatch status for printer {PrinterId} ({PrinterName})", printer.Id, printer.Name);
-                statuses.Add(BuildStatusDto(printer, 0, null, null, ResolveEffectiveState(printer, 0, null)));
+                int depth = queuedJobs?.QueueDepth ?? 0;
+                statuses.Add(BuildStatusDto(printer, depth, currentJob, queuedJobs?.NextJob,
+                    ResolveEffectiveState(printer, depth, currentJob?.Status)));
             }
         }
 

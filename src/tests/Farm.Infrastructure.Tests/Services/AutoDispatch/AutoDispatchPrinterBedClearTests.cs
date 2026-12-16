@@ -2,6 +2,7 @@
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
@@ -146,6 +147,68 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
         (await service.GetStatusAsync(printer.Id)).State.Should().Be(nameof(AutoDispatchState.PendingReady));
         (await service.GetAllStatusAsync()).Printers.Single().ReadyGateChecks
             .Single(check => check.Name == "Bed Clear Confirmed").Passed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetAllStatusAsync_ClearanceLookupFails_KeepsInferredWarningAndQueue()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        Printer other = await SeedPrinterAsync(autoDispatchEnabled: true);
+        PrintJob waiting = AddQueuedJob(printer.Id);
+        await _db.SaveChangesAsync();
+        _status.Setup(reader => reader.GetStatusSnapshot(printer.Id))
+            .Throws(new InvalidOperationException("Snapshot unavailable"));
+
+        AutoDispatchGlobalStatusDto fleet = await CreateService().GetAllStatusAsync();
+
+        fleet.Printers.Single(status => status.PrinterId == other.Id).State.Should().Be(nameof(AutoDispatchState.None));
+        AutoDispatchStatusDto affected = fleet.Printers.Single(status => status.PrinterId == printer.Id);
+        affected.QueueDepth.Should().Be(1);
+        affected.NextJobId.Should().Be(waiting.Id);
+        affected.State.Should().Be(nameof(AutoDispatchState.PendingReady));
+        affected.ReadyGateChecks.Single(check => check.Name == "Bed Clear Confirmed").Passed.Should().BeFalse();
+        affected.AttentionMessage.Should().NotBeNullOrEmpty();
+    }
+
+    [Theory]
+    [InlineData(DispatchRecoveryService.TransitionAccepted, true)]
+    [InlineData(DispatchRecoveryService.TransitionRejectedStale, false)]
+    public async Task GetStatusAsync_OnlyAcceptedRecoveryResetsPriorClearanceInSameEpoch(string transition, bool reset)
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        AutoDispatchService service = CreateService();
+        await service.MarkPrinterBedClearAsync(printer.Id, Operator);
+        PrintJob job = AddQueuedJob(printer.Id);
+        job.Copies = 2;
+        job.CompletedCopies = 1;
+        job.BlockedReasonCode = JobBlockedReasonCode.OperatorRecoveryRequired;
+        printer.DispatchState!.AutoDispatchState = AutoDispatchState.PendingReady;
+        _db.DispatchRecoveryJournalEntries.Add(new DispatchRecoveryJournalEntry
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = printer.Id,
+            PrintJobId = job.Id,
+            DispatchAttemptId = Guid.NewGuid(),
+            Transition = transition,
+            ServerRecordedAtUtc = DateTime.UtcNow,
+            AssertionVersion = 2,
+            PhysicalCheckConfirmed = true,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        AutoDispatchStatusDto status = await service.GetStatusAsync(printer.Id);
+
+        status.State.Should().Be(reset ? nameof(AutoDispatchState.PendingReady) : nameof(AutoDispatchState.None));
+        status.ReadyGateChecks.Single(check => check.Name == "Bed Clear Confirmed").Passed.Should().Be(!reset);
+        (await service.GetPrinterBedClearStatusAsync(printer.Id)).Confirmed.Should().Be(!reset);
+
+        (await _db.PrintJobs.SingleAsync()).Status = PrintJobStatus.Cancelled;
+        await _db.SaveChangesAsync();
+        await service.MarkPrinterBedClearAsync(printer.Id, Operator);
+        (await service.GetPrinterBedClearStatusAsync(printer.Id)).Confirmed.Should().BeTrue();
+        (await service.GetStatusAsync(printer.Id)).State.Should().Be(nameof(AutoDispatchState.None));
     }
 
     [Fact]
@@ -356,12 +419,12 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
 
     private async Task<Printer> SeedPrinterAsync(bool autoDispatchEnabled)
     {
-        Manufacturer manufacturer = new() { Id = Guid.NewGuid(), Name = "Bed Clear Manufacturer" };
+        Manufacturer manufacturer = new() { Id = Guid.NewGuid(), Name = $"Bed Clear Manufacturer {Guid.NewGuid():N}" };
         PrinterModel model = new() { Id = Guid.NewGuid(), Name = "Bed Clear Model", ManufacturerId = manufacturer.Id };
         Printer printer = new()
         {
             Id = Guid.NewGuid(),
-            Name = "bed-clear-printer",
+            Name = $"bed-clear-printer-{Guid.NewGuid():N}",
             ServerUrl = $"http://bed-clear-{Guid.NewGuid():N}.local",
             BackendPort = 7125,
             Backend = (int)PrinterBackend.Moonraker,
