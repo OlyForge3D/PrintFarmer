@@ -8,6 +8,25 @@ import sys
 
 from printfarmer_registry import (DIGEST_RE, RUNTIME_PINS_LABEL, MigrationError, Runner,
                                  TARGET_TO_COMPONENT, verify_dotnet_image)
+from upgraded_bases import BASE_ARGS, pin_build_base
+
+
+def build_service(runner, compose, name, build_args):
+    """Build NAME from verified bases, whatever upgraded tags the Compose file names."""
+    options = []
+    pinned = []
+    try:
+        for arg, repo in BASE_ARGS:
+            value = build_args.get(arg) or ""
+            if value.endswith("-upgraded"):
+                tag, temporary = pin_build_base(runner, repo, value)
+                options += ["--build-arg", "%s=%s" % (arg, tag)]
+                if temporary:
+                    pinned.append(temporary)
+        subprocess.run(compose + ["build", *options, name], check=True, stdout=sys.stderr)
+    finally:
+        for image in pinned:
+            runner.run(["docker", "image", "rm", image], check=False)
 
 
 def preflight(compose, services, build_missing):
@@ -38,10 +57,11 @@ def preflight(compose, services, build_missing):
             if build:
                 if not build_missing:
                     raise MigrationError("expected local image %s for %s after build" % (image, name))
-                aspnet_tag = (build.get("args") or {}).get("ASPNET_TAG") or ""
+                build_args = build.get("args") or {}
+                aspnet_tag = build_args.get("ASPNET_TAG") or ""
                 if aspnet_tag.endswith("-upgraded") and target != "frontend-runtime":
                     verify_dotnet_image(runner, "mcr.microsoft.com/dotnet/aspnet:" + aspnet_tag, platform)
-                subprocess.run(compose + ["build", name], check=True, stdout=sys.stderr)
+                build_service(runner, compose, name, build_args)
             else:
                 # Bring in missing dependencies now, not during 'up'. Never
                 # refresh a cached tag merely to perform an offline check.

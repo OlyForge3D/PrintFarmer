@@ -1915,7 +1915,8 @@ image_id() {
         worker:current) printf 'sha256:%064d' 2 ;;
         # Camera relays ship no .NET host.
         *go2rtc*|*camera-relay*) printf 'sha256:%064d' 7 ;;
-        *) printf 'sha256:%064d' 3 ;;
+        *) if [[ "$1" == "${MOVE_AFTER_CHECK:-}" && -f "$RUNTIME_LOG.moved" ]]; then printf 'sha256:%064d' 98
+           else printf 'sha256:%064d' 3; fi ;;
     esac
 }
 case "${1:-}" in
@@ -1957,6 +1958,14 @@ case "${1:-}" in
         ;;
     image)
         if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"
+        elif [[ "$*" == "image inspect --format {{.Id}}|"* ]]; then
+            label=""
+            while IFS= read -r entry; do
+                if [[ "${entry%%=*}" == "${!#}" ]]; then label=${entry#*=}; fi
+            done <<< "${BASE_LABELS:-}"
+            echo "$(image_id "${!#}")|$label"
+            # Another image takes over the upgraded tag once it has been checked.
+            if [[ "${!#}" == "${MOVE_AFTER_CHECK:-}" ]]; then touch "$RUNTIME_LOG.moved"; fi
         elif [[ "$*" == *printfarmer-base-image* ]]; then
             # BASE_LABELS lines "image=base" label upgraded bases; others are unlabelled.
             while IFS= read -r entry; do
@@ -2168,7 +2177,10 @@ test_deployment_runtime_preflight() {
 test_deployment_builds_from_verified_bases() {
     start_test "deployment builds from verified upgraded Ubuntu, Node and nginx bases despite literal Compose tags"
     local work="$TEST_TEMP_DIR/base-deploy" log="$TEST_TEMP_DIR/base-deploy.log" scenario setting expected output rc calls
+    local pin arg image tagged built removed checked
     local -x PATH="$work/bin:$PATH"
+    checked="sha256:$(printf '%064d' 3)"
+    pin="-upgraded-pinned-${checked#sha256:}"
     create_installer_docker_stub "$work/bin"
     touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
     if command -v envsubst > /dev/null 2>&1; then
@@ -2183,13 +2195,16 @@ test_deployment_builds_from_verified_bases() {
     else
         test_info "envsubst unavailable; Compose template population not exercised"
     fi
-    # setting|expected base build arguments
-    for scenario in "NODE_TAG=22-alpine-upgraded|UBUNTU_TAG=24.04-upgraded NODE_TAG=22-alpine NGINX_TAG=alpine-upgraded" \
-                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine|UBUNTU_TAG=24.04-upgraded NODE_TAG=22-alpine-upgraded NGINX_TAG=alpine-upgraded" \
-                    "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:24-alpine|UBUNTU_TAG=24.04-upgraded NODE_TAG=22-alpine NGINX_TAG=alpine-upgraded" \
-                    "UBUNTU_TAG=22.04 NGINX_TAG=1.27-alpine BASE_LABELS=ubuntu:22.04-upgraded=ubuntu:22.04|UBUNTU_TAG=22.04-upgraded NODE_TAG=24-alpine-upgraded NGINX_TAG=1.27-alpine" \
-                    "UBUNTU_TAG=22.04-upgraded|UBUNTU_TAG=22.04 NODE_TAG=24-alpine-upgraded NGINX_TAG=alpine-upgraded"; do
+    # setting|expected base build arguments. Verified upgraded bases are used through a
+    # tag pinned to the image ID that was checked, even if the upgraded tag moves.
+    for scenario in "NODE_TAG=22-alpine-upgraded|UBUNTU_TAG=24.04$pin NODE_TAG=22-alpine NGINX_TAG=alpine$pin" \
+                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine|UBUNTU_TAG=24.04$pin NODE_TAG=22-alpine$pin NGINX_TAG=alpine$pin" \
+                    "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:22-alpine MOVE_AFTER_CHECK=node:22-alpine-upgraded|UBUNTU_TAG=24.04$pin NODE_TAG=22-alpine$pin NGINX_TAG=alpine$pin" \
+                    "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:24-alpine|UBUNTU_TAG=24.04$pin NODE_TAG=22-alpine NGINX_TAG=alpine$pin" \
+                    "UBUNTU_TAG=22.04 NGINX_TAG=1.27-alpine BASE_LABELS=ubuntu:22.04-upgraded=ubuntu:22.04|UBUNTU_TAG=22.04$pin NODE_TAG=24-alpine$pin NGINX_TAG=1.27-alpine" \
+                    "UBUNTU_TAG=22.04-upgraded|UBUNTU_TAG=22.04 NODE_TAG=24-alpine$pin NGINX_TAG=alpine$pin"; do
         setting=${scenario%%|*} expected=${scenario#*|}
+        rm -f "$log.moved"
         : > "$log"
         rc=0
         output=$(
@@ -2225,7 +2240,45 @@ test_deployment_builds_from_verified_bases() {
         if [[ "$expected" == *"NODE_TAG=22-alpine "* ]]; then
             assert_contains "$output" "Ignoring node:22-alpine-upgraded" || return 0
         fi
+        # Each pinned tag names the checked ID before the build and is removed after it.
+        built=$(awk '/--progress=plain build / {n = NR} END {print n}' "$log")
+        for arg in $expected; do
+            [[ "$arg" == *-pinned-* ]] || continue
+            image="$(tr '[:upper:]' '[:lower:]' <<< "${arg%%_TAG=*}"):${arg#*=}"
+            tagged=$(awk -v line="tag $checked $image" '$0 == line {print NR; exit}' "$log")
+            removed=$(awk -v line="image rm $image" '$0 == line {n = NR} END {print n}' "$log")
+            [[ -n "$tagged" && -n "$removed" && "$tagged" -lt "$built" && "$built" -lt "$removed" ]] ||
+                { fail_test "$setting: $image not pinned to $checked before the build and removed after it: $(cat "$log")"; return 0; }
+        done
     done
+    # The frontend runtime installs packages with apk, so a non-Alpine nginx stops before building.
+    : > "$log"
+    rc=0
+    output=$(
+        cd "$work" || exit 1
+        export RUNTIME_LOG="$log" STALE_IMAGE=none NGINX_TAG=stable
+        set --
+        # shellcheck source=scripts/deploy-docker.sh
+        source "$DEPLOY_SCRIPT"
+        export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
+        export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
+        export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
+        resolve_local_build_git_sha() { printf '%040d' 1; }
+        resolve_orcaslicer_container_digest() { export ORCASLICER_CONTAINER_DIGEST=""; }
+        run_compose_build_with_snapshot_repair() { "$@"; }
+        prepare_external_storage_directories() { :; }
+        prepare_orcaslicer_worker_temp_directories() { :; }
+        prepare_pgadmin_setup() { :; }
+        validate_external_storage_permissions() { :; }
+        ensure_tls_certificates() { :; }
+        wait_for_database() { :; }
+        wait_for_api() { :; }
+        check_nginx_proxy() { :; }
+        deploy_containers 2>&1
+    ) || rc=$?
+    assert_not_equals "0" "$rc" "Deployed a non-Alpine nginx: $output" || return 0
+    assert_contains "$output" "NGINX_TAG=stable is not an Alpine nginx image" || return 0
+    assert_not_contains "$(cat "$log")" " build " "Built with a non-Alpine nginx" || return 0
     pass_test
 }
 
@@ -2661,6 +2714,12 @@ $bookworm' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
     assert_contains "$(get_output)" "Not published: $noble" || return 0
     assert_not_contains "$(get_output)" "All upgraded images are now available" || return 0
     assert_not_contains "$(cat "$log")" "push localhost:5001/$aspnet:" || return 0
+    # The frontend runtime installs packages with apk, so only Alpine nginx images are published.
+    reset_publisher_log "$log"
+    capture_output "$run_publisher NGINX_TAG=stable CACHED_IMAGES='$others$nl$noble' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
+    assert_not_equals "0" "$(get_output_exit_code)" "Published with a non-Alpine nginx" || return 0
+    assert_contains "$(get_output)" "NGINX_TAG=stable is not an Alpine nginx image" || return 0
+    assert_equals "" "$(cat "$log")" "Docker used before refusing a non-Alpine nginx" || return 0
     # A stale configured base stops publication before anything is pushed.
     reset_publisher_log "$log"
     capture_output "$run_publisher STALE_ID=$(printf 'sha256:%064d' 6) CACHED_IMAGES='$others
@@ -2724,6 +2783,29 @@ for line in re.sub(r"\\\n", " ", open(dockerfile).read()).splitlines():
                 label = expand(value, stage)
 print(f"{tag}|{source}|{label}")
 EOF
+    # write-archive.py OUT LABEL same|moved:LABEL NAME... writes a docker save archive. With
+    # moved:, the first name is saved from another image with that label.
+    cat > "$mock_bin/write-archive.py" <<'EOF'
+import io
+import json
+import sys
+import tarfile
+
+out, label, mode, names = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+entries = [(names[1:], label), (names[:1], mode[6:])] if mode.startswith("moved:") else [(names, label)]
+with tarfile.open(out, "w") as archive:
+    def add(name, data):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    manifest = []
+    for index, (tags, value) in enumerate(entries):
+        config = "blobs/sha256/%064d" % index
+        labels = {"printfarmer-base-image": value} if value else None
+        add(config, json.dumps({"config": {"Labels": labels}}).encode())
+        manifest.append({"Config": config, "RepoTags": tags, "Layers": []})
+    add("manifest.json", json.dumps(manifest).encode())
+EOF
     cat > "$mock_bin/docker" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -2737,8 +2819,12 @@ cached() {
 case "${1:-}" in
     build) python3 "${0%/*}/resolve-build.py" "$@" >> "$BUILD_LOG" ;;
     image)
+        if [[ "${2:-}" == rm ]]; then printf '%s\n' "$3" >> "$BUILD_LOG.rm"; exit 0; fi
         [[ "${2:-}" == inspect ]] || exit 1
-        if [[ "$*" == *printfarmer-base-image* ]]; then
+        if [[ "$*" == *'{{.Id}}|'*printfarmer-base-image* ]]; then
+            label=$(cached "${!#}") || exit 1
+            printf 'sha256:%064d|%s\n' 1 "$label"
+        elif [[ "$*" == *printfarmer-base-image* ]]; then
             label=$(cached "${!#}") || exit 1
             printf '%s\n' "$label"
         elif [[ "$*" == "image inspect --format {{.Id}} "* ]]; then
@@ -2748,10 +2834,19 @@ case "${1:-}" in
         fi
         ;;
     run) printf 'Microsoft.NETCore.App 10.0.16 [/shared]\nMicrosoft.AspNetCore.App 10.0.16 [/shared]\n' ;;
+    tag) printf '%s %s\n' "$2" "$3" >> "$BUILD_LOG.tags" ;;
     save)
         [[ "${2:-}" == -o ]] || exit 1
-        printf '%s\n' "${!#}" >> "$BUILD_LOG.saved"
-        : > "$3"
+        printf '%s\n' "$4" >> "$BUILD_LOG.saved"
+        # SAVE_FAIL images fail to save; SAVE_MOVES ones move to a SAVE_MOVED_LABEL image.
+        if [[ " ${SAVE_FAIL:-} " == *" $4 "* ]]; then exit 1; fi
+        mode=same
+        if [[ " ${SAVE_MOVES:-} " == *" $4 "* ]]; then mode="moved:${SAVE_MOVED_LABEL:-}"; fi
+        python3 "${0%/*}/write-archive.py" "$3" "$(cached "$4" || true)" "$mode" "${@:4}"
+        ;;
+    load)
+        [[ "${2:-}" == -i ]] || exit 1
+        printf '%s\n' "${3##*/}" >> "$BUILD_LOG.loaded"
         ;;
 esac
 EOF
@@ -2779,7 +2874,8 @@ EOF
     # records resolved tags, which can come back as input.
     for setting in "|ubuntu:24.04-upgraded node:24-alpine-upgraded nginx:alpine-upgraded" \
                    "UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine|ubuntu:22.04-upgraded node:22-alpine-upgraded nginx:1.27-alpine-upgraded" \
-                   "UBUNTU_TAG=22.04-upgraded NODE_TAG=22-alpine-upgraded NGINX_TAG=1.27-alpine-upgraded-upgraded|ubuntu:22.04-upgraded node:22-alpine-upgraded nginx:1.27-alpine-upgraded"; do
+                   "UBUNTU_TAG=22.04-upgraded NODE_TAG=22-alpine-upgraded NGINX_TAG=1.27-alpine-upgraded-upgraded|ubuntu:22.04-upgraded node:22-alpine-upgraded nginx:1.27-alpine-upgraded" \
+                   "NODE_TAG=24-bookworm|ubuntu:24.04-upgraded node:24-bookworm-upgraded nginx:alpine-upgraded"; do
         : > "$log"
         capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' ${setting%%|*} '$helper'"
         builds=$(cat "$log")
@@ -2792,6 +2888,12 @@ EOF
             assert_equals "$from" "$label" "$tag records its base" || return 0
         done
     done
+    : > "$log"
+    capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' NGINX_TAG=stable '$helper'"
+    assert_contains "$(get_output)" "NGINX_TAG=stable is not an Alpine nginx image" || return 0
+    assert_contains "$(get_output)" "Build failed: nginx:stable-upgraded" || return 0
+    assert_not_contains "$(cat "$log")" "nginx:" "Built a non-Alpine nginx base" || return 0
+    assert_contains "$(cat "$log")" "node:24-alpine-upgraded|node:24-alpine|" "$(get_output)" || return 0
     # The other builders name only default tags; their bases follow the Dockerfile defaults.
     : > "$log"
     capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG PATH='$bin:$PATH' BUILD_LOG='$log' CACHE_DIR='$TEST_TEMP_DIR/base-cache-sh' bash '$REPO_ROOT/scripts/docker/build-base-images.sh'"
@@ -2862,6 +2964,120 @@ EOF
         assert_not_contains "$saved" "node:22-alpine-upgraded" "Exported a stale configured base with $setting" || return 0
         assert_not_contains "$saved" "nginx:1.27-alpine-upgraded" "Exported a mislabelled base with $setting" || return 0
         assert_contains "$(get_output)" "Skipping node:22-alpine-upgraded: it is not verifiably built from node:22-alpine" || return 0
+    done
+    pass_test
+}
+
+# Offline export ships an upgraded base only as the image it checked, removes archives
+# it no longer exports from a reused directory, and loading skips rejected ones.
+test_offline_bundle_uses_only_checked_bases() {
+    start_test "offline export and load use only upgraded bases proven to be the checked images"
+    local bin="$TEST_TEMP_DIR/bundle-bin" log="$TEST_TEMP_DIR/bundle.log" helper="$TEST_TEMP_DIR/bundle.sh"
+    local dir="$TEST_TEMP_DIR/bundle" cache pinned file run nl=$'\n'
+    create_base_build_stubs "$bin"
+    cat > "$helper" <<EOF
+#!/bin/bash
+set -euo pipefail
+source "$DEPLOY_SCRIPT"
+"\$@" || echo "rc=\$?"
+EOF
+    chmod +x "$helper"
+    archive() { python3 "$bin/write-archive.py" "$dir/$1" "$2" same "${@:3}"; }
+    reset_bundle() { rm -rf "$dir" "$log".*; mkdir -p "$dir"; }
+    pinned="node:22-alpine-upgraded-pinned-$(printf '%064d' 1)"
+    run="HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' DOCKER_BUILD_PLATFORM=linux/amd64 UBUNTU_TAG=22.04 NODE_TAG=22-alpine NGINX_TAG=1.27-alpine"
+    cache="node:22-alpine-upgraded=node:22-alpine${nl}node:22-alpine=${nl}ubuntu:22.04=${nl}nginx:1.27-alpine="
+    # The checked image is saved under its upgraded tag and a tag pinned to its ID.
+    reset_bundle
+    capture_output "$run CACHED_IMAGES='$cache' '$helper' save_images_to_tar '$dir'"
+    file="$dir/node-22-alpine-upgraded-linux-amd64.tar"
+    assert_file_exists "$file" "$(get_output)" || return 0
+    python3 "$REPO_ROOT/scripts/registry/upgraded_bases.py" check "$file" --expect node:22-alpine-upgraded "$pinned" > /dev/null ||
+        { fail_test "Archive does not prove the checked image: $(get_output)"; return 0; }
+    assert_contains "$(cat "$log.tags")" "sha256:$(printf '%064d' 1) $pinned" || return 0
+    assert_contains "$(cat "$log.rm")" "$pinned" "Pinned tag left behind" || return 0
+    assert_not_contains "$(cat "$log.saved")$nl" "node:22-alpine$nl" || return 0
+    # The upgraded tag moves to a stale image during the save: the standard base ships instead.
+    reset_bundle
+    capture_output "$run CACHED_IMAGES='$cache' SAVE_MOVES=node:22-alpine-upgraded SAVE_MOVED_LABEL=node:24-alpine '$helper' save_images_to_tar '$dir'"
+    assert_file_not_exists "$file" "Shipped an image other than the checked one" || return 0
+    assert_file_exists "$dir/node-22-alpine-linux-amd64.tar" "$(get_output)" || return 0
+    assert_contains "$(get_output)" "node:22-alpine-upgraded was saved from an image other than the one checked" || return 0
+    assert_contains "$(cat "$log.rm")" "$pinned" "Pinned tag left behind" || return 0
+    # A reused directory keeps no archive of a base this export did not check and save:
+    # not built, rejected or failed to save. Other platforms and unrelated archives stay.
+    reset_bundle
+    archive node-22-alpine-upgraded-linux-amd64.tar node:24-alpine node:22-alpine-upgraded
+    archive ubuntu-22.04-upgraded-linux-amd64.tar "" ubuntu:22.04-upgraded
+    archive nginx-1.27-alpine-upgraded-linux-amd64.tar nginx:1.27-alpine nginx:1.27-alpine-upgraded
+    archive node-22-alpine-upgraded-linux-arm64.tar node:22-alpine node:22-alpine-upgraded
+    archive printfarmer-api-linux-amd64.tar "" printfarmer-api:latest
+    cache="node:22-alpine=${nl}ubuntu:22.04-upgraded=ubuntu:24.04${nl}ubuntu:22.04=${nl}nginx:1.27-alpine-upgraded=nginx:1.27-alpine${nl}nginx:1.27-alpine="
+    capture_output "$run CACHED_IMAGES='$cache' SAVE_FAIL=nginx:1.27-alpine-upgraded '$helper' save_images_to_tar '$dir'"
+    for file in node-22-alpine-upgraded-linux-amd64.tar ubuntu-22.04-upgraded-linux-amd64.tar nginx-1.27-alpine-upgraded-linux-amd64.tar; do
+        assert_file_not_exists "$dir/$file" "Reused directory still ships $file: $(get_output)" || return 0
+    done
+    for file in node-22-alpine-linux-amd64.tar ubuntu-22.04-linux-amd64.tar nginx-1.27-alpine-linux-amd64.tar \
+                node-22-alpine-upgraded-linux-arm64.tar printfarmer-api-linux-amd64.tar; do
+        assert_file_exists "$dir/$file" "$(get_output)" || return 0
+    done
+    # Loading skips rejected or unreadable upgraded bases, keeps platform preference,
+    # loads unrelated archives, and removes the pinned tag after loading a checked one.
+    reset_bundle
+    archive node-22-alpine-upgraded-linux-amd64.tar node:24-alpine node:22-alpine-upgraded
+    archive ubuntu-22.04-upgraded-linux-amd64.tar ubuntu:22.04 ubuntu:22.04-upgraded "ubuntu:22.04-upgraded-pinned-$(printf '%064d' 1)"
+    printf 'not an archive' > "$dir/nginx-1.27-alpine-upgraded-linux-amd64.tar"
+    archive printfarmer-api-linux-amd64.tar "" printfarmer-api:latest
+    printf 'not an archive' > "$dir/custom-linux-amd64.tar"
+    archive node-22-alpine-upgraded-linux-arm64.tar node:24-alpine node:22-alpine-upgraded
+    archive node-22-alpine-upgraded.tar node:24-alpine node:22-alpine-upgraded
+    capture_output "$run '$helper' _load_tar_images '$dir'"
+    assert_not_contains "$(get_output)" "rc=" "$(get_output)" || return 0
+    assert_equals "custom-linux-amd64.tar printfarmer-api-linux-amd64.tar ubuntu-22.04-upgraded-linux-amd64.tar" \
+        "$(sort "$log.loaded" | paste -sd ' ' -)" "$(get_output)" || return 0
+    assert_contains "$(get_output)" "Skipping node-22-alpine-upgraded-linux-amd64.tar: node:22-alpine-upgraded is not verifiably built from node:22-alpine" || return 0
+    assert_contains "$(get_output)" "Skipping nginx-1.27-alpine-upgraded-linux-amd64.tar: it cannot be read" || return 0
+    assert_equals "ubuntu:22.04-upgraded-pinned-$(printf '%064d' 1)" "$(cat "$log.rm")" || return 0
+    # Legacy archives without a platform suffix are checked the same way.
+    reset_bundle
+    archive node-22-alpine-upgraded.tar node:24-alpine node:22-alpine-upgraded
+    archive ubuntu-24.04-upgraded.tar "" ubuntu:24.04-upgraded
+    capture_output "$run '$helper' _load_tar_images '$dir'"
+    assert_equals "ubuntu-24.04-upgraded.tar" "$(cat "$log.loaded")" "$(get_output)" || return 0
+    pass_test
+}
+
+# The Node base updates Alpine and Debian images with their own package manager; the
+# nginx base, like the frontend runtime, accepts only Alpine images.
+test_base_dockerfiles_match_package_managers() {
+    start_test "upgraded Node and nginx base builds use or explicitly require the base's package manager"
+    local dir="$TEST_TEMP_DIR/package-managers" scenario dockerfile tools setting expected command run rc output
+    # scenario: Dockerfile|tools present|build arguments|expected rc|expected output
+    for scenario in "Dockerfile.base-node|apk rm|NODE_TAG=24-alpine|0|apk update apk upgrade apk cache clean" \
+                    "Dockerfile.base-node|apt-get rm|NODE_TAG=24-bookworm|0|apt-get update apt-get upgrade -y apt-get clean" \
+                    "Dockerfile.base-node|rm|NODE_TAG=24-distroless|1|node:24-distroless has neither apk nor apt-get" \
+                    "Dockerfile.base-nginx|apk rm mkdir chown chmod|NGINX_TAG=alpine|0|apk add --no-cache curl" \
+                    "Dockerfile.base-nginx|apt-get rm mkdir chown chmod|NGINX_TAG=stable|1|nginx:stable is not an Alpine image"; do
+        IFS='|' read -r dockerfile tools setting rc expected <<< "$scenario"
+        rm -rf "$dir"
+        mkdir -p "$dir/bin"
+        # Only stubs are on PATH: nothing real is installed or removed.
+        for command in $tools; do
+            printf '#!/bin/sh\nprintf "%%s %%s\\n" "${0##*/}" "$*" >> "$PKG_LOG"\n' > "$dir/bin/$command"
+            chmod +x "$dir/bin/$command"
+        done
+        run=$(python3 -c 'import re, sys
+lines = [line for line in open(sys.argv[1]).read().splitlines() if not line.lstrip().startswith("#")]
+text = re.sub(r"\\\n", " ", "\n".join(lines))
+print(next(line[4:] for line in text.splitlines() if line.startswith("RUN ")))' "$REPO_ROOT/scripts/docker/dockerfiles/$dockerfile")
+        output=$(env -i PATH="$dir/bin" PKG_LOG="$dir/log" CACHE_BUST=1 "$setting" /bin/sh -c "$run" 2>&1) && command=0 || command=$?
+        if [[ "$rc" == 0 ]]; then
+            assert_equals "0" "$command" "$scenario: $output" || return 0
+            output=$(cat "$dir/log")
+        else
+            assert_not_equals "0" "$command" "$scenario built" || return 0
+        fi
+        assert_contains "$(tr '\n' ' ' <<< "$output" | tr -s ' ')" "$expected" "$scenario: $output" || return 0
     done
     pass_test
 }
@@ -3423,6 +3639,8 @@ run_all_tests() {
     test_registry_publisher_uses_configured_aspnet_tag
     test_base_image_builds_follow_output_tags
     test_upgraded_base_consumers_require_matching_base
+    test_offline_bundle_uses_only_checked_bases
+    test_base_dockerfiles_match_package_managers
     test_redeploy_cleanup_prunes_only_unused_images_and_build_cache
     test_verification_uses_anonymous_api_endpoint
     test_verification_uses_loopback_with_lan_server_host

@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import printfarmer_registry as reg  # noqa: E402
@@ -1333,6 +1334,152 @@ class RealGeneratorTests(RegistryTestCase):
 
     def test_generated_sqlserver_deployment(self):
         self.check_provider("sqlserver")
+
+
+def write_image_archive(path, entries):
+    """Write a docker save style archive; ENTRIES are (repo tags, base label or None)."""
+    import tarfile
+    with tarfile.open(path, "w") as archive:
+        def add(name, data):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        manifest_entries = []
+        for index, (tags, label) in enumerate(entries):
+            labels = {"printfarmer-base-image": label} if label is not None else None
+            config = "blobs/sha256/%064d" % index
+            add(config, json.dumps({"config": {"Labels": labels}}).encode())
+            manifest_entries.append({"Config": config, "RepoTags": tags, "Layers": []})
+        add("manifest.json", json.dumps(manifest_entries).encode())
+
+
+class UpgradedBaseTests(unittest.TestCase):
+    """Issue #4125: upgraded Ubuntu, Node and nginx bases are consumed only as checked images."""
+
+    PINNED = "node:22-alpine-upgraded-pinned-" + "c" * 64
+
+    def setUp(self):
+        import upgraded_bases
+        self.bases = upgraded_bases
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+
+    def archive(self, *entries):
+        path = os.path.join(self.tmp, "image.tar")
+        write_image_archive(path, entries)
+        return path
+
+    def check(self, path, *expect):
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            code = self.bases.main(["check", path, *(["--expect", *expect] if expect else [])])
+        return code, out.getvalue().strip()
+
+    def test_archive_must_hold_the_checked_image_under_the_intended_tag(self):
+        same = self.archive((["node:22-alpine-upgraded", self.PINNED], "node:22-alpine"))
+        self.assertEqual(self.check(same, "node:22-alpine-upgraded", self.PINNED), (0, ""))
+        # The upgraded tag moved between the check and docker save.
+        moved = self.archive(([self.PINNED], "node:22-alpine"), (["node:22-alpine-upgraded"], "node:22-alpine"))
+        code, reason = self.check(moved, "node:22-alpine-upgraded", self.PINNED)
+        self.assertEqual(code, 3)
+        self.assertIn("other than the one checked", reason)
+        self.assertEqual(self.check(self.archive((["postgres:16-alpine"], None)),
+                                    "node:22-alpine-upgraded", self.PINNED)[0], 3)
+
+    def test_archive_labels_follow_the_upgraded_tag_rule(self):
+        self.assertEqual(self.check(self.archive((["docker.io/library/node:24-alpine-upgraded"], None)))[0], 0)
+        self.assertEqual(self.check(self.archive((["node:22-alpine-upgraded"], "node:22-alpine"),
+                                                 (["printfarmer-api:latest"], None)))[0], 0)
+        for tags, label in ((["node:22-alpine-upgraded"], None), (["node:22-alpine-upgraded"], "node:24-alpine"),
+                            ([self.PINNED], "node:24-alpine"), (["nginx:1.27-alpine-upgraded"], "nginx:alpine")):
+            code, reason = self.check(self.archive((tags, label)))
+            self.assertEqual(code, 3, (tags, label))
+            self.assertIn("not verifiably built from", reason)
+        broken = os.path.join(self.tmp, "broken.tar")
+        with open(broken, "w") as handle:
+            handle.write("not an archive")
+        self.assertEqual(self.check(broken)[0], 1)
+
+    def test_pinned_archive_tags_are_listed_for_removal_after_load(self):
+        path = self.archive((["node:22-alpine-upgraded", "docker.io/library/" + self.PINNED], "node:22-alpine"))
+        self.assertEqual(self.bases.pinned_archive_tags(path), [self.PINNED])
+
+    def build(self, args, inspect, fail=False):
+        import runtime_preflight
+        calls = []
+
+        class FakeRunner:
+            def run(self, command, check=True):
+                calls.append(command)
+                if command[:3] == ["docker", "image", "inspect"]:
+                    found = inspect.get(command[-1])
+                    return (0, found + "\n") if found else (1, "")
+                return 0, ""
+
+        builds = []
+
+        def fake_run(command, check, stdout):
+            builds.append(command)
+            if fail:
+                raise subprocess.CalledProcessError(1, command)
+
+        import subprocess
+        with unittest.mock.patch.object(runtime_preflight.subprocess, "run", fake_run):
+            if fail:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    runtime_preflight.build_service(FakeRunner(), ["docker", "compose"], "orcaslicer-worker", args)
+            else:
+                runtime_preflight.build_service(FakeRunner(), ["docker", "compose"], "orcaslicer-worker", args)
+        return builds[0], calls
+
+    def test_build_missing_builds_from_verified_bases_despite_literal_compose_tags(self):
+        import runtime_preflight
+        checked = "sha256:" + "c" * 64
+        worker = "printfarmer-orcaslicer-worker:latest"
+        config = {"services": {"orcaslicer-worker": {"image": worker, "build": {"target": "orcaslicer-worker", "args": {
+            "UBUNTU_TAG": "22.04-upgraded", "NODE_TAG": "22-alpine-upgraded-upgraded", "NGINX_TAG": "alpine",
+            "ASPNET_TAG": "10.0-noble"}}}}}
+        bases = {"ubuntu:22.04-upgraded": "%s|ubuntu:24.04" % checked, "node:22-alpine-upgraded": "%s|node:22-alpine" % checked}
+        calls, builds = [], []
+
+        class FakeRunner:
+            def run(self, command, check=True):
+                calls.append(command)
+                if "config" in command:
+                    return 0, json.dumps(config)
+                if command[:3] == ["docker", "image", "inspect"]:
+                    if command[-1] == worker:
+                        return (0, "sha256:" + "d" * 64) if builds else (1, "")
+                    return (0, bases[command[-1]]) if command[-1] in bases else (1, "")
+                return 0, ""
+
+        def fake_run(command, check, stdout):
+            builds.append(command)
+
+        with unittest.mock.patch.object(runtime_preflight, "Runner", FakeRunner), \
+                unittest.mock.patch.object(runtime_preflight, "verify_dotnet_image"), \
+                unittest.mock.patch.object(runtime_preflight.subprocess, "run", fake_run):
+            pins = runtime_preflight.preflight(["docker", "compose"], ["orcaslicer-worker"], True)
+        # A rejected cached Ubuntu falls back to the standard base; the checked Node is pinned.
+        self.assertEqual(builds, [["docker", "compose", "build", "--build-arg", "UBUNTU_TAG=22.04",
+                                   "--build-arg", "NODE_TAG=22-alpine-upgraded-pinned-" + "c" * 64,
+                                   "orcaslicer-worker"]])
+        self.assertIn(["docker", "tag", checked, self.PINNED], calls)
+        self.assertEqual(calls.index(["docker", "image", "rm", self.PINNED]), len(calls) - 2)
+        self.assertEqual(pins["services"]["orcaslicer-worker"]["image"], "sha256:" + "d" * 64)
+
+    def test_build_missing_removes_pins_when_the_build_fails(self):
+        identity = "sha256:" + "c" * 64
+        _, calls = self.build({"NODE_TAG": "22-alpine-upgraded"},
+                              {"node:22-alpine-upgraded": "%s|node:22-alpine" % identity}, fail=True)
+        self.assertEqual(calls[-1], ["docker", "image", "rm", self.PINNED])
+
+    def test_build_missing_uses_the_standard_base_when_no_upgraded_one_exists(self):
+        build, calls = self.build({"NODE_TAG": "22-alpine-upgraded"}, {})
+        self.assertEqual(build, ["docker", "compose", "build", "--build-arg", "NODE_TAG=22-alpine",
+                                 "orcaslicer-worker"])
+        self.assertFalse([call for call in calls if call[:2] == ["docker", "tag"]])
 
 
 if __name__ == "__main__":

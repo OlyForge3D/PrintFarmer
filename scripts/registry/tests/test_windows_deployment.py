@@ -59,7 +59,7 @@ class WindowsDeploymentTests(unittest.TestCase):
                        cwd=cls.root, env=dict(cls.env, DOUBLE=DOCKER), check=True)
         for name in ("global.json", "scripts/deploy-docker.ps1", "scripts/dotnet-sdk.ps1",
                      "scripts/registry/runtime_preflight.ps1", "scripts/registry/runtime_preflight.py",
-                     "scripts/registry/printfarmer_registry.py"):
+                     "scripts/registry/printfarmer_registry.py", "scripts/registry/upgraded_bases.py"):
             dest = cls.root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, dest)

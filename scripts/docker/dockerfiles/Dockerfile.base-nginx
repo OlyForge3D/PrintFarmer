@@ -13,8 +13,12 @@ ARG NGINX_TAG
 ARG CACHE_BUST=latest
 
 # Update, upgrade, and install all required tools in one layer
-# Frontend runtime needs: curl (for health checks)
+# Frontend runtime needs: curl (for health checks). The frontend runtime
+# installs packages with apk, so only Alpine nginx images are supported.
 RUN echo "Cache bust: ${CACHE_BUST}" && \
+    if ! command -v apk >/dev/null 2>&1; then \
+        echo "nginx:${NGINX_TAG} is not an Alpine image; NGINX_TAG must name an Alpine nginx image such as alpine" >&2; exit 1; \
+    fi && \
     apk update && \
     apk upgrade && \
     apk add --no-cache curl && \

@@ -91,6 +91,12 @@ check_aspnet_base() {
 print_info "Registry: $REGISTRY_HOST"
 echo
 
+# The frontend runtime installs packages with apk, so only Alpine nginx images work.
+if [[ "$(upgraded_source_tag "${NGINX_TAG:-alpine}")" != *alpine* ]]; then
+    print_error "NGINX_TAG=${NGINX_TAG} is not an Alpine nginx image. The frontend runtime installs packages with apk; use a tag such as alpine or 1.27-alpine."
+    exit 1
+fi
+
 # Step 1: Start registry if not running
 print_info "Checking if local registry is running..."
 

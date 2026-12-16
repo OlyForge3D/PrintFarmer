@@ -283,20 +283,94 @@ test_image_exists() {
 # Upgraded Ubuntu, Node and nginx bases record the image they were built from
 # in printfarmer-base-image. Earlier builds had no label and always used the
 # default tags, so an unlabelled image is trusted only under its default name.
-upgraded_base_verified() {
-    local image="$1" expected base
-    case "$image" in
-        ubuntu:*-upgraded|node:*-upgraded|nginx:*-upgraded) ;;
-        *) return 0 ;;
-    esac
-    expected=${image%-upgraded}
-    base=$(docker image inspect --format '{{index .Config.Labels "printfarmer-base-image"}}' "$image" 2>/dev/null) || return 1
+upgraded_base_label_matches() {
+    local expected=${1%-upgraded} base="$2"
     [[ "$base" == "$expected" ]] && return 0
     [[ -z "$base" || "$base" == "<no value>" ]] || return 1
     case "$expected" in
         ubuntu:24.04|node:24-alpine|nginx:alpine) return 0 ;;
     esac
     return 1
+}
+
+upgraded_base_verified() {
+    local image="$1" base
+    case "$image" in
+        ubuntu:*-upgraded|node:*-upgraded|nginx:*-upgraded) ;;
+        *) return 0 ;;
+    esac
+    base=$(docker image inspect --format '{{index .Config.Labels "printfarmer-base-image"}}' "$image" 2>/dev/null) || return 1
+    upgraded_base_label_matches "$image" "$base"
+}
+
+# Prints the ID of an upgraded base, read in the same inspect as its label,
+# when it is verifiably built from its tag's base.
+verified_upgraded_base_id() {
+    local image="$1" record id label
+    record=$(docker image inspect --format '{{.Id}}|{{index .Config.Labels "printfarmer-base-image"}}' "$image" 2>/dev/null) || return 1
+    id=${record%%|*}
+    label=${record#*|}
+    [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    upgraded_base_label_matches "$image" "$label" || return 1
+    printf '%s' "$id"
+}
+
+# Tags a checked image ID as <repo>:<source>-upgraded-pinned-<id>, so consumers
+# use that image even if the upgraded tag moves. Sets PINNED_BASE_TAG.
+PINNED_BASE_IMAGES=()
+pin_checked_base() {
+    local repo="$1" source="$2" id="$3"
+    PINNED_BASE_TAG="$source-upgraded-pinned-${id#sha256:}"
+    [ "${#PINNED_BASE_TAG}" -le 128 ] || return 1
+    docker tag "$id" "$repo:$PINNED_BASE_TAG" > /dev/null 2>&1 || return 1
+    PINNED_BASE_IMAGES+=("$repo:$PINNED_BASE_TAG")
+}
+
+# Sets PINNED_BASE_TAG to the tag a build should use for a configured Ubuntu,
+# Node or nginx base: a pinned verified upgraded base, otherwise the standard one.
+pin_base_build_tag() {
+    local repo="$1" source upgraded id
+    source=$(upgraded_source_tag "$2")
+    upgraded="$repo:$source-upgraded"
+    if test_image_exists "$upgraded"; then
+        if ! id=$(verified_upgraded_base_id "$upgraded"); then
+            print_warning "Ignoring $upgraded: it is not verifiably built from $repo:$source. Remove it and rebuild with --prepare-offline." >&2
+        elif pin_checked_base "$repo" "$source" "$id"; then
+            return 0
+        else
+            print_warning "Ignoring $upgraded: could not pin the checked image $id." >&2
+        fi
+    fi
+    PINNED_BASE_TAG="$source"
+}
+
+unpin_base_build_tags() {
+    local image
+    for image in ${PINNED_BASE_IMAGES[@]+"${PINNED_BASE_IMAGES[@]}"}; do
+        docker image rm "$image" > /dev/null 2>&1 || print_warning "Could not remove the temporary tag $image"
+    done
+    PINNED_BASE_IMAGES=()
+}
+
+# The frontend runtime installs curl with apk, so only Alpine nginx images work.
+nginx_tag_supported() {
+    [[ "$(upgraded_source_tag "$1")" == *alpine* ]] && return 0
+    print_error "NGINX_TAG=$1 is not an Alpine nginx image. The frontend runtime installs packages with apk; use a tag such as alpine or 1.27-alpine."
+    return 1
+}
+
+# Checks the upgraded Ubuntu, Node and nginx bases inside a saved archive:
+# 0 when it holds none or only verified ones, 3 when one is not verifiably
+# built from its tag's base, and 1 when the archive cannot be read. With an
+# image and pinned tag, the archive must also hold that image as the pinned one.
+check_upgraded_base_archive() {
+    local python_cmd
+    python_cmd=$(resolve_python_cmd) || return 1
+    if [ "$#" -eq 3 ]; then
+        "$python_cmd" "$SCRIPT_DIR/registry/upgraded_bases.py" check "$1" --expect "$2" "$3"
+    else
+        "$python_cmd" "$SCRIPT_DIR/registry/upgraded_bases.py" check "$1"
+    fi
 }
 
 # Resolve image tag to use upgraded version if available
@@ -540,6 +614,7 @@ _load_tar_images() {
 
     local success_count=0
     local fail_count=0
+    local skipped_count=0
 
     # Save tar_files to a temporary file to avoid here-string stdin issues with docker load
     local tar_list_file
@@ -550,8 +625,20 @@ _load_tar_images() {
         [ -z "$tar_file" ] && continue
         local basename
         basename=$(basename "$tar_file")
+        # Never restore an upgraded base the deployment would reject, whatever
+        # export left it here; deployment then uses the standard base.
+        local archive_rc=0 archive_problem
+        archive_problem=$(check_upgraded_base_archive "$tar_file") || archive_rc=$?
+        case "$archive_rc:$basename" in
+            0:*) ;;
+            3:*|*:ubuntu-*-upgraded*|*:node-*-upgraded*|*:nginx-*-upgraded*)
+                print_warning "Skipping $basename: ${archive_problem:-it cannot be checked}. Rebuild it with --prepare-offline."
+                ((++skipped_count)) || true
+                continue ;;
+        esac
         print_info "Loading $basename..."
         if docker load -i "$tar_file" > /dev/null 2>&1; then
+            remove_archive_pinned_tags "$tar_file"
             print_success "Loaded: $basename"
             ((++success_count)) || true  # Avoid set -e exit on ((0++))
         else
@@ -567,7 +654,21 @@ _load_tar_images() {
     fi
 
     print_success "Successfully loaded $success_count/$tar_count images"
+    if [ "$skipped_count" -gt 0 ]; then
+        print_warning "Skipped $skipped_count rejected upgraded base image(s); deployment uses the standard bases instead"
+    fi
     return 0
+}
+
+# Export saves each verified base with a tag pinned to its checked ID; the
+# intended tag remains after the pinned one is removed.
+remove_archive_pinned_tags() {
+    local python_cmd tag
+    python_cmd=$(resolve_python_cmd) || return 0
+    while IFS= read -r tag; do
+        [ -n "$tag" ] || continue
+        docker image rm "$tag" > /dev/null 2>&1 || true
+    done < <("$python_cmd" "$SCRIPT_DIR/registry/upgraded_bases.py" pinned "$1" 2>/dev/null || true)
 }
 
 # Auto-load cached images if they exist and are not already in Docker
@@ -1710,28 +1811,56 @@ save_images_to_tar() {
     # Export upgraded base images first (preferred)
     print_info "Exporting pre-upgraded base images (with tools pre-installed)..."
     for image in "${DOCKER_UPGRADED_IMAGES[@]}"; do
-        # Check if upgraded image exists
+        # Replace special characters in image name for filename, add platform suffix
+        local safe_name
+        safe_name=$(echo "$image" | sed 's|[:/ ]|-|g')
+        local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
+        # Each skip removes this image's archive from an earlier export, so a
+        # reused directory ships and loads only what this export checked.
         if ! test_image_exists "$image"; then
             print_info "  Skipping $image (not built)"
+            rm -f "$tar_file"
             continue
         fi
         if [[ "$image" == mcr.microsoft.com/dotnet/aspnet:* ]]; then
             check_aspnet_base "$image" || return 1
         fi
         # A stale image left by an earlier build or a failed rebuild falls back
-        # to the standard base below.
-        if ! upgraded_base_verified "$image"; then
-            print_warning "  Skipping $image: it is not verifiably built from ${image%-upgraded}. Remove it and rebuild with --prepare-offline."
-            continue
-        fi
-
-        # Replace special characters in image name for filename, add platform suffix
-        local safe_name
-        safe_name=$(echo "$image" | sed 's|[:/ ]|-|g')
-        local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
+        # to the standard base below. A verified base is saved together with a
+        # tag pinned to its checked ID, so the archive proves which image it holds.
+        local checked_id="" pinned_image="" save_names=("$image")
+        case "$image" in
+            ubuntu:*-upgraded|node:*-upgraded|nginx:*-upgraded)
+                if ! checked_id=$(verified_upgraded_base_id "$image"); then
+                    print_warning "  Skipping $image: it is not verifiably built from ${image%-upgraded}. Remove it and rebuild with --prepare-offline."
+                    rm -f "$tar_file"
+                    continue
+                fi
+                if ! pin_checked_base "${image%%:*}" "$(upgraded_source_tag "${image#*:}")" "$checked_id"; then
+                    print_warning "  Skipping $image: could not pin the checked image $checked_id."
+                    rm -f "$tar_file"
+                    continue
+                fi
+                pinned_image="${image%%:*}:$PINNED_BASE_TAG"
+                save_names+=("$pinned_image") ;;
+        esac
 
         print_info "Exporting $image to $tar_file..."
-        if docker save -o "$tar_file" "$image" > /dev/null 2>&1; then
+        local save_rc=0
+        docker save -o "$tar_file" "${save_names[@]}" > /dev/null 2>&1 || save_rc=$?
+        if [ -n "$pinned_image" ]; then
+            unpin_base_build_tags
+        fi
+        if [ "$save_rc" -eq 0 ]; then
+            local archive_rc=0 archive_problem=""
+            if [ -n "$pinned_image" ]; then
+                archive_problem=$(check_upgraded_base_archive "$tar_file" "$image" "$pinned_image") || archive_rc=$?
+            fi
+            if [ "$archive_rc" -ne 0 ]; then
+                print_warning "  Skipping $image: ${archive_problem:-the exported archive cannot be checked}. Remove it and rebuild with --prepare-offline."
+                rm -f "$tar_file"
+                continue
+            fi
             local file_size
             file_size=$(stat -f%z "$tar_file" 2>/dev/null || stat -c%s "$tar_file" 2>/dev/null)
             local file_size_mb=$((file_size / 1048576))
@@ -1742,6 +1871,7 @@ save_images_to_tar() {
             ((success_count++))
         else
             print_warning "✗ Failed to export $image"
+            rm -f "$tar_file"
             ((fail_count++))
         fi
     done
@@ -1753,7 +1883,8 @@ save_images_to_tar() {
         local upgraded_image="${DOCKER_UPGRADED_IMAGES[$i]}"
 
         # Skip if upgraded version was already exported
-        if [[ " ${exported_images[*]} " =~ " ${upgraded_image} " ]]; then
+        # Bash 3.2 treats an empty array as unset, as when every upgraded base was skipped.
+        if [[ " ${exported_images[*]+${exported_images[*]}} " =~ " ${upgraded_image} " ]]; then
             print_info "  Skipping $base_image (using upgraded version)"
             continue
         fi
@@ -1784,6 +1915,7 @@ save_images_to_tar() {
             ((success_count++))
         else
             print_warning "✗ Failed to export $base_image"
+            rm -f "$tar_file"
             ((fail_count++))
         fi
     done
@@ -1900,7 +2032,7 @@ save_images_to_tar() {
     # Create manifest with actually exported images
     local manifest_path="$target_dir/manifest.txt"
     {
-        printf "%s\n" "${exported_images[@]}"
+        printf "%s\n" ${exported_images[@]+"${exported_images[@]}"}
     } > "$manifest_path"
     print_info "Created manifest file: $manifest_path"
 
@@ -2118,10 +2250,17 @@ build_base_images() {
         print_info "  Dockerfile: $dockerfile"
         print_info "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-        # Prepare build command with optional platform
-        local build_cmd=(docker build -f "$docker_dir/$dockerfile" -t "$upgraded_image" --label="printfarmer-precache=true" --build-arg "CACHE_BUST=$cache_bust" --build-arg "SDK_TAG=$SDK_TAG")
         local base_tag=${upgraded_image#*:}
         base_tag=${base_tag%-upgraded}
+        if [ "$dockerfile" = Dockerfile.base-nginx ] && ! nginx_tag_supported "$base_tag"; then
+            print_error "✗ Build failed: $upgraded_image"
+            failed=$((failed + 1))
+            echo
+            continue
+        fi
+
+        # Prepare build command with optional platform
+        local build_cmd=(docker build -f "$docker_dir/$dockerfile" -t "$upgraded_image" --label="printfarmer-precache=true" --build-arg "CACHE_BUST=$cache_bust" --build-arg "SDK_TAG=$SDK_TAG")
         case "$dockerfile" in
             Dockerfile.base-aspnet) build_cmd+=(--pull --build-arg "ASPNET_TAG=${ASPNET_TAG%-upgraded}") ;;
             # Build each from the base its configured output tag names.
@@ -6277,10 +6416,15 @@ EOF
         # Prepare build args including ORCA_ASSET_PATH for offline deployments.
         # Generated Compose files can hold literal base tags from before the
         # cache was checked, so name the verified upgraded or standard bases.
+        # Verified upgraded bases are pinned to their checked image IDs.
+        nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
         local ubuntu_build_tag node_build_tag nginx_build_tag
-        ubuntu_build_tag=$(resolve_image_tag "ubuntu" "${UBUNTU_TAG:-24.04}")
-        node_build_tag=$(resolve_image_tag "node" "${NODE_TAG:-24-alpine}")
-        nginx_build_tag=$(resolve_image_tag "nginx" "${NGINX_TAG:-alpine}")
+        pin_base_build_tag "ubuntu" "${UBUNTU_TAG:-24.04}"
+        ubuntu_build_tag="$PINNED_BASE_TAG"
+        pin_base_build_tag "node" "${NODE_TAG:-24-alpine}"
+        node_build_tag="$PINNED_BASE_TAG"
+        pin_base_build_tag "nginx" "${NGINX_TAG:-alpine}"
+        nginx_build_tag="$PINNED_BASE_TAG"
         declare -a compose_build_args=(--build-arg "BUILD_VERBOSITY=${BUILD_VERBOSITY}" --build-arg "GIT_SHA=${GIT_SHA}"
             --build-arg "ASPNET_TAG=$ASPNET_TAG" --build-arg "UBUNTU_TAG=$ubuntu_build_tag"
             --build-arg "NODE_TAG=$node_build_tag" --build-arg "NGINX_TAG=$nginx_build_tag")
@@ -6328,6 +6472,7 @@ EOF
                 if run_compose_build_with_snapshot_repair "${build_compose_cmd[@]}" --progress=plain build "${compose_build_args[@]}"; then
                     print_success "Docker images built successfully (using DOCKER_DEFAULT_PLATFORM=${DOCKER_BUILD_PLATFORM})"
                 else
+                    unpin_base_build_tags
                     print_error "Failed to build Docker images (even with DOCKER_DEFAULT_PLATFORM)"
                     print_error "For detailed build logs, run: ./debug-docker-build.sh"
                     exit 1
@@ -6337,12 +6482,14 @@ EOF
             if run_compose_build_with_snapshot_repair "${build_compose_cmd[@]}" --progress=plain build "${compose_build_args[@]}"; then
                 print_success "Docker images built successfully"
             else
+                unpin_base_build_tags
                 print_error "Failed to build Docker images"
                 print_error "For detailed build logs, run: ./debug-docker-build.sh"
                 print_info "To force a clean rebuild, run: ./scripts/deploy-docker.sh --tear-down --non-interactive"
                 exit 1
             fi
         fi
+        unpin_base_build_tags
 
         # Clean up the temporary override file if it was created
         cleanup_orca_override

@@ -143,13 +143,38 @@ the publisher refuses an upgraded Ubuntu, Node or nginx base whose label names
 another base, or an unlabelled one under any other tag. Remove such an image
 with `docker image rm`, then rebuild it with `--prepare-offline` on a connected
 host. Until then deployment and the `--prepare-offline` export use the standard
-base instead, including after a failed rebuild. Deployment builds pass the
-checked base tags to Compose, overriding tags already written into the
-generated Compose file. The publisher publishes the
-ASP.NET base only after the same check, exits non-zero and lists every image it
-did not publish. For a failed registry image, select a serviced release.
-Use the deployment scripts rather than a direct `docker compose up`, which
-bypasses the check.
+base instead, including after a failed rebuild.
+
+Consumers use the checked image, not a tag that could move afterwards:
+
+- Deployment builds tag each verified upgraded base with its checked image ID
+  (`<tag>-upgraded-pinned-<id>`) and pass that tag to Compose, overriding tags
+  already written into the generated Compose file. The pinned tag is removed
+  after the build.
+- The registry `--build-missing` preflight, used by
+  `deploy-docker.sh --use-registry`, `pfdev` and `runtime_preflight.ps1`,
+  pins upgraded tags in Compose build arguments the same way. It builds
+  rejected ones from the standard base.
+- The export saves each verified base together with its pinned tag. It keeps
+  the archive only if Docker saved both names as one image, and loading
+  removes the pinned tag again.
+- An export removes this platform's archive of any upgraded base it skipped
+  or failed to save, so a reused `--images-dir` does not ship an earlier one.
+- `--load-images` skips an upgraded Ubuntu, Node or nginx archive that is
+  rejected or cannot be read, leaving the standard base in use.
+
+If a script is interrupted, a leftover `-upgraded-pinned-` tag names the
+checked image and is safe to remove.
+
+`NODE_TAG` may name an Alpine or Debian Node image. `NGINX_TAG` must name an
+Alpine nginx image, because the frontend runtime installs packages with apk.
+Deployment builds, `--prepare-offline` and the publisher refuse other nginx
+tags before building or pushing.
+
+The publisher publishes the ASP.NET base only after the same check, exits
+non-zero and lists every image it did not publish. For a failed registry
+image, select a serviced release. Use the deployment scripts rather than a
+direct `docker compose up`, which bypasses the check.
 
 ### 2. Generation Layer: `scripts/docker/compose-generator.sh`
 
