@@ -2067,7 +2067,7 @@ test_installer_rejects_compose_v1() {
 
 test_redeploy_preserves_live_nginx_on_runtime_failure() {
     start_test "external redeploy with a stale candidate leaves bind-mounted nginx and TLS files intact"
-    local work="$TEST_TEMP_DIR/external" log="$TEST_TEMP_DIR/redeploy-runtime.log" output rc=0 before
+    local work="$TEST_TEMP_DIR/external" log="$TEST_TEMP_DIR/redeploy-runtime.log" output rc=0 before build_sha
     local nginx="$work/deploy/nginx"
     create_installer_docker_stub "$work/bin"
     mkdir -p "$nginx/certs"
@@ -2076,14 +2076,17 @@ test_redeploy_preserves_live_nginx_on_runtime_failure() {
     before=$(ls -di "$nginx" "$nginx/certs")
     TEST_TEMP_DIR="$work" write_default_deploy_config
     echo 'OS=linux' >> "$work/.deploy-config"
+    # Only a source archive without Git metadata needs a synthetic build identity.
+    build_sha=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null) || build_sha=1111111111111111111111111111111111111111
     output=$(
         cd "$work" || exit 1
-        env PATH="$work/bin:$PATH" RUNTIME_LOG="$log" GIT_SHA=1111111111111111111111111111111111111111 \
+        env PATH="$work/bin:$PATH" RUNTIME_LOG="$log" GIT_SHA="$build_sha" \
         STALE_IMAGE=printfarmer-api RUNTIME_CONFIG='{"services":{"api":{"image":"printfarmer-api"}}}' \
         ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0 "$DEPLOY_SCRIPT" --redeploy --non-interactive --config-file .deploy-config 2>&1
     ) || rc=$?
     assert_not_equals "0" "$rc" "Redeploy accepted a stale API" || return 0
-    assert_contains "$output" "printfarmer-api requires Microsoft.AspNetCore.App" "Expected stale API rejection" || return 0
+    assert_contains "$output" "printfarmer-api requires Microsoft.AspNetCore.App 10.0.16" "Expected stale API rejection" || return 0
+    assert_contains "$(cat "$log")" "$(printf 'sha256:%064d' 1) --list-runtimes" || return 0
     assert_equals "$before" "$(ls -di "$nginx" "$nginx/certs")" || return 0
     assert_file_has_exact_line "$nginx/nginx-proxy.conf" existing-config || return 0
     assert_file_has_exact_line "$nginx/certs/server.crt" existing-cert || return 0
