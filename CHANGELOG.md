@@ -6,6 +6,11 @@
   PrusaLink cancellation arrives before exact Abort history. Preserve that
   outcome across history sync without hiding later prints (#4100).
 
+- Pin Fido2's System.Formats.Cbor dependency to 10.0.16 instead of the
+  unsupported 9.0.24 release. The API uses ASP.NET Core's copy, so keep
+  the [runtime](docs/DEPLOYMENT.md#docker-deployment) at 10.0.16 or a
+  later 10.0 patch (#4110).
+
 - Pin Microsoft.Bcl.Cryptography to 10.0.16 for every project that uses the
   shared infrastructure, replacing the 10.0.15 that Microsoft.Data.SqlClient
   pulled in. This clears the NU1903 audit warning for GHSA-jhxf-6qff-p2jg
