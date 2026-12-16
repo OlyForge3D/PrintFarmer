@@ -83,9 +83,13 @@ public sealed class PrinterCameraSyncGateTests
         using (await gate.AcquireAsync(key, CancellationToken.None))
         {
             using var cancel = new CancellationTokenSource();
-            Task<IDisposable> cancelled = gate.AcquireAsync(key, cancel.Token);
+            Task cancellation = Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            {
+                using IDisposable unexpected = await gate.AcquireAsync(key, cancel.Token);
+            });
+            gate.ReferenceCount(key).Should().Be(2);
             await cancel.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+            await cancellation.WaitAsync(TimeSpan.FromSeconds(5));
             gate.ReferenceCount(key).Should().Be(1);
 
             next = gate.AcquireAsync(key, CancellationToken.None);
