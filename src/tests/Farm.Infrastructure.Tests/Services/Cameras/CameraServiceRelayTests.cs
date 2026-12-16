@@ -779,6 +779,43 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_LegacyPrinterMovePreservesRestrictedSortOrderAndRepresentative(bool restrictedWasPreHidden)
+    {
+        Printer visibleFirst = await AddPrinterAsync("prusa");
+        Printer visibleSecond = await AddPrinterAsync("voron");
+        Printer restricted = await AddPrinterAsync("bambu");
+        Printer replacement = await AddPrinterAsync("snapmaker");
+        Camera camera = await AddCameraAsync(RtspUrl, visibleFirst, visibleSecond);
+        camera.LinkToPrinter(restricted.Id, isPrimary: true, sortOrder: 0);
+        camera.PrinterLinks.Single(link => link.PrinterId == visibleFirst.Id).SortOrder = 1;
+        camera.PrinterLinks.Single(link => link.PrinterId == visibleSecond.Id).SortOrder = 2;
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        IReadOnlyCollection<Guid> preHidden = restrictedWasPreHidden ? [restricted.Id] : [];
+        CameraUpdateAccessCheck? checkAccess = restrictedWasPreHidden
+            ? null
+            : (_, _) => Task.FromResult<IReadOnlyCollection<Guid>?>([restricted.Id]);
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterId = replacement.Id },
+            preHidden,
+            CancellationToken.None,
+            checkAccess);
+
+        saved!.PrinterId.Should().Be(restricted.Id);
+        saved.PrinterIds.Should().Equal(restricted.Id, replacement.Id);
+        CameraPrinter restrictedLink = await _db.Set<CameraPrinter>().AsNoTracking()
+            .SingleAsync(link => link.CameraId == camera.Id && link.PrinterId == restricted.Id);
+        restrictedLink.SortOrder.Should().Be(0);
+        restrictedLink.IsPrimary.Should().BeTrue();
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(link => link.CameraId == camera.Id)
+            .OrderBy(link => link.SortOrder).Select(link => link.PrinterId).ToListAsync())
+            .Should().Equal(restricted.Id, replacement.Id);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(1)]
     public async Task UpdateAsync_ExplicitRepresentative_DoesNotPromoteConcurrentLinks(int position)

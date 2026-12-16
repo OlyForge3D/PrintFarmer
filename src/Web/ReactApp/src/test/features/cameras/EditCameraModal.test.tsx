@@ -332,6 +332,14 @@ describe('EditCameraModal configuration', () => {
     expect(service.updateCamera).not.toHaveBeenCalled();
   });
 
+  it('compares the normalized original and submitted description', async () => {
+    await loadModal({ ...camera, description: '   ' });
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: '' } });
+
+    expect(screen.getByRole('button', { name: 'Save Camera' })).toBeDisabled();
+    expect(service.updateCamera).not.toHaveBeenCalled();
+  });
+
   it('omits normalized no-op text when another field changes', async () => {
     await loadModal({ ...camera, description: 'Existing description' });
     fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: ` ${camera.name} ` } });

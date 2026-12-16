@@ -59,6 +59,9 @@ function getInitialLocationId(camera: DisplayCameraDto): string {
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
+const hasNormalizedTextChange = (submitted: string, original: string | null | undefined) =>
+  submitted.trim() !== (original ?? '').trim();
+
 const fieldDetails = {
   name: { id: 'edit-camera-name', message: 'Enter a camera name between 1 and 256 characters.' },
   streamUrl: { id: 'edit-camera-stream-url', message: 'Enter a valid HTTP, HTTPS, or RTSP stream URL of at most 2048 characters.' },
@@ -213,8 +216,8 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     if (!camera || !config) return false;
 
     return (
-      formData.name.trim() !== camera.name ||
-      formData.description.trim() !== (camera.description ?? '') ||
+      hasNormalizedTextChange(formData.name, camera.name) ||
+      hasNormalizedTextChange(formData.description, camera.description) ||
       formData.streamUrl.trim() !== (config.streamUrl ?? '') ||
       formData.snapshotUrl.trim() !== (config.snapshotUrl ?? '') ||
       formData.sortOrder !== camera.sortOrder ||
@@ -310,8 +313,8 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     if (!camera || !config || configError || !validateForm()) return;
 
     const request: UpdateCameraDto = {};
-    if (formData.name.trim() !== camera.name) request.name = formData.name.trim();
-    if (formData.description.trim() !== (camera.description ?? '')) request.description = formData.description.trim();
+    if (hasNormalizedTextChange(formData.name, camera.name)) request.name = formData.name.trim();
+    if (hasNormalizedTextChange(formData.description, camera.description)) request.description = formData.description.trim();
     if (formData.sortOrder !== camera.sortOrder) request.sortOrder = formData.sortOrder;
     if (formData.isEnabled !== camera.isEnabled) request.isEnabled = formData.isEnabled;
     if (!sameIds(formData.printerIds, getInitialPrinterIds(camera)) || formData.representativePrinterId !== null) {

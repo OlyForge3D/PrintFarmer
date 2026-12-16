@@ -466,7 +466,8 @@ public class CameraService : ICameraService
                 }
 
                 // Legacy single-printer reassignment: replace all existing (visible) links with the new printer.
-                await ApplyPrinterLinksAsync(camera, [printer.Id], dto.IsPrimary == true, preserved, ct);
+                await ApplyPrinterLinksAsync(
+                    camera, [printer.Id], dto.IsPrimary == true, preserved, ct, restrictedPrinterIds: restricted);
             }
 
             await ApplyLocationRuleAsync(camera, dto.LocationId, dto.ClearLocationId == true, previousEffectiveLocationId, ct);
@@ -786,7 +787,7 @@ public class CameraService : ICameraService
         }
 
         await _unitOfWork.SaveChangesAsync(ct);
-        await NotifyCamerasUpdatedAsync([printerId], ct);
+        await NotifyCamerasUpdatedAfterCommitAsync([printerId]);
         _logger.LogInformation("Unlinked camera {CameraId} from printer {PrinterId}", camera.Id, printerId);
         return CameraPrinterRemovalResult.Unlinked;
     }
