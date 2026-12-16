@@ -49,6 +49,7 @@ import { useQueueReordering } from "@/features/queue/hooks/useQueueReordering";
 import { canReorderQueueView } from "@/features/queue/utils/queueReordering";
 import { PrintJobPriority, type DispatchUploadProgressDto } from "@/types/api";
 import type {
+  HistoryRerunIdentity,
   QueuedPrintJobWithFileMetaDto,
   QueueStatsDto,
 } from "@/types/api";
@@ -794,7 +795,7 @@ export function PrintQueueDashboardPage() {
 
   const handleRerunJob = async (
     jobId: string,
-    reviewedRowVersion: string | null,
+    reviewed: HistoryRerunIdentity | null,
     reviewMark?: number
   ) => {
     if (rerunsInFlight.current.has(jobId)) return;
@@ -802,12 +803,10 @@ export function PrintQueueDashboardPage() {
     rerunsInFlight.current.add(jobId);
     const reviewedErrorRevision = reviewMark ?? beginRerunReview();
     try {
-      // History rows are terminal and absent from the active list; only the
-      // revision of the row the operator confirmed may be sent.
-      if (!reviewedRowVersion) {
-        throw new Error("This job has no reviewed revision. Refresh and review again.");
+      if (!reviewed?.fileVersion || !reviewed.printerVersion) {
+        throw new Error("Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.");
       }
-      await apiClient.rerunPrintQueueJob(jobId, reviewedRowVersion);
+      await apiClient.rerunFromHistory(jobId, reviewed);
       // Only clear the alert visible at selection, never a warning that arrived
       // behind the dialog or while the request was in flight.
       setPageError(current => current?.revision === reviewedErrorRevision ? null : current);

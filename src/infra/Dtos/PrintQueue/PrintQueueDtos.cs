@@ -622,6 +622,12 @@ public class QueueHistoryStatsDto
 }
 
 /// <summary>
+/// Opaque preconditions for one History selection. Neither value authorizes access
+/// or supplies the checksum used to verify the stored file.
+/// </summary>
+public sealed record HistoryRerunIdentity(string FileVersion, string PrinterVersion);
+
+/// <summary>
 /// Single entry in print queue history
 /// </summary>
 public class QueueHistoryEntryDto
@@ -629,11 +635,9 @@ public class QueueHistoryEntryDto
     public string Id { get; set; } = string.Empty;
 
     /// <summary>
-    /// Base-64 job revision (same public ETag as <see cref="QueuedPrintJobDto.RowVersion"/>).
-    /// Sent as <c>If-Match</c> when an operator reruns the reviewed history row.
-    /// Null for non-terminal jobs, which the history query can return but not rerun.
+    /// File and printer reviewed for a rerun. Null for non-terminal jobs.
     /// </summary>
-    public string? RowVersion { get; set; }
+    public HistoryRerunIdentity? RerunIdentity { get; set; }
 
     public string JobName { get; set; } = string.Empty;
 

@@ -2,10 +2,11 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
+import type { HistoryRerunIdentity } from '@/types/api';
 
-const { getAnalyticsQueueHistory, rerunPrintQueueJob, dispatchPrintQueueJob, queuedJobs } = vi.hoisted(() => ({
+const { getAnalyticsQueueHistory, rerunFromHistory, dispatchPrintQueueJob, queuedJobs } = vi.hoisted(() => ({
   getAnalyticsQueueHistory: vi.fn(),
-  rerunPrintQueueJob: vi.fn(),
+  rerunFromHistory: vi.fn(),
   dispatchPrintQueueJob: vi.fn(),
   queuedJobs: [] as unknown[],
 }));
@@ -66,7 +67,7 @@ vi.mock('@/features/queue/components/DispatchLogTab', () => ({ default: () => nu
 vi.mock('@/features/queue/components/QueueTimelineTab', () => ({ default: () => null }));
 vi.mock('@/features/queue/components/AutoDispatchGlobalToggle', () => ({ AutoDispatchGlobalToggle: () => null }));
 vi.mock('@/features/scheduling/components/ScheduleModal', () => ({ ScheduleModal: () => null }));
-vi.mock('@/services/api', () => ({ apiClient: { getAnalyticsQueueHistory, rerunPrintQueueJob, dispatchPrintQueueJob } }));
+vi.mock('@/services/api', () => ({ apiClient: { getAnalyticsQueueHistory, rerunFromHistory, dispatchPrintQueueJob } }));
 vi.mock('@/services/api/autoDispatchApi', () => ({ acknowledgeBedClearAndStart: vi.fn() }));
 vi.mock('@/services/printer-signalr', () => ({
   printerSignalRService: {
@@ -96,7 +97,12 @@ vi.mock('@/features/queue/hooks/useQueueReordering', () => ({
   },
 }));
 
-function historyPage(rowVersion: string | null | undefined, extraEntries: object[] = []) {
+const benchy = { fileVersion: 'benchy', printerVersion: 'voron' };
+const gear = { fileVersion: 'gear', printerVersion: 'voron' };
+const reassigned = { ...benchy, printerVersion: 'another-printer' };
+const unavailable = 'Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.';
+
+function historyPage(rerunIdentity: HistoryRerunIdentity | null | undefined, extraEntries: object[] = []) {
   return {
     entries: [{
       id: 'job-1',
@@ -107,7 +113,7 @@ function historyPage(rowVersion: string | null | undefined, extraEntries: object
       startedAtUtc: '2026-12-01T10:00:00Z',
       completedAtUtc: '2026-12-01T11:00:00Z',
       actualPrintTimeSeconds: 3600,
-      ...(rowVersion === undefined ? {} : { rowVersion }),
+      ...(rerunIdentity === undefined ? {} : { rerunIdentity }),
     }, ...extraEntries],
     totalCount: 1 + extraEntries.length,
     stats: null,
@@ -142,32 +148,32 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
   beforeEach(() => {
     queuedJobs.length = 0;
     dispatchPrintQueueJob.mockReset();
-    getAnalyticsQueueHistory.mockReset().mockResolvedValue(historyPage('hist-rv-1'));
-    rerunPrintQueueJob.mockReset().mockResolvedValue({ id: 'new-job' });
+    getAnalyticsQueueHistory.mockReset().mockResolvedValue(historyPage(benchy));
+    rerunFromHistory.mockReset().mockResolvedValue({ id: 'new-job' });
     confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
   });
 
   afterEach(() => confirmSpy.mockRestore());
 
   it.each(['table', 'cards'] as const)(
-    'reruns a %s History job missing from the active list with the reviewed History revision',
+    'reruns a %s History job missing from the active list with its reviewed file and printer',
     async (viewMode) => {
       renderHistory(viewMode);
 
       await confirmRerun(viewMode);
 
-      expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+      expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       await waitFor(() => expect(getAnalyticsQueueHistory).toHaveBeenCalledTimes(2));
     }
   );
 
-  it('uses the revision captured at selection, not the active list or a later refresh', async () => {
+  it('uses the selection, not the active list or a printer changed behind the dialog', async () => {
     queuedJobs.push({ job: { id: 'job-1', rowVersion: 'active-rv' } });
     renderHistory('table');
     fireEvent.click(await rerunButton('table'));
-    getAnalyticsQueueHistory.mockResolvedValue(historyPage('hist-rv-later'));
+    getAnalyticsQueueHistory.mockResolvedValue(historyPage(reassigned));
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     });
@@ -177,12 +183,12 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
     });
 
-    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
   });
 
   it('submits a confirmation only once while the rerun is in flight', async () => {
     let finish!: () => void;
-    rerunPrintQueueJob.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    rerunFromHistory.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
     renderHistory('table');
     fireEvent.click(await rerunButton('table'));
 
@@ -190,12 +196,12 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
     await act(async () => finish());
 
-    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
   });
 
   it('keeps suppressing a pending rerun of the same job after History remounts', async () => {
     let finishA!: () => void;
-    rerunPrintQueueJob.mockReturnValueOnce(new Promise<void>((resolve) => { finishA = resolve; }));
+    rerunFromHistory.mockReturnValueOnce(new Promise<void>((resolve) => { finishA = resolve; }));
     renderHistory('table');
     fireEvent.click(await rerunButton('table'));
     fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
@@ -207,7 +213,7 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     fireEvent.click(await rerunButton('table'));
     fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
 
-    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
     expect(screen.getByRole('dialog', { name: 'Rerun Print Job' })).toBeInTheDocument();
 
     await act(async () => finishA());
@@ -215,18 +221,18 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
     });
 
-    expect(rerunPrintQueueJob.mock.calls).toEqual([['job-1', 'hist-rv-1'], ['job-1', 'hist-rv-1']]);
+    expect(rerunFromHistory.mock.calls).toEqual([['job-1', benchy], ['job-1', benchy]]);
   });
 
   it('submits a different job on its first confirmation while an earlier rerun is in flight', async () => {
-    getAnalyticsQueueHistory.mockResolvedValue(historyPage('hist-rv-1', [{
-      id: 'job-2', rowVersion: 'hist-rv-b', jobName: 'Gear', printerName: 'Voron', status: 'Completed',
+    getAnalyticsQueueHistory.mockResolvedValue(historyPage(benchy, [{
+      id: 'job-2', rerunIdentity: gear, jobName: 'Gear', printerName: 'Voron', status: 'Completed',
       completionPercentage: 100, startedAtUtc: '2026-12-01T12:00:00Z', completedAtUtc: '2026-12-01T13:00:00Z',
       actualPrintTimeSeconds: 3600,
     }]));
     let rejectA!: (reason: unknown) => void;
     let finishB!: () => void;
-    rerunPrintQueueJob
+    rerunFromHistory
       .mockReturnValueOnce(new Promise<void>((_resolve, reject) => { rejectA = reject; }))
       .mockReturnValueOnce(new Promise<void>((resolve) => { finishB = resolve; }));
     renderHistory('table');
@@ -238,7 +244,7 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
 
-    expect(rerunPrintQueueJob.mock.calls).toEqual([['job-1', 'hist-rv-1'], ['job-2', 'hist-rv-b']]);
+    expect(rerunFromHistory.mock.calls).toEqual([['job-1', benchy], ['job-2', gear]]);
 
     await act(async () => rejectA({ statusCode: 412, message: 'Precondition failed' }));
 
@@ -249,18 +255,18 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('alert')).toHaveTextContent('This item changed after you reviewed it.');
-    expect(rerunPrintQueueJob).toHaveBeenCalledTimes(2);
+    expect(rerunFromHistory).toHaveBeenCalledTimes(2);
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 
   it('keeps a later job failure visible when an earlier in-flight rerun then succeeds', async () => {
-    getAnalyticsQueueHistory.mockResolvedValue(historyPage('hist-rv-1', [{
-      id: 'job-2', rowVersion: 'hist-rv-b', jobName: 'Gear', printerName: 'Voron', status: 'Completed',
+    getAnalyticsQueueHistory.mockResolvedValue(historyPage(benchy, [{
+      id: 'job-2', rerunIdentity: gear, jobName: 'Gear', printerName: 'Voron', status: 'Completed',
       completionPercentage: 100, startedAtUtc: '2026-12-01T12:00:00Z', completedAtUtc: '2026-12-01T13:00:00Z',
       actualPrintTimeSeconds: 3600,
     }]));
     let finishA!: () => void;
-    rerunPrintQueueJob
+    rerunFromHistory
       .mockReturnValueOnce(new Promise<void>((resolve) => { finishA = resolve; }))
       .mockRejectedValueOnce({ statusCode: 400, message: 'Calibration jobs cannot be rerun.' });
     renderHistory('table');
@@ -277,17 +283,17 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
 
     await act(async () => finishA());
 
-    expect(rerunPrintQueueJob.mock.calls).toEqual([['job-1', 'hist-rv-1'], ['job-2', 'hist-rv-b']]);
+    expect(rerunFromHistory.mock.calls).toEqual([['job-1', benchy], ['job-2', gear]]);
     expect(screen.getByRole('alert')).toHaveTextContent('Calibration jobs cannot be rerun.');
   });
 
   it('clears an earlier, finished job failure when a later rerun succeeds', async () => {
-    getAnalyticsQueueHistory.mockResolvedValue(historyPage('hist-rv-1', [{
-      id: 'job-2', rowVersion: 'hist-rv-b', jobName: 'Gear', printerName: 'Voron', status: 'Completed',
+    getAnalyticsQueueHistory.mockResolvedValue(historyPage(benchy, [{
+      id: 'job-2', rerunIdentity: gear, jobName: 'Gear', printerName: 'Voron', status: 'Completed',
       completionPercentage: 100, startedAtUtc: '2026-12-01T12:00:00Z', completedAtUtc: '2026-12-01T13:00:00Z',
       actualPrintTimeSeconds: 3600,
     }]));
-    rerunPrintQueueJob.mockRejectedValueOnce({ statusCode: 400, message: 'Calibration jobs cannot be rerun.' });
+    rerunFromHistory.mockRejectedValueOnce({ statusCode: 400, message: 'Calibration jobs cannot be rerun.' });
     renderHistory('table');
 
     fireEvent.click(await screen.findByRole('button', { name: 'Rerun Gear' }));
@@ -301,18 +307,18 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
     });
 
-    expect(rerunPrintQueueJob.mock.calls).toEqual([['job-2', 'hist-rv-b'], ['job-1', 'hist-rv-1']]);
+    expect(rerunFromHistory.mock.calls).toEqual([['job-2', gear], ['job-1', benchy]]);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('keeps a failure that arrived while another rerun dialog was open', async () => {
-    getAnalyticsQueueHistory.mockResolvedValue(historyPage('hist-rv-1', [{
-      id: 'job-2', rowVersion: 'hist-rv-b', jobName: 'Gear', printerName: 'Voron', status: 'Completed',
+    getAnalyticsQueueHistory.mockResolvedValue(historyPage(benchy, [{
+      id: 'job-2', rerunIdentity: gear, jobName: 'Gear', printerName: 'Voron', status: 'Completed',
       completionPercentage: 100, startedAtUtc: '2026-12-01T12:00:00Z', completedAtUtc: '2026-12-01T13:00:00Z',
       actualPrintTimeSeconds: 3600,
     }]));
     let rejectA!: (reason: unknown) => void;
-    rerunPrintQueueJob.mockReturnValueOnce(new Promise<void>((_resolve, reject) => { rejectA = reject; }));
+    rerunFromHistory.mockReturnValueOnce(new Promise<void>((_resolve, reject) => { rejectA = reject; }));
     renderHistory('table');
 
     fireEvent.click(await screen.findByRole('button', { name: 'Rerun Benchy' }));
@@ -326,7 +332,7 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
     });
 
-    expect(rerunPrintQueueJob.mock.calls).toEqual([['job-1', 'hist-rv-1'], ['job-2', 'hist-rv-b']]);
+    expect(rerunFromHistory.mock.calls).toEqual([['job-1', benchy], ['job-2', gear]]);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('Calibration jobs cannot be rerun.');
   });
@@ -335,7 +341,7 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     queuedJobs.push({ job: { id: 'job-2', name: 'Gear', rowVersion: 'queue-rv-2' } });
     dispatchPrintQueueJob.mockResolvedValue({ kind: 'reconciliation', dispatch: {} });
     let finish!: () => void;
-    rerunPrintQueueJob.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    rerunFromHistory.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
     renderHistory('table');
     fireEvent.click(await rerunButton('table'));
     fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
@@ -347,7 +353,7 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
 
     await act(async () => finish());
 
-    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
     expect(dispatchPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-2', 'queue-rv-2');
     expect(screen.getByRole('alert')).toHaveTextContent(warning);
   });
@@ -364,7 +370,7 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Rerun Job' }));
     });
 
-    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
     expect(screen.getByRole('alert')).toHaveTextContent(warning);
   });
 
@@ -375,32 +381,41 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
 
     await confirmRerun('table');
 
-    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('enqueues nothing without a History revision and requires a fresh confirmation', async () => {
+  it('enqueues nothing without a reviewed file and printer even if an active revision exists', async () => {
+    queuedJobs.push({ job: { id: 'job-1', rowVersion: 'active-rv' } });
     getAnalyticsQueueHistory.mockResolvedValue(historyPage(undefined));
     renderHistory('cards');
 
     await confirmRerun('cards');
 
-    expect(rerunPrintQueueJob).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'This job has no reviewed revision. Refresh and review again.'
-    );
+    expect(rerunFromHistory).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(unavailable);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await waitFor(() => expect(getAnalyticsQueueHistory).toHaveBeenCalledTimes(2));
   });
 
-  it('does not requeue a changed job and confirms again with the refreshed History row', async () => {
-    rerunPrintQueueJob.mockRejectedValueOnce({ statusCode: 412, message: 'Precondition failed' });
+  it('shows the original G-code alert without retrying a refused copy', async () => {
+    rerunFromHistory.mockRejectedValueOnce({ statusCode: 400, message: unavailable });
+    renderHistory('cards');
+    await confirmRerun('cards');
+    expect(screen.getByRole('alert')).toHaveTextContent(unavailable);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not requeue a changed printer and confirms again with the refreshed History row', async () => {
+    rerunFromHistory.mockRejectedValueOnce({ statusCode: 412, message: 'Precondition failed' });
     renderHistory('table');
 
-    getAnalyticsQueueHistory.mockResolvedValue(historyPage('hist-rv-2'));
+    getAnalyticsQueueHistory.mockResolvedValue(historyPage(reassigned));
     await confirmRerun('table');
 
-    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
     expect(screen.getByRole('alert')).toHaveTextContent('This item changed after you reviewed it.');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await waitFor(() => expect(getAnalyticsQueueHistory).toHaveBeenCalledTimes(2));
@@ -409,18 +424,18 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
     await confirmRerun('table');
 
     expect(confirmSpy).toHaveBeenCalledOnce();
-    expect(rerunPrintQueueJob).toHaveBeenCalledTimes(2);
-    expect(rerunPrintQueueJob).toHaveBeenLastCalledWith('job-1', 'hist-rv-2');
+    expect(rerunFromHistory).toHaveBeenCalledTimes(2);
+    expect(rerunFromHistory).toHaveBeenLastCalledWith('job-1', reassigned);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('keeps a rejected rerun visible as a failure', async () => {
-    rerunPrintQueueJob.mockRejectedValueOnce({ statusCode: 400, message: 'Calibration jobs cannot be rerun.' });
+    rerunFromHistory.mockRejectedValueOnce({ statusCode: 400, message: 'Calibration jobs cannot be rerun.' });
     renderHistory('table');
 
     await confirmRerun('table');
 
-    expect(rerunPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-1', 'hist-rv-1');
+    expect(rerunFromHistory).toHaveBeenCalledExactlyOnceWith('job-1', benchy);
     expect(screen.getByRole('alert')).toHaveTextContent('Calibration jobs cannot be rerun.');
   });
 });

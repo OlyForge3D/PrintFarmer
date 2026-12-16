@@ -3,7 +3,7 @@
  * Consolidated from scattered definitions across the queue feature
  */
 
-import type { JobQueuePrintJob } from './api';
+import type { HistoryRerunIdentity, JobQueuePrintJob } from './api';
 
 /**
  * Status of a job in the print queue or history
@@ -31,8 +31,7 @@ export interface JobTag {
  */
 export interface HistoryJob {
   id: string;
-  /** Job revision from the History row, captured when the operator selects Rerun. */
-  rowVersion?: string | null;
+  rerunIdentity?: HistoryRerunIdentity | null;
   name: string;
   printerName: string;
   status: 'completed' | 'failed' | 'cancelled';

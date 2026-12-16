@@ -79,6 +79,24 @@ public class JobQueueControllerTests
     }
 
     [Fact]
+    public async Task RerunFromHistory_PrinterChanged_ReturnsPreconditionFailureWithoutRetryAsync()
+    {
+        Guid jobId = Guid.NewGuid();
+        string actor = _controller.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+        HistoryRerunIdentity reviewed = new("reviewed-file", "reviewed-printer");
+        _printJobManagementServiceMock.Setup(service => service.RerunFromHistoryAsync(
+            jobId, actor, reviewed, CancellationToken.None))
+            .ThrowsAsync(new QueueRevisionConflictException("The assigned printer changed."));
+
+        IActionResult result = await _controller.RerunFromHistoryAsync(jobId, reviewed, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status412PreconditionFailed, Assert.IsType<ObjectResult>(result).StatusCode);
+        _printJobManagementServiceMock.Verify(service => service.RerunFromHistoryAsync(
+            jobId, actor, reviewed, CancellationToken.None), Times.Once);
+        _printJobManagementServiceMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public void Constructor_WithValidDependencies_CreatesInstance()
     {
         // Arrange & Act

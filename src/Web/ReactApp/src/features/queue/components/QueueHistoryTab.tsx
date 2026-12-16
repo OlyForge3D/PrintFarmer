@@ -9,6 +9,7 @@ import { historySortModes, type HistorySortColumn, type HistorySortMode } from "
 import { nextTableSort, type SortState } from "@/common/hooks/useTableSort";
 import { ConfirmationModal } from "@/common/components/modals/ConfirmationModal";
 import { apiClient } from "@/services/api";
+import type { HistoryRerunIdentity } from "@/types/api";
 import type { HistoryJob } from "@/types/queue";
 import type { HarvestJobResponse } from "@/types/parts-inventory";
 import type { QueueHistoryTabProps } from "@/types/components";
@@ -90,16 +91,15 @@ export default function QueueHistoryTab({
     setCurrentPage(0);
   };
   
-  // Modal: the revision is captured from the selected row so confirmation never
-  // substitutes the active-queue value or a later, unseen History refresh.
+  // A refresh behind the dialog must not substitute a different file or printer.
   const [rerunTarget, setRerunTarget] = useState<{
     id: string;
-    rowVersion: string | null;
+    reviewed: HistoryRerunIdentity | null;
     reviewMark?: number;
   } | null>(null);
   const rerunsInFlight = useRef(new Set<string>());
-  const selectRerunTarget = (id: string, rowVersion: string | null) =>
-    setRerunTarget({ id, rowVersion, reviewMark: beginRerunReview?.() });
+  const selectRerunTarget = (id: string, reviewed: HistoryRerunIdentity | null) =>
+    setRerunTarget({ id, reviewed, reviewMark: beginRerunReview?.() });
   
   // View mode (cards or table) - persisted to localStorage
   const STORAGE_KEY_VIEW_MODE = 'printfarmer-queue-history-viewmode';
@@ -135,7 +135,7 @@ export default function QueueHistoryTab({
       // Convert API response to HistoryJob format
       interface HistoryEntryResponse {
         id: string;
-        rowVersion?: string | null;
+        rerunIdentity?: HistoryRerunIdentity | null;
         jobName: string;
         printerName?: string;
         status?: string;
@@ -158,7 +158,7 @@ export default function QueueHistoryTab({
       const entries = (response?.entries || []) as HistoryEntryResponse[];
       const historyJobs: HistoryJob[] = entries.map((job) => ({
         id: job.id,
-        rowVersion: job.rowVersion ?? null,
+        rerunIdentity: job.rerunIdentity ?? null,
         name: job.jobName,
         printerName: job.printerName || "Unknown",
         status: (job.status?.toLowerCase() || "completed") as "completed" | "failed" | "cancelled",
@@ -293,7 +293,7 @@ export default function QueueHistoryTab({
 
     try {
       if (onRerun) {
-        await onRerun(submitted.id, submitted.rowVersion, submitted.reviewMark);
+        await onRerun(submitted.id, submitted.reviewed, submitted.reviewMark);
       }
       // Close only the selection that was submitted, never a dialog opened since.
       setRerunTarget((current) => (current === submitted ? null : current));
@@ -359,7 +359,7 @@ export default function QueueHistoryTab({
               jobs={filteredJobs}
               onRerun={(jobId) => selectRerunTarget(
                 jobId,
-                filteredJobs.find((job) => job.id === jobId)?.rowVersion ?? null
+                filteredJobs.find((job) => job.id === jobId)?.rerunIdentity ?? null
               )}
               onViewDetails={onViewDetails}
               onHarvested={handleHarvested}
@@ -373,7 +373,7 @@ export default function QueueHistoryTab({
                 <HistoryJobCard
                   key={job.id}
                   job={job}
-                  onRerun={() => selectRerunTarget(job.id, job.rowVersion ?? null)}
+                  onRerun={() => selectRerunTarget(job.id, job.rerunIdentity ?? null)}
                   onViewDetails={onViewDetails}
                   onHarvested={handleHarvested}
                   onCloseAfterSuccess={loadHistory}

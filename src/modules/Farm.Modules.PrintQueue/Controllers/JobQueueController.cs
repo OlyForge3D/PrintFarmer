@@ -929,19 +929,44 @@ public class JobQueueController(
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
-    public async Task<IActionResult> RerunJobAsync(Guid id)
+    public Task<IActionResult> RerunJobAsync(Guid id) =>
+        ExecuteRerunAsync(id, actor => printJobManagementService.RerunJobAsync(
+            id.ToString(), actor, ReadIfMatch() ?? string.Empty, CancellationToken.None));
+
+    /// <summary>Queue the reviewed History file again on the same printer without re-slicing.</summary>
+    [HttpPost("{id:guid}/rerun-from-history")]
+    [RequirePermission(PrintFarmerPermissions.Queue.Write)]
+    [ProducesResponseType(typeof(QueuedPrintJobDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status412PreconditionFailed)]
+    public Task<IActionResult> RerunFromHistoryAsync(
+        Guid id,
+        [FromBody] HistoryRerunIdentity reviewed,
+        CancellationToken cancellationToken) =>
+        ExecuteRerunAsync(id, actor => printJobManagementService.RerunFromHistoryAsync(
+            id, actor, reviewed, cancellationToken));
+
+    private async Task<IActionResult> ExecuteRerunAsync(Guid id, Func<string, Task<QueuedPrintJobDto>> rerun)
     {
         try
         {
-            string userId = GetActorSubject();
-            QueuedPrintJobDto result = await printJobManagementService.RerunJobAsync(
-                id.ToString(),
-                userId,
-                ReadIfMatch() ?? string.Empty,
-                CancellationToken.None);
+            QueuedPrintJobDto result = await rerun(GetActorSubject());
             telemetryService.RecordPrinterOperation("rerun", result.AssignedPrinterId ?? id.ToString(), true);
             WriteJobEtag(result.RowVersion);
             return Ok(result);
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Unauthorized();
+        }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex) when (ex is QueuePreconditionRequiredException or
                                          QueueRevisionConflictException or

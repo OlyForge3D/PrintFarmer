@@ -3272,10 +3272,15 @@ export interface QueueHistoryStatsDto {
   totalPrintTimeMinutes: number;
 }
 
+export interface HistoryRerunIdentity {
+  readonly fileVersion: string;
+  readonly printerVersion: string;
+}
+
 export interface QueueHistoryEntryDto {
   id: string;
-  /** Base-64 job revision; sent as If-Match when rerunning this reviewed row. */
-  rowVersion?: string | null;
+  /** Opaque file and printer selection, independent of edits to the job. */
+  rerunIdentity?: HistoryRerunIdentity | null;
   jobName: string;
   printerName: string;
   status: string;
