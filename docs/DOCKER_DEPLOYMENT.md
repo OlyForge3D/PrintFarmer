@@ -101,12 +101,24 @@ stop before changing anything unless Compose resolves the same configuration
 from them. Give `COMPOSE_FILE` as a literal list of files, not with
 `${VARIABLE}` references.
 
+`install.sh` generates and `--upgrade` migrates the installation's
+`docker-compose.yml`, so that file must come first in the selection; overrides
+may follow it. The upgrade and a fresh install stop before changing any file,
+pulling or starting containers when Compose would use another base file: a
+`COMPOSE_FILE` that starts with another file, including another name or a hard
+link for `docker-compose.yml`, or a `compose.yaml` or `compose.yml` in the
+installation directory, which Compose prefers. Re-running `install.sh` keeps
+the `COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` entries of an existing `.env`
+when it regenerates the file, so the checked selection and its overrides stay
+in use.
+
 `./printfarmer.sh restart` keeps the existing containers, so it checks the image
 each application container runs rather than its current tag. Like Compose's
 restart, it checks running and stopped service containers. Compose 2.7.0 and
 later do not restart one-off `docker compose run` containers, so the check
 skips them; with earlier or unrecognized Compose versions it checks them too.
-A relay container is skipped only if it was also created from a go2rtc image.
+The relay is skipped only when both its configured image and the image its
+container was created from are go2rtc images.
 Restart lists the installation's containers once and assigns each to its
 service by Compose label, so on every Compose v2 release a configured service
 without a container, such as a relay added after the last start, is absent

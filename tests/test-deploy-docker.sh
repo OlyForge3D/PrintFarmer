@@ -2439,7 +2439,8 @@ test_deployment_builds_from_verified_bases() {
     assert_not_equals "0" "$rc" "failed build context reported success: $output" || return 0
     assert_equals "0" "$(awk '/--progress=plain build |upgraded-pinned-/ {n++} END {print n + 0}' "$log")" \
         "a base was pinned before a step that stopped the deployment: $(cat "$log")" || return 0
-    # The frontend runtime installs packages with apk, so a non-Alpine nginx stops before building.
+    # The frontend runtime installs packages with apk, so a non-Alpine nginx stops before
+    # building, and before any OrcaSlicer download, cache removal, build or build context.
     : > "$log"
     rc=0
     output=$(
@@ -2449,9 +2450,14 @@ test_deployment_builds_from_verified_bases() {
         # shellcheck source=scripts/deploy-docker.sh
         source "$DEPLOY_SCRIPT"
         export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
-        export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
-        export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
-        resolve_local_build_git_sha() { printf '%040d' 1; }
+        export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=yes ORCA_WORKER_COUNT=1
+        export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL="https://example.invalid/orca-asset"
+        export ORCA_FORCE_REBUILD=1 ORCASLICER_SHA256=0000000000000000000000000000000000000000000000000000000000000009 IS_ARM_PLATFORM=false
+        : > "$RUNTIME_LOG"
+        curl() { echo "curl $*" >> "$RUNTIME_LOG"; }
+        remove_local_orcaslicer_binaries_tags() { echo "orca-remove $*" >> "$RUNTIME_LOG"; }
+        prepare_orcaslicer_binary_cache() { echo "orca-cache $*" >> "$RUNTIME_LOG"; return 1; }
+        resolve_local_build_git_sha() { echo "git-sha" >> "$RUNTIME_LOG"; printf '%040d' 1; }
         resolve_orcaslicer_container_digest() { export ORCASLICER_CONTAINER_DIGEST=""; }
         run_compose_build_with_snapshot_repair() { "$@"; }
         prepare_external_storage_directories() { :; }
@@ -2466,7 +2472,11 @@ test_deployment_builds_from_verified_bases() {
     ) || rc=$?
     assert_not_equals "0" "$rc" "Deployed a non-Alpine nginx: $output" || return 0
     assert_contains "$output" "NGINX_TAG=stable is not an Alpine nginx image" || return 0
-    assert_not_contains "$(cat "$log")" " build " "Built with a non-Alpine nginx" || return 0
+    assert_equals "" "$(cat "$log")" "Prepared a deployment before refusing a non-Alpine nginx: $(cat "$log")" || return 0
+    if [[ -e "$work/build_context" || -e "$work/.tmp_build_context" ]]; then
+        fail_test "Prepared a build context before refusing a non-Alpine nginx"
+        return 0
+    fi
     pass_test
 }
 
@@ -2727,12 +2737,18 @@ test_installer_camera_relay_override() {
     done
     # Only a go2rtc image is exempt: a mirror works, another relay image is still probed.
     : > "$log"
-    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' GO2RTC_IMAGE=registry.example:5000/mirror/go2rtc:1.9.8 '$work/printfarmer.sh' start"
-    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
-    assert_not_contains "$(cat "$log")" "$relay --list-runtimes" || return 0
+    for cmd in start restart; do
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' GO2RTC_IMAGE=registry.example:5000/mirror/go2rtc:1.9.8 RELAY_CONTAINER_IMAGE=registry.example:5000/mirror/go2rtc:1.9.8 '$work/printfarmer.sh' $cmd"
+        assert_equals "0" "$(get_output_exit_code)" "$cmd: $(get_output)" || return 0
+        assert_not_contains "$(cat "$log")" "$relay --list-runtimes" || return 0
+    done
+    # Restart exempts the relay only when both its configured image and the image its
+    # container was created from are go2rtc.
     for cmd in "GO2RTC_IMAGE=example/camera-relay:1 '$work/printfarmer.sh' start" \
                "GO2RTC_IMAGE=go2rtc:5000/example/printfarmer-monolith:latest '$work/printfarmer.sh' start" \
-               "RELAY_CONTAINER_IMAGE=example/camera-relay:1 '$work/printfarmer.sh' restart"; do
+               "RELAY_CONTAINER_IMAGE=example/camera-relay:1 '$work/printfarmer.sh' restart" \
+               "GO2RTC_IMAGE=example/camera-relay:1 '$work/printfarmer.sh' restart"; do
         : > "$log"
         capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $cmd"
         assert_not_equals "0" "$(get_output_exit_code)" "Unrecognized relay image skipped validation: $cmd" || return 0
@@ -2758,10 +2774,17 @@ test_installer_camera_relay_override() {
 # The installer and its helper check, pin and restart the files Compose itself selects:
 # COMPOSE_FILE from the environment or .env, split by COMPOSE_PATH_SEPARATOR, else the
 # first default file and override, as status, pull and the other commands use.
+# Every file under $1 with its checksum, to prove a refusal changed nothing.
+installer_tree() {
+    (cd "$1" && find . -type f -print | LC_ALL=C sort | while IFS= read -r path; do
+        printf '%s %s\n' "$(cksum < "$path")" "$path"
+    done)
+}
+
 test_installer_compose_file_selection() {
     start_test "standalone upgrade and helper commands check, pin and restart the Compose files Compose selects"
     local work="$TEST_TEMP_DIR/runtime-files" bin="$TEST_TEMP_DIR/runtime-files-bin" log="$TEST_TEMP_DIR/files.log"
-    local extra relay scenario setting dotenv files services cmd calls expected nl=$'\n'
+    local extra relay scenario setting dotenv files services cmd calls expected file before mode nl=$'\n'
     extra=$(printf 'sha256:%064d' 6)
     relay=$(printf 'sha256:%064d' 7)
     create_installer_docker_stub "$bin"
@@ -2830,6 +2853,93 @@ test_installer_compose_file_selection() {
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     assert_equals "compose -f docker-compose.yml -f compose.override.yml restart printfarmer extra-worker" "$(grep ' restart' "$log")" || return 0
     assert_not_contains "$(cat "$log")" "$relay --list-runtimes" || return 0
+    # install.sh generates and migrates docker-compose.yml, so upgrade and a fresh install
+    # stop before changing, generating, pulling or starting anything when Compose would
+    # use another base file: from COMPOSE_FILE (environment or .env), a compose.yaml it
+    # prefers, or another name for the file, which the migrations' mv would not update.
+    printf 'services:\n  extra-worker:\n    image: example/extra-worker:1\n' > "$work/custom.yml"
+    sed 's#"127.0.0.1:${HTTP_PORT:-8080}:#"${HTTP_PORT:-8080}:#' "$work/docker-compose.yml" > "$work/docker-compose.yml.old"
+    cmp -s "$work/docker-compose.yml" "$work/docker-compose.yml.old" && { fail_test "No HTTP binding to migrate"; return 0; }
+    mkdir -p "$work/other"
+    # environment|.env line|added file|refusal; Compose must also resolve the named files.
+    for scenario in "|COMPOSE_FILE=custom.yml||" "COMPOSE_FILE=custom.yml|||" "|COMPOSE_FILE=custom.yml:docker-compose.yml||" \
+                    "||compose.yaml|" "|COMPOSE_FILE=link.yml:extra.yml|link.yml|" "|COMPOSE_FILE=other/docker-compose.yml|other/docker-compose.yml|" \
+                    "|COMPOSE_FILE=docker-compose.yml:missing.yml||Cannot name the Compose files"; do
+        IFS='|' read -r setting dotenv file expected <<< "$scenario"
+        cp "$work/.env.generated" "$work/.env"
+        [[ -z "$dotenv" ]] || printf '%s\n' "$dotenv" >> "$work/.env"
+        cp "$work/docker-compose.yml.old" "$work/docker-compose.yml"
+        case "$file" in
+            link.yml) ln "$work/docker-compose.yml" "$work/link.yml" ;;
+            ?*) cp "$work/custom.yml" "$work/$file" ;;
+        esac
+        before=$(installer_tree "$work")
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --upgrade --version 9.9.9 --dir '$work'"
+        assert_not_equals "0" "$(get_output_exit_code)" "upgrade accepted another base: $scenario" || return 0
+        assert_contains "$(get_output)" "${expected:-not the docker-compose.yml that install.sh manages}" "$scenario" || return 0
+        assert_equals "$before" "$(installer_tree "$work")" "upgrade changed files with $scenario" || return 0
+        calls=$(cat "$log")
+        assert_not_contains "$calls" " pull" "$scenario" || return 0
+        assert_not_contains "$calls" " up " "$scenario" || return 0
+        [[ -z "$file" ]] || rm -f "$work/$file"
+    done
+    cp "$work/.env.generated" "$work/.env"
+    # With docker-compose.yml first, overrides still follow it and the migration applies.
+    printf 'COMPOSE_FILE=docker-compose.yml:extra.yml\n' >> "$work/.env"
+    : > "$log"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$INSTALL_SCRIPT' --upgrade --dir '$work'"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_contains "$(cat "$log")" "compose -f docker-compose.yml -f extra.yml -f - up -d" || return 0
+    assert_contains "$(cat "$work/docker-compose.yml")" '"127.0.0.1:${HTTP_PORT:-8080}:' "upgrade did not migrate the binding" || return 0
+    cp "$work/.env.generated" "$work/.env"
+    # A fresh install refuses before reading, replacing or generating any file, with
+    # the selection from the environment, an existing .env or a preferred default file.
+    for scenario in "COMPOSE_FILE=custom.yml||" "|COMPOSE_FILE=custom.yml|.env" "||compose.yaml" "||compose.yml"; do
+        IFS='|' read -r setting dotenv file <<< "$scenario"
+        rm -rf "$work-fresh"
+        mkdir -p "$work-fresh"
+        cp "$work/custom.yml" "$work-fresh/custom.yml"
+        case "$file" in
+            .env) printf 'JWT_SECRET=keep\n%s\n' "$dotenv" > "$work-fresh/.env" ;;
+            ?*) cp "$work/custom.yml" "$work-fresh/$file" ;;
+        esac
+        before=$(installer_tree "$work-fresh")
+        for mode in "" --dry-run; do
+            : > "$log"
+            capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' $mode"
+            assert_not_equals "0" "$(get_output_exit_code)" "fresh install accepted another base: $scenario $mode" || return 0
+            assert_contains "$(get_output)" "not the docker-compose.yml that install.sh manages" "$scenario $mode" || return 0
+            assert_equals "$before" "$(installer_tree "$work-fresh")" "fresh install changed files with $scenario $mode" || return 0
+            calls=$(cat "$log")
+            assert_not_contains "$calls" " pull" "$scenario" || return 0
+            assert_not_contains "$calls" " up " "$scenario" || return 0
+        done
+    done
+    # Re-running the installer keeps an existing .env's selection, so the checked base and
+    # its overrides stay in use, even beside a compose.yaml Compose would otherwise prefer.
+    for scenario in "|COMPOSE_FILE=docker-compose.yml:extra.yml|compose.yaml" "|COMPOSE_FILE=docker-compose.yml:extra.yml|" \
+                    "|COMPOSE_PATH_SEPARATOR=;\nexport COMPOSE_FILE=\"docker-compose.yml;extra.yml\"|" \
+                    "COMPOSE_FILE='docker-compose.yml;extra.yml'|COMPOSE_PATH_SEPARATOR=;|compose.yaml"; do
+        IFS='|' read -r setting dotenv file <<< "$scenario"
+        rm -rf "$work-fresh"
+        mkdir -p "$work-fresh"
+        cp "$work/extra.yml" "$work-fresh/extra.yml"
+        [[ -z "$file" ]] || cp "$work/custom.yml" "$work-fresh/$file"
+        { cat "$work/.env.generated"; printf '%b\n' "$dotenv"; } > "$work-fresh/.env"
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh'"
+        assert_equals "0" "$(get_output_exit_code)" "reinstall with $scenario: $(get_output)" || return 0
+        assert_contains "$(cat "$log")" "compose -f docker-compose.yml -f extra.yml -f - up -d" "$scenario" || return 0
+        assert_contains "$(cat "$work-fresh/.env")" "$(printf '%b' "$dotenv")" "reinstall dropped the selection: $scenario" || return 0
+    done
+    # Other names for the managed file in this directory are still the managed base.
+    for setting in "COMPOSE_FILE=./docker-compose.yml:extra.yml" "COMPOSE_FILE='$work-fresh/docker-compose.yml'"; do
+        rm -rf "$work-fresh"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' --dry-run"
+        assert_equals "0" "$(get_output_exit_code)" "$setting: $(get_output)" || return 0
+    done
+    rm -rf "$work-fresh"
     # Compose would fall back to a parent directory's file, which cannot be named here.
     mv "$work/docker-compose.yml" "$work/docker-compose.yml.saved"
     : > "$log"
@@ -3308,7 +3418,7 @@ EOF
     # The upgraded tag moves to a stale image during the save: the standard base ships instead.
     reset_bundle
     capture_output "$run CACHED_IMAGES='$cache' SAVE_MOVES=node:22-alpine-upgraded SAVE_MOVED_LABEL=node:24-alpine '$helper' save_images_to_tar '$dir'"
-    assert_file_not_exists "$file" "Shipped an image other than the checked one" || return 0
+    assert_file_not_exists "$dir/node-22-alpine-upgraded-linux-amd64.tar" "Shipped an image other than the checked one" || return 0
     assert_file_exists "$dir/node-22-alpine-linux-amd64.tar" "$(get_output)" || return 0
     assert_contains "$(get_output)" "node:22-alpine-upgraded was saved from an image other than the one checked" || return 0
     assert_contains "$(cat "$log.rm")" "$pinned" "Pinned tag left behind" || return 0

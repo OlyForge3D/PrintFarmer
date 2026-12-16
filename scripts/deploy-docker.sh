@@ -6192,6 +6192,8 @@ EOF
         print_info "Skipping local build (using registry images)"
 
     else
+        # Refuse a non-Alpine nginx before any OrcaSlicer or build preparation.
+        nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
         # Auto-loading cached tar files can have installed the upgraded base
         # after generation of the Compose file and its environment.
         if [[ "$ASPNET_TAG" != *-upgraded ]]; then
@@ -6441,7 +6443,6 @@ EOF
         # Now build all services
         # Support passing --platform to docker compose build when requested
         # Prepare build args including ORCA_ASSET_PATH for offline deployments.
-        nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
         declare -a compose_build_args=(--build-arg "BUILD_VERBOSITY=${BUILD_VERBOSITY}" --build-arg "GIT_SHA=${GIT_SHA}"
             --build-arg "ASPNET_TAG=$ASPNET_TAG")
 

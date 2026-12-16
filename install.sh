@@ -657,24 +657,29 @@ installer_dotenv_value() {
 # or host Python. Inspect local images, not a running app or its volumes.
 # Sets installer_compose, naming the Compose files every other command uses,
 # and installer_images, Compose's canonical "service image" pairs.
-resolve_installer_services() {
-    local files separator file config
-    installer_compose=("$@")
-    # Like Compose: COMPOSE_FILE from the environment, else the project .env,
-    # split by COMPOSE_PATH_SEPARATOR; otherwise the first default file and
-    # the first default override.
+# Like Compose, sets the caller's files and separator from COMPOSE_FILE and
+# COMPOSE_PATH_SEPARATOR (default :) in the environment, else the project .env.
+installer_compose_setting() {
     if [[ -n "${COMPOSE_FILE+set}" ]]; then
         files=$COMPOSE_FILE
     else
         files=$(installer_dotenv_value COMPOSE_FILE) || files=''
     fi
+    if [[ -n "${COMPOSE_PATH_SEPARATOR+set}" ]]; then
+        separator=$COMPOSE_PATH_SEPARATOR
+    else
+        separator=$(installer_dotenv_value COMPOSE_PATH_SEPARATOR) || separator=''
+    fi
+    [[ -n "$separator" ]] || separator=:
+}
+
+resolve_installer_services() {
+    local files separator file config
+    installer_compose=("$@")
+    # Like Compose: the COMPOSE_FILE list, otherwise the first default file
+    # and the first default override.
+    installer_compose_setting
     if [[ -n "$files" ]]; then
-        if [[ -n "${COMPOSE_PATH_SEPARATOR+set}" ]]; then
-            separator=$COMPOSE_PATH_SEPARATOR
-        else
-            separator=$(installer_dotenv_value COMPOSE_PATH_SEPARATOR) || separator=''
-        fi
-        [[ -n "$separator" ]] || separator=:
         while [[ "$files" == *"$separator"* ]]; do
             installer_compose+=(-f "${files%%"$separator"*}")
             files=${files#*"$separator"}
@@ -718,6 +723,32 @@ resolve_installer_services() {
         services && /^    image: / { print name, $2; images++ }
         END { if (!count || images != count) exit 1 }
     ' <<< "$config")
+}
+
+# install.sh generates and migrates docker-compose.yml in this directory, so
+# it must be the first Compose file the installation selects; overrides may
+# follow it. Checked by name rather than file identity, because the upgrade
+# migrations replace the file, and without Compose so it can run before
+# install.sh writes anything.
+require_installer_base() {
+    local files separator base dir
+    installer_compose_setting
+    if [[ -n "$files" ]]; then
+        base=${files%%"$separator"*}
+    elif [[ -f compose.yaml ]]; then
+        base=compose.yaml
+    elif [[ -f compose.yml ]]; then
+        base=compose.yml
+    else
+        # Compose prefers docker-compose.yml to docker-compose.yaml.
+        return 0
+    fi
+    if [[ "${base##*/}" == docker-compose.yml ]]; then
+        [[ "$base" == */* ]] || return 0
+        dir=$(CDPATH='' cd -- "${base%/*}/" 2>/dev/null && pwd -P) && [[ "$dir" == "$(pwd -P)" ]] && return 0
+    fi
+    printf 'Compose would use %s, not the docker-compose.yml that install.sh manages here, as its base file. Start COMPOSE_FILE with docker-compose.yml, or remove the other default Compose file.\n' "$base" >&2
+    return 1
 }
 
 # Every service except the known non-.NET ones must pass the .NET inventory,
@@ -778,8 +809,8 @@ check_installer_runtimes() {
 # List what 'compose restart' selects for the configured services. Sets
 # installer_restart_services (services with a container), installer_restart_ids
 # ("service container" per service container), installer_restart_checks
-# ("service container image created" for every selected container, including
-# one-offs that Compose restarts before v2.7.0) and installer_missing
+# ("service container image created configured" for every selected container,
+# including one-offs that Compose restarts before v2.7.0) and installer_missing
 # ("service image" without a service container).
 collect_installer_containers() {
     local service image containers container details identity oneoff created label records present version
@@ -837,7 +868,7 @@ collect_installer_containers() {
                 printf 'Unexpected image for %s container %s\n' "$service" "${container:0:12}" >&2
                 return 1
             fi
-            installer_restart_checks+="$service $container $identity $created"$'\n'
+            installer_restart_checks+="$service $container $identity $created $image"$'\n'
         done <<< "$records"
         if [[ "$present" == true ]]; then
             installer_restart_services+="$service "
@@ -860,10 +891,14 @@ check_installer_containers() {
         printf 'No %s container to restart. Use ./printfarmer.sh start.\n' "$service" >&2
         return 1
     done <<< "$installer_missing"
-    while read -r service container identity created; do
+    while read -r service container identity created configured; do
         [[ -n "$service" ]] || continue
         case "$service" in api|printfarmer|monolith) found=true ;; esac
-        installer_dotnet_service "$service" "$created" || continue
+        # Exempt only when both the configured image and the one the container
+        # was created from are exempt, such as go2rtc on both sides.
+        if ! installer_dotnet_service "$service" "$created" && ! installer_dotnet_service "$service" "$configured"; then
+            continue
+        fi
         if ! check_installer_dotnet_image "$identity" "$service container ${container:0:12} ($identity)"; then
             printf 'Not restarted. Recreate it from checked images with ./printfarmer.sh start or update.\n' >&2
             return 1
@@ -895,6 +930,10 @@ if [[ "$DO_UPGRADE" == "true" ]]; then
     fi
     step "Upgrading PrintFarmer"
     cd "$INSTALL_DIR"
+    # The migrations below edit docker-compose.yml, so stop before changing
+    # anything when Compose would use another base file or cannot be named.
+    { require_installer_base && resolve_installer_services $COMPOSE_CMD; } ||
+        die "Upgrade stopped before changing anything."
     if [[ "$IMAGE_TAG" != "latest" ]]; then
         # Update .env with new image tag
         if [[ -f .env ]]; then
@@ -1133,6 +1172,10 @@ check_disk_space "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 INSTALL_DIR=$(cd "$INSTALL_DIR" && pwd -P) || die "Cannot resolve the installation directory."
 info "Directory: $INSTALL_DIR"
+# Before replacing or generating any file, refuse a directory whose Compose
+# selection has another base file. The regenerated .env keeps the selection
+# of an existing one.
+(cd "$INSTALL_DIR" && require_installer_base) || die "No files were changed in $INSTALL_DIR."
 
 # ─── Detect existing configuration ─────────────────────────────────────────
 EXISTING_ENV=""
@@ -1361,6 +1404,12 @@ PLATFORMEOF
     dimtext "Created appsettings.Platform.json for bare-metal .NET deployments"
 fi
 
+# Keep an existing .env's Compose file selection, which the base check above
+# approved and the helper commands use.
+if [[ -f "$INSTALL_DIR/.env" ]]; then
+    grep -E '^[[:space:]]*(export[[:space:]]+)?COMPOSE_(FILE|PATH_SEPARATOR)[[:space:]]*=' "$INSTALL_DIR/.env" >> "$ENV_TEMP_FILE" ||
+        [[ $? -eq 1 ]] || die "Could not keep the Compose file selection from $INSTALL_DIR/.env."
+fi
 mv "$ENV_TEMP_FILE" "$INSTALL_DIR/.env"
 ENV_TEMP_FILE=""
 trap - EXIT INT TERM HUP
@@ -1820,6 +1869,7 @@ set -euo pipefail
 cd "\$(dirname "\$0")"
 CMD="${COMPOSE_CMD}"
 $(declare -f installer_dotenv_value)
+$(declare -f installer_compose_setting)
 $(declare -f resolve_installer_services)
 $(declare -f installer_dotnet_service)
 $(declare -f check_installer_dotnet_image)
@@ -1914,6 +1964,8 @@ fi
 
 if [[ "$START" == "true" ]]; then
     cd "$INSTALL_DIR"
+    # Generation keeps the base checked above; recheck before pulling anyway.
+    require_installer_base || die "Containers were not started."
 
     run_with_spinner "Pulling container images (first run takes 2-5 min)" $COMPOSE_CMD pull \
         || die "Failed to pull images. Check your internet connection and try again."
