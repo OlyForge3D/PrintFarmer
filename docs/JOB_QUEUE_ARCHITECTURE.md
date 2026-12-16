@@ -811,8 +811,9 @@ state. They are not credentials or a client-supplied checksum.
 The server requires `queue:write` and submit access to the job, file and assigned
 printer. It rejects calibration jobs and artifacts. It verifies the stored bytes
 against the original job's `GcodeContentSha256`, rechecks the selection before
-insertion, then reopens and hashes the file before committing the job and outbox
-event together. The library and database are not one atomic store. Dispatch
+insertion, then reopens and hashes the file before allocating the shared outbox
+sequence. The job and event commit together. The library and database are not
+one atomic store. Dispatch
 still checks the pinned digest and byte count to catch later replacements.
 Success returns `200` with the queued copy.
 An unverifiable file or a missing, unassigned or out-of-service printer returns

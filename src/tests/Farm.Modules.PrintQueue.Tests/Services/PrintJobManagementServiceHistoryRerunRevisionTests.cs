@@ -190,7 +190,8 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         await using SqliteConnection connection = await OpenAsync();
         await using AppDbContext db = await CreateContextAsync(connection);
         PrintJob original = await SeedJobAsync(db);
-        PrintJobManagementService service = CreateService(db);
+        Mock<IDbOutboxSequenceAllocator> outbox = new(MockBehavior.Strict);
+        PrintJobManagementService service = CreateService(db, outbox: outbox.Object);
         HistoryRerunIdentity reviewed = await ReviewAsync(service);
         bool changed = false;
         db.SavedChanges += (_, _) =>
@@ -219,6 +220,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
 
         Assert.True(changed);
         Assert.Equal(FileUnavailable, error.Message);
+        outbox.VerifyNoOtherCalls();
         await using AppDbContext persisted = await CreateContextAsync(connection);
         Assert.Equal(original.Id, (await persisted.PrintJobs.SingleAsync()).Id);
         Assert.Empty(await persisted.QueueDispatchOutbox.ToListAsync());
@@ -237,7 +239,13 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         HistoryRerunIdentity reviewed = await ReviewAsync(service);
         var provider = new Npgsql.PostgresException("Simulated failure", "ERROR", "ERROR", code);
         Exception failure = wrapped ? new DbUpdateException("Save failed", provider) : provider;
-        db.SavingChanges += (_, _) => throw failure;
+        db.SavingChanges += (_, _) =>
+        {
+            if (db.QueueDispatchOutbox.Local.Any())
+            {
+                throw failure;
+            }
+        };
 
         Exception? observed = await Record.ExceptionAsync(
             () => service.RerunFromHistoryAsync(original.Id, "operator", reviewed));
@@ -526,7 +534,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
 
     private PrintJobManagementService CreateService(
         AppDbContext db, string? denied = null, IStoredGcodeIntegrityVerifier? verifier = null,
-        IPrinterStatusCacheReader? statusCache = null)
+        IPrinterStatusCacheReader? statusCache = null, IDbOutboxSequenceAllocator? outbox = null)
     {
         Mock<IQueueResourceAuthorizationService> access = new();
         access.Setup(a => a.CanActorAccessJobAsync("operator", It.IsAny<Guid>(), PrinterGroupAccessLevel.Submit,
@@ -561,7 +569,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             cameraSnapshotService: Mock.Of<ICameraSnapshotService>(),
             serviceScopeFactory: Mock.Of<IServiceScopeFactory>(),
             appDbContext: db,
-            outboxSequenceAllocator: new DbOutboxSequenceAllocator(),
+            outboxSequenceAllocator: outbox ?? new DbOutboxSequenceAllocator(),
             queuePositionAllocator: new QueuePositionAllocator(db),
             resourceAuthorization: access.Object,
             integrityVerifier: verifier ?? CreateVerifier());

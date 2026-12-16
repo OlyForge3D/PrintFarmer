@@ -2947,7 +2947,7 @@ public class PrintJobManagementService(
     {
         ArgumentNullException.ThrowIfNull(reviewed);
         AppDbContext db = _appDbContext ?? throw new InvalidOperationException("Queue storage is unavailable.");
-        if (integrityVerifier is null || _resourceAuthorization is null)
+        if (integrityVerifier is null || _resourceAuthorization is null || _outboxSequenceAllocator is null)
         {
             throw new InvalidOperationException("History rerun verification is unavailable.");
         }
@@ -2976,6 +2976,10 @@ public class PrintJobManagementService(
             // after insertion and retain the verified handle through the outer commit.
             await using FileStream stream = OpenCurrentFile(currentFile);
             await VerifyBytesAsync(stream);
+
+            // Don't hold the farm-wide outbox counter while hashing a potentially large file.
+            await AddRerunOutboxEventAsync(copy, cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
         catch (Exception ex) when (IsHistoryWriteConflict(ex))
@@ -3138,15 +3142,12 @@ public class PrintJobManagementService(
                     cancellationToken);
             }
 
-            // A rerun creates a new active job, so it is membership-changing: emit JobQueued
-            // (not JobUpdated) so subscribers re-reconcile their resource subscriptions (#3296).
-            // The new job is not tracked yet (AddAsync below adds and saves both rows), so the
-            // row's job columns are stamped explicitly rather than resolved from the context.
-            await AddJobChangeOutboxEventAsync(
-                newJob,
-                QueueLifecycleEventWriter.EventTypeJobQueued,
-                QueueLifecycleEventWriter.JobChangeKindRerun,
-                cancellationToken);
+            // History stages its event after the final byte check in its outer transaction.
+            if (verifiedHistory is null)
+            {
+                await AddRerunOutboxEventAsync(newJob, cancellationToken);
+            }
+
             await _repository.AddAsync(newJob, cancellationToken);
             if (outboxScope is not null)
             {
@@ -3161,6 +3162,14 @@ public class PrintJobManagementService(
             throw;
         }
     }
+
+    // A new active job changes membership: JobQueued makes subscribers reconcile (#3296).
+    private Task AddRerunOutboxEventAsync(PrintJob job, CancellationToken cancellationToken) =>
+        AddJobChangeOutboxEventAsync(
+            job,
+            QueueLifecycleEventWriter.EventTypeJobQueued,
+            QueueLifecycleEventWriter.JobChangeKindRerun,
+            cancellationToken);
 
     private async Task<QueuedPrintJobDto> ReportRerunAsync(
         Guid originalJobId, PrintJob newJob, string userId, CancellationToken cancellationToken)
