@@ -8,12 +8,15 @@ using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Cost;
 using Farm.Infrastructure.Services.FileManagement;
+using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Notifications;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
+using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Modules.PrintQueue.Services.PrintQueue;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -30,6 +33,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
 {
     private readonly DirectoryInfo _library = Directory.CreateTempSubdirectory("pf-history-");
     private readonly byte[] _bytes = "; test print\nG1 X10 Y20\n"u8.ToArray();
+    private readonly EphemeralDataProtectionProvider _protection = new();
     private const string FileUnavailable =
         "Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.";
     private const string PrinterUnavailable =
@@ -62,9 +66,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         db.ChangeTracker.Clear();
         await Assert.ThrowsAsync<QueueRevisionConflictException>(
             () => service.RerunJobAsync(original.Id.ToString(), "operator", oldEtag));
-        Assert.Equal(reviewed, await ReviewAsync(service));
-
-        QueuedPrintJobDto rerun = await service.RerunFromHistoryAsync(original.Id, "operator", reviewed);
+        QueuedPrintJobDto rerun = await CreateService(db).RerunFromHistoryAsync(original.Id, "operator", reviewed);
 
         PrintJob created = await db.PrintJobs.AsNoTracking().SingleAsync(job => job.Id != original.Id);
         Assert.Equal(rerun.Id, created.Id.ToString());
@@ -85,6 +87,81 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         StoredGcodeIntegrityResult dispatchCheck = await CreateVerifier().VerifyAsync(
             original.GcodeFile!, created.GcodeContentSha256!, created.PinnedGcodeFileSizeBytes);
         Assert.False(dispatchCheck.Success);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RerunFromHistory_ChunkedUpload_DispatchesOnlyPinnedBytesAsync(bool bedClear, bool replaceAfterQueue)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        PrintJob original = await SeedJobAsync(db, job => job.GcodeFile!.FilePath = Path.GetDirectoryName(FilePath)!);
+        PrintJobManagementService service = CreateService(db);
+        QueuedPrintJobDto copy = await service.RerunFromHistoryAsync(original.Id, "operator", await ReviewAsync(service));
+        db.ChangeTracker.Clear();
+        PrintJob queued = await db.PrintJobs.AsNoTracking().SingleAsync(job => job.Status == PrintJobStatus.Queued);
+        Assert.Equal(queued.Id.ToString(), copy.Id);
+        Assert.Equal(original.GcodeContentSha256, queued.GcodeContentSha256);
+        Assert.Equal(_bytes.LongLength, queued.PinnedGcodeFileSizeBytes);
+        if (replaceAfterQueue)
+        {
+            await File.WriteAllBytesAsync(FilePath, "; test print\nG1 X99 Y20\n"u8.ToArray());
+        }
+
+        var attempt = new QueueDispatchAttempt
+        {
+            Id = Guid.NewGuid(),
+            PrintJobId = queued.Id,
+            PrinterId = original.AssignedPrinterId!.Value,
+            BackendFileName = "dispatch.gcode",
+        };
+        var claims = new Mock<IDispatchClaimService>();
+        claims.Setup(c => c.AcquireClaimAsync(It.Is<DispatchClaimRequest>(r =>
+                r.JobId == queued.Id && r.PrinterId == attempt.PrinterId), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DispatchClaimResult.Ok(attempt));
+        claims.Setup(c => c.RecordBackendCallStartedAsync(attempt.Id, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        claims.Setup(c => c.RecordBackendAcceptedAsync(attempt.Id, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        claims.Setup(c => c.RecordBackendAcceptedAsync(attempt.Id, It.IsAny<string?>(), attempt.BackendFileName,
+            It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        claims.Setup(c => c.ReleaseClaimOnKnownFailureAsync(attempt.Id, "gcode_byte_hash_mismatch",
+            It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var printers = new Mock<IPrintersService>();
+        using var received = new MemoryStream();
+        printers.Setup(p => p.UploadAndStartPrintAsync(attempt.PrinterId, attempt.BackendFileName, It.IsAny<Stream>(),
+                It.IsAny<IProgress<UploadAndPrintStage>?>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Guid _, string _, Stream stream, IProgress<UploadAndPrintStage>? _, CancellationToken ct) =>
+            {
+                await stream.CopyToAsync(received, ct);
+                return UploadAndPrintResult.Ok();
+            });
+
+        PrintJobManagementService dispatch = CreateService(db, printers: printers.Object, claims: claims.Object);
+        if (bedClear)
+        {
+            BackendStartOutcome outcome = await dispatch.DispatchJobWithAckAsync(copy.Id, "operator", "ack");
+            Assert.Equal(replaceAfterQueue ? BackendStartStatus.FailedBeforeStart : BackendStartStatus.Accepted, outcome.Status);
+        }
+        else
+        {
+            await dispatch.DispatchJobAsync(copy.Id, "operator", Convert.ToBase64String(queued.RowVersion!));
+        }
+
+        printers.Verify(p => p.UploadAndStartPrintAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<Stream>(),
+            It.IsAny<IProgress<UploadAndPrintStage>?>(), It.IsAny<CancellationToken>()),
+            replaceAfterQueue ? Times.Never() : Times.Once());
+        if (replaceAfterQueue)
+        {
+            claims.Verify(c => c.ReleaseClaimOnKnownFailureAsync(attempt.Id, "gcode_byte_hash_mismatch",
+                It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        }
+        else
+        {
+            Assert.Equal(_bytes, received.ToArray());
+        }
     }
 
     [Fact]
@@ -267,6 +344,10 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     [InlineData("reassigned")]
     [InlineData("active")]
     [InlineData("printer configuration")]
+    [InlineData("server address")]
+    [InlineData("backend port")]
+    [InlineData("backend")]
+    [InlineData("invalid selection")]
     public async Task RerunFromHistory_TargetChanged_RequiresFreshReviewAsync(string change)
     {
         await using SqliteConnection connection = await OpenAsync();
@@ -286,6 +367,18 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             case "printer configuration":
                 current.AssignedPrinter!.ConfigurationRevision++;
                 break;
+            case "server address":
+                current.AssignedPrinter!.ServerUrl = "http://replacement.local";
+                break;
+            case "backend port":
+                current.AssignedPrinter!.BackendPort++;
+                break;
+            case "backend":
+                current.AssignedPrinter!.Backend = (int)PrinterBackend.OctoPrint;
+                break;
+            case "invalid selection":
+                reviewed = reviewed with { PrinterVersion = "invalid-token" };
+                break;
         }
 
         await db.SaveChangesAsync();
@@ -293,7 +386,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             () => service.RerunFromHistoryAsync(original.Id, "operator", reviewed));
         Assert.Equal(1, await db.PrintJobs.CountAsync());
         Assert.Empty(await db.QueueDispatchOutbox.ToListAsync());
-        if (change == "reassigned")
+        if (change != "active")
         {
             QueuedPrintJobDto copy = await service.RerunFromHistoryAsync(original.Id, "operator", await ReviewAsync(service));
             Assert.Equal(current.AssignedPrinterId.ToString(), copy.AssignedPrinterId);
@@ -348,8 +441,11 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         var offline = new PrinterStatusDto(printerId, IsOnline: false, State: "offline");
         var cache = Mock.Of<IPrinterStatusCacheReader>(reader => reader.GetStatus(printerId) == offline);
         PrintJobManagementService service = CreateService(db, statusCache: cache);
+        HistoryRerunIdentity reviewed = await ReviewAsync(service);
+        (await db.Printers.SingleAsync()).Notes = "Operator notes";
+        await db.SaveChangesAsync();
 
-        await service.RerunFromHistoryAsync(original.Id, "operator", await ReviewAsync(service));
+        await service.RerunFromHistoryAsync(original.Id, "operator", reviewed);
 
         PrintJob queued = await db.PrintJobs.SingleAsync(job => job.Status == PrintJobStatus.Queued);
         Assert.Equal(printerId, queued.AssignedPrinterId);
@@ -534,7 +630,8 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
 
     private PrintJobManagementService CreateService(
         AppDbContext db, string? denied = null, IStoredGcodeIntegrityVerifier? verifier = null,
-        IPrinterStatusCacheReader? statusCache = null, IDbOutboxSequenceAllocator? outbox = null)
+        IPrinterStatusCacheReader? statusCache = null, IDbOutboxSequenceAllocator? outbox = null,
+        IPrintersService? printers = null, IDispatchClaimService? claims = null)
     {
         Mock<IQueueResourceAuthorizationService> access = new();
         access.Setup(a => a.CanActorAccessJobAsync("operator", It.IsAny<Guid>(), PrinterGroupAccessLevel.Submit,
@@ -557,7 +654,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         return new PrintJobManagementService(
             new EfPrintJobManagementRepository(db),
             NullLogger<PrintJobManagementService>.Instance,
-            Mock.Of<IPrintersService>(),
+            printers ?? Mock.Of<IPrintersService>(),
             Mock.Of<IStoragePathService>(paths => paths.GetGcodeStorageDirectory() == _library.FullName),
             hub.Object,
             Mock.Of<IStoredFileOperationsService>(),
@@ -568,10 +665,12 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             jobCostCalculationService: Mock.Of<IJobCostCalculationService>(),
             cameraSnapshotService: Mock.Of<ICameraSnapshotService>(),
             serviceScopeFactory: Mock.Of<IServiceScopeFactory>(),
+            dispatchClaimService: claims,
             appDbContext: db,
             outboxSequenceAllocator: outbox ?? new DbOutboxSequenceAllocator(),
             queuePositionAllocator: new QueuePositionAllocator(db),
             resourceAuthorization: access.Object,
-            integrityVerifier: verifier ?? CreateVerifier());
+            integrityVerifier: verifier ?? CreateVerifier(),
+            dataProtectionProvider: _protection);
     }
 }

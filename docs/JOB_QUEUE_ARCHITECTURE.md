@@ -128,9 +128,12 @@ If the original checksum is missing (including on older jobs), the file is
 unreadable, or its contents have changed, nothing is queued. The alert reads:
 “Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.”
 
-The dialog captures the file and printer when it opens. The client never retries
-automatically. Switching tabs does not allow another request for that job while
-the first is pending.
+The dialog captures the file and printer when it opens. Changing the assigned
+printer's backend, address or port requires fresh confirmation, even if its
+display name stays the same. A change in online status alone does not.
+The client waits for verification without its usual 30-second cutoff and never
+retries automatically. Switching tabs does not allow another request for that
+job while the first is pending.
 A successful rerun clears only the alert visible when the dialog opened. Newer
 warnings, including dispatch warnings and repeated messages, stay visible.
 
@@ -806,7 +809,11 @@ Send the selected terminal entry's `rerunIdentity` unchanged as the JSON body
 of `POST /api/job-queue/{id}/rerun-from-history`, for example
 `{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>"}`.
 These values bind the selection to the job, not to its editable notes or harvest
-state. They are not credentials or a client-supplied checksum.
+state. They are not credentials or a client-supplied checksum. The printer
+selection uses ASP.NET Core Data Protection so History does not expose a
+guessable digest of the destination. Verification and both dispatch paths use
+the same library resolver for virtual folders and contained absolute directories
+from chunked uploads.
 
 The server requires `queue:write` and submit access to the job, file and assigned
 printer. It rejects calibration jobs and artifacts. It verifies the stored bytes

@@ -4526,7 +4526,8 @@ export class ApiClient {
     const response = await this.client.post<QueuedPrintJobDto>(
       `/job-queue/${encodeURIComponent(jobId)}/rerun-from-history`,
       reviewed,
-      { allowAuthReplay: false }
+      // Keep the submission guard until the server finishes both file reads.
+      { timeout: 0, allowAuthReplay: false }
     );
     return response.data;
   }

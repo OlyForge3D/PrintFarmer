@@ -23,6 +23,7 @@ using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Settings;
 using Farm.Modules.PrintQueue.DTOs.SignalR;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -56,7 +57,8 @@ public class PrintJobManagementService(
     IQueuePositionAllocator? queuePositionAllocator = null,
     IQueueResourceAuthorizationService? resourceAuthorization = null,
     TimeProvider? timeProvider = null,
-    IStoredGcodeIntegrityVerifier? integrityVerifier = null) : IPrintJobManagementService
+    IStoredGcodeIntegrityVerifier? integrityVerifier = null,
+    IDataProtectionProvider? dataProtectionProvider = null) : IPrintJobManagementService
 {
     private const string OriginalGcodeUnavailable =
         "Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.";
@@ -99,6 +101,9 @@ public class PrintJobManagementService(
     private readonly IQueuePositionAllocator? _queuePositionAllocator = queuePositionAllocator;
     private readonly IQueueResourceAuthorizationService? _resourceAuthorization =
         resourceAuthorization;
+
+    private readonly IDataProtector? _historyPrinterProtector =
+        dataProtectionProvider?.CreateProtector("PrintFarmer.Queue.HistoryRerun.Printer.v1");
 
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
@@ -1660,9 +1665,7 @@ public class PrintJobManagementService(
             string printerFileName = claimResult.Attempt.BackendFileName
                 ?? throw new InvalidOperationException("Dispatch claim did not persist a backend file identity.");
 
-            // Resolve the full local file path: StorageRoot + VirtualPath + FileName
-            string gcodeStorageRoot = _storagePathService.GetGcodeStorageDirectory();
-            string localFilePath = Path.Join(gcodeStorageRoot, job.GcodeFile.FilePath.TrimStart('/'), job.GcodeFile.FileName);
+            string? localFilePath = StoredGcodePath.Resolve(_storagePathService, job.GcodeFile);
 
             _logger.LogInformation(
                 "Dispatching print job {JobId} to printer {PrinterId}: uploading {OriginalName}",
@@ -2230,11 +2233,7 @@ public class PrintJobManagementService(
 
         string printerFileName = dispatchAttempt.BackendFileName
             ?? throw new InvalidOperationException("Dispatch claim did not persist a backend file identity.");
-        string gcodeStorageRoot = _storagePathService.GetGcodeStorageDirectory();
-        string localFilePath = Path.Join(
-            gcodeStorageRoot,
-            job.GcodeFile.FilePath.TrimStart('/'),
-            job.GcodeFile.FileName);
+        string? localFilePath = StoredGcodePath.Resolve(_storagePathService, job.GcodeFile);
 
         _logger.LogInformation(
             "DispatchJobWithAckAsync: Uploading job {JobId} to printer {PrinterId}",
@@ -2923,14 +2922,30 @@ public class PrintJobManagementService(
         return await ReportRerunAsync(originalJob.Id, copy, userId, cancellationToken);
     }
 
-    private static HistoryRerunIdentity HistoryIdentity(PrintJob job)
-    {
-        static string Fingerprint(FormattableString value) =>
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant(value))));
+    private IDataProtector HistoryPrinterProtector => _historyPrinterProtector
+        ?? throw new InvalidOperationException("History printer selection protection is unavailable.");
 
-        return new(
-            Fingerprint($"{job.Id:N}:file:{job.GcodeFileId:N}:{job.GcodeContentSha256?.ToUpperInvariant()}"),
-            Fingerprint($"{job.Id:N}:printer:{job.AssignedPrinterId:N}:{job.AssignedPrinter?.ConfigurationRevision}:{job.AssignedPrinter?.Name}"));
+    private HistoryRerunIdentity HistoryIdentity(PrintJob job) =>
+        new(HistoryFileVersion(job), HistoryPrinterProtector.Protect(HistoryPrinterFingerprint(job)));
+
+    private static string HistoryFileVersion(PrintJob job) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"{job.Id:N}:file:{job.GcodeFileId:N}:{job.GcodeContentSha256?.ToUpperInvariant()}")));
+
+    // Protect the fingerprint before returning it: printer addresses are easy to guess.
+    private static string HistoryPrinterFingerprint(PrintJob job)
+    {
+        Printer? printer = job.AssignedPrinter;
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            job.Id,
+            job.AssignedPrinterId,
+            ConfigurationRevision = printer?.ConfigurationRevision,
+            Name = printer?.Name,
+            Backend = printer?.Backend,
+            BackendPort = printer?.BackendPort,
+            ServerUrl = printer?.ServerUrl,
+        })));
     }
 
     // A legacy Standard row must not strip calibration provenance from its artifact.
@@ -3039,11 +3054,10 @@ public class PrintJobManagementService(
                 throw new QueueRevisionConflictException("The job is no longer in History.");
             }
 
-            HistoryRerunIdentity current = HistoryIdentity(job);
             if (job.GcodeFile is not { } gcode ||
                 job.GcodeContentSha256 is not { Length: 64 } digest ||
                 !digest.All(char.IsAsciiHexDigit) ||
-                current.FileVersion != reviewed.FileVersion ||
+                HistoryFileVersion(job) != reviewed.FileVersion ||
                 (job.PinnedGcodeFileSizeBytes.HasValue && job.PinnedGcodeFileSizeBytes != gcode.FileSizeBytes) ||
                 !string.Equals(digest, string.IsNullOrWhiteSpace(gcode.ContentSha256) ? gcode.FileHash : gcode.ContentSha256,
                     StringComparison.OrdinalIgnoreCase))
@@ -3080,7 +3094,17 @@ public class PrintJobManagementService(
                     : $"{printer.Name} is out of service. Return it to service or queue a new print from the G-code library.");
             }
 
-            if (current.PrinterVersion != reviewed.PrinterVersion)
+            string reviewedPrinter;
+            try
+            {
+                reviewedPrinter = HistoryPrinterProtector.Unprotect(reviewed.PrinterVersion);
+            }
+            catch (CryptographicException ex)
+            {
+                throw new QueueRevisionConflictException("The printer selection is no longer valid.", ex);
+            }
+
+            if (HistoryPrinterFingerprint(job) != reviewedPrinter)
             {
                 throw new QueueRevisionConflictException("The assigned printer changed.");
             }

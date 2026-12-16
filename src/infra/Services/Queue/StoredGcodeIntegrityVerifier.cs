@@ -109,14 +109,8 @@ public sealed class StoredGcodeIntegrityVerifier(
     /// </summary>
     public static FileStream? OpenStoredFile(IStoragePathService storagePaths, GcodeFile file)
     {
-        string root = Path.GetFullPath(storagePaths.GetGcodeStorageDirectory());
-        string relativeDirectory = (file.FilePath ?? string.Empty)
-            .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        string fullPath = Path.GetFullPath(Path.Join(root, relativeDirectory, file.FileName));
-        string rootedPrefix = root.EndsWith(Path.DirectorySeparatorChar)
-            ? root
-            : $"{root}{Path.DirectorySeparatorChar}";
-        if (!fullPath.StartsWith(rootedPrefix, StringComparison.OrdinalIgnoreCase))
+        string? fullPath = StoredGcodePath.Resolve(storagePaths, file);
+        if (fullPath is null)
         {
             return null;
         }

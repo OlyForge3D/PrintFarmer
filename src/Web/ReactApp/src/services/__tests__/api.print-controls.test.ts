@@ -75,6 +75,7 @@ describe('direct print control transport', () => {
     const reviewed = { fileVersion: 'file', printerVersion: 'printer' };
     await apiClient.rerunFromHistory('job', reviewed);
     expect(post).toHaveBeenCalledExactlyOnceWith('/job-queue/job/rerun-from-history', reviewed, {
+      timeout: 0,
       allowAuthReplay: false,
     });
     await expect(apiClient.rerunPrintQueueJob('job', '')).rejects.toThrow('ETag');
