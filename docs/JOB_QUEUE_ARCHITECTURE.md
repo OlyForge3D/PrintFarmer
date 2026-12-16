@@ -727,6 +727,10 @@ For a pending Abort it rejects a changed endpoint before probing and
 discards all results (including provisional list UIDs) if the printer
 revision changed during the probe. The original Start lease stays
 available for reconciliation rather than crediting another printer.
+If delivery loses its endpoint, the superseded receipt still protects
+the uncertain Start from replacement probes and history import. Retention
+keeps it while that attempt owns the printer. A fresh probe of the original
+endpoint can settle Start, but the retired Abort cannot request a requeue.
 An abandoned registration stops deferring after five minutes and is not
 evidence of delivery. Known Start rejection ignores unconfirmed and
 rejected registrations. While the provider UID is unknown, file/time
@@ -795,11 +799,14 @@ and new operator controls remain available.
 Idle notifications (`standby`, `idle`, `ready`, `operational`, regardless
 of case) cannot credit a copy while Abort is unresolved. Moonraker and PrusaLink can
 report failure or cancellation from paused, but paused to idle is not
-completion. PrusaLink checks the poll generation before publishing
-status and checks the source endpoint and revision under the printer
-lock before recording a cancellation or committing a terminal result.
-An invalidated poll does not consume a pending transition on the same
-endpoint or pair it with a replacement endpoint. After provider and filament I/O, terminal writers check the
+completion. PrusaLink uses the configured backend port for status and
+printer information. Both observations must share the endpoint and row
+revision, even after an edit is reverted. The terminal writer rechecks
+that source and the poll generation under the printer lock. A rolled-back
+STOPPED receipt can retry on the same revision; a committed one cannot
+replay. If a broadcast is invalidated in flight, the next current status
+is sent even if it matches the last confirmed frame.
+After provider and filament I/O, terminal writers check the
 original job and attempt against fresh ownership before releasing a lease.
 Cancellation fallback checks for another live Abort in the same transaction,
 transferring the observation instead of failing that peer's print.

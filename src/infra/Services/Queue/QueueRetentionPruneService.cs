@@ -102,18 +102,17 @@ public sealed class QueueRetentionPruneService(
     {
         DateTime cutoff = now.AddDays(-_settings.OutboxRetentionDays);
         return PruneBatchedAsync<Guid>(
-            take => db.QueueDispatchOutbox
-                .Where(e =>
-                    (e.Status == Domain.QueueOutboxEventStatus.Published ||
-                     e.Status == Domain.QueueOutboxEventStatus.DeadLettered) &&
-                    e.CompletedAtUtc != null &&
-                    e.CompletedAtUtc < cutoff &&
-                    !(e.EventType == BackendControlCommandConsumerService.ObservationEventType &&
-                      e.FailureCode == "manual_control_reconciliation_required" &&
-                      e.AttemptId != null && db.PrinterDispatchStates.Any(s =>
-                          s.PrinterId == e.PrinterId && s.ActiveJobId == e.AggregateId && s.ActiveDispatchAttemptId == e.AttemptId)))
-                .OrderBy(e => e.Id)
-                .Select(e => e.Id)
+            take => (from e in db.QueueDispatchOutbox
+                     where e.Status == Domain.QueueOutboxEventStatus.Published || e.Status == Domain.QueueOutboxEventStatus.DeadLettered
+                     where e.CompletedAtUtc != null && e.CompletedAtUtc < cutoff
+                     let protectsStart = e.FailureCode == BackendControlCommandConsumerService.SupersededObservation &&
+                         e.JobStatus == nameof(PrintJobStatus.Starting)
+                     let protectsOwner = e.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+                         e.AttemptId != null && (protectsStart || e.FailureCode == "manual_control_reconciliation_required")
+                     where !protectsOwner || !db.PrinterDispatchStates.Any(s =>
+                         s.PrinterId == e.PrinterId && s.ActiveJobId == e.AggregateId && s.ActiveDispatchAttemptId == e.AttemptId)
+                     orderby e.Id
+                     select e.Id)
                 .Take(take)
                 .ToListAsync(ct),
             ids => db.QueueDispatchOutbox.Where(e => ids.Contains(e.Id)).ExecuteDeleteAsync(ct),

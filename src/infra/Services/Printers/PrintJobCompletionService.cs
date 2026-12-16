@@ -162,7 +162,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             string.Equals(completionState, "idle", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(completionState, "ready", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(completionState, "operational", StringComparison.OrdinalIgnoreCase);
-        (List<PrintJob> activeJobs, Guid? attemptId) = await LoadFencedTerminalJobsAsync(printerId, observation, ct, ambiguousIdle);
+        var target = await LoadFencedTerminalJobsAsync(printerId, observation, ct, ambiguousIdle);
+        List<PrintJob> activeJobs = target.Jobs;
 
         if (activeJobs.Count == 0)
         {
@@ -230,7 +231,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(_db, ct);
-        if (!await ConfirmTerminalTargetAsync(printerId, observation, primaryJob, attemptId, ambiguousIdle, transaction, ct))
+        if (!await ConfirmTerminalTargetAsync(printerId, observation, primaryJob, target.AttemptId, ambiguousIdle, transaction, ct))
         {
             return false;
         }
@@ -277,7 +278,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        observation.PollCommitted = observation.PollSource is not null;
+        observation.PollCommitted = observation.PollSource is not null && transaction.OwnsTransaction;
         bool spoolWeightChanged = await ConsumeFilamentAsync(primaryJob.Id, debit, ct);
 
         // Calculate detailed cost breakdown after persistence without blocking the status update.
@@ -383,10 +384,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             printerId,
             failureReason);
 
-        (List<PrintJob> activeJobs, Guid? attemptId) = await LoadFencedTerminalJobsAsync(
-            printerId,
-            observation,
-            ct);
+        var target = await LoadFencedTerminalJobsAsync(printerId, observation, ct);
+        List<PrintJob> activeJobs = target.Jobs;
 
         if (activeJobs.Count == 0)
         {
@@ -419,7 +418,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(_db, ct);
-        if (!await ConfirmTerminalTargetAsync(printerId, observation, primaryJob, attemptId, ambiguousIdle: false, transaction, ct))
+        if (!await ConfirmTerminalTargetAsync(printerId, observation, primaryJob, target.AttemptId, ambiguousIdle: false, transaction, ct))
         {
             return false;
         }
@@ -439,7 +438,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        observation.PollCommitted = observation.PollSource is not null;
+        observation.PollCommitted = observation.PollSource is not null && transaction.OwnsTransaction;
         bool spoolWeightChanged = await ConsumeFilamentAsync(primaryJob.Id, debit, ct);
 
         _logger.LogInformation(
@@ -1011,7 +1010,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             }
 
             if (!string.IsNullOrWhiteSpace(activeAttempt?.BackendJobId) &&
-                await BackendControlCommandConsumerService.FindPendingAbortAsync(_db, activeAttempt, ct) is not null)
+                await BackendControlCommandConsumerService.HasAbortFenceAsync(_db, activeAttempt, ct))
             {
                 continue;
             }
@@ -1308,10 +1307,13 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         }
 
         await transaction.CommitAsync(ct);
+        observation.PollCommitted = current.RetainedCancellation && observation.PollSource is not null && transaction.OwnsTransaction;
         return false;
     }
 
-    private async Task<(List<PrintJob> Jobs, Guid? AttemptId)> LoadFencedTerminalJobsAsync(
+    private readonly record struct TerminalTarget(List<PrintJob> Jobs, Guid? AttemptId, bool RetainedCancellation = false);
+
+    private async Task<TerminalTarget> LoadFencedTerminalJobsAsync(
         Guid printerId,
         PrinterTerminalObservation observation,
         CancellationToken ct,
@@ -1333,7 +1335,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             (source != await ControlPrinterSnapshot.ReadAsync(_db, printerId, ct) || observation.IsCurrentPoll?.Invoke() != true))
         {
             observation.PollSourceChanged = true;
-            return ([], null);
+            return new([], null);
         }
 
         // Capture identity, not a concurrency token that can change during external I/O.
@@ -1346,7 +1348,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                  j => j.Id == expected.Job.Id && j.AssignedPrinterId == printerId && j.Revision == expected.Job.Revision,
                  ct)))
         {
-            return ([], null);
+            return new([], null);
         }
 
         if (state?.ActiveDispatchAttemptId is Guid activeAttemptId)
@@ -1371,13 +1373,13 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     "attempt {AttemptId} requires exact reconciliation",
                     printerId,
                     activeAttemptId);
-                return ([], null);
+                return new([], null);
             }
 
             if (observation.DispatchAttemptId.HasValue &&
                 observation.DispatchAttemptId.Value != activeAttemptId)
             {
-                return ([], null);
+                return new([], null);
             }
 
             QueueDispatchAttempt? attempt = await _db.QueueDispatchAttempts
@@ -1396,14 +1398,14 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     printerId,
                     activeAttemptId,
                     observation.BackendIdentity ?? "(missing)");
-                return ([], null);
+                return new([], null);
             }
 
             if (original is not null && observation.CancellationFallback is { } retiring &&
                 await BackendControlCommandConsumerService.DeferCancellationFallbackAsync(
                     _db, attempt, retiring, terminalWrite: true, ct))
             {
-                return ([], null);
+                return new([], null);
             }
 
             if (attempt.Outcome == DispatchAttemptOutcome.Accepted && !string.IsNullOrWhiteSpace(attempt.BackendJobId))
@@ -1415,22 +1417,23 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     if (receipt is not null)
                     {
                         await receipt.CommitAsync(ct);
+                        observation.PollCommitted = receipt.OwnsTransaction;
                     }
 
-                    observation.PollCommitted = observation.PollSource is not null;
-                    return ([], null);
+                    // On the final locked read the outer transaction still owns the write.
+                    return new([], null, RetainedCancellation: true);
                 }
 
                 if (ambiguousIdle &&
-                    await BackendControlCommandConsumerService.FindPendingAbortAsync(_db, attempt, ct) is not null)
+                    await BackendControlCommandConsumerService.HasAbortFenceAsync(_db, attempt, ct))
                 {
-                    return ([], null);
+                    return new([], null);
                 }
             }
 
             if (original is { } confirmed)
             {
-                return ([confirmed.Job], activeAttemptId);
+                return new([confirmed.Job], activeAttemptId);
             }
 
             List<PrintJob> jobs = await _db.PrintJobs
@@ -1441,18 +1444,18 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     job.Id == attempt.PrintJobId.Value &&
                     job.AssignedPrinterId == printerId)
                 .ToListAsync(ct);
-            return (jobs, activeAttemptId);
+            return new(jobs, activeAttemptId);
         }
 
         if (observation.DispatchAttemptId.HasValue ||
             string.IsNullOrWhiteSpace(observation.BackendIdentity))
         {
-            return ([], null);
+            return new([], null);
         }
 
         if (original is { } legacy)
         {
-            return ([legacy.Job], null);
+            return new([legacy.Job], null);
         }
 
         // Backward compatibility for external/pre-upgrade active rows without a lease:
@@ -1472,7 +1475,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.GcodeFile?.FileName,
                 job.Name,
                 job.ExternalJobId));
-        return (exactLegacy is null ? [] : [exactLegacy], null);
+        return new(exactLegacy is null ? [] : [exactLegacy], null);
     }
 
     private static bool MatchesAttemptIdentity(

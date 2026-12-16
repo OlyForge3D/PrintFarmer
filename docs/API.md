@@ -196,7 +196,9 @@ IDs require the same known print start, not a later run of the file.
 An endpoint edit during delivery or a recovery probe prevents Abort
 from releasing the original print, even if the edit is reverted. After a
 `start_in_progress` warning, proven cancellation of that same print
-honors Abort (Queued) rather than Cancel (Cancelled).
+honors Abort (Queued) rather than Cancel (Cancelled). If an endpoint
+edit supersedes Abort, only the original printer can resolve the uncertain
+Start, and the superseded request no longer counts as Abort intent.
 PrusaLink `STOPPED` allows that check but does not prove delivery.
 History synchronization preserves the requeued job even after receipt
 retention expires; a new run of the same file can still be imported.

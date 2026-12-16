@@ -3576,6 +3576,123 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData("completed", "provider-local", PrintJobStatus.Completed)]
+    [InlineData("failed", "provider-local", PrintJobStatus.Failed)]
+    [InlineData("cancelled", "provider-local", PrintJobStatus.Cancelled)]
+    [InlineData("absent", "provider-local", PrintJobStatus.Assigned)]
+    [InlineData("completed", null, PrintJobStatus.Completed)]
+    [InlineData("cancelled", null, PrintJobStatus.Cancelled)]
+    [InlineData("completed", null, PrintJobStatus.Completed, true)]
+    [Trait("Category", "DbHeavy")]
+    public async Task UnknownStart_SupersededAbort_RequiresClaimEndpointWithoutRevivingIntent(
+        string status, string? uid, PrintJobStatus recovered, bool registerDuringProbe = false)
+    {
+        (Fixture fixture, Guid attemptId) = await SeedUnknownReconciliationAttemptAsync(uid);
+        await using AppDbContext db = CreateContext();
+        QueueDispatchAttempt attempt = await db.QueueDispatchAttempts.AsNoTracking().SingleAsync();
+        Printer printer = await db.Printers.SingleAsync();
+        string originalUrl = printer.ServerUrl;
+        var history = new HistoryJob
+        {
+            JobId = "provider-local",
+            Filename = attempt.BackendFileName!,
+            Status = status,
+            StartTime = new DateTimeOffset(DateTime.SpecifyKind(attempt.ClaimedAtUtc, DateTimeKind.Utc)).AddMinutes(1).ToUnixTimeSeconds(),
+        };
+        var list = status == "absent" ? new HistoryListResponse { Count = 0, Jobs = [] }
+            : new HistoryListResponse { Count = 1, Jobs = [history] };
+        var result = HistoryListProbeResult.Authoritative(list);
+        var printers = CreateQuiescentHistoryProbe(fixture.PrinterId, history.JobId, result);
+        if (status != "absent")
+        {
+            printers.Setup(p => p.ProbeHistoryJobAsync(fixture.PrinterId, history.JobId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(HistoryJobProbeResult.Found(history));
+        }
+
+        var clock = new ManualTimeProvider();
+        printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                printer.ServerUrl = "http://replacement.invalid";
+                await db.SaveChangesAsync();
+                return BackendControlOutcome.Unknown("Lost response");
+            });
+        JobQueueController controller = CreateJobQueueController(
+            CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+            controls: CreateOperatorControls(fixture.PrinterId, printers.Object, clock));
+        async Task AbortAsync() =>
+            (await controller.AbortPrintAsync(fixture.JobId)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(503);
+        if (registerDuringProbe)
+        {
+            printers.Setup(p => p.ProbeHistoryListAsync(fixture.PrinterId, 100, null, It.IsAny<DateTime?>(), null, "desc",
+                It.IsAny<CancellationToken>())).Returns(async () =>
+            {
+                await AbortAsync();
+                return result;
+            });
+            await RunReconciliationAsync(printers.Object, clock);
+            printers.Setup(p => p.ProbeHistoryListAsync(fixture.PrinterId, 100, null, It.IsAny<DateTime?>(), null, "desc",
+                It.IsAny<CancellationToken>())).ReturnsAsync(result);
+        }
+        else
+        {
+            await AbortAsync();
+        }
+
+        await using ServiceProvider services = new ServiceCollection()
+            .AddDbContext<AppDbContext>(o => o.UseSqlite(_connectionString)).BuildServiceProvider();
+        using var retention = new QueueRetentionPruneService(services.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new QueueRetentionSettings()), NullLogger<QueueRetentionPruneService>.Instance, clock);
+        clock.Advance(TimeSpan.FromDays(15));
+        await retention.RunOnceAsync(default);
+        var receipts = db.QueueDispatchOutbox.AsNoTracking()
+            .Where(c => c.AttemptId == attemptId && c.EventType == BackendControlCommandConsumerService.ObservationEventType);
+        (await receipts.SingleAsync()).FailureCode.Should().Be("observation_superseded");
+
+        await RunReconciliationAsync(printers.Object, clock);
+        printers.Verify(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()),
+            registerDuringProbe ? Times.Once : Times.Never);
+        if (status != "absent")
+        {
+            printers.Setup(p => p.GetHistoryListAsync(fixture.PrinterId, It.IsAny<int?>(), 0, null, null, null, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(list);
+            await using AppDbContext sync = CreateContext();
+            await CreateManagementService(sync, printers.Object).SeedHistoryFromPrintersAsync();
+            printers.Verify(p => p.GetHistoryListAsync(fixture.PrinterId, It.IsAny<int?>(), 0, null, null, null, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        PrintJob job = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
+        job.Status.Should().Be(PrintJobStatus.Starting);
+        job.ExternalJobId.Should().BeNull();
+        job.CompletedCopies.Should().Be(0);
+        QueueDispatchAttempt held = await db.QueueDispatchAttempts.AsNoTracking().SingleAsync();
+        held.Outcome.Should().Be(DispatchAttemptOutcome.Unknown);
+        held.RequiresReconciliation.Should().BeTrue();
+        held.IsRetryable.Should().BeFalse();
+        held.BackendJobId.Should().Be(uid);
+        held.BackendFileIdentity.Should().Be(attempt.BackendFileIdentity);
+        PrinterDispatchState state = await db.PrinterDispatchStates.AsNoTracking().SingleAsync();
+        state.ActiveDispatchAttemptId.Should().Be(attemptId);
+        state.PhysicalControlCommandId.Should().Be(attemptId);
+
+        printer.ServerUrl = originalUrl;
+        await db.SaveChangesAsync();
+        await RunReconciliationAsync(printers.Object, clock);
+        job = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
+        job.Status.Should().Be(recovered);
+        job.CompletedCopies.Should().Be(recovered == PrintJobStatus.Completed ? 1 : 0);
+        (await db.QueueDispatchOutbox.AnyAsync(c => c.EventType == QueueLifecycleEventWriter.EventTypeJobAborted)).Should().BeFalse();
+        state = await db.PrinterDispatchStates.AsNoTracking().SingleAsync();
+        state.ActiveDispatchAttemptId.Should().BeNull();
+        state.PhysicalControlCommandId.Should().BeNull();
+        printers.Verify(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+        printers.Verify(p => p.UploadAndStartPrintAsync(fixture.PrinterId, It.IsAny<string>(), It.IsAny<Stream>(),
+            It.IsAny<IProgress<UploadAndPrintStage>?>(), It.IsAny<CancellationToken>()), Times.Never);
+        await retention.RunOnceAsync(default);
+        (await receipts.AnyAsync()).Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData("cancelled", false, null)]
     [InlineData("cancelled", true, null)]
     [InlineData("completed", true, null)]
@@ -10202,6 +10319,194 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     // =========================================================================
     // Terminal lifecycle events — outbox correctness
     // =========================================================================
+
+    [Theory]
+    [InlineData("first", false, true)]
+    [InlineData("late", false, true)]
+    [InlineData("first", true, true)]
+    [InlineData("late", true, true)]
+    [InlineData("first", true, false)]
+    [InlineData("late", true, false)]
+    [InlineData("port", false, false)]
+    [InlineData("paused-aba", false, false)]
+    [InlineData("printing-aba", false, false)]
+    [InlineData("first", false, false)]
+    [Trait("Category", "DbHeavy")]
+    public async Task TerminalEvent_PrusaStopped_OnlyConsumesCommittedSameSourceReceipt(
+        string scenario, bool rollback, bool invalidateDuringWrite)
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true, backend: PrinterBackend.PrusaLink);
+        Guid id = fixture.PrinterId;
+        Printer printer = await seed.Printers.SingleAsync();
+        printer.BackendPort = scenario == "port" ? 8888 : 80;
+        await seed.SaveChangesAsync();
+        DispatchClaimService claims = CreateClaim(seed, DispatchTestDoubles.OnlineIdleReader(id));
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, id, "operator-1", "Manual", fixture.AckKey, null, null));
+        (await claims.RecordBackendAcceptedAsync(claim.Attempt!.Id, "uid", "model.gcode")).Should().BeTrue();
+        var printers = new Mock<IPrintersService>(MockBehavior.Strict);
+        printers.Setup(p => p.ExecuteControlAsync(id, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Unknown("Lost response"));
+        JobQueueController controller = CreateJobQueueController(
+            CreateManagementService(seed), Mock.Of<IBedClearAcknowledgementService>(), seed,
+            controls: CreateOperatorControls(id, printers.Object, new ManualTimeProvider()));
+        async Task AbortAsync() =>
+            (await controller.AbortPrintAsync(fixture.JobId)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(503);
+        async Task<bool> RetainedAsync()
+        {
+            await using AppDbContext fresh = CreateContext();
+            QueueDispatchOutbox row = await fresh.QueueDispatchOutbox.SingleAsync(
+                c => c.EventType == BackendControlCommandConsumerService.ObservationEventType);
+            return BackendControlCommandConsumerService.ReadAbort(row.PayloadJson, claim.Attempt)!.CancellationObserved;
+        }
+
+        bool late = scenario == "late";
+        bool aba = scenario.EndsWith("-aba", StringComparison.Ordinal);
+        bool mismatch = aba || scenario == "port";
+        var interceptor = new CancellationReceiptInterceptor(late ? AbortAsync : null, rollback);
+        var client = new Mock<IPrusaLinkClient>();
+        var repository = new Mock<IPrintersRepository>();
+        repository.Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(id, It.IsAny<CancellationToken>()))
+            .Returns(async () => await seed.Printers.AsNoTracking().SingleOrDefaultAsync());
+        var unit = new Mock<IUnitOfWork>();
+        unit.Setup(u => u.Printers).Returns(repository.Object);
+        var completion = new Mock<IPrintJobCompletionService>();
+        var writer = new Mock<IPrinterStatusCacheWriter>();
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton(client.Object)
+            .AddSingleton(unit.Object)
+            .AddSingleton(completion.Object)
+            .AddSingleton(new ManagedSpoolProviderHelper(Mock.Of<Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache>(),
+                NullLogger<ManagedSpoolProviderHelper>.Instance))
+            .BuildServiceProvider();
+        using var poller = new PrusaLinkPollingService(CreateHubContext(), services.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<PrusaLinkPollingService>.Instance, writer.Object);
+        const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        void Invalidate() => poller.GetType().GetMethod("OnPrinterInvalidated", Flags)!.Invoke(poller, [id]);
+        var observations = new List<PrinterTerminalObservation>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        int rollbacks = 0;
+        completion.Setup(c => c.MarkCurrentJobAsFailedAsync(id, It.IsAny<string>(), It.IsAny<PrinterTerminalObservation>(),
+            It.IsAny<CancellationToken>())).Returns<Guid, string, PrinterTerminalObservation, CancellationToken>(
+            async (_, reason, observed, token) =>
+            {
+                observations.Add(observed);
+                await using AppDbContext db = CreateContext(interceptor);
+                try
+                {
+                    return await CreateCompletionService(db).MarkCurrentJobAsFailedAsync(id, reason, observed, token);
+                }
+                catch (InvalidOperationException ex) when (ex.Message == "marker commit rejected")
+                {
+                    rollbacks++;
+                    throw;
+                }
+                finally
+                {
+                    if (observations.Count == 1 && invalidateDuringWrite)
+                    {
+                        Invalidate();
+                        stop.Cancel();
+                    }
+                }
+            });
+        async Task TickAsync(string state, CancellationTokenSource end)
+        {
+            client.Setup(c => c.GetCompositeStatusAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), end.Token))
+                .Returns<string, PrinterCredential?, CancellationToken>((url, _, _) =>
+                {
+                    string actual = scenario == "port" && url == printer.BackendUrl ? "PRINTING" : state;
+                    return Task.FromResult(new PrusaCompositeStatus(true, actual, null,
+                        actual == "STOPPED" ? null : "model.gcode", null, null, null));
+                });
+            writer.Setup(w => w.UpdateStatus(It.IsAny<PrinterStatusDto>(), It.IsAny<long?>())).Callback(end.Cancel);
+            try
+            {
+                await (Task)poller.GetType().GetMethod("PollPrinterAsync", Flags)!.Invoke(poller, [id, end.Token])!;
+            }
+            catch (OperationCanceledException) when (end.IsCancellationRequested)
+            {
+            }
+        }
+
+        using var first = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await TickAsync(scenario == "printing-aba" ? "PRINTING" : "PAUSED", first);
+        if (aba)
+        {
+            long revision = printer.Revision;
+            string url = printer.ServerUrl;
+            printer.ServerUrl = "http://other.invalid";
+            await seed.SaveChangesAsync();
+            Invalidate();
+            printer.ServerUrl = url;
+            await seed.SaveChangesAsync();
+            Invalidate();
+            printer.Revision.Should().BeGreaterThan(revision);
+        }
+
+        if (!late)
+        {
+            await AbortAsync();
+        }
+
+        await TickAsync("STOPPED", stop);
+        bool retained = await RetainedAsync();
+        int beforeRetry = observations.Count;
+        bool? committed = observations.FirstOrDefault()?.PollCommitted;
+        using var next = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await TickAsync("STOPPED", next);
+        bool retried = await RetainedAsync();
+        printers.Verify(p => p.ExecuteControlAsync(id, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+        client.Verify(c => c.GetCompositeStatusAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
+        rollbacks.Should().Be(rollback ? 1 : 0);
+        (await seed.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
+        (await seed.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(claim.Attempt.Id);
+        if (mismatch)
+        {
+            observations.Should().BeEmpty();
+            retained.Should().BeFalse();
+            retried.Should().BeFalse();
+            return;
+        }
+
+        beforeRetry.Should().Be(1);
+        committed.Should().Be(!rollback);
+        retained.Should().Be(!rollback);
+        observations.Should().HaveCount(rollback ? 2 : 1);
+        observations.Last().PollCommitted.Should().BeTrue();
+        retried.Should().BeTrue();
+    }
+
+    private sealed class CancellationReceiptInterceptor(Func<Task>? abort, bool reject) : DbTransactionInterceptor
+    {
+        private int _started;
+        private int _committing;
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            // Insert the receipt between the initial STOPPED read and final locked revalidation.
+            if (++_started == 2 && abort is not null)
+            {
+                await abort();
+            }
+
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            if (++_committing == 1 && reject)
+            {
+                throw new InvalidOperationException("marker commit rejected");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
 
     [Theory]
     [InlineData(true)]

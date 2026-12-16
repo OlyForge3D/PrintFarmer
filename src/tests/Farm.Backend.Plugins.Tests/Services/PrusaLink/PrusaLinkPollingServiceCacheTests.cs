@@ -1,5 +1,6 @@
 ﻿using System.Reflection;
 using Farm.Backend.Plugin.PrusaLink;
+using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.UnitOfWork;
@@ -198,7 +199,7 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
     public async Task PollPrinterAsync_InvalidationAfterStatus_DiscardsStalePublicationAndPreservesTransition(string boundary)
     {
         Guid id = Guid.NewGuid();
-        var printer = new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", Backend = (int)PrinterBackend.PrusaLink };
+        var printer = new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", BackendPort = 80, Backend = (int)PrinterBackend.PrusaLink };
         SeedCachedPrinter(id, printer);
         _printersRepository.Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
         await RunOneTickAsync(id, IdleStatus() with { State = "PAUSED", JobName = "original.gcode" });
@@ -232,6 +233,72 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         _completion.Verify(c => c.MarkCurrentJobAsFailedAsync(id, It.IsAny<string>(),
             It.Is<PrinterTerminalObservation>(o => o.BackendIdentity == "original.gcode"), It.IsAny<CancellationToken>()), Times.Once);
         _client.Verify(c => c.SendCoreAsync("printerupdated", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("PAUSED")]
+    [InlineData("PRINTING")]
+    public async Task PollPrinterAsync_RestoredRevision_RequiresNewSourceBaseline(string initial)
+    {
+        Guid id = Guid.NewGuid();
+        var printer = new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", BackendPort = 80, Backend = (int)PrinterBackend.PrusaLink };
+        SeedCachedPrinter(id, printer);
+        _printersRepository.Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
+        await RunOneTickAsync(id, IdleStatus() with { State = initial, JobName = "old.gcode" });
+        printer.ServerUrl = "http://b.invalid";
+        printer.Revision++;
+        _onPrinterInvalidated.Invoke(_service, [id]);
+        printer.ServerUrl = "http://a.invalid";
+        printer.Revision++;
+        _onPrinterInvalidated.Invoke(_service, [id]);
+        await RunOneTickAsync(id, IdleStatus() with { State = "ERROR" });
+        _completion.VerifyNoOtherCalls();
+        await RunOneTickAsync(id, IdleStatus() with { State = "PAUSED", JobName = "new.gcode" });
+        await RunOneTickAsync(id, IdleStatus() with { State = "ERROR" });
+        _completion.Verify(c => c.MarkCurrentJobAsFailedAsync(id, It.IsAny<string>(),
+            It.Is<PrinterTerminalObservation>(o => o.BackendIdentity == "new.gcode"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task PollPrinterAsync_NonDefaultPort_UsesConfiguredBackendForStatusAndInfo()
+    {
+        Guid id = Guid.NewGuid();
+        var printer = new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", BackendPort = 8888, Backend = (int)PrinterBackend.PrusaLink };
+        SeedCachedPrinter(id, printer);
+        await RunOneTickAsync(id, IdleStatus());
+        _prusaLinkClient.Verify(c => c.GetCompositeStatusAsync("http://a.invalid:8888", null, It.IsAny<CancellationToken>()), Times.Once);
+        _prusaLinkClient.Verify(c => c.GetPrinterInformationAsync("http://a.invalid:8888", null, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task PollPrinterAsync_InvalidatedDuringSend_PublishesCorrectiveFrame()
+    {
+        Guid id = Guid.NewGuid();
+        var printer = new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", BackendPort = 80, Backend = (int)PrinterBackend.PrusaLink };
+        SeedCachedPrinter(id, printer);
+        _printersRepository.Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
+        var offline = IdleStatus() with { State = null, IsOnline = false };
+        await RunOneTickAsync(id, offline);
+        var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _client.Setup(c => c.SendCoreAsync("printerupdated", It.IsAny<object?[]>(), It.IsAny<CancellationToken>())).Returns(sending.Task);
+        Task online = RunOneTickAsync(id, IdleStatus());
+        try
+        {
+            _client.Verify(c => c.SendCoreAsync("printerupdated", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+            _onPrinterInvalidated.Invoke(_service, [id]);
+        }
+        finally
+        {
+            sending.SetResult();
+            await online;
+        }
+
+        await RunOneTickAsync(id, offline);
+        await RunOneTickAsync(id, offline);
+        _cache.Verify(c => c.UpdateStatus(It.Is<PrinterStatusDto>(s => s.Id == id && !s.IsOnline), It.IsAny<long?>()), Times.Exactly(3));
+        _client.Invocations.Where(i => i.Arguments[0] as string == "printerupdated")
+            .Select(i => Assert.IsType<PrinterStatusUpdate>(Assert.IsType<object[]>(i.Arguments[1]).Single()).IsOnline)
+            .Should().Equal(false, true, false);
     }
 
     [Theory]

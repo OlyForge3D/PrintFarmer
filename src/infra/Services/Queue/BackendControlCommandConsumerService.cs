@@ -31,6 +31,8 @@ public sealed class BackendControlCommandConsumerService(
     // Receipts can only be observed. They cannot be picked up by the hardware sender.
     public const string ObservationEventType = "PrintFarmer.Queue.OperatorControlObservation.v1";
 
+    internal const string SupersededObservation = "observation_superseded";
+
     // Every observation insert already takes this lock during sequence allocation,
     // before saving dispatch state. Join that order without allocating a sequence.
     internal static async Task LockObservationWritesAsync(AppDbContext db, CancellationToken ct)
@@ -65,8 +67,10 @@ public sealed class BackendControlCommandConsumerService(
             where attempt.PrinterId == printerId
             where receipt.EventType == ObservationEventType && receipt.PrinterId == printerId
                 && receipt.AggregateId == attempt.PrintJobId
+            let uncertainStart = attempt.Outcome == DispatchAttemptOutcome.Unknown || attempt.Outcome == DispatchAttemptOutcome.InProgress
             where receipt.Status == QueueOutboxEventStatus.Processing ||
-                receipt.FailureCode == "manual_control_reconciliation_required"
+                receipt.FailureCode == "manual_control_reconciliation_required" ||
+                (uncertainStart && receipt.FailureCode == SupersededObservation)
             where db.PrinterDispatchStates.Any(s => s.PrinterId == printerId &&
                 s.ActiveDispatchAttemptId == attempt.Id && s.ActiveJobId == attempt.PrintJobId)
             select new
@@ -142,11 +146,11 @@ public sealed class BackendControlCommandConsumerService(
         }
     }
 
-    internal static async Task<QueueDispatchOutbox?> FindPendingAbortAsync(
+    internal static async Task<bool> HasAbortFenceAsync(
         AppDbContext db, QueueDispatchAttempt attempt, CancellationToken ct)
     {
         var observations = await LoadObservationsAsync(db, attempt, forCallback: false, ct);
-        return observations.FirstOrDefault(o => ReadAbort(o.PayloadJson, attempt) is not null);
+        return observations.Any(o => ReadAbort(o.PayloadJson, attempt) is not null);
     }
 
     internal static bool CanSupplyTerminalIntent(QueueDispatchOutbox command) =>
@@ -166,9 +170,15 @@ public sealed class BackendControlCommandConsumerService(
         var observations = db.QueueDispatchOutbox.AsNoTracking()
             .Where(c => c.EventType == ObservationEventType && c.PrinterId == attempt.PrinterId &&
                 c.AggregateId == attempt.PrintJobId && c.AttemptId == attempt.Id);
+
+        // Supersession retires the intent, not the source of an uncertain Start.
+        // Never allow a retired observation to receive callbacks or supply a requeue.
+        bool uncertainStart = attempt.Outcome is DispatchAttemptOutcome.Unknown or DispatchAttemptOutcome.InProgress;
         var eligible = forCallback
             ? observations.Where(c => c.Status == QueueOutboxEventStatus.Processing && c.FailureCode != "abort_rejected_cancelled")
-            : observations.Where(c => c.Status == QueueOutboxEventStatus.Processing || c.FailureCode == "manual_control_reconciliation_required");
+            : observations.Where(c => c.Status == QueueOutboxEventStatus.Processing ||
+                c.FailureCode == "manual_control_reconciliation_required" ||
+                (uncertainStart && c.FailureCode == SupersededObservation));
         return eligible.OrderByDescending(c => c.Sequence).ToListAsync(ct);
     }
 
@@ -1456,7 +1466,7 @@ public sealed class BackendControlCommandConsumerService(
     internal static void SupersedeObservation(QueueDispatchOutbox observation, DateTime now)
     {
         observation.Status = QueueOutboxEventStatus.DeadLettered;
-        observation.FailureCode = "observation_superseded";
+        observation.FailureCode = SupersededObservation;
         observation.LastError = "The dispatch attempt is no longer active; observation ended.";
         observation.CompletedAtUtc = now;
         observation.RetryAfterUtc = null;

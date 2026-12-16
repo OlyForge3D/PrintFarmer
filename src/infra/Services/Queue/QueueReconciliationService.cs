@@ -340,10 +340,10 @@ public sealed class QueueReconciliationService(
         // identities are local to the endpoint, including UIDs learned from a list.
         ControlPrinterSnapshot? probe = attempt.PrintJobId.HasValue
             ? await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct) : null;
-        bool pendingAbort = attempt.PrintJobId.HasValue &&
-            await BackendControlCommandConsumerService.FindPendingAbortAsync(db, attempt, ct) is not null;
+        bool abortFence = attempt.PrintJobId.HasValue &&
+            await BackendControlCommandConsumerService.HasAbortFenceAsync(db, attempt, ct);
         bool matchesClaim = probe?.MatchesClaim(attempt) == true;
-        (BackendReconciliationOutcome outcome, double? historyStart) = pendingAbort && !matchesClaim
+        (BackendReconciliationOutcome outcome, double? historyStart) = abortFence && !matchesClaim
             ? (BackendReconciliationOutcome.BackendIndeterminate, null)
             : await QueryBackendOutcomeAsync(printersSvc, attempt, ct);
         if (unresolvedStartMayReconcile && activeState.PhysicalControlRequiresReconciliation &&
@@ -363,11 +363,10 @@ public sealed class QueueReconciliationService(
             // An Abort can register during the probe. Check the full revision again
             // under the printer lock, even for completion, failure and active results.
             bool changed = !matchesClaim || probe != await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct);
-            if (changed && (pendingAbort ||
-                await BackendControlCommandConsumerService.FindPendingAbortAsync(db, attempt, ct) is not null))
+            if (changed && (abortFence || await BackendControlCommandConsumerService.HasAbortFenceAsync(db, attempt, ct)))
             {
                 logger.LogWarning(
-                    "[Reconciliation] Endpoint changed for attempt {AttemptId} with pending Abort; discarding provider evidence",
+                    "[Reconciliation] Endpoint changed for attempt {AttemptId} with an Abort observation; discarding provider evidence",
                     attempt.Id);
                 attempt.BackendJobId = db.Entry(attempt).Property(a => a.BackendJobId).OriginalValue;
                 attempt.BackendFileIdentity = db.Entry(attempt).Property(a => a.BackendFileIdentity).OriginalValue;
