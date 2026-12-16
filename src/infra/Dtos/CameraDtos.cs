@@ -335,6 +335,12 @@ public class UpdateCameraDto
     public List<Guid>? PrinterIds { get; set; }
 
     /// <summary>
+    /// Explicitly selects the representative printer from <see cref="PrinterIds"/>.
+    /// Omit to preserve the representative implied by the submitted links and concurrent changes.
+    /// </summary>
+    public Guid? RepresentativePrinterId { get; set; }
+
+    /// <summary>
     /// When true, the camera becomes the primary camera of every newly linked printer.
     /// </summary>
     public bool? IsPrimary { get; set; }

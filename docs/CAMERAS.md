@@ -62,6 +62,11 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   printer or making the camera primary preserves concurrent insertions
   and the representative printer unless you explicitly change the order.
   Echoing the old `printerId` won't restore a removed link.
+  An update may include `representativePrinterId` alongside `printerIds` to
+  explicitly select the representative printer; it must be in that submitted
+  link set. Omit it to preserve the representative implied by the submitted
+  order and concurrent changes. This is separate from `isPrimary`, which
+  controls whether the camera becomes primary on linked printers.
   If saving fails after a registration attempt, even when the relay's
   response was lost, PrintFarmer tries to restore the previous source
   before the next edit and logs unconfirmed rollbacks.

@@ -28,6 +28,8 @@ interface EditCameraFormData {
   isEnabled: boolean;
   /** Linked printers; the primary printer is always first. */
   printerIds: string[];
+  /** Set only when the user explicitly changes the representative printer. */
+  representativePrinterId: string | null;
   /** Explicit location, only used when the camera is not linked to exactly one printer. */
   locationId: string;
 }
@@ -40,6 +42,7 @@ const emptyFormData: EditCameraFormData = {
   sortOrder: 0,
   isEnabled: true,
   printerIds: [],
+  representativePrinterId: null,
   locationId: '',
 };
 
@@ -187,6 +190,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
       sortOrder: camera.sortOrder,
       isEnabled: camera.isEnabled,
       printerIds: getInitialPrinterIds(camera),
+      representativePrinterId: null,
       locationId: getInitialLocationId(camera),
     });
     setValidationErrors({});
@@ -209,8 +213,8 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     if (!camera || !config) return false;
 
     return (
-      formData.name !== camera.name ||
-      formData.description !== (camera.description ?? '') ||
+      formData.name.trim() !== camera.name ||
+      formData.description.trim() !== (camera.description ?? '') ||
       formData.streamUrl.trim() !== (config.streamUrl ?? '') ||
       formData.snapshotUrl.trim() !== (config.snapshotUrl ?? '') ||
       formData.sortOrder !== camera.sortOrder ||
@@ -271,10 +275,15 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
         ? [...formData.printerIds.filter((id) => id !== printerId), printerId]
         : formData.printerIds.filter((id) => id !== printerId),
     );
+    if (!checked && formData.representativePrinterId === printerId) {
+      setField('representativePrinterId', null);
+    }
   };
 
   const setPrimaryPrinter = (printerId: string) => {
     setField('printerIds', [printerId, ...formData.printerIds.filter((id) => id !== printerId)]);
+    const initialRepresentative = camera ? getInitialPrinterIds(camera)[0] : undefined;
+    setField('representativePrinterId', printerId === initialRepresentative ? null : printerId);
   };
 
   const validateForm = (): boolean => {
@@ -301,12 +310,15 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     if (!camera || !config || configError || !validateForm()) return;
 
     const request: UpdateCameraDto = {};
-    if (formData.name !== camera.name) request.name = formData.name.trim();
-    if (formData.description !== (camera.description ?? '')) request.description = formData.description.trim();
+    if (formData.name.trim() !== camera.name) request.name = formData.name.trim();
+    if (formData.description.trim() !== (camera.description ?? '')) request.description = formData.description.trim();
     if (formData.sortOrder !== camera.sortOrder) request.sortOrder = formData.sortOrder;
     if (formData.isEnabled !== camera.isEnabled) request.isEnabled = formData.isEnabled;
-    if (!sameIds(formData.printerIds, getInitialPrinterIds(camera))) {
+    if (!sameIds(formData.printerIds, getInitialPrinterIds(camera)) || formData.representativePrinterId !== null) {
       request.printerIds = formData.printerIds;
+    }
+    if (formData.representativePrinterId !== null) {
+      request.representativePrinterId = formData.representativePrinterId;
     }
     if (!derivedLocation && formData.locationId !== getInitialLocationId(camera)) {
       if (formData.locationId) {

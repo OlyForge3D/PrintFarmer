@@ -321,6 +321,29 @@ describe('EditCameraModal configuration', () => {
     ));
   });
 
+  it.each([
+    ['name', /Camera Name/, camera.name],
+    ['description', 'Description', 'Existing description'],
+  ] as const)('does not enable saving for whitespace-only %s changes', async (_field, label, value) => {
+    await loadModal({ ...camera, description: 'Existing description' });
+    fireEvent.change(screen.getByLabelText(label), { target: { value: ` ${value} ` } });
+
+    expect(screen.getByRole('button', { name: 'Save Camera' })).toBeDisabled();
+    expect(service.updateCamera).not.toHaveBeenCalled();
+  });
+
+  it('omits normalized no-op text when another field changes', async () => {
+    await loadModal({ ...camera, description: 'Existing description' });
+    fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: ` ${camera.name} ` } });
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: ' Existing description ' } });
+    fireEvent.change(screen.getByLabelText('Sort Order'), { target: { value: String(camera.sortOrder + 1) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(camera.id, {
+      sortOrder: camera.sortOrder + 1,
+    }));
+  });
+
   it('blocks editing and saving while configuration loads, never using display proxy URLs', () => {
     service.getCameraConfig.mockReturnValue(new Promise(() => {}));
     renderModal();
@@ -510,6 +533,19 @@ describe('EditCameraModal printer links and location', () => {
     await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
     const request = service.updateCamera.mock.calls[0][1];
     expect(request).toEqual({ name: 'Renamed' });
+  });
+
+  it('sends explicit representative intent when the selected printer is kept and the old one is removed', async () => {
+    await loadModal(multiPrinterCamera);
+    fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p1' } });
+    fireEvent.click(screen.getByLabelText('Bambu'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
+    expect(service.updateCamera.mock.calls[0][1]).toMatchObject({
+      printerIds: ['p1'],
+      representativePrinterId: 'p1',
+    });
   });
 
   it('omits the untouched name without dropping it from the success message', async () => {

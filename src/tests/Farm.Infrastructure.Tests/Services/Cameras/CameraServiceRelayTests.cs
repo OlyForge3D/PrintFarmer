@@ -715,6 +715,69 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             .Should().Equal(current);
     }
 
+    [Fact]
+    public async Task UpdateAsync_PrependAfterConcurrentInsertion_KeepsInsertionAfterItsSurvivingPredecessor()
+    {
+        Printer first = await AddPrinterAsync("prusa");
+        Printer second = await AddPrinterAsync("voron");
+        Printer concurrent = await AddPrinterAsync("bambu");
+        Printer prepended = await AddPrinterAsync("snapmaker");
+        Camera camera = await AddCameraAsync(RtspUrl, first, second);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [first.Id, concurrent.Id, second.Id] }, CancellationToken.None);
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [prepended.Id, first.Id, second.Id] }, CancellationToken.None);
+
+        saved!.PrinterIds.Should().Equal(prepended.Id, first.Id, concurrent.Id, second.Id);
+        (await _db.Set<CameraPrinter>().AsNoTracking().OrderBy(l => l.SortOrder).Select(l => l.PrinterId).ToListAsync())
+            .Should().Equal(prepended.Id, first.Id, concurrent.Id, second.Id);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_PreservesRestrictedSortOrderAndRepresentative()
+    {
+        Printer first = await AddPrinterAsync("prusa");
+        Printer second = await AddPrinterAsync("voron");
+        Printer restricted = await AddPrinterAsync("bambu");
+        Camera camera = await AddCameraAsync(RtspUrl, first, second);
+        camera.LinkToPrinter(restricted.Id, isPrimary: true, sortOrder: 0);
+        camera.PrinterLinks.Single(link => link.PrinterId == first.Id).SortOrder = 1;
+        camera.PrinterLinks.Single(link => link.PrinterId == second.Id).SortOrder = 2;
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto
+            {
+                PrinterIds = [second.Id, first.Id],
+                RepresentativePrinterId = second.Id
+            },
+            [],
+            CancellationToken.None,
+            (_, _) => Task.FromResult<IReadOnlyCollection<Guid>?>([restricted.Id]));
+
+        saved!.PrinterId.Should().Be(restricted.Id);
+        (await _db.Set<CameraPrinter>().AsNoTracking().SingleAsync(link => link.PrinterId == restricted.Id))
+            .SortOrder.Should().Be(0);
+        (await _db.Set<CameraPrinter>().AsNoTracking().OrderBy(link => link.SortOrder)
+            .Select(link => link.PrinterId).ToListAsync()).Should().Equal(restricted.Id, second.Id, first.Id);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_RejectsRepresentativeOutsideSubmittedPrinterSet()
+    {
+        Printer printer = await AddPrinterAsync("prusa");
+        Camera camera = await AddCameraAsync(RtspUrl, printer);
+
+        Func<Task> act = () => CreateSut().UpdateAsync(camera.Id,
+            new UpdateCameraDto { RepresentativePrinterId = printer.Id }, [], CancellationToken.None);
+
+        await act.Should().ThrowAsync<ArgumentException>()
+            .WithMessage("*Representative printer must be included in PrinterIds*");
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

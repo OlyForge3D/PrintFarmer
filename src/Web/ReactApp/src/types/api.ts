@@ -3577,8 +3577,10 @@ export interface UpdateCameraDto {
   sortOrder?: number;
   location?: string;
   printerId?: string | null;
-  /** Linked printers; the first entry becomes primary unless isPrimary=false. Replaces the link set on update. */
+  /** Replaces the camera's printer links; the first entry is representative unless explicitly selected otherwise. */
   printerIds?: string[];
+  /** Explicit representative selection; must be included in printerIds. Omit to preserve current/concurrent intent. */
+  representativePrinterId?: string;
   isPrimary?: boolean;
   /** Ignored (and cleared) when exactly one printer is linked. */
   locationId?: string | null;
