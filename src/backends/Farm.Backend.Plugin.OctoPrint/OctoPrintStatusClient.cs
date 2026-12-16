@@ -48,12 +48,12 @@ public class OctoPrintStatusClient : IPrinterStatusClient, IManagedSpoolProvider
 
             // Retrieve both printer state and job status - now returns typed objects
             OctoPrintPrinterState? printerState = await breaker.ExecuteAsync(
-                async ct => await _client.GetPrinterStateAsync(printer.BackendUrl, printer.Credential),
+                token => _client.GetPrinterStateAsync(printer.BackendUrl, printer.Credential, token),
                 ct);
 
             DateTime temperatureObservedAtUtc = DateTime.UtcNow;
             OctoPrintJobStatus? jobStatus = await breaker.ExecuteAsync(
-                async ct => await _client.GetJobStatusAsync(printer.BackendUrl, printer.Credential),
+                token => _client.GetJobStatusAsync(printer.BackendUrl, printer.Credential, token),
                 ct);
 
             // Create status DTO from typed objects

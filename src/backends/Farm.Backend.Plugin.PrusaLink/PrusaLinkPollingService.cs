@@ -6,10 +6,12 @@ using Farm.Infrastructure.Services.Mutations;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.Spoolman;
+using Farm.Infrastructure.Settings;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Farm.Backend.Plugin.PrusaLink;
 
@@ -24,8 +26,10 @@ public sealed class PrusaLinkPollingService(
     IPrinterStatusCacheWriter statusCacheWriter,
     IFilamentCoverageBroadcaster? coverageBroadcaster = null,
     IMutationWatermarkReader? watermarkReader = null,
-    IPrinterCacheInvalidator? printerCacheInvalidator = null) : IHostedService, IDisposable
+    IPrinterCacheInvalidator? printerCacheInvalidator = null,
+    IOptions<BackendTimeoutSettings>? timeouts = null) : IHostedService, IDisposable
 {
+    private readonly TimeSpan _statusPollTimeout = (timeouts?.Value ?? new BackendTimeoutSettings()).StatusPollTimeout;
     private readonly ILogger<PrusaLinkPollingService> _logger = logger;
     private readonly IServiceScopeFactory _scopeFactory = scopeFactory;
     private readonly IHubContext<PrinterHub> _hub = hub;
@@ -359,10 +363,19 @@ public sealed class PrusaLinkPollingService(
                     long? originWatermark = await OriginWatermark
                         .CaptureAsync(watermarkReader, _logger, "PrusaLink status", ct)
                         .ConfigureAwait(false);
-                    PrusaCompositeStatus status = await prusaLinkClient.GetCompositeStatusAsync(
-                        printer.ServerUrl,
-                        printer.Credential,
-                        ct);
+
+                    // Start the optional read deadline with the composite, not after it. Its expiry
+                    // must not turn a successful status into an outage or cancel a database write.
+                    using var optionalReads = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    optionalReads.CancelAfter(_statusPollTimeout);
+
+                    // Read the assigned spool while the budget is live: an already-cancelled
+                    // cache lookup would discard even an unexpired entry on a stalled poll.
+                    var statusTask = ReadStatusAndSyncInfoAsync(prusaLinkClient, printer, state, optionalReads.Token, ct);
+                    var spoolTask = spoolProvider.GetManagedSpoolInfoAsync(printer, optionalReads.Token);
+                    await Task.WhenAll(statusTask, spoolTask);
+                    PrusaCompositeStatus status = await statusTask;
+                    PrinterSpoolInfoDto? spoolInfo = await spoolTask;
 
                     _logger.LogDebug("PrusaLink {PrinterId}: Got status - Online={StatusIsOnline}, State={StatusState}, Progress={StatusProgress}, JobName={StatusJobName}", printerId, status.IsOnline, status.State, status.Progress, status.JobName);
 
@@ -391,12 +404,6 @@ public sealed class PrusaLinkPollingService(
                     state.LastKnownJobName = status.JobName;
                     state.ConsecutiveFailures = 0;
 
-                    // One-time sync of PrusaLink printer info (NozzleDiameter, HasMmu) to the entity
-                    if (!state.HasSyncedPrinterInfo)
-                    {
-                        state.HasSyncedPrinterInfo = await SyncPrinterInfoAsync(printer, ct);
-                    }
-
                     // Check for print completion/failure transitions
                     if (stateChanged && previousState != null)
                     {
@@ -407,9 +414,6 @@ public sealed class PrusaLinkPollingService(
                             previousJobName,
                             ct);
                     }
-
-                    // Resolve spool info from DB assignment
-                    PrinterSpoolInfoDto? spoolInfo = await spoolProvider.GetManagedSpoolInfoAsync(printer, ct);
 
                     // Update cache before broadcasting to clients
                     var cacheUpdate = new PrinterStatusDto(
@@ -489,6 +493,10 @@ public sealed class PrusaLinkPollingService(
                         .ConfigureAwait(false);
 
                     state.LastPollTime = DateTime.UtcNow;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -643,17 +651,34 @@ public sealed class PrusaLinkPollingService(
         }
     }
 
+    private async Task<PrusaCompositeStatus> ReadStatusAndSyncInfoAsync(
+        IPrusaLinkClient client,
+        Printer printer,
+        PrinterPollingState state,
+        CancellationToken readToken,
+        CancellationToken ct)
+    {
+        PrusaCompositeStatus status = await client.GetCompositeStatusAsync(printer.ServerUrl, printer.Credential, ct);
+        if (status.IsOnline && !state.HasSyncedPrinterInfo && !readToken.IsCancellationRequested)
+        {
+            state.HasSyncedPrinterInfo = await SyncPrinterInfoAsync(printer, readToken, ct);
+        }
+
+        return status;
+    }
+
     /// <summary>
     /// Fetches PrusaLink printer info and syncs NozzleDiameter and HasMmu to the Printer entity.
     /// </summary>
-    private async Task<bool> SyncPrinterInfoAsync(Printer printer, CancellationToken ct)
+    private async Task<bool> SyncPrinterInfoAsync(Printer printer, CancellationToken readToken, CancellationToken ct)
     {
         try
         {
             using IServiceScope scope = _scopeFactory.CreateScope();
             IPrusaLinkClient prusaLinkClient = scope.ServiceProvider.GetRequiredService<IPrusaLinkClient>();
 
-            PrinterInformation? info = await prusaLinkClient.GetPrinterInformationAsync(printer.ServerUrl, printer.Credential, ct);
+            PrinterInformation? info = await prusaLinkClient.GetPrinterInformationAsync(printer.ServerUrl, printer.Credential, readToken);
+            readToken.ThrowIfCancellationRequested();
             if (info is null)
             {
                 return false;
@@ -690,6 +715,15 @@ public sealed class PrusaLinkPollingService(
             }
 
             return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (readToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("PrusaLink printer info exceeded the poll budget for {PrinterId}; retrying on the next poll", printer.Id);
+            return false;
         }
         catch (Exception ex)
         {

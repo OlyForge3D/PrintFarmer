@@ -3,12 +3,16 @@ using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.AutoDispatch;
+using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
+using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Tests.Dispatch;
 using Farm.Modules.PrintQueue.Controllers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -190,6 +194,77 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
         (await verify.QueueDispatchOutbox.AnyAsync(row => row.Status == QueueOutboxEventStatus.Pending &&
             (row.EventType == BedClearAcknowledgementService.BackendStartCommandEventType ||
              row.EventType == BackendControlCommandConsumerService.EventType))).Should().BeFalse();
+    }
+
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RecoverAsync_SameCompleteEpoch_OtherJobNeedsNewClearanceForStatusAndClaim(bool finishedCopy)
+    {
+        RecoveryFixture fixture = await SeedIndeterminateClaimAsync(senderSettled: true, copies: 2);
+        await using AppDbContext db = CreateContext();
+        db.BedClearEvaluations.Add(new BedClearEvaluation
+        {
+            Id = Guid.NewGuid(),
+            PrinterId = fixture.PrinterId,
+            SourceAcknowledgementId = Guid.NewGuid(),
+            AcknowledgedAtUtc = Now.AddMinutes(-35).UtcDateTime,
+            AcknowledgedBySubject = "operator-1",
+            ConfirmsPrinterBedClear = true,
+        });
+        await db.SaveChangesAsync();
+        DispatchRecoveryResult recovery = await RecoverAsync(CreateRecoveryService(db), fixture, "release", new DispatchRecoveryRequest
+        {
+            DispatchAttemptId = fixture.AttemptId,
+            ClaimRevision = fixture.AttemptRevision,
+            PhysicalCheckConfirmed = true,
+            CompletedPrintConfirmed = finishedCopy,
+        });
+        recovery.StatusCode.Should().Be(StatusCodes.Status200OK);
+
+        var other = new PrintJob
+        {
+            Id = Guid.NewGuid(),
+            AssignedPrinterId = fixture.PrinterId,
+            QueuePosition = 2,
+            Status = PrintJobStatus.Queued,
+            GcodeFile = new GcodeFile
+            {
+                Id = Guid.NewGuid(),
+                Name = "other.gcode",
+                FileName = "other.gcode",
+                FilePath = "/gcode",
+                FileHash = new string('a', 64),
+            },
+        };
+        db.PrintJobs.Add(other);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var clock = new FixedTimeProvider(Now.AddSeconds(1));
+        DateTime now = clock.GetUtcNow().UtcDateTime;
+        var reader = new Mock<IPrinterStatusSnapshotReader>();
+        reader.Setup(r => r.GetStatusSnapshot(fixture.PrinterId)).Returns(new PrinterStatusSnapshot(
+            new PrinterStatusDto(fixture.PrinterId, true, "Complete"), now, now, "test", now.AddHours(-1)));
+        var hub = new Mock<IHubContext<PrinterHub>> { DefaultValue = DefaultValue.Mock };
+        var service = new AutoDispatchService(
+            db, hub.Object, NullLogger<AutoDispatchService>.Instance, timeProvider: clock, statusReader: reader.Object);
+        var claims = new DispatchClaimService(
+            db, reader.Object, new DbOutboxSequenceAllocator(), NullLogger<DispatchClaimService>.Instance,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(), timeProvider: clock);
+        var request = new DispatchClaimRequest(other.Id, fixture.PrinterId, "operator-1", "Manual", null, null, null);
+
+        (await service.GetStatusAsync(fixture.PrinterId)).State.Should().Be(nameof(AutoDispatchState.PendingReady));
+        (await service.GetPrinterBedClearStatusAsync(fixture.PrinterId)).Confirmed.Should().BeFalse();
+        (await claims.AcquireClaimAsync(request)).ErrorCode.Should().Be("printer_busy_telemetry");
+        (await db.QueueDispatchAttempts.AnyAsync(a => a.PrintJobId == other.Id)).Should().BeFalse();
+
+        await service.MarkPrinterBedClearAsync(fixture.PrinterId, "operator-1");
+        (await service.GetStatusAsync(fixture.PrinterId)).State.Should().Be(nameof(AutoDispatchState.None));
+        (await service.GetPrinterBedClearStatusAsync(fixture.PrinterId)).Confirmed.Should().BeTrue();
+        (await claims.AcquireClaimAsync(request)).Success.Should().BeTrue();
+        (await db.QueueDispatchAttempts.CountAsync(a => a.PrintJobId == other.Id)).Should().Be(1);
     }
 
     [Fact]

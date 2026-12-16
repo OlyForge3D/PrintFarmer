@@ -1,5 +1,6 @@
 ﻿using Farm.Backend.Plugin.Core;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -82,7 +83,7 @@ public class PrusaLinkBackendPlugin : IExtendedBackendPlugin
             HttpClient httpClient =
                 httpClientFactory.CreateClient("VettedEgress");
             var timeouts = provider
-                .GetRequiredService<IOptions<Farm.Infrastructure.Settings.BackendTimeoutSettings>>()
+                .GetRequiredService<IOptions<BackendTimeoutSettings>>()
                 .Value;
             httpClient.Timeout = timeouts.HttpClientTimeoutCeiling;
             ILogger<PrusaLinkApiClient> logger =
@@ -106,7 +107,8 @@ public class PrusaLinkBackendPlugin : IExtendedBackendPlugin
                 provider.GetRequiredService<IPrusaLinkApiClient>();
             ILogger<PrusaLinkClient> logger =
                 provider.GetRequiredService<ILogger<PrusaLinkClient>>();
-            return new PrusaLinkClient(apiClient, logger);
+            var timeouts = provider.GetRequiredService<IOptions<BackendTimeoutSettings>>().Value;
+            return new PrusaLinkClient(apiClient, logger, timeouts);
         });
 
         // NOTE: Status clients are NOT registered in DI container. They are instantiated
