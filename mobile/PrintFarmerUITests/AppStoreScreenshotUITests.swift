@@ -1072,10 +1072,33 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             theme: "dark", contentSize: size, restoreFarmPosition: false,
             additionalArguments: idle ? ["--uitesting-issue3259-control-idle"] : []
         )
-        let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
+        let cardID = "farm-card-10000000-0001-0000-0000-000000000001"
+        let card = app.buttons[cardID]
+        let scan = app.buttons["navigation.scan"]
+        try require(scan)
         let printerList = app.scrollViews["farm.printerList"]
-        let list = printerList.exists ? printerList : app.scrollViews["farm.root"]
-        for _ in 0..<12 where !card.isHittable { list.swipeUp() }
+        // On iPad the inherited farm.root ID also labels the horizontal filter scroll.
+        let list = printerList.exists
+            ? printerList
+            : app.scrollViews.matching(identifier: "farm.root")
+                .containing(.button, identifier: cardID)
+                .firstMatch
+        // Hittability ignores the opaque Scan footer, which starts 8 pt above its only accessible
+        // element, the button. Where the list scrolls beneath that footer, XCTest can still tap a
+        // hittable card's frame centre beneath it, so the tap lands on the footer instead (#4103).
+        let footerTop = scan.frame.minY - 8
+        let footerCoversList = list.frame.maxY > footerTop
+        let cardIsClear = { card.isHittable && (!footerCoversList || card.frame.midY < footerTop) }
+        var isClear = cardIsClear()
+        for _ in 0..<12 {
+            guard !isClear else { break }
+            list.swipeUp()
+            isClear = cardIsClear()
+        }
+        guard isClear else {
+            XCTFail("Printer card is not hittable clear of the Scan footer.\n\(app.debugDescription)")
+            throw CatalogNavigationError.missingElement
+        }
         try tapRequired(card)
         let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
         try tapRequired(selector.buttons["Control"])
@@ -1889,22 +1912,25 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
         relaunchCatalogRoot("first-server")
         XCTAssertTrue(app.staticTexts["Add Your First Server"].waitForExistence(timeout: 10))
-        let form = app.collectionViews.firstMatch
+        // These elements are unique. A lazy firstMatch walk stalled the app's main run loop (#4099).
+        let form = app.collectionViews.element
         XCTAssertTrue(form.waitForExistence(timeout: 10))
         let introduction = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "Register a PrintFarmer server before signing in.")
-        ).firstMatch
+        ).element
         let save = app.buttons["saveServerButton"]
         XCTAssertTrue(introduction.waitForExistence(timeout: 10))
         XCTAssertTrue(save.waitForExistence(timeout: 10))
-        for _ in 0..<8 where introduction.frame.maxY > save.frame.minY {
-            form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-                .press(forDuration: 0.1, thenDragTo: form.coordinate(
-                    withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)
-                ))
+        for _ in 0..<8 {
+            guard introduction.frame.maxY > save.frame.minY else { break }
+            // Stop before lifting so momentum cannot carry the first line past the form's top.
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+            let end = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
         }
         XCTAssertGreaterThanOrEqual(introduction.frame.minY, form.frame.minY)
         XCTAssertLessThanOrEqual(introduction.frame.maxY, save.frame.minY)
+        XCTAssertTrue(introduction.isHittable)
         let reachability = app.staticTexts["Reachability"]
         for _ in 0..<5 where !reachability.isHittable {
             form.swipeUp()
@@ -1913,7 +1939,7 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         XCTAssertGreaterThan(reachability.frame.height, 30)
         let reachabilityHelp = app.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "PrintFarmer checks /health and /healthz.")
-        ).firstMatch
+        ).element
         for _ in 0..<5 where !reachabilityHelp.isHittable {
             form.swipeUp()
         }
