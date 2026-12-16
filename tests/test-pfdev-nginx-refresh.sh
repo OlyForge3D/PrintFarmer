@@ -66,6 +66,10 @@ set -euo pipefail
 
 printf '%s\n' "$*" >> "$MOCK_DOCKER_LOG"
 
+if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then
+    printf 'sha256:%064d\n' 42
+    exit 0
+fi
 if [[ "${1:-}" == run && "${!#}" == --list-runtimes ]]; then
     printf 'Microsoft.NETCore.App %s [/shared]\nMicrosoft.AspNetCore.App 10.0.16 [/shared]\n' "${MOCK_CORE:-10.0.16}"
     exit 0
@@ -76,7 +80,7 @@ fi
 shift
 
 case "$*" in
-    "config --format json "*)
+    "-f docker-compose.yml config --format json "*)
         echo '{"services":{"api":{"image":"my-api"},"frontend":{"image":"my-ui"},"nginx-proxy":{"image":"nginx"}}}'
         ;;
     "config --services")
@@ -85,7 +89,8 @@ case "$*" in
             echo nginx-proxy
         fi
         ;;
-    up\ *)
+    "-f docker-compose.yml -f - up "*)
+        grep -q "$(printf 'sha256:%064d' 42)" || exit 42
         exit "${MOCK_UP_RC:-0}"
         ;;
     "ps --status running --quiet nginx-proxy")
@@ -152,7 +157,7 @@ test_redeploy_frontend_validates_then_reloads_nginx() {
     run_pfdev redeploy frontend
     local calls up_line test_line reload_line
     calls=$(docker_calls)
-    up_line=$(first_call_line "compose up -d --remove-orphans --no-build --pull never frontend")
+    up_line=$(first_call_line "-f - up -d --remove-orphans --no-build --pull never frontend")
     test_line=$(first_call_line "compose exec -T nginx-proxy nginx -t")
     reload_line=$(first_call_line "compose exec -T nginx-proxy nginx -s reload")
 
@@ -185,7 +190,7 @@ test_deploy_nginx_alias_still_reloads() {
     local calls
     calls=$(docker_calls)
     assert_equals "0" "$PFDEV_RC" "deploy should succeed: $PFDEV_OUTPUT" || return 0
-    assert_contains "$calls" "compose up -d --remove-orphans --no-build --pull never --force-recreate nginx-proxy" || return 0
+    assert_contains "$calls" "-f - up -d --remove-orphans --no-build --pull never --force-recreate nginx-proxy" || return 0
     assert_contains "$calls" "compose exec -T nginx-proxy nginx -s reload" || return 0
     pass_test
 }
@@ -266,7 +271,7 @@ test_multi_service_runtime_failure() {
     assert_not_equals "0" "$PFDEV_RC" || return 0
     assert_contains "$PFDEV_OUTPUT" "my-api requires Microsoft.NETCore.App 10.0.16" || return 0
     assert_not_contains "$(docker_calls)" "generate-certs" || return 0
-    assert_not_contains "$(docker_calls)" "compose up" || return 0
+    assert_not_contains "$(docker_calls)" " up " || return 0
     assert_not_contains "$(docker_calls)" "compose exec" || return 0
     pass_test
 }

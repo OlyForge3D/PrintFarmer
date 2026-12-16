@@ -415,6 +415,20 @@ class RegistryTestCase(unittest.TestCase):
 
 
 class MigrateTests(RegistryTestCase):
+    def test_only_marked_stdin_runtime_pins_can_be_removed_during_migration(self):
+        for container in self.docker.containers.values():
+            labels = container["Config"]["Labels"]
+            labels["com.docker.compose.project.config_files"] += ",-"
+        code, error = self.main("migrate", "--deployed-commit", OLD_COMMIT)
+        self.assertNotEqual(code, 0)
+        self.assertIn("missing: -", error)
+        for container in self.docker.containers.values():
+            container["Config"]["Labels"]["org.printfarmer.runtime-pins"] = "v1"
+        self.migrate()
+        deployment = load_json(self.p(".printfarmer/deployment.json"))
+        self.assertEqual(deployment["migratedFrom"]["composeFiles"],
+                         ["docker-compose.yml", "docker-compose.override.yml"])
+
     def test_migrate_renders_build_free_release_compose(self):
         self.migrate()
         release = load_json(self.p("docker-compose.release.yml"))

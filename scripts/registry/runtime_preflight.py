@@ -6,7 +6,8 @@ import re
 import subprocess
 import sys
 
-from printfarmer_registry import MigrationError, Runner, TARGET_TO_COMPONENT, verify_dotnet_image
+from printfarmer_registry import (DIGEST_RE, RUNTIME_PINS_LABEL, MigrationError, Runner,
+                                 TARGET_TO_COMPONENT, verify_dotnet_image)
 
 
 def preflight(compose, services, build_missing):
@@ -23,6 +24,7 @@ def preflight(compose, services, build_missing):
         raise MigrationError("requested service missing from resolved Compose configuration")
 
     checked = set()
+    pins = {}
     for name, service in candidates.items():
         image = service.get("image")
         if not image or image.startswith("-"):
@@ -30,25 +32,37 @@ def preflight(compose, services, build_missing):
         platform = service.get("platform")
         build = service.get("build") or {}
         target = build.get("target")
-        if (image, platform) in checked:
-            continue
-        code, _ = runner.run(["docker", "image", "inspect", "--format", "{{.Id}}", image], check=False)
+        inspect = ["docker", "image", "inspect", "--format", "{{.Id}}", image]
+        code, identity = runner.run(inspect, check=False)
         if code:
             if build:
                 if not build_missing:
                     raise MigrationError("expected local image %s for %s after build" % (image, name))
-                subprocess.run(compose + ["build", name], check=True)
+                aspnet_tag = (build.get("args") or {}).get("ASPNET_TAG") or ""
+                if aspnet_tag.endswith("-upgraded") and target != "frontend-runtime":
+                    verify_dotnet_image(runner, "mcr.microsoft.com/dotnet/aspnet:" + aspnet_tag, platform)
+                subprocess.run(compose + ["build", name], check=True, stdout=sys.stderr)
             else:
                 # Bring in missing dependencies now, not during 'up'. Never
                 # refresh a cached tag merely to perform an offline check.
                 args = ["--platform", platform] if platform else []
-                subprocess.run(["docker", "pull", *args, image], check=True)
+                subprocess.run(["docker", "pull", *args, image], check=True, stdout=sys.stderr)
+            code, identity = runner.run(inspect, check=False)
+        identity = identity.strip()
+        if code or not DIGEST_RE.fullmatch(identity):
+            raise MigrationError("cannot resolve a local image ID for %s" % name)
+
+        pins[name] = {"labels": {RUNTIME_PINS_LABEL: "v1"}}
         if (name in ("api", "printfarmer", "monolith", "slicer-host", "printer-discovery")
                 or re.fullmatch(r"orcaslicer-worker(?:-[0-9]+|-previous)?", name)
                 or target == "moonraker-emulator-runtime"
                 or (target in TARGET_TO_COMPONENT and TARGET_TO_COMPONENT[target] != "frontend")):
-            verify_dotnet_image(runner, image, platform)
-            checked.add((image, platform))
+            if (identity, platform) not in checked:
+                verify_dotnet_image(runner, identity, platform, display_name=image)
+                checked.add((identity, platform))
+            pins[name]["image"] = identity
+    # Only the pins travel on stdout, as an in-memory Compose override (-f -).
+    return {"services": pins}
 
 
 def main():
@@ -63,7 +77,7 @@ def main():
         if args.image:
             verify_dotnet_image(Runner(), args.image, args.platform)
         elif args.compose[:2] == ["docker", "compose"]:
-            preflight(args.compose, args.service, args.build_missing)
+            print(json.dumps(preflight(args.compose, args.service, args.build_missing)))
         else:
             parser.error("provide --image or a docker compose command")
     except (MigrationError, OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:

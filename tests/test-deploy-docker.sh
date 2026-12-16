@@ -1907,6 +1907,15 @@ create_installer_docker_stub() {
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ -n "${RUNTIME_LOG:-}" ]]; then printf '%s\n' "$*" >> "$RUNTIME_LOG"; fi
+image_id() {
+    case "$1" in
+        custom-api:current|example/printfarmer-api:latest|example/printfarmer-monolith:latest|printfarmer-api)
+            if [[ -n "${RUNTIME_LOG:-}" && -f "$RUNTIME_LOG.retag" ]]; then printf 'sha256:%064d' 99
+            else printf 'sha256:%064d' 1; fi ;;
+        worker:current) printf 'sha256:%064d' 2 ;;
+        *) printf 'sha256:%064d' 3 ;;
+    esac
+}
 case "${1:-}" in
     --version)
         echo "Docker version 27.0.0, build test"
@@ -1914,19 +1923,35 @@ case "${1:-}" in
     info)
         exit 0
         ;;
+    image)
+        if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"; fi
+        ;;
     compose)
         if [[ "${2:-}" == "version" ]]; then
             echo "Docker Compose version v2.29.0"
-        elif [[ "$*" == "compose config --images" ]]; then
-            printf '%s\n' 'example/printfarmer-monolith:latest' 'nginx:alpine'
+        elif [[ "$*" == "compose -f docker-compose.yml config" ]]; then
+            printf 'services:\n  printfarmer:\n    image: example/printfarmer-monolith:latest\n  nginx-proxy:\n    image: nginx:alpine\n'
         elif [[ "$*" == *"config --format json" ]]; then
             printf '%s\n' "$RUNTIME_CONFIG"
+        elif [[ "$*" == *" up "* && -n "${RUNTIME_LOG:-}" ]]; then
+            [[ "$*" == *" -f - up "* ]] || exit 42
+            pins=$(cat)
+            if [[ "${!#}" == database ]]; then
+                # An unrelated pull replaces the API tag during database startup.
+                touch "$RUNTIME_LOG.retag"
+            elif [[ -n "${RUNTIME_CONFIG:-}" ]]; then
+                api=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["api"]["image"])' <<< "$pins")
+                printf 'starting API %s (tag now %s)\n' "$api" "$(image_id custom-api:current)" >> "$RUNTIME_LOG"
+            else
+                printf '%s\n' "$pins" >> "$RUNTIME_LOG"
+            fi
         fi
         ;;
     run)
         [[ "$*" == "run --rm --network none --pull never "*"--entrypoint dotnet "*' --list-runtimes' ]] || exit 2
         printf 'Microsoft.NETCore.App 10.0.16 [/shared]\n'
-        if [[ "${@: -2:1}" == "${STALE_IMAGE:-unused}" ]]; then
+        if [[ -n "${STALE_IMAGE:-}" && "$STALE_IMAGE" != none &&
+              ( "${@: -2:1}" == "$STALE_IMAGE" || "${@: -2:1}" == "$(image_id "$STALE_IMAGE")" ) ]]; then
             printf 'Microsoft.AspNetCore.App 10.0.15 [/shared]\n'
         else
             printf 'Microsoft.AspNetCore.App 10.0.100 [/shared]\n'
@@ -1940,6 +1965,11 @@ EOF
 
 test_deployment_runtime_preflight() {
     start_test "cached bases and resolved service candidates must pass before bind mounts or containers change"
+    # Bash <4.4 aborts on an empty array expansion under set -u, even when quoted.
+    if grep -Eq 'preflight_(cmd|options)=\(\)' "$DEPLOY_SCRIPT"; then
+        fail_test "Keep the local preflight command nonempty on macOS Bash 3.2"
+        return 0
+    fi
     local work="$TEST_TEMP_DIR/runtime-deploy" log="$TEST_TEMP_DIR/runtime.log"
     local base="mcr.microsoft.com/dotnet/aspnet:10.0-noble-upgraded" output stale rc
     create_installer_docker_stub "$work/bin"
@@ -1980,9 +2010,10 @@ test_deployment_runtime_preflight() {
         if [[ "$stale" == none ]]; then
             assert_equals "0" "$rc" "$output" || return 0
             assert_contains "$calls" "--build-arg ASPNET_TAG=10.0-noble-upgraded" || return 0
-            assert_contains "$calls" "worker:current --list-runtimes" || return 0
+            assert_contains "$calls" "$(printf 'sha256:%064d' 2) --list-runtimes" || return 0
             assert_contains "$calls" "up -d --no-build --pull never" || return 0
-            assert_not_contains "$calls" "nginx --list-runtimes" || return 0
+            assert_contains "$calls" "$(printf 'starting API sha256:%064d (tag now sha256:%064d)' 1 99)" || return 0
+            assert_not_contains "$calls" "$(printf 'sha256:%064d' 3) --list-runtimes" || return 0
             if grep -q '^pull ' "$log"; then fail_test "Offline preflight pulled images"; return 0; fi
         else
             assert_not_equals "0" "$rc" "Stale $stale accepted: $output" || return 0
@@ -1994,9 +2025,50 @@ test_deployment_runtime_preflight() {
                 assert_not_contains "$calls" " build " || return 0
             elif [[ "$stale" == example/* ]]; then
                 assert_contains "$calls" "-f docker-compose.registry-override.yml config --format json" || return 0
+            else
+                assert_contains "$output" "--pull-images" || return 0
             fi
         fi
     done
+    pass_test
+}
+
+test_installer_rejects_compose_v1() {
+    start_test "standalone installer explains unsupported Compose v1 before pulling"
+    local bin="$TEST_TEMP_DIR/compose-v1"
+    mkdir -p "$bin"
+    printf '#!/bin/sh\nexit 1\n' > "$bin/docker"
+    printf '#!/bin/sh\n[ "$*" = "version --short" ] || exit 1\necho 1.29.2\n' > "$bin/docker-compose"
+    chmod +x "$bin/docker" "$bin/docker-compose"
+    capture_output "PATH='$bin:$PATH' '$INSTALL_SCRIPT' --upgrade --dir '$TEST_TEMP_DIR'"
+    assert_not_equals "0" "$(get_output_exit_code)" || return 0
+    assert_contains "$(get_output)" "Docker Compose v2 or newer is required" || return 0
+    pass_test
+}
+
+test_redeploy_preserves_live_nginx_on_runtime_failure() {
+    start_test "external redeploy with a stale candidate leaves bind-mounted nginx and TLS files intact"
+    local work="$TEST_TEMP_DIR/external" log="$TEST_TEMP_DIR/redeploy-runtime.log" output rc=0 before
+    local nginx="$work/deploy/nginx"
+    create_installer_docker_stub "$work/bin"
+    mkdir -p "$nginx/certs"
+    echo existing-config > "$nginx/nginx-proxy.conf"
+    echo existing-cert > "$nginx/certs/server.crt"
+    before=$(ls -di "$nginx" "$nginx/certs")
+    TEST_TEMP_DIR="$work" write_default_deploy_config
+    echo 'OS=linux' >> "$work/.deploy-config"
+    output=$(
+        cd "$work" || exit 1
+        env PATH="$work/bin:$PATH" RUNTIME_LOG="$log" GIT_SHA=1111111111111111111111111111111111111111 \
+        STALE_IMAGE=printfarmer-api RUNTIME_CONFIG='{"services":{"api":{"image":"printfarmer-api"}}}' \
+        ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0 "$DEPLOY_SCRIPT" --redeploy --non-interactive --config-file .deploy-config 2>&1
+    ) || rc=$?
+    assert_not_equals "0" "$rc" "Redeploy accepted a stale API" || return 0
+    assert_contains "$output" "printfarmer-api requires Microsoft.AspNetCore.App" "Expected stale API rejection" || return 0
+    assert_equals "$before" "$(ls -di "$nginx" "$nginx/certs")" || return 0
+    assert_file_has_exact_line "$nginx/nginx-proxy.conf" existing-config || return 0
+    assert_file_has_exact_line "$nginx/certs/server.crt" existing-cert || return 0
+    assert_not_contains "$(cat "$log")" " up " || return 0
     pass_test
 }
 
@@ -2011,11 +2083,21 @@ test_installer_runtime_preflight() {
         capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' STALE_IMAGE=example/printfarmer-monolith:latest $cmd"
         assert_not_equals "0" "$(get_output_exit_code)" || return 0
         assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
-        assert_not_contains "$(cat "$log")" "compose up" || return 0
+        assert_not_contains "$(cat "$log")" " up " || return 0
     done
     capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work/printfarmer.sh' start"
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
-    assert_contains "$(cat "$log")" "compose up -d --no-build --pull never" || return 0
+    assert_contains "$(cat "$log")" "-f - up -d --no-build --pull never" || return 0
+    assert_contains "$(cat "$log")" "$(printf 'image: sha256:%064d' 1)" || return 0
+
+    mkdir -p "$work/nginx" "$work/monitoring/prometheus"
+    echo existing-nginx > "$work/nginx/nginx-proxy.conf"
+    echo existing-prometheus > "$work/monitoring/prometheus/prometheus.yml"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' STALE_IMAGE=example/printfarmer-monolith:latest '$INSTALL_SCRIPT' --non-interactive --profile full --dir '$work'"
+    assert_not_equals "0" "$(get_output_exit_code)" || return 0
+    assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
+    assert_file_has_exact_line "$work/nginx/nginx-proxy.conf" existing-nginx || return 0
+    assert_file_has_exact_line "$work/monitoring/prometheus/prometheus.yml" existing-prometheus || return 0
     pass_test
 }
 
@@ -2565,6 +2647,8 @@ run_all_tests() {
     test_dry_run_mode
     test_compose_helper_available_when_sourced
     test_deployment_runtime_preflight
+    test_installer_rejects_compose_v1
+    test_redeploy_preserves_live_nginx_on_runtime_failure
     test_installer_runtime_preflight
     test_redeploy_cleanup_prunes_only_unused_images_and_build_cache
     test_verification_uses_anonymous_api_endpoint

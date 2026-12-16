@@ -77,6 +77,15 @@ Older generated helpers do not gain this check automatically. Use the current
 `install.sh --upgrade` for those installations.
 
 The probe uses local images without pulling or mounting application data.
+Startup uses the checked .NET image IDs through a temporary Compose override
+on stdin, so a later tag change cannot substitute an unchecked image. The
+generated Compose files retain their normal tags. Checkout deployments defer
+copying bind-mounted configuration (including nginx and TLS files) until
+preflight passes.
+
+For an outdated plain ASP.NET base, run `./scripts/deploy-docker.sh --pull-images`
+on a connected host and rebuild affected services, including locally built
+workers in registry deployments.
 If a cached `aspnet:10.0-noble-upgraded` fails, run
 `./scripts/deploy-docker.sh --prepare-offline --images-dir ./docker-images`
 on a connected host. Transfer the refreshed bundle, then run

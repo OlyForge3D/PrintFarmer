@@ -564,6 +564,13 @@ detect_compose_cmd() {
     if docker compose version &>/dev/null 2>&1; then
         COMPOSE_CMD="docker compose"
     elif command -v docker-compose &>/dev/null 2>&1; then
+        if [[ "$DO_STATUS" != true && "$DO_UNINSTALL" != true ]]; then
+            local version
+            version=$(docker-compose version --short 2>/dev/null) || die "Docker Compose v2 or newer is required for deployment."
+            if [[ ! "$version" =~ ^v?([0-9]+)\. ]] || (( BASH_REMATCH[1] < 2 )); then
+                die "Docker Compose v2 or newer is required for deployment; found docker-compose $version."
+            fi
+        fi
         COMPOSE_CMD="docker-compose"
     else
         COMPOSE_CMD=""
@@ -609,18 +616,40 @@ fi
 # The curl installer and its generated helper must work without a checkout
 # or host Python. Inspect the pulled images, not a running app or its volumes.
 check_installer_runtimes() {
-    local images image inventory framework found=false
-    images=$("$@" config --images) || return 1
-    while IFS= read -r image; do
-        [[ -n "$image" && "$image" != -* ]] || return 1
-        if ! docker image inspect --format '{{.Id}}' "$image" >/dev/null 2>&1; then
-            docker pull "$image" || return 1
+    local images service image identity inventory framework override found=false
+    installer_compose=("$@" -f docker-compose.yml)
+    for override in docker-compose.override.yml docker-compose.override.yaml; do
+        if [[ -f "$override" ]]; then
+            installer_compose+=(-f "$override")
+            break
         fi
-        case "${image##*/}" in
-            printfarmer-api:*|printfarmer-monolith:*) found=true ;;
-            printfarmer-frontend:*|nginx:*|postgres:*|prometheus:*|grafana:*) continue ;;
+    done
+    # Use Compose's canonical service -> image mapping, not the unordered
+    # --images list. Never print or save the rest of the interpolated config.
+    images=$("${installer_compose[@]}" config | awk '
+        /^services:$/ { services = 1; next }
+        /^[^ ]/ { services = 0 }
+        services && /^  [^ ]/ {
+            if ($0 !~ /^  [a-zA-Z0-9_.-]+:$/) exit 1
+            name = substr($1, 1, length($1)-1)
+            count++
+        }
+        services && /^    image: / { print name, $2; images++ }
+        END { if (!count || images != count) exit 1 }
+    ') || return 1
+    installer_pins='services:'
+    while read -r service image; do
+        [[ -n "$service" && -n "$image" && "$image" != -* ]] || return 1
+        if ! identity=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
+            docker pull "$image" || return 1
+            identity=$(docker image inspect --format '{{.Id}}' "$image") || return 1
+        fi
+        [[ "$identity" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+        case "$service" in
+            api|printfarmer|monolith) found=true ;;
+            frontend|nginx-proxy|database|prometheus|grafana) continue ;;
         esac
-        inventory=$(docker run --rm --network none --pull never --entrypoint dotnet "$image" --list-runtimes) || return 1
+        inventory=$(docker run --rm --network none --pull never --entrypoint dotnet "$identity" --list-runtimes) || return 1
         for framework in Microsoft.NETCore.App Microsoft.AspNetCore.App; do
             if ! awk -v name="$framework" '
                 $1 == name && $2 ~ /^10\.0\.[1-9][0-9]*$/ && substr($2, 6) + 0 >= 16 { ok = 1 }
@@ -630,6 +659,7 @@ check_installer_runtimes() {
                 return 1
             fi
         done
+        printf -v installer_pins '%s\n  %s:\n    image: %s' "$installer_pins" "$service" "$identity"
     done <<< "$images"
     if [[ "$found" != true ]]; then
         printf 'No PrintFarmer application image in Compose configuration\n' >&2
@@ -659,7 +689,7 @@ if [[ "$DO_UPGRADE" == "true" ]]; then
     run_with_spinner "Pulling latest images" $COMPOSE_CMD pull || die "Pull failed"
     check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; existing containers were not restarted."
     info "Restarting containers..."
-    $COMPOSE_CMD up -d --remove-orphans --no-build --pull never
+    "${installer_compose[@]}" -f - up -d --remove-orphans --no-build --pull never <<< "$installer_pins"
     ok "Upgrade complete"
     echo ""
     exit 0
@@ -1115,10 +1145,11 @@ trap - EXIT INT TERM HUP
 
 ok "Environment config"
 
-# ─── Generate nginx config (standard/full only — lite serves directly) ──────
-if [[ "$DEPLOY_PROFILE" != "lite" ]]; then
-mkdir -p "$INSTALL_DIR/nginx"
-cat > "$INSTALL_DIR/nginx/nginx-proxy.conf" <<'NGINXEOF'
+# A reinstall may use the same bind mounts as a running deployment.
+write_installer_bind_configs() {
+    if [[ "$DEPLOY_PROFILE" == "lite" ]]; then return 0; fi
+    mkdir -p "$INSTALL_DIR/nginx"
+    cat > "$INSTALL_DIR/nginx/nginx-proxy.conf" <<'NGINXEOF'
 user nginx;
 worker_processes auto;
 pid /var/cache/nginx/nginx.pid;
@@ -1222,8 +1253,23 @@ http {
     }
 }
 NGINXEOF
-ok "Nginx config"
-fi
+    ok "Nginx config"
+
+    if [[ "$DEPLOY_PROFILE" != "full" ]]; then return 0; fi
+    mkdir -p "$INSTALL_DIR/monitoring/prometheus"
+    cat > "$INSTALL_DIR/monitoring/prometheus/prometheus.yml" <<'PROMEOF'
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'printfarmer-api'
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['api:5245']
+PROMEOF
+    ok "Monitoring config (prometheus.yml)"
+}
 
 # ─── Generate docker-compose.yml ────────────────────────────────────────────
 info "Generating docker-compose.yml..."
@@ -1535,23 +1581,6 @@ fi
 
 ok "docker-compose.yml"
 
-# ─── Generate monitoring config for full profile ────────────────────────────
-if [[ "$DEPLOY_PROFILE" == "full" ]]; then
-    mkdir -p "$INSTALL_DIR/monitoring/prometheus"
-    cat > "$INSTALL_DIR/monitoring/prometheus/prometheus.yml" <<'PROMEOF'
-global:
-  scrape_interval: 15s
-  evaluation_interval: 15s
-
-scrape_configs:
-  - job_name: 'printfarmer-api'
-    metrics_path: /metrics
-    static_configs:
-      - targets: ['api:5245']
-PROMEOF
-    ok "Monitoring config (prometheus.yml)"
-fi
-
 # ─── Write management helper script ─────────────────────────────────────────
 cat > "$INSTALL_DIR/printfarmer.sh" <<MGMTEOF
 #!/usr/bin/env bash
@@ -1565,9 +1594,9 @@ case "\${1:-help}" in
     logs)    \$CMD logs -f --tail=100 ;;
     status)  \$CMD ps ;;
     stop)    \$CMD down ;;
-    start)   check_installer_runtimes \$CMD && \$CMD up -d --no-build --pull never ;;
+    start)   check_installer_runtimes \$CMD && "\${installer_compose[@]}" -f - up -d --no-build --pull never <<< "\$installer_pins" ;;
     restart) \$CMD restart ;;
-    update)  \$CMD pull && check_installer_runtimes \$CMD && \$CMD up -d --remove-orphans --no-build --pull never ;;
+    update)  \$CMD pull && check_installer_runtimes \$CMD && "\${installer_compose[@]}" -f - up -d --remove-orphans --no-build --pull never <<< "\$installer_pins" ;;
     backup)
         echo "Backing up data volumes..."
         ts=\$(date +%Y%m%d_%H%M%S)
@@ -1623,6 +1652,7 @@ echo ""
 # LAUNCH
 # ═══════════════════════════════════════════════════════════════════════════
 if [[ "$DRY_RUN" == "true" ]]; then
+    write_installer_bind_configs
     info "Dry run complete — files generated but containers not started."
     echo ""
     printf "  To start: ${BOLD}cd %s && ./printfarmer.sh start${NC}\n" "$INSTALL_DIR"
@@ -1645,8 +1675,9 @@ if [[ "$START" == "true" ]]; then
         || die "Failed to pull images. Check your internet connection and try again."
 
     check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; containers were not started."
+    write_installer_bind_configs
     info "Starting containers..."
-    $COMPOSE_CMD up -d --remove-orphans --no-build --pull never
+    "${installer_compose[@]}" -f - up -d --remove-orphans --no-build --pull never <<< "$installer_pins"
 
     # Wait for health
     echo ""
@@ -1710,6 +1741,7 @@ if [[ "$START" == "true" ]]; then
     printf "    ${BOLD}./printfarmer.sh backup${NC}    Backup your data\n"
     echo ""
 else
+    write_installer_bind_configs
     printf "  To start later:\n"
     printf "    ${BOLD}cd %s && ./printfarmer.sh start${NC}\n" "$INSTALL_DIR"
     echo ""

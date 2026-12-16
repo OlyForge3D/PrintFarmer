@@ -382,7 +382,7 @@ deploy_service() {
 
     echo "🚀 Deploying $service... [$(date '+%H:%M:%S')]"
     cd "$REPO_ROOT"
-    if ! docker compose up "${compose_args[@]}" "$compose_service"; then
+    if ! docker compose "${compose_files[@]}" -f - up "${compose_args[@]}" "$compose_service" <<< "$runtime_pins"; then
         echo "❌ docker compose up failed for $compose_service"
         return 1
     fi
@@ -433,7 +433,14 @@ case "$COMMAND" in
         done
         cd "$REPO_ROOT"
         python_cmd=$(resolve_python_cmd) || exit 1
-        "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" --build-missing "${preflight_args[@]}" docker compose || exit 1
+        compose_files=(-f docker-compose.yml)
+        for override in docker-compose.override.yml docker-compose.override.yaml; do
+            if [[ -f "$override" ]]; then
+                compose_files+=(-f "$override")
+                break
+            fi
+        done
+        runtime_pins=$("$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" --build-missing "${preflight_args[@]}" docker compose "${compose_files[@]}") || exit 1
         for SERVICE in "$@"; do
             deploy_service "$SERVICE" || exit 1
         done

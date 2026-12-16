@@ -25,6 +25,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DockerDir = Join-Path $ScriptDir "dockerfiles"
 . (Join-Path $ScriptDir '..\dotnet-sdk.ps1')
 . (Join-Path $ScriptDir '..\registry\runtime_preflight.ps1')
+$AspNetTag = $AspNetTag -creplace '-upgraded$', ''
 $SdkTag = Get-ApprovedDotnetSdkTag
 
 # Array of base images to build and cache

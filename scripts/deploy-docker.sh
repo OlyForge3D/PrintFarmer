@@ -216,7 +216,7 @@ fi
 # Update that file to change .NET versions for future migrations
 declare -a DOCKER_IMAGES_CONFIG=(
     "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}|Dockerfile.base-sdk|mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
-    "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG:-10.0-noble}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG:-10.0-noble}-upgraded"
+    "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
     "ubuntu:${UBUNTU_TAG:-24.04}|Dockerfile.base-ubuntu|ubuntu:${UBUNTU_TAG:-24.04}-upgraded"
     "node:${NODE_TAG:-24-alpine}|Dockerfile.base-node|node:${NODE_TAG:-24-alpine}-upgraded"
     "postgres:16-alpine|Dockerfile.base-postgres|postgres:16-alpine-upgraded"
@@ -286,12 +286,12 @@ resolve_image_tag() {
 
 check_aspnet_base() {
     local python_cmd
-    local platform=()
+    local options=(--image "$1")
     python_cmd=$(resolve_python_cmd) || return 1
     if [[ -n "${DOCKER_BUILD_PLATFORM:-}" ]]; then
-        platform=(--platform "$DOCKER_BUILD_PLATFORM")
+        options+=(--platform "$DOCKER_BUILD_PLATFORM")
     fi
-    if ! "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" --image "$1" "${platform[@]}"; then
+    if ! "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" "${options[@]}"; then
         print_error "Refresh the ASP.NET base on a connected host and regenerate any offline cache before retrying."
         return 1
     fi
@@ -1240,7 +1240,11 @@ generate_deployment_config() {
     # Run the generator
     local elastic_env_value="${ENABLE_ELASTIC_STACK:-false}"
 
-    if ENABLE_ELASTIC_STACK="$elastic_env_value" "$generator_cmd" "${generator_args[@]}"; then
+    local stage="${7:-all}"
+    if [[ "$stage" == compose && "$DRY_RUN" != true ]]; then
+        deferred_config_args=("${generator_args[@]}")
+    fi
+    if PF_GENERATOR_STAGE="$stage" ENABLE_ELASTIC_STACK="$elastic_env_value" "$generator_cmd" "${generator_args[@]}"; then
         print_success "Deployment configuration generated successfully"
 
         # Set the compose file path for the rest of the deployment script
@@ -2075,7 +2079,7 @@ build_base_images() {
         # Prepare build command with optional platform
         local build_cmd=(docker build -f "$docker_dir/$dockerfile" -t "$upgraded_image" --label="printfarmer-precache=true" --build-arg "CACHE_BUST=$cache_bust" --build-arg "SDK_TAG=$SDK_TAG")
         if [[ "$dockerfile" == Dockerfile.base-aspnet ]]; then
-            build_cmd+=(--pull --build-arg "ASPNET_TAG=$ASPNET_TAG")
+            build_cmd+=(--pull --build-arg "ASPNET_TAG=${ASPNET_TAG%-upgraded}")
         fi
 
         # Add platform flag if DOCKER_BUILD_PLATFORM is set (e.g., on macOS Apple Silicon)
@@ -6320,16 +6324,25 @@ EOF
 
     if [ "$DRY_RUN" != "true" ]; then
         local python_cmd
-        local preflight_options=()
         python_cmd=$(resolve_python_cmd) || return 1
+        # Keep this array nonempty under macOS Bash 3.2 with nounset.
+        local preflight_cmd=("$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py")
         # Registry mode still has locally built slicer services on some profiles.
         if [ "$USE_REGISTRY" = "true" ]; then
-            preflight_options+=(--build-missing)
+            preflight_cmd+=(--build-missing)
         fi
-        "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" "${preflight_options[@]}" "${final_compose_cmd[@]}" || return 1
+        local runtime_pins
+        if ! runtime_pins=$("${preflight_cmd[@]}" "${final_compose_cmd[@]}"); then
+            print_error "For stale local images, run ./scripts/deploy-docker.sh --pull-images on a connected host and rebuild the affected services. For registry images, select a serviced release."
+            return 1
+        fi
+        final_compose_cmd+=(-f -)
     fi
 
     # These can modify live bind mounts. Delay until every candidate has passed.
+    if [[ -n "${deferred_config_args[0]:-}" ]]; then
+        PF_GENERATOR_STAGE=configs "$SCRIPT_DIR/docker/compose-generator.sh" "${deferred_config_args[@]}" || return 1
+    fi
     prepare_external_storage_directories || print_warning "Some external storage directories could not be prepared - Docker will attempt to create them"
     prepare_orcaslicer_worker_temp_directories || print_warning "OrcaSlicer worker temp directories could not be prepared - Docker will attempt to create them"
     prepare_pgadmin_setup || print_warning "pgAdmin setup could not be fully prepared"
@@ -6344,11 +6357,6 @@ EOF
         # If microservices architecture, start the database first to speed up readiness
         if [ "$ARCHITECTURE" = "microservices" ]; then
             print_info "Bringing up database service first to speed readiness"
-            # Attempt to start postgres/sqlserver only
-            local seed_cmd=("")
-            # Build a minimal compose command for core infra
-            local infra_compose=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
-
             # Decide which services to start
             local infra_services=(database)
             # Note: Using generic 'database' service name that supports multiple providers via environment variables
@@ -6403,7 +6411,7 @@ EOF
                 fi
             fi
 
-            if "${infra_compose[@]}" up -d --no-build --pull never ${remove_orphans_flag} "${infra_services[@]}"; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never ${remove_orphans_flag} "${infra_services[@]}" <<< "$runtime_pins"; then
                 print_success "Database service started"
             else
                 print_warning "Failed to start infra services - continuing to full bring-up"
@@ -6427,7 +6435,7 @@ EOF
 
             # Start API first, wait for it to become healthy, then start remaining services
             print_info "Starting API service first so it can initialize before frontend/workers"
-            if "${final_compose_cmd[@]}" up -d --no-build --pull never api; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never api <<< "$runtime_pins"; then
                 print_success "API container started (initial)"
             else
                 print_warning "Failed to start API alone; will attempt full bring-up for all services"
@@ -6441,7 +6449,7 @@ EOF
             fi
 
             # Now start the remaining services (frontend, workers, etc.)
-            if "${final_compose_cmd[@]}" up -d --no-build --pull never; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never <<< "$runtime_pins"; then
                 print_success "All containers started successfully"
 
                 # Verify the docker-compose nginx-proxy is working
@@ -6456,7 +6464,7 @@ EOF
                 exit 1
             fi
         else
-            if "${final_compose_cmd[@]}" up -d --no-build --pull never; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never <<< "$runtime_pins"; then
                 print_success "Containers started successfully"
             else
                 print_error "Failed to start containers"
@@ -7962,7 +7970,7 @@ redeploy_existing() {
         "${INCLUDE_SECURITY:-false}" \
         "${INCLUDE_REGISTRY:-false}" \
         "${INCLUDE_DISCOVERY:-false}" \
-        "$output_dir"; then
+        "$output_dir" compose; then
         print_error "Failed to regenerate deployment configuration."
         exit 1
     fi
@@ -8076,6 +8084,7 @@ configure_pgadmin_servers() {
 
 # Main execution
 main() {
+    local -a deferred_config_args=()
     # Handle help mode first
     if [ "$SHOW_HELP" = "true" ]; then
         show_help
@@ -8324,7 +8333,7 @@ main() {
         rm -f docker-compose.override.yml
     fi
 
-    if ! generate_deployment_config "$INCLUDE_MONITORING" "$INCLUDE_TELEMETRY" "$INCLUDE_SECURITY" "$INCLUDE_REGISTRY" "$INCLUDE_DISCOVERY" "$output_dir"; then
+    if ! generate_deployment_config "$INCLUDE_MONITORING" "$INCLUDE_TELEMETRY" "$INCLUDE_SECURITY" "$INCLUDE_REGISTRY" "$INCLUDE_DISCOVERY" "$output_dir" compose; then
         print_error "Failed to generate deployment configuration. Cannot proceed."
         exit 1
     fi

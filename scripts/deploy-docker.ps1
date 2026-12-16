@@ -239,8 +239,8 @@ function Test-ImageExists {
     param([string]$ImageName)
 
     try {
-        $result = docker image inspect $ImageName 2>$null
-        return $result -ne $null
+        $result = docker image inspect --format '{{.Id}}' $ImageName 2>$null
+        return $LASTEXITCODE -eq 0 -and $result -is [string] -and $result -cmatch '^sha256:[a-f0-9]{64}$'
     } catch {
         return $false
     }
@@ -881,7 +881,7 @@ function Prepare-OfflineDeployment {
             Write-ErrorMsg "Build script not found: scripts/docker/build-base-images.ps1"
             $succeeded = $false
         } else {
-            & "scripts/docker/build-base-images.ps1" -CacheDir $TargetDir
+            & "scripts/docker/build-base-images.ps1" -CacheDir $TargetDir | Out-Host
             if ($LASTEXITCODE -ne 0) {
                 Write-ErrorMsg "Failed to build pre-upgraded base images"
                 $succeeded = $false
@@ -1784,7 +1784,7 @@ function Redeploy-Deployment {
         exit 1
     }
 
-    Assert-DeploymentRuntimes
+    $runtimePins = Assert-DeploymentRuntimes
     Write-Info "Stopping existing containers..."
     try {
         docker compose down
@@ -1794,7 +1794,8 @@ function Redeploy-Deployment {
 
     Write-Info "Restarting deployment..."
     try {
-        docker compose --env-file .env -f docker-compose.yml up -d --no-build --pull never
+        $runtimePins | docker compose --env-file .env -f docker-compose.yml -f - up -d --no-build --pull never
+        if ($LASTEXITCODE -ne 0) { throw 'Compose could not start the preflighted images.' }
         Write-Success "Deployment restarted successfully"
     } catch {
         Write-ErrorMsg "Failed to redeploy: $_"
@@ -2169,12 +2170,13 @@ try {
 Write-Info "Starting Docker containers..."
 Write-Info "This may take a few moments on first run..."
 try {
-    Assert-DeploymentRuntimes
+    $runtimePins = Assert-DeploymentRuntimes
     # Start ONLY the database container first to ensure it initializes properly
     # If we start all containers with -d, they all start in parallel and API fails
     # trying to connect to a database that hasn't finished initializing
     Write-Info "Step 1/3: Starting database container..."
-    docker compose --env-file .env -f docker-compose.yml up -d --no-build --pull never database
+    $runtimePins | docker compose --env-file .env -f docker-compose.yml -f - up -d --no-build --pull never database
+    if ($LASTEXITCODE -ne 0) { throw 'Compose could not start the database.' }
     Write-Success "Database container started"
 
     # Wait for database to be healthy (max 120 seconds)
@@ -2254,7 +2256,8 @@ try {
         Start-Sleep -Seconds 3
     }
 
-    docker compose --env-file .env -f docker-compose.yml up -d --no-build --pull never api orcaslicer-worker frontend nginx-proxy
+    $runtimePins | docker compose --env-file .env -f docker-compose.yml -f - up -d --no-build --pull never
+    if ($LASTEXITCODE -ne 0) { throw 'Compose could not start the preflighted images.' }
     Write-Success "All containers started successfully"
 } catch {
     Write-ErrorMsg "Failed to start containers: $_"
