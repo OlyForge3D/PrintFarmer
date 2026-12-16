@@ -1091,6 +1091,115 @@ final class UIWaitBudgetTests: XCTestCase {
         ]))
     }
 
+    private func destinationDriver(observe: @escaping () -> ShellObservation) -> ShellNavigationDriver {
+        ShellNavigationDriver(
+            observeInterruption: { titles in
+                XCTAssertTrue(titles.isEmpty)
+                return nil
+            },
+            observeApplication: observe,
+            reveal: { _ in XCTFail("Unexpected sidebar reveal"); return false },
+            leadingEdge: { _ in XCTFail("Unexpected gesture"); return false },
+            isDismissalHittable: { _, _ in XCTFail("Unexpected interruption"); return false },
+            tapDismissal: { _, _ in XCTFail("Unexpected dismissal"); return false }
+        )
+    }
+
+    func testDestinationAdapterObservesTheShellBeforeAnyLiveElementProbe() throws {
+        // The original preflight bypassed the driver entirely. Guard the live
+        // entry point as well as exercising its lookup with no app attached.
+        let source = try String(contentsOfFile: #filePath, encoding: .utf8)
+        let (locator, _) = try Self.isolatingFunction(
+            named: "shellDestinationButton", in: Self.strippingComments(source)
+        )
+        XCTAssertEqual(try Self.locations(
+            of: #"\.\s*(exists|waitForExistence|isHittable)\b"#,
+            in: locator, file: URL(fileURLWithPath: #filePath)
+        ), [])
+
+        let harness = PrintFarmerUITestCase()
+        for name in ["farm", "queue"] {
+            var clock: TimeInterval = 0
+            let budget = UIWaitBudget(timeout: 8, now: { clock })
+            let driver = destinationDriver {
+                clock += 1
+                return ShellObservation(ShellNode(.application, children: [
+                    ShellNode(.navigationBar, identifier: "PrintFarmer"),
+                    ShellNode(.button, identifier: "sidebar.\(name)")
+                ]))
+            }
+            let destination = harness.lookupShellDestination(
+                tabIdentifier: "tab.\(name)", sidebarIdentifier: "sidebar.\(name)",
+                budget: budget, driver: driver, pause: { clock += 1 }
+            )
+            XCTAssertEqual(destination?.node.identifier, "sidebar.\(name)")
+            XCTAssertEqual(destination?.surface, .sidebar)
+            XCTAssertEqual(budget.remaining, 7)
+        }
+    }
+
+    func testDestinationAdapterRespectsLoadingRevealAndCustomCompactChrome() {
+        let harness = PrintFarmerUITestCase()
+        let farm = ShellNode(.button, identifier: "tab.farm", label: "Farm")
+        let bar = ShellNode(.other, identifier: "navigation.tabBar", children: [
+            ShellNode(.button, label: "Farm"), farm, ShellNode(.button, label: "Queue")
+        ])
+        let loading = ShellObservation(ShellNode(.application, children: [
+            ShellNode(.other, identifier: "navigation.shellLoading"), bar
+        ]))
+        let ready = ShellObservation(ShellNode(.application, children: [bar]))
+        var clock: TimeInterval = 0
+        var observations = [loading, ready, ready, collapsed(), sidebar()]
+        var reveals = 0
+        var driver = destinationDriver { observations.isEmpty ? loading : observations.removeFirst() }
+        driver.reveal = { _ in reveals += 1; return true }
+        let budget = UIWaitBudget(timeout: 8, now: { clock })
+        let identified = harness.lookupShellDestination(
+            tabIdentifier: "tab.farm", sidebarIdentifier: "sidebar.farm",
+            budget: budget, driver: driver, pause: { clock += 1 }
+        )
+        XCTAssertEqual(identified?.node.identifier, "tab.farm")
+        XCTAssertEqual(clock, 1)
+        let deferred = harness.lookupShellDestination(
+            tabIdentifier: "tab.queue", sidebarIdentifier: "sidebar.queue",
+            budget: budget, driver: driver, pause: { clock += 1 }
+        )
+        XCTAssertEqual(deferred?.promotionIdentifier, "tab.queue")
+        XCTAssertEqual(deferred?.titleFallback, true)
+        let revealed = harness.lookupShellDestination(
+            tabIdentifier: "tab.oversight", sidebarIdentifier: "sidebar.overview",
+            budget: budget, driver: driver, pause: { clock += 1 }
+        )
+        XCTAssertEqual(revealed?.node.identifier, "sidebar.overview")
+        XCTAssertEqual(reveals, 1)
+        XCTAssertTrue(observations.isEmpty)
+    }
+
+    func testDestinationAdapterRejectsExpiredAndLateShellWithoutFollowUpWork() {
+        let harness = PrintFarmerUITestCase()
+        var clock: TimeInterval = 0
+        var operations: [String] = []
+        var driver = destinationDriver {
+            operations.append("snapshot")
+            clock += 9
+            return self.sidebar()
+        }
+        driver.observeInterruption = { _ in operations.append("interruption"); return nil }
+        let budget = UIWaitBudget(timeout: 8, now: { clock })
+        XCTAssertNil(harness.lookupShellDestination(
+            tabIdentifier: "tab.overview", sidebarIdentifier: "sidebar.overview", budget: budget.child(timeout: 0),
+            driver: driver, pause: { XCTFail("No pause") }
+        ))
+        XCTAssertTrue(operations.isEmpty)
+        XCTAssertNil(harness.lookupShellDestination(
+            tabIdentifier: "tab.overview", sidebarIdentifier: "sidebar.overview", budget: budget,
+            driver: driver, pause: { XCTFail("No pause") }
+        ))
+        XCTAssertEqual(operations, ["interruption", "snapshot"])
+        XCTAssertEqual(budget.shellFailure, "snapshot exceeded navigation deadline")
+        XCTAssertTrue(budget.lastShellObservation.contains("sidebar.overview"))
+    }
+
     func testLoadingThenEmptyCompactRootThenDestinationUsesOnlySnapshots() {
         var clock: TimeInterval = 0
         var operations: [String] = []
@@ -2291,9 +2400,23 @@ class PrintFarmerUITestCase: XCTestCase {
         }
     }
 
+    func lookupShellDestination(
+        tabIdentifier: String,
+        sidebarIdentifier: String,
+        budget: UIWaitBudget,
+        driver: ShellNavigationDriver? = nil,
+        pause: (() -> Void)? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> ShellObservation.Destination? {
+        waitForObservedShell(budget: budget, driver: driver, pause: pause, file: file, line: line) {
+            $0.destination(tab: tabIdentifier, sidebar: sidebarIdentifier, title: self.tabTitle(for: tabIdentifier))
+        }
+    }
+
     /// Adaptive locator for a shell destination using its shipped identifier.
-    /// Returns the iPhone tab-bar button when a compact tab bar is on screen,
-    /// otherwise the iPad `NavigationSplitView` sidebar button — revealing a
+    /// Returns the compact tab button when a tab bar is on screen,
+    /// otherwise the `NavigationSplitView` sidebar button — revealing a
     /// collapsed sidebar via the system toggle if needed.
     ///
     /// Resolve layout and ID/title compatibility from one public snapshot.
@@ -2301,8 +2424,8 @@ class PrintFarmerUITestCase: XCTestCase {
     /// observed toggle can initiate reveal work.
     ///
     /// - Parameters:
-    ///   - tabIdentifier: The compact tab identifier (e.g. `tab.attention`).
-    ///     The matching iPad identifier is derived as `sidebar.attention`.
+    ///   - tabIdentifier: The compact tab identifier (e.g. `tab.farm`).
+    ///     The matching sidebar identifier is derived as `sidebar.farm`.
     ///   - timeout: Maximum time to wait for either surface.
     /// - Returns: The located `XCUIElement`. Failure is recorded here without
     ///   resolving another remote element or hierarchy after the deadline.
@@ -2318,14 +2441,10 @@ class PrintFarmerUITestCase: XCTestCase {
             of: "tab.",
             with: "sidebar."
         )
-        let compactButton = app.buttons[tabIdentifier]
-        if compactButton.exists {
-            return compactButton
-        }
-        if let element = waitForObservedShell(budget: budget, file: file, line: line, resolve: { observation in
-            guard let destination = observation.destination(
-                tab: tabIdentifier, sidebar: sidebarIdentifier, title: self.tabTitle(for: tabIdentifier)
-            ) else { return nil as XCUIElement? }
+        if let destination = lookupShellDestination(
+            tabIdentifier: tabIdentifier, sidebarIdentifier: sidebarIdentifier,
+            budget: budget, file: file, line: line
+        ) {
             let scope = destination.surface == .tabBar
                 ? self.app.buttons
                 : self.app.descendants(matching: destination.node.type)
@@ -2338,7 +2457,7 @@ class PrintFarmerUITestCase: XCTestCase {
                 self.recordTabIdentifierCompatibilityFallback(tabIdentifier)
             }
             return element
-        }) { return element }
+        }
         recordQueryFailure(
             "Missing \(tabIdentifier) or \(sidebarIdentifier); \(budget.shellDiagnostic)",
             file: file,

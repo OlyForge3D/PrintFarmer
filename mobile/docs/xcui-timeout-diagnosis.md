@@ -504,6 +504,33 @@ allowlist resolve as before. Not-ready diagnostics list any alert or sheet
 titles in the snapshot, and each dismissal prints a
 `note: dismissed live navigation interruption` line.
 
+### Compact lookup before sidebar observation (#4129)
+
+On 2026-12-16 UTC two iPad first attempts spent the entire eight-second
+destination budget checking a compact button before observing the shell.
+Both used Xcode 26.6 (17F113), iOS 26.5 (23F77) and test source blob
+`56531bd2ca2648b0d61bb73ec17deff7b74e0b61`.
+
+- [Cold offline, shard 4](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49653965747/job/153120152753):
+  `testReadOnlyShellMountsNoMutationAffordances` failed before the Farm tap.
+  PID 30065 spent 10.8334s on `tab.farm` (06:46:32.489–06:46:43.323);
+  the hierarchy included selected `sidebar.farm`.
+  [First attempt: failed in 63.760s; focused retry: passed in 25.623s](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49653965747/artifacts/16971299801).
+- [Operator, shard 1](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49708816087/job/153188457621):
+  `testScanAndAccountAreAvailableOnEveryRoot` failed before the Queue tap.
+  PID 40373 (runner 38854) spent 8.21262s on `tab.queue`
+  (07:37:53.793–07:38:02.006); app logs showed `sidebar.queue`.
+  [First attempt: failed in 26.008s; focused retry: passed in 31.956s](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49708816087/artifacts/16973024573).
+
+`last operation=none` and `last snapshot: not observed` reflect the
+untracked `.exists` preflight, not evidence of a missing sidebar. The
+locator now uses the same bounded observation as readiness, including
+Login's interruption policy, loading checks and positive reveal evidence.
+It resolves stable IDs or compatible compact titles locally before building
+the live query. No device assumption or second hit test is needed. This
+removes the wrong-surface probe; it does not explain the remote latency or
+guarantee a fast snapshot. A late snapshot is diagnostic only.
+
 ### Login and cold-offline readiness (#2829)
 
 Navigation readiness has a 60-second child budget, bounded by the existing
