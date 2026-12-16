@@ -448,6 +448,12 @@ budget (default 10 seconds) across status, history detail and all history pages.
 A timeout is inconclusive: the worker retains the claim, moves on to other
 printers and checks again on a later scan. It does not resend the start or
 change file transfer timeouts. The two-minute delay between scans is unchanged.
+Timed-out accepted ad-hoc claims rotate to the back of their 20-claim batch.
+
+Attempts are still checked one at a time, and each result is saved before the next
+check. A scan covers at most 20 attempts in each of its five groups, so a scan where
+every printer stalls can take about 100 times the budget (about 17 minutes at the
+default) before the next scan.
 
 ### Indeterminate pre-start claim escape hatch (#2859)
 

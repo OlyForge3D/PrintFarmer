@@ -136,6 +136,8 @@ public sealed class QueueReconciliationService(
                 a.PrintJobId == null &&
                 a.Outcome == DispatchAttemptOutcome.Unknown &&
                 a.RequiresReconciliation)
+            .OrderBy(a => a.LastReconciledAtUtc ?? a.ClaimedAtUtc)
+            .ThenBy(a => a.Id)
             .Take(20)
             .ToListAsync(ct);
 
@@ -146,6 +148,8 @@ public sealed class QueueReconciliationService(
                 a.PrintJobId == null &&
                 a.Outcome == DispatchAttemptOutcome.Accepted &&
                 a.UpdatedAtUtc < staleCutoff)
+            .OrderBy(a => a.LastReconciledAtUtc ?? a.UpdatedAtUtc)
+            .ThenBy(a => a.Id)
             .Take(20)
             .ToListAsync(ct);
 
@@ -357,9 +361,12 @@ public sealed class QueueReconciliationService(
                     "[Reconciliation] Backend probe for attempt {AttemptId} on printer {PrinterId} timed out after {Timeout}; lease retained",
                     attempt.Id, attempt.PrinterId, _probeTimeout);
 
-                // A timed-out terminal check cannot undo an already confirmed ad-hoc start.
+                // Rotate the bounded batch without undoing acceptance or resetting the stale-age clock.
                 if (attempt.Outcome == DispatchAttemptOutcome.Accepted)
                 {
+                    attempt.ReconciliationCount++;
+                    attempt.LastReconciledAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
+                    await db.SaveChangesAsync(ct);
                     return;
                 }
 
