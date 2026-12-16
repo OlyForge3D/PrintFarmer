@@ -1,17 +1,17 @@
 # Disposable evidence branch only. Never merge. Attempt 1 excludes reruns, not a
 # separate dispatch: the coordinator must authorize one SHA and one submission.
-name: Job return paired iPhone preview
+name: Job return paired iPhone preview (V5)
 run-name: Job return before and after (not CI or catalog acceptance)
 
 on:
   workflow_dispatch:
     inputs:
       before_diff:
-        description: Reviewed test-only UTF-8 diff, including final LF
+        description: Reviewed fixtures and scan task handle on both legs (UTF-8 with final LF)
         type: string
         required: true
-      after_diff:
-        description: Reviewed product and identical test UTF-8 diff, including final LF
+      product_diff:
+        description: Reviewed incremental product diff on top of before (UTF-8 with final LF)
         type: string
         required: true
 
@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: job-return-4089-iphone15-29e04de6491c
+  group: job-return-4089-iphone15-c9713dcb3230
   cancel-in-progress: false
 
 jobs:
@@ -71,37 +71,39 @@ jobs:
               raise SystemExit("Not the hosted preview ref's first attempt")
 
           base = "6fefed75507e33544c708996b8b63e6dbe44e4bb"
-          pins = {
-              "before": (15284, "521b7d3c7efcccf3cb7b033ddec0fa1925297a55b5f504794e5dd071425dc64e"),
-              "after": (35345, "29e04de6491c4c74c874c4e0fe321e0d372735beeff5a3d21b7685ade82053e1"),
+          inputs_pinned = {
+              "before": (36330, "cb2cca5011cc32718e523e731ce5b11253238dd188c67066140400f5ad215a57"),
+              "product": (21734, "a1e9744f2de53a74fa59602cf9d7c58afafd76f2f12f1e3b020cce7d5b28834f"),
           }
           inputs = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())["inputs"]
-          if set(inputs) != {"before_diff", "after_diff"}:
+          if set(inputs) != {"before_diff", "product_diff"}:
               raise SystemExit("Unexpected input set")
           patches = {}
-          for leg, (size, digest) in pins.items():
-              data = inputs[leg + "_diff"].encode("utf-8")
+          for key, (size, digest) in inputs_pinned.items():
+              data = inputs[key + "_diff"].encode("utf-8")
               if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
-                  raise SystemExit(f"{leg}: input byte count or SHA-256 mismatch")
-              patches[leg] = data
+                  raise SystemExit(f"{key}: input byte count or SHA-256 mismatch")
+              patches[key] = data
 
           side = env["SIDE"]
-          patch = patches[side]
-          expected = {
-              "mobile/PrintFarmerTests/Mocks/MockSpoolService.swift": "abaf16c7cfd3b48e3aedbf51c6c7f58304663643bef0d568078360339b413561",
+          if side not in ("before", "after"):
+              raise SystemExit("Unexpected preview leg")
+          before = {
+              "mobile/PrintFarmer/ViewModels/SpoolInventoryViewModel.swift": "e598408a7c6b86a4df21cb67bc838cffec2b3c0a4f4f72a4806e029b55953ff3",
+              "mobile/PrintFarmerTests/Mocks/MockJobService.swift": "d027d87562041aa15fea1249cb6c477d7c871db3dfff60410ef6dd8cf9993a71",
+              "mobile/PrintFarmerTests/Mocks/MockSpoolService.swift": "a3b3402f824b7b854f307d49cb306fb8d02292495198b5cd6ae3eb329f30c4dd",
               "mobile/PrintFarmerTests/Navigation/AppRouterTests.swift": "473f72979f756e9bbc5c3c83ff20d3af589f4ddc8c63f80dbcea89316744a940",
-              "mobile/PrintFarmerTests/ViewModels/JobDetailViewModelTests.swift": "4eeb1ca47ba3b02f0862da320d0668e3d82443172100e97af859a2c00ddb4efc",
-              "mobile/PrintFarmerTests/ViewModels/SpoolInventoryViewModelTests.swift": "7e38f4b6f9027492ecea3703bfe052917deb3df4ac614092652e692ec279ca98",
-              "mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift": "86b1de42260763760da68a523b395297b7f0ec1d4ec330f281afbead102466a0",
+              "mobile/PrintFarmerTests/ViewModels/JobDetailViewModelTests.swift": "e98dafe30c34ca6c444bb689985db891eb245d092e9607cb24c953c89a34b439",
+              "mobile/PrintFarmerTests/ViewModels/SpoolInventoryViewModelTests.swift": "2854ac7680d3ee0a18b62fe2e4a7cb3ba32671064e6bbf2cff3931b724c2134a",
+              "mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift": "0b8020434d63a463eea52158f1505c4cc0942934592391e2f6a51c43493cc7b3",
           }
-          if side == "after":
-              expected.update({
-                  "mobile/PrintFarmer/Navigation/AppRouter.swift": "b70df58a3d8fe30d4935120c56485b33dd9530abb7cfd27ff6b5589233cd5e0a",
-                  "mobile/PrintFarmer/ViewModels/JobDetailViewModel.swift": "220b62df8642a2f4b8c464694321275657d1cec5d1f263e77ef69301d03045c2",
-                  "mobile/PrintFarmer/ViewModels/SpoolInventoryViewModel.swift": "38f22a86bccef6b38750b80f95ed413ae948802f5987665c7ac9ef223f67b0cb",
-                  "mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift": "f841228f07df81c0ae656d2732ac1c08f37a617d5f85fe9a6bd972c3fe04a261",
-                  "mobile/PrintFarmer/Views/Jobs/JobDetailView.swift": "eab651253687bde668d56834bde81a3163c8640f9762c7df80db44aff3b3dafa",
-              })
+          product = {
+              "mobile/PrintFarmer/Navigation/AppRouter.swift": "b70df58a3d8fe30d4935120c56485b33dd9530abb7cfd27ff6b5589233cd5e0a",
+              "mobile/PrintFarmer/ViewModels/JobDetailViewModel.swift": "83da0447fd7ada6bfcbe424a821e5f6fd17eae736486a33d8f77f5be377c721d",
+              "mobile/PrintFarmer/ViewModels/SpoolInventoryViewModel.swift": "a85747be6aef3f38f1b4ebdfdaaeb616823ffd5c318a2c028a7960dd5f8775ca",
+              "mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift": "f841228f07df81c0ae656d2732ac1c08f37a617d5f85fe9a6bd972c3fe04a261",
+              "mobile/PrintFarmer/Views/Jobs/JobDetailView.swift": "2087d1e154caa5b5df878bcc866cf7d75c2229b1f62082944106b09fed2d30a3",
+          }
 
           def git(*args, data=None):
               # Never echo patch lines from git apply diagnostics.
@@ -109,18 +111,32 @@ jobs:
 
           if git("rev-parse", "HEAD").decode().strip() != base or git("status", "--porcelain"):
               raise SystemExit("Wrong or dirty source")
-          stats = git("apply", "--numstat", "-z", data=patch)
-          if sorted(row.split(b"\t", 2)[2].decode() for row in stats.split(b"\0") if row) != sorted(expected):
-              raise SystemExit("Unexpected paths")
-          git("apply", "--check", "--index", data=patch)
-          git("apply", data=patch)
-          hashes = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in expected}
-          if hashes != expected or sorted(git("diff", "--name-only", "HEAD").decode().splitlines()) != sorted(expected):
-              raise SystemExit("Unexpected resulting source")
+          for key, paths in (("before", before), ("product", product)):
+              stats = git("apply", "--numstat", "-z", data=patches[key])
+              if sorted(row.split(b"\t", 2)[2].decode() for row in stats.split(b"\0") if row) != sorted(paths):
+                  raise SystemExit(f"{key}: unexpected paths")
+
           out = Path("evidence")
           out.mkdir()
+          # Both legs expose the existing scan task. The second patch depends on
+          # that exact intermediate blob, so update only the hosted checkout's index.
+          def apply_stage(key, expected, manifest_sha):
+              git("apply", "--check", "--index", data=patches[key])
+              git("apply", "--index", data=patches[key])
+              hashes = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in expected}
+              manifest = "".join(f"{hashes[p]}  {p}\n" for p in sorted(hashes)).encode()
+              if (hashes != expected or hashlib.sha256(manifest).hexdigest() != manifest_sha
+                      or sorted(git("diff", "--name-only", "HEAD").decode().splitlines()) != sorted(expected)):
+                  raise SystemExit(f"{key}: unexpected resulting source")
+              (out / f"{key}.sha256").write_bytes(manifest)
+              return hashes
+
+          hashes = apply_stage("before", before, "76bd781ee051de9a185756d0cbf35dcbf1e25ce50171364f8703be3c6cb4af90")
+          if side == "after":
+              hashes = apply_stage("product", before | product, "c0b71f14b5694644c97eeb4cf6a285dad37f4b229fb6a15a1d443b7b1554b3bb")
           (out / "source.json").write_text(json.dumps({
-              "side": side, "source": base, "diffBytes": len(patch), "diffSha256": pins[side][1],
+              "side": side, "source": base, "applied": ["before", "product"] if side == "after" else ["before"],
+              "inputs": {k: {"bytes": size, "sha256": sha} for k, (size, sha) in inputs_pinned.items()},
               "filesSha256": hashes, "repository": env["GITHUB_REPOSITORY"], "ref": env["GITHUB_REF"],
               "workflowSha": env["GITHUB_WORKFLOW_SHA"], "runId": env["GITHUB_RUN_ID"],
               "attempt": env["GITHUB_RUN_ATTEMPT"],
@@ -217,7 +233,7 @@ jobs:
             --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --batteryState charged --batteryLevel 100
 
-      - name: Run only the six synthetic fixtures once
+      - name: Run only the nine synthetic fixtures once
         id: capture
         working-directory: mobile
         timeout-minutes: 12
@@ -232,6 +248,9 @@ jobs:
             -only-testing:PrintFarmerTests/JobDetailViewModelTests/testReturnRefreshKeepsAbortForPendingPauseOnly
             -only-testing:PrintFarmerTests/SpoolInventoryViewModelTests/testHiddenNFCMatchWaitsForVisibleInventoryAndYieldsToNewerRoutes
             -only-testing:PrintFarmerTests/SpoolInventoryViewModelTests/testHighlightExpiringOffscreenRestartsOnceUnlessSuperseded
+            -only-testing:PrintFarmerTests/JobDetailViewModelTests/testCancelledReturnCannotAuthorizeCachedJobOrConfirmation
+            -only-testing:PrintFarmerTests/JobDetailViewModelTests/testCancelledAcceptedControlReadCannotRestoreRepeatAction
+            -only-testing:PrintFarmerTests/SpoolInventoryViewModelTests/testNewScanDoesNotWaitForSupersededMissingSpoolLookup
           )
           printf '%s\n' "${tests[@]}" > "$out/selectors.txt"
           python3 scripts/run-tests.py --invocation-timeout 540 -- test-without-building \
@@ -255,19 +274,17 @@ jobs:
           xcrun xcresulttool export attachments --path evidence/Return.xcresult \
             --output-path evidence/attachments > evidence/export.log 2>&1
 
-      - name: Verify first-attempt receipts and six attributed window captures
-        if: ${{ !cancelled() && steps.export.outcome == 'success' }}
-        timeout-minutes: 2
+      - name: Verify native first-attempt receipts without suppressing the failing baseline
+        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        timeout-minutes: 1
         shell: python3 {0}
         run: |
           from collections import Counter
-          import hashlib
           import json
           import os
           from pathlib import Path
           import re
           import runpy
-          import subprocess
 
           out = Path("evidence")
           baseline = os.environ["SIDE"] == "before"
@@ -279,26 +296,46 @@ jobs:
               events.read(f, 0)
           timing = json.loads((out / "Return.timing.json").read_text())
           tests = [{**t, "attempt": 1} for t in events.tests]
+          attempt, = timing["attempt_results"]
           if (int((out / "test.exit").read_text()) != code or timing["exit_code"] != code
                   or timing["xcodebuild_exit_codes"] != [code] or timing["termination_reason"] is not None
                   or timing["stream_error"] is not None or timing["max_attempts_per_test"] != 1
+                  or attempt["attempt"] != 1 or attempt["exit_code"] != code or attempt["xcodebuild_exit_code"] != code
+                  or attempt["termination_reason"] is not None or attempt["stream_error"] is not None
+                  or attempt["tests"] != events.tests
                   or timing["retry_selectors"] or timing["flaky_tests"] or timing["repetition_errors"]
                   or events.partial_line or events.active or events.unclassified_issues
                   or (events.invocation_started, events.invocation_finished, events.action_started, events.action_finished) != (1, 1, 1, 1)
-                  or len(ids) != 6 or len(set(ids)) != 6 or sorted(t["identifier"] for t in tests) != sorted(ids)
+                  or len(ids) != 9 or len(set(ids)) != 9 or sorted(t["identifier"] for t in tests) != sorted(ids)
                   or timing["tests"] != tests or timing["attempts_by_test"] != {t["identifier"]: [t] for t in tests}
                   or any(t["status"] not in (("Failure", "Failed") if baseline else ("Success",)) for t in tests)
                   or sorted(timing["failed_tests"]) != (sorted(ids) if baseline else [])
                   or set(events.failure_issues) != (set(ids) if baseline else set())):
               raise SystemExit("Unexpected native exit, stream or test inventory")
 
-          states = ("Printing", "Paused", "Starting")
           if baseline:
-              # Pinned fixture line numbers are one-based; result stream locations are zero-based.
-              sites = ([665] * 3, [82, 83, 84, 87, 88], [95, 96, 97, 98, 103] * 3,
-                       [130, 131], [809, 810] * 2, [774])
-              missing = Counter((test, n) for test, lines in zip(ids, sites) for n in lines)
-              visible = Counter(states)
+              # Exact V5 assertion sites in selector order. XCTest stream locations
+              # are zero-based and may arrive after a different test has started.
+              sites = (
+                  {"True": [690]*3 + [717]*5 + [779]*2, "Nil": [782, 845]*2 + [847, 848]*4,
+                   "Equal": [729]*6 + [849]*3 + [850]*4},
+                  {"Equal": [82, 83, 87, 88], "True": [84]},
+                  {"Nil": [95, 96, 97, 103]*3, "True": [98]*3},
+                  {"Nil": [217], "Equal": [218]},
+                  {"Nil": [867, 868]*2},
+                  {"Equal": [774]},
+                  {"False": [123]*2, "Nil": [134, 135, 135] + [136, 137, 138, 155, 156]*5},
+                  {"Nil": [186, 187]*2, "Equal": [188]*2},
+                  {"False": [821]*2, "True": [827], "Equal": [823, 824, 825, 826, 828]*2 + [825, 826]},
+              )
+              missing = Counter((test, n, kind) for test, group in zip(ids, sites)
+                                for kind, lines in group.items() for n in lines)
+              states = ("Printing", "Paused", "Starting", "Queued", "Assigned")
+              visible = Counter((690, state) for state in states[:3])
+              visible.update((717, state) for state in states)
+              for state in states[:2]:
+                  visible[729, state + " overlap-failed"] = 2
+                  visible[729, state + " control-failed"] = 1
               for line in stream.read_text().splitlines():
                   event = json.loads(line)
                   if event["name"]["_value"] != "issueEmitted":
@@ -308,42 +345,60 @@ jobs:
                   location = issue["documentLocationInCreatingWorkspace"]["url"]["_value"]
                   match = re.search(r"/(\w+)\.swift#.*\bStartingLineNumber=(\d+)\b", location)
                   message = issue["message"]["_value"]
-                  if (not match or match[1] != test.split("/")[0]
-                          or not re.match(r"XCTAssert(True|Nil|Equal) failed", message)):
+                  kind = re.match(r"XCTAssert(\w+) failed\b", message)
+                  if not match or match[1] != test.split("/")[0] or not kind:
                       raise SystemExit("Unattributed or non-assertion baseline failure")
-                  missing[test, int(match[2]) + 1] -= 1
-                  if test == ids[0]:
-                      visible[message.split()[-1]] -= 1
+                  site = int(match[2]) + 1
+                  missing[test, site, kind[1]] -= 1
+                  if test == ids[0] and site in (690, 717, 729):
+                      visible[site, message.rsplit(" - ", 1)[-1]] -= 1
               if any(missing.values()) or any(visible.values()):
                   raise SystemExit("Wrong baseline assertion sites, counts or visible job states")
+          print("Expected failing baseline verified; native failure kept." if baseline else "Nine corrected passes verified.")
 
+      - name: Verify all 25 attributed foreground window captures independently of test verdicts
+        if: ${{ !cancelled() && steps.export.outcome == 'success' }}
+        timeout-minutes: 1
+        shell: python3 {0}
+        run: |
+          import hashlib
+          import json
+          from pathlib import Path
+          import re
+          import subprocess
+
+          out = Path("evidence")
           folder = out / "attachments"
           udid = (out / "udid.txt").read_text().strip()
+          test = "PrinterDetailPanelsTests/testReturningJobDisablesVisibleControlsUntilRefreshCompletes()"
+          states = ("Printing", "Paused", "Starting", "Queued", "Assigned")
+          expected = {s + "-" + slot for s in states for slot in ("loading", "loaded", "cancelled")}
+          expected.update(s + "-" + slot for s in states[:2]
+                          for slot in ("pending", "overlap-failed", "control-failed", "return-supersedes", "recovered"))
           images = {}
           for group in json.loads((folder / "manifest.json").read_text()):
               for item in group["attachments"]:
                   name = item["suggestedHumanReadableName"]
                   if not name.startswith("Job-return-"):
                       continue
-                  match = re.fullmatch(r"Job-return-(Printing|Paused|Starting)-(loading|loaded)(?:_\d+_[\da-fA-F-]{36})?(?:\.\w+)?", name)
+                  match = re.fullmatch(r"Job-return-([A-Za-z-]+)(?:_\d+_[\da-fA-F-]{36})?(?:\.png)?", name)
                   image = folder / item["exportedFileName"]
-                  if (not match or group["testIdentifier"] not in (ids[0], "PrintFarmerTests/" + ids[0])
+                  if (not match or match[1] not in expected or match[1] in images
+                          or group["testIdentifier"] not in (test, "PrintFarmerTests/" + test)
                           or item["deviceId"] != udid or item["configurationName"] != "Default"
-                          or item["isAssociatedWithFailure"] is not False or image.parent != folder
-                          or not image.is_file() or image.is_symlink() or image in images.values()
-                          or match.groups() in images):
+                          or item["isAssociatedWithFailure"] is not False or image.name != item["exportedFileName"]
+                          or image.suffix != ".png" or not image.is_file() or image.is_symlink() or image in images.values()):
                       raise SystemExit("Misattributed, missing or duplicate image")
                   dimensions = subprocess.check_output(["sips", "-g", "pixelWidth", "-g", "pixelHeight", image], text=True)
                   if not {"pixelWidth: 1179", "pixelHeight: 2556"} <= {s.strip() for s in dimensions.splitlines()}:
                       raise SystemExit("Unexpected 393 x 852 pt iPhone 15 window dimensions")
-                  images[match.groups()] = image
-          if len(images) != 6:
-              raise SystemExit("Missing loading or loaded captures")
+                  images[match[1]] = image
+          if images.keys() != expected:
+              raise SystemExit("Missing job return captures")
           (out / "images.json").write_text(json.dumps({
-              "-".join(key): {"path": str(path.relative_to(out)), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+              key: {"path": str(path.relative_to(out)), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
               for key, path in images.items()
           }, indent=2) + "\n")
-          print("Expected failing baseline verified; native failure kept." if baseline else "Six corrected passes verified.")
 
       - name: Preserve raw results, provenance and partial failure receipts
         if: always()
