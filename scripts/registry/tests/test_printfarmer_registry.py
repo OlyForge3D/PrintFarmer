@@ -1336,7 +1336,7 @@ class RealGeneratorTests(RegistryTestCase):
         self.check_provider("sqlserver")
 
 
-def write_image_archive(path, entries, descriptors=None):
+def write_image_archive(path, entries, descriptors=None, attestation=None):
     """Write a docker save style archive; ENTRIES are (repo tags, base label or None).
 
     DESCRIPTORS lists (image name, tuple of platform config indices or digest).
@@ -1372,10 +1372,25 @@ def write_image_archive(path, entries, descriptors=None):
             for name, indices in descriptors:
                 if isinstance(indices, str):
                     target = {"digest": indices}
-                elif len(indices) == 1:
+                elif len(indices) == 1 and not attestation:
                     target = platforms[indices[0]].copy()
                 else:
-                    target = blob({"schemaVersion": 2, "manifests": [platforms[i] for i in indices]})
+                    children = [platforms[i] for i in indices]
+                    if attestation:
+                        metadata = {"digest": "sha256:" + "e" * 64}
+                        if attestation == "included":
+                            config = blob({"architecture": "unknown", "os": "unknown", "config": {}})
+                            metadata = blob({"schemaVersion": 2, "config": config, "layers": []})
+                        metadata["mediaType"] = "application/vnd.oci.image.manifest.v1+json"
+                        metadata["platform"] = {"architecture": "unknown", "os": "unknown"}
+                        metadata["annotations"] = {"vnd.docker.reference.type": "attestation-manifest",
+                                                   "vnd.docker.reference.digest": platforms[0]["digest"]}
+                        if attestation == "runnable":
+                            metadata["platform"] = {"architecture": "arm64", "os": "linux"}
+                        if attestation == "unmarked":
+                            del metadata["annotations"]
+                        children.append(metadata)
+                    target = blob({"schemaVersion": 2, "manifests": children})
                 if name:
                     target["annotations"] = {"io.containerd.image.name": name}
                 targets.append(target)
@@ -1568,6 +1583,18 @@ class UpgradedBaseTests(unittest.TestCase):
             self.assertNotEqual(self.check(path)[0], 0, target)
         write_image_archive(path, [(["example/app:latest"], None), ([], "node:24-alpine")], [(tag, (1,))])
         self.assertNotEqual(self.check(path)[0], 0)
+
+    def test_buildkit_attestation_is_not_an_upgraded_platform(self):
+        path = os.path.join(self.tmp, "images.tar")
+        tag = "node:22-alpine-upgraded"
+        entries = [([tag, self.PINNED], "node:22-alpine")]
+        for metadata, images, accepted in (("included", (0,), True), ("omitted", (0,), True),
+                                            ("included", (), False), ("runnable", (0,), False),
+                                            ("unmarked", (0,), False)):
+            write_image_archive(path, entries, [(tag, images), (self.PINNED, images)], attestation=metadata)
+            for args in ((), (tag, self.PINNED)):
+                with self.subTest(metadata=metadata, images=images, args=args):
+                    self.assertEqual(self.check(path, *args)[0] == 0, accepted)
 
     def preflight_config(self, config, build_missing=True, present=()):
         import runtime_preflight

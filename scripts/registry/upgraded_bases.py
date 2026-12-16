@@ -91,6 +91,16 @@ def _oci_blob(archive, digest):
     return json.loads(data)
 
 
+def _buildkit_attestation(child):
+    # BuildKit uses unknown/unknown for non-runnable provenance and SBOMs.
+    # Neither an unknown platform nor the annotation alone exempts an image.
+    platform = child.get("platform") or {}
+    annotations = child.get("annotations") or {}
+    return (annotations.get("vnd.docker.reference.type") == "attestation-manifest"
+            and platform.get("os") == "unknown" and platform.get("architecture") == "unknown"
+            and child.get("mediaType") == "application/vnd.oci.image.manifest.v1+json")
+
+
 def _oci_configs(archive, targets):
     """Follow nested platform indexes, not just docker save's host manifest."""
     pending = set(targets)
@@ -108,9 +118,12 @@ def _oci_configs(archive, targets):
             yield config
         else:
             children = document["manifests"]
-            if not isinstance(children, list) or not children:
-                raise ValueError("empty OCI index")
-            pending.update(child["digest"] for child in children if child["digest"] not in seen)
+            if not isinstance(children, list):
+                raise ValueError("invalid OCI index")
+            images = {child["digest"] for child in children if not _buildkit_attestation(child)}
+            if not images:
+                raise ValueError("OCI index has no image")
+            pending.update(images - seen)
 
 
 def _base_problem(name, config):

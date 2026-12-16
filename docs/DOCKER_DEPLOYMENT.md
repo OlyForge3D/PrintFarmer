@@ -222,9 +222,11 @@ Consumers use the checked image, not a tag that could move afterwards:
   the archive only if Docker saved both names as one image and, where the
   archive has an OCI `index.json`, as the same top-level image. Export and
   loading check each upgraded base across all indexed platforms, not just
-  the host. Missing descriptors, unreadable configurations or a conflicting
-  source label on any platform reject the bundle. Loading removes the pinned
-  tag again.
+  the host. BuildKit's marked `unknown/unknown` attestation manifests are
+  metadata, not image platforms, and need not be bundled. Each index must
+  contain an image. Missing image descriptors, unreadable configurations or
+  a conflicting source label on any platform reject the bundle. Loading
+  removes the pinned tag again.
 - An export removes this platform's archive of any upgraded base it skipped
   or failed to save, so a reused `--images-dir` does not ship an earlier one.
   It fails if such an archive cannot be removed.
