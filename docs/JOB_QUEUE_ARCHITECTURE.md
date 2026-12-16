@@ -261,7 +261,12 @@ recorded it; telemetry is online, reports `Complete`, and its uninterrupted
 state epoch (`StateEpochStartedAtUtc`) began at or before the confirmation; and
 it names the printer's current latest terminal print (or none, when the printer
 has no terminal print) and post-dates that print's end. Going offline, a
-state/file change, or a newer terminal print invalidates it.
+state/file change, or a newer terminal print invalidates it. Accepted dispatch
+recovery and an applied Abort also require fresh clearance, even if the job
+returns to the queue between two `Complete` polls. Dispatch compares the
+original acknowledgement time to the printer's last applied Abort, not
+the time the camera sample was saved. Removing the requeued job does not
+restore clearance.
 
 When printer auto-dispatch is off, the print-complete overlay's confirm action
 uses the same printer-level bed-clear endpoint as "Mark bed clear". It records
@@ -442,6 +447,21 @@ job as `FailedBeforeStart`; backend-call exceptions require reconciliation.
 Acceptance is monotonic: notification, analytics, or other post-accept failures
 cannot turn an accepted physical print into `Unknown`. Persisted and client
 failure details are typed and redacted.
+
+Each reconciliation attempt shares one `BackendTimeouts:StatusPollTimeoutSeconds`
+budget (default 10 seconds) across status, history detail and all history pages.
+A timeout is inconclusive: the worker retains the claim, moves on to other
+printers and checks again on a later scan. It does not resend the start or
+change file transfer timeouts. The two-minute delay between scans is unchanged.
+Timed-out accepted ad-hoc claims rotate to the back of their 20-claim batch.
+Attempts skipped because a physical control is still outstanding do not rotate, so
+20 or more of them in one group can hold back the rest of that group until their
+controls are resolved.
+
+Attempts are still checked one at a time, and each result is saved before the next
+check. A scan covers at most 20 attempts in each of its five groups, so a scan where
+every printer stalls can take about 100 times the budget (about 17 minutes at the
+default) before the next scan.
 
 ### Indeterminate pre-start claim escape hatch (#2859)
 
@@ -848,6 +868,8 @@ its external import key so a later run, including an OctoPrint filename
 reuse, can be imported without changing the queued job.
 The `PreserveAbortedPrintIdentity` migration backfills older transitions
 when the matching attempt, terminal timestamp and success audit remain.
+`RetainAppliedAbortForBedClearance` copies each printer's latest recorded
+Abort time into its dispatch state, independently of job retention.
 Already-pruned evidence cannot be reconstructed.
 
 Provider history UIDs and provider file identities are stored separately; file

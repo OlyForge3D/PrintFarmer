@@ -3,10 +3,12 @@ using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue.Dispatch;
+using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Farm.Infrastructure.Services.Queue;
 
@@ -27,9 +29,12 @@ namespace Farm.Infrastructure.Services.Queue;
 public sealed class QueueReconciliationService(
     IServiceScopeFactory scopeFactory,
     ILogger<QueueReconciliationService> logger,
-    TimeProvider? timeProvider = null) : BackgroundService
+    TimeProvider? timeProvider = null,
+    IOptions<BackendTimeoutSettings>? backendTimeoutSettings = null) : BackgroundService
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly TimeSpan _probeTimeout =
+        (backendTimeoutSettings?.Value ?? new BackendTimeoutSettings()).StatusPollTimeout;
 
     /// <summary>How often to scan for attempts requiring reconciliation.</summary>
     private static readonly TimeSpan ReconciliationInterval = TimeSpan.FromMinutes(2);
@@ -131,6 +136,8 @@ public sealed class QueueReconciliationService(
                 a.PrintJobId == null &&
                 a.Outcome == DispatchAttemptOutcome.Unknown &&
                 a.RequiresReconciliation)
+            .OrderBy(a => a.LastReconciledAtUtc ?? a.ClaimedAtUtc)
+            .ThenBy(a => a.Id)
             .Take(20)
             .ToListAsync(ct);
 
@@ -141,6 +148,8 @@ public sealed class QueueReconciliationService(
                 a.PrintJobId == null &&
                 a.Outcome == DispatchAttemptOutcome.Accepted &&
                 a.UpdatedAtUtc < staleCutoff)
+            .OrderBy(a => a.LastReconciledAtUtc ?? a.UpdatedAtUtc)
+            .ThenBy(a => a.Id)
             .Take(20)
             .ToListAsync(ct);
 
@@ -338,14 +347,41 @@ public sealed class QueueReconciliationService(
 
         // The Start worker owns recovery even after a direct Abort settles. Provider
         // identities are local to the endpoint, including UIDs learned from a list.
-        ControlPrinterSnapshot? probe = attempt.PrintJobId.HasValue
+        ControlPrinterSnapshot? probeEndpoint = attempt.PrintJobId.HasValue
             ? await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct) : null;
         bool abortFence = attempt.PrintJobId.HasValue &&
             await BackendControlCommandConsumerService.HasAbortFenceAsync(db, attempt, ct);
-        bool matchesClaim = probe?.MatchesClaim(attempt) == true;
-        (BackendReconciliationOutcome outcome, double? historyStart) = abortFence && !matchesClaim
-            ? (BackendReconciliationOutcome.BackendIndeterminate, null)
-            : await QueryBackendOutcomeAsync(printersSvc, attempt, ct);
+        bool matchesClaim = probeEndpoint?.MatchesClaim(attempt) == true;
+
+        // Status, detail and all history pages share one budget. Persist with the
+        // scan token, never the expired probe token.
+        BackendReconciliationOutcome outcome = BackendReconciliationOutcome.BackendIndeterminate;
+        double? historyStart = null;
+        if (!abortFence || matchesClaim)
+        {
+            using var timeout = new CancellationTokenSource(_probeTimeout, _timeProvider);
+            using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+            try
+            {
+                (outcome, historyStart) = await QueryBackendOutcomeAsync(printersSvc, attempt, probe.Token);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                logger.LogWarning(
+                    "[Reconciliation] Backend probe for attempt {AttemptId} on printer {PrinterId} timed out after {Timeout}; lease retained",
+                    attempt.Id, attempt.PrinterId, _probeTimeout);
+
+                // Rotate the bounded batch without undoing acceptance or resetting the stale-age clock.
+                if (attempt.Outcome == DispatchAttemptOutcome.Accepted)
+                {
+                    attempt.ReconciliationCount++;
+                    attempt.LastReconciledAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
+                    await db.SaveChangesAsync(ct);
+                    return;
+                }
+            }
+        }
+
         if (unresolvedStartMayReconcile && activeState.PhysicalControlRequiresReconciliation &&
             attempt.BackendSenderSettledAtUtc is null)
         {
@@ -362,7 +398,7 @@ public sealed class QueueReconciliationService(
 
             // An Abort can register during the probe. Check the full revision again
             // under the printer lock, even for completion, failure and active results.
-            bool changed = !matchesClaim || probe != await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct);
+            bool changed = !matchesClaim || probeEndpoint != await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct);
             if (changed && (abortFence || await BackendControlCommandConsumerService.HasAbortFenceAsync(db, attempt, ct)))
             {
                 logger.LogWarning(
@@ -1039,8 +1075,9 @@ public sealed class QueueReconciliationService(
     {
         try
         {
-            // Query the current authoritative printer status from the backend.
+            // Some adapters translate cancellation into a normal response.
             PrinterStatusDto status = await printersSvc.GetStatusDtoAsync(attempt.PrinterId, ct);
+            ct.ThrowIfCancellationRequested();
 
             if (!status.IsOnline)
             {
@@ -1123,6 +1160,7 @@ public sealed class QueueReconciliationService(
                         attempt.PrinterId,
                         authoritativeBackendJobId,
                         ct);
+                ct.ThrowIfCancellationRequested();
                 if (detailProbe?.Status == HistoryDetailProbeStatus.Found &&
                     detailProbe.Job is not null)
                 {
@@ -1172,6 +1210,7 @@ public sealed class QueueReconciliationService(
                     before: null,
                     order: "desc",
                     ct);
+            ct.ThrowIfCancellationRequested();
             if (historyProbe?.Status != HistoryProbeStatus.Authoritative ||
                 historyProbe.History is null)
             {
@@ -1268,6 +1307,7 @@ public sealed class QueueReconciliationService(
         }
         catch (Exception ex)
         {
+            ct.ThrowIfCancellationRequested();
             logger.LogWarning(
                 ex,
                 "[Reconciliation] Backend query failed for printer {PrinterId} during reconciliation of attempt {AttemptId}",

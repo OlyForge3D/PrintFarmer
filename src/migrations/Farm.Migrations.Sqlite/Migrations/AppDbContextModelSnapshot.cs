@@ -6312,6 +6312,9 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<bool>("BedPreConfirmed")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime?>("LastAppliedAbortAtUtc")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("PhysicalControlActorSubject")
                         .HasMaxLength(256)
                         .HasColumnType("TEXT");

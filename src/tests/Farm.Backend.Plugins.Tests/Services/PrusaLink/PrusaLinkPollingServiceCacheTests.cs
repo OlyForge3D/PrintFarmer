@@ -37,6 +37,7 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
     private readonly FieldInfo _printerStatesField;
     private readonly FieldInfo _invalidationGenerationsField;
     private readonly Type _pollingStateType;
+    private Action? _endTick;
 
     public PrusaLinkPollingServiceCacheTests()
     {
@@ -140,13 +141,20 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
 
     private async Task RunOneTickAsync(Guid printerId, PrusaCompositeStatus status, Action? beforeReply = null)
     {
-        using CancellationTokenSource cts = new();
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(15));
+        // Ending the tick at the composite reply would cancel the optional info read.
+        _endTick = cts.Cancel;
+        _cache.Setup(c => c.UpdateStatus(It.IsAny<PrinterStatusDto>(), It.IsAny<long?>())).Callback(cts.Cancel);
         _prusaLinkClient
             .Setup(c => c.GetCompositeStatusAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
-                beforeReply?.Invoke();
-                cts.Cancel();
+                if (beforeReply is not null)
+                {
+                    beforeReply();
+                    cts.Cancel();
+                }
+
                 return Task.FromResult(status);
             });
 
@@ -154,9 +162,13 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         {
             await (Task)_pollPrinterAsync.Invoke(_service, [printerId, cts.Token])!;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             // Expected: the loop exits via cancellation once the single tick completes.
+        }
+        finally
+        {
+            _endTick = null;
         }
     }
 
@@ -190,6 +202,22 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
                     o.IsCancellation == cancellation && !o.IsHistoryJobId), It.IsAny<CancellationToken>()), Times.Once);
         }
 
+        _completion.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("PRINTING", null, "READY")]
+    [InlineData("PAUSED", null, "STOPPED")]
+    [InlineData("PRINTING", "STOPPED", "READY")]
+    [InlineData("PRINTING", "PRINTING", "IDLE")]
+    public async Task PollPrinterAsync_OfflineReading_CannotSettleOrSupplyAnActiveBaseline(
+        string initial, string? offline, string next)
+    {
+        Guid id = Guid.NewGuid();
+        SeedCachedPrinter(id, new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", Backend = (int)PrinterBackend.PrusaLink });
+        await RunOneTickAsync(id, IdleStatus() with { State = initial, JobName = "original.gcode" });
+        await RunOneTickAsync(id, IdleStatus() with { IsOnline = false, State = offline });
+        await RunOneTickAsync(id, IdleStatus() with { State = next });
         _completion.VerifyNoOtherCalls();
     }
 
@@ -242,7 +270,12 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         await RunOneTickAsync(id, IdleStatus() with { State = "PAUSED", JobName = "original.gcode" });
         _cache.Invocations.Clear();
         _client.Invocations.Clear();
-        void Invalidate() => _onPrinterInvalidated.Invoke(_service, [id]);
+        void Invalidate()
+        {
+            _onPrinterInvalidated.Invoke(_service, [id]);
+            _endTick?.Invoke();
+        }
+
         if (boundary == "info")
         {
             _prusaLinkClient.Setup(c => c.GetPrinterInformationAsync(printer.ServerUrl, It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))

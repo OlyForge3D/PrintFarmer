@@ -700,6 +700,11 @@ public sealed class BackendControlCommandConsumerService(
             ClearAcknowledgement(dispatchState);
         }
 
+        if (abort && (dispatchState.LastAppliedAbortAtUtc is null || dispatchState.LastAppliedAbortAtUtc < now))
+        {
+            dispatchState.LastAppliedAbortAtUtc = now;
+        }
+
         // Interactive controls don't own a physical barrier. Never release another sender's lease.
         if (dispatchState.PhysicalControlCommandId == command.Id)
         {

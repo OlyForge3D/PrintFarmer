@@ -5,6 +5,9 @@
 - Prevent a disconnected Moonraker emulator subscriber from causing an HTTP
   500 during scenario changes and resets (#4153).
 
+- Keep the printer card from asking for bed clearance twice when a History
+  rerun is queued after confirmation. The rerun waits for Start (#4139).
+
 - Requeue the same print when Abort overlaps Pause or a Moonraker or
   PrusaLink cancellation arrives before exact Abort history. Preserve that
   outcome across history sync without hiding later prints (#4100).
@@ -33,6 +36,11 @@
 - Send Pause, Resume, Cancel and Emergency Stop to the selected printer
   without waiting for a queue lease or another control. Report backend
   acceptance, rejection or an unknown outcome instead of "queued" (#4065).
+
+- Bound start confirmation to one status poll timeout per attempt so a stalled
+  PrusaLink history read or OctoPrint status, job or history read no longer delays
+  other printers until the file transfer timeout. Unconfirmed starts keep their
+  claims for reconciliation (#4142).
 
 - Keep steady Moonraker heaters current in printer gauges and Focus history
   while the live subscription advances. Replayed readings still age out (#4063).
