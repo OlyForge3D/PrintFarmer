@@ -444,7 +444,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
             )}
           </div>
           
-          <div ref={summaryRef} tabIndex={-1} className="space-y-2">
+          <div ref={summaryRef} tabIndex={-1} data-start-check-focus className="space-y-2">
             <div className="text-lg font-medium text-pf-text-primary">
               {file.name}
             </div>

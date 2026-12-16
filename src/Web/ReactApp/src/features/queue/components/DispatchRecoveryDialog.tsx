@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Modal } from '@/common/components/modals/Modal';
+import { AuthContext } from '@/common/contexts/auth-context';
 import { Alert, Button, Checkbox } from '@/common/components/ui';
 import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 import { manualStartDeadline, needsStartCheck, startPrinterName } from '@/services/api/manualStart';
-import { mutationErrorMessage } from '@/common/utils/mutationError';
+import { mutationErrorMessage, mutationErrorStatus } from '@/common/utils/mutationError';
 import { apiClient } from '@/services/api';
 import { generateUUID } from '@/utils/uuid';
 import {
@@ -48,6 +49,13 @@ function recoveryFailureMessage(error: unknown, printerName: string): string {
   }
 }
 
+function cancelFailureMessage(error: unknown): string {
+  const status = mutationErrorStatus(error);
+  return status === 412 || status === 428
+    ? 'The job changed after you reviewed it. Review it again before cancelling.'
+    : mutationErrorMessage(error, 'Failed to cancel the job');
+}
+
 export function DispatchRecoveryDialog({
   isOpen,
   printerId,
@@ -59,6 +67,8 @@ export function DispatchRecoveryDialog({
   onReleased,
 }: DispatchRecoveryDialogProps) {
   const queryClient = useQueryClient();
+  // Without an auth provider we can't prove queue:cancel, so offer no cancel.
+  const canCancelJob = useContext(AuthContext)?.hasPermission('queue', 'cancel') === true;
   // Each opening reads its own snapshot: a cached card probe may predate the 409 that opened us.
   const [openNonce, setOpenNonce] = useState<string | null>(null);
   const [lastPrinter, setLastPrinter] = useState<{ id: string; name: string }>();
@@ -69,12 +79,17 @@ export function DispatchRecoveryDialog({
   } = useDispatchReconciliation(printerId, isOpen, openNonce);
   const [physicalVersion, setPhysicalVersion] = useState('');
   const [isolationVersion, setIsolationVersion] = useState('');
-  const [pendingAction, setPendingAction] = useState<'finish' | 'release' | null>(null);
+  const [pendingAction, setPendingAction] = useState<'finish' | 'release' | 'cancel' | null>(null);
   const [checkCancellation, setCheckCancellation] = useState(false);
   const actionLock = useRef(false);
   const submitting = pendingAction !== null;
   const [error, setError] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState('');
+  const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const keepJobRef = useRef<HTMLButtonElement>(null);
+  const cancelJobRef = useRef<HTMLButtonElement>(null);
+  const focusAfterConfirm = useRef<'keep' | 'cancel' | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -82,6 +97,8 @@ export function DispatchRecoveryDialog({
       setIsolationVersion('');
       setError(null);
       setCheckCancellation(false);
+      setConfirmCancel(null);
+      setCancelError(null);
       setIdempotencyKey(generateUUID());
       setOpenNonce(generateUUID());
     } else {
@@ -117,17 +134,56 @@ export function DispatchRecoveryDialog({
     retry: false,
   });
   const saved = cancellation.data;
-  const cancelled = !cancellation.error && saved?.id === jobId && saved?.assignedPrinterId === printerId &&
+  // Only the exact job this attempt released; anything else is a different job.
+  const exact = !cancellation.error && saved?.id === jobId && saved?.assignedPrinterId === printerId &&
     !!saved.rowVersion && saved.dispatchResult?.attemptId === dispatchAttemptId &&
-    saved.dispatchResult?.outcome === 'OperatorRecovered' && saved.status === 'Cancelled';
+    saved.dispatchResult?.outcome === 'OperatorRecovered';
+  const cancelled = exact && saved.status === 'Cancelled';
+  const heldQueued = verifyCancellation && exact && saved.status === 'Queued' &&
+    saved.blockedReasonCode === 'OperatorRecoveryRequired';
+  // A confirmation covers one read; Check again or a changed revision voids it.
+  const reviewedJob = heldQueued ? `${openNonce}:${saved.rowVersion}` : null;
+  const confirming = !!reviewedJob && confirmCancel === reviewedJob;
 
-  const checkAgain = () => {
+  useLayoutEffect(() => {
+    const target = focusAfterConfirm.current;
+    focusAfterConfirm.current = null;
+    if (target === 'keep') keepJobRef.current?.focus();
+    else if (target === 'cancel') cancelJobRef.current?.focus();
+  }, [confirming]);
+
+  const reread = () => {
     setLastPrinter({ id: printerId, name });
     setPhysicalVersion('');
     setIsolationVersion('');
+    setConfirmCancel(null);
     setOpenNonce(generateUUID());
     void queryClient.invalidateQueries({ queryKey: ['queue-jobs'] });
     void queryClient.invalidateQueries({ queryKey: ['auto-dispatch'] });
+  };
+
+  const checkAgain = () => {
+    setCancelError(null);
+    reread();
+  };
+
+  const cancelQueuedJob = async () => {
+    const rowVersion = saved?.rowVersion;
+    if (actionLock.current || !confirming || !jobId || !rowVersion) return;
+    actionLock.current = true;
+    setPendingAction('cancel');
+    setCancelError(null);
+    try {
+      await manualStartDeadline()(() => apiClient.cancelPrintQueueJob(jobId, rowVersion));
+    } catch (err) {
+      // An unconfirmed cancel is settled by the re-read below, never by retrying.
+      if (!needsStartCheck(err)) setCancelError(cancelFailureMessage(err));
+    } finally {
+      actionLock.current = false;
+      setPendingAction(null);
+      void queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
+      reread();
+    }
   };
 
   const handleRelease = async (finished: boolean) => {
@@ -177,7 +233,11 @@ export function DispatchRecoveryDialog({
         setIdempotencyKey(generateUUID());
         return;
       }
-      toast.error(`Released ${name}, but failed to cancel the job: ${mutationErrorMessage(err, 'Unknown error')}`);
+      // Released, but the follow-up read or cancel failed: show what the queue holds now.
+      setCheckCancellation(!finished && !!claimJobId);
+      setCancelError(cancelFailureMessage(err));
+      reread();
+      return;
     } finally {
       void queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
       actionLock.current = false;
@@ -189,16 +249,17 @@ export function DispatchRecoveryDialog({
 
   // A verified cancellation is settled: nothing is pending, so don't ask to keep waiting.
   const resolved = verifyCancellation && cancelled;
-  const title = resolved ? `Released ${name}` : blockedJobName ? `Resolve the previous print on ${name}` :
+  const title = resolved || heldQueued ? `Released ${name}` : blockedJobName ? `Resolve the previous print on ${name}` :
     `PrintFarmer can't confirm whether ${name} started this print.`;
   const pendingText = pendingAction === 'finish' ? 'Recording one finished copy…' :
-    pendingAction === 'release' ? 'Releasing the printer…' : '';
+    pendingAction === 'release' ? 'Releasing the printer…' :
+    pendingAction === 'cancel' ? 'Cancelling the job…' : '';
 
   const footer = (
     <div className="flex flex-wrap justify-end gap-2 [&_button]:min-h-11">
       <span className="sr-only" role="status">{pendingText}</span>
       <Button variant="secondary" onClick={onClose} disabled={submitting}>
-        {resolved ? 'Done' : 'Keep waiting'}
+        {resolved ? 'Done' : heldQueued ? 'Close' : 'Keep waiting'}
       </Button>
       {hasClaim && canRecover && canMarkFinished && (
         <Button variant="primary" onClick={() => void handleRelease(true)} disabled={!ready}>
@@ -220,11 +281,50 @@ export function DispatchRecoveryDialog({
   let body: ReactNode;
   if (isPending || loadError || !reconciliation || reconciliation.printerId !== printerId ||
       typeof reconciliation.hasIndeterminateClaim !== 'boolean' || (hasClaim && canRecover && !version)) {
-    body = <StartCheckStatus printerName={name} failed={!isPending || !!loadError} onCheck={checkAgain} />;
+    body = <StartCheckStatus printerName={name} failed={!isPending || !!loadError} onCheck={checkAgain} autoFocus />;
+  } else if (verifyCancellation && cancelled) {
+    body = <p role="status" className="text-sm text-pf-text-primary">Released {name} and cancelled the job.</p>;
+  } else if (heldQueued) {
+    body = (
+      <div className="space-y-3 [&_button]:min-h-11">
+        <p role="status" className="text-sm text-pf-text-primary">{name} released. Job still queued and on hold.</p>
+        {confirming ? (
+          <div role="group" aria-label="Confirm cancel" className="space-y-2">
+            <p className="text-sm text-pf-text-primary">Cancel this job? It leaves the queue. Nothing is sent to {name}.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button ref={keepJobRef} variant="secondary" disabled={submitting}
+                onClick={() => {
+                  focusAfterConfirm.current = 'cancel';
+                  setConfirmCancel(null);
+                }}>
+                Keep job
+              </Button>
+              <Button variant="danger" disabled={submitting} onClick={() => void cancelQueuedJob()}>
+                {pendingAction === 'cancel' ? pendingText : 'Cancel queued job'}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" disabled={submitting} onClick={checkAgain} aria-label={`Check again for ${name}`}>
+              Check again
+            </Button>
+            {canCancelJob && (
+              <Button ref={cancelJobRef} variant="danger" disabled={submitting}
+                onClick={() => {
+                  focusAfterConfirm.current = 'keep';
+                  setConfirmCancel(reviewedJob);
+                }}>
+                Cancel queued job
+              </Button>
+            )}
+          </div>
+        )}
+        {cancelError && <Alert variant="error">{cancelError}</Alert>}
+      </div>
+    );
   } else if (verifyCancellation) {
-    body = cancelled
-      ? <p role="status" className="text-sm text-pf-text-primary">Released {name} and cancelled the job.</p>
-      : <StartCheckStatus printerName={name} failed={!cancellation.isPending} onCheck={checkAgain} />;
+    body = <StartCheckStatus printerName={name} failed={!cancellation.isPending} onCheck={checkAgain} autoFocus />;
   } else if (!hasClaim) {
     body = <p className="text-sm text-pf-text-secondary">{name} is no longer waiting on this print.</p>;
   } else if (!canRecover) {
@@ -271,7 +371,7 @@ export function DispatchRecoveryDialog({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={title} size="md" footer={footer} isDisabled={submitting}>
-      {body}
+      <div data-start-check-focus tabIndex={-1} className="outline-none">{body}</div>
     </Modal>
   );
 }

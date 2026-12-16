@@ -189,8 +189,14 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
       await act(async () => finish({ kind: 'accepted' }));
       expect(screen.queryByText('Print job dispatched to printer')).toBeNull();
       expect(screen.queryByRole('button', { name: /Start Print Now/ })).toBeNull();
-      await act(async () => fireEvent.click(screen.getByLabelText('Check again for Printer 1')));
+      const retry = screen.getByLabelText('Check again for Printer 1');
+      retry.focus();
+      await act(async () => fireEvent.click(retry));
       expect(screen.getByText('Print job dispatched to printer')).toBeInTheDocument();
+      // The settled check returns focus to the job summary, not the page or a start control.
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toHaveTextContent('benchy.gcode');
+      expect(document.activeElement?.tagName).not.toBe('BUTTON');
       expect(api.getQueueJob.mock.calls).toEqual([['job-1'], ['job-1']]);
       expect(enqueue).toHaveBeenCalledTimes(1);
       expect(api.dispatchPrintQueueJob).toHaveBeenCalledTimes(1);

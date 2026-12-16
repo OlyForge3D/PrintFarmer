@@ -120,6 +120,39 @@ public sealed class QueueRequestIdTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SimultaneousCreatesWithOneRequestId_CreateASingleJobAsync()
+    {
+        (Guid printerId, Guid gcodeFileId) = await SeedPrinterAndFileAsync();
+        using HttpClient client = await _factory.CreateAdminClientAsync(
+            username: "request-id-race",
+            email: "request-id-race@example.com");
+        string requestId = Guid.NewGuid().ToString();
+        object body = new { gcodeFileId, assignedPrinterId = printerId, priority = "Normal" };
+
+        HttpResponseMessage[] responses = await Task.WhenAll(
+            Enumerable.Range(0, 4).Select(_ => EnqueueAsync(client, body, requestId)));
+        try
+        {
+            _ = responses.Select(r => r.StatusCode).Should()
+                .OnlyContain(status => status == HttpStatusCode.Created || status == HttpStatusCode.OK);
+            Guid[] ids = await Task.WhenAll(responses.Select(ReadIdAsync));
+            _ = ids.Distinct().Should().ContainSingle();
+        }
+        finally
+        {
+            foreach (HttpResponseMessage response in responses)
+            {
+                response.Dispose();
+            }
+        }
+
+        using IServiceScope scope = _factory.Services.CreateScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        int jobs = await db.PrintJobs.CountAsync(j => j.GcodeFileId == gcodeFileId);
+        _ = jobs.Should().Be(1);
+    }
+
+    [Fact]
     public async Task RequestId_IsScopedToTheCreatingCallerAsync()
     {
         (Guid printerId, Guid gcodeFileId) = await SeedPrinterAndFileAsync();
