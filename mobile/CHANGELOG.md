@@ -35,6 +35,8 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 - **Text size and visibility (#4075, #4076, #4077)** — Printer controls
   and account screens respond to text-size changes without relaunching.
+  Heat presets stack at accessibility sizes to keep material names and
+  temperature pairs together.
   On iPhone, the camera header, queue and spool rows use less vertical
   space at standard text sizes. On iPad, the queued count and Settings
   caption use larger type. Offline Farm cards now keep their last confirmed

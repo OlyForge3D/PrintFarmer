@@ -1348,6 +1348,52 @@ final class PreheatSubgroupTests: XCTestCase {
         XCTAssertEqual(PreheatPreset.menuMaterials, [.asa, .tpu, .pc, .nylon])
     }
 
+    @available(iOS 18.0, *)
+    func test_detailHeatKeepsEachMaterialAndPairOnItsOwnLineAtAccessibilitySizes() async throws {
+        let (model, service) = try await thermalModel()
+        defer { model.deactivate() }
+        // Inspect actual SwiftUI text layouts: the spoken button label doesn't
+        // include its caption, and a string without a newline can still wrap.
+        for width: CGFloat in [256, 337] {
+            for size in DynamicTypeSize.allCases where size.isAccessibilitySize {
+                var tops: [CGFloat] = []
+                let content = PreheatSubgroup(viewModel: model, compactForDetail: true)
+                    .environment(\.preheatPresetsFillRow, true)
+                    .environment(\.dynamicTypeSize, size)
+                    .frame(width: width)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .overlayPreferenceValue(Text.LayoutKey.self) { texts in
+                        GeometryReader { proxy in
+                            let positions = texts.sorted { proxy[$0.origin].y < proxy[$1.origin].y }
+                                .prefix(6).map { text -> CGFloat in
+                                    guard text.layout.count == 1, !text.layout.isTruncated else { return -1 }
+                                    return proxy[text.origin].y
+                                }
+                            Color.clear.onChange(of: positions, initial: true) { _, values in tops = values }
+                        }
+                    }
+                    .ignoresSafeArea()
+                let controller = UIHostingController(rootView: content)
+                let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                    .first { $0.activationState == .foregroundActive })
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(origin: .zero, size: controller.sizeThatFits(in: CGSize(width: width, height: 2000)))
+                window.rootViewController = controller
+                window.makeKeyAndVisible()
+                defer { window.isHidden = true }
+                try await settle(controller)
+                let context = "PLA, 200/60, PETG, 230/80, ABS, 245/100 at \(width)pt \(size): \(tops)"
+                XCTAssertEqual(tops.count, 6, context)
+                XCTAssertFalse(tops.contains(-1), context)
+                for (top, next) in zip(tops, tops.dropFirst()) {
+                    XCTAssertGreaterThan(next, top, context)
+                }
+                attachScreenshot(controller, name: "detail-heat-\(Int(width))-\(size)")
+            }
+        }
+        XCTAssertNil(service.setTemperaturesCalledWith)
+    }
+
     /// R3464-B15: More's disabled hint names the actual reason.
     func test_moreMenuBlockedReason_matchesActualReason() async throws {
         let idle = try makeVM(state: "ready", isOnline: true)

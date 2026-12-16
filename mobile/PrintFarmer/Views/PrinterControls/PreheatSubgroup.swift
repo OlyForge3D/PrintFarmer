@@ -754,30 +754,34 @@ struct PreheatSubgroup: View {
         case more
     }
 
-    /// Mockup v3: PLA · PETG · ABS · More · Cool down in one row; from
-    /// xxLarge (including every accessibility size) the materials wrap above
-    /// More + Cool down, so More stays reachable at every text size.
+    /// Keep the same two groups from XX Large through accessibility sizes
+    /// so changing their layout doesn't replace the controls.
     static func presetRows(dynamicTypeSize: DynamicTypeSize, wrapped: Bool = false) -> [[PresetSlot]] {
         let materials = PreheatPreset.rowMaterials.map(PresetSlot.preset)
         let trailing: [PresetSlot] = [.more, .preset(.coolDown)]
         return wrapped || dynamicTypeSize >= .xxLarge ? [materials, trailing] : [materials + trailing]
     }
 
-    /// One row when every slot fits at its natural width; otherwise (e.g. a
-    /// 256pt column) two rows, so a temperature pair is never squeezed or split.
+    @ViewBuilder
     private var filledPresetRow: some View {
-        ViewThatFits(in: .horizontal) {
+        if dynamicTypeSize >= .xxLarge {
             presetRowsView(Self.presetRows(dynamicTypeSize: dynamicTypeSize))
-            presetRowsView(Self.presetRows(dynamicTypeSize: dynamicTypeSize, wrapped: true))
+        } else {
+            ViewThatFits(in: .horizontal) {
+                presetRowsView(Self.presetRows(dynamicTypeSize: dynamicTypeSize))
+                presetRowsView(Self.presetRows(dynamicTypeSize: dynamicTypeSize, wrapped: true))
+            }
         }
     }
 
     private func presetRowsView(_ rows: [[PresetSlot]]) -> some View {
-        VStack(spacing: 8) {
+        // A third of the panel can't fit a body-sized pair such as 245/100.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(spacing: 8) {
             ForEach(rows, id: \.self) { row in
-                // Every slot stretches to the tallest one, so More matches
-                // Cool down when accessibility sizes grow the row.
-                HStack(spacing: 8) {
+                layout {
                     ForEach(row, id: \.self) { slot in
                         switch slot {
                         case .preset(let preset):
@@ -1071,8 +1075,7 @@ struct PreheatSubgroup: View {
         }
     }
 
-    /// Preset caption, e.g. "200/60" (nozzle only without a heated bed), at
-    /// every text size; it scales down rather than wrapping.
+    /// Preset caption, e.g. "200/60" (nozzle only without a heated bed).
     static func compactTargetsText(_ preset: PreheatPreset, hasBed: Bool) -> String {
         return hasBed ? "\(Int(preset.hotend))/\(Int(preset.bed))" : "\(Int(preset.hotend))"
     }

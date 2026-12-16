@@ -459,6 +459,10 @@ Homing visibility and dispatch use independent All/XY/Z evidence, not jogging
 support. A failed capability read remains unknown and shows a read-only retry
 affordance; it is not cached as permanent unsupported state.
 Preheat stays hidden and refuses dispatch until hotend support is confirmed.
+In **Control → Heat**, XX Large and XXX Large put **More** and **Cool down**
+below the three materials. At accessibility sizes all five controls stack
+at full width so material names and temperature pairs stay intact. Scroll
+to reach the nozzle and bed editors above the pinned Emergency Stop.
 **Cool down** is always offered and is idle-only: it is disabled while a job is
 starting, printing or paused (Emergency stop covers stopping a print). Idle, it
 calls `POST /heaters/off` when the backend reports `supportsHeaterShutdown`,
