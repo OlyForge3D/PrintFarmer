@@ -300,7 +300,7 @@ public class CameraService : ICameraService
 
             _unitOfWork.Cameras.Add(camera);
             await _unitOfWork.SaveWithRelayUndoAsync(relayUndo, _logger, ct);
-            await NotifyCamerasUpdatedAsync(camera.PrinterLinks.Select(l => l.PrinterId), ct);
+            await NotifyCamerasUpdatedAfterCommitAsync(camera.PrinterLinks.Select(l => l.PrinterId));
 
             _logger.LogInformation("Created camera {CameraName} with ID {CameraId}", LogSanitizer.Sanitize(camera.Name), camera.Id);
 
@@ -479,7 +479,7 @@ public class CameraService : ICameraService
             camera.UpdatedAt = DateTime.UtcNow;
 
             await _unitOfWork.SaveWithRelayUndoAsync(relayUndo, _logger, ct);
-            await NotifyCamerasUpdatedAsync(printersBefore.Concat(camera.PrinterLinks.Select(l => l.PrinterId)), ct);
+            await NotifyCamerasUpdatedAfterCommitAsync(printersBefore.Concat(camera.PrinterLinks.Select(l => l.PrinterId)));
 
             _logger.LogInformation("Updated camera {CameraName} with ID {CameraId}", LogSanitizer.Sanitize(camera.Name), camera.Id);
 
@@ -567,7 +567,7 @@ public class CameraService : ICameraService
             camera.UpdatedAt = DateTime.UtcNow;
 
             await _unitOfWork.SaveChangesAsync(ct);
-            await NotifyCamerasUpdatedAsync(camera.PrinterLinks.Select(l => l.PrinterId), ct);
+            await NotifyCamerasUpdatedAfterCommitAsync(camera.PrinterLinks.Select(l => l.PrinterId));
 
             _logger.LogInformation("Toggled camera {CameraName} enabled status to {IsEnabled}", LogSanitizer.Sanitize(camera.Name), isEnabled);
 
@@ -765,7 +765,7 @@ public class CameraService : ICameraService
         MarkUserModified(camera);
         camera.UpdatedAt = DateTime.UtcNow;
         await _unitOfWork.SaveChangesAsync(ct);
-        await NotifyCamerasUpdatedAsync([printerId], ct);
+        await NotifyCamerasUpdatedAfterCommitAsync([printerId]);
 
         _logger.LogInformation("Linked camera {CameraId} to printer {PrinterId}", camera.Id, printerId);
         return ToDto(camera);
@@ -1016,11 +1016,6 @@ public class CameraService : ICameraService
     /// Raises <c>camerasupdated</c> for each affected printer with its current linked camera ids, so open
     /// printer views refresh after a user-initiated change. No-op when SignalR is not available.
     /// </summary>
-    private Task NotifyCamerasUpdatedAsync(IEnumerable<Guid> printerIds, CancellationToken ct) =>
-        _hubContext is null
-            ? Task.CompletedTask
-            : CamerasUpdatedNotifier.NotifyCurrentLinksAsync(_hubContext, _db, printerIds, _logger, ct);
-
     private async Task NotifyCamerasUpdatedAfterCommitAsync(IEnumerable<Guid> printerIds)
     {
         if (_hubContext is null)
@@ -1035,11 +1030,7 @@ public class CameraService : ICameraService
         }
         catch (OperationCanceledException ex)
         {
-            _logger.LogWarning(ex, "Camera update notification timed out after the change was committed");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Camera update notification failed after the change was committed");
+            _logger.LogWarning(ex, "Camera update notification was canceled after the change was committed");
         }
     }
 
