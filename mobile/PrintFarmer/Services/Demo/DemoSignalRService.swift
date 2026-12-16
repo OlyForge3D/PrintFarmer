@@ -32,7 +32,7 @@ final class DemoSignalRService: SignalRServiceProtocol, @unchecked Sendable {
     var connectionState: SignalRConnectionState { connectionStateHub.snapshot() }
 
     func connect() async throws {
-        connect { _ in
+        startDemoSession { _ in
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             return !Task.isCancelled
         }
@@ -100,14 +100,14 @@ final class DemoSignalRService: SignalRServiceProtocol, @unchecked Sendable {
 
     #if DEBUG
     func connectForTesting(ticks: Int) async {
-        connect { $0 <= ticks }
+        startDemoSession { $0 <= ticks }
         await simulationTask?.value
         // Drain queued hub deliveries before the test inspects its subscribers.
         coordinator.sync {}
     }
     #endif
 
-    private func connect(waitForTick: @escaping @Sendable (Int) async -> Bool) {
+    private func startDemoSession(waitForTick: @escaping @Sendable (Int) async -> Bool) {
         connectionStateHub.setStateSync(.connected)
         guard simulatesProgress else { return }
         simulationTask?.cancel()
