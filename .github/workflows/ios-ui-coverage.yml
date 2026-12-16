@@ -1,207 +1,324 @@
-name: iOS visual and accessibility candidates
+# Disposable evidence ref only. Never merge. The original failing XCTest step stays red.
+name: Ready prompt precommit comparison
+run-name: Ready prompt preview (expected red baseline, not acceptance)
 
 on:
-  pull_request:
-    paths:
-      - 'mobile/**'
-      - '.github/workflows/ios-ui-coverage.yml'
-      - 'scripts/ci/resolve-ios-simulator.sh'
-      - 'scripts/ci/boot-ios-simulator.sh'
   workflow_dispatch:
+    inputs:
+      before_diff:
+        description: Exact reviewed baseline fixture diff including final LF
+        type: string
+        required: true
+      after_diff:
+        description: Exact reviewed corrected diff including final LF
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-ui-coverage-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ready-4119-iphone15-a0e0cb96ac9b-f149d58e04eb
+  cancel-in-progress: false
 
 jobs:
-  contract:
-    name: iOS catalog reporting contract
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Validate honest coverage reporting
-        working-directory: mobile
-        run: python3 -m unittest discover -s scripts/tests -p 'test_ui_coverage.py' -v
-
-  candidates:
-    name: iOS capture and accessibility (${{ matrix.family }})
-    needs: contract
+  preview:
+    if: >-
+      github.repository == 'OlyForge3D/PrintFarmer' &&
+      github.ref == 'refs/heads/jpapiez-ready-prompt-comparison' &&
+      github.run_attempt == '1'
     runs-on: macos-26
-    timeout-minutes: 141
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        include:
-          - family: iPhone
-            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
-          - family: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
-    env:
-      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
-      IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
-      IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 26.5
+    timeout-minutes: 120
     defaults:
       run:
-        working-directory: mobile
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        timeout-minutes: 4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: 8f668aae88ae6a171b5efba8aba3483d86eeda66
+          path: before
           persist-credentials: false
-      - name: Initialize all-row blocked report
+
+      - name: Authenticate both inputs and verify two independent source trees
+        timeout-minutes: 2
+        shell: python3 {0}
+        env:
+          HOST_KIND: ${{ runner.environment }}
         run: |
-          mkdir -p build/ui-coverage
-          git rev-parse HEAD > build/ui-coverage/source-sha.txt
-          python3 scripts/report-ui-coverage.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-            --blocked-reason "No native receipts produced yet; inspect retained runner logs." \
-            --output build/ui-coverage/report.json
-      - name: Verify pinned host and Xcode
-        id: xcode
-        run: |
-          set -euo pipefail
-          sw_vers | tee build/ui-coverage/host.txt
-          if [ ! -d /Applications/Xcode_26.6.app ]; then
-            echo "::error::Pinned Xcode 26.6 is unavailable on this hosted macos-26 image."
-            python3 scripts/report-ui-coverage.py \
-              --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-              --blocked-reason "Hosted macos-26 image lacks /Applications/Xcode_26.6.app; native execution blocked." \
-              --output build/ui-coverage/report.json
-            exit 1
-          fi
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
-          xcodebuild -version | tee build/ui-coverage/xcode.txt
-          test "$(head -n 1 build/ui-coverage/xcode.txt)" = "Xcode 26.6"
-          test "$(sed -n '2s/^Build version //p' build/ui-coverage/xcode.txt)" = "17F113"
-      - name: Prepare approved simulator
-        id: simulator
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          env = os.environ
+          if (env["HOST_KIND"] != "github-hosted" or env["GITHUB_EVENT_NAME"] != "workflow_dispatch"
+                  or env["GITHUB_REPOSITORY"] != "OlyForge3D/PrintFarmer"
+                  or env["GITHUB_REF"] != "refs/heads/jpapiez-ready-prompt-comparison"
+                  or env["GITHUB_RUN_ATTEMPT"] != "1" or env["GITHUB_WORKFLOW_SHA"] != env["GITHUB_SHA"]):
+              raise SystemExit("Not the hosted preview ref's first dispatch attempt")
+
+          base = "8f668aae88ae6a171b5efba8aba3483d86eeda66"
+          fixture = {"mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift": "9f76825eab3ea67bceb012f48aa48c100b93df91"}
+          corrected = {
+              **fixture,
+              "mobile/PrintFarmer/ViewModels/PrinterDetailViewModel.swift": "f5ca1bd1597a5fed1748fbe4dc6b3da01ecd93cb",
+              "mobile/PrintFarmerTests/ViewModels/AutoDispatchViewModelTests.swift": "df7a607b6d8394abc4b50663e361b4c9451e92ae",
+          }
+          pins = {
+              "before": (4043, "a0e0cb96ac9b66881d93abc166e348772a322464c6f01c13019b0ac0e15d9015", fixture),
+              "after": (10574, "f149d58e04eb2a36ea6270b76f5a13c20763881a802aa50366b1131535c5c900", corrected),
+          }
+          inputs = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())["inputs"]
+          if set(inputs) != {"before_diff", "after_diff"}:
+              raise SystemExit("Unexpected input set")
+          patches = {}
+          for side, (size, digest, _) in pins.items():
+              data = inputs[side + "_diff"].encode("utf-8")
+              if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+                  raise SystemExit(f"{side}: input byte count or SHA-256 mismatch")
+              patches[side] = data
+
+          def git(side, *args, data=None):
+              # Never relay git apply diagnostics containing input lines.
+              return subprocess.check_output(["git", "-C", side, *args], input=data, stderr=subprocess.PIPE)
+
+          if git("before", "rev-parse", "HEAD").decode().strip() != base:
+              raise SystemExit("Unexpected checkout revision")
+          git("before", "worktree", "add", "--detach", "../after", base)
+          for side, (_, _, expected) in pins.items():
+              if git(side, "rev-parse", "HEAD").decode().strip() != base or git(side, "status", "--porcelain"):
+                  raise SystemExit(f"{side}: wrong or dirty source")
+              stats = git(side, "apply", "--numstat", "-z", data=patches[side])
+              if sorted(row.split(b"\t", 2)[2].decode() for row in stats.split(b"\0") if row) != sorted(expected):
+                  raise SystemExit(f"{side}: unexpected paths")
+              git(side, "apply", "--check", "--index", data=patches[side])
+
+          for side, (size, digest, expected) in pins.items():
+              git(side, "apply", data=patches[side])
+              blobs = {path: git(side, "hash-object", "--no-filters", path).decode().strip() for path in expected}
+              if blobs != expected or sorted(git(side, "diff", "--name-only", "HEAD").decode().splitlines()) != sorted(expected):
+                  raise SystemExit(f"{side}: resulting source mismatch")
+              out = Path("evidence", side)
+              out.mkdir(parents=True)
+              (out / "source.json").write_text(json.dumps({
+                  "side": side, "source": base, "diffSha256": digest, "diffBytes": size, "gitBlobs": blobs,
+                  "repository": env["GITHUB_REPOSITORY"], "workflowSha": env["GITHUB_WORKFLOW_SHA"],
+                  "ref": env["GITHUB_REF"], "runId": env["GITHUB_RUN_ID"], "attempt": env["GITHUB_RUN_ATTEMPT"],
+              }, indent=2) + "\n")
+
+      - name: Prepare pinned Xcode and two fresh iPhone 15 destinations
+        id: setup
         timeout-minutes: 30
         run: |
           set -euo pipefail
-          exec > >(tee build/ui-coverage/simulator-preparation.log) 2>&1
+          trap 'echo "$?" > evidence/setup.exit' EXIT
+          exec > evidence/setup.log 2>&1
+          sw_vers | tee evidence/host.txt
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version | tee evidence/xcode.txt
+          test "$(head -n 1 evidence/xcode.txt)" = "Xcode 26.6"
+          test "$(sed -n '2p' evidence/xcode.txt)" = "Build version 17F113"
           runtime=com.apple.CoreSimulator.SimRuntime.iOS-26-5
-          if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" \
-            '.runtimes[] | select(.identifier == $id and .buildversion == "23F77" and .isAvailable)' >/dev/null; then
+          type=com.apple.CoreSimulator.SimDeviceType.iPhone-15
+          xcrun simctl list runtimes -j > evidence/initial-runtimes.json
+          if ! jq -e --arg id "$runtime" \
+            '.runtimes | any(.identifier == $id and .buildversion == "23F77" and .isAvailable)' \
+            evidence/initial-runtimes.json >/dev/null; then
             sudo xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64
           fi
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devicetypes -j > build/ui-coverage/device-types.json
-          selected="$(python3 scripts/select-ui-coverage-device.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" < build/ui-coverage/device-types.json)"
-          device="$(printf '%s\n' "$selected" | jq -er '.identifier')"
-          name="$(printf '%s\n' "$selected" | jq -er '.name')"
-          created_udid="$(xcrun simctl create "$name" "$device" "$runtime")"
-          export IOS_SIMULATOR_DEVICE_PREFERENCE="$name"
-          # The resolver still enforces the approved runtime, but the UUID returned
-          # by create is authoritative: a preinstalled device can share the name.
-          ../scripts/ci/resolve-ios-simulator.sh --udid > /dev/null
-          printf '%s\n' "$created_udid" > build/ui-coverage/simulator-udid.txt
-          echo "SIMULATOR_UDID=$created_udid" >> "$GITHUB_ENV"
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devices available -j > build/ui-coverage/devices.json
-          jq -e --arg id "$runtime" --arg udid "$created_udid" \
-            '.devices[$id] // [] | any(.udid == $udid and .isAvailable)' \
-            build/ui-coverage/devices.json > /dev/null
-      - name: Boot isolated hosted simulator and stabilize system chrome
-        run: |
-          ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
-          xcrun simctl status_bar "$SIMULATOR_UDID" override \
-            --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
-            --batteryState charged --batteryLevel 100
-      - name: Build test targets
+          xcrun simctl list runtimes -j > evidence/runtimes.json
+          for side in before after; do
+            out="evidence/$side"
+            export IOS_SIMULATOR_DEVICE_PREFERENCE="iPhone 15 Ready $side"
+            created="$(xcrun simctl create "$IOS_SIMULATOR_DEVICE_PREFERENCE" "$type" "$runtime")"
+            xcrun simctl list devices available -j > "$out/devices.json"
+            "$side/scripts/ci/resolve-ios-simulator.sh" --udid > "$out/udid.txt"
+            test "$(cat "$out/udid.txt")" = "$created"
+            jq -e --arg id "$runtime" --arg udid "$created" --arg type "$type" \
+              '.devices[$id] | any(.udid == $udid and .deviceTypeIdentifier == $type and .isAvailable)' \
+              "$out/devices.json" >/dev/null
+          done
+          test "$(cat evidence/before/udid.txt)" != "$(cat evidence/after/udid.txt)"
+
+      - name: Build baseline
+        id: build_before
         timeout-minutes: 20
-        run: |
-          set -o pipefail
-          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+        env:
+          SIDE: before
+        run: &build |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/evidence/$SIDE"
+          trap 'echo "$?" > "$out/build.exit"' EXIT
+          cd "$SIDE/mobile"
+          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan PrintFarmer \
+            -configuration Debug -destination "platform=iOS Simulator,id=$(cat "$out/udid.txt")" \
+            -destination-timeout 90 -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
-            build-for-testing 2>&1 | tee build/ui-coverage/build.log
-      - name: Capture isolated native candidates and audit accessibility
-        id: capture
-        timeout-minutes: 46
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py --invocation-timeout 2700 -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -resultBundlePath "$out/Build.xcresult" build-for-testing > "$out/build.log" 2>&1
+
+      - name: Run baseline once (expected RED; preserve native failure)
+        timeout-minutes: 12
+        env:
+          SIDE: before
+        run: &capture |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/evidence/$SIDE"
+          trap 'echo "$?" > "$out/boot.exit"' EXIT
+          cd "$SIDE/mobile"
+          udid="$(cat "$out/udid.txt")"
+          xcrun simctl bootstatus "$udid" -b > "$out/boot.log" 2>&1
+          echo 0 > "$out/boot.exit"
+          trap 'echo "$?" > "$out/test.exit"' EXIT
+          tests=(
+            -only-testing:PrintFarmerTests/PrinterDetailPanelsTests/testDelayedReadyLinkWhileStarting
+            -only-testing:PrintFarmerTests/PrinterDetailPanelsTests/testDelayedReadyLinkWhilePrinting
+            -only-testing:PrintFarmerTests/PrinterDetailPanelsTests/testDelayedReadyLinkWhilePaused
+          )
+          if [[ "$SIDE" == after ]]; then
+            tests+=(
+              -only-testing:PrintFarmerTests/AutoDispatchViewModelTests/testOccupiedReadyCannotSubmitAndLaterExplicitReviewCanStageCalibration
+              -only-testing:PrintFarmerTests/AutoDispatchViewModelTests/testLateOccupiedReadyDoesNotReportAnErrorAfterCancellationOrReplacement
+              -only-testing:PrintFarmerTests/PrinterDetailPanelsTests/testConfirmedReadyFollowsOnlySubmittedJobWithoutRepeatingReady
+            )
+          fi
+          printf '%s\n' "${tests[@]}" > "$out/selectors.txt"
+          python3 scripts/run-tests.py --invocation-timeout 540 -- test-without-building \
+            -project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan PrintFarmer \
+            -testLanguage en -testRegion US -configuration Debug \
+            -destination "platform=iOS Simulator,id=$udid" -destination-timeout 90 \
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests \
-            -only-testing:PrintFarmerTests/UITestBootstrapTests \
-            -resultBundlePath build/ui-coverage/Candidates.xcresult \
-            2>&1 | tee build/ui-coverage/test.log
-      - name: Capture isolated root states and audit accessibility
-        id: capture_root
-        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
-        timeout-minutes: 25
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogRootVisualAccessibilityUITests \
-            -resultBundlePath build/ui-coverage/RootCandidates.xcresult \
-            2>&1 | tee build/ui-coverage/root-test.log
-      - name: Export native receipts and images
-        id: export
-        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
-        run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/Candidates.xcresult \
-            --output-path build/ui-coverage/attachments
-      - name: Export root-state native receipts and images
-        id: export_root
-        if: ${{ !cancelled() && (steps.capture_root.outcome == 'success' || steps.capture_root.outcome == 'failure') }}
-        run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/RootCandidates.xcresult \
-            --output-path build/ui-coverage/root-attachments
-      - name: Report temporary candidates and accessibility findings
-        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export_root.outcome == 'success') }}
+            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO "${tests[@]}" \
+            -resultBundlePath "$out/Ready.xcresult" > "$out/test.log" 2>&1
+
+      - name: Export even partial baseline attachments
+        id: export_before
+        if: ${{ !cancelled() && steps.build_before.outcome == 'success' }}
+        timeout-minutes: 4
         env:
-          OPERATOR_EXPORT: ${{ steps.export.outcome }}
-          ROOT_EXPORT: ${{ steps.export_root.outcome }}
-        run: |
-          attachments=()
-          if [ "$OPERATOR_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/attachments)
-          fi
-          if [ "$ROOT_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/root-attachments)
-          fi
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" "${attachments[@]}" \
-            --metadata-directory build/ui-coverage \
-            --output build/ui-coverage/report.json
-          echo "::warning::This is partial candidate evidence, not full 37-row coverage. Screenshots are temporary artifacts, not visual-regression baselines."
-      - name: Preserve specific native setup blockers
-        if: ${{ failure() && steps.capture.outcome == 'skipped' }}
+          SIDE: before
+        run: &export |
+          set -euo pipefail
+          out="evidence/$SIDE"
+          trap 'echo "$?" > "$out/export.exit"' EXIT
+          xcrun xcresulttool export attachments --path "$out/Ready.xcresult" \
+            --output-path "$out/attachments" > "$out/export.log" 2>&1
+
+      - name: Build correction independently
+        id: build_after
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 20
         env:
-          BLOCKER: ${{ steps.xcode.outcome == 'failure' && 'Pinned host/Xcode verification failed; inspect host.txt and Xcode step logs.' || steps.simulator.outcome == 'failure' && 'Approved simulator preparation failed; inspect simulator-preparation.log.' || 'Native boot or test-target build failed before capture; inspect build and boot logs.' }}
+          SIDE: after
+        run: *build
+
+      - name: Run correction and controls once
+        if: ${{ !cancelled() && steps.build_after.outcome == 'success' }}
+        timeout-minutes: 12
+        env:
+          SIDE: after
+        run: *capture
+
+      - name: Export even partial corrected attachments
+        id: export_after
+        if: ${{ !cancelled() && steps.build_after.outcome == 'success' }}
+        timeout-minutes: 4
+        env:
+          SIDE: after
+        run: *export
+
+      - name: Require attributable baseline assertions, six corrected passes and six captures
+        if: ${{ !cancelled() && steps.export_before.outcome == 'success' && steps.export_after.outcome == 'success' }}
+        timeout-minutes: 2
+        shell: python3 {0}
         run: |
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" --blocked-reason "$BLOCKER" \
-            --output build/ui-coverage/report.json
-      - name: Retain evidence and blockers
+          import json
+          from pathlib import Path
+          import re
+          import runpy
+          import subprocess
+
+          TestEvents = runpy.run_path("before/mobile/scripts/run-tests.py")["TestEvents"]
+          states = ("Starting", "Printing", "Paused")
+          for side in ("before", "after"):
+              out = Path("evidence", side)
+              baseline = side == "before"
+              code = 65 if baseline else 0
+              expected = {s.split("/", 1)[1] + "()" for s in (out / "selectors.txt").read_text().splitlines()}
+              timing = json.loads((out / "Ready.timing.json").read_text())
+              events = TestEvents()
+              stream = out / "Ready.events.jsonl"
+              with stream.open() as f:
+                  events.read(f, 0)
+              if (int((out / "test.exit").read_text()) != code or timing["exit_code"] != code
+                      or timing["xcodebuild_exit_codes"] != [code] or timing["termination_reason"] is not None
+                      or timing["stream_error"] is not None or timing["max_attempts_per_test"] != 1
+                      or events.partial_line or events.active or events.unclassified_issues
+                      or (events.invocation_started, events.invocation_finished, events.action_started, events.action_finished) != (1, 1, 1, 1)
+                      or len(expected) != (3 if baseline else 6)
+                      or sorted(t["identifier"] for t in events.tests) != sorted(expected)
+                      or set(timing["attempts_by_test"]) != expected
+                      or any(len(a) != 1 or a[0]["attempt"] != 1 for a in timing["attempts_by_test"].values())
+                      or any(t["status"] not in (("Failure", "Failed") if baseline else ("Success",)) for t in events.tests)
+                      or set(events.failure_issues) != (expected if baseline else set())):
+                  raise SystemExit(f"{side}: invalid native status, stream or first-attempt inventory")
+
+              if baseline:
+                  titles = []
+                  for line in stream.read_text().splitlines():
+                      event = json.loads(line)
+                      if event["name"]["_value"] != "issueEmitted":
+                          continue
+                      issue = event["structuredPayload"]["issue"]
+                      test = "/".join(issue["testCaseName"]["_value"].split(".")[-2:])
+                      message = issue["message"]["_value"]
+                      if "XCTAssertEqual failed" in message and "Mark Printer Ready?" in message and "Action Failed" in message:
+                          titles.append(test)
+                      elif "XCTAssertFalse failed" in message:
+                          # Only showNFCReadyConfirmation may fail, not the later readyBlocksStart assertion.
+                          location = issue["documentLocationInCreatingWorkspace"]["url"]["_value"]
+                          if not re.search(r"PrinterDetailPanelsTests\.swift#.*\bStartingLineNumber=788\b", location):
+                              raise SystemExit("Unexpected baseline state assertion")
+                      elif not any(all(token in message for token in tokens) for tokens in (
+                          ("XCTAssertEqual failed", "Clear the bed and confirm", "This printer has an active job."),
+                          ("XCTAssertEqual failed", "Mark Ready", "Cancel", "OK"),
+                          ("XCTAssertNil failed", "AutoDispatchStatus"),
+                      )):
+                          raise SystemExit("Unexpected baseline failure; inspect the raw events")
+                  if sorted(titles) != sorted(expected):
+                      raise SystemExit("Missing explicit wrong-title failure for a baseline method")
+
+              folder = out / "attachments"
+              images = {}
+              for group in json.loads((folder / "manifest.json").read_text()):
+                  for item in group["attachments"]:
+                      name = item["suggestedHumanReadableName"]
+                      match = re.fullmatch(r"Ready-occupied-(Starting|Printing|Paused)(?:_\d+_[\da-fA-F-]{36})?(?:\.\w+)?", name)
+                      if not match:
+                          continue
+                      state = match[1]
+                      image = folder / item["exportedFileName"]
+                      if (state in images or item["isAssociatedWithFailure"] is not False or image.parent != folder
+                              or not image.is_file() or image.is_symlink() or image in images.values()):
+                          raise SystemExit(f"{side}: invalid or duplicate capture")
+                      dimensions = subprocess.check_output(["sips", "-g", "pixelWidth", "-g", "pixelHeight", image], text=True)
+                      if not {"pixelWidth: 1179", "pixelHeight: 2556"} <= {line.strip() for line in dimensions.splitlines()}:
+                          raise SystemExit(f"{side}: unexpected iPhone 15 capture size")
+                      images[state] = image
+              if set(images) != set(states):
+                  raise SystemExit(f"{side}: missing Ready captures")
+          print("Original RED and corrected passes recorded. Inspect the images manually; not acceptance evidence.")
+
+      - name: Retain raw native results, provenance and partial diagnostics
         if: always()
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: ios-ui-coverage-${{ matrix.family }}
-          path: mobile/build/ui-coverage
+          name: ready-4119-iphone15-${{ github.run_id }}
+          path: evidence
+          include-hidden-files: true
           retention-days: 3
           if-no-files-found: error
