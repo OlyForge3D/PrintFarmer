@@ -6914,6 +6914,7 @@ public class PrintersService(
         }
 
         string rtspUrl = BuildBuddyRtspUrl(trimmedIp);
+        string? previousHost = printer.BuddyCameraIp?.Trim();
         printer.BuddyCameraIp = trimmedIp;
 
         string? previousStream = existing?.StreamUrl;
@@ -6935,7 +6936,13 @@ public class PrintersService(
         if (changed)
         {
             camera.StreamUrl = rtspUrl;
-            camera.IsEnabled = true;
+
+            // Only a different host overrides an operator disable, not a repair of /live/.
+            if (!camera.IsEnabled && !IsSameBuddyHost(previousHost, previousStream, trimmedIp))
+            {
+                camera.IsEnabled = true;
+            }
+
             camera.HealthStatus = CameraHealthStatus.Unknown;
             camera.ConsecutiveFailures = 0;
             camera.HealthMessage = null;
@@ -6975,6 +6982,18 @@ public class PrintersService(
         return camera is not null
             ? (camera.StreamUrl, camera.SnapshotUrl)
             : (null, null);
+    }
+
+    private static bool IsSameBuddyHost(string? previousHost, string? previousStream, string host)
+    {
+        if (string.IsNullOrEmpty(previousHost) && Uri.TryCreate(previousStream, UriKind.Absolute, out Uri? stream))
+        {
+            previousHost = stream.Host;
+        }
+
+        return IPAddress.TryParse(previousHost, out IPAddress? previousIp) && IPAddress.TryParse(host, out IPAddress? ip)
+            ? previousIp.Equals(ip)
+            : string.Equals(previousHost?.TrimEnd('.'), host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

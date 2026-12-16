@@ -16,6 +16,9 @@ frames the relay serves (a refreshed JPEG, not continuous video).
 Setting a printer's **Buddy camera IP** creates (or updates) a camera whose stream URL is
 `rtsp://<host>:554/live`. The path is exactly `/live`: the firmware does not answer `/live/`.
 IPv6 hosts are bracketed. Saving the printer again rewrites a stale `/live/` URL.
+Repairing the path or retrying the same host keeps a disabled camera
+out of previews and snapshot capture. Assigning a different host
+re-enables the camera.
 
 Each printer save that includes the Buddy host registers the stream again,
 even if the host hasn't changed. A disabled or unreachable relay doesn't

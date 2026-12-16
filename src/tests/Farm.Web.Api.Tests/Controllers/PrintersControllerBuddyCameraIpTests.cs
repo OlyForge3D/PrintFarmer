@@ -472,6 +472,70 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
     }
 
     [Fact]
+    public async Task UpdatePrinter_BuddyCameraIp_WhenNewCamera_IsEnabledForMobilePreview()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        _factory.Relay.Available = true;
+        using HttpResponseMessage setup = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "camera.example"));
+        setup.EnsureSuccessStatusCode();
+
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Camera camera = await db.Cameras.SingleAsync(c => c.PrinterLinks.Any(l => l.PrinterId == printerId));
+        camera.IsEnabled.Should().BeTrue();
+        using HttpResponseMessage metadata = await _client!.GetAsync($"/api/printers/{printerId}/camera/url");
+        metadata.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Theory]
+    [InlineData("camera.example", "camera.example", "rtsp://camera.example:554/live/", true)]
+    [InlineData("camera.example", "camera.example", "rtsp://camera.example:554/live/", false)]
+    [InlineData("camera.example", "camera.example", "rtsp://camera.example:554/live", false)]
+    [InlineData("camera.example", "CAMERA.example", "rtsp://camera.example:554/live", true)]
+    [InlineData("2001:db8::1", "[2001:db8:0::1]", "rtsp://[2001:db8::1]:554/live/", true)]
+    [InlineData(null, "camera.example", "rtsp://camera.example:554/live/", true)]
+    public async Task UpdatePrinter_DisabledBuddySameHost_StaysDisabledThroughRepairAndRetry(
+        string? previousHost, string host, string original, bool relayInitiallyAvailable)
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid cameraId = Guid.NewGuid();
+        string proxy = $"/api/printers/{printerId}/camera";
+        BuddyRelay relay = _factory.Relay;
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.Cameras.Add(new Camera
+        {
+            Id = cameraId,
+            Name = "Disabled Buddy",
+            Source = CameraSource.PrusaLink,
+            IsEnabled = false,
+            StreamUrl = original,
+            SnapshotUrl = relay.GetSnapshotUrl(cameraId),
+            PrinterLinks = { new CameraPrinter { PrinterId = printerId, IsPrimary = true } },
+        });
+        (await db.Printers.FindAsync(printerId))!.BuddyCameraIp = previousHost;
+        await db.SaveChangesAsync();
+
+        using HttpResponseMessage before = await _client!.GetAsync($"{proxy}/url");
+        before.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        foreach (bool available in new[] { relayInitiallyAvailable, true })
+        {
+            relay.Available = available;
+            using HttpResponseMessage edit = await PutPrinterAsync(printerId, new UpdatePrinterDto(Notes: "Routine edit", BuddyCameraIp: host));
+            edit.EnsureSuccessStatusCode();
+
+            Camera saved = await db.Cameras.AsNoTracking().SingleAsync(c => c.PrinterLinks.Any(l => l.PrinterId == printerId));
+            saved.Id.Should().Be(cameraId);
+            saved.StreamUrl.Should().Be($"rtsp://{host}:554/live");
+            using HttpResponseMessage metadata = await _client.GetAsync($"{proxy}/url");
+            using HttpResponseMessage snapshot = await _client.GetAsync($"{proxy}/snapshot");
+            (saved.IsEnabled, metadata.StatusCode, snapshot.StatusCode).Should().Be(
+                (false, HttpStatusCode.NotFound, HttpStatusCode.NotFound));
+        }
+    }
+
+    [Fact]
     public async Task UpdatePrinter_BuddyCameraIp_WhenHostChangesWithoutRelay_DropsTheRelaySnapshotOfTheOldHost()
     {
         Guid printerId = await SeedPrinterAsync();
