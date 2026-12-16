@@ -66,6 +66,7 @@ import {
   MoveQueuedJobPositionRequest,
   DispatchClientResult,
   DispatchReconciliationRequiredError,
+  HistoryRerunIdentity,
   QueueHistoryPageDto,
   QueueOverviewDto,
   QueueStatsDto,
@@ -4516,6 +4517,17 @@ export class ApiClient {
       `/job-queue/${jobId}/rerun`,
       undefined,
       { headers: { "If-Match": etag } }
+    );
+    return response.data;
+  }
+
+  /** Every confirmed History rerun creates one copy. Never replay a submission. */
+  async rerunFromHistory(jobId: string, reviewed: HistoryRerunIdentity): Promise<QueuedPrintJobDto> {
+    const response = await this.client.post<QueuedPrintJobDto>(
+      `/job-queue/${encodeURIComponent(jobId)}/rerun-from-history`,
+      reviewed,
+      // Keep the submission guard until the server finishes both file reads.
+      { timeout: 0, allowAuthReplay: false }
     );
     return response.data;
   }

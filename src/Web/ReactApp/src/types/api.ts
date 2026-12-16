@@ -3272,8 +3272,15 @@ export interface QueueHistoryStatsDto {
   totalPrintTimeMinutes: number;
 }
 
+export interface HistoryRerunIdentity {
+  readonly fileVersion: string;
+  readonly printerVersion: string;
+}
+
 export interface QueueHistoryEntryDto {
   id: string;
+  /** Opaque file and printer selection, independent of edits to the job. */
+  rerunIdentity?: HistoryRerunIdentity | null;
   jobName: string;
   printerName: string;
   status: string;

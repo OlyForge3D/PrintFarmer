@@ -49,6 +49,7 @@ import { useQueueReordering } from "@/features/queue/hooks/useQueueReordering";
 import { canReorderQueueView } from "@/features/queue/utils/queueReordering";
 import { PrintJobPriority, type DispatchUploadProgressDto } from "@/types/api";
 import type {
+  HistoryRerunIdentity,
   QueuedPrintJobWithFileMetaDto,
   QueueStatsDto,
 } from "@/types/api";
@@ -106,7 +107,13 @@ export function PrintQueueDashboardPage() {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
   const { startTour } = usePageTour({ tourId: 'print-queue', steps: printQueueTour });
-  const [error, setError] = useState<QueueError | null>(null);
+  const [pageError, setPageError] = useState<{ value: QueueError; revision: number } | null>(null);
+  const error = pageError?.value;
+  const errorRevision = useRef(0);
+  const setError = useCallback((next: QueueError | null) => {
+    // A second report with identical text is still a new warning.
+    setPageError(next === null ? null : { value: next, revision: ++errorRevision.current });
+  }, []);
   const alertRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!error || typeof error === "string" || !alertRef.current) return;
@@ -211,8 +218,7 @@ export function PrintQueueDashboardPage() {
     staleTime: 10_000,
   });
 
-  const invalidateQueue = useCallback(async () => {
-    setError(null);
+  const refreshQueueQueries = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['queue-jobs'] }),
       queryClient.invalidateQueries({ queryKey: ['queue-stats'] }),
@@ -224,6 +230,11 @@ export function PrintQueueDashboardPage() {
       queryClient.invalidateQueries({ queryKey: queueSummariesFleetQueryKey }),
     ]);
   }, [queryClient]);
+
+  const invalidateQueue = useCallback(async () => {
+    setError(null);
+    await refreshQueueQueries();
+  }, [refreshQueueQueries, setError]);
 
   const refreshQueueAfterMove = useCallback(async () => {
     await queryClient.invalidateQueries(
@@ -276,7 +287,7 @@ export function PrintQueueDashboardPage() {
       message ??
         "This job changed after you reviewed it. Review refreshed state and confirm again."
     );
-  }, [invalidateQueue]);
+  }, [invalidateQueue, setError]);
 
   /** Opens the recovery dialog when cancel/abort hit an unconfirmed start; returns whether it did. */
   const openDispatchRecovery = useCallback((error: unknown, jobId: string) => {
@@ -305,7 +316,7 @@ export function PrintQueueDashboardPage() {
       return;
     }
     setError(message);
-  }, [requireFreshReview]);
+  }, [requireFreshReview, setError]);
 
   const confirmRefreshedIntent = useCallback((
     jobIds: string[],
@@ -458,7 +469,7 @@ export function PrintQueueDashboardPage() {
       return;
     }
     setJobToCancel({ jobId, rowVersion: entry.job.rowVersion });
-  }, [confirmRefreshedIntent, jobs]);
+  }, [confirmRefreshedIntent, jobs, setError]);
 
   const runActiveJobControl = useCallback(async (
     action: QueueJobControl, { jobId }: ActiveJobTarget
@@ -641,7 +652,7 @@ export function PrintQueueDashboardPage() {
         return copy;
       });
     }
-  }, [handleReviewedMutationFailure, invalidateQueue, requireFreshReview]);
+  }, [handleReviewedMutationFailure, invalidateQueue, requireFreshReview, setError]);
 
   /** Dispatch a reviewed job. Spool and material state never block a start (issue #3947). */
   const handleDispatchJob = useCallback(async (jobId: string) => {
@@ -658,7 +669,7 @@ export function PrintQueueDashboardPage() {
       return;
     }
     await executeDispatch(jobId, reviewedRowVersion, target);
-  }, [confirmRefreshedIntent, jobs, executeDispatch]);
+  }, [confirmRefreshedIntent, jobs, executeDispatch, setError]);
 
   /** Acknowledge the cleared bed for exactly the reviewed job and start it. */
   const handleConfirmBedClear = useCallback(async () => {
@@ -713,7 +724,7 @@ export function PrintQueueDashboardPage() {
     } finally {
       setIsConfirmingBedClear(false);
     }
-  }, [bedClearPrompt, handleReviewedMutationFailure, invalidateQueue, requireFreshReview]);
+  }, [bedClearPrompt, handleReviewedMutationFailure, invalidateQueue, requireFreshReview, setError]);
 
   // Dispatch upload progress subscription (SignalR)
   useEffect(() => {
@@ -776,22 +787,38 @@ export function PrintQueueDashboardPage() {
     };
   }, []);
 
-  const handleRerunJob = async (jobId: string) => {
+  const beginRerunReview = () => pageError?.revision ?? 0;
+  // History unmounts when another tab is shown, so the page keeps the per-job
+  // in-flight guard until each rerun request settles.
+  const rerunsInFlight = useRef(new Set<string>());
+  const isRerunInFlight = useCallback((jobId: string) => rerunsInFlight.current.has(jobId), []);
+
+  const handleRerunJob = async (
+    jobId: string,
+    reviewed: HistoryRerunIdentity | null,
+    reviewMark?: number
+  ) => {
+    if (rerunsInFlight.current.has(jobId)) return;
     if (!confirmRefreshedIntent([jobId], "rerun")) return;
+    rerunsInFlight.current.add(jobId);
+    const reviewedErrorRevision = reviewMark ?? beginRerunReview();
     try {
-      const rowVersion = jobs.find((entry) => entry.job.id === jobId)?.job.rowVersion;
-      if (!rowVersion) {
-        throw new Error("This job has no reviewed revision. Refresh and review again.");
+      if (!reviewed?.fileVersion || !reviewed.printerVersion) {
+        throw new Error("Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.");
       }
-      await apiClient.rerunPrintQueueJob(jobId, rowVersion);
-      setError(null);
-      invalidateQueue();
+      await apiClient.rerunFromHistory(jobId, reviewed);
+      // Only clear the alert visible at selection, never a warning that arrived
+      // behind the dialog or while the request was in flight.
+      setPageError(current => current?.revision === reviewedErrorRevision ? null : current);
+      refreshQueueQueries();
     } catch (err) {
       await handleReviewedMutationFailure(
         err,
         [jobId],
         "Failed to rerun job"
       );
+    } finally {
+      rerunsInFlight.current.delete(jobId);
     }
   };
 
@@ -1001,6 +1028,8 @@ export function PrintQueueDashboardPage() {
           {/* Tab 3: History */}
           <Tabs.Panel id="history">
             <QueueHistoryTab
+              beginRerunReview={beginRerunReview}
+              isRerunInFlight={isRerunInFlight}
               onRerun={handleRerunJob}
               onViewDetails={(jobId) => {
                 setSelectedJobId(jobId);
