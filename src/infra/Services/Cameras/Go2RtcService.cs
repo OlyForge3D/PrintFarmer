@@ -54,23 +54,24 @@ public class Go2RtcService : IGo2RtcService
         snapshotUrl is not null
         && snapshotUrl.EndsWith($"/api/frame.jpeg?src={cameraId}", StringComparison.OrdinalIgnoreCase);
 
-    public async Task<string?> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct)
+    public async Task<RelayRegistration> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct)
     {
         Go2RtcSettings? settings = _settingsService.Get<Go2RtcSettings>();
         if (settings is not { Enabled: true } || string.IsNullOrWhiteSpace(settings.BaseUrl))
         {
             _logger.LogDebug("[go2rtc] Disabled — skipping stream add for camera {CameraId}", cameraId);
-            return null;
+            return new(false, null);
         }
 
         if (!CameraUrlValidator.IsUrlSafeForProbing(rtspUrl))
         {
             _logger.LogWarning("[go2rtc] Blocked unsafe RTSP URL for camera {CameraId}", cameraId);
-            return null;
+            return new(false, null);
         }
 
         string baseUrl = settings.BaseUrl.TrimEnd('/');
         string streamName = cameraId.ToString();
+        bool attempted = false;
 
         try
         {
@@ -83,6 +84,7 @@ public class Go2RtcService : IGo2RtcService
             string url = $"{baseUrl}/api/streams?name={Uri.EscapeDataString(streamName)}&src={Uri.EscapeDataString(rtspUrl)}";
             using var request = new HttpRequestMessage(HttpMethod.Patch, url);
 
+            attempted = true;
             using HttpResponseMessage response = await client.SendAsync(request, ct);
             response.EnsureSuccessStatusCode();
 
@@ -91,12 +93,12 @@ public class Go2RtcService : IGo2RtcService
                 "[go2rtc] Registered stream {StreamName} → {RtspUrl}, snapshot: {SnapshotUrl}",
                 streamName, LogSanitizer.Sanitize(RedactUserInfo(rtspUrl)), snapshotUrl);
 
-            return snapshotUrl;
+            return new(true, snapshotUrl);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[go2rtc] Failed to add stream {StreamName} for {RtspUrl}", streamName, LogSanitizer.Sanitize(RedactUserInfo(rtspUrl)));
-            return null;
+            return new(attempted, null);
         }
     }
 

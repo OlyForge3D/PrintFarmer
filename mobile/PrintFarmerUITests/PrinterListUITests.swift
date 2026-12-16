@@ -101,17 +101,23 @@ final class PrinterListUITests: PrintFarmerUITestCase {
             searchButton.waitForExistence(timeout: 5),
             "Farm should expose search from the toolbar"
         )
-        XCTAssertFalse(
-            app.searchFields.firstMatch.exists,
+        // Resolve from hierarchy snapshots, not `.firstMatch`: First Match fetches
+        // and logs element by element in one app main-run-loop block, reaching
+        // this field last (after the keyboard once it is up), which exposed it
+        // to the 20s watchdog (#4102). `.element` fails on duplicates.
+        let searchFields = app.searchFields
+        XCTAssertEqual(
+            searchFields.count, 0,
             "Farm search should stay collapsed until requested"
         )
         searchButton.tap()
 
-        let searchField = app.searchFields.firstMatch
+        let searchField = searchFields.element
         XCTAssertTrue(
             searchField.waitForExistence(timeout: 5),
             "Farm should expose printer search when the deterministic fleet is loaded"
         )
+        XCTAssertEqual(searchFields.count, 1, "Farm should reveal exactly one search field")
         searchField.tap()
         searchField.typeText("Prusa")
         XCTAssertTrue(app.buttons["farm-card-\(printerID)"].exists)

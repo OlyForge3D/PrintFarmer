@@ -78,12 +78,14 @@ final class UIWaitBudget {
         resolve: (ShellObservation) -> T?,
         reveal: (ShellNode) -> Bool,
         leadingEdge: (ShellNode) -> Bool,
+        revealCompactDestination: (ShellObservation) -> (() -> Bool)? = { _ in nil },
         dismissInterruption: (ShellNode) -> Bool = { _ in false },
         retryUnchangedInterruption: Bool = false,
         pause: (() -> Void)? = nil
     ) rethrows -> T? {
         var revealedAt: TimeInterval?
         var usedLeadingEdge = false
+        var compactReveals = 0
         var dismissedAlert: ShellNode?
         var retriedInterruptionDismissal = false
         var dismissalDeadline: TimeInterval?
@@ -151,6 +153,11 @@ final class UIWaitBudget {
                         usedLeadingEdge = true
                         _ = perform("reveal observed sidebar from edge", { leadingEdge(toggle) })
                     }
+                } else if compactReveals < 2, let revealDestination = revealCompactDestination(observation) {
+                    // Each scoped scroll needs a fresh observation that still shows
+                    // its target hidden; only a later visible snapshot resolves it.
+                    compactReveals += 1
+                    _ = perform("reveal off-screen compact destination", revealDestination)
                 }
             }
             if remaining > 0 {
@@ -462,10 +469,22 @@ struct ShellSnapshotFailure: Error, CustomStringConvertible {
             var promotionIdentifier: String?
         }
 
+        /// A drag along the custom compact bar's own row that scrolls an
+        /// off-screen stable-ID tab toward view. It never selects a destination.
+        /// Points are offsets from the observed application frame's origin.
+        struct CompactReveal {
+            let target: String
+            let start: CGPoint
+            let end: CGPoint
+        }
+
         let state: State
         let blockingAlert: ShellNode?
         private let readinessAnchors: [String]
         private let rootDiagnostic: String
+        private var compactViewport: CGRect?
+        private var hiddenCompactNodes: [ShellNode] = []
+        private var applicationOrigin = CGPoint.zero
 
         /// Every alert blocks navigation. A sheet blocks only when its title is
         /// an allowlisted interruption, so app action sheets keep their behavior.
@@ -491,11 +510,18 @@ struct ShellSnapshotFailure: Error, CustomStringConvertible {
             } else if let tabBar = visible.first(where: {
                 $0.identifier == "navigation.tabBar"
             }) {
-                let nodes = tabBar.descendants.filter {
-                    $0.type == .button && $0.enabled && !$0.frame.isEmpty
-                        && $0.frame.intersects(tabBar.frame) && $0.frame.intersects(root.frame)
+                let buttons = tabBar.descendants.filter { $0.type == .button }
+                let isVisible = { (node: ShellNode) in
+                    node.enabled && !node.frame.isEmpty
+                        && node.frame.intersects(tabBar.frame) && node.frame.intersects(root.frame)
                 }
+                let nodes = buttons.filter(isVisible)
                 state = nodes.isEmpty ? .notReady : .compact(nodes)
+                // At accessibility sizes this bar scrolls horizontally and centers
+                // the selection, leaving other tabs beside its visible row (#4129).
+                compactViewport = tabBar.frame.intersection(root.frame)
+                hiddenCompactNodes = buttons.filter { !isVisible($0) }
+                applicationOrigin = root.frame.origin
             } else if let tabBar = visible.first(where: { $0.type == .tabBar }) {
                 let nodes = tabBar.descendants.filter {
                     !$0.frame.isEmpty && $0.frame.intersects(tabBar.frame)
@@ -549,6 +575,34 @@ struct ShellSnapshotFailure: Error, CustomStringConvertible {
             }
         }
 
+        /// Hidden tabs never resolve. Only an enabled stable-ID tab on the custom
+        /// bar's row, wholly beside its viewport, yields a scroll toward it.
+        func compactReveal(tab: String) -> CompactReveal? {
+            guard case .compact = state, let screenViewport = compactViewport, !screenViewport.isEmpty,
+                  let hidden = hiddenCompactNodes.first(where: {
+                      $0.identifier == tab && $0.enabled && !$0.frame.isEmpty
+                  }) else { return nil }
+            let viewport = screenViewport.offsetBy(dx: -applicationOrigin.x, dy: -applicationOrigin.y)
+            let target = hidden.frame.offsetBy(dx: -applicationOrigin.x, dy: -applicationOrigin.y)
+            guard target.minY < viewport.maxY, target.maxY > viewport.minY else { return nil }
+            let towardLeading: Bool
+            if target.maxX <= viewport.minX {
+                towardLeading = true
+            } else if target.minX >= viewport.maxX {
+                towardLeading = false
+            } else {
+                return nil
+            }
+            let y = min(max(target.midY, viewport.minY + 1), viewport.maxY - 1)
+            let near = viewport.minX + viewport.width * 0.2
+            let far = viewport.minX + viewport.width * 0.8
+            return CompactReveal(
+                target: tab,
+                start: CGPoint(x: towardLeading ? near : far, y: y),
+                end: CGPoint(x: towardLeading ? far : near, y: y)
+            )
+        }
+
         var isLaunchReady: Bool {
             switch state {
             case .compact(let nodes), .sidebar(let nodes):
@@ -585,9 +639,18 @@ struct ShellSnapshotFailure: Error, CustomStringConvertible {
             return switch state {
             case .notReady: "not ready; anchors=\(readinessAnchors); \(rootDiagnostic)"
             case .collapsed(let toggle): "collapsed; toggle=\(toggle.label)"
-            case .compact: "compact; roots=\(roots.map(\.key))"
+            case .compact: "compact; roots=\(roots.map(\.key))" + hiddenCompactDiagnostic
             case .sidebar: "sidebar; roots=\(roots.map(\.key))"
             }
+        }
+
+        private var hiddenCompactDiagnostic: String {
+            guard !hiddenCompactNodes.isEmpty else { return "" }
+            let hidden = hiddenCompactNodes.map { node -> String in
+                let name = node.identifier.isEmpty ? node.label : node.identifier
+                return "\(name)@\(node.frame)" + (node.enabled ? "" : " disabled")
+            }
+            return "; hidden=\(hidden)"
         }
     }
 
@@ -1089,6 +1152,259 @@ final class UIWaitBudgetTests: XCTestCase {
                 ShellNode(.button, label: "Show Sidebar")
             ])
         ]))
+    }
+
+    private func destinationDriver(observe: @escaping () -> ShellObservation) -> ShellNavigationDriver {
+        ShellNavigationDriver(
+            observeInterruption: { titles in
+                XCTAssertTrue(titles.isEmpty)
+                return nil
+            },
+            observeApplication: observe,
+            reveal: { _ in XCTFail("Unexpected sidebar reveal"); return false },
+            leadingEdge: { _ in XCTFail("Unexpected gesture"); return false },
+            isDismissalHittable: { _, _ in XCTFail("Unexpected interruption"); return false },
+            tapDismissal: { _, _ in XCTFail("Unexpected dismissal"); return false },
+            revealCompact: { _, _ in XCTFail("Unexpected compact reveal"); return false }
+        )
+    }
+
+    func testDestinationAdapterObservesTheShellBeforeAnyLiveElementProbe() throws {
+        // The original preflight bypassed the driver entirely. Guard the live
+        // entry point as well as exercising its lookup with no app attached.
+        let source = try String(contentsOfFile: #filePath, encoding: .utf8)
+        let (locator, _) = try Self.isolatingFunction(
+            named: "shellDestinationButton", in: Self.strippingComments(source)
+        )
+        XCTAssertEqual(try Self.locations(
+            of: #"\.\s*(exists|waitForExistence|isHittable)\b"#,
+            in: locator, file: URL(fileURLWithPath: #filePath)
+        ), [])
+
+        let harness = PrintFarmerUITestCase()
+        for name in ["farm", "queue"] {
+            var clock: TimeInterval = 0
+            let budget = UIWaitBudget(timeout: 8, now: { clock })
+            let driver = destinationDriver {
+                clock += 1
+                return ShellObservation(ShellNode(.application, children: [
+                    ShellNode(.navigationBar, identifier: "PrintFarmer"),
+                    ShellNode(.button, identifier: "sidebar.\(name)")
+                ]))
+            }
+            let destination = harness.lookupShellDestination(
+                tabIdentifier: "tab.\(name)", sidebarIdentifier: "sidebar.\(name)",
+                budget: budget, driver: driver, pause: { clock += 1 }
+            )
+            XCTAssertEqual(destination?.node.identifier, "sidebar.\(name)")
+            XCTAssertEqual(destination?.surface, .sidebar)
+            XCTAssertEqual(budget.remaining, 7)
+        }
+    }
+
+    func testDestinationAdapterRespectsLoadingRevealAndCustomCompactChrome() {
+        let harness = PrintFarmerUITestCase()
+        let farm = ShellNode(.button, identifier: "tab.farm", label: "Farm")
+        let bar = ShellNode(.other, identifier: "navigation.tabBar", children: [
+            ShellNode(.button, label: "Farm"), farm, ShellNode(.button, label: "Queue")
+        ])
+        let loading = ShellObservation(ShellNode(.application, children: [
+            ShellNode(.other, identifier: "navigation.shellLoading"), bar
+        ]))
+        let ready = ShellObservation(ShellNode(.application, children: [bar]))
+        var clock: TimeInterval = 0
+        var observations = [loading, ready, ready, collapsed(), sidebar()]
+        var reveals = 0
+        var driver = destinationDriver { observations.isEmpty ? loading : observations.removeFirst() }
+        driver.reveal = { _ in reveals += 1; return true }
+        let budget = UIWaitBudget(timeout: 8, now: { clock })
+        let identified = harness.lookupShellDestination(
+            tabIdentifier: "tab.farm", sidebarIdentifier: "sidebar.farm",
+            budget: budget, driver: driver, pause: { clock += 1 }
+        )
+        XCTAssertEqual(identified?.node.identifier, "tab.farm")
+        XCTAssertEqual(clock, 1)
+        let deferred = harness.lookupShellDestination(
+            tabIdentifier: "tab.queue", sidebarIdentifier: "sidebar.queue",
+            budget: budget, driver: driver, pause: { clock += 1 }
+        )
+        XCTAssertEqual(deferred?.promotionIdentifier, "tab.queue")
+        XCTAssertEqual(deferred?.titleFallback, true)
+        let revealed = harness.lookupShellDestination(
+            tabIdentifier: "tab.oversight", sidebarIdentifier: "sidebar.overview",
+            budget: budget, driver: driver, pause: { clock += 1 }
+        )
+        XCTAssertEqual(revealed?.node.identifier, "sidebar.overview")
+        XCTAssertEqual(reveals, 1)
+        XCTAssertTrue(observations.isEmpty)
+    }
+
+    func testDestinationAdapterRejectsExpiredAndLateShellWithoutFollowUpWork() {
+        let harness = PrintFarmerUITestCase()
+        var clock: TimeInterval = 0
+        var operations: [String] = []
+        var driver = destinationDriver {
+            operations.append("snapshot")
+            clock += 9
+            return self.sidebar()
+        }
+        driver.observeInterruption = { _ in operations.append("interruption"); return nil }
+        let budget = UIWaitBudget(timeout: 8, now: { clock })
+        XCTAssertNil(harness.lookupShellDestination(
+            tabIdentifier: "tab.overview", sidebarIdentifier: "sidebar.overview", budget: budget.child(timeout: 0),
+            driver: driver, pause: { XCTFail("No pause") }
+        ))
+        XCTAssertTrue(operations.isEmpty)
+        XCTAssertNil(harness.lookupShellDestination(
+            tabIdentifier: "tab.overview", sidebarIdentifier: "sidebar.overview", budget: budget,
+            driver: driver, pause: { XCTFail("No pause") }
+        ))
+        XCTAssertEqual(operations, ["interruption", "snapshot"])
+        XCTAssertEqual(budget.shellFailure, "snapshot exceeded navigation deadline")
+        XCTAssertTrue(budget.lastShellObservation.contains("sidebar.overview"))
+    }
+
+    private static let compactBarFrame = CGRect(x: 0, y: 760, width: 393, height: 60)
+
+    private func compactTab(
+        _ name: String, x: CGFloat, y: CGFloat = 765, enabled: Bool = true, identified: Bool = true
+    ) -> ShellNode {
+        ShellNode(.button, identifier: identified ? "tab.\(name)" : "", label: name.capitalized,
+                  enabled: enabled, frame: CGRect(x: x, y: y, width: 150, height: 50))
+    }
+
+    /// The accessibility-size custom bar: one horizontally scrolled row (#4129).
+    private func scrolledCompactBar(
+        _ tabs: [ShellNode], loading: Bool = false, origin: CGPoint = .zero
+    ) -> ShellObservation {
+        let root = CGRect(x: origin.x, y: origin.y, width: 393, height: 852)
+        let shifted = tabs.map { tab -> ShellNode in
+            var tab = tab
+            tab.frame = tab.frame.offsetBy(dx: origin.x, dy: origin.y)
+            return tab
+        }
+        var children = [ShellNode(.other, identifier: "navigation.tabBar",
+                                  frame: Self.compactBarFrame.offsetBy(dx: origin.x, dy: origin.y),
+                                  children: shifted)]
+        if loading { children.append(ShellNode(.other, identifier: "navigation.shellLoading", frame: root)) }
+        return ShellObservation(ShellNode(.application, frame: root, children: children))
+    }
+
+    private var farmScrolledAwayTabs: [ShellNode] {
+        [compactTab("farm", x: -157), compactTab("queue", x: -7), compactTab("filament", x: 143)]
+    }
+
+    private var farmScrolledAway: ShellObservation { scrolledCompactBar(farmScrolledAwayTabs) }
+
+    func testHiddenCustomCompactTabOnlyAuthorizesARowScrollTowardIt() throws {
+        let hidden = farmScrolledAway
+        XCTAssertNil(hidden.destination(tab: "tab.farm", sidebar: "sidebar.farm", title: "Farm"))
+        XCTAssertEqual(hidden.roots.map(\.key), ["tab.queue", "tab.filament"])
+        XCTAssertTrue(hidden.diagnostic.contains("hidden=[\"tab.farm@"), hidden.diagnostic)
+        let leading = try XCTUnwrap(hidden.compactReveal(tab: "tab.farm"))
+        XCTAssertLessThan(leading.start.x, leading.end.x, "Leading content needs a rightward drag")
+        for point in [leading.start, leading.end] {
+            XCTAssertTrue(Self.compactBarFrame.contains(point), "\(point) must stay on the bar's row")
+        }
+        XCTAssertNil(hidden.compactReveal(tab: "tab.queue"), "A visible tab resolves without scrolling")
+        let shifted = try XCTUnwrap(
+            scrolledCompactBar(farmScrolledAwayTabs, origin: CGPoint(x: 100, y: 50)).compactReveal(tab: "tab.farm")
+        )
+        for (actual, expected) in [(shifted.start, leading.start), (shifted.end, leading.end)] {
+            XCTAssertEqual(actual.x, expected.x, accuracy: 0.001, "Points are relative to the application frame")
+            XCTAssertEqual(actual.y, expected.y, accuracy: 0.001, "Points are relative to the application frame")
+        }
+
+        let trailing = try XCTUnwrap(scrolledCompactBar([
+            compactTab("farm", x: 8), compactTab("queue", x: 158), compactTab("filament", x: 400)
+        ]).compactReveal(tab: "tab.filament"))
+        XCTAssertGreaterThan(trailing.start.x, trailing.end.x, "Trailing content needs a leftward drag")
+
+        let rejected: [(String, ShellObservation)] = [
+            ("disabled", scrolledCompactBar([
+                compactTab("farm", x: -157, enabled: false), compactTab("queue", x: -7), compactTab("filament", x: 143)
+            ])),
+            ("title only", scrolledCompactBar([
+                compactTab("farm", x: -157, identified: false), compactTab("queue", x: -7), compactTab("filament", x: 143)
+            ])),
+            ("off the bar's row", scrolledCompactBar([
+                compactTab("farm", x: -157, y: 100), compactTab("queue", x: -7), compactTab("filament", x: 143)
+            ])),
+            ("loading", scrolledCompactBar([
+                compactTab("farm", x: -157), compactTab("queue", x: -7), compactTab("filament", x: 143)
+            ], loading: true)),
+            ("system tab bar", compact([
+                ShellNode(.button, identifier: "tab.farm", label: "Farm",
+                          frame: CGRect(x: 1000, y: 0, width: 44, height: 44)),
+                ShellNode(.button, identifier: "tab.queue", label: "Queue")
+            ]))
+        ]
+        for (name, observation) in rejected {
+            XCTAssertNil(observation.compactReveal(tab: "tab.farm"), "\(name): \(observation.diagnostic)")
+            XCTAssertNil(observation.destination(tab: "tab.farm", sidebar: "sidebar.farm", title: "Farm"), name)
+        }
+    }
+
+    func testLookupScrollsHiddenCompactTabThenResolvesOnlyAFreshVisibleSnapshot() throws {
+        let harness = PrintFarmerUITestCase()
+        var clock: TimeInterval = 0
+        var operations: [String] = []
+        var scrolled = false
+        let revealed = scrolledCompactBar([
+            compactTab("farm", x: 8), compactTab("queue", x: 158), compactTab("filament", x: 308)
+        ])
+        let hidden = farmScrolledAway
+        var driver = destinationDriver {
+            operations.append("snapshot")
+            clock += 0.5
+            return scrolled ? revealed : hidden
+        }
+        driver.revealCompact = { start, end in
+            operations.append(start.x < end.x ? "scroll rightward" : "scroll leftward")
+            scrolled = true
+            clock += 0.5
+            return true
+        }
+        let budget = UIWaitBudget(timeout: 10, now: { clock })
+        let destination = try XCTUnwrap(harness.lookupShellDestination(
+            tabIdentifier: "tab.farm", sidebarIdentifier: "sidebar.farm",
+            budget: budget, driver: driver, pause: { clock += 0.5 }
+        ))
+        XCTAssertEqual(destination.node.identifier, "tab.farm")
+        XCTAssertEqual(destination.surface, .tabBar)
+        XCTAssertFalse(destination.titleFallback)
+        XCTAssertEqual(operations, ["snapshot", "scroll rightward", "snapshot"])
+        XCTAssertEqual(budget.lastOperation, "resolve observed shell")
+    }
+
+    func testCompactRevealIsBoundedAndNeverOutlivesTheDeadline() {
+        let harness = PrintFarmerUITestCase()
+        let hidden = farmScrolledAway
+        var clock: TimeInterval = 0
+        var scrolls = 0
+        var persistent = destinationDriver { clock += 0.5; return hidden }
+        persistent.revealCompact = { _, _ in scrolls += 1; clock += 0.5; return true }
+        let budget = UIWaitBudget(timeout: 8, now: { clock })
+        XCTAssertNil(harness.lookupShellDestination(
+            tabIdentifier: "tab.farm", sidebarIdentifier: "sidebar.farm",
+            budget: budget, driver: persistent, pause: { clock += 0.5 }
+        ))
+        XCTAssertEqual(scrolls, 2, "A still-hidden tab gets at most two scoped scrolls")
+        XCTAssertEqual(budget.shellFailure, "navigation deadline exhausted")
+        XCTAssertTrue(budget.lastShellObservation.contains("hidden=[\"tab.farm@"), budget.lastShellObservation)
+
+        clock = 0
+        var snapshots = 0
+        var overrun = destinationDriver { snapshots += 1; clock += 0.5; return hidden }
+        overrun.revealCompact = { _, _ in clock += 9; return true }
+        let expiring = UIWaitBudget(timeout: 8, now: { clock })
+        XCTAssertNil(harness.lookupShellDestination(
+            tabIdentifier: "tab.farm", sidebarIdentifier: "sidebar.farm",
+            budget: expiring, driver: overrun, pause: { XCTFail("No pause after the deadline") }
+        ))
+        XCTAssertEqual(snapshots, 1, "An overrunning scroll starts no further observation")
+        XCTAssertEqual(expiring.lastOperation, "reveal off-screen compact destination")
+        XCTAssertEqual(expiring.remaining, 0)
     }
 
     func testLoadingThenEmptyCompactRootThenDestinationUsesOnlySnapshots() {
@@ -1901,6 +2217,7 @@ struct ShellNavigationDriver {
     var leadingEdge: (ShellNode) -> Bool
     var isDismissalHittable: (ShellNode, ShellNode) -> Bool
     var tapDismissal: (ShellNode, ShellNode) -> Bool
+    var revealCompact: (CGPoint, CGPoint) -> Bool = { _, _ in false }
 }
 
 #if PFARM_TIMEOUT_DIAGNOSTICS
@@ -2240,6 +2557,16 @@ class PrintFarmerUITestCase: XCTestCase {
                 print("note: dismissed live navigation interruption "
                     + "\(alert.type == .sheet ? "sheet" : "alert") '\(alert.label)' via '\(button.label)'")
                 return true
+            },
+            revealCompact: { start, end in
+                // Application-relative points from the same snapshot; the drag
+                // stays on the custom bar's row and selects nothing.
+                let origin = self.app.coordinate(withNormalizedOffset: .zero)
+                origin.withOffset(CGVector(dx: start.x, dy: start.y)).press(
+                    forDuration: 0.05,
+                    thenDragTo: origin.withOffset(CGVector(dx: end.x, dy: end.y))
+                )
+                return true
             }
         )
     }
@@ -2247,6 +2574,7 @@ class PrintFarmerUITestCase: XCTestCase {
     func waitForObservedShell<T>(
         budget: UIWaitBudget,
         driver: ShellNavigationDriver? = nil,
+        compactRevealTarget: String? = nil,
         pause: (() -> Void)? = nil,
         file: StaticString = #filePath,
         line: UInt = #line,
@@ -2266,6 +2594,11 @@ class PrintFarmerUITestCase: XCTestCase {
                 resolve: resolve,
                 reveal: driver.reveal,
                 leadingEdge: driver.leadingEdge,
+                revealCompactDestination: { observation in
+                    guard let compactRevealTarget,
+                          let reveal = observation.compactReveal(tab: compactRevealTarget) else { return nil }
+                    return { driver.revealCompact(reveal.start, reveal.end) }
+                },
                 dismissInterruption: { alert in
                     guard let button = alert.dismissalButton(allowedTitles: self.navigationAlertDismissals) else {
                         return budget.rejectInterruption("interruption rejected by dismissal allowlist")
@@ -2291,18 +2624,37 @@ class PrintFarmerUITestCase: XCTestCase {
         }
     }
 
+    func lookupShellDestination(
+        tabIdentifier: String,
+        sidebarIdentifier: String,
+        budget: UIWaitBudget,
+        driver: ShellNavigationDriver? = nil,
+        pause: (() -> Void)? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> ShellObservation.Destination? {
+        waitForObservedShell(
+            budget: budget, driver: driver, compactRevealTarget: tabIdentifier,
+            pause: pause, file: file, line: line
+        ) {
+            $0.destination(tab: tabIdentifier, sidebar: sidebarIdentifier, title: self.tabTitle(for: tabIdentifier))
+        }
+    }
+
     /// Adaptive locator for a shell destination using its shipped identifier.
-    /// Returns the iPhone tab-bar button when a compact tab bar is on screen,
-    /// otherwise the iPad `NavigationSplitView` sidebar button — revealing a
-    /// collapsed sidebar via the system toggle if needed.
+    /// Returns the compact tab button when a tab bar is on screen,
+    /// otherwise the `NavigationSplitView` sidebar button — revealing a
+    /// collapsed sidebar via the system toggle if needed. A stable-ID tab
+    /// scrolled beside the accessibility-size compact bar is scrolled toward
+    /// view at most twice, then must appear in a fresh snapshot.
     ///
     /// Resolve layout and ID/title compatibility from one public snapshot.
     /// Startup is not evidence of a collapsed sidebar; only a positively
     /// observed toggle can initiate reveal work.
     ///
     /// - Parameters:
-    ///   - tabIdentifier: The compact tab identifier (e.g. `tab.attention`).
-    ///     The matching iPad identifier is derived as `sidebar.attention`.
+    ///   - tabIdentifier: The compact tab identifier (e.g. `tab.farm`).
+    ///     The matching sidebar identifier is derived as `sidebar.farm`.
     ///   - timeout: Maximum time to wait for either surface.
     /// - Returns: The located `XCUIElement`. Failure is recorded here without
     ///   resolving another remote element or hierarchy after the deadline.
@@ -2318,14 +2670,10 @@ class PrintFarmerUITestCase: XCTestCase {
             of: "tab.",
             with: "sidebar."
         )
-        let compactButton = app.buttons[tabIdentifier]
-        if compactButton.exists {
-            return compactButton
-        }
-        if let element = waitForObservedShell(budget: budget, file: file, line: line, resolve: { observation in
-            guard let destination = observation.destination(
-                tab: tabIdentifier, sidebar: sidebarIdentifier, title: self.tabTitle(for: tabIdentifier)
-            ) else { return nil as XCUIElement? }
+        if let destination = lookupShellDestination(
+            tabIdentifier: tabIdentifier, sidebarIdentifier: sidebarIdentifier,
+            budget: budget, file: file, line: line
+        ) {
             let scope = destination.surface == .tabBar
                 ? self.app.buttons
                 : self.app.descendants(matching: destination.node.type)
@@ -2338,7 +2686,7 @@ class PrintFarmerUITestCase: XCTestCase {
                 self.recordTabIdentifierCompatibilityFallback(tabIdentifier)
             }
             return element
-        }) { return element }
+        }
         recordQueryFailure(
             "Missing \(tabIdentifier) or \(sidebarIdentifier); \(budget.shellDiagnostic)",
             file: file,

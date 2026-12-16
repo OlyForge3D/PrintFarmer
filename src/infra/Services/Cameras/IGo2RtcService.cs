@@ -1,6 +1,12 @@
 ﻿namespace Farm.Infrastructure.Services.Cameras;
 
 /// <summary>
+/// An attempted registration without a confirmed snapshot may still have changed the relay.
+/// Disabled or blocked registrations are not attempted and need no rollback.
+/// </summary>
+public readonly record struct RelayRegistration(bool Attempted, string? SnapshotUrl);
+
+/// <summary>
 /// Manages go2rtc stream registration for RTSP cameras.
 /// When go2rtc is enabled, syncs Camera entities with go2rtc streams
 /// and derives snapshot URLs from the go2rtc API.
@@ -9,14 +15,13 @@ public interface IGo2RtcService
 {
     /// <summary>
     /// Registers or updates an RTSP stream in go2rtc for the given camera.
-    /// Updates the camera's SnapshotUrl to point to go2rtc's frame endpoint.
-    /// No-op when go2rtc is disabled.
+    /// No-op when go2rtc is disabled or the target is blocked.
     /// </summary>
     /// <param name="cameraId">The camera entity ID (used as stream name).</param>
     /// <param name="rtspUrl">The RTSP stream URL to register.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The go2rtc-derived snapshot URL, or null if go2rtc is disabled.</returns>
-    Task<string?> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct);
+    /// <returns>Whether registration was attempted and the frame URL if confirmed.</returns>
+    Task<RelayRegistration> AddStreamAsync(Guid cameraId, string rtspUrl, CancellationToken ct);
 
     /// <summary>
     /// Attempts to remove a stream from go2rtc for the given camera, even when integration

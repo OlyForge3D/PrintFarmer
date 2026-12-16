@@ -16,12 +16,20 @@ frames the relay serves (a refreshed JPEG, not continuous video).
 Setting a printer's **Buddy camera IP** creates (or updates) a camera whose stream URL is
 `rtsp://<host>:554/live`. The path is exactly `/live`: the firmware does not answer `/live/`.
 IPv6 hosts are bracketed. Saving the printer again rewrites a stale `/live/` URL.
+Repairing the path or retrying the same host keeps a disabled camera
+out of previews and snapshot capture. Assigning a different host
+re-enables the camera, even if the camera editor already moved its
+stream to that host.
 
-Saving the printer never fails because of the relay. When the relay is enabled, the Buddy stream is
-registered with it and the camera gets the relay's snapshot URL. When it is disabled or unreachable,
-the camera is still saved (its RTSP health check works without the relay) but has no relay snapshot:
-changing the host clears a snapshot URL the relay supplied earlier, and the preview stays empty until
-the relay is available and the printer is saved again.
+Each printer save that includes the Buddy host registers the stream again,
+even if the host hasn't changed. A disabled or unreachable relay doesn't
+block the save. When the stream changes, a failed registration clears the
+old relay snapshot so the preview cannot show the previous host. An
+independent snapshot URL is preserved. Once go2rtc is available, the API
+can retry by resubmitting the same `buddyCameraIp`. In the web editor,
+**Save Changes** requires an edit. Saving another printer change with the
+Buddy host unchanged also retries registration. If the printer revision
+or camera link changed during the edit, reload the printer before retrying.
 
 ## RTSP relay (go2rtc)
 
@@ -36,14 +44,26 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
 - If the relay cannot register a new or changed stream (unreachable, or the address is not allowed
   for probing: loopback, link-local and `0.0.0.0/8`), the save is rejected the same way. The probe check
   is best effort: it does not resolve DNS names.
-- The relay is changed only after other checks pass. If saving then fails, PrintFarmer attempts to
-  restore the previous relay state and logs a warning if it cannot confirm the rollback.
+- A generated frame URL depends on its RTSP stream. To clear the stream,
+  keep or supply an independent snapshot URL, or replace the stream.
+  Otherwise the edit is rejected before the relay changes, with error code
+  `camera_source_required` on both the Stream URL and Snapshot URL fields.
+- The API serializes edits to the same camera within one server process.
+  Each edit re-reads the camera and its printer links. If a camera is
+  now linked only to printers you can't view, the edit returns 404
+  without changing the camera. Adding a printer or making the camera
+  primary preserves concurrent link reordering unless you explicitly
+  change the order. Echoing the old `printerId` won't restore a removed link.
+  If saving fails after a registration attempt, even when the relay's
+  response was lost, PrintFarmer tries to restore the previous source
+  before the next edit and logs unconfirmed rollbacks.
 - Replacing an RTSP stream with an HTTP(S) one removes it from the relay and clears the snapshot URL
   the relay had supplied. If go2rtc cannot confirm a removal (including when the camera is deleted),
   PrintFarmer logs a warning and carries on; the source may then stay registered until go2rtc restarts.
   Cleanup is attempted even when the relay is disabled, if its address is still configured.
-- Registrations live in go2rtc's memory only. After go2rtc restarts, save the camera again (or the
-  printer, for a Buddy camera) to register its stream again.
+- Registrations live in go2rtc's memory only. After go2rtc restarts,
+  the next camera save registers its stream again. For a Buddy camera,
+  see the [same-host retry options](#prusa-buddy-camera).
 - The relay's preview refresh is a snapshot refresh; it is not a continuous video stream.
 
 ## Security and deployment assumptions

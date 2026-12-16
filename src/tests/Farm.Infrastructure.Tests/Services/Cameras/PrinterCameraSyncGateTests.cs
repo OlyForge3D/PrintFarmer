@@ -48,9 +48,82 @@ public sealed class PrinterCameraSyncGateTests
         first.Dispose();
 #pragma warning restore IDISP016, IDISP017
 
-        using IDisposable second = await gate.AcquireAsync(printerId, CancellationToken.None);
-        Task<IDisposable> third = gate.AcquireAsync(printerId, CancellationToken.None);
+        Task<IDisposable> third;
+        using (await gate.AcquireAsync(printerId, CancellationToken.None))
+        {
+            third = gate.AcquireAsync(printerId, CancellationToken.None);
+            third.IsCompleted.Should().BeFalse();
+            gate.ReferenceCount(printerId).Should().Be(2);
+        }
 
-        third.IsCompleted.Should().BeFalse();
+        (await third.WaitAsync(TimeSpan.FromSeconds(5))).Dispose();
+        gate.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task AcquireAsync_AfterEveryHolderReleases_ForgetsTheKeys()
+    {
+        var gate = new PrinterCameraSyncGate();
+
+        for (int i = 0; i < 100; i++)
+        {
+            using IDisposable held = await gate.AcquireAsync(Guid.NewGuid(), CancellationToken.None);
+            gate.Count.Should().Be(1);
+        }
+
+        gate.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task AcquireAsync_CancelledWaiter_LeavesTheHolderExclusiveAndIsForgotten()
+    {
+        var gate = new PrinterCameraSyncGate();
+        Guid key = Guid.NewGuid();
+        Task<IDisposable> next;
+        using (await gate.AcquireAsync(key, CancellationToken.None))
+        {
+            using var cancel = new CancellationTokenSource();
+            Task cancellation = Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            {
+                using IDisposable unexpected = await gate.AcquireAsync(key, cancel.Token);
+            });
+            gate.ReferenceCount(key).Should().Be(2);
+            await cancel.CancelAsync();
+            await cancellation.WaitAsync(TimeSpan.FromSeconds(5));
+            gate.ReferenceCount(key).Should().Be(1);
+
+            next = gate.AcquireAsync(key, CancellationToken.None);
+            next.IsCompleted.Should().BeFalse();
+        }
+
+        (await next.WaitAsync(TimeSpan.FromSeconds(5))).Dispose();
+        gate.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task AcquireAsync_KeyRemovedAndAddedAgain_StillAdmitsOneHolderAtATime()
+    {
+        var gate = new PrinterCameraSyncGate();
+        Guid key = Guid.NewGuid();
+        int inside = 0;
+        int overlaps = 0;
+
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+        {
+            for (int i = 0; i < 200; i++)
+            {
+                using IDisposable held = await gate.AcquireAsync(key, CancellationToken.None);
+                if (Interlocked.Increment(ref inside) != 1)
+                {
+                    Interlocked.Increment(ref overlaps);
+                }
+
+                await Task.Yield();
+                Interlocked.Decrement(ref inside);
+            }
+        })));
+
+        overlaps.Should().Be(0);
+        gate.Count.Should().Be(0);
     }
 }

@@ -170,9 +170,9 @@ public class Go2RtcServiceTests : IDisposable
             new Go2RtcSettings { Enabled = true, BaseUrl = "http://go2rtc:1984" },
             handler);
 
-        string? result = await service.AddStreamAsync(cameraId, "rtsp://cam:554/stream", CancellationToken.None);
+        RelayRegistration result = await service.AddStreamAsync(cameraId, "rtsp://cam:554/stream", CancellationToken.None);
 
-        result.Should().Be($"http://go2rtc:1984/api/frame.jpeg?src={cameraId}");
+        result.Should().Be(new RelayRegistration(true, $"http://go2rtc:1984/api/frame.jpeg?src={cameraId}"));
     }
 
     [Fact]
@@ -214,39 +214,39 @@ public class Go2RtcServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task AddStreamAsync_WhenDisabled_ReturnsNull()
+    public async Task AddStreamAsync_WhenDisabled_SkipsRegistration()
     {
         var service = CreateService(new Go2RtcSettings { Enabled = false, BaseUrl = "http://go2rtc:1984" });
 
-        string? result = await service.AddStreamAsync(Guid.NewGuid(), "rtsp://cam:554/stream", CancellationToken.None);
+        RelayRegistration result = await service.AddStreamAsync(Guid.NewGuid(), "rtsp://cam:554/stream", CancellationToken.None);
 
-        result.Should().BeNull();
+        result.Should().Be(new RelayRegistration(false, null));
     }
 
     [Fact]
-    public async Task AddStreamAsync_WhenHttpFails_ReturnsNull()
+    public async Task AddStreamAsync_WhenHttpFails_ReportsUnconfirmedAttempt()
     {
         var handler = CreateFailureHandler(HttpStatusCode.InternalServerError);
         var service = CreateService(
             new Go2RtcSettings { Enabled = true, BaseUrl = "http://go2rtc:1984" },
             handler);
 
-        string? result = await service.AddStreamAsync(Guid.NewGuid(), "rtsp://cam:554/stream", CancellationToken.None);
+        RelayRegistration result = await service.AddStreamAsync(Guid.NewGuid(), "rtsp://cam:554/stream", CancellationToken.None);
 
-        result.Should().BeNull();
+        result.Should().Be(new RelayRegistration(true, null));
     }
 
     [Fact]
-    public async Task AddStreamAsync_WhenRtspUrlIsUnsafe_ReturnsNullWithoutSendingRequest()
+    public async Task AddStreamAsync_WhenRtspUrlIsUnsafe_SkipsRegistrationWithoutSendingRequest()
     {
         var handlerMock = new Mock<HttpMessageHandler>(MockBehavior.Strict);
         var service = CreateService(
             new Go2RtcSettings { Enabled = true, BaseUrl = "http://go2rtc:1984" },
             handlerMock.Object);
 
-        string? result = await service.AddStreamAsync(Guid.NewGuid(), "rtsp://[64:ff9b::7f00:1]/stream", CancellationToken.None);
+        RelayRegistration result = await service.AddStreamAsync(Guid.NewGuid(), "rtsp://[64:ff9b::7f00:1]/stream", CancellationToken.None);
 
-        result.Should().BeNull();
+        result.Should().Be(new RelayRegistration(false, null));
         handlerMock.Protected().Verify(
             "SendAsync",
             Times.Never(),

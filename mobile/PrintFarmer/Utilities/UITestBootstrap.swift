@@ -567,6 +567,7 @@ enum UITestBootstrap {
                 resolved: .defaults
             )
             services.printerService = DemoPrinterService(offlineError: NetworkError.noConnection)
+            services.signalRService = DemoSignalRService(simulatesProgress: false)
         }
 
         let auth = AuthViewModel(services: services)
