@@ -2904,7 +2904,9 @@ test_installer_compose_file_selection() {
     # from the environment, an existing .env or a preferred default file, or one the
     # regenerated .env could not keep literally.
     for scenario in "COMPOSE_FILE=custom.yml|||" "|COMPOSE_FILE=custom.yml|.env|" "||compose.yaml|" "||compose.yml|" \
-                    "|COMPOSE_FILE=docker-compose.yml:\$EXTRA|.env|Cannot keep COMPOSE_FILE=docker-compose.yml:\$EXTRA"; do
+                    "|COMPOSE_FILE=docker-compose.yml:\$EXTRA|.env|Cannot keep COMPOSE_FILE=docker-compose.yml:\$EXTRA" \
+                    "|COMPOSE_PATH_SEPARATOR='\\'|.env|Cannot keep COMPOSE_PATH_SEPARATOR=\\ in" \
+                    "COMPOSE_FILE='docker-compose.yml:extra\\-1.yml'|||Cannot keep COMPOSE_FILE=docker-compose.yml:extra\\-1.yml in"; do
         IFS='|' read -r setting dotenv file expected <<< "$scenario"
         rm -rf "$work-fresh"
         mkdir -p "$work-fresh"

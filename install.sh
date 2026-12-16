@@ -752,10 +752,10 @@ require_installer_base() {
 }
 
 # Prints KEY='VALUE' for a regenerated .env, refusing a value it cannot keep
-# literally.
+# literally. Compose reads a backslash before the closing quote as an escape.
 installer_kept_line() {
-    if [[ "$2" == *[\'\$]* || "$2" == *$'\n'* || "$2" == *$'\r'* ]]; then
-        printf 'Cannot keep %s=%s in the regenerated .env. Use a literal list without single quotes, $ or line breaks.\n' "$1" "$2" >&2
+    if [[ "$2" == *[\'\$\\]* || "$2" == *$'\n'* || "$2" == *$'\r'* ]]; then
+        printf 'Cannot keep %s=%s in the regenerated .env. Use a literal list without single quotes, backslashes, $ or line breaks.\n' "$1" "$2" >&2
         return 1
     fi
     printf "%s='%s'\n" "$1" "$2"

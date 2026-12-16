@@ -111,9 +111,10 @@ installation directory, which Compose prefers. `install.sh` records the
 `COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` it checked, from the environment or
 an existing `.env`, in the `.env` it generates, so later `printfarmer.sh`
 commands use the same files without these variables in their environment. A
-value with a single quote, `$` or a line break cannot be recorded literally and
-is refused before any change. `--upgrade` leaves these `.env` entries as they
-are and also refuses when the selection stored there has another base file.
+value with a single quote, backslash, `$` or line break cannot be recorded
+literally and is refused before any change. `--upgrade` leaves these `.env`
+entries as they are and also refuses when the selection stored there has
+another base file.
 
 `./printfarmer.sh restart` keeps the existing containers, so it checks the image
 each application container runs rather than its current tag. Like Compose's
