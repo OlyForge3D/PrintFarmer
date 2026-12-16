@@ -315,7 +315,7 @@ public sealed class PrusaLinkPollingService(
         PrinterPollingState state = _printerStates.GetOrAdd(printerId, _ => new PrinterPollingState { PrinterId = printerId, LastKnownIsOnline = false });
 #pragma warning restore S6612
 
-        while (!ct.IsCancellationRequested)
+        while (!ct.IsCancellationRequested && _printerStates.TryGetValue(printerId, out var owner) && owner == state)
         {
             try
             {
@@ -347,6 +347,54 @@ public sealed class PrusaLinkPollingService(
                     return;
                 }
 
+                object gate = _cacheGates.GetOrAdd(printerId, static _ => new object());
+                var endpoint = (printer.ServerUrl, printer.BackendPort);
+                long revision = printer.Revision;
+                bool IsCurrentPoll()
+                {
+                    lock (gate)
+                    {
+                        return _invalidationGenerations[printerId] == capturedGeneration &&
+                            _printerStates.TryGetValue(printerId, out var active) && active == state &&
+                            state.CachedPrinter is { Backend: (int)PrinterBackend.PrusaLink } current &&
+                            current.Revision == revision && (current.ServerUrl, current.BackendPort) == endpoint;
+                    }
+                }
+
+                // Admit cache writes and outgoing updates under the invalidation gate.
+                // Never wait for the hub, database or provider while holding it.
+                async Task PublishAsync(PrinterStatusDto cached, long? watermark, PrinterStatusUpdate update, Action accept)
+                {
+                    Task send;
+                    lock (gate)
+                    {
+                        if (!IsCurrentPoll())
+                        {
+                            return;
+                        }
+
+                        accept();
+                        state.LastPollTime = DateTime.UtcNow;
+                        _statusCacheWriter.UpdateStatus(cached, watermark);
+                        if (!IsCurrentPoll() || !PrinterStatusBroadcastGate.ShouldBroadcast(state.LastBroadcastUpdate, update))
+                        {
+                            return;
+                        }
+
+                        send = _hub.Clients.Group(Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printerId))
+                            .SendAsync("printerupdated", update, ct);
+                    }
+
+                    await send;
+                    lock (gate)
+                    {
+                        if (IsCurrentPoll())
+                        {
+                            state.LastBroadcastUpdate = update;
+                        }
+                    }
+                }
+
                 // Poll the printer
                 try
                 {
@@ -361,13 +409,12 @@ public sealed class PrusaLinkPollingService(
                     long? originWatermark = await OriginWatermark
                         .CaptureAsync(watermarkReader, _logger, "PrusaLink status", ct)
                         .ConfigureAwait(false);
-                    var endpoint = (printer.ServerUrl, printer.BackendPort);
                     PrusaCompositeStatus status = await prusaLinkClient.GetCompositeStatusAsync(
                         printer.ServerUrl,
                         printer.Credential,
                         ct);
 
-                    if (!IsCurrentPoll(printerId, state, capturedGeneration, endpoint))
+                    if (!IsCurrentPoll())
                     {
                         continue;
                     }
@@ -391,30 +438,36 @@ public sealed class PrusaLinkPollingService(
                     string? previousJobName = state.LastKnownJobName;
                     bool stateChanged = status.State != previousState;
 
-                    // Update state tracking (including PreviousState for transition detection)
-                    state.PreviousState = previousState;
-                    state.LastPollEndpoint = endpoint;
-                    state.LastKnownIsOnline = status.IsOnline;
-                    state.LastKnownState = status.State;
-                    state.LastKnownProgress = status.Progress;
-                    state.LastKnownJobName = status.JobName;
-                    state.ConsecutiveFailures = 0;
-
-                    // One-time sync of PrusaLink printer info (NozzleDiameter, HasMmu) to the entity
-                    if (!state.HasSyncedPrinterInfo)
-                    {
-                        state.HasSyncedPrinterInfo = await SyncPrinterInfoAsync(printer, ct);
-                    }
+                    bool synced = (state.LastPollEndpoint == endpoint && state.HasSyncedPrinterInfo) ||
+                        await SyncPrinterInfoAsync(printer, ct);
 
                     // Check for print completion/failure transitions
-                    if (stateChanged && previousState != null && IsCurrentPoll(printerId, state, capturedGeneration, endpoint))
+                    if (stateChanged && previousState != null && IsCurrentPoll())
                     {
-                        await CheckAndSyncJobCompletionAsync(
-                            printerId,
-                            previousState,
-                            status.State!,
-                            previousJobName,
-                            ct);
+                        var observation = PrinterTerminalObservation.FromPoll(printer, previousJobName, IsCurrentPoll) with
+                        {
+                            IsCancellation = string.Equals(status.State, "stopped", StringComparison.OrdinalIgnoreCase),
+                        };
+                        bool marked = await CheckAndSyncJobCompletionAsync(printerId, previousState, status.State!, observation, ct);
+                        lock (gate)
+                        {
+                            if (marked || observation.PollCommitted)
+                            {
+                                // A committed transition must not be replayed if a later
+                                // invalidation prevents this tick's status publication.
+                                state.LastPollEndpoint = null;
+                            }
+
+                            if (observation.PollSourceChanged && IsCurrentPoll())
+                            {
+                                OnPrinterInvalidated(printerId);
+                            }
+                        }
+                    }
+
+                    if (!IsCurrentPoll())
+                    {
+                        continue;
                     }
 
                     // Resolve spool info from DB assignment
@@ -447,9 +500,6 @@ public sealed class PrusaLinkPollingService(
                     {
                         cacheUpdate = cacheUpdate with { Sensors = status.Sensors };
                     }
-
-                    _statusCacheWriter.UpdateStatus(
-                        cacheUpdate with { RawActivityState = status.State, ObservationStartedAtUtc = observationStartedAtUtc }, originWatermark);
 
                     var signalRUpdate = new PrinterStatusUpdate(
                         Id: printerId,
@@ -485,30 +535,48 @@ public sealed class PrusaLinkPollingService(
                         };
                     }
 
-                    if (PrinterStatusBroadcastGate.ShouldBroadcast(state.LastBroadcastUpdate, signalRUpdate))
+                    await PublishAsync(
+                        cacheUpdate with { RawActivityState = status.State, ObservationStartedAtUtc = observationStartedAtUtc },
+                        originWatermark, signalRUpdate, () =>
+                        {
+                            state.PreviousState = previousState;
+                            state.LastPollEndpoint = endpoint;
+                            state.LastKnownIsOnline = status.IsOnline;
+                            state.LastKnownState = status.State;
+                            state.LastKnownProgress = status.Progress;
+                            state.LastKnownJobName = status.JobName;
+                            state.HasSyncedPrinterInfo = synced;
+                            state.ConsecutiveFailures = 0;
+                        });
+                    Task coverage;
+                    lock (gate)
                     {
-                        await _hub.Clients.Group(
-                                Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printerId))
-                            .SendAsync("printerupdated", signalRUpdate, ct);
-                        state.LastBroadcastUpdate = signalRUpdate;
+                        coverage = IsCurrentPoll()
+                            ? _coverageBroadcaster.BroadcastJobProgressIfChangedAsync(printerId, progressChanged, ct)
+                            : Task.CompletedTask;
                     }
 
-                    await _coverageBroadcaster
-                        .BroadcastJobProgressIfChangedAsync(printerId, progressChanged, ct)
-                        .ConfigureAwait(false);
-
-                    state.LastPollTime = DateTime.UtcNow;
+                    await coverage.ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
-                    state.ConsecutiveFailures++;
+                    lock (gate)
+                    {
+                        if (!IsCurrentPoll())
+                        {
+                            continue;
+                        }
+
+                        state.ConsecutiveFailures++;
+                        state.LastPollTime = DateTime.UtcNow;
+                    }
+
                     _logger.LogDebug(ex, "Failed to poll PrusaLink printer {PrinterId} (attempt {StateConsecutiveFailures})", printerId, state.ConsecutiveFailures);
 
                     // After 3 consecutive failures, mark as offline
                     if (state.ConsecutiveFailures >= 3 && state.LastKnownIsOnline)
                     {
                         _logger.LogWarning("PrusaLink printer {PrinterId} marked offline after {StateConsecutiveFailures} failures", printerId, state.ConsecutiveFailures);
-                        state.LastKnownIsOnline = false;
                         var offlineCacheUpdate = new PrinterStatusDto(
                             Id: printerId,
                             IsOnline: false,
@@ -528,8 +596,6 @@ public sealed class PrusaLinkPollingService(
                             SpoolInfo: null,
                             PrintTimeLeftSeconds: null,
                             SpeedMultiplier: null);
-                        _statusCacheWriter.UpdateStatus(offlineCacheUpdate, originWatermark: null);
-
                         var offlineSignalRUpdate = new PrinterStatusUpdate(
                             Id: printerId,
                             IsOnline: false,
@@ -552,14 +618,10 @@ public sealed class PrusaLinkPollingService(
                             Sensors = PrinterSensorNormalizer.MarkUnavailable(state.LastBroadcastUpdate?.Sensors ?? []),
                         };
 
-                        await _hub.Clients.Group(
-                                Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printerId))
-                            .SendAsync("printerupdated", offlineSignalRUpdate, ct);
-                        state.LastBroadcastUpdate = offlineSignalRUpdate;
+                        await PublishAsync(offlineCacheUpdate, null, offlineSignalRUpdate, () => state.LastKnownIsOnline = false);
                     }
                 }
 
-                state.LastPollTime = DateTime.UtcNow;
                 await Task.Delay(PollingInterval, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -571,16 +633,6 @@ public sealed class PrusaLinkPollingService(
                 _logger.LogError(ex, "Unexpected error polling PrusaLink printer {PrinterId}", printerId);
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
             }
-        }
-    }
-
-    private bool IsCurrentPoll(Guid printerId, PrinterPollingState state, long generation, (string Url, int Port) endpoint)
-    {
-        lock (_cacheGates.GetOrAdd(printerId, static _ => new object()))
-        {
-            return _invalidationGenerations[printerId] == generation &&
-                state.CachedPrinter is { Backend: (int)PrinterBackend.PrusaLink } current &&
-                (current.ServerUrl, current.BackendPort) == endpoint;
         }
     }
 
@@ -608,11 +660,11 @@ public sealed class PrusaLinkPollingService(
     /// Checks for print completion/failure state transitions and synchronizes job status in database.
     /// Called when printer state changes from "printing" to idle/finished (completion) or error (failure).
     /// </summary>
-    private async Task CheckAndSyncJobCompletionAsync(
+    private async Task<bool> CheckAndSyncJobCompletionAsync(
         Guid printerId,
         string previousState,
         string newState,
-        string? previousJobName,
+        PrinterTerminalObservation observation,
         CancellationToken ct)
     {
         try
@@ -622,7 +674,7 @@ public sealed class PrusaLinkPollingService(
                 !(string.Equals(previousState, "paused", StringComparison.OrdinalIgnoreCase) &&
                   PrintJobCompletionService.IsFailureState(newState)))
             {
-                return;
+                return false;
             }
 
             _logger.LogInformation("[PrusaLinkPollingService] Detected state transition for printer {PrinterId}: {PreviousState} -> {NewState}", printerId, previousState, newState);
@@ -637,12 +689,14 @@ public sealed class PrusaLinkPollingService(
                 bool marked = await completionService.MarkCurrentJobAsCompletedAsync(
                     printerId,
                     newState,
-                    new PrinterTerminalObservation(previousJobName),
+                    observation,
                     ct);
                 if (marked)
                 {
                     _logger.LogInformation("[PrusaLinkPollingService] Print job marked as completed for printer {PrinterId}", printerId);
                 }
+
+                return marked;
             }
             else if (PrintJobCompletionService.IsFailureState(newState))
             {
@@ -650,21 +704,22 @@ public sealed class PrusaLinkPollingService(
                 bool marked = await completionService.MarkCurrentJobAsFailedAsync(
                     printerId,
                     $"Printer state changed to {newState}",
-                    new PrinterTerminalObservation(previousJobName)
-                    {
-                        IsCancellation = string.Equals(newState, "stopped", StringComparison.OrdinalIgnoreCase),
-                    },
+                    observation,
                     ct);
                 if (marked)
                 {
                     _logger.LogWarning("[PrusaLinkPollingService] Print job marked as failed for printer {PrinterId} (state: {NewState})", printerId, newState);
                 }
+
+                return marked;
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[PrusaLinkPollingService] Failed to sync job completion for printer {PrinterId}", printerId);
         }
+
+        return false;
     }
 
     /// <summary>
@@ -683,34 +738,25 @@ public sealed class PrusaLinkPollingService(
                 return false;
             }
 
-            bool changed = false;
-            if (printer.NozzleDiameter is null || Math.Abs(printer.NozzleDiameter.Value - info.NozzleDiameter) > 0.0001)
-            {
-                printer.NozzleDiameter = info.NozzleDiameter;
-                changed = true;
-            }
-
-            if (printer.HasMmu != info.HasMmu)
-            {
-                printer.HasMmu = info.HasMmu;
-                changed = true;
-            }
-
-            if (changed)
+            if (printer.NozzleDiameter is null || Math.Abs(printer.NozzleDiameter.Value - info.NozzleDiameter) > 0.0001 ||
+                printer.HasMmu != info.HasMmu)
             {
                 IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
 
                 // Re-load the entity in this scope's context so EF tracks changes
                 Printer? tracked = await unitOfWork.Printers.FindByIdAsync(printer.Id, ct);
-                if (tracked is not null)
+                if (tracked is null || tracked.Revision != printer.Revision || tracked.Backend != printer.Backend ||
+                    tracked.ServerUrl != printer.ServerUrl || tracked.BackendPort != printer.BackendPort)
                 {
-                    tracked.NozzleDiameter = printer.NozzleDiameter;
-                    tracked.HasMmu = printer.HasMmu;
-                    await unitOfWork.SaveChangesAsync(ct);
-                    _logger.LogInformation(
-                        "[PrusaLinkPollingService] Synced printer info for {PrinterId}: NozzleDiameter={NozzleDiameter}, HasMmu={HasMmu}",
-                        printer.Id, info.NozzleDiameter, info.HasMmu);
+                    return false;
                 }
+
+                tracked.NozzleDiameter = info.NozzleDiameter;
+                tracked.HasMmu = info.HasMmu;
+                await unitOfWork.SaveChangesAsync(ct);
+                _logger.LogInformation(
+                    "[PrusaLinkPollingService] Synced printer info for {PrinterId}: NozzleDiameter={NozzleDiameter}, HasMmu={HasMmu}",
+                    printer.Id, info.NozzleDiameter, info.HasMmu);
             }
 
             return true;

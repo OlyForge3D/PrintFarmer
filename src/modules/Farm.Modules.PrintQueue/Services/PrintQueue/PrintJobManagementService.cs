@@ -3204,8 +3204,9 @@ public class PrintJobManagementService(
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
                 List<DateTime> candidateStartTimesUtc = history.Jobs
-                    .Select(j => DateTimeOffset.FromUnixTimeSeconds((long)j.StartTime).UtcDateTime)
-                    .Where(startTime => startTime > DateTime.UnixEpoch)
+                    .Select(j => (long)j.StartTime)
+                    .Where(second => second > 0 && second <= DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+                    .Select(second => DateTimeOffset.FromUnixTimeSeconds(second).UtcDateTime)
                     .Distinct()
                     .ToList();
 

@@ -696,6 +696,10 @@ observation closes as `observation_superseded`, not a printer rejection.
 While Abort delivery is pending, the Start reconciler defers cancellation
 and absence for the same attempt, not a proven completion or failure.
 It checks the receipt under the printer lock after the provider probe.
+For a pending Abort it rejects a changed endpoint before probing and
+discards all results (including provisional list UIDs) if the printer
+revision changed during the probe. The original Start lease stays
+available for reconciliation rather than crediting another printer.
 An abandoned registration stops deferring after five minutes and is not
 evidence of delivery. Known Start rejection ignores unconfirmed and
 rejected registrations. While the provider UID is unknown, file/time
@@ -764,8 +768,11 @@ and new operator controls remain available.
 Idle notifications (`standby`, `idle`, `ready`, `operational`, regardless
 of case) cannot credit a copy while Abort is unresolved. Moonraker and PrusaLink can
 report failure or cancellation from paused, but paused to idle is not
-completion. PrusaLink discards invalidated poll results and does not
-pair transitions across endpoint changes. After provider and filament I/O, terminal writers check the
+completion. PrusaLink checks the poll generation before publishing
+status and checks the source endpoint and revision under the printer
+lock before recording a cancellation or committing a terminal result.
+An invalidated poll does not consume a pending transition on the same
+endpoint or pair it with a replacement endpoint. After provider and filament I/O, terminal writers check the
 original job and attempt against fresh ownership before releasing a lease.
 Cancellation fallback checks for another live Abort in the same transaction,
 transferring the observation instead of failing that peer's print.

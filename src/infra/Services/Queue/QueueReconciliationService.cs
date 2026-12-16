@@ -336,9 +336,16 @@ public sealed class QueueReconciliationService(
             return;
         }
 
-        // Query the authoritative backend for the current printer state.
-        (BackendReconciliationOutcome outcome, double? historyStart) = await QueryBackendOutcomeAsync(
-            printersSvc, attempt, ct);
+        // The Start worker owns recovery even after a direct Abort settles. Provider
+        // identities are local to the endpoint, including UIDs learned from a list.
+        ControlPrinterSnapshot? probe = attempt.PrintJobId.HasValue
+            ? await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct) : null;
+        bool pendingAbort = attempt.PrintJobId.HasValue &&
+            await BackendControlCommandConsumerService.FindPendingAbortAsync(db, attempt, ct) is not null;
+        bool matchesClaim = probe?.MatchesClaim(attempt) == true;
+        (BackendReconciliationOutcome outcome, double? historyStart) = pendingAbort && !matchesClaim
+            ? (BackendReconciliationOutcome.BackendIndeterminate, null)
+            : await QueryBackendOutcomeAsync(printersSvc, attempt, ct);
         if (unresolvedStartMayReconcile && activeState.PhysicalControlRequiresReconciliation &&
             attempt.BackendSenderSettledAtUtc is null)
         {
@@ -349,15 +356,28 @@ public sealed class QueueReconciliationService(
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
-        if (attempt.PrintJobId.HasValue &&
-            outcome is BackendReconciliationOutcome.CancelledOnBackend or BackendReconciliationOutcome.AbsentFromBackend)
+        if (attempt.PrintJobId.HasValue)
         {
             await BackendControlCommandConsumerService.LockPrinterAsync(db, attempt.PrinterId, ct);
 
+            // An Abort can register during the probe. Check the full revision again
+            // under the printer lock, even for completion, failure and active results.
+            bool changed = !matchesClaim || probe != await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct);
+            if (changed && (pendingAbort ||
+                await BackendControlCommandConsumerService.FindPendingAbortAsync(db, attempt, ct) is not null))
+            {
+                logger.LogWarning(
+                    "[Reconciliation] Endpoint changed for attempt {AttemptId} with pending Abort; discarding provider evidence",
+                    attempt.Id);
+                attempt.BackendJobId = db.Entry(attempt).Property(a => a.BackendJobId).OriginalValue;
+                attempt.BackendFileIdentity = db.Entry(attempt).Property(a => a.BackendFileIdentity).OriginalValue;
+                outcome = BackendReconciliationOutcome.BackendIndeterminate;
+            }
+
             // Serialize with registration and settlement after the probe. An in-flight
             // request can defer cancellation, but cannot authorize a requeue.
-            if (await BackendControlCommandConsumerService.HasLiveAbortAsync(
-                db, attempt, _timeProvider.GetUtcNow().UtcDateTime, ct))
+            if (outcome is BackendReconciliationOutcome.CancelledOnBackend or BackendReconciliationOutcome.AbsentFromBackend &&
+                await BackendControlCommandConsumerService.HasLiveAbortAsync(db, attempt, _timeProvider.GetUtcNow().UtcDateTime, ct))
             {
                 // Discard provisional identity learned from a list; retry with fresh evidence.
                 await db.Entry(attempt).ReloadAsync(ct);

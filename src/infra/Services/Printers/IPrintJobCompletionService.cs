@@ -1,4 +1,7 @@
-﻿namespace Farm.Infrastructure.Services.Printers;
+﻿using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.Queue;
+
+namespace Farm.Infrastructure.Services.Printers;
 
 /// <summary>
 /// Exact backend observation that caused a terminal callback. The identity is captured
@@ -13,6 +16,25 @@ public sealed record PrinterTerminalObservation(
 
     /// <summary>History UIDs must match exactly, never by file name.</summary>
     public bool IsHistoryJobId { get; init; }
+
+    /// <summary>Bind a terminal poll to its source revision and cache generation.</summary>
+    public static PrinterTerminalObservation FromPoll(Printer printer, string? identity, Func<bool> isCurrent) =>
+        new(identity)
+        {
+            PollSource = new ControlPrinterSnapshot(printer.Name, printer.ConfigurationRevision,
+                ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl), printer.Revision),
+            IsCurrentPoll = isCurrent,
+        };
+
+    internal ControlPrinterSnapshot? PollSource { get; private init; }
+
+    internal Func<bool>? IsCurrentPoll { get; private init; }
+
+    /// <summary>The poller must refresh instead of consuming a transition from an obsolete row.</summary>
+    public bool PollSourceChanged { get; internal set; }
+
+    /// <summary>Includes a retained cancellation even when the print itself has not yet ended.</summary>
+    public bool PollCommitted { get; internal set; }
 
     // Restoring a retained callback is not authoritative history, even when matched by exact UID.
     internal RetiringAbort? CancellationFallback { get; init; }

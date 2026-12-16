@@ -277,6 +277,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        observation.PollCommitted = observation.PollSource is not null;
         bool spoolWeightChanged = await ConsumeFilamentAsync(primaryJob.Id, debit, ct);
 
         // Calculate detailed cost breakdown after persistence without blocking the status update.
@@ -438,6 +439,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        observation.PollCommitted = observation.PollSource is not null;
         bool spoolWeightChanged = await ConsumeFilamentAsync(primaryJob.Id, debit, ct);
 
         _logger.LogInformation(
@@ -1318,6 +1320,22 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     {
         ArgumentNullException.ThrowIfNull(observation);
 
+        // A STOPPED notification may write a receipt on the first read, before
+        // filament I/O. Serialize that write too, not only the final job update.
+        await using QueueOutboxTransactionScope? receipt = original is null && observation.IsCancellation && observation.PollSource is not null
+            ? await QueueOutboxTransactionScope.BeginAsync(_db, ct) : null;
+        if (receipt is not null)
+        {
+            await BackendControlCommandConsumerService.LockPrinterAsync(_db, printerId, ct);
+        }
+
+        if (observation.PollSource is { } source &&
+            (source != await ControlPrinterSnapshot.ReadAsync(_db, printerId, ct) || observation.IsCurrentPoll?.Invoke() != true))
+        {
+            observation.PollSourceChanged = true;
+            return ([], null);
+        }
+
         // Capture identity, not a concurrency token that can change during external I/O.
         // Only the final locked read should supply the tracked state used for lease release.
         PrinterDispatchState? state = await (original is null ? _db.PrinterDispatchStates.AsNoTracking() : _db.PrinterDispatchStates)
@@ -1369,6 +1387,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 state.ActiveJobId != attempt.PrintJobId ||
                 (original is { } captured && captured.Job.Id != attempt.PrintJobId) ||
                 (observation.IsHistoryJobId && !await ControlPrinterSnapshot.MatchesClaimAsync(_db, attempt, ct)) ||
+                (observation.PollSource is { } poll && attempt.PrinterEndpointHashAtClaim is { } endpoint && poll.EndpointHash != endpoint) ||
                 !MatchesAttemptIdentity(attempt, observation))
             {
                 _logger.LogWarning(
@@ -1393,6 +1412,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     await BackendControlCommandConsumerService.TryRecordCancellationAsync(_db, attempt, ct))
                 {
                     // A filename can identify the callback, but only exact history proves an Abort.
+                    if (receipt is not null)
+                    {
+                        await receipt.CommitAsync(ct);
+                    }
+
+                    observation.PollCommitted = observation.PollSource is not null;
                     return ([], null);
                 }
 

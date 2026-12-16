@@ -25,6 +25,8 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
 {
     private readonly Mock<IPrusaLinkClient> _prusaLinkClient = new(MockBehavior.Loose);
     private readonly Mock<IPrintJobCompletionService> _completion = new();
+    private readonly Mock<IPrinterStatusCacheWriter> _cache = new();
+    private readonly Mock<IClientProxy> _client = new();
     private readonly Mock<IPrintersRepository> _printersRepository = new(MockBehavior.Loose);
     private readonly Mock<IUnitOfWork> _unitOfWork = new(MockBehavior.Loose);
     private readonly PrusaLinkPollingService _service;
@@ -55,9 +57,8 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         Mock<IServiceScopeFactory> scopeFactory = new(MockBehavior.Loose);
         scopeFactory.Setup(f => f.CreateScope()).Returns(scope.Object);
 
-        Mock<IClientProxy> clientProxy = new(MockBehavior.Loose);
         Mock<IHubClients> clients = new();
-        clients.Setup(c => c.Group(It.IsAny<string>())).Returns(clientProxy.Object);
+        clients.Setup(c => c.Group(It.IsAny<string>())).Returns(_client.Object);
         Mock<IHubContext<PrinterHub>> hub = new();
         hub.Setup(h => h.Clients).Returns(clients.Object);
 
@@ -65,7 +66,7 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
             hub: hub.Object,
             scopeFactory: scopeFactory.Object,
             logger: NullLogger<PrusaLinkPollingService>.Instance,
-            statusCacheWriter: new Mock<IPrinterStatusCacheWriter>(MockBehavior.Loose).Object);
+            statusCacheWriter: _cache.Object);
 
         Type serviceType = typeof(PrusaLinkPollingService);
         _pollPrinterAsync = serviceType.GetMethod("PollPrinterAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -189,6 +190,48 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         }
 
         _completion.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("info")]
+    [InlineData("terminal")]
+    public async Task PollPrinterAsync_InvalidationAfterStatus_DiscardsStalePublicationAndPreservesTransition(string boundary)
+    {
+        Guid id = Guid.NewGuid();
+        var printer = new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", Backend = (int)PrinterBackend.PrusaLink };
+        SeedCachedPrinter(id, printer);
+        _printersRepository.Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
+        await RunOneTickAsync(id, IdleStatus() with { State = "PAUSED", JobName = "original.gcode" });
+        _cache.Invocations.Clear();
+        _client.Invocations.Clear();
+        void Invalidate() => _onPrinterInvalidated.Invoke(_service, [id]);
+        if (boundary == "info")
+        {
+            _prusaLinkClient.Setup(c => c.GetPrinterInformationAsync(printer.ServerUrl, It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+                .Callback(Invalidate);
+        }
+        else
+        {
+            _completion.Setup(c => c.MarkCurrentJobAsFailedAsync(id, It.IsAny<string>(), It.IsAny<PrinterTerminalObservation>(),
+                It.IsAny<CancellationToken>())).Callback(Invalidate).ReturnsAsync(true);
+        }
+
+        await RunOneTickAsync(id, IdleStatus() with { State = "ERROR" });
+        GetCachedPrinter(id).Should().BeNull();
+        _cache.VerifyNoOtherCalls();
+        _client.VerifyNoOtherCalls();
+        if (boundary == "info")
+        {
+            _completion.VerifyNoOtherCalls();
+            _prusaLinkClient.Setup(c => c.GetPrinterInformationAsync(printer.ServerUrl, It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((PrinterInformation?)null);
+        }
+
+        await RunOneTickAsync(id, IdleStatus() with { State = "ERROR" });
+        await RunOneTickAsync(id, IdleStatus() with { State = "ERROR" });
+        _completion.Verify(c => c.MarkCurrentJobAsFailedAsync(id, It.IsAny<string>(),
+            It.Is<PrinterTerminalObservation>(o => o.BackendIdentity == "original.gcode"), It.IsAny<CancellationToken>()), Times.Once);
+        _client.Verify(c => c.SendCoreAsync("printerupdated", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
