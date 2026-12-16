@@ -70,6 +70,21 @@ describe('direct print control transport', () => {
     expect(post).toHaveBeenCalledOnce();
   });
 
+  it('posts a History selection once without changing ordinary rerun preconditions', async () => {
+    const post = vi.spyOn(client, 'post').mockResolvedValue({ status: 200, data: { id: 'copy' } });
+    const reviewed = { fileVersion: 'file', printerVersion: 'printer' };
+    await apiClient.rerunFromHistory('job', reviewed);
+    expect(post).toHaveBeenCalledExactlyOnceWith('/job-queue/job/rerun-from-history', reviewed, {
+      timeout: 0,
+      allowAuthReplay: false,
+    });
+    await expect(apiClient.rerunPrintQueueJob('job', '')).rejects.toThrow('ETag');
+    await apiClient.rerunPrintQueueJob('job', 'rev');
+    expect(post).toHaveBeenLastCalledWith('/job-queue/job/rerun', undefined, {
+      headers: { 'If-Match': '"rev"' },
+    });
+  });
+
   it('marks a reviewed waiting cancellation as queue-only even if the job starts in transit', async () => {
     const post = vi.spyOn(client, 'post').mockResolvedValue({ status: 204 });
     await expect(apiClient.cancelPrintQueueJob('job', '')).rejects.toThrow('ETag');

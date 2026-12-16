@@ -704,6 +704,8 @@ all three onboarding pages, and the local-network explanation. They do not
 sign in, request an OS permission, or change a real server.
 The existing cold-offline bootstrap also exercises the cached read-only Farm
 and its idle offline-write review destination, without replaying any write.
+It keeps the last confirmed fleet fixed by disabling simulated updates in that
+fixture. Ordinary Demo mode continues to advance print progress.
 DEBUG-only `--uitesting` plus `--uitesting-catalog-root` fixtures hold the
 production splash, backend-loading and snapshot-pending surfaces, or leave
 the ephemeral server registry empty. A synthetic `.invalid` certificate

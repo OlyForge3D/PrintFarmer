@@ -622,11 +622,22 @@ public class QueueHistoryStatsDto
 }
 
 /// <summary>
+/// Opaque preconditions for one History selection. Neither value authorizes access
+/// or supplies the checksum used to verify the stored file.
+/// </summary>
+public sealed record HistoryRerunIdentity(string FileVersion, string PrinterVersion);
+
+/// <summary>
 /// Single entry in print queue history
 /// </summary>
 public class QueueHistoryEntryDto
 {
     public string Id { get; set; } = string.Empty;
+
+    /// <summary>
+    /// File and printer reviewed for a rerun. Null for non-terminal jobs.
+    /// </summary>
+    public HistoryRerunIdentity? RerunIdentity { get; set; }
 
     public string JobName { get; set; } = string.Empty;
 

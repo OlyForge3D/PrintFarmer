@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import PrintFarmer
 
 /// Tests for the launch-mode decision that gates the UI-test bootstrap
@@ -521,6 +522,92 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertNil(bundle.services.apiClient,
                      "Demo container must not carry a live APIClient")
     }
+
+    #if DEBUG
+    func test_demoProgressAdvancesAsPercentAndNormalizesOnceInFarmAndDetail() async throws {
+        let services = UITestBootstrap.makeBundle(defaults: try makeEphemeralDefaults()).services
+        let signalR = try XCTUnwrap(services.signalRService as? DemoSignalRService)
+        let callbacks = ShiftTaskCallbackQueue()
+        let farm = DashboardViewModel(callbackEnqueuer: callbacks.enqueuer)
+        farm.configure(printerService: services.printerService)
+        farm.configureSignalR(signalR)
+        await farm.loadDashboard()
+        let detail = PrinterDetailViewModel(printerId: DemoData.prusaMK4_1_ID, callbackEnqueuer: callbacks.enqueuer)
+        detail.printer = try XCTUnwrap(farm.printers.first { $0.id == detail.printerId })
+        detail.configureSignalR(signalR)
+
+        let updates = await simulate(signalR, ticks: 2)
+        while callbacks.count > 0 { await callbacks.runNext() }
+
+        for (id, seed) in [(DemoData.prusaMK4_1_ID, 67.3), (DemoData.bambuX1C_ID, 23.1)] {
+            let percentages = updates.filter { $0.id == id }.compactMap(\.progress)
+            XCTAssertEqual(percentages.count, 2)
+            let first = try XCTUnwrap(percentages.first)
+            let last = try XCTUnwrap(percentages.last)
+            XCTAssertGreaterThan(first, seed)
+            XCTAssertGreaterThan(last, first)
+            XCTAssertLessThanOrEqual(last, seed + 1.4)
+            XCTAssertEqual(farm.printers.first { $0.id == id }?.progress, last / 100)
+            if id == detail.printerId {
+                XCTAssertEqual(detail.printer?.progress, last / 100)
+                XCTAssertEqual(detail.statusDetail?.progress, last / 100)
+            }
+        }
+    }
+
+    func test_demoCompletionEmitsIdleOnceWithoutProgressOrJob() async throws {
+        // Even the slower printer finishes within 257 ticks at the minimum 0.3% step.
+        let updates = await simulate(DemoSignalRService(), ticks: 260)
+        for id in [DemoData.prusaMK4_1_ID, DemoData.bambuX1C_ID] {
+            let events = updates.filter { $0.id == id }
+            let terminal = try XCTUnwrap(events.last)
+            XCTAssertEqual(terminal.state, "idle")
+            XCTAssertNil(terminal.progress)
+            XCTAssertNil(terminal.jobName)
+            XCTAssertTrue(events.dropLast().allSatisfy { $0.state == "printing" && $0.progress != nil })
+        }
+    }
+
+    func test_coldOfflineFarmRetainsLastConfirmedFleetAcrossDemoTicks() async throws {
+        let arguments = ["--uitesting", "--uitesting-cold-offline-shell"]
+        let services = UITestBootstrap.makeBundle(
+            mode: UITestBootstrap.mode(in: arguments),
+            defaults: try makeEphemeralDefaults(),
+            arguments: arguments
+        ).services
+        let signalR = try XCTUnwrap(services.signalRService as? DemoSignalRService)
+        let callbacks = ShiftTaskCallbackQueue()
+        let farm = DashboardViewModel(callbackEnqueuer: callbacks.enqueuer)
+        farm.configure(printerService: services.printerService)
+        farm.configureSnapshot(store: services.farmSnapshotStore, autoPrintService: services.autoPrintService)
+        farm.configureSignalR(signalR)
+        await farm.hydrateFromCache()
+        await farm.loadDashboard()
+        let revision = farm.farmDataRevision
+
+        let updates = await simulate(signalR, ticks: 6)
+        while callbacks.count > 0 { await callbacks.runNext() }
+
+        XCTAssertTrue(updates.isEmpty)
+        XCTAssertEqual(farm.farmDataRevision, revision)
+        XCTAssertTrue(farm.isReadOnly)
+        XCTAssertTrue(farm.isStaleBannerReportable)
+        XCTAssertEqual(farm.lastUpdatedAt, Date(timeIntervalSince1970: 1_704_067_200))
+        XCTAssertEqual(farm.printers.first { $0.id == DemoData.prusaMK4_1_ID }?.progress?.percentFormatted, "67%")
+        XCTAssertEqual(farm.printers.first { $0.id == DemoData.bambuX1C_ID }?.progress?.percentFormatted, "23%")
+    }
+
+    private func simulate(_ signalR: DemoSignalRService, ticks: Int) async -> [PrinterStatusUpdate] {
+        let updates = OSAllocatedUnfairLock(initialState: [PrinterStatusUpdate]())
+        let subscription = signalR.onPrinterUpdated { update in
+            updates.withLock { $0.append(update) }
+        }
+        defer { subscription.cancel() }
+        await signalR.connectForTesting(ticks: ticks)
+        await signalR.disconnect()
+        return updates.withLock { $0 }
+    }
+    #endif
 
     // MARK: - Unauthenticated (login-flow) mode
 

@@ -2398,58 +2398,45 @@ public partial class PrintersController(
             modelName = mod?.Name;
         }
 
-        // Auto-create/update/remove Buddy camera when BuddyCameraIp changes
-        if (dto.BuddyCameraIp != null)
+        // A blank host explicitly clears the Buddy camera; null leaves it alone.
+        string? ip = dto.BuddyCameraIp?.Trim();
+        if (ip is { Length: > 0 })
         {
-            string ip = dto.BuddyCameraIp.Trim();
+            // TODO(#428 follow-up): share validation and canonicalization in a CameraHostNormalizer.
+            // Accept valid IPv4 or IPv6 addresses (including bracketed IPv6 like [fe80::1]).
+            // Only apply the hostname char-blacklist for input that is not a parseable IP.
+            string candidateForParse = ip.StartsWith('[') && ip.EndsWith(']')
+                ? ip[1..^1]
+                : ip;
 
-            if (ip.Length == 0)
+            bool isValidHost;
+            if (IPAddress.TryParse(candidateForParse, out IPAddress? parsedIp))
             {
-                // Empty string = explicit clear request; skip validation and remove the camera.
-                await _printersService.SyncBuddyCameraAsync(p, ip, ct);
+                // Brackets are only valid around an IPv6 address (RFC 3986 §3.2.2).
+                // Reject [v4-addr] — it passes TryParse but breaks URL construction
+                // and is never a valid user intent (admin sees 200, camera never works).
+                if (ip.StartsWith('[') && parsedIp.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+                {
+                    return BadRequest("Invalid BuddyCameraIp: brackets are only valid around an IPv6 address.");
+                }
+
+                // Valid IP address; downstream SSRF validation handles range checks.
+                isValidHost = true;
             }
             else
             {
-                // Accept valid IPv4 or IPv6 addresses (including bracketed IPv6 like [fe80::1]).
-                // Only apply the hostname char-blacklist for input that is not a parseable IP.
-                string candidateForParse = ip.StartsWith('[') && ip.EndsWith(']')
-                    ? ip[1..^1]
-                    : ip;
+                // Not a parseable IP; treat as hostname and reject injection chars.
+                bool hasInvalidChar = ip.Any(c =>
+                    c == ':' || c == '/' || c == '\\' || c == '@' || c == '?' || c == '#'
+                    || char.IsControl(c) || char.IsWhiteSpace(c));
 
-                bool isValidHost;
-                if (IPAddress.TryParse(candidateForParse, out IPAddress? parsedIp))
-                {
-                    // Brackets are only valid around an IPv6 address (RFC 3986 §3.2.2).
-                    // Reject [v4-addr] — it passes TryParse but breaks URL construction
-                    // and is never a valid user intent (admin sees 200, camera never works).
-                    if (ip.StartsWith('[') && parsedIp.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
-                    {
-                        return BadRequest("Invalid BuddyCameraIp: brackets are only valid around an IPv6 address.");
-                    }
+                isValidHost = !hasInvalidChar &&
+                    Uri.CheckHostName(ip) == UriHostNameType.Dns;
+            }
 
-                    // Valid IP address; downstream SSRF validation handles range checks.
-                    isValidHost = true;
-                }
-                else
-                {
-                    // Not a parseable IP; treat as hostname and reject injection chars.
-                    bool hasInvalidChar = ip.Any(c =>
-                        c == ':' || c == '/' || c == '\\' || c == '@' || c == '?' || c == '#'
-                        || char.IsControl(c) || char.IsWhiteSpace(c));
-
-                    isValidHost = !hasInvalidChar &&
-                        Uri.CheckHostName(ip) == UriHostNameType.Dns;
-                }
-
-                if (!isValidHost)
-                {
-                    return BadRequest("Invalid BuddyCameraIp: must be a plain IP address or hostname.");
-                }
-
-                // TODO(#428 follow-up): extract a shared CameraHostNormalizer helper that
-                // validates + canonicalizes BuddyCameraIp in one place, removing the split
-                // between controller validation and service URL construction.
-                await _printersService.SyncBuddyCameraAsync(p, ip, ct);
+            if (!isValidHost)
+            {
+                return BadRequest("Invalid BuddyCameraIp: must be a plain IP address or hostname.");
             }
         }
 
@@ -2462,7 +2449,14 @@ public partial class PrintersController(
         // silently retrying, so callers can refetch and re-issue against the new revision.
         try
         {
-            await _printersService.SaveChangesAsync(ct);
+            if (ip is null)
+            {
+                await _printersService.SaveChangesAsync(ct);
+            }
+            else
+            {
+                await _printersService.SaveWithBuddyCameraAsync(p, ip, ct);
+            }
         }
         catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
         {

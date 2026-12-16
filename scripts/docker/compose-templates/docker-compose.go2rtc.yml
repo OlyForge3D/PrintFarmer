@@ -6,9 +6,16 @@
 #   Browser ──WebRTC/MSE──▸ go2rtc (:1984) ──RTSP──▸ Camera (:554)
 #
 # Environment Variables:
-#   GO2RTC_PORT       - Host port for go2rtc API/WebRTC (default: 1984)
-#   GO2RTC_RTSP_PORT  - Host port for RTSP relay (default: 8554)
-#   GO2RTC_IMAGE      - Container image (default: alexxit/go2rtc:1.9.8)
+#   GO2RTC_PORT          - Host port for go2rtc API/WebRTC (default: 1984)
+#   GO2RTC_RTSP_PORT     - Host port for RTSP relay (default: 8554)
+#   GO2RTC_BIND_ADDRESS  - Host address the ports are published on (default: 127.0.0.1)
+#   GO2RTC_IMAGE         - Container image (default: alexxit/go2rtc:1.9.8)
+#
+# Security: go2rtc's API has no authentication here and lists every registered stream source,
+# including camera credentials embedded in RTSP URLs. PrintFarmer reaches it over the compose
+# network (http://go2rtc:1984), so the host ports are published on loopback only by default.
+# Set GO2RTC_BIND_ADDRESS=0.0.0.0 only on a network where every reachable client may see those
+# credentials.
 
 services:
   go2rtc:
@@ -16,8 +23,8 @@ services:
     container_name: printfarmer-go2rtc
     restart: unless-stopped
     ports:
-      - "${GO2RTC_PORT:-1984}:1984"       # API + WebRTC
-      - "${GO2RTC_RTSP_PORT:-8554}:8554"  # RTSP relay (optional)
+      - "${GO2RTC_BIND_ADDRESS:-127.0.0.1}:${GO2RTC_PORT:-1984}:1984"       # API + WebRTC
+      - "${GO2RTC_BIND_ADDRESS:-127.0.0.1}:${GO2RTC_RTSP_PORT:-8554}:8554"  # RTSP relay (optional)
     environment:
       - TZ=${TZ:-UTC}
     networks:

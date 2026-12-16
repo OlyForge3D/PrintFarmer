@@ -295,7 +295,6 @@ build_image() {
     local start_time=$(date +%s)
 
     check_required_files
-    ensure_tls_certificates "$service"
     compose_service=$(resolve_service "$service")
 
     echo "📦 Building $service... [$(date '+%H:%M:%S')]"
@@ -306,10 +305,10 @@ build_image() {
         # Force cache invalidation by removing the image first
         docker rmi "printfarmer-$compose_service:latest" 2>/dev/null || true
         # Don't use --pull since we use local upgraded base images
-        DOCKER_BUILDKIT=1 docker compose build --no-cache "$compose_service"
+        DOCKER_BUILDKIT=1 docker compose build --no-cache "$compose_service" || return 1
     else
         echo "ℹ️  $compose_service uses a prebuilt image; pulling latest image instead"
-        docker compose pull "$compose_service"
+        docker compose pull "$compose_service" || return 1
     fi
 
     local end_time=$(date +%s)
@@ -366,7 +365,7 @@ deploy_service() {
     local service=$1
     local compose_service
     local start_time=$(date +%s)
-    local compose_args=(-d --remove-orphans)
+    local compose_args=(-d --remove-orphans --no-build --pull never)
     local force_recreate=false
 
     check_required_files
@@ -383,7 +382,7 @@ deploy_service() {
 
     echo "🚀 Deploying $service... [$(date '+%H:%M:%S')]"
     cd "$REPO_ROOT"
-    if ! docker compose up "${compose_args[@]}" "$compose_service"; then
+    if ! docker compose "${compose_files[@]}" up "${compose_args[@]}" "$compose_service" <<< "$runtime_pins"; then
         echo "❌ docker compose up failed for $compose_service"
         return 1
     fi
@@ -393,19 +392,6 @@ deploy_service() {
     local end_time=$(date +%s)
     local elapsed=$((end_time - start_time))
     echo "✅ Successfully deployed $service [$(date '+%H:%M:%S')] (${elapsed}s)"
-}
-
-redeploy_service() {
-    local service=$1
-    local start_time=$(date +%s)
-    
-    echo "🔄 Redeploying $service... [$(date '+%H:%M:%S')]"
-    build_image "$service" || return 1
-    deploy_service "$service" || return 1
-    
-    local end_time=$(date +%s)
-    local elapsed=$((end_time - start_time))
-    echo "✅ Successfully redeployed $service [$(date '+%H:%M:%S')] (${elapsed}s)"
 }
 
 # Main
@@ -424,7 +410,7 @@ if [[ "$COMMAND" == "help" ]] || [[ "$COMMAND" == "-h" ]] || [[ "$COMMAND" == "-
 fi
 
 case "$COMMAND" in
-    redeploy)
+    redeploy|deploy)
         if [[ $# -lt 2 ]]; then
             echo "❌ At least one service name required"
             print_usage
@@ -432,14 +418,36 @@ case "$COMMAND" in
         fi
         check_required_files
         shift  # Remove command from args
+        preflight_args=()
         for SERVICE in "$@"; do
-            if ! resolve_service "$SERVICE" >/dev/null; then
+            if ! resolved=$(resolve_service "$SERVICE"); then
                 echo "❌ Unknown service: $SERVICE"
                 echo ""
                 print_usage
                 exit 1
             fi
-            redeploy_service "$SERVICE" || exit 1
+            preflight_args+=(--service "$resolved")
+            if [[ "$COMMAND" == redeploy ]]; then
+                build_image "$SERVICE" || exit 1
+            fi
+        done
+        cd "$REPO_ROOT"
+        python_cmd=$(resolve_python_cmd) || exit 1
+        compose_files=(-f docker-compose.yml)
+        for override in docker-compose.override.yml docker-compose.override.yaml; do
+            if [[ -f "$override" ]]; then
+                compose_files+=(-f "$override")
+                break
+            fi
+        done
+        runtime_pins=$("$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" --build-missing "${preflight_args[@]}" docker compose "${compose_files[@]}") || exit 1
+        # An empty override would leave an unmarked stdin file in Compose's
+        # project labels and prevent migration of an existing unpinned stack.
+        if [[ "$runtime_pins" != null ]]; then
+            compose_files+=(-f -)
+        fi
+        for SERVICE in "$@"; do
+            deploy_service "$SERVICE" || exit 1
         done
         ;;
     build)
@@ -457,25 +465,8 @@ case "$COMMAND" in
                 print_usage
                 exit 1
             fi
+            ensure_tls_certificates "$SERVICE"
             build_image "$SERVICE" || exit 1
-        done
-        ;;
-    deploy)
-        if [[ $# -lt 2 ]]; then
-            echo "❌ At least one service name required"
-            print_usage
-            exit 1
-        fi
-        check_required_files
-        shift  # Remove command from args
-        for SERVICE in "$@"; do
-            if ! resolve_service "$SERVICE" >/dev/null; then
-                echo "❌ Unknown service: $SERVICE"
-                echo ""
-                print_usage
-                exit 1
-            fi
-            deploy_service "$SERVICE" || exit 1
         done
         ;;
     install)

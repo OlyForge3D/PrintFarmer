@@ -2,12 +2,41 @@
 
 ### Fixed
 
+- Prevent a disconnected Moonraker emulator subscriber from causing an HTTP
+  500 during scenario changes and resets (#4153).
+
+- Keep the printer card from asking for bed clearance twice when a History
+  rerun is queued after confirmation. The rerun waits for Start (#4139).
+
+- Keep camera previews available across RTSP edits and failed saves. Saving
+  the same Buddy host restores the preview after go2rtc recovers without
+  re-enabling a disabled camera. Concurrent camera edits no longer fail or
+  undo each other's printer links, and clearing a stream that leaves no
+  usable source now explains the fix on both URL fields (#4112).
+
+- Pin Fido2's System.Formats.Cbor dependency to 10.0.16 instead of the
+  unsupported 9.0.24 release. The API uses ASP.NET Core's copy, so keep
+  the [runtime](docs/DEPLOYMENT.md#docker-deployment) at 10.0.16 or a
+  later 10.0 patch (#4110).
+
+- Pin Microsoft.Bcl.Cryptography to 10.0.16 for every project that uses the
+  shared infrastructure, replacing the 10.0.15 that Microsoft.Data.SqlClient
+  pulled in. This clears the NU1903 audit warning for GHSA-jhxf-6qff-p2jg
+  (CVE-2026-128145). The same advisory covers the .NET runtime, so the
+  deployment guide now names ASP.NET Core runtime 10.0.16 as the minimum for
+  every PrintFarmer .NET service (#4106).
+
 - Keep the slicer thumbnail visible in Focus and compact printer cards when
   Moonraker sends progress or duration updates without a print state (#4062).
 
 - Send Pause, Resume, Cancel and Emergency Stop to the selected printer
   without waiting for a queue lease or another control. Report backend
   acceptance, rejection or an unknown outcome instead of "queued" (#4065).
+
+- Bound start confirmation to one status poll timeout per attempt so a stalled
+  PrusaLink history read or OctoPrint status, job or history read no longer delays
+  other printers until the file transfer timeout. Unconfirmed starts keep their
+  claims for reconciliation (#4142).
 
 - Keep steady Moonraker heaters current in printer gauges and Focus history
   while the live subscription advances. Replayed readings still age out (#4063).
@@ -25,6 +54,9 @@
   row, relative scan times, and a printer-filtered file-count link. Hide empty
   reasons and keep explanations in on-demand help in Expert mode. Exact scan
   timestamps support hover, keyboard focus, and touch (#4032).
+- Reject release and deployment images missing a stable 10.0.16 or later
+  patch of either .NET 10 shared framework before replacing services. This
+  includes stale cached ASP.NET bases (#4109).
 
 ### Features
 
