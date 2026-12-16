@@ -76,12 +76,9 @@ public sealed class BackendControlCommandConsumerService(
                 Competing = db.PrintJobs.Any(j => j.SourcePrinterId == printerId &&
                     j.ExternalJobId == attempt.BackendJobId && j.Id != attempt.PrintJobId),
             }).ToListAsync(ct);
-        foreach (var receipt in receipts)
+        foreach (var receipt in receipts.Where(r => ReadAbort(r.PayloadJson, r.Attempt) is not null))
         {
-            if (ReadAbort(receipt.PayloadJson, receipt.Attempt) is not null)
-            {
-                protection.ProtectPending(receipt.Attempt, receipt.Competing);
-            }
+            protection.ProtectPending(receipt.Attempt, receipt.Competing);
         }
 
         // Limit the number of SQL parameters even on a 10,000-entry initial backfill.
@@ -91,12 +88,9 @@ public sealed class BackendControlCommandConsumerService(
                 .Where(h => h.AbortedPrinterId == printerId && batch.Contains(h.AbortedBackendJobId!))
                 .Select(h => new { h.AbortedBackendJobId, h.AbortedStartMin, h.AbortedStartMax })
                 .ToListAsync(ct);
-            foreach (var row in applied)
+            foreach (var row in applied.Where(r => r.AbortedStartMin.HasValue && r.AbortedStartMax.HasValue))
             {
-                if (row.AbortedStartMin is long min && row.AbortedStartMax is long max)
-                {
-                    protection.ProtectApplied(row.AbortedBackendJobId!, min, max);
-                }
+                protection.ProtectApplied(row.AbortedBackendJobId!, row.AbortedStartMin!.Value, row.AbortedStartMax!.Value);
             }
         }
 
