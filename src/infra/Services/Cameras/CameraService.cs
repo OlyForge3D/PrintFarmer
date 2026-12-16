@@ -122,7 +122,7 @@ public class CameraService : ICameraService
         return undo;
     }
 
-    private async Task<Camera?> FindForWriteAsync(Guid id, CancellationToken ct)
+    private async Task<Camera?> FindForWriteAsync(Guid id, CancellationToken ct, CameraAccessCheck? canAccess = null)
     {
         // The controller's access check can have tracked this camera and its printer links before a
         // competing save. Reloading a link whose row was deleted detaches it and fixes up navigations.
@@ -137,7 +137,15 @@ public class CameraService : ICameraService
             await tracked.ReloadAsync(ct);
         }
 
-        return await FindByIdAsync(id, ct);
+        Camera? current = await FindByIdAsync(id, ct);
+
+        // The last visible link may have disappeared since the controller's initial check.
+        if (current is not null && canAccess is not null && !await canAccess(current, ct))
+        {
+            return null;
+        }
+
+        return current;
     }
 
     private static CameraDto ToDto(Camera camera) => CameraDtoMapper.ToDto(camera);
@@ -310,7 +318,7 @@ public class CameraService : ICameraService
         UpdateAsync(id, dto, [], ct);
 
     /// <inheritdoc />
-    public async Task<CameraDto?> UpdateAsync(Guid id, UpdateCameraDto dto, IReadOnlyCollection<Guid> preservedPrinterIds, CancellationToken ct)
+    public async Task<CameraDto?> UpdateAsync(Guid id, UpdateCameraDto dto, IReadOnlyCollection<Guid> preservedPrinterIds, CancellationToken ct, CameraAccessCheck? canAccess = null)
     {
         ArgumentNullException.ThrowIfNull(dto);
         ArgumentNullException.ThrowIfNull(preservedPrinterIds);
@@ -335,7 +343,7 @@ public class CameraService : ICameraService
                     .ToList()
                 : null;
             Guid? shownPrimaryId = shownPrinterIds is { Count: > 0 } ? shownPrinterIds[0] : null;
-            Camera? camera = await FindForWriteAsync(id, ct);
+            Camera? camera = await FindForWriteAsync(id, ct, canAccess);
             if (camera == null)
             {
                 return null;
@@ -403,7 +411,7 @@ public class CameraService : ICameraService
             }
 
             Guid? previousEffectiveLocationId = camera.GetEffectiveLocationId();
-            List<Guid> printersBefore = camera.PrinterLinks.Select(l => l.PrinterId).ToList();
+            List<Guid> printersBefore = camera.OrderedPrinterLinks().Select(l => l.PrinterId).ToList();
 
             // Only apply the caller's changes. Neither DTO shape may restore a removed link
             // or drop a printer added since the access check.
@@ -415,7 +423,12 @@ public class CameraService : ICameraService
             {
                 if (dto.IsPrimary == true || shownPrinterIds is null || !dto.PrinterIds.SequenceEqual(shownPrinterIds))
                 {
-                    List<Guid> requested = dto.PrinterIds.Where(p => !removed.Contains(p)).ToList();
+                    List<Guid> requested = dto.PrinterIds.Except(removed).ToList();
+                    if (shownPrinterIds is not null)
+                    {
+                        PreserveConcurrentOrder(requested, shownPrinterIds, printersBefore);
+                    }
+
                     await ApplyPrinterLinksAsync(camera, requested, dto.IsPrimary == true, preserved, ct);
                 }
             }
@@ -456,7 +469,7 @@ public class CameraService : ICameraService
     }
 
     /// <inheritdoc />
-    public async Task<bool> DeleteAsync(Guid id, CancellationToken ct)
+    public async Task<bool> DeleteAsync(Guid id, CancellationToken ct, CameraAccessCheck? canAccess = null)
     {
         if (id == Guid.Empty)
         {
@@ -466,7 +479,7 @@ public class CameraService : ICameraService
         try
         {
             using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(id, ct);
-            Camera? camera = await FindForWriteAsync(id, ct);
+            Camera? camera = await FindForWriteAsync(id, ct, canAccess);
             if (camera == null)
             {
                 return false;
@@ -510,7 +523,7 @@ public class CameraService : ICameraService
     }
 
     /// <inheritdoc />
-    public async Task<CameraDto?> ToggleEnabledAsync(Guid id, bool isEnabled, CancellationToken ct)
+    public async Task<CameraDto?> ToggleEnabledAsync(Guid id, bool isEnabled, CancellationToken ct, CameraAccessCheck? canAccess = null)
     {
         if (id == Guid.Empty)
         {
@@ -520,7 +533,7 @@ public class CameraService : ICameraService
         try
         {
             using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(id, ct);
-            Camera? camera = await FindForWriteAsync(id, ct);
+            Camera? camera = await FindForWriteAsync(id, ct, canAccess);
             if (camera == null)
             {
                 return null;
@@ -689,10 +702,10 @@ public class CameraService : ICameraService
     }
 
     /// <inheritdoc />
-    public async Task<CameraDto?> LinkToPrinterAsync(Guid cameraId, Guid printerId, bool? isPrimary, CancellationToken ct)
+    public async Task<CameraDto?> LinkToPrinterAsync(Guid cameraId, Guid printerId, bool? isPrimary, CancellationToken ct, CameraAccessCheck? canAccess = null)
     {
         using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(cameraId, ct);
-        Camera? camera = await FindForWriteAsync(cameraId, ct);
+        Camera? camera = await FindForWriteAsync(cameraId, ct, canAccess);
         if (camera is null)
         {
             return null;
@@ -803,6 +816,26 @@ public class CameraService : ICameraService
         MarkUserModified(camera);
         camera.UpdatedAt = DateTime.UtcNow;
         return true;
+    }
+
+    private static void PreserveConcurrentOrder(List<Guid> requested, List<Guid> shown, List<Guid> current)
+    {
+        // Compare only surviving links. An addition or promotion is not a request to reorder them.
+        List<Guid> retained = shown.Intersect(requested).ToList();
+        if (retained.Count < 2 || !requested.Where(retained.Contains).SequenceEqual(retained))
+        {
+            return;
+        }
+
+        // Leave new links in their submitted positions, including an explicitly chosen first printer.
+        var ordered = new Queue<Guid>(current.Where(retained.Contains));
+        for (int i = 0; i < requested.Count; i++)
+        {
+            if (retained.Contains(requested[i]))
+            {
+                requested[i] = ordered.Dequeue();
+            }
+        }
     }
 
     /// <summary>

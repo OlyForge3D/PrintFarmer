@@ -25,8 +25,10 @@ Each printer save that includes the Buddy host registers the stream again,
 even if the host hasn't changed. A disabled or unreachable relay doesn't
 block the save. When the stream changes, a failed registration clears the
 old relay snapshot so the preview cannot show the previous host. An
-independent snapshot URL is preserved. Once go2rtc is available, submit
-the same host again to restore the relay preview. If the printer revision
+independent snapshot URL is preserved. Once go2rtc is available, the API
+can retry by resubmitting the same `buddyCameraIp`. In the web editor,
+**Save Changes** requires an edit. Saving another printer change with the
+Buddy host unchanged also retries registration. If the printer revision
 or camera link changed during the edit, reload the printer before retrying.
 
 ## RTSP relay (go2rtc)
@@ -47,9 +49,11 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   Otherwise the edit is rejected before the relay changes, with error code
   `camera_source_required` on both the Stream URL and Snapshot URL fields.
 - The API serializes edits to the same camera within one server process.
-  Each edit re-reads the camera and its printer links. While an update
-  waits to save, changes to printer links made by other requests are
-  preserved, including when the update echoes the old `printerId`.
+  Each edit re-reads the camera and its printer links. If a camera is
+  now linked only to printers you can't view, the edit returns 404
+  without changing the camera. Adding a printer or making the camera
+  primary preserves concurrent link reordering unless you explicitly
+  change the order. Echoing the old `printerId` won't restore a removed link.
   If saving fails after a registration attempt, even when the relay's
   response was lost, PrintFarmer tries to restore the previous source
   before the next edit and logs unconfirmed rollbacks.
@@ -57,8 +61,9 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   the relay had supplied. If go2rtc cannot confirm a removal (including when the camera is deleted),
   PrintFarmer logs a warning and carries on; the source may then stay registered until go2rtc restarts.
   Cleanup is attempted even when the relay is disabled, if its address is still configured.
-- Registrations live in go2rtc's memory only. After go2rtc restarts, save the camera again (or the
-  printer, for a Buddy camera) to register its stream again.
+- Registrations live in go2rtc's memory only. After go2rtc restarts,
+  the next camera save registers its stream again. For a Buddy camera,
+  see the [same-host retry options](#prusa-buddy-camera).
 - The relay's preview refresh is a snapshot refresh; it is not a continuous video stream.
 
 ## Security and deployment assumptions
