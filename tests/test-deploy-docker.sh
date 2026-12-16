@@ -1923,6 +1923,9 @@ case "${1:-}" in
     info)
         exit 0
         ;;
+    inspect)
+        echo healthy
+        ;;
     image)
         if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"; fi
         ;;
@@ -1930,12 +1933,27 @@ case "${1:-}" in
         if [[ "${2:-}" == "version" ]]; then
             echo "Docker Compose version v2.29.0"
         elif [[ "$*" == "compose -f docker-compose.yml config" ]]; then
-            printf 'services:\n  printfarmer:\n    image: example/printfarmer-monolith:latest\n  nginx-proxy:\n    image: nginx:alpine\n'
+            if [[ -n "${BIND_PROFILE:-}" ]]; then
+                printf 'services:\n  api:\n    image: example/printfarmer-api:latest\n  nginx-proxy:\n    image: nginx:alpine\n'
+                if [[ "$BIND_PROFILE" == full ]]; then printf '  prometheus:\n    image: prom/prometheus:latest\n'; fi
+            else
+                printf 'services:\n  printfarmer:\n    image: example/printfarmer-monolith:latest\n'
+            fi
         elif [[ "$*" == *"config --format json" ]]; then
             printf '%s\n' "$RUNTIME_CONFIG"
         elif [[ "$*" == *" up "* && -n "${RUNTIME_LOG:-}" ]]; then
             [[ "$*" == *" -f - up "* ]] || exit 42
+            if [[ -n "${BIND_PROFILE:-}" ]]; then
+                [[ -f nginx/nginx-proxy.conf ]] && grep -q 'upstream api_backend' nginx/nginx-proxy.conf || exit 43
+                if [[ "$BIND_PROFILE" == full ]]; then
+                    [[ -f monitoring/prometheus/prometheus.yml ]] && grep -q 'scrape_configs:' monitoring/prometheus/prometheus.yml || exit 44
+                fi
+                echo 'verified bind sources before up' >> "$RUNTIME_LOG"
+            fi
             pins=$(cat)
+            if [[ -n "${RUNTIME_CONFIG:-}" ]]; then
+                python3 -c 'import json,sys; sys.exit(set(json.load(sys.stdin)["services"]) != {"api", "orcaslicer-worker-2"})' <<< "$pins"
+            fi
             if [[ "${!#}" == database ]]; then
                 # An unrelated pull replaces the API tag during database startup.
                 touch "$RUNTIME_LOG.retag"
@@ -1972,6 +1990,7 @@ test_deployment_runtime_preflight() {
     fi
     local work="$TEST_TEMP_DIR/runtime-deploy" log="$TEST_TEMP_DIR/runtime.log"
     local base="mcr.microsoft.com/dotnet/aspnet:10.0-noble-upgraded" output stale rc
+    local -x PATH="$work/bin:$PATH"
     create_installer_docker_stub "$work/bin"
     touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
     for stale in "$base" 'custom-api:current' 'worker:current' 'example/printfarmer-api:latest' 'none'; do
@@ -1979,7 +1998,7 @@ test_deployment_runtime_preflight() {
         rc=0
         output=$(
             cd "$work" || exit 1
-            export PATH="$work/bin:$PATH" RUNTIME_LOG="$log" STALE_IMAGE="$stale"
+            export RUNTIME_LOG="$log" STALE_IMAGE="$stale"
             set --
             # shellcheck source=scripts/deploy-docker.sh
             source "$DEPLOY_SCRIPT"
@@ -2093,11 +2112,73 @@ test_installer_runtime_preflight() {
     mkdir -p "$work/nginx" "$work/monitoring/prometheus"
     echo existing-nginx > "$work/nginx/nginx-proxy.conf"
     echo existing-prometheus > "$work/monitoring/prometheus/prometheus.yml"
-    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' STALE_IMAGE=example/printfarmer-monolith:latest '$INSTALL_SCRIPT' --non-interactive --profile full --dir '$work'"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' BIND_PROFILE=full STALE_IMAGE=example/printfarmer-api:latest '$INSTALL_SCRIPT' --non-interactive --profile full --dir '$work'"
     assert_not_equals "0" "$(get_output_exit_code)" || return 0
     assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
     assert_file_has_exact_line "$work/nginx/nginx-proxy.conf" existing-nginx || return 0
     assert_file_has_exact_line "$work/monitoring/prometheus/prometheus.yml" existing-prometheus || return 0
+    pass_test
+}
+
+test_installer_bind_recovery() {
+    start_test "relative installer directories and retries supply regular bind sources before startup"
+    local root="$TEST_TEMP_DIR/bind-recovery" profile retry dir log command
+    create_installer_docker_stub "$root/bin"
+    printf '#!/bin/sh\nexit 1\n' > "$root/bin/realpath"
+    chmod +x "$root/bin/realpath"
+    for profile in standard full; do
+        for retry in install start update upgrade reinstall; do
+            dir="$profile-$retry"
+            log="$root/$dir.log"
+            command="cd '$root' && env PATH='$root/bin:$PATH' RUNTIME_LOG='$log' BIND_PROFILE=$profile"
+            if [[ "$retry" != install ]]; then
+                capture_output "$command STALE_IMAGE=example/printfarmer-api:latest '$INSTALL_SCRIPT' --non-interactive --profile $profile --dir $dir"
+                assert_not_equals "0" "$(get_output_exit_code)" || return 0
+                assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
+                assert_not_contains "$(cat "$log")" " up " || return 0
+                assert_file_not_exists "$root/$dir/nginx/nginx-proxy.conf" || return 0
+                assert_file_not_exists "$root/$dir/monitoring/prometheus/prometheus.yml" || return 0
+            fi
+            case "$retry" in
+                install|reinstall) capture_output "$command '$INSTALL_SCRIPT' --non-interactive --profile $profile --dir $dir" ;;
+                upgrade) capture_output "$command '$INSTALL_SCRIPT' --upgrade --dir $dir" ;;
+                *) capture_output "$command '$dir/printfarmer.sh' $retry" ;;
+            esac
+            assert_equals "0" "$(get_output_exit_code)" "$dir failed to start with supported images" || return 0
+            assert_file_has_exact_line "$log" "verified bind sources before up" || return 0
+            assert_file_not_exists "$root/$dir/$dir/nginx/nginx-proxy.conf" || return 0
+        done
+    done
+    pass_test
+}
+
+test_installer_bind_preservation() {
+    start_test "full installer recovery preserves edited bind files and stops before mounting a directory"
+    local root="$TEST_TEMP_DIR/bind-preservation" work="$TEST_TEMP_DIR/bind-preservation/app"
+    local command install nginx="$work/nginx/nginx-proxy.conf" prom="$work/monitoring/prometheus/prometheus.yml"
+    create_installer_docker_stub "$root/bin"
+    command="env PATH='$root/bin:$PATH' RUNTIME_LOG='$root/calls' BIND_PROFILE=full"
+    install="'$INSTALL_SCRIPT' --non-interactive --profile full --dir '$work'"
+    capture_output "$command STALE_IMAGE=example/printfarmer-api:latest $install"
+    assert_not_equals "0" "$(get_output_exit_code)" || return 0
+    assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
+    echo '# edited upstream api_backend' > "$nginx"
+    echo '# edited scrape_configs:' > "$prom"
+    local retry
+    for retry in "'$work/printfarmer.sh' update" "$install"; do
+        capture_output "$command $retry"
+        assert_equals "0" "$(get_output_exit_code)" "Retry failed with edited bind files" || return 0
+        assert_file_has_exact_line "$nginx" '# edited upstream api_backend' || return 0
+        assert_file_has_exact_line "$prom" '# edited scrape_configs:' || return 0
+    done
+    : > "$root/calls"
+    mv "$prom" "$prom.saved"
+    mkdir "$prom"
+    capture_output "$command '$work/printfarmer.sh' start"
+    assert_not_equals "0" "$(get_output_exit_code)" || return 0
+    assert_contains "$(get_output)" "Expected a regular bind-source file" || return 0
+    assert_contains "$(get_output)" "prometheus.yml" || return 0
+    assert_not_contains "$(cat "$root/calls")" " up " || return 0
     pass_test
 }
 
@@ -2650,6 +2731,8 @@ run_all_tests() {
     test_installer_rejects_compose_v1
     test_redeploy_preserves_live_nginx_on_runtime_failure
     test_installer_runtime_preflight
+    test_installer_bind_recovery
+    test_installer_bind_preservation
     test_redeploy_cleanup_prunes_only_unused_images_and_build_cache
     test_verification_uses_anonymous_api_endpoint
     test_verification_uses_loopback_with_lan_server_host

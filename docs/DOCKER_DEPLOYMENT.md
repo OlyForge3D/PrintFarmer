@@ -76,6 +76,13 @@ standalone installer and its generated `printfarmer.sh` helper use `awk` instead
 Older generated helpers do not gain this check automatically. Use the current
 `install.sh --upgrade` for those installations.
 
+If the standalone installer rejects a first start, it leaves nginx and
+Prometheus defaults staged outside the live bind files. After selecting
+serviced images, retry `install.sh --upgrade` or `./printfarmer.sh update`.
+The retry checks the images before installing missing defaults. Reinstalling
+also preserves existing nginx and Prometheus files. If a directory or link
+occupies a required file path, restore a regular file before retrying.
+
 The probe uses local images without pulling or mounting application data.
 Startup uses the checked .NET image IDs through a temporary Compose override
 on stdin, so a later tag change cannot substitute an unchecked image. The

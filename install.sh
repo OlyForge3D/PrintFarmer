@@ -613,6 +613,29 @@ if [[ "$DO_UNINSTALL" == "true" ]]; then
     exit 0
 fi
 
+# A failed first start leaves the generated defaults beside (not at) the bind
+# sources. Recovery may fill missing files, never replace an operator's edits.
+publish_installer_bind_configs() {
+    local root=$1 profile=$2 path pending
+    [[ "$profile" != lite ]] || return 0
+    for path in "$root/nginx/nginx-proxy.conf" "$root/monitoring/prometheus/prometheus.yml"; do
+        if [[ "$profile" != full && "$path" == */prometheus.yml ]]; then continue; fi
+        pending="${path%/*}/.printfarmer-${path##*/}.pending"
+        if [[ -L "$path" || ( -e "$path" && ! -f "$path" ) ]]; then
+            printf 'Expected a regular bind-source file, not a directory or link: %s\n' "$path" >&2
+            return 1
+        fi
+        if [[ -f "$path" ]]; then
+            rm -f "$pending" || return 1
+        elif [[ -f "$pending" && ! -L "$pending" ]]; then
+            mv -n "$pending" "$path" || return 1
+        else
+            printf 'Missing bind-source file: %s. Rerun install.sh to regenerate defaults.\n' "$path" >&2
+            return 1
+        fi
+    done
+}
+
 # The curl installer and its generated helper must work without a checkout
 # or host Python. Inspect the pulled images, not a running app or its volumes.
 check_installer_runtimes() {
@@ -638,6 +661,7 @@ check_installer_runtimes() {
         END { if (!count || images != count) exit 1 }
     ') || return 1
     installer_pins='services:'
+    installer_bind_profile=lite
     while read -r service image; do
         [[ -n "$service" && -n "$image" && "$image" != -* ]] || return 1
         if ! identity=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
@@ -647,7 +671,11 @@ check_installer_runtimes() {
         [[ "$identity" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
         case "$service" in
             api|printfarmer|monolith) found=true ;;
-            frontend|nginx-proxy|database|prometheus|grafana) continue ;;
+            nginx-proxy)
+                if [[ "$installer_bind_profile" != full ]]; then installer_bind_profile=standard; fi
+                continue ;;
+            prometheus) installer_bind_profile=full; continue ;;
+            frontend|database|grafana) continue ;;
         esac
         inventory=$(docker run --rm --network none --pull never --entrypoint dotnet "$identity" --list-runtimes) || return 1
         for framework in Microsoft.NETCore.App Microsoft.AspNetCore.App; do
@@ -688,6 +716,7 @@ if [[ "$DO_UPGRADE" == "true" ]]; then
     ensure_upgrade_slicer_worker_key ".env" "docker-compose.yml"
     run_with_spinner "Pulling latest images" $COMPOSE_CMD pull || die "Pull failed"
     check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; existing containers were not restarted."
+    publish_installer_bind_configs . "$installer_bind_profile"
     info "Restarting containers..."
     "${installer_compose[@]}" -f - up -d --remove-orphans --no-build --pull never <<< "$installer_pins"
     ok "Upgrade complete"
@@ -910,6 +939,7 @@ step "Installing PrintFarmer"
 resolve_install_dir
 check_disk_space "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
+INSTALL_DIR=$(cd "$INSTALL_DIR" && pwd -P) || die "Cannot resolve the installation directory."
 info "Directory: $INSTALL_DIR"
 
 # ─── Detect existing configuration ─────────────────────────────────────────
@@ -1146,10 +1176,12 @@ trap - EXIT INT TERM HUP
 ok "Environment config"
 
 # A reinstall may use the same bind mounts as a running deployment.
-write_installer_bind_configs() {
+stage_installer_bind_configs() {
     if [[ "$DEPLOY_PROFILE" == "lite" ]]; then return 0; fi
+    local config
     mkdir -p "$INSTALL_DIR/nginx"
-    cat > "$INSTALL_DIR/nginx/nginx-proxy.conf" <<'NGINXEOF'
+    config=$(mktemp "$INSTALL_DIR/nginx/.printfarmer-nginx.XXXXXX")
+    cat > "$config" <<'NGINXEOF'
 user nginx;
 worker_processes auto;
 pid /var/cache/nginx/nginx.pid;
@@ -1253,11 +1285,14 @@ http {
     }
 }
 NGINXEOF
-    ok "Nginx config"
+    chmod 644 "$config"
+    mv "$config" "$INSTALL_DIR/nginx/.printfarmer-nginx-proxy.conf.pending"
+    ok "Nginx defaults staged"
 
     if [[ "$DEPLOY_PROFILE" != "full" ]]; then return 0; fi
     mkdir -p "$INSTALL_DIR/monitoring/prometheus"
-    cat > "$INSTALL_DIR/monitoring/prometheus/prometheus.yml" <<'PROMEOF'
+    config=$(mktemp "$INSTALL_DIR/monitoring/prometheus/.printfarmer-prometheus.XXXXXX")
+    cat > "$config" <<'PROMEOF'
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -1268,7 +1303,9 @@ scrape_configs:
     static_configs:
       - targets: ['api:5245']
 PROMEOF
-    ok "Monitoring config (prometheus.yml)"
+    chmod 644 "$config"
+    mv "$config" "$INSTALL_DIR/monitoring/prometheus/.printfarmer-prometheus.yml.pending"
+    ok "Prometheus defaults staged"
 }
 
 # ─── Generate docker-compose.yml ────────────────────────────────────────────
@@ -1580,6 +1617,7 @@ COMPOSEEOF
 fi
 
 ok "docker-compose.yml"
+stage_installer_bind_configs
 
 # ─── Write management helper script ─────────────────────────────────────────
 cat > "$INSTALL_DIR/printfarmer.sh" <<MGMTEOF
@@ -1590,13 +1628,19 @@ set -euo pipefail
 cd "\$(dirname "\$0")"
 CMD="${COMPOSE_CMD}"
 $(declare -f check_installer_runtimes)
+$(declare -f publish_installer_bind_configs)
+start_checked() {
+    check_installer_runtimes \$CMD || return 1
+    publish_installer_bind_configs . "\$installer_bind_profile" || return 1
+    "\${installer_compose[@]}" -f - up -d --no-build --pull never "\$@" <<< "\$installer_pins"
+}
 case "\${1:-help}" in
     logs)    \$CMD logs -f --tail=100 ;;
     status)  \$CMD ps ;;
     stop)    \$CMD down ;;
-    start)   check_installer_runtimes \$CMD && "\${installer_compose[@]}" -f - up -d --no-build --pull never <<< "\$installer_pins" ;;
+    start)   start_checked ;;
     restart) \$CMD restart ;;
-    update)  \$CMD pull && check_installer_runtimes \$CMD && "\${installer_compose[@]}" -f - up -d --remove-orphans --no-build --pull never <<< "\$installer_pins" ;;
+    update)  \$CMD pull && start_checked --remove-orphans ;;
     backup)
         echo "Backing up data volumes..."
         ts=\$(date +%Y%m%d_%H%M%S)
@@ -1639,12 +1683,6 @@ echo ""
 printf "  ${DIM}Files generated:${NC}\n"
 printf "    ${DIM}%s/docker-compose.yml${NC}\n" "$INSTALL_DIR"
 printf "    ${DIM}%s/.env${NC}\n" "$INSTALL_DIR"
-if [[ "$DEPLOY_PROFILE" != "lite" ]]; then
-    printf "    ${DIM}%s/nginx/nginx-proxy.conf${NC}\n" "$INSTALL_DIR"
-fi
-if [[ "$DEPLOY_PROFILE" == "full" ]]; then
-    printf "    ${DIM}%s/monitoring/prometheus/prometheus.yml${NC}\n" "$INSTALL_DIR"
-fi
 printf "    ${DIM}%s/printfarmer.sh${NC}\n" "$INSTALL_DIR"
 echo ""
 
@@ -1652,7 +1690,7 @@ echo ""
 # LAUNCH
 # ═══════════════════════════════════════════════════════════════════════════
 if [[ "$DRY_RUN" == "true" ]]; then
-    write_installer_bind_configs
+    publish_installer_bind_configs "$INSTALL_DIR" "$DEPLOY_PROFILE"
     info "Dry run complete — files generated but containers not started."
     echo ""
     printf "  To start: ${BOLD}cd %s && ./printfarmer.sh start${NC}\n" "$INSTALL_DIR"
@@ -1675,7 +1713,7 @@ if [[ "$START" == "true" ]]; then
         || die "Failed to pull images. Check your internet connection and try again."
 
     check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; containers were not started."
-    write_installer_bind_configs
+    publish_installer_bind_configs . "$DEPLOY_PROFILE"
     info "Starting containers..."
     "${installer_compose[@]}" -f - up -d --remove-orphans --no-build --pull never <<< "$installer_pins"
 
@@ -1741,7 +1779,7 @@ if [[ "$START" == "true" ]]; then
     printf "    ${BOLD}./printfarmer.sh backup${NC}    Backup your data\n"
     echo ""
 else
-    write_installer_bind_configs
+    publish_installer_bind_configs "$INSTALL_DIR" "$DEPLOY_PROFILE"
     printf "  To start later:\n"
     printf "    ${BOLD}cd %s && ./printfarmer.sh start${NC}\n" "$INSTALL_DIR"
     echo ""

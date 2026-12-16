@@ -354,14 +354,16 @@ class Controller:
 
     def original_compose_files(self, containers):
         sets = set()
+        pinned = set()
         for container in containers:
             labels = container["Config"]["Labels"]
             files = labels.get("com.docker.compose.project.config_files", "")
-            # Compose records the deployer's image-only stdin override as "-".
-            # Recover the original templates, not their transient local image IDs.
-            if labels.get(RUNTIME_PINS_LABEL) == "v1" and files.endswith(",-"):
-                files = files[:-2]
             sets.add(files)
+            if labels.get(RUNTIME_PINS_LABEL) == "v1" and files.endswith(",-"):
+                pinned.add(files)
+        # Compose records stdin on every service in the same file set. Only
+        # .NET services carry the marker so other containers needn't be recreated.
+        sets = {files[:-2] if files in pinned else files for files in sets}
         dirs = {c["Config"]["Labels"].get("com.docker.compose.project.working_dir", "") for c in containers}
         if len(sets) != 1 or not next(iter(sets)):
             raise MigrationError("running containers were created from different compose file sets; redeploy once "

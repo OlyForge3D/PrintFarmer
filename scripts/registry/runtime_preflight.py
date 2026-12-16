@@ -52,7 +52,6 @@ def preflight(compose, services, build_missing):
         if code or not DIGEST_RE.fullmatch(identity):
             raise MigrationError("cannot resolve a local image ID for %s" % name)
 
-        pins[name] = {"labels": {RUNTIME_PINS_LABEL: "v1"}}
         if (name in ("api", "printfarmer", "monolith", "slicer-host", "printer-discovery")
                 or re.fullmatch(r"orcaslicer-worker(?:-[0-9]+|-previous)?", name)
                 or target == "moonraker-emulator-runtime"
@@ -60,7 +59,7 @@ def preflight(compose, services, build_missing):
             if (identity, platform) not in checked:
                 verify_dotnet_image(runner, identity, platform, display_name=image)
                 checked.add((identity, platform))
-            pins[name]["image"] = identity
+            pins[name] = {"image": identity, "labels": {RUNTIME_PINS_LABEL: "v1"}}
     # Only the pins travel on stdout, as an in-memory Compose override (-f -).
     return {"services": pins}
 

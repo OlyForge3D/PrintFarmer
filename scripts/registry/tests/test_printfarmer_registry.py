@@ -422,8 +422,17 @@ class MigrateTests(RegistryTestCase):
         code, error = self.main("migrate", "--deployed-commit", OLD_COMMIT)
         self.assertNotEqual(code, 0)
         self.assertIn("missing: -", error)
-        for container in self.docker.containers.values():
-            container["Config"]["Labels"]["org.printfarmer.runtime-pins"] = "v1"
+        api = self.docker.containers["api"]["Config"]["Labels"]
+        api["org.printfarmer.runtime-pins"] = "v1"
+        postgres = self.docker.containers["postgres"]["Config"]["Labels"]
+        files = "com.docker.compose.project.config_files"
+        postgres[files] = self.files[0] + ",-"
+        code, error = self.main("migrate", "--deployed-commit", OLD_COMMIT)
+        self.assertNotEqual(code, 0)
+        self.assertIn("different compose file sets", error)
+        postgres[files] = api[files]
+        # A container retained from before pinning still names the original files.
+        self.docker.containers["frontend"]["Config"]["Labels"][files] = ",".join(self.files)
         self.migrate()
         deployment = load_json(self.p(".printfarmer/deployment.json"))
         self.assertEqual(deployment["migratedFrom"]["composeFiles"],
