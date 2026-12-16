@@ -112,6 +112,31 @@ filtered result before pagination (see [dispatch history](AUTO_DISPATCH.md#dispa
 Dispatch keeps its current rows and controls mounted during page/sort requests,
 with a busy indicator so keyboard focus and the event count do not disappear.
 
+History → **Rerun** queues one new copy of the stored G-code on the same printer,
+without re-slicing or editing the original job. Notes and harvesting do not
+invalidate the selection. Changing to another in-service printer requires fresh
+confirmation. A temporarily offline printer can still receive a queued job.
+Rerun never picks a replacement printer automatically. Calibration jobs require
+a new calibration attempt, even if the printer is also unavailable.
+
+When the original printer is missing or unassigned, nothing is queued. The alert
+reads: “Original printer unavailable. Choose a file in the G-code library to queue a new print.”
+For an accessible printer marked **Out of Service**, the alert names the printer:
+“Printer Alpha is out of service. Return it to service or queue a new print from the G-code library.”
+
+If the original checksum is missing (including on older jobs), the file is
+unreadable, or its contents have changed, nothing is queued. The alert reads:
+“Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.”
+
+The dialog captures the file and printer when it opens. Changing the assigned
+printer's backend, address or port requires fresh confirmation, even if its
+display name stays the same. A change in online status alone does not.
+The client waits for verification without its usual 30-second cutoff and never
+retries automatically. Switching tabs does not allow another request for that
+job while the first is pending.
+A successful rerun clears only the alert visible when the dialog opened. Newer
+warnings, including dispatch warnings and repeated messages, stay visible.
+
 ### Priority contract
 
 `PrintJobPriority` is the canonical queue-priority scale at every API and UI
@@ -418,6 +443,21 @@ Acceptance is monotonic: notification, analytics, or other post-accept failures
 cannot turn an accepted physical print into `Unknown`. Persisted and client
 failure details are typed and redacted.
 
+Each reconciliation attempt shares one `BackendTimeouts:StatusPollTimeoutSeconds`
+budget (default 10 seconds) across status, history detail and all history pages.
+A timeout is inconclusive: the worker retains the claim, moves on to other
+printers and checks again on a later scan. It does not resend the start or
+change file transfer timeouts. The two-minute delay between scans is unchanged.
+Timed-out accepted ad-hoc claims rotate to the back of their 20-claim batch.
+Attempts skipped because a physical control is still outstanding do not rotate, so
+20 or more of them in one group can hold back the rest of that group until their
+controls are resolved.
+
+Attempts are still checked one at a time, and each result is saved before the next
+check. A scan covers at most 20 attempts in each of its five groups, so a scan where
+every printer stalls can take about 100 times the budget (about 17 minutes at the
+default) before the next scan.
+
 ### Indeterminate pre-start claim escape hatch (#2859)
 
 An indeterminate pre-start claim is the narrow state in which the dispatch claim
@@ -650,7 +690,9 @@ The generic `/api/printers/{id}/gcode` surface is retired and always returns
 aliases cannot be proven non-starting. Operators and clients must use typed
 home, move, temperature, filament, MMU, lifecycle, or queue-dispatch routes.
 
-Public job mutations require the current job `ETag` in `If-Match`. Bed-clear
+Edits to existing jobs and ordinary reruns require the current job `ETag` in
+`If-Match`. Web History creates a new copy using the [reviewed file and printer](#history-rerun)
+instead. Bed-clear
 also requires `X-Dispatch-State-If-Match`. Missing and stale preconditions
 return `428` and `412`, respectively. Auto-dispatch mutations use the dispatch
 state `If-Match`; skip also uses `X-Job-If-Match`, and enablement uses
@@ -769,10 +811,38 @@ source. With no applicable alerts, that source still skips idle evaluation.
 |--------|----------|---------|
 | GET | `/` | Get all queued jobs (lightweight) |
 | POST | `/` | Queue a new print job |
+| POST | `/{id}/rerun` | Rerun with the original job's `If-Match` precondition |
+| POST | `/{id}/rerun-from-history` | Queue one verified copy using the History selection |
 | GET | `/{id}` | Get single job details |
 | PUT | `/{id}` | Update job (status/priority/printer assignment) |
 | PUT | `/jobs/{id}/position` | Move a queued job before or after a neighbor in the same queue |
 | DELETE | `/{id}` | Remove job from queue |
+
+#### History rerun
+
+Send the selected terminal entry's `rerunIdentity` unchanged as the JSON body
+of `POST /api/job-queue/{id}/rerun-from-history`, for example
+`{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>"}`.
+These values bind the selection to the job, not to its editable notes or harvest
+state. They are not credentials or a client-supplied checksum. The printer
+selection uses ASP.NET Core Data Protection so History does not expose a
+guessable digest of the destination. Verification and both dispatch paths use
+the same library resolver for virtual folders and contained absolute directories
+from chunked uploads.
+
+The server requires `queue:write` and submit access to the job, file and assigned
+printer. It rejects calibration jobs and artifacts. It verifies the stored bytes
+against the original job's `GcodeContentSha256`, rechecks the selection before
+insertion, then reopens and hashes the file before allocating the shared outbox
+sequence. The job and event commit together. The library and database are not
+one atomic store. Dispatch
+still checks the pinned digest and byte count to catch later replacements.
+Success returns `200` with the queued copy.
+An unverifiable file or a missing, unassigned or out-of-service printer returns
+`400` without a stale-selection prompt. An unresolved actor returns `403`; a
+missing job or inaccessible resource returns `404`. A changed in-service printer,
+a job that is no longer terminal, or a serialization conflict that aborts the write
+returns `412` and requires fresh review. Unexpected server failures return `500`.
 
 #### Authoritative Job Read
 
@@ -834,7 +904,7 @@ revalidates every fence authoritatively.
 | GET | `/printer/{printerId}` | Jobs for specific printer with full details |
 | GET | `/stats` | Overall queue statistics (pending, printing, completed counts) |
 | GET | `/stats/models` | Stats grouped by printer model |
-| GET | `/history` | Historical jobs with pagination and sorting |
+| GET | `/history` | Historical jobs with pagination and sorting; `rerunIdentity` identifies the reviewed file and printer for terminal jobs (Completed, Failed, Cancelled), `null` otherwise |
 | GET | `/jobs/{jobId}` | Full job details with metadata, notes, tags |
 | GET | `/timeline` | Timeline events for visualization |
 | GET | `/jobs/{jobId}/state-history` | Complete state transition history |
