@@ -287,6 +287,7 @@ export interface QueueJobRevisions {
   rowVersion?: string | null;
   dispatchStateRowVersion?: string | null;
   assignedPrinterId?: string | null;
+  assignedPrinterName?: string | null;
 }
 
 const AUTO_DISPATCH_API_BASE = "/auto-dispatch";
@@ -2995,6 +2996,20 @@ export class ApiClient {
       headers: { "Cache-Control": "no-cache" },
     });
     return response.data;
+  }
+
+  /** Read-only: the queue job this user created with `requestId`, or null when none exists. */
+  async getQueueJobByRequestId(requestId: string): Promise<QueueJobRevisions | null> {
+    try {
+      const response = await this.client.get<QueueJobRevisions>(
+        `/job-queue/requests/${encodeURIComponent(requestId)}`,
+        { timeout: MANUAL_START_WAIT_MS, headers: { "Cache-Control": "no-cache" } }
+      );
+      return response.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response?.status === 404) return null;
+      throw error;
+    }
   }
 
   /** Fetch a printer's dispatch reconciliation resource and its state ETag. */

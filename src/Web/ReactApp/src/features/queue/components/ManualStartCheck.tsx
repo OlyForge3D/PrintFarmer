@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { Button } from '@/common/components/ui';
 import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 import { apiClient, type QueueJobRevisions } from '@/services/api';
 import { manualStartDeadline, startPrinterName } from '@/services/api/manualStart';
@@ -21,19 +20,22 @@ export type RenderStartCheck = (entry: QueuedPrintJobWithFileMetaDto) => React.R
 interface ManualStartCheckProps extends StartCheckTarget {
   indeterminate?: boolean;
   onResolve: (printerId: string, attemptId: string) => void;
-  onSettled: (job: QueueJobRevisions) => void | Promise<void>;
+  onStarting?: (job: QueueJobRevisions) => void;
+  onSettled: (job: QueueJobRevisions) => void | Promise<boolean>;
 }
 
 /** This component only observes. A late or superseded read cannot launch any command. */
 export function ManualStartCheck({
   jobId, printerId, printerName, attemptId, previousAttemptId, reviewedVersion,
-  indeterminate, onResolve, onSettled,
+  indeterminate, onResolve, onStarting, onSettled,
 }: ManualStartCheckProps) {
   const name = startPrinterName(printerName);
   const settle = useEffectEvent(onSettled);
+  const starting = useEffectEvent((saved: QueueJobRevisions) => onStarting?.(saved));
   const expected = useRef(attemptId);
   const [check, setCheck] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [pendingText, setPendingText] = useState<string>();
   const [uncertain, setUncertain] = useState<{ printer: string; attempt: string }>();
   const claim = indeterminate && printerId && attemptId ? { printer: printerId, attempt: attemptId } : uncertain;
 
@@ -42,6 +44,7 @@ export function ManualStartCheck({
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = async () => {
+      setPendingText(undefined);
       try {
         const saved = await manualStartDeadline()(() => apiClient.getQueueJob(jobId));
         if (!current) return;
@@ -53,6 +56,7 @@ export function ManualStartCheck({
           return;
         }
         if (saved.hasPendingBedClear) {
+          setPendingText('Waiting in queue');
           timer = setTimeout(read, PENDING_POLL_MS);
           return;
         }
@@ -62,10 +66,12 @@ export function ManualStartCheck({
             return;
           }
           expected.current = attempt.attemptId;
+          starting(saved);
           if (attempt.outcome === 'Unknown' && attempt.requiresReconciliation) {
             setUncertain({ printer: saved.assignedPrinterId, attempt: attempt.attemptId });
             return;
           }
+          setPendingText('Starting');
           timer = setTimeout(read, PENDING_POLL_MS);
           return;
         }
@@ -75,7 +81,8 @@ export function ManualStartCheck({
           setFailed(true);
           return;
         }
-        await manualStartDeadline()(async () => settle(saved));
+        const matched = await manualStartDeadline()(async () => settle(saved));
+        if (current && matched === false) setFailed(true);
       } catch {
         if (current) setFailed(true);
       }
@@ -87,15 +94,7 @@ export function ManualStartCheck({
     };
   }, [jobId, printerId, attemptId, previousAttemptId, reviewedVersion, indeterminate, check]);
 
-  if (claim) {
-    return (
-      <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-pf-warning-text">
-        <span>PrintFarmer can&apos;t confirm whether {name} started this print.</span>
-        <Button variant="secondary" size="sm" className="min-h-11" aria-label={`Resolve ${name}`}
-          onClick={event => { event.stopPropagation(); onResolve(claim.printer, claim.attempt); }}>Resolve</Button>
-      </div>
-    );
-  }
-  return <StartCheckStatus printerName={name} failed={failed}
+  return <StartCheckStatus printerName={name} failed={failed} pendingText={pendingText}
+    onResolve={claim ? () => onResolve(claim.printer, claim.attempt) : undefined}
     onCheck={() => { setFailed(false); setCheck(value => value + 1); }} />;
 }

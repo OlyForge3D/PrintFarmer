@@ -29,7 +29,7 @@ export function BedClearBanner({
   const cancelAutoDispatch = useCancelAutoDispatch();
 
   const readyFlow = useBedClearReadyFlow(printerId);
-  const check = readyFlow.checks?.[printerId];
+  const check = readyFlow.checkFor?.(autoDispatchStatus);
 
   if (!requiresBedClearConfirmation(autoDispatchStatus, printerState)) return null;
 

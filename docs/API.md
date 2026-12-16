@@ -1520,6 +1520,33 @@ Authorization: Bearer <token>
 - `404` - Location not found
 - `503` - System initializing
 
+## Queue Request IDs
+
+`POST /api/job-queue` accepts an optional `Idempotency-Key` header (1–200
+printable ASCII characters, such as a UUID) on standard jobs from signed-in
+users. The server stores at most one job per user and key:
+
+- A repeat with the same key and body returns that job with `200` and
+  `Idempotency-Replayed: true`; it never creates a second job.
+- The same key with a different body returns `409 idempotency_payload_mismatch`.
+- Keys are private to the user who sent them. Another user's identical key
+  creates a separate job.
+
+If the create reply is lost, read back that job without creating or starting
+anything:
+
+```http
+GET /api/job-queue/requests/{requestId}
+```
+
+It requires `Queue.Read` and View access to the job's printer group. It returns
+`200` with the same body and `ETag`/`X-Dispatch-State-ETag` headers as
+`GET /api/job-queue/{id}`, `404` when this user has no job for that key, and
+`400` for a malformed key. Do not match by file or printer instead: two jobs
+can share both. Starting a found job still requires `POST
+/api/job-queue/{id}/dispatch` with its reviewed revision. Calibration keys keep
+their project-scoped contract, and requests without a user ignore the header.
+
 ## Queue Position API
 
 ### Move a queued job

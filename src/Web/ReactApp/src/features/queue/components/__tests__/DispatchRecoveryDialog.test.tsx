@@ -189,6 +189,30 @@ describe('DispatchRecoveryDialog', () => {
     }
   });
 
+  it.each(['read', 'cancel'])('checks the released job after a lost %s without retrying either write', async step => {
+    const lost = new DOMException('timeout', 'TimeoutError');
+    if (step === 'read') apiMock.getQueueJob.mockRejectedValueOnce(lost);
+    else apiMock.cancelPrintQueueJob.mockRejectedValueOnce(lost);
+    renderDialog();
+    fireEvent.click(await screen.findByLabelText(CHECKBOX_LABEL));
+    apiMock.getDispatchReconciliation.mockResolvedValue({
+      reconciliation: reconciliation({ hasIndeterminateClaim: false }), etag: '"rev-8"',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Release printer and cancel job' }));
+    const retry = await screen.findByLabelText('Check again for Voron 2.4');
+    expect(screen.queryByText(/no longer waiting/)).toBeNull();
+    expect(apiMock.getQueueJob).toHaveBeenNthCalledWith(2, JOB_ID);
+    expect(toastMock.success).not.toHaveBeenCalled();
+    apiMock.getQueueJob.mockResolvedValueOnce({
+      id: JOB_ID, assignedPrinterId: PRINTER_ID, rowVersion: 'row-2', status: 'Cancelled',
+      dispatchResult: { attemptId: ATTEMPT_ID, outcome: 'OperatorRecovered' },
+    });
+    fireEvent.click(retry);
+    expect(await screen.findByText('Released Voron 2.4 and cancelled the job')).toBeInTheDocument();
+    expect(apiMock.recoverDispatchClaim).toHaveBeenCalledTimes(1);
+    expect(apiMock.cancelPrintQueueJob).toHaveBeenCalledTimes(step === 'read' ? 0 : 1);
+  });
+
   it('ignores a fresh cached snapshot and reads the current claim when opened', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(dispatchReconciliationQueryKey(PRINTER_ID), {

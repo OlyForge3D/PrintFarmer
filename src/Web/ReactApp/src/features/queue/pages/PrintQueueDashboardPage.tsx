@@ -31,7 +31,7 @@ import {
 } from "../utils/dispatchUploadFence";
 import type { DispatchUploadFence } from "../utils/dispatchUploadFence";
 import { ScheduleModal } from "@/features/scheduling/components/ScheduleModal";
-import { apiClient } from "@/services/api";
+import { apiClient, type QueueJobRevisions } from "@/services/api";
 import { printerSignalRService } from "@/services/printer-signalr";
 import { usePageTour } from "@/common/hooks/usePageTour";
 import { useAuth } from "@/features/auth/hooks/useAuth";
@@ -74,6 +74,11 @@ interface ActiveJobTarget {
 }
 
 type CancelTarget = ActiveJobTarget | { jobId: string; rowVersion: string };
+
+function startSnapshotKey({ job, assignedPrinter, dispatchStateRowVersion, hasPendingBedClear }: QueuedPrintJobWithFileMetaDto) {
+  return JSON.stringify([job.id, job.assignedPrinterId ?? assignedPrinter?.id, job.status, job.rowVersion,
+    job.dispatchResult?.attemptId, job.dispatchResult?.outcome, dispatchStateRowVersion, hasPendingBedClear]);
+}
 
 function activeJobTarget(entry?: QueuedPrintJobWithFileMetaDto): ActiveJobTarget | undefined {
   if (!entry || !isPrinterOccupyingState(entry.job.status)) return undefined;
@@ -194,7 +199,7 @@ export function PrintQueueDashboardPage() {
     () => ['queue-jobs', statusFilter, modelFilter, materialFilter, sortBy] as const,
     [statusFilter, modelFilter, materialFilter, sortBy]
   );
-  const { data: jobs = [], isLoading: loading, isFetching: isRefreshing, error: jobsError } = useQuery({
+  const { data: listedJobs = [], isLoading: loading, isFetching: isRefreshing, error: jobsError } = useQuery({
     // The active Print Queue reflects current state, so it is intentionally NOT
     // constrained by the page date range (which applies to Timeline/History/Dispatch Log).
     // Date-filtering active jobs previously hid still-queued/assigned jobs older than the
@@ -216,6 +221,19 @@ export function PrintQueueDashboardPage() {
     // on its 60s self-heal, so the list and the stats chiclets stay in step.
     staleTime: 10_000,
   });
+
+  // A detail read can get ahead of the collection. Bind it to the snapshot
+  // that requested it so a new assignment, revision or attempt always wins.
+  const [observations, setObservations] = useState<Record<string, { key: string; saved: QueueJobRevisions }>>({});
+  const jobs = useMemo(() => !Object.keys(observations).length ? listedJobs : listedJobs.map(entry => {
+    const observation = observations[entry.job.id];
+    if (!observation || observation.key !== startSnapshotKey(entry)) return entry;
+    const { saved } = observation;
+    return {
+      ...entry, hasPendingBedClear: false,
+      job: { ...entry.job, status: saved.status ?? entry.job.status, rowVersion: saved.rowVersion, dispatchResult: saved.dispatchResult },
+    };
+  }), [listedJobs, observations]);
 
   const { data: stats = null } = useQuery({
     queryKey: ['queue-stats'],
@@ -271,7 +289,15 @@ export function PrintQueueDashboardPage() {
     void refreshQueueQueries();
   }, [refreshQueueQueries]);
 
-  const renderStartCheck: RenderStartCheck = ({ job, assignedPrinter, hasPendingBedClear }) => {
+  const renderStartCheck: RenderStartCheck = entry => {
+    const source = listedJobs.find(row => row.job.id === entry.job.id) ?? entry;
+    const { job, assignedPrinter, hasPendingBedClear } = source;
+    if (['Printing', 'Paused', 'Completed', 'Cancelled', 'Failed'].includes(entry.job.status)) return null;
+    if (hasPendingBedClear && !entry.hasPendingBedClear && entry.job.status !== 'Starting') return null;
+    const key = startSnapshotKey(source);
+    const observe = (saved: QueueJobRevisions) => {
+      setObservations(current => ({ ...current, [job.id]: { key, saved } }));
+    };
     const attempt = job.dispatchResult;
     const printerId = job.assignedPrinterId ?? assignedPrinter?.id;
     const printerName = startPrinterName(assignedPrinter?.name);
@@ -282,7 +308,7 @@ export function PrintQueueDashboardPage() {
         (!checking && !hasPendingBedClear && !(starting && attempt?.outcome === 'InProgress')))) return null;
     return (
       <ManualStartCheck
-        key={`${job.id}:${printerId}:${job.rowVersion}:${attempt?.attemptId}:${attempt?.outcome}:${hasPendingBedClear}`}
+        key={key}
         jobId={job.id}
         printerId={printerId}
         printerName={printerName}
@@ -290,9 +316,11 @@ export function PrintQueueDashboardPage() {
         previousAttemptId={!starting ? attempt?.attemptId : undefined}
         reviewedVersion={checking && !hasPendingBedClear ? checks[job.id][0] : undefined}
         indeterminate={indeterminate}
+        onStarting={observe}
         onResolve={(id, dispatchAttemptId) => setRecoveryTarget({ printerId: id, printerName, jobId: job.id, dispatchAttemptId })}
         onSettled={async saved => {
           if (saved.rowVersion === job.rowVersion && saved.status === job.status &&
+              (!hasPendingBedClear || source.dispatchStateRowVersion === saved.dispatchStateRowVersion) &&
               saved.hasPendingBedClear === false && (saved.status === 'Queued' || saved.status === 'Assigned')) {
             // Only a fresh, exact read can release an unchanged row. The next
             // Start is a new operator decision, still conditional on its ETag.
@@ -302,14 +330,19 @@ export function PrintQueueDashboardPage() {
               delete next[job.id];
               return next;
             });
-            if (hasPendingBedClear) {
-              queryClient.setQueryData<typeof jobs>(queueJobsQueryKey, rows => rows?.map(row =>
-                row.job.id === job.id && row.job.rowVersion === job.rowVersion &&
-                row.dispatchStateRowVersion === saved.dispatchStateRowVersion
-                  ? { ...row, hasPendingBedClear: false } : row));
-            }
+            if (hasPendingBedClear) observe(saved);
+            return true;
           }
+          if (saved.status && (isPrinterOccupyingState(saved.status) ||
+              ['Completed', 'Cancelled', 'Failed'].includes(saved.status))) {
+            observe(saved);
+            void refreshQueueQueries();
+            return true;
+          }
+          // A changed waiting revision needs a fresh collection row for review.
+          // If the same check is still mounted afterwards, don't leave it spinning.
           await refreshVisibleQueue();
+          return false;
         }}
       />
     );
@@ -606,7 +639,7 @@ export function PrintQueueDashboardPage() {
         jobId,
         reviewedRowVersion
       ));
-      if (result.kind === 'unavailable' && result.errorCode === 'dispatch_outcome_unavailable') {
+      if (result.kind === 'unavailable') {
         checkStart(jobId, reviewedRowVersion);
         return;
       }
@@ -683,7 +716,7 @@ export function PrintQueueDashboardPage() {
               "Check that the printer is idle, then refresh the queue before starting.")
           );
         }
-      } else if (result.kind === "conflict" || result.kind === "unavailable") {
+      } else if (result.kind === "conflict") {
         setError(
           dispatchMessage(target, `${result.errorCode}: ${result.detail ?? "Dispatch was not accepted."}`,
             "Check the printer and refresh the queue before trying again.")
@@ -765,6 +798,10 @@ export function PrintQueueDashboardPage() {
         ),
       }));
       setBedClearPrompt(null);
+      if (result.kind === 'unavailable' && result.errorCode !== 'printer_offline_or_stale') {
+        checkStart(prompt.jobId, prompt.jobETag, prompt.reviewedRowVersion);
+        return;
+      }
       if (result.kind === "stale") {
         void requireFreshReview(
           [prompt.jobId],

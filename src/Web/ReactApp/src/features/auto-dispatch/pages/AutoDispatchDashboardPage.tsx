@@ -384,7 +384,7 @@ export function AutoDispatchDashboardPage() {
                   index={idx}
                   onToggle={handlePrinterToggle}
                   onMarkReady={handleMarkReady}
-                  check={readyFlow.checks?.[printer.printerId]}
+                  check={readyFlow.checkFor?.(printer)}
                   onSkip={handleSkip}
                   onCancel={handleCancel}
                   onPreClear={handlePreClear}

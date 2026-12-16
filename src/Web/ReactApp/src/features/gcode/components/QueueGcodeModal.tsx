@@ -1,9 +1,11 @@
-import React, { use, Suspense, useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import React, { use, Suspense, useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { Button, Checkbox, Select, Spinner } from '@/common/components/ui';
 import { Modal } from '@/common/components/modals/Modal';
 import { apiClient, type QueueJobRevisions } from '@/services/api';
 import { manualStartDeadline, needsStartCheck, startPrinterName } from '@/services/api/manualStart';
 import { ManualStartCheck } from '@/features/queue/components/ManualStartCheck';
+import { EnqueueRequestCheck } from '@/features/queue/components/EnqueueRequestCheck';
+import { generateUUID } from '@/utils/uuid';
 import { printJobQueueService, EnqueuePrintJobRequest } from '@/services/printJobQueueService';
 import { ToolheadSpoolPicker } from '@/features/printers/components/ToolheadSpoolPicker';
 import { usePrinterDetails } from '@/common/hooks/useApi';
@@ -107,6 +109,13 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   const [recovery, setRecovery] = useState<Pick<DispatchReconciliationRequiredError,
     'printerId' | 'printerName' | 'jobId' | 'dispatchAttemptId'> | null>(null);
   const startLock = useRef(false);
+  const [requestCheck, setRequestCheck] = useState<{ requestId: string; printerName?: string } | null>(null);
+  const enqueueUnknown = requestCheck !== null;
+  useLayoutEffect(() => () => { startLock.current = false; }, []);
+  const closeForm = () => {
+    startLock.current = false;
+    onClose(false);
+  };
 
   // Override state: allows user to bypass model matching and see all printers
   const [overrideModelFilter, setOverrideModelFilter] = useState(false);
@@ -227,14 +236,14 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
     }
   };
 
-  const dispatchReviewedJob = async (target: SuccessState) => {
+  const dispatchReviewedJob = async (target: SuccessState, wait = manualStartDeadline()) => {
     const { jobId, reviewedRowVersion } = target;
     if (!reviewedRowVersion) {
       throw new Error('This job has no reviewed revision. Refresh and review it before starting.');
     }
     let result;
     try {
-      result = await manualStartDeadline()(() => apiClient.dispatchPrintQueueJob(jobId, reviewedRowVersion));
+      result = await wait(() => apiClient.dispatchPrintQueueJob(jobId, reviewedRowVersion));
     } catch (err) {
       if (!needsStartCheck(err)) throw err;
       setSuccessState({ ...target, isStarting: false, checking: true });
@@ -249,8 +258,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       setRecovery(result.recovery);
       return;
     }
-    if (result.kind === 'reconciliation' ||
-        (result.kind === 'unavailable' && result.errorCode === 'dispatch_outcome_unavailable')) {
+    if (result.kind === 'reconciliation' || result.kind === 'unavailable') {
       setSuccessState({ ...target, isStarting: false, checking: true, attemptId: result.job?.dispatchResult?.attemptId });
       return;
     }
@@ -279,15 +287,33 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
     });
   }, []);
 
+  const handleRequestFound = useCallback((job: QueueJobRevisions) => {
+    const started = job.dispatchResult?.outcome === 'Accepted' && (job.status === 'Printing' || job.status === 'Paused');
+    const untouched = job.status === 'Queued' && !job.dispatchResult && job.hasPendingBedClear === false;
+    setRequestCheck(null);
+    setSuccessState({
+      jobId: job.id,
+      printerId: job.assignedPrinterId ?? undefined,
+      reviewedRowVersion: untouched ? job.rowVersion ?? null : null,
+      printerName: job.assignedPrinterName || 'Unknown Printer',
+      isStarting: false,
+      isStarted: started,
+      startError: started || untouched ? undefined : 'Review this job in the queue.',
+    });
+  }, []);
+
   const handleQueueAndStart = async () => {
-    if (startLock.current) return;
+    if (startLock.current || enqueueUnknown) return;
     startLock.current = true;
+    const wait = manualStartDeadline();
+    const requestId = generateUUID();
     setStartNowLoading(true);
     setError(null);
     let queuedState: SuccessState | null = null;
     try {
       const req = buildRequest();
-      const result = await printJobQueueService.enqueue(req);
+      const result = await wait(() => printJobQueueService.enqueue(req, { allowAuthReplay: false, requestId }));
+      if (!startLock.current) return;
       const printerName = result.assignedPrinterName || 'Unknown Printer';
       queuedState = {
         jobId: result.id,
@@ -299,7 +325,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       };
       setSuccessState(queuedState);
 
-      await dispatchReviewedJob(queuedState);
+      await dispatchReviewedJob(queuedState, wait);
       setStartNowLoading(false);
     } catch (err) {
       setStartNowLoading(false);
@@ -310,6 +336,10 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
           isStarting: false,
           startError: err instanceof Error ? err.message : 'Failed to start print',
         });
+      } else if (needsStartCheck(err)) {
+        // No job ID was returned. Read back only this request's job; never start it from here.
+        const printer = effectivePrinters.find(p => !autoAssign && p.id === selectedPrinter);
+        setRequestCheck({ requestId, printerName: printer?.name });
       } else {
         setError(err instanceof Error ? err.message : 'Failed to queue and start job');
       }
@@ -449,25 +479,25 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   return (
     <Modal
       isOpen={isOpen}
-      onClose={() => onClose(false)}
+      onClose={closeForm}
       title="Queue G-code for Printing"
       footer={
-        <div className="flex gap-2 justify-between w-full">
-          <Button variant="secondary" onClick={() => onClose(false)}>
+        <div className="flex w-full flex-wrap justify-between gap-2">
+          <Button variant="secondary" onClick={closeForm}>
             Cancel
           </Button>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <Button 
               variant="secondary" 
               onClick={handleQueue} 
-              disabled={loading || startNowLoading || noPrintersAvailable || noAvailablePrinters || (!autoAssign && !selectedPrinter)}
+              disabled={loading || startNowLoading || enqueueUnknown || noPrintersAvailable || noAvailablePrinters || (!autoAssign && !selectedPrinter)}
             >
               {loading ? 'Queueing…' : 'Queue for Later'}
             </Button>
             <Button 
               variant="primary" 
               onClick={handleQueueAndStart} 
-              disabled={loading || startNowLoading || noPrintersAvailable || noAvailablePrinters || (!autoAssign && !selectedPrinter)}
+              disabled={loading || startNowLoading || enqueueUnknown || noPrintersAvailable || noAvailablePrinters || (!autoAssign && !selectedPrinter)}
             >
               {startNowLoading ? (
                 <span className="flex items-center gap-2">
@@ -482,7 +512,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
         </div>
       }
     >
-      <div className="space-y-4">
+      <fieldset className="m-0 min-w-0 space-y-4 border-0 p-0" disabled={startNowLoading || enqueueUnknown}>
         <div>
           <div className="text-sm text-pf-text-secondary mb-1">File</div>
           <div className="font-medium text-pf-text-primary">{file.name}</div>
@@ -637,7 +667,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
         )}
 
         {error && (
-          <div className="text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
+          <div role="alert" className="text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
             {error}
           </div>
         )}
@@ -672,7 +702,16 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
             )}
           </div>
         )}
-      </div>
+      </fieldset>
+      {requestCheck && (
+        <div className="mt-4">
+          <EnqueueRequestCheck
+            requestId={requestCheck.requestId}
+            printerName={requestCheck.printerName}
+            onFound={handleRequestFound}
+          />
+        </div>
+      )}
     </Modal>
   );
 }

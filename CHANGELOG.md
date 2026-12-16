@@ -2,10 +2,6 @@
 
 ### Fixed
 
-- Web bed-clear, Start and Resolve actions return control after ten seconds.
-  Check again reads saved state without sending another print. The queue
-  restores Resolve after reload for an indeterminate start (#4144).
-
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without
   re-enabling a disabled camera. Concurrent camera edits no longer fail or
@@ -37,6 +33,13 @@
 - Let signed-in users operate visible printers without print-start or Submit
   privileges. Read-only API keys, saved settings and print dispatch keep their
   existing restrictions (#4068).
+
+- Web bed-clear, Start and Resolve actions return control after ten seconds.
+  Check again reads saved state without sending another print. The queue
+  restores Resolve after reload for an indeterminate start. G-code Queue &
+  Start Now finds its own queued job after a lost reply and never starts it
+  automatically. Upgrade all AppDbContext providers with
+  `AddPrintJobRequestIdIndex` (#4144).
 
 - Correct the Prusa CORE One L catalog build volume to Prusa's published
   300 × 300 × 330 mm (previously 300 mm in Z). Existing printers that

@@ -8,6 +8,7 @@ const { api, enqueue } = vi.hoisted(() => ({
   api: {
     getQueueOverview: vi.fn(),
     getQueueJob: vi.fn(),
+    getQueueJobByRequestId: vi.fn(),
     getFilaments: vi.fn(),
     dispatchPrintQueueJob: vi.fn(),
     getPrinter: vi.fn(),
@@ -47,6 +48,7 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
     api.getFilaments.mockReset().mockResolvedValue([]);
     api.dispatchPrintQueueJob.mockReset().mockResolvedValue({ kind: 'accepted' });
     api.getPrinter.mockReset();
+    api.getQueueJobByRequestId.mockReset().mockResolvedValue(null);
     enqueue.mockReset().mockResolvedValue({
       id: 'job-1',
       rowVersion: 'rv-1',
@@ -73,10 +75,74 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
 
     await waitFor(() => expect(api.dispatchPrintQueueJob).toHaveBeenCalledWith('job-1', 'rv-1'));
-    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ assignedPrinterId: 'printer-1' }));
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ assignedPrinterId: 'printer-1' }),
+      { allowAuthReplay: false, requestId: expect.any(String) },
+    );
     expect(api.getPrinter).not.toHaveBeenCalled();
     expect(screen.queryByText(/No Spool Loaded|Material Mismatch/i)).not.toBeInTheDocument();
     expect(await screen.findByText('Print job dispatched to printer')).toBeInTheDocument();
+  });
+
+  it.each(['deadline', 'cancel', 'unmount'])('never chains Start from an enqueue after %s', async exit => {
+    let complete!: (value: unknown) => void;
+    enqueue.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    const { unmount } = await act(async () => render(<QueueGcodeModal file={file} isOpen onClose={vi.fn()} />));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByText('Queue & Start Now'));
+      expect(screen.getByLabelText('Auto-assign best available printer (recommended)')).toBeDisabled();
+      if (exit === 'cancel') fireEvent.click(screen.getByText('Cancel'));
+      if (exit === 'unmount') unmount();
+      if (exit === 'deadline') {
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+        await act(async () => {});
+        expect(screen.getByRole('alert')).toHaveTextContent('Can’t confirm this printer.');
+        expect(screen.getByRole('button', { name: 'Queue & Start Now' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Queue for Later' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+      }
+      await act(async () => complete({ id: 'late', rowVersion: 'rv-1' }));
+      expect(api.dispatchPrintQueueJob).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads back only its own request after a lost enqueue reply and starts only when asked', async () => {
+    let complete!: (value: unknown) => void;
+    enqueue.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+    await act(async () => { render(<QueueGcodeModal file={file} isOpen onClose={vi.fn()} />); });
+    fireEvent.click(screen.getByLabelText('Auto-assign best available printer (recommended)'));
+    fireEvent.change(screen.getByLabelText('Select printer for benchy.gcode'), { target: { value: 'printer-1' } });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
+      const requestId = enqueue.mock.calls[0][1].requestId as string;
+      expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await act(async () => {});
+      expect(screen.getByRole('alert')).toHaveTextContent('Can’t confirm Printer 1.');
+      expect(screen.getByRole('button', { name: 'Queue & Start Now' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Queue for Later' })).toBeDisabled();
+
+      api.getQueueJobByRequestId.mockResolvedValueOnce({
+        id: 'job-7', status: 'Queued', rowVersion: 'rv-7', hasPendingBedClear: false,
+        assignedPrinterId: 'printer-1', assignedPrinterName: 'Printer 1',
+      });
+      await act(async () => fireEvent.click(screen.getByLabelText('Check again for Printer 1')));
+      await act(async () => complete({ id: 'job-7', rowVersion: 'rv-7', assignedPrinterName: 'Printer 1' }));
+      expect(screen.getByText('Job Queued Successfully!')).toBeInTheDocument();
+      expect(api.getQueueJobByRequestId.mock.calls).toEqual([[requestId], [requestId]]);
+      expect(api.getQueueJob).not.toHaveBeenCalled();
+      expect(api.dispatchPrintQueueJob).not.toHaveBeenCalled();
+      expect(enqueue).toHaveBeenCalledTimes(1);
+
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: /Start Print Now/ })));
+      expect(api.dispatchPrintQueueJob).toHaveBeenCalledExactlyOnceWith('job-7', 'rv-7');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('checks only the queued job after a lost response and ignores late success', async () => {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Modal } from '@/common/components/modals/Modal';
 import { Alert, Button, Checkbox } from '@/common/components/ui';
@@ -70,6 +70,7 @@ export function DispatchRecoveryDialog({
   const [physicalVersion, setPhysicalVersion] = useState('');
   const [isolationVersion, setIsolationVersion] = useState('');
   const [pendingAction, setPendingAction] = useState<'finish' | 'release' | null>(null);
+  const [checkCancellation, setCheckCancellation] = useState(false);
   const actionLock = useRef(false);
   const submitting = pendingAction !== null;
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +81,7 @@ export function DispatchRecoveryDialog({
       setPhysicalVersion('');
       setIsolationVersion('');
       setError(null);
+      setCheckCancellation(false);
       setIdempotencyKey(generateUUID());
       setOpenNonce(generateUUID());
     } else {
@@ -102,6 +104,22 @@ export function DispatchRecoveryDialog({
   const isolated = !!version && isolationVersion === version;
   const ready = canRecover && checked && (!needsIsolation || isolated) && !submitting && !loadError;
   const canMarkFinished = !!claimJobId && reconciliation?.canMarkFinished === true;
+
+  // Losing a claim proves neither that we released it nor that queue-only
+  // cancellation succeeded. Never continue the write sequence from a read.
+  const verifyCancellation = checkCancellation && !hasClaim && !isPending && !loadError &&
+    reconciliation?.printerId === printerId && typeof reconciliation.hasIndeterminateClaim === 'boolean';
+  const cancellation = useQuery({
+    queryKey: ['recovered-job', printerId, jobId, dispatchAttemptId, openNonce],
+    enabled: isOpen && verifyCancellation && !!jobId,
+    queryFn: () => manualStartDeadline()(() => apiClient.getQueueJob(jobId!)),
+    networkMode: 'always',
+    retry: false,
+  });
+  const saved = cancellation.data;
+  const cancelled = !cancellation.error && saved?.id === jobId && saved?.assignedPrinterId === printerId &&
+    !!saved.rowVersion && saved.dispatchResult?.attemptId === dispatchAttemptId &&
+    saved.dispatchResult?.outcome === 'OperatorRecovered' && saved.status === 'Cancelled';
 
   const checkAgain = () => {
     setLastPrinter({ id: printerId, name });
@@ -148,6 +166,7 @@ export function DispatchRecoveryDialog({
       }
     } catch (err) {
       if (needsStartCheck(err)) {
+        setCheckCancellation(!finished && !!claimJobId);
         checkAgain();
         return;
       }
@@ -200,6 +219,10 @@ export function DispatchRecoveryDialog({
   if (isPending || loadError || !reconciliation || reconciliation.printerId !== printerId ||
       typeof reconciliation.hasIndeterminateClaim !== 'boolean' || (hasClaim && canRecover && !version)) {
     body = <StartCheckStatus printerName={name} failed={!isPending || !!loadError} onCheck={checkAgain} />;
+  } else if (verifyCancellation) {
+    body = cancelled
+      ? <p role="status">Released {name} and cancelled the job</p>
+      : <StartCheckStatus printerName={name} failed={!cancellation.isPending} onCheck={checkAgain} />;
   } else if (!hasClaim) {
     body = <p className="text-sm text-pf-text-secondary">{name} is no longer waiting on this print.</p>;
   } else if (!canRecover) {
