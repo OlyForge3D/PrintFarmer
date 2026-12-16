@@ -1913,6 +1913,8 @@ image_id() {
             if [[ -n "${RUNTIME_LOG:-}" && -f "$RUNTIME_LOG.retag" ]]; then printf 'sha256:%064d' 99
             else printf 'sha256:%064d' 1; fi ;;
         worker:current) printf 'sha256:%064d' 2 ;;
+        # Camera relays ship no .NET host.
+        *go2rtc*|*camera-relay*) printf 'sha256:%064d' 7 ;;
         *) printf 'sha256:%064d' 3 ;;
     esac
 }
@@ -1924,7 +1926,13 @@ case "${1:-}" in
         exit 0
         ;;
     inspect)
-        echo healthy
+        if [[ "${2:-}" == --format && "${3:-}" == '{{.Image}}' ]]; then
+            # Existing containers keep the image they were created from.
+            if [[ "${4:-}" == 0000000000a7 ]]; then image_id alexxit/go2rtc
+            else printf '%s\n' "${CONTAINER_IMAGE:-$(image_id example/printfarmer-monolith:latest)}"; fi
+        else
+            echo healthy
+        fi
         ;;
     image)
         if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"; fi
@@ -1932,13 +1940,28 @@ case "${1:-}" in
     compose)
         if [[ "${2:-}" == "version" ]]; then
             echo "Docker Compose version v2.29.0"
-        elif [[ "$*" == "compose -f docker-compose.yml config" ]]; then
+        elif [[ "$*" == "compose -f docker-compose.yml"*" config" ]]; then
             if [[ -n "${BIND_PROFILE:-}" ]]; then
                 printf 'services:\n  api:\n    image: example/printfarmer-api:latest\n  nginx-proxy:\n    image: nginx:alpine\n'
                 if [[ "$BIND_PROFILE" == full ]]; then printf '  prometheus:\n    image: prom/prometheus:latest\n'; fi
             else
                 printf 'services:\n  printfarmer:\n    image: example/printfarmer-monolith:latest\n'
             fi
+            # Merge the repository's relay sidecar as Compose would.
+            if [[ "$*" == *" -f docker-compose.override.yml "* ]] && grep -q '^  go2rtc:$' docker-compose.override.yml; then
+                printf '  go2rtc:\n    container_name: printfarmer-go2rtc\n    image: %s\n' "${GO2RTC_IMAGE:-alexxit/go2rtc:1.9.8}"
+                printf '    networks:\n      printfarmer-network:\n        aliases:\n          - go2rtc\n'
+            fi
+        elif [[ "$*" == *" ps -a -q "* ]]; then
+            case " ${MISSING_CONTAINERS:-} " in
+                *" ${!#} "*) ;;
+                *) case "${!#}" in
+                       printfarmer) echo 0000000000a1 ;;
+                       api) echo 0000000000a2 ;;
+                       go2rtc) echo 0000000000a7 ;;
+                       *) echo 0000000000af ;;
+                   esac ;;
+            esac
         elif [[ "$*" == *"config --format json" ]]; then
             printf '%s\n' "$RUNTIME_CONFIG"
         elif [[ "$*" == *" up "* && -n "${RUNTIME_LOG:-}" ]]; then
@@ -1967,6 +1990,10 @@ case "${1:-}" in
         ;;
     run)
         [[ "$*" == "run --rm --network none --pull never "*"--entrypoint dotnet "*' --list-runtimes' ]] || exit 2
+        if [[ "${@: -2:1}" == "$(image_id alexxit/go2rtc)" ]]; then
+            echo 'exec: "dotnet": executable file not found in $PATH' >&2
+            exit 127
+        fi
         printf 'Microsoft.NETCore.App 10.0.16 [/shared]\n'
         if [[ -n "${STALE_IMAGE:-}" && "$STALE_IMAGE" != none &&
               ( "${@: -2:1}" == "$STALE_IMAGE" || "${@: -2:1}" == "$(image_id "$STALE_IMAGE")" ) ]]; then
@@ -2189,6 +2216,164 @@ test_installer_bind_preservation() {
     assert_contains "$(get_output)" "Expected a regular bind-source file" || return 0
     assert_contains "$(get_output)" "prometheus.yml" || return 0
     assert_not_contains "$(cat "$root/calls")" " up " || return 0
+    pass_test
+}
+
+test_installer_restart_checks_existing_containers() {
+    start_test "generated helper restart checks the image each existing app container runs before restarting"
+    local work="$TEST_TEMP_DIR/runtime-restart" bin="$TEST_TEMP_DIR/runtime-restart-bin" log="$TEST_TEMP_DIR/restart.log"
+    local supported stale retagged scenario calls
+    supported=$(printf 'sha256:%064d' 1)
+    stale=$(printf 'sha256:%064d' 5)
+    retagged=$(printf 'sha256:%064d' 99)
+    create_installer_docker_stub "$bin"
+    capture_output "PATH='$bin:$PATH' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18919 --dir '$work' --dry-run"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    # The configured tag stays supported; only the existing container differs.
+    for scenario in "CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|requires Microsoft.AspNetCore.App 10.0.16" \
+                    "CONTAINER_IMAGE=$(printf 'sha256:%064d' 7)|Cannot list .NET runtimes" \
+                    "MISSING_CONTAINERS=printfarmer|No printfarmer container"; do
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' ${scenario%%|*} '$work/printfarmer.sh' restart"
+        assert_not_equals "0" "$(get_output_exit_code)" "Restart accepted ${scenario%%|*}: $(get_output)" || return 0
+        assert_contains "$(get_output)" "${scenario#*|}" || return 0
+        calls=$(cat "$log")
+        assert_not_contains "$calls" " restart" "Restart disrupted services after ${scenario%%|*}" || return 0
+        assert_not_contains "$calls" " up " || return 0
+    done
+    # A tag moved after the container was created: restart reuses the checked container image.
+    : > "$log"
+    touch "$log.retag"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' CONTAINER_IMAGE=$supported STALE_IMAGE=$retagged '$work/printfarmer.sh' restart"
+    rm -f "$log.retag"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    calls=$(cat "$log")
+    assert_contains "$calls" "$supported --list-runtimes" || return 0
+    assert_contains "$calls" "compose -f docker-compose.yml restart" || return 0
+    assert_not_contains "$calls" "$retagged --list-runtimes" || return 0
+    assert_not_contains "$calls" " up " || return 0
+    if grep -Eq '^pull | pull$' "$log"; then fail_test "Restart pulled images"; return 0; fi
+    pass_test
+}
+
+test_installer_camera_relay_override() {
+    start_test "standalone upgrade and helper commands accept the go2rtc relay without weakening app checks"
+    local work="$TEST_TEMP_DIR/runtime-relay" bin="$TEST_TEMP_DIR/runtime-relay-bin" log="$TEST_TEMP_DIR/relay.log"
+    local relay supported cmd calls
+    relay=$(printf 'sha256:%064d' 7)
+    supported=$(printf 'sha256:%064d' 1)
+    create_installer_docker_stub "$bin"
+    capture_output "PATH='$bin:$PATH' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18920 --dir '$work' --dry-run"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    cp "$REPO_ROOT/scripts/docker/compose-templates/docker-compose.go2rtc.yml" "$work/docker-compose.override.yml"
+    for cmd in "'$INSTALL_SCRIPT' --upgrade --dir '$work'" "'$work/printfarmer.sh' start" \
+               "'$work/printfarmer.sh' update" "'$work/printfarmer.sh' restart"; do
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $cmd"
+        assert_equals "0" "$(get_output_exit_code)" "$cmd rejected the relay: $(get_output)" || return 0
+        calls=$(cat "$log")
+        assert_contains "$calls" "-f docker-compose.override.yml" || return 0
+        assert_contains "$calls" "$supported --list-runtimes" || return 0
+        assert_not_contains "$calls" "$relay --list-runtimes" "$cmd probed the relay for .NET" || return 0
+        assert_not_contains "$calls" "  go2rtc:" "$cmd pinned the relay" || return 0
+        # The same relay must not excuse a stale application.
+        : > "$log"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' STALE_IMAGE=example/printfarmer-monolith:latest $cmd"
+        assert_not_equals "0" "$(get_output_exit_code)" "$cmd accepted a stale app beside the relay" || return 0
+        assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
+        calls=$(cat "$log")
+        assert_not_contains "$calls" " up " || return 0
+        assert_not_contains "$calls" " restart" || return 0
+    done
+    # Only a go2rtc image is exempt: a mirror works, another relay image is still probed.
+    : > "$log"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' GO2RTC_IMAGE=registry.example:5000/mirror/go2rtc:1.9.8 '$work/printfarmer.sh' start"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_not_contains "$(cat "$log")" "$relay --list-runtimes" || return 0
+    : > "$log"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' GO2RTC_IMAGE=example/camera-relay:1 '$work/printfarmer.sh' start"
+    assert_not_equals "0" "$(get_output_exit_code)" "Unrecognized relay image skipped validation" || return 0
+    assert_contains "$(cat "$log")" "$relay --list-runtimes" || return 0
+    assert_not_contains "$(cat "$log")" " up " || return 0
+    pass_test
+}
+
+# Doubles for the local registry publisher: only CACHED_IMAGES exist locally.
+create_registry_publisher_stubs() {
+    local mock_bin="$1"
+    mkdir -p "$mock_bin"
+    cat > "$mock_bin/docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$PUBLISH_LOG"
+cached_id() {
+    local line
+    line=$(grep -Fxn -- "$1" <<< "$CACHED_IMAGES") || return 1
+    printf 'sha256:%064d\n' "${line%%:*}"
+}
+case "${1:-}" in
+    ps) echo "0123456789ab registry:2 local-registry" ;;
+    image)
+        [[ "${2:-}" == inspect ]] || exit 1
+        id=$(cached_id "${!#}") || { echo "No such image: ${!#}" >&2; exit 1; }
+        if [[ "$*" == *"--format {{.Id}} "* ]]; then echo "$id"; else echo '[{}]'; fi
+        ;;
+    run)
+        [[ "$*" == "run --rm --network none --pull never "*"--entrypoint dotnet "*' --list-runtimes' ]] || exit 2
+        printf 'Microsoft.NETCore.App 10.0.16 [/shared]\n'
+        if [[ "${@: -2:1}" == "${STALE_ID:-none}" ]]; then printf 'Microsoft.AspNetCore.App 10.0.15 [/shared]\n'
+        else printf 'Microsoft.AspNetCore.App 10.0.16 [/shared]\n'; fi
+        ;;
+    tag|push) ;;
+    *) exit 1 ;;
+esac
+EOF
+    printf '#!/bin/sh\nexit 0\n' > "$mock_bin/curl"
+    chmod +x "$mock_bin/docker" "$mock_bin/curl"
+}
+
+test_registry_publisher_uses_configured_aspnet_tag() {
+    start_test "offline registry publisher pushes the configured upgraded ASP.NET base exactly once"
+    local bin="$TEST_TEMP_DIR/publisher-bin" log="$TEST_TEMP_DIR/publisher.log"
+    local aspnet="mcr.microsoft.com/dotnet/aspnet" noble bookworm others sdk_tag scenario setting cache expected calls nl=$'\n'
+    local run_publisher="env -u ASPNET_TAG -u REGISTRY_HOST PATH='$bin:$PATH' PUBLISH_LOG='$log'"
+    noble="$aspnet:10.0-noble-upgraded"
+    bookworm="$aspnet:10.0-bookworm-slim-upgraded"
+    sdk_tag=$(bash -c 'source "$1" >/dev/null && printf %s "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") || {
+        fail_test "Could not resolve SDK_TAG"; return 0; }
+    others=$(printf '%s\n' "mcr.microsoft.com/dotnet/sdk:$sdk_tag-upgraded" ubuntu:24.04-upgraded node:24-alpine-upgraded \
+        postgres:16-alpine-upgraded nginx:alpine-upgraded)
+    create_registry_publisher_stubs "$bin"
+    # setting|cached ASP.NET images|expected published image
+    for scenario in "|$noble|$noble" "|$bookworm $noble|$noble" \
+                    "ASPNET_TAG=10.0-noble-upgraded|$noble $bookworm|$noble" \
+                    "ASPNET_TAG=10.0-bookworm-slim|$noble $bookworm|$bookworm"; do
+        IFS='|' read -r setting cache expected <<< "$scenario"
+        : > "$log"
+        capture_output "$run_publisher CACHED_IMAGES='$others
+${cache// /$nl}' $setting '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
+        assert_equals "0" "$(get_output_exit_code)" "${setting:-default} failed: $(get_output)" || return 0
+        calls=$(cat "$log")
+        assert_equals "1" "$(grep -c "^push localhost:5001/$aspnet:" "$log" || true)" "${setting:-default}: $calls" || return 0
+        assert_contains "$calls" "push localhost:5001/$expected" || return 0
+        assert_not_contains "$calls" "-upgraded-upgraded" || return 0
+        assert_contains "$(get_output)" "All upgraded images are now available" || return 0
+    done
+    # A missing configured base is not reported as published, even beside an obsolete tag.
+    : > "$log"
+    capture_output "$run_publisher CACHED_IMAGES='$others
+$bookworm' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
+    assert_not_equals "0" "$(get_output_exit_code)" "Missing $noble reported success" || return 0
+    assert_contains "$(get_output)" "Not published: $noble" || return 0
+    assert_not_contains "$(get_output)" "All upgraded images are now available" || return 0
+    assert_not_contains "$(cat "$log")" "push localhost:5001/$aspnet:" || return 0
+    # A stale configured base stops publication before anything is pushed.
+    : > "$log"
+    capture_output "$run_publisher STALE_ID=$(printf 'sha256:%064d' 6) CACHED_IMAGES='$others
+$noble' '$REPO_ROOT/scripts/push-upgraded-to-registry.sh'"
+    assert_not_equals "0" "$(get_output_exit_code)" "Stale $noble published" || return 0
+    assert_contains "$(get_output)" "requires Microsoft.AspNetCore.App 10.0.16" || return 0
+    assert_not_contains "$(cat "$log")" "push " || return 0
     pass_test
 }
 
@@ -2743,6 +2928,9 @@ run_all_tests() {
     test_installer_runtime_preflight
     test_installer_bind_recovery
     test_installer_bind_preservation
+    test_installer_restart_checks_existing_containers
+    test_installer_camera_relay_override
+    test_registry_publisher_uses_configured_aspnet_tag
     test_redeploy_cleanup_prunes_only_unused_images_and_build_cache
     test_verification_uses_anonymous_api_endpoint
     test_verification_uses_loopback_with_lan_server_host

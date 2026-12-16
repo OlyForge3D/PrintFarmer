@@ -76,6 +76,18 @@ standalone installer and its generated `printfarmer.sh` helper use `awk` instead
 Older generated helpers do not gain this check automatically. Use the current
 `install.sh --upgrade` for those installations.
 
+The standalone checks skip only known non-.NET services: nginx, the frontend,
+the database, Prometheus, Grafana and the `go2rtc` camera relay from
+`docker-compose.go2rtc.yml` while its image repository is `go2rtc`, including a
+mirrored `GO2RTC_IMAGE`. Every other service, including any other service in
+`docker-compose.override.yml`, must pass the .NET check.
+
+`./printfarmer.sh restart` keeps the existing containers, so it checks the image
+each application container runs rather than its current tag. It refuses before
+restarting anything when an application container is missing, cannot be
+inspected or is below the floor. Recreate containers from checked images with
+`./printfarmer.sh start` or `update`.
+
 If the standalone installer rejects a first start, it leaves nginx and
 Prometheus defaults staged outside the live bind files. After selecting
 serviced images, retry `install.sh --upgrade` or `./printfarmer.sh update`.
@@ -100,7 +112,10 @@ If a cached `aspnet:10.0-noble-upgraded` fails, run
 `./scripts/deploy-docker.sh --prepare-offline --images-dir ./docker-images`
 on a connected host. Transfer the refreshed bundle, then run
 `./scripts/deploy-docker.sh --load-images --images-dir ./docker-images` to
-load it and continue deployment. For a failed registry image, select a serviced release.
+load it and continue deployment. `scripts/push-upgraded-to-registry.sh` publishes
+the upgraded ASP.NET base for the configured `ASPNET_TAG` (default
+`10.0-noble`) only after the same check. It exits non-zero and lists every
+image it did not publish. For a failed registry image, select a serviced release.
 Use the deployment scripts rather than a direct `docker compose up`, which
 bypasses the check.
 

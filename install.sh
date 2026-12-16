@@ -636,9 +636,11 @@ publish_installer_bind_configs() {
 }
 
 # The curl installer and its generated helper must work without a checkout
-# or host Python. Inspect the pulled images, not a running app or its volumes.
-check_installer_runtimes() {
-    local images service image identity inventory framework override found=false
+# or host Python. Inspect local images, not a running app or its volumes.
+# Sets installer_compose and installer_images, Compose's canonical
+# "service image" pairs.
+resolve_installer_services() {
+    local override
     installer_compose=("$@" -f docker-compose.yml)
     for override in docker-compose.override.yml docker-compose.override.yaml; do
         if [[ -f "$override" ]]; then
@@ -648,7 +650,7 @@ check_installer_runtimes() {
     done
     # Use Compose's canonical service -> image mapping, not the unordered
     # --images list. Never print or save the rest of the interpolated config.
-    images=$("${installer_compose[@]}" config | awk '
+    installer_images=$("${installer_compose[@]}" config | awk '
         /^services:$/ { services = 1; next }
         /^[^ ]/ { services = 0 }
         services && /^  [^ ]/ {
@@ -658,7 +660,40 @@ check_installer_runtimes() {
         }
         services && /^    image: / { print name, $2; images++ }
         END { if (!count || images != count) exit 1 }
-    ') || return 1
+    ')
+}
+
+# Every service except the known non-.NET ones must pass the .NET inventory,
+# so an unrecognized service fails closed. The go2rtc camera relay is exempt
+# only while its image repository is go2rtc.
+installer_dotnet_service() {
+    local relay='^([^/@]+/)*go2rtc([:@].*)?$'
+    case "$1" in
+        nginx-proxy|prometheus|frontend|database|grafana) return 1 ;;
+        go2rtc) [[ ! "$2" =~ $relay ]] ;;
+    esac
+}
+
+check_installer_dotnet_image() {
+    local inventory framework
+    if ! inventory=$(docker run --rm --network none --pull never --entrypoint dotnet "$1" --list-runtimes < /dev/null); then
+        printf 'Cannot list .NET runtimes in %s\n' "$2" >&2
+        return 1
+    fi
+    for framework in Microsoft.NETCore.App Microsoft.AspNetCore.App; do
+        if ! awk -v name="$framework" '
+            $1 == name && $2 ~ /^10\.0\.[1-9][0-9]*$/ && substr($2, 6) + 0 >= 16 { ok = 1 }
+            END { exit !ok }
+        ' <<< "$inventory"; then
+            printf '%s requires %s 10.0.16 or a later stable 10.0 patch\n' "$2" "$framework" >&2
+            return 1
+        fi
+    done
+}
+
+check_installer_runtimes() {
+    local service image identity found=false
+    resolve_installer_services "$@" || return 1
     installer_pins='services:'
     installer_bind_profile=lite
     while read -r service image; do
@@ -670,24 +705,43 @@ check_installer_runtimes() {
         [[ "$identity" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
         case "$service" in
             api|printfarmer|monolith) found=true ;;
-            nginx-proxy)
-                if [[ "$installer_bind_profile" != full ]]; then installer_bind_profile=standard; fi
-                continue ;;
-            prometheus) installer_bind_profile=full; continue ;;
-            frontend|database|grafana) continue ;;
+            nginx-proxy) if [[ "$installer_bind_profile" != full ]]; then installer_bind_profile=standard; fi ;;
+            prometheus) installer_bind_profile=full ;;
         esac
-        inventory=$(docker run --rm --network none --pull never --entrypoint dotnet "$identity" --list-runtimes) || return 1
-        for framework in Microsoft.NETCore.App Microsoft.AspNetCore.App; do
-            if ! awk -v name="$framework" '
-                $1 == name && $2 ~ /^10\.0\.[1-9][0-9]*$/ && substr($2, 6) + 0 >= 16 { ok = 1 }
-                END { exit !ok }
-            ' <<< "$inventory"; then
-                printf '%s requires %s 10.0.16 or a later stable 10.0 patch\n' "$image" "$framework" >&2
+        installer_dotnet_service "$service" "$image" || continue
+        check_installer_dotnet_image "$identity" "$image" || return 1
+        printf -v installer_pins '%s\n  %s:\n    image: %s' "$installer_pins" "$service" "$identity"
+    done <<< "$installer_images"
+    if [[ "$found" != true ]]; then
+        printf 'No PrintFarmer application image in Compose configuration\n' >&2
+        return 1
+    fi
+}
+
+# 'compose restart' reuses existing containers, so check the image each one
+# runs rather than the image its tag names now.
+check_installer_containers() {
+    local service image containers container identity found=false
+    resolve_installer_services "$@" || return 1
+    while read -r service image; do
+        [[ -n "$service" && -n "$image" && "$image" != -* ]] || return 1
+        case "$service" in api|printfarmer|monolith) found=true ;; esac
+        installer_dotnet_service "$service" "$image" || continue
+        containers=$("${installer_compose[@]}" ps -a -q "$service" < /dev/null) || return 1
+        if [[ -z "$containers" ]]; then
+            printf 'No %s container to restart. Use ./printfarmer.sh start.\n' "$service" >&2
+            return 1
+        fi
+        while read -r container; do
+            [[ "$container" =~ ^[0-9a-f]{12,64}$ ]] || return 1
+            identity=$(docker inspect --format '{{.Image}}' "$container") || return 1
+            [[ "$identity" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+            if ! check_installer_dotnet_image "$identity" "$service container ${container:0:12} ($identity)"; then
+                printf 'Not restarted. Recreate it from checked images with ./printfarmer.sh start or update.\n' >&2
                 return 1
             fi
-        done
-        printf -v installer_pins '%s\n  %s:\n    image: %s' "$installer_pins" "$service" "$identity"
-    done <<< "$images"
+        done <<< "$containers"
+    done <<< "$installer_images"
     if [[ "$found" != true ]]; then
         printf 'No PrintFarmer application image in Compose configuration\n' >&2
         return 1
@@ -1626,19 +1680,27 @@ cat > "$INSTALL_DIR/printfarmer.sh" <<MGMTEOF
 set -euo pipefail
 cd "\$(dirname "\$0")"
 CMD="${COMPOSE_CMD}"
+$(declare -f resolve_installer_services)
+$(declare -f installer_dotnet_service)
+$(declare -f check_installer_dotnet_image)
 $(declare -f check_installer_runtimes)
+$(declare -f check_installer_containers)
 $(declare -f publish_installer_bind_configs)
 start_checked() {
     check_installer_runtimes \$CMD || return 1
     publish_installer_bind_configs . "\$installer_bind_profile" || return 1
     "\${installer_compose[@]}" -f - up -d --no-build --pull never "\$@" <<< "\$installer_pins"
 }
+restart_checked() {
+    check_installer_containers \$CMD || return 1
+    "\${installer_compose[@]}" restart
+}
 case "\${1:-help}" in
     logs)    \$CMD logs -f --tail=100 ;;
     status)  \$CMD ps ;;
     stop)    \$CMD down ;;
     start)   start_checked ;;
-    restart) \$CMD restart ;;
+    restart) restart_checked ;;
     update)  \$CMD pull && start_checked --remove-orphans ;;
     backup)
         echo "Backing up data volumes..."

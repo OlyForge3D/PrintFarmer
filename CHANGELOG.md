@@ -40,6 +40,10 @@
 - Reject release and deployment images missing a stable 10.0.16 or later
   patch of either .NET 10 shared framework before replacing services. This
   includes stale cached ASP.NET bases (#4109).
+- Check the images existing containers run before `./printfarmer.sh restart`,
+  accept the go2rtc camera relay in standalone overrides without weakening
+  application checks, and publish the configured upgraded ASP.NET base from
+  `push-upgraded-to-registry.sh`, reporting any image not published (#4125).
 
 ### Features
 

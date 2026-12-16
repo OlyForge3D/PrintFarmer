@@ -4,7 +4,8 @@
 # Much simpler than TAR file management!
 
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/docker/container-versions.conf"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/docker/container-versions.conf"
 
 # Colors
 RED='\033[0;31m'
@@ -40,15 +41,26 @@ REGISTRY_PORT=${REGISTRY_PORT:-5001}
 
 print_header "Push Pre-Upgraded Images to Local Registry"
 
-# Pre-upgraded images that were built with --prepare-offline
+# Pre-upgraded images that were built with --prepare-offline. The ASP.NET base
+# follows the configured tag, as the base-image builders do.
+ASPNET_IMAGE="mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
 UPGRADED_IMAGES=(
     "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
-    "mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim-upgraded"
+    "$ASPNET_IMAGE"
     "ubuntu:24.04-upgraded"
     "node:24-alpine-upgraded"
     "postgres:16-alpine-upgraded"
     "nginx:alpine-upgraded"
 )
+
+# Refuse to publish an ASP.NET base below the deployment runtime floor.
+check_aspnet_base() {
+    local options=(--image "$1")
+    if [[ -n "${DOCKER_BUILD_PLATFORM:-}" ]]; then
+        options+=(--platform "$DOCKER_BUILD_PLATFORM")
+    fi
+    "$PYTHON_CMD" "$SCRIPT_DIR/registry/runtime_preflight.py" "${options[@]}"
+}
 
 print_info "Registry: $REGISTRY_HOST"
 echo
@@ -71,16 +83,25 @@ fi
 
 echo
 
-# Step 2: Verify all upgraded images exist locally
+# Step 2: Verify all upgraded images exist locally. Publish the checked IDs,
+# not tags that could change before pushing.
 print_info "Checking for pre-upgraded images..."
 missing=0
-for image in "${UPGRADED_IMAGES[@]}"; do
-    if docker image inspect "$image" >/dev/null 2>&1; then
-        print_success "$image"
-    else
+IMAGE_IDS=()
+for i in "${!UPGRADED_IMAGES[@]}"; do
+    image=${UPGRADED_IMAGES[$i]}
+    IMAGE_IDS[i]=""
+    if ! image_id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
         print_warning "$image (NOT FOUND - will skip)"
         ((missing++)) || true
+        continue
     fi
+    if [[ "$image" == "$ASPNET_IMAGE" ]] && ! check_aspnet_base "$image_id"; then
+        print_error "Refusing to publish $image. Rebuild it on a connected host with ./scripts/deploy-docker.sh --prepare-offline."
+        exit 1
+    fi
+    IMAGE_IDS[i]=$image_id
+    print_success "$image"
 done
 
 if [ $missing -eq ${#UPGRADED_IMAGES[@]} ]; then
@@ -108,11 +129,14 @@ print_header "Pushing Images to Registry"
 
 success=0
 failed=0
+not_published=""
 
-for image in "${UPGRADED_IMAGES[@]}"; do
+for i in "${!UPGRADED_IMAGES[@]}"; do
+    image=${UPGRADED_IMAGES[$i]}
     # Skip if image doesn't exist
-    if ! docker image inspect "$image" >/dev/null 2>&1; then
+    if [[ -z "${IMAGE_IDS[$i]}" ]]; then
         print_warning "Skipping $image (not found)"
+        not_published+="$image"$'\n'
         continue
     fi
     
@@ -120,7 +144,7 @@ for image in "${UPGRADED_IMAGES[@]}"; do
     registry_image="${REGISTRY_HOST}/${image}"
     
     print_info "Tagging: $image → $registry_image"
-    if docker tag "$image" "$registry_image"; then
+    if docker tag "${IMAGE_IDS[$i]}" "$registry_image"; then
         print_info "Pushing: $registry_image (platform: linux/amd64)"
         # Push with explicit platform to ensure manifest is set correctly
         if docker push "$registry_image" 2>&1 | tail -3; then
@@ -129,10 +153,12 @@ for image in "${UPGRADED_IMAGES[@]}"; do
         else
             print_error "Failed to push: $registry_image"
             ((failed++)) || true
+            not_published+="$image"$'\n'
         fi
     else
         print_error "Failed to tag: $image"
         ((failed++)) || true
+        not_published+="$image"$'\n'
     fi
     echo
 done
@@ -141,6 +167,13 @@ print_header "Summary"
 print_success "Successfully pushed: $success images"
 if [ $failed -gt 0 ]; then
     print_warning "Failed to push: $failed images"
+fi
+if [[ -n "$not_published" ]]; then
+    while IFS= read -r image; do
+        if [[ -n "$image" ]]; then print_error "Not published: $image"; fi
+    done <<< "$not_published"
+    print_info "Rebuild missing images with ./scripts/deploy-docker.sh --prepare-offline or fix the registry, then rerun this script."
+    exit 1
 fi
 
 echo
