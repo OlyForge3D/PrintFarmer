@@ -506,8 +506,9 @@ final class SpoolInventoryViewModel {
         pendingNFCTagLink = nil
         nfcTagLinkData = nil
         if findSpool(byId: spool.id) == nil {
-            spools.insert(spool, at: 0)
-            if isLoading { editsDuringLoad.append(.tagged(spool)) }
+            let tagged = withNFCTag(spool)
+            spools.insert(tagged, at: 0)
+            if isLoading { editsDuringLoad.append(.tagged(tagged)) }
         } else {
             markSpoolNFCWritten(id: spool.id)
         }

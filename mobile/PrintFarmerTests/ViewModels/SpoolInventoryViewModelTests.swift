@@ -231,29 +231,49 @@ final class SpoolInventoryViewModelTests: XCTestCase {
     }
 
     func testOrdinaryRefreshPreservesInterveningTagUpdateAndLinkedSpool() async throws {
-        let model = try XCTUnwrap(viewModel)
-        let cached = makeSpool(id: 1, material: "PLA", hasNfcTag: false)
-        let linked = makeSpool(id: 2, material: "PETG", hasNfcTag: true)
-        model.spools = [cached]
-        let read = AsyncBarrier()
-        defer { read.close(); model.clearHighlight() }
-        let printers = MockPrinterService()
-        printers.listHandler = { _ in await read.arriveAndWait(); return [] }
-        model.configure(printerService: printers)
-        mockService.spoolsPageToReturn = SpoolmanPagedResult(
-            items: [makeSpool(id: 1, material: "ABS", hasNfcTag: false)], totalCount: 1
-        )
-        let refresh = Task { await model.loadSpools() }
-        await read.waitUntilArrived()
-        model.completeNFCTagLink(to: cached)
-        model.completeNFCTagLink(to: linked)
-        read.release()
-        await refresh.value
-        XCTAssertEqual(model.spools.map(\.id), [linked.id, cached.id])
-        XCTAssertEqual(model.findSpool(byId: cached.id)?.hasNfcTag, true)
-        XCTAssertEqual(model.findSpool(byId: cached.id)?.material, "ABS")
-        XCTAssertEqual(model.highlightedSpoolId, linked.id)
-        XCTAssertTrue(model.printerAssignmentsLoaded)
+        for priorTag: Bool? in [false, nil] {
+            let model = SpoolInventoryViewModel()
+            model.configure(spoolService: mockService)
+            let cached = makeSpool(id: 1, material: "PLA", hasNfcTag: false)
+            let linked = makeSpool(id: 2, material: "PETG", name: "Ocean PETG", hasNfcTag: priorTag)
+            let untagged = makeSpool(id: 3, material: "PLA", hasNfcTag: false)
+            model.spools = [cached, untagged]
+            let read = AsyncBarrier()
+            let expiry = AsyncBarrier()
+            defer { read.close(); model.clearHighlight(); expiry.close() }
+            model._highlightExpirySleepOverride = { _, _ in await expiry.arriveAndWait() }
+            let printers = MockPrinterService()
+            printers.listHandler = { _ in await read.arriveAndWait(); return [] }
+            model.configure(printerService: printers)
+            mockService.spoolsPageToReturn = SpoolmanPagedResult(
+                items: [makeSpool(id: 1, material: "ABS", hasNfcTag: false), untagged], totalCount: 2
+            )
+            let refresh = Task { await model.loadSpools() }
+            await read.waitUntilArrived()
+            model.completeNFCTagLink(to: cached)
+            model.completeNFCTagLink(to: linked)
+            let immediateTag = model.findSpool(byId: linked.id)?.hasNfcTag
+            let immediateHighlight = model.highlightedSpoolId
+            model.showOnlyMissingNFC = true
+            let immediatelyMissing = model.filteredSpools.map(\.id)
+            model.showOnlyMissingNFC = false
+            read.release()
+            await refresh.value
+
+            let published = try XCTUnwrap(model.findSpool(byId: linked.id))
+            let state = priorTag == nil ? "nil" : "false"
+            XCTAssertEqual(immediateTag, true, "Immediate tag: \(state)")
+            XCTAssertEqual(immediatelyMissing, [untagged.id], "Immediate filter: \(state)")
+            XCTAssertEqual(immediateHighlight, linked.id)
+            XCTAssertEqual(model.spools.map(\.id), [linked.id, cached.id, untagged.id])
+            XCTAssertEqual(model.findSpool(byId: cached.id)?.hasNfcTag, true)
+            XCTAssertEqual(model.findSpool(byId: cached.id)?.material, "ABS")
+            XCTAssertEqual(published.hasNfcTag, true, "Published tag: \(state)")
+            XCTAssertEqual(model.highlightedSpoolId, linked.id)
+            XCTAssertTrue(model.printerAssignmentsLoaded)
+            model.showOnlyMissingNFC = true
+            XCTAssertEqual(model.filteredSpools.map(\.id), [untagged.id], "Published filter: \(state)")
+        }
     }
 
     func testFailedTargetLookupRetainsRouteUntilFilteredSpoolIsRevealedOnRetry() async {
