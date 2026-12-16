@@ -1341,7 +1341,10 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        # Pull the Docker Official Image from public ECR to avoid Docker Hub throttling.
+        # To bump, compare `docker buildx imagetools inspect` for docker.io/library/postgres:16
+        # and public.ecr.aws/docker/library/postgres:16, then pin the matching index digest.
+        image: public.ecr.aws/docker/library/postgres:16@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
         env:
           POSTGRES_USER: pfarm
           POSTGRES_PASSWORD: pfarm_ci
