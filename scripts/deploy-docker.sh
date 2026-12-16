@@ -627,15 +627,12 @@ _load_tar_images() {
         basename=$(basename "$tar_file")
         # Never restore an upgraded base the deployment would reject, whatever
         # export left it here; deployment then uses the standard base.
-        local archive_rc=0 archive_problem
-        archive_problem=$(check_upgraded_base_archive "$tar_file") || archive_rc=$?
-        case "$archive_rc:$basename" in
-            0:*) ;;
-            3:*|*:ubuntu-*-upgraded*|*:node-*-upgraded*|*:nginx-*-upgraded*)
-                print_warning "Skipping $basename: ${archive_problem:-it cannot be checked}. Rebuild it with --prepare-offline."
-                ((++skipped_count)) || true
-                continue ;;
-        esac
+        local archive_problem
+        if ! archive_problem=$(check_upgraded_base_archive "$tar_file"); then
+            print_warning "Skipping $basename: ${archive_problem:-it cannot be checked}. Rebuild it with --prepare-offline."
+            ((++skipped_count)) || true
+            continue
+        fi
         print_info "Loading $basename..."
         if docker load -i "$tar_file" > /dev/null 2>&1; then
             remove_archive_pinned_tags "$tar_file"
@@ -653,10 +650,18 @@ _load_tar_images() {
         return 1
     fi
 
-    print_success "Successfully loaded $success_count/$tar_count images"
     if [ "$skipped_count" -gt 0 ]; then
-        print_warning "Skipped $skipped_count rejected upgraded base image(s); deployment uses the standard bases instead"
+        print_warning "Skipped $skipped_count rejected or unreadable image archive(s)"
     fi
+    if [ "$success_count" -eq 0 ]; then
+        if [ "$quiet" = "quiet" ]; then
+            print_warning "No usable cached images; continuing without them"
+            return 0
+        fi
+        print_error "No usable image archives in $images_dir"
+        return 1
+    fi
+    print_success "Successfully loaded $success_count/$tar_count images"
     return 0
 }
 
@@ -2066,9 +2071,6 @@ load_images_from_tar() {
     # Use the core loading function
     if _load_tar_images "$source_dir"; then
         echo
-        print_success "All images loaded successfully!"
-        print_info "Images are now available in local Docker daemon"
-
         # Check if orcaslicer-binaries was loaded and set ORCA_ASSET_IMAGE
         # This enables the build system to skip downloading OrcaSlicer from GitHub
         for local_image in "${DOCKER_LOCAL_IMAGES[@]}"; do

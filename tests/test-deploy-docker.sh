@@ -1973,9 +1973,12 @@ configured_services() {
         if [[ ! -f "$file" ]]; then
             echo "open $file: no such file or directory" >&2
             exit 1
-        elif [[ "$file" == docker-compose.yml ]]; then
+        elif [[ "${file##*/}" == docker-compose.yml || "${file##*/}" == .docker-compose.tmp.* ]]; then
             if [[ -z "${BIND_PROFILE:-}" ]]; then echo printfarmer; else echo api nginx-proxy; fi
             if [[ "${BIND_PROFILE:-}" == full ]]; then echo prometheus; fi
+        elif grep -q '^services: \[$' "$file"; then
+            echo "invalid Compose YAML" >&2
+            exit 1
         else
             for service in go2rtc camera-bridge extra-worker; do
                 if grep -q "^  $service:\$" "$file"; then echo "$service"; fi
@@ -2044,6 +2047,14 @@ case "${1:-}" in
         elif [[ "${2:-}" == "version" ]]; then
             echo "Docker Compose version v2.29.0"
         elif [[ "${!#}" == config ]]; then
+            # A selection that only the staged command can resolve must still
+            # stop the start path before pull.
+            if [[ -n "${FAIL_DEFAULT_CONFIG:-}" && "$#" == 2 ]]; then exit 1; fi
+            if [[ "${2:-}" == --env-file ]]; then
+                [[ -f "$3" && -f "$5" ]] || exit 1
+                grep -q '^WebAuthn__Origin=' "$3" || exit 1
+                grep -q '^# PrintFarmer .*generated' "$5" || exit 1
+            fi
             select_files "$@"
             services=$(configured_services)
             echo services:
@@ -2812,6 +2823,9 @@ test_installer_compose_file_selection() {
             capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting $cmd"
             assert_equals "0" "$(get_output_exit_code)" "$setting $dotenv $cmd: $(get_output)" || return 0
             calls=$(cat "$log")
+            if [[ "$cmd" == *update || "$cmd" == *--upgrade* ]]; then
+                assert_equals "compose $files pull" "$(grep ' pull$' "$log")" "$scenario $cmd" || return 0
+            fi
             if [[ "$cmd" == *restart ]]; then
                 assert_equals "compose $files restart $services" "$(grep ' restart' "$log")" "$setting $dotenv" || return 0
             else
@@ -2831,6 +2845,7 @@ test_installer_compose_file_selection() {
     # as do .env references Compose expands from the environment, which cannot be named as files.
     for scenario in "STALE_IMAGE=example/extra-worker:1|COMPOSE_FILE=docker-compose.yml:extra.yml|requires Microsoft.AspNetCore.App 10.0.16" \
                     "|COMPOSE_FILE=docker-compose.yml:bridge.yml|Cannot list .NET runtimes" \
+                    "|COMPOSE_FILE=docker-compose.yml:missing.yml|Cannot name the Compose files this project uses" \
                     "EXTRA_FILE=extra.yml|COMPOSE_FILE=docker-compose.yml:\${EXTRA_FILE}|Cannot name the Compose files this project uses"; do
         IFS='|' read -r setting dotenv expected <<< "$scenario"
         cp "$work/.env.generated" "$work/.env"
@@ -2844,6 +2859,9 @@ test_installer_compose_file_selection() {
             calls=$(cat "$log")
             assert_not_contains "$calls" " restart" "$cmd restarted with $dotenv" || return 0
             assert_not_contains "$calls" " up " "$cmd started with $dotenv" || return 0
+            if [[ "$expected" == "Cannot name"* ]]; then
+                assert_not_contains "$calls" " pull" "$cmd pulled before resolving $dotenv" || return 0
+            fi
             if [[ "$dotenv" == *bridge.yml ]]; then
                 assert_contains "$calls" "$relay --list-runtimes" "$cmd" || return 0
             fi
@@ -2927,6 +2945,42 @@ test_installer_compose_file_selection() {
             assert_not_contains "$calls" " up " "$scenario" || return 0
         done
     done
+    # The generated project, including all overrides, must resolve before a reinstall
+    # replaces anything. A valid first override must not hide a missing second one.
+    for scenario in "COMPOSE_FILE=docker-compose.yml:missing.yml||fresh" \
+                    "COMPOSE_FILE=docker-compose.yml:extra.yml:missing.yml||" \
+                    "|COMPOSE_PATH_SEPARATOR=;\nCOMPOSE_FILE=docker-compose.yml;missing.yml|" \
+                    "COMPOSE_FILE=docker-compose.yml:broken.yml||broken.yml" \
+                    "||compose.override.yml"; do
+        IFS='|' read -r setting dotenv file <<< "$scenario"
+        rm -rf "$work-fresh"
+        mkdir -p "$work-fresh"
+        cp "$work/extra.yml" "$work-fresh/extra.yml"
+        if [[ "$file" != fresh ]]; then
+            [[ -z "$file" ]] || printf 'services: [\n' > "$work-fresh/$file"
+            printf '%b\n' "$dotenv" > "$work-fresh/.env"
+            for file in docker-compose.yml printfarmer.sh appsettings.Platform.json; do
+                printf 'original\n' > "$work-fresh/$file"
+            done
+        fi
+        before=$(installer_tree "$work-fresh")
+        for mode in "" --dry-run; do
+            : > "$log"
+            capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile full --port 18922 --dir '$work-fresh' $mode"
+            assert_not_equals "0" "$(get_output_exit_code)" "accepted invalid selection $scenario $mode" || return 0
+            assert_equals "$before" "$(installer_tree "$work-fresh")" "replaced files with $scenario $mode" || return 0
+            assert_contains "$(get_output)" "Cannot validate the generated Compose project" "$scenario $mode" || return 0
+            assert_not_contains "$(cat "$log")" " pull" "$scenario $mode" || return 0
+            assert_not_contains "$(cat "$log")" " up " "$scenario $mode" || return 0
+        done
+    done
+    rm -rf "$work-fresh"
+    : > "$log"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' FAIL_DEFAULT_CONFIG=1 '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh'"
+    assert_not_equals "0" "$(get_output_exit_code)" "started without resolving the installed project" || return 0
+    assert_contains "$(get_output)" "Cannot name the Compose files" || return 0
+    assert_not_contains "$(cat "$log")" " pull" || return 0
+    assert_not_contains "$(cat "$log")" " up " || return 0
     # Re-running the installer records the selection it checked, from the environment or
     # the existing .env, so later helper commands without either variable use the same
     # files: not a compose.yaml Compose would otherwise prefer, not a stale .env value the
@@ -2945,6 +2999,7 @@ test_installer_compose_file_selection() {
         : > "$log"
         capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh'"
         assert_equals "0" "$(get_output_exit_code)" "reinstall with $scenario: $(get_output)" || return 0
+        assert_equals "compose -f docker-compose.yml -f extra.yml pull" "$(grep ' pull$' "$log")" "$scenario" || return 0
         assert_contains "$(cat "$log")" "compose -f docker-compose.yml -f extra.yml -f - up -d" "$scenario" || return 0
         for cmd in start restart; do
             : > "$log"
@@ -2992,6 +3047,8 @@ test_installer_compose_file_selection() {
     # Other names for the managed file in this directory are still the managed base.
     for setting in "COMPOSE_FILE=./docker-compose.yml:extra.yml" "COMPOSE_FILE='$work-fresh/docker-compose.yml'"; do
         rm -rf "$work-fresh"
+        mkdir -p "$work-fresh"
+        cp "$work/extra.yml" "$work-fresh/extra.yml"
         capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' --dry-run"
         assert_equals "0" "$(get_output_exit_code)" "$setting: $(get_output)" || return 0
     done
@@ -3440,6 +3497,7 @@ test_offline_bundle_uses_only_checked_bases() {
 #!/bin/bash
 set -euo pipefail
 source "$DEPLOY_SCRIPT"
+if [[ -n "\${NO_ARCHIVE_PYTHON:-}" ]]; then resolve_python_cmd() { return 1; }; fi
 "\$@" || echo "rc=\$?"
 EOF
     chmod +x "$helper"
@@ -3495,8 +3553,8 @@ EOF
                 node-22-alpine-upgraded-linux-arm64.tar printfarmer-api-linux-amd64.tar; do
         assert_file_exists "$dir/$file" "$(get_output)" || return 0
     done
-    # Loading skips rejected or unreadable upgraded bases, keeps platform preference,
-    # loads unrelated archives, and removes the pinned tag after loading a checked one.
+    # Loading skips any rejected or unreadable archive, keeps platform preference,
+    # loads ordinary images, and removes the pinned tag after loading a checked base.
     reset_bundle
     archive node-22-alpine-upgraded-linux-amd64.tar node:24-alpine node:22-alpine-upgraded
     archive ubuntu-22.04-upgraded-linux-amd64.tar ubuntu:22.04 ubuntu:22.04-upgraded "ubuntu:upgraded-pinned-$(printf '%064d' 1)"
@@ -3507,8 +3565,9 @@ EOF
     archive node-22-alpine-upgraded.tar node:24-alpine node:22-alpine-upgraded
     capture_output "$run '$helper' _load_tar_images '$dir'"
     assert_not_contains "$(get_output)" "rc=" "$(get_output)" || return 0
-    assert_equals "custom-linux-amd64.tar printfarmer-api-linux-amd64.tar ubuntu-22.04-upgraded-linux-amd64.tar" \
+    assert_equals "printfarmer-api-linux-amd64.tar ubuntu-22.04-upgraded-linux-amd64.tar" \
         "$(sort "$log.loaded" | paste -sd ' ' -)" "$(get_output)" || return 0
+    assert_contains "$(get_output)" "Skipping custom-linux-amd64.tar: it cannot be read" || return 0
     assert_contains "$(get_output)" "Skipping node-22-alpine-upgraded-linux-amd64.tar: node:22-alpine-upgraded is not verifiably built from node:22-alpine" || return 0
     assert_contains "$(get_output)" "Skipping nginx-1.27-alpine-upgraded-linux-amd64.tar: it cannot be read" || return 0
     assert_equals "ubuntu:upgraded-pinned-$(printf '%064d' 1)" "$(cat "$log.rm")" || return 0
@@ -3517,9 +3576,21 @@ EOF
     reset_bundle
     archive node-22-alpine-upgraded.tar node:24-alpine node:22-alpine-upgraded
     archive ubuntu-24.04-upgraded.tar "" ubuntu:24.04-upgraded "ubuntu:24.04-upgraded-pinned-$(printf '%064d' 1)"
+    printf 'not an archive' > "$dir/images.tar"
     capture_output "$run '$helper' _load_tar_images '$dir'"
     assert_equals "ubuntu-24.04-upgraded.tar" "$(cat "$log.loaded")" "$(get_output)" || return 0
+    assert_contains "$(get_output)" "Skipping images.tar: it cannot be read" || return 0
     assert_equals "ubuntu:24.04-upgraded-pinned-$(printf '%064d' 1)" "$(cat "$log.rm")" || return 0
+    # Even a Docker-loadable archive must not be loaded if inspection is unavailable.
+    reset_bundle
+    archive images-linux-amd64.tar node:24-alpine node:22-alpine-upgraded
+    capture_output "$run NO_ARCHIVE_PYTHON=1 '$helper' _load_tar_images '$dir' quiet"
+    assert_file_not_exists "$log.loaded" "Loaded unchecked images without Python" || return 0
+    assert_contains "$(get_output)" "Skipping images-linux-amd64.tar: it cannot be checked" || return 0
+    assert_not_contains "$(get_output)" "rc=" "Auto-load should tolerate an unusable cache" || return 0
+    capture_output "$run NO_ARCHIVE_PYTHON=1 '$helper' load_images_from_tar '$dir'"
+    assert_file_not_exists "$log.loaded" "Explicit load bypassed verification" || return 0
+    assert_contains "$(get_output)" "rc=1" "Explicit load reported success without loading anything" || return 0
     # An archive the export cannot remove fails the export instead of being shipped.
     reset_bundle
     mkdir -p "$dir/node-22-alpine-upgraded-linux-amd64.tar/stale"

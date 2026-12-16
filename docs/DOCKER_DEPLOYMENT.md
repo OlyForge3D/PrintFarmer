@@ -99,7 +99,9 @@ Without it, they use the first of `compose.yaml`, `compose.yml`,
 and `docker-compose.override.yaml`. Checked starts must name these files, so they
 stop before changing anything unless Compose resolves the same configuration
 from them. Give `COMPOSE_FILE` as a literal list of files, not with
-`${VARIABLE}` references.
+`${VARIABLE}` references. The installer, `--upgrade` and `printfarmer.sh update`
+resolve the selection before pulling and pass those files explicitly to `pull`.
+They check the pulled images before starting containers.
 
 `install.sh` generates and `--upgrade` migrates the installation's
 `docker-compose.yml`, so that file must come first in the selection; overrides
@@ -115,6 +117,12 @@ value with a single quote, backslash, `$` or line break cannot be recorded
 literally and is refused before any change. `--upgrade` leaves these `.env`
 entries as they are and also refuses when the selection stored there has
 another base file.
+
+On install or reinstall, including `--dry-run`, the installer runs Compose
+`config` with the proposed `.env`, generated base and selected overrides in
+the installation directory before replacing files. If an override is missing
+or the combined configuration is invalid, correct the selection or override
+and rerun the installer. A successful dry run still writes the generated files.
 
 `./printfarmer.sh restart` keeps the existing containers, so it checks the image
 each application container runs rather than its current tag. Like Compose's
@@ -202,8 +210,11 @@ Consumers use the checked image, not a tag that could move afterwards:
 - An export removes this platform's archive of any upgraded base it skipped
   or failed to save, so a reused `--images-dir` does not ship an earlier one.
   It fails if such an archive cannot be removed.
-- `--load-images` skips an upgraded Ubuntu, Node or nginx archive that is
-  rejected or cannot be read, leaving the standard base in use.
+- `--load-images` and automatic loading skip any archive that fails inspection,
+  regardless of filename. This includes bundles containing a rejected base and
+  compression formats the host Python cannot read. Use uncompressed `docker save`
+  archives for portability. Other verified archives still load. If none load,
+  `--load-images` fails; automatic loading can continue without the cache.
 
 If a script is interrupted, a leftover `upgraded-pinned-` tag names the checked
 image and is safe to remove. Loading also removes the

@@ -655,8 +655,6 @@ installer_dotenv_value() {
 
 # The curl installer and its generated helper must work without a checkout
 # or host Python. Inspect local images, not a running app or its volumes.
-# Sets installer_compose, naming the Compose files every other command uses,
-# and installer_images, Compose's canonical "service image" pairs.
 # Like Compose, sets the caller's files and separator from COMPOSE_FILE and
 # COMPOSE_PATH_SEPARATOR (default :) in the environment, else the project .env.
 installer_compose_setting() {
@@ -673,22 +671,29 @@ installer_compose_setting() {
     [[ -n "$separator" ]] || separator=:
 }
 
-resolve_installer_services() {
-    local files separator file config
-    installer_compose=("$@")
+# During generation only, substitute a staged copy for the managed first
+# file. Keep all relative override paths rooted in the installation directory.
+installer_compose_files() {
+    local files separator file staged=${1:-}
+    installer_files=()
     # Like Compose: the COMPOSE_FILE list, otherwise the first default file
     # and the first default override.
     installer_compose_setting
     if [[ -n "$files" ]]; then
-        while [[ "$files" == *"$separator"* ]]; do
-            installer_compose+=(-f "${files%%"$separator"*}")
+        while :; do
+            file=${files%%"$separator"*}
+            if [[ -z "$file" || "$file" == - ]]; then
+                printf 'COMPOSE_FILE must name a file at every position.\n' >&2
+                return 1
+            fi
+            installer_files+=(-f "$file")
+            [[ "$files" == *"$separator"* ]] || break
             files=${files#*"$separator"}
         done
-        installer_compose+=(-f "$files")
     else
         for file in compose.yaml compose.yml docker-compose.yml docker-compose.yaml ''; do
-            if [[ -f "$file" ]]; then
-                installer_compose+=(-f "$file")
+            if [[ -f "$file" || ( -n "$staged" && "$file" == docker-compose.yml ) ]]; then
+                installer_files+=(-f "$file")
                 break
             fi
         done
@@ -698,21 +703,33 @@ resolve_installer_services() {
         fi
         for file in compose.override.yml compose.override.yaml docker-compose.override.yml docker-compose.override.yaml; do
             if [[ -f "$file" ]]; then
-                installer_compose+=(-f "$file")
+                installer_files+=(-f "$file")
                 break
             fi
         done
     fi
+    if [[ -n "$staged" ]]; then installer_files[1]=$staged; fi
+}
+
+# Sets installer_compose, naming the Compose files every other command uses,
+# and installer_images, Compose's canonical "service image" pairs.
+resolve_installer_services() {
+    local config named
+    installer_compose_files || return 1
+    installer_compose=("$@" "${installer_files[@]}")
     # Pinned starts need the files named, so they must give the project
     # Compose selects itself; .env references Compose expands, for example,
     # are refused. Never print or save the interpolated config.
-    if ! config=$("$@" config < /dev/null) || [[ "$config" != "$("${installer_compose[@]}" config < /dev/null)" ]]; then
+    if ! config=$("$@" config < /dev/null) || ! named=$("${installer_compose[@]}" config < /dev/null) || [[ "$config" != "$named" ]]; then
         printf 'Cannot name the Compose files this project uses. Set COMPOSE_FILE to a literal list of files.\n' >&2
         return 1
     fi
-    # Use Compose's canonical service -> image mapping, not the unordered
-    # --images list.
-    installer_images=$(awk '
+    installer_images=$(installer_service_images <<< "$config")
+}
+
+# Use Compose's canonical service -> image mapping, not the unordered --images list.
+installer_service_images() {
+    awk '
         /^services:$/ { services = 1; next }
         /^[^ ]/ { services = 0 }
         services && /^  [^ ]/ {
@@ -722,7 +739,7 @@ resolve_installer_services() {
         }
         services && /^    image: / { print name, $2; images++ }
         END { if (!count || images != count) exit 1 }
-    ' <<< "$config")
+    '
 }
 
 # install.sh generates and migrates docker-compose.yml in this directory, so
@@ -971,7 +988,7 @@ if [[ "$DO_UPGRADE" == "true" ]]; then
     fi
     ensure_upgrade_loopback_binding "docker-compose.yml"
     ensure_upgrade_slicer_worker_key ".env" "docker-compose.yml"
-    run_with_spinner "Pulling latest images" $COMPOSE_CMD pull || die "Pull failed"
+    run_with_spinner "Pulling latest images" "${installer_compose[@]}" pull || die "Pull failed"
     check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; existing containers were not restarted."
     publish_installer_bind_configs . "$installer_bind_profile"
     info "Restarting containers..."
@@ -1319,14 +1336,15 @@ if [[ "$DB_ENGINE" == "postgres" ]]; then
 fi
 GENERATED_AT="$(date '+%Y-%m-%d %H:%M:%S')"
 ENV_TEMP_FILE="$(mktemp "$INSTALL_DIR/.env.tmp.XXXXXX")"
-chmod 600 "$ENV_TEMP_FILE"
-cleanup_generated_env() {
-    if [[ -n "${ENV_TEMP_FILE:-}" && -f "$ENV_TEMP_FILE" ]]; then
-        rm -f "$ENV_TEMP_FILE"
-    fi
+COMPOSE_TEMP_FILE=""
+cleanup_generated_files() {
+    rm -f "$ENV_TEMP_FILE"
+    if [[ -n "$COMPOSE_TEMP_FILE" ]]; then rm -f "$COMPOSE_TEMP_FILE"; fi
 }
-trap cleanup_generated_env EXIT
-trap 'cleanup_generated_env; exit 1' INT TERM HUP
+trap cleanup_generated_files EXIT
+trap 'exit 1' INT TERM HUP
+chmod 600 "$ENV_TEMP_FILE"
+COMPOSE_TEMP_FILE="$(mktemp "$INSTALL_DIR/.docker-compose.tmp.XXXXXX")"
 
 if [[ "$DB_ENGINE" == "postgres" ]]; then
     CONNSTR="${CONNSTR_PRESERVED:-Host=database;Port=5432;Database=printfarmer;Username=printfarmer;Password=${DB_PASSWORD}}"
@@ -1415,30 +1433,10 @@ PFARM__Platform__ModelFilesEnabled=false
 PFARM__Platform__ThumbnailGenerationEnabled=false
 PFARM__Platform__Architecture=${ARCH}
 ARMEOF
-
-    # For bare-metal (non-Docker) .NET deployments, write appsettings.Platform.json
-    cat > "$INSTALL_DIR/appsettings.Platform.json" <<'PLATFORMEOF'
-{
-  "Slicer": {
-    "Enabled": false
-  },
-  "Platform": {
-    "ModelFilesEnabled": false,
-    "ThumbnailGenerationEnabled": false,
-    "Architecture": "arm64"
-  }
-}
-PLATFORMEOF
-    dimtext "Created appsettings.Platform.json for bare-metal .NET deployments"
 fi
 
 # Record the Compose file selection checked before any change.
 [[ -z "$KEPT_SELECTION" ]] || printf '%s\n' "$KEPT_SELECTION" >> "$ENV_TEMP_FILE"
-mv "$ENV_TEMP_FILE" "$INSTALL_DIR/.env"
-ENV_TEMP_FILE=""
-trap - EXIT INT TERM HUP
-
-ok "Environment config"
 
 # A reinstall may use the same bind mounts as a running deployment.
 stage_installer_bind_configs() {
@@ -1578,7 +1576,7 @@ info "Generating docker-compose.yml..."
 
 if [[ "$DEPLOY_PROFILE" == "lite" ]]; then
     # ── LITE: single monolith container ──────────────────────────────────────
-    cat > "$INSTALL_DIR/docker-compose.yml" <<COMPOSEEOF
+    cat > "$COMPOSE_TEMP_FILE" <<COMPOSEEOF
 # PrintFarmer — generated $(date '+%Y-%m-%d %H:%M:%S')
 # Profile: lite | Database: sqlite | Single container
 # Docs: https://github.com/OlyForge3D/PrintFarmer
@@ -1767,7 +1765,7 @@ else
   printfarmer-grafana-data:'
     fi
 
-    cat > "$INSTALL_DIR/docker-compose.yml" <<COMPOSEEOF
+    cat > "$COMPOSE_TEMP_FILE" <<COMPOSEEOF
 # PrintFarmer — generated $(date '+%Y-%m-%d %H:%M:%S')
 # Profile: ${DEPLOY_PROFILE} | Database: ${DB_ENGINE} | Images: \${REGISTRY_HOST}/*:\${IMAGE_TAG}
 # Docs: https://github.com/OlyForge3D/PrintFarmer
@@ -1881,7 +1879,37 @@ COMPOSEEOF
 
 fi
 
+# Validate the candidate environment and base together with every selected
+# override before publishing any files, including on a dry run.
+if ! (
+    cd "$INSTALL_DIR" && installer_compose_files "$COMPOSE_TEMP_FILE" &&
+        $COMPOSE_CMD --env-file "$ENV_TEMP_FILE" "${installer_files[@]}" config < /dev/null |
+        installer_service_images > /dev/null
+); then
+    die "Cannot validate the generated Compose project. Check the selected overrides. No files were replaced."
+fi
+mv "$ENV_TEMP_FILE" "$INSTALL_DIR/.env"
+mv "$COMPOSE_TEMP_FILE" "$INSTALL_DIR/docker-compose.yml"
+trap - EXIT INT TERM HUP
+ok "Environment config"
 ok "docker-compose.yml"
+
+if [[ "$IS_ARM" == "true" ]]; then
+    # For bare-metal (non-Docker) .NET deployments, write appsettings.Platform.json
+    cat > "$INSTALL_DIR/appsettings.Platform.json" <<'PLATFORMEOF'
+{
+  "Slicer": {
+    "Enabled": false
+  },
+  "Platform": {
+    "ModelFilesEnabled": false,
+    "ThumbnailGenerationEnabled": false,
+    "Architecture": "arm64"
+  }
+}
+PLATFORMEOF
+    dimtext "Created appsettings.Platform.json for bare-metal .NET deployments"
+fi
 stage_installer_bind_configs
 
 # ─── Write management helper script ─────────────────────────────────────────
@@ -1894,6 +1922,8 @@ cd "\$(dirname "\$0")"
 CMD="${COMPOSE_CMD}"
 $(declare -f installer_dotenv_value)
 $(declare -f installer_compose_setting)
+$(declare -f installer_compose_files)
+$(declare -f installer_service_images)
 $(declare -f resolve_installer_services)
 $(declare -f installer_dotnet_service)
 $(declare -f check_installer_dotnet_image)
@@ -1920,7 +1950,7 @@ case "\${1:-help}" in
     stop)    \$CMD down ;;
     start)   start_checked ;;
     restart) restart_checked ;;
-    update)  \$CMD pull && start_checked --remove-orphans ;;
+    update)  resolve_installer_services \$CMD && "\${installer_compose[@]}" pull && start_checked --remove-orphans ;;
     backup)
         echo "Backing up data volumes..."
         ts=\$(date +%Y%m%d_%H%M%S)
@@ -1989,9 +2019,11 @@ fi
 if [[ "$START" == "true" ]]; then
     cd "$INSTALL_DIR"
     # Generation keeps the base checked above; recheck before pulling anyway.
-    require_installer_base || die "Containers were not started."
+    if ! require_installer_base || ! resolve_installer_services $COMPOSE_CMD; then
+        die "Containers were not started."
+    fi
 
-    run_with_spinner "Pulling container images (first run takes 2-5 min)" $COMPOSE_CMD pull \
+    run_with_spinner "Pulling container images (first run takes 2-5 min)" "${installer_compose[@]}" pull \
         || die "Failed to pull images. Check your internet connection and try again."
 
     check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; containers were not started."
