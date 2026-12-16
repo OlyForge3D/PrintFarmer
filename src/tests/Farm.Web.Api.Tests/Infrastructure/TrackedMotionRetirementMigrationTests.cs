@@ -110,6 +110,8 @@ public sealed class TrackedMotionRetirementMigrationTests
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "BackendSenderSettledAtUtc" TEXT NULL;""");
         _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "PrinterEndpointHashAtClaim" TEXT NULL;""");
+        _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "Printers" ADD COLUMN "ShowExternalSpool" INTEGER NOT NULL DEFAULT 0;""");
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "PrintJobs" ADD COLUMN "RequiresOperatorReview" INTEGER NOT NULL DEFAULT 0;""");
@@ -117,6 +119,8 @@ public sealed class TrackedMotionRetirementMigrationTests
         seedContext.ChangeTracker.Clear();
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "BackendSenderSettledAtUtc";""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "PrinterEndpointHashAtClaim";""");
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "Printers" DROP COLUMN "ShowExternalSpool";""");
         _ = await context.Database.ExecuteSqlRawAsync(
