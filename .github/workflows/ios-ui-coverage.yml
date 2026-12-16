@@ -1,4 +1,5 @@
-# Disposable evidence branch only. Never merge.
+# Disposable evidence branch only. Never merge. Attempt 1 excludes reruns, not a
+# separate dispatch: the coordinator must authorize one SHA and one submission.
 name: Job return paired iPhone preview
 run-name: Job return before and after (not CI or catalog acceptance)
 
@@ -125,6 +126,23 @@ jobs:
               "attempt": env["GITHUB_RUN_ATTEMPT"],
           }, indent=2) + "\n")
 
+          # Same package graph as the hosted Heat preview, locked on both fresh runners.
+          packages = [
+              ("evgenyneu/keychain-swift.git", "24.0.0", "5e1b02b6a9dac2a759a1d5dbc175c86bd192a608"),
+              ("pointfreeco/swift-custom-dump", "1.7.3", "4fb9e7cbb4b8f5a7354005db39447f570d6b3e19"),
+              ("pointfreeco/swift-snapshot-testing.git", "1.19.7", "1488390b0735e726564b948bf08b384398bdab5c"),
+              ("swiftlang/swift-syntax", "604.0.0", "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf"),
+              ("pointfreeco/xctest-dynamic-overlay", "1.13.1", "d9308ad679143c26a30dec52daefe82f54af2b82"),
+          ]
+          pins = [{"identity": Path(repo).stem, "kind": "remoteSourceControl",
+                   "location": "https://github.com/" + repo, "state": {"revision": revision, "version": version}}
+                  for repo, version, revision in packages]
+          lock = Path("mobile/PrintFarmer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+          lock.parent.mkdir(parents=True, exist_ok=True)
+          with lock.open("x") as f:
+              json.dump({"version": 2, "pins": pins}, f, indent=2)
+          (out / "Package.resolved").write_bytes(lock.read_bytes())
+
       - name: Prepare one fresh pinned hosted iPhone 15
         timeout-minutes: 30
         run: |
@@ -162,9 +180,29 @@ jobs:
           trap 'echo "$?" > "$out/build.exit"' EXIT
           xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan PrintFarmer \
             -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -onlyUsePackageVersionsFromResolvedFile \
             -destination-timeout 90 -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
             -resultBundlePath "$out/Build.xcresult" build-for-testing > "$out/build.log" 2>&1
+
+      - name: Require the five reviewed package checkouts before launch
+        timeout-minutes: 1
+        shell: python3 {0}
+        run: |
+          import json
+          from pathlib import Path
+          import subprocess
+
+          out = Path("evidence")
+          expected = {pin["identity"]: pin["state"]["revision"]
+                      for pin in json.loads((out / "Package.resolved").read_bytes())["pins"]}
+          actual = {
+              path.name: subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+              for path in Path("mobile/build/SourcePackages/checkouts").iterdir() if path.is_dir()
+          }
+          (out / "package-revisions.json").write_text(json.dumps(actual, indent=2) + "\n")
+          if actual != expected:
+              raise SystemExit("Unexpected Swift package graph")
 
       - name: Boot once without the shared helper's retry
         timeout-minutes: 4
@@ -173,7 +211,8 @@ jobs:
           trap 'echo "$?" > evidence/boot.exit' EXIT
           exec > evidence/boot.log 2>&1
           test "$SIMULATOR_UDID" = "$(cat evidence/udid.txt)"
-          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+          xcrun simctl boot "$SIMULATOR_UDID"
+          xcrun simctl bootstatus "$SIMULATOR_UDID"
           xcrun simctl status_bar "$SIMULATOR_UDID" override \
             --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --batteryState charged --batteryLevel 100
@@ -198,6 +237,7 @@ jobs:
           python3 scripts/run-tests.py --invocation-timeout 540 -- test-without-building \
             -project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan PrintFarmer \
             -testLanguage en -testRegion US -configuration Debug \
+            -onlyUsePackageVersionsFromResolvedFile \
             -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -destination-timeout 90 \
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             -parallel-testing-enabled NO -disable-concurrent-destination-testing \
