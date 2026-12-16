@@ -7,6 +7,7 @@ using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.StorageManagement;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Cameras;
@@ -123,7 +124,14 @@ public class CameraService : ICameraService
 
     private async Task<Camera?> FindForWriteAsync(Guid id, CancellationToken ct)
     {
-        // The controller's access check can have tracked this camera before a competing save.
+        // The controller's access check can have tracked this camera and its printer links before a
+        // competing save. Reloading a link whose row was deleted detaches it and fixes up navigations.
+        foreach (EntityEntry<CameraPrinter> link in _db.ChangeTracker.Entries<CameraPrinter>()
+            .Where(e => e.Entity.CameraId == id).ToList())
+        {
+            await link.ReloadAsync(ct);
+        }
+
         if (_db.Cameras.Local.FindEntry(id) is { } tracked)
         {
             await tracked.ReloadAsync(ct);
@@ -318,7 +326,15 @@ public class CameraService : ICameraService
 
             // Forms round-trip scalar fields even on a rename. Don't replay unchanged values
             // over a competing edit when refreshing the source used for relay rollback.
-            Camera? loaded = (Camera?)_db.Cameras.Local.FindEntry(id)?.OriginalValues.ToObject();
+            EntityEntry<Camera>? shown = _db.Cameras.Local.FindEntry(id);
+            Camera? loaded = (Camera?)shown?.OriginalValues.ToObject();
+            List<Guid>? shownPrinterIds = shown?.Collection(c => c.PrinterLinks).IsLoaded == true
+                ? shown.Entity.OrderedPrinterLinks()
+                    .Select(l => l.PrinterId)
+                    .Where(p => !preservedPrinterIds.Contains(p))
+                    .ToList()
+                : null;
+            Guid? shownPrimaryId = shownPrinterIds is { Count: > 0 } ? shownPrinterIds[0] : null;
             Camera? camera = await FindForWriteAsync(id, ct);
             if (camera == null)
             {
@@ -337,7 +353,7 @@ public class CameraService : ICameraService
 
             if (editingEndpoints && string.IsNullOrWhiteSpace(stream) && string.IsNullOrWhiteSpace(snapshot))
             {
-                throw new CameraRelayException("Provide a stream URL or an independent snapshot URL.");
+                throw new CameraSourceRequiredException();
             }
 
             // Check for duplicate name if name is being changed
@@ -388,20 +404,32 @@ public class CameraService : ICameraService
 
             Guid? previousEffectiveLocationId = camera.GetEffectiveLocationId();
             List<Guid> printersBefore = camera.PrinterLinks.Select(l => l.PrinterId).ToList();
+
+            // Only apply the caller's changes. Neither DTO shape may restore a removed link
+            // or drop a printer added since the access check.
+            HashSet<Guid> removed = shownPrinterIds is null ? [] : [.. shownPrinterIds.Except(printersBefore)];
+            IReadOnlyCollection<Guid> preserved = shownPrinterIds is null
+                ? preservedPrinterIds
+                : [.. printersBefore.Except(shownPrinterIds)];
             if (dto.PrinterIds is not null)
             {
-                await ApplyPrinterLinksAsync(camera, dto.PrinterIds, dto.IsPrimary == true, preservedPrinterIds, ct);
+                if (dto.IsPrimary == true || shownPrinterIds is null || !dto.PrinterIds.SequenceEqual(shownPrinterIds))
+                {
+                    List<Guid> requested = dto.PrinterIds.Where(p => !removed.Contains(p)).ToList();
+                    await ApplyPrinterLinksAsync(camera, requested, dto.IsPrimary == true, preserved, ct);
+                }
             }
-            else if (dto.PrinterId.HasValue && dto.PrinterId != camera.GetPrimaryPrinterId())
+            else if (dto.PrinterId is Guid printerId && printerId != shownPrimaryId
+                && printerId != camera.GetPrimaryPrinterId() && !removed.Contains(printerId))
             {
-                Printer? printer = await _printersService.FindByIdAsync(dto.PrinterId.Value, ct);
+                Printer? printer = await _printersService.FindByIdAsync(printerId, ct);
                 if (printer == null)
                 {
-                    throw new InvalidOperationException($"Printer with ID '{dto.PrinterId.Value}' not found");
+                    throw new InvalidOperationException($"Printer with ID '{printerId}' not found");
                 }
 
                 // Legacy single-printer reassignment: replace all existing (visible) links with the new printer.
-                await ApplyPrinterLinksAsync(camera, [printer.Id], dto.IsPrimary == true, preservedPrinterIds, ct);
+                await ApplyPrinterLinksAsync(camera, [printer.Id], dto.IsPrimary == true, preserved, ct);
             }
 
             Guid? locationId = dto.LocationId == loaded?.LocationId ? null : dto.LocationId;
@@ -664,7 +692,7 @@ public class CameraService : ICameraService
     public async Task<CameraDto?> LinkToPrinterAsync(Guid cameraId, Guid printerId, bool? isPrimary, CancellationToken ct)
     {
         using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(cameraId, ct);
-        Camera? camera = await FindByIdAsync(cameraId, ct);
+        Camera? camera = await FindForWriteAsync(cameraId, ct);
         if (camera is null)
         {
             return null;
@@ -711,7 +739,7 @@ public class CameraService : ICameraService
     public async Task<CameraPrinterRemovalResult> UnlinkFromPrinterAsync(Guid cameraId, Guid printerId, CancellationToken ct)
     {
         using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(cameraId, ct);
-        Camera? camera = await FindByIdAsync(cameraId, ct);
+        Camera? camera = await FindForWriteAsync(cameraId, ct);
         if (camera is null)
         {
             return CameraPrinterRemovalResult.CameraNotFound;
@@ -732,7 +760,7 @@ public class CameraService : ICameraService
     public async Task<CameraPrinterRemovalResult> RemoveFromPrinterAsync(Guid printerId, Guid cameraId, CancellationToken ct)
     {
         using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(cameraId, ct);
-        Camera? camera = await FindByIdAsync(cameraId, ct);
+        Camera? camera = await FindForWriteAsync(cameraId, ct);
         if (camera is null)
         {
             return CameraPrinterRemovalResult.CameraNotFound;

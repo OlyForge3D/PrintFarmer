@@ -6932,17 +6932,17 @@ public class PrintersService(
             _unitOfWork.Cameras.Add(camera);
         }
 
+        // Only a different configured host overrides an operator disable, not a repair of /live/,
+        // even when the camera editor already moved the stream to that host.
+        if (existing is not null && !camera.IsEnabled && !IsSameBuddyHost(previousHost, previousStream, trimmedIp))
+        {
+            camera.IsEnabled = true;
+        }
+
         bool changed = previousStream != rtspUrl;
         if (changed)
         {
             camera.StreamUrl = rtspUrl;
-
-            // Only a different host overrides an operator disable, not a repair of /live/.
-            if (!camera.IsEnabled && !IsSameBuddyHost(previousHost, previousStream, trimmedIp))
-            {
-                camera.IsEnabled = true;
-            }
-
             camera.HealthStatus = CameraHealthStatus.Unknown;
             camera.ConsecutiveFailures = 0;
             camera.HealthMessage = null;

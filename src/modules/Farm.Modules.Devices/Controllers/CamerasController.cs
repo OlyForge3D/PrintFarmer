@@ -523,6 +523,10 @@ public class CamerasController(
         {
             return StreamRelayProblem(ex);
         }
+        catch (CameraSourceRequiredException ex)
+        {
+            return SourceRequiredProblem(ex);
+        }
         catch (InvalidOperationException ex)
         {
             if (ex.Message.Contains("already exists"))
@@ -889,6 +893,17 @@ public class CamerasController(
     {
         ModelState.AddModelError(nameof(CreateCameraDto.StreamUrl), ex.Message);
         return ValidationProblem(ModelState);
+    }
+
+    /// <summary>Either URL field can supply the missing source, so the problem names both and carries a stable code.</summary>
+    private ActionResult SourceRequiredProblem(CameraSourceRequiredException ex)
+    {
+        ModelState.AddModelError(nameof(UpdateCameraDto.StreamUrl), ex.Message);
+        ModelState.AddModelError(nameof(UpdateCameraDto.SnapshotUrl), ex.Message);
+        return ValidationProblem(
+            type: "https://printfarmer.dev/problems/camera_source_required",
+            modelStateDictionary: ModelState,
+            extensions: new Dictionary<string, object?> { ["code"] = "camera_source_required" });
     }
 
     private ObjectResult CameraProblem(

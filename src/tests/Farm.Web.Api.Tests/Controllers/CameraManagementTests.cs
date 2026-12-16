@@ -742,8 +742,45 @@ public class CameraManagementTests : IClassFixture<CustomWebApplicationFactory>,
             new { streamUrl = $"/api/cameras/{camera.Id:D}/stream" });
 
         _ = response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        _ = IsAbsentOrNull(problem.RootElement, "code").Should().BeTrue(because: "an invalid stream URL is not a missing source");
         using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
         Camera? stored = await scope.ServiceProvider.GetRequiredService<ICameraService>().FindByIdAsync(camera.Id, CancellationToken.None);
         _ = stored!.StreamUrl.Should().Be("http://camera.internal/live.mjpg");
+    }
+
+    [Fact]
+    public async Task UpdateCamera_ClearingRtspWhoseOnlySnapshotIsItsRelayFrame_ReportsMissingSourceOnBothUrlFields()
+    {
+        Guid cameraId = Guid.NewGuid();
+        string frame = $"http://go2rtc:1984/api/frame.jpeg?src={cameraId}";
+        using (AsyncServiceScope seed = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext context = seed.ServiceProvider.GetRequiredService<AppDbContext>();
+            context.Cameras.Add(new Camera
+            {
+                Id = cameraId,
+                Name = "relay-only-snapshot",
+                StreamUrl = "rtsp://camera.internal:554/live",
+                SnapshotUrl = frame,
+                IsEnabled = true,
+                Source = CameraSource.Standalone
+            });
+            await context.SaveChangesAsync();
+        }
+
+        // The editor shows the stored frame URL and omits it when unchanged.
+        HttpResponseMessage response = await _client!.PutAsJsonAsync(
+            $"/api/cameras/{cameraId:D}",
+            new { name = "relay-only-snapshot", streamUrl = "" });
+
+        _ = response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        _ = problem.RootElement.GetProperty("code").GetString().Should().Be("camera_source_required");
+        JsonElement errors = problem.RootElement.GetProperty("errors");
+        _ = errors.EnumerateObject().Select(e => e.Name).Should().BeEquivalentTo(["StreamUrl", "SnapshotUrl"]);
+        using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        Camera? stored = await scope.ServiceProvider.GetRequiredService<ICameraService>().FindByIdAsync(cameraId, CancellationToken.None);
+        _ = (stored!.StreamUrl, stored.SnapshotUrl).Should().Be(("rtsp://camera.internal:554/live", frame));
     }
 }

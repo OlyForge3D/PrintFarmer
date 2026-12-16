@@ -535,6 +535,42 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
         }
     }
 
+    [Theory]
+    [InlineData("old.example", "new.example", "rtsp://new.example:554/live", true)]
+    [InlineData("old.example", "new.example", "rtsp://new.example:554/live/", true)]
+    [InlineData("old.example", "old.example", "rtsp://new.example:554/live", false)]
+    public async Task UpdatePrinter_DisabledBuddy_ReEnablesOnlyWhenTheConfiguredHostChanges(
+        string previousHost, string host, string original, bool reEnabled)
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid cameraId = Guid.NewGuid();
+        _factory.Relay.Available = true;
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.Cameras.Add(new Camera
+        {
+            Id = cameraId,
+            Name = "Disabled Buddy",
+            Source = CameraSource.PrusaLink,
+            IsEnabled = false,
+            // The camera editor can move the stream without changing the printer's Buddy host.
+            StreamUrl = original,
+            PrinterLinks = { new CameraPrinter { PrinterId = printerId, IsPrimary = true } },
+        });
+        (await db.Printers.FindAsync(printerId))!.BuddyCameraIp = previousHost;
+        await db.SaveChangesAsync();
+
+        using HttpResponseMessage edit = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: host));
+        edit.EnsureSuccessStatusCode();
+
+        Camera saved = await db.Cameras.AsNoTracking().SingleAsync(c => c.PrinterLinks.Any(l => l.PrinterId == printerId));
+        saved.Id.Should().Be(cameraId);
+        saved.StreamUrl.Should().Be($"rtsp://{host}:554/live");
+        using HttpResponseMessage metadata = await _client!.GetAsync($"/api/printers/{printerId}/camera/url");
+        (saved.IsEnabled, metadata.StatusCode).Should().Be(
+            (reEnabled, reEnabled ? HttpStatusCode.OK : HttpStatusCode.NotFound));
+    }
+
     [Fact]
     public async Task UpdatePrinter_BuddyCameraIp_WhenHostChangesWithoutRelay_DropsTheRelaySnapshotOfTheOldHost()
     {

@@ -18,7 +18,8 @@ Setting a printer's **Buddy camera IP** creates (or updates) a camera whose stre
 IPv6 hosts are bracketed. Saving the printer again rewrites a stale `/live/` URL.
 Repairing the path or retrying the same host keeps a disabled camera
 out of previews and snapshot capture. Assigning a different host
-re-enables the camera.
+re-enables the camera, even if the camera editor already moved its
+stream to that host.
 
 Each printer save that includes the Buddy host registers the stream again,
 even if the host hasn't changed. A disabled or unreachable relay doesn't
@@ -43,8 +44,12 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   is best effort: it does not resolve DNS names.
 - A generated frame URL depends on its RTSP stream. To clear the stream,
   keep or supply an independent snapshot URL, or replace the stream.
-  Otherwise the edit is rejected before the relay changes.
+  Otherwise the edit is rejected before the relay changes, with error code
+  `camera_source_required` on both the Stream URL and Snapshot URL fields.
 - The API serializes edits to the same camera within one server process.
+  Each edit re-reads the camera and its printer links. While an update
+  waits to save, changes to printer links made by other requests are
+  preserved, including when the update echoes the old `printerId`.
   If saving fails after a registration attempt, even when the relay's
   response was lost, PrintFarmer tries to restore the previous source
   before the next edit and logs unconfirmed rollbacks.
