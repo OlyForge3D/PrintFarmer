@@ -21,7 +21,7 @@ internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRev
             .Select(p => new ControlPrinterSnapshot(p.Name, p.ConfigurationRevision, Fingerprint(p.Backend, p.BackendPort, p.ServerUrl), p.Revision))
             .SingleOrDefaultAsync(ct);
 
-    private static string Fingerprint(int backend, int port, string url) =>
+    internal static string Fingerprint(int backend, int port, string url) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{backend}:{port}:{url}"))));
 
     internal bool Matches(ControlPrinterSnapshot? current) =>
@@ -31,7 +31,6 @@ internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRev
         ConfigurationRevision == attempt.PrinterConfigRevision && EndpointHash == attempt.PrinterEndpointHashAtClaim;
 
     internal static async Task<bool> MatchesClaimAsync(AppDbContext db, QueueDispatchAttempt attempt, CancellationToken ct) =>
-        attempt.StartPathKind != "ExternalControlOwnership" ||
         (await ReadAsync(db, attempt.PrinterId, ct))?.MatchesClaim(attempt) == true;
 }
 

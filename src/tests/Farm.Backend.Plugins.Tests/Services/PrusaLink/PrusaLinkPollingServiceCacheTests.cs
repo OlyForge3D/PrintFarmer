@@ -136,13 +136,14 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         return state;
     }
 
-    private async Task RunOneTickAsync(Guid printerId, PrusaCompositeStatus status)
+    private async Task RunOneTickAsync(Guid printerId, PrusaCompositeStatus status, Action? beforeReply = null)
     {
         using CancellationTokenSource cts = new();
         _prusaLinkClient
             .Setup(c => c.GetCompositeStatusAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
+                beforeReply?.Invoke();
                 cts.Cancel();
                 return Task.FromResult(status);
             });
@@ -187,6 +188,36 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
                     o.IsCancellation == cancellation && !o.IsHistoryJobId), It.IsAny<CancellationToken>()), Times.Once);
         }
 
+        _completion.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("between")]
+    [InlineData("during-paused")]
+    [InlineData("during-error")]
+    [InlineData("refresh")]
+    public async Task PollPrinterAsync_EndpointChanges_DoesNotPairPausedAndFailureAcrossPrinters(string scenario)
+    {
+        Guid id = Guid.NewGuid();
+        var original = new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", Backend = (int)PrinterBackend.PrusaLink };
+        var replacement = new Printer { Id = id, Name = "B", ServerUrl = "http://b.invalid", Backend = (int)PrinterBackend.PrusaLink };
+        SeedCachedPrinter(id, original);
+        _printersRepository.Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(replacement);
+        void Invalidate() => _onPrinterInvalidated.Invoke(_service, [id]);
+
+        await RunOneTickAsync(id, IdleStatus() with { State = "PAUSED", JobName = "original.gcode" },
+            scenario == "during-paused" ? Invalidate : null);
+        if (scenario == "between")
+        {
+            Invalidate();
+        }
+        else if (scenario == "refresh")
+        {
+            _tryPublishCachedPrinter.Invoke(_service, [id, replacement, GetInvalidationGeneration(id), GetOrCreateEmptyState(id), null]);
+        }
+
+        await RunOneTickAsync(id, IdleStatus() with { State = "ERROR" }, scenario == "during-error" ? Invalidate : null);
         _completion.VerifyNoOtherCalls();
     }
 

@@ -62,7 +62,7 @@ public sealed class BackendControlCommandConsumerService(
         var receipts = await (
             from attempt in db.QueueDispatchAttempts.AsNoTracking()
             join receipt in db.QueueDispatchOutbox on attempt.Id equals receipt.AttemptId
-            where attempt.PrinterId == printerId && !string.IsNullOrWhiteSpace(attempt.BackendJobId)
+            where attempt.PrinterId == printerId
             where receipt.EventType == ObservationEventType && receipt.PrinterId == printerId
                 && receipt.AggregateId == attempt.PrintJobId
             where receipt.Status == QueueOutboxEventStatus.Processing ||
@@ -73,7 +73,7 @@ public sealed class BackendControlCommandConsumerService(
             {
                 Attempt = attempt,
                 receipt.PayloadJson,
-                Competing = db.PrintJobs.Any(j => j.SourcePrinterId == printerId &&
+                Competing = attempt.BackendJobId != null && db.PrintJobs.Any(j => j.SourcePrinterId == printerId &&
                     j.ExternalJobId == attempt.BackendJobId && j.Id != attempt.PrintJobId),
             }).ToListAsync(ct);
         foreach (var receipt in receipts.Where(r => ReadAbort(r.PayloadJson, r.Attempt) is not null))
@@ -148,6 +148,9 @@ public sealed class BackendControlCommandConsumerService(
         var observations = await LoadObservationsAsync(db, attempt, forCallback: false, ct);
         return observations.FirstOrDefault(o => ReadAbort(o.PayloadJson, attempt) is not null);
     }
+
+    internal static bool CanSupplyTerminalIntent(QueueDispatchOutbox command) =>
+        command.FailureCode is not ("abort_in_flight" or "abort_rejected_cancelled");
 
     internal static async Task<bool> HasLiveAbortAsync(
         AppDbContext db, QueueDispatchAttempt attempt, DateTime now, CancellationToken ct)
@@ -1096,7 +1099,7 @@ public sealed class BackendControlCommandConsumerService(
 
                 if (attempt is not null)
                 {
-                    if (operatorAbort && attempt.StartPathKind == "ExternalControlOwnership")
+                    if (operatorAbort)
                     {
                         probeEndpoint = await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct);
                         if (probeEndpoint?.MatchesClaim(attempt) != true)

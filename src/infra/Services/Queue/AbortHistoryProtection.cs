@@ -6,10 +6,18 @@ namespace Farm.Infrastructure.Services.Queue;
 public sealed class AbortHistoryProtection
 {
     private readonly Dictionary<string, List<(long Min, long Max)>> _applied = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (Guid? Owner, bool Competing, long Claim)> _pending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (bool Competing, long Claim)> _pending = new(StringComparer.Ordinal);
+    private Guid? _pendingOwner;
 
-    internal void ProtectPending(QueueDispatchAttempt attempt, bool competing) =>
-        _pending[attempt.BackendJobId!] = (attempt.PrintJobId, competing, UnixSecond(attempt.ClaimedAtUtc));
+    internal void ProtectPending(QueueDispatchAttempt attempt, bool competing)
+    {
+        // Even without a UID, the importer's file/time match can target the active Starting job.
+        _pendingOwner = attempt.PrintJobId;
+        if (!string.IsNullOrWhiteSpace(attempt.BackendJobId))
+        {
+            _pending[attempt.BackendJobId] = (competing, UnixSecond(attempt.ClaimedAtUtc));
+        }
+    }
 
     internal void ProtectApplied(string id, long min, long max)
     {
@@ -32,7 +40,7 @@ public sealed class AbortHistoryProtection
             (startSecond == 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max)));
 
     internal bool Protects(PrintJob staged) =>
-        _pending.Values.Any(p => p.Owner == staged.Id) ||
+        _pendingOwner == staged.Id ||
         Protects(staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch));
 
     internal static long UnixSecond(DateTime utc) =>

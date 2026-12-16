@@ -697,7 +697,10 @@ While Abort delivery is pending, the Start reconciler defers cancellation
 and absence for the same attempt, not a proven completion or failure.
 It checks the receipt under the printer lock after the provider probe.
 An abandoned registration stops deferring after five minutes and is not
-evidence of delivery. Once an uncertain Start sender has settled, the Start reconciler also
+evidence of delivery. Known Start rejection ignores unconfirmed and
+rejected registrations. While the provider UID is unknown, file/time
+matching by history import cannot overwrite the pending owner.
+Once an uncertain Start sender has settled, the Start reconciler also
 honors direct Abort on proven cancellation. The provider must return the
 claimed UID or, if none was known, a unique matching history entry with
 a UID that started more than 30 seconds after claim. A mismatched detail
@@ -708,15 +711,16 @@ management service no longer exposes those enqueue methods. Unleased active
 jobs can receive synthetic ownership after delivery. An overlapping Abort
 can follow that ownership only when the synthetic claim captured the same
 job revision, printer configuration, backend endpoint and print identity
-as the original snapshot. Read the job and owner together. A synthetic
-claim stores an endpoint fingerprint, not the URL. A replacement attempt
+as the original snapshot. Read the job and owner together. Dispatched
+and synthetic job claims store an endpoint fingerprint, not the URL. A replacement attempt
 is not eligible. A fresh operator action may pin an already-owned
 pre-upgrade attempt to the endpoint verified for that request. Recovery
-alone never pins an endpoint; a missing or changed synthetic endpoint
+alone never pins an endpoint; a missing or changed Abort endpoint
 requires manual review. Endpoint continuity before upgrade is unknown.
 Direct Abort settlement and recovery discard evidence if the printer row
-revision changes during delivery or the synthetic provider probe, even
-when a temporary URL or port edit was reverted.
+revision changes during delivery or the Abort provider probe, even
+when a temporary URL or port edit was reverted. An unrelated printer
+edit can also prevent automatic attribution.
 If an orphan check
 already completed the job, uncertain delivery cannot reclaim it.
 
@@ -760,7 +764,8 @@ and new operator controls remain available.
 Idle notifications (`standby`, `idle`, `ready`, `operational`, regardless
 of case) cannot credit a copy while Abort is unresolved. Moonraker and PrusaLink can
 report failure or cancellation from paused, but paused to idle is not
-completion. After provider and filament I/O, terminal writers check the
+completion. PrusaLink discards invalidated poll results and does not
+pair transitions across endpoint changes. After provider and filament I/O, terminal writers check the
 original job and attempt against fresh ownership before releasing a lease.
 Cancellation fallback checks for another live Abort in the same transaction,
 transferring the observation instead of failing that peer's print.

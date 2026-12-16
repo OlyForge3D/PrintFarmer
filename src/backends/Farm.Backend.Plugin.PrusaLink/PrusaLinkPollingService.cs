@@ -88,6 +88,8 @@ public sealed class PrusaLinkPollingService(
 
         public string? LastKnownJobName { get; set; }
 
+        public (string Url, int Port)? LastPollEndpoint { get; set; }
+
         public bool LastKnownIsOnline { get; set; }
 
         public DateTime LastPollTime { get; set; }
@@ -322,10 +324,10 @@ public sealed class PrusaLinkPollingService(
                 // every tick (issue #1763). Fall back to a fresh read only on a cache miss,
                 // which happens once right after invalidation or if this loop somehow started
                 // before the cache was ever populated.
+                long capturedGeneration = _invalidationGenerations.GetOrAdd(printerId, 0L);
                 Printer? printer = state.CachedPrinter;
                 if (printer is null)
                 {
-                    long capturedGeneration = _invalidationGenerations.GetOrAdd(printerId, 0L);
                     printer = await GetPrinterAsync(printerId, ct);
 
                     // Only cache the result if no invalidation raced this fetch; otherwise leave
@@ -359,10 +361,16 @@ public sealed class PrusaLinkPollingService(
                     long? originWatermark = await OriginWatermark
                         .CaptureAsync(watermarkReader, _logger, "PrusaLink status", ct)
                         .ConfigureAwait(false);
+                    var endpoint = (printer.ServerUrl, printer.BackendPort);
                     PrusaCompositeStatus status = await prusaLinkClient.GetCompositeStatusAsync(
                         printer.ServerUrl,
                         printer.Credential,
                         ct);
+
+                    if (!IsCurrentPoll(printerId, state, capturedGeneration, endpoint))
+                    {
+                        continue;
+                    }
 
                     _logger.LogDebug("PrusaLink {PrinterId}: Got status - Online={StatusIsOnline}, State={StatusState}, Progress={StatusProgress}, JobName={StatusJobName}", printerId, status.IsOnline, status.State, status.Progress, status.JobName);
 
@@ -379,12 +387,13 @@ public sealed class PrusaLinkPollingService(
                         || state.LastKnownJobName != status.JobName;
 
                     // Check for state transition from printing to idle/finished for job completion sync
-                    string? previousState = state.LastKnownState;
+                    string? previousState = state.LastPollEndpoint == endpoint ? state.LastKnownState : null;
                     string? previousJobName = state.LastKnownJobName;
                     bool stateChanged = status.State != previousState;
 
                     // Update state tracking (including PreviousState for transition detection)
                     state.PreviousState = previousState;
+                    state.LastPollEndpoint = endpoint;
                     state.LastKnownIsOnline = status.IsOnline;
                     state.LastKnownState = status.State;
                     state.LastKnownProgress = status.Progress;
@@ -398,7 +407,7 @@ public sealed class PrusaLinkPollingService(
                     }
 
                     // Check for print completion/failure transitions
-                    if (stateChanged && previousState != null)
+                    if (stateChanged && previousState != null && IsCurrentPoll(printerId, state, capturedGeneration, endpoint))
                     {
                         await CheckAndSyncJobCompletionAsync(
                             printerId,
@@ -562,6 +571,16 @@ public sealed class PrusaLinkPollingService(
                 _logger.LogError(ex, "Unexpected error polling PrusaLink printer {PrinterId}", printerId);
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
             }
+        }
+    }
+
+    private bool IsCurrentPoll(Guid printerId, PrinterPollingState state, long generation, (string Url, int Port) endpoint)
+    {
+        lock (_cacheGates.GetOrAdd(printerId, static _ => new object()))
+        {
+            return _invalidationGenerations[printerId] == generation &&
+                state.CachedPrinter is { Backend: (int)PrinterBackend.PrusaLink } current &&
+                (current.ServerUrl, current.BackendPort) == endpoint;
         }
     }
 

@@ -979,7 +979,7 @@ public sealed class QueueReconciliationService(
         FinalizedBackendControlIntent? intent = null;
         foreach (QueueDispatchOutbox command in commands)
         {
-            if (intent is null && command.FailureCode is not ("abort_rejected_cancelled" or "abort_in_flight"))
+            if (intent is null && BackendControlCommandConsumerService.CanSupplyTerminalIntent(command))
             {
                 try
                 {

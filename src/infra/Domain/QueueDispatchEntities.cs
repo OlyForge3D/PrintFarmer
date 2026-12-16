@@ -211,7 +211,7 @@ public sealed class QueueDispatchAttempt : IRevisionedEntity
     /// <summary>Printer configuration revision current at claim time.</summary>
     public long PrinterConfigRevision { get; set; }
 
-    /// <summary>Endpoint fingerprint for synthetic ownership; never persist the printer URL on an attempt.</summary>
+    /// <summary>Endpoint fingerprint for Abort attribution; never persist the printer URL on an attempt.</summary>
     [MaxLength(64)]
     public string? PrinterEndpointHashAtClaim { get; set; }
 

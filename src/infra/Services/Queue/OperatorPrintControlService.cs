@@ -396,11 +396,6 @@ public sealed class OperatorPrintControlService(
 
     private static bool BindAbortEndpoint(QueueDispatchAttempt attempt, Target target, ControlPrinterSnapshot printer)
     {
-        if (attempt.StartPathKind != "ExternalControlOwnership")
-        {
-            return true;
-        }
-
         // A fresh action can pin an upgraded, already-owned print to its verified request
         // endpoint. Never bootstrap identity for a claim acquired after the snapshot.
         if (attempt.Id == target.AttemptId && attempt.PrinterConfigRevision == printer.ConfigurationRevision)
