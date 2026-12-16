@@ -1953,7 +1953,9 @@ case "${1:-}" in
         if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"; fi
         ;;
     compose)
-        if [[ "${2:-}" == "version" ]]; then
+        if [[ "${2:-}" == "version" && "${3:-}" == --short ]]; then
+            echo "${COMPOSE_VERSION:-2.29.0}"
+        elif [[ "${2:-}" == "version" ]]; then
             echo "Docker Compose version v2.29.0"
         elif [[ "$*" == "compose -f docker-compose.yml"*" config" ]]; then
             if [[ -n "${BIND_PROFILE:-}" ]]; then
@@ -2245,7 +2247,7 @@ test_installer_bind_preservation() {
 test_installer_restart_checks_existing_containers() {
     start_test "generated helper restart checks the image each existing app container runs before restarting"
     local work="$TEST_TEMP_DIR/runtime-restart" bin="$TEST_TEMP_DIR/runtime-restart-bin" log="$TEST_TEMP_DIR/restart.log"
-    local supported stale retagged scenario calls
+    local supported stale retagged scenario calls version
     supported=$(printf 'sha256:%064d' 1)
     stale=$(printf 'sha256:%064d' 5)
     retagged=$(printf 'sha256:%064d' 99)
@@ -2258,6 +2260,9 @@ test_installer_restart_checks_existing_containers() {
                     "MISSING_CONTAINERS=printfarmer|No printfarmer container" \
                     "SECOND_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000a3" \
                     "MISSING_CONTAINERS=printfarmer ONEOFF_CONTAINER_IMAGE=$supported|No printfarmer container" \
+                    "COMPOSE_VERSION=2.6.1 ONEOFF_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000b1" \
+                    "COMPOSE_VERSION=unknown ONEOFF_CONTAINER_IMAGE=$stale STALE_IMAGE=$stale|printfarmer container 0000000000b1" \
+                    "COMPOSE_VERSION=2.6.1 MISSING_CONTAINERS=printfarmer ONEOFF_CONTAINER_IMAGE=$supported|No printfarmer container" \
                     "SERVICE_ONEOFF=|Unexpected Compose metadata for printfarmer container 0000000000a1" \
                     "PS_FAIL=1|Cannot list printfarmer containers" \
                     "INSPECT_FAIL=1|Cannot inspect printfarmer container"; do
@@ -2270,18 +2275,20 @@ test_installer_restart_checks_existing_containers() {
         assert_not_contains "$calls" " up " || return 0
     done
     # A tag moved after the container was created: restart reuses the checked container image.
-    # Compose restart skips 'compose run' one-offs, so a stale one-off does not block it.
-    : > "$log"
-    touch "$log.retag"
-    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' CONTAINER_IMAGE=$supported STALE_IMAGE=$retagged ONEOFF_CONTAINER_IMAGE=$retagged '$work/printfarmer.sh' restart"
-    rm -f "$log.retag"
-    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
-    calls=$(cat "$log")
-    assert_contains "$calls" "$supported --list-runtimes" || return 0
-    assert_contains "$calls" "compose -f docker-compose.yml restart" || return 0
-    assert_not_contains "$calls" "$retagged --list-runtimes" || return 0
-    assert_not_contains "$calls" " up " || return 0
-    if grep -Eq '^pull | pull$' "$log"; then fail_test "Restart pulled images"; return 0; fi
+    # Compose 2.7.0 and later restart no 'compose run' one-offs, so a stale one-off does not block it.
+    for version in 2.7.0 2.29.0; do
+        : > "$log"
+        touch "$log.retag"
+        capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' COMPOSE_VERSION=$version CONTAINER_IMAGE=$supported STALE_IMAGE=$retagged ONEOFF_CONTAINER_IMAGE=$retagged '$work/printfarmer.sh' restart"
+        rm -f "$log.retag"
+        assert_equals "0" "$(get_output_exit_code)" "Compose $version: $(get_output)" || return 0
+        calls=$(cat "$log")
+        assert_contains "$calls" "$supported --list-runtimes" || return 0
+        assert_contains "$calls" "compose -f docker-compose.yml restart" || return 0
+        assert_not_contains "$calls" "$retagged --list-runtimes" || return 0
+        assert_not_contains "$calls" " up " || return 0
+        if grep -Eq '^pull | pull$' "$log"; then fail_test "Restart pulled images"; return 0; fi
+    done
     pass_test
 }
 

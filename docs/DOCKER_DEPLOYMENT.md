@@ -84,17 +84,18 @@ mirrored `GO2RTC_IMAGE`. Every other service, including any other service in
 
 `./printfarmer.sh restart` keeps the existing containers, so it checks the image
 each application container runs rather than its current tag. Like Compose's
-restart, it checks running and stopped service containers but not one-off
-`docker compose run` containers. A relay container is skipped only if it was
-also created from a go2rtc image. Restart refuses before restarting anything
-when an application container is missing, cannot be inspected, has unexpected
-Compose labels or is below the floor. Recreate containers from checked images
-with `./printfarmer.sh start` or `update`. Compose selects the containers again
-when it restarts them, so do not run other Compose commands for the
-installation during a restart: a container replaced in between is restarted
-without the check. `install.sh --upgrade` does not rewrite `printfarmer.sh`, so
-a helper generated before this check restarts without it; use
-`install.sh --upgrade` instead of that helper's `restart`.
+restart, it checks running and stopped service containers. Compose 2.7.0 and
+later do not restart one-off `docker compose run` containers, so the check
+skips them; with earlier or unrecognized Compose versions it checks them too.
+A relay container is skipped only if it was also created from a go2rtc image.
+Restart refuses before restarting anything when an application container is
+missing, cannot be inspected, has unexpected Compose labels or is below the
+floor. Recreate containers from checked images with `./printfarmer.sh start` or
+`update`. Compose selects the containers again when it restarts them, so do not
+run other Compose commands for the installation during a restart: a container
+replaced in between is restarted without the check. `install.sh --upgrade` does
+not rewrite `printfarmer.sh`, so a helper generated before this check restarts
+without it; use `install.sh --upgrade` instead of that helper's `restart`.
 
 If the standalone installer rejects a first start, it leaves nginx and
 Prometheus defaults staged outside the live bind files. After selecting

@@ -721,8 +721,16 @@ check_installer_runtimes() {
 # 'compose restart' reuses existing containers, so classify and check each one
 # by the image it was created from and runs, not the image its tag names now.
 check_installer_containers() {
-    local service image containers container details identity oneoff created restarted found=false
+    local service image containers container details identity oneoff created restarted version found=false
+    local oneoffs_restarted=true release='^v?([0-9]+)\.([0-9]+)\.'
     resolve_installer_services "$@" || return 1
+    # Compose restarts 'compose run' one-offs before v2.7.0; an unknown version
+    # is treated the same way.
+    if version=$("$@" version --short 2>/dev/null < /dev/null) &&
+        [[ "$version" =~ $release ]] &&
+        (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 7) )); then
+        oneoffs_restarted=false
+    fi
     while read -r service image; do
         [[ -n "$service" && -n "$image" && "$image" != -* ]] || return 1
         case "$service" in api|printfarmer|monolith) found=true ;; esac
@@ -745,10 +753,10 @@ check_installer_containers() {
                 return 1
             fi
             IFS='|' read -r identity oneoff created <<< "$details"
-            # Like Compose restart, select only service containers, not 'compose run' ones.
+            # Check what Compose restart selects; a one-off never counts as the service.
             case "$oneoff" in
-                False) ;;
-                True) continue ;;
+                False) restarted=true ;;
+                True) [[ "$oneoffs_restarted" == true ]] || continue ;;
                 *)
                     printf 'Unexpected Compose metadata for %s container %s\n' "$service" "${container:0:12}" >&2
                     return 1
@@ -758,7 +766,6 @@ check_installer_containers() {
                 printf 'Unexpected image for %s container %s\n' "$service" "${container:0:12}" >&2
                 return 1
             fi
-            restarted=true
             installer_dotnet_service "$service" "$created" || continue
             if ! check_installer_dotnet_image "$identity" "$service container ${container:0:12} ($identity)"; then
                 printf 'Not restarted. Recreate it from checked images with ./printfarmer.sh start or update.\n' >&2
