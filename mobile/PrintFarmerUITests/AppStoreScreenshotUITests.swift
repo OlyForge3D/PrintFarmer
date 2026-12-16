@@ -1090,7 +1090,8 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let footerCoversList = list.frame.maxY > footerTop
         let cardIsClear = { card.isHittable && (!footerCoversList || card.frame.midY < footerTop) }
         var isClear = cardIsClear()
-        for _ in 0..<12 where !isClear {
+        for _ in 0..<12 {
+            guard !isClear else { break }
             list.swipeUp()
             isClear = cardIsClear()
         }
