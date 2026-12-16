@@ -64,6 +64,46 @@ The main user-facing deployment script that handles interactive setup, validatio
   dangling images, and reapplies the cache bound without pruning volumes or tagged
   offline assets
 
+#### .NET runtime preflight
+
+Before starting or replacing services, the deployment scripts run
+`dotnet --list-runtimes` in each selected PrintFarmer .NET image. Both
+`Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` must offer a stable
+10.0 patch of **10.0.16 or later**. A tag, SDK version, preview, or .NET 11
+installation is not proof. A missing framework or failed probe stops startup.
+Use Docker Compose v2 and Python 3.8+ for checkout-based deployments. The
+standalone installer and its generated `printfarmer.sh` helper use `awk` instead.
+Older generated helpers do not gain this check automatically. Use the current
+`install.sh --upgrade` for those installations.
+
+If the standalone installer rejects a first start, it leaves nginx and
+Prometheus defaults staged outside the live bind files. After selecting
+serviced images, retry `install.sh --upgrade` or `./printfarmer.sh update`.
+The retry checks the images before installing missing defaults. Reinstalling
+preserves existing nginx and Prometheus files, including symlinks to regular
+files. Restore a regular file if a required path is a directory or a broken
+link. To compare newer defaults without overwriting edits, run `install.sh`
+with the same profile and `--dry-run --dir <new-empty-directory>`, then
+review and merge the configuration changes manually.
+
+The probe uses local images without pulling or mounting application data.
+Startup uses the checked .NET image IDs through a temporary Compose override
+on stdin, so a later tag change cannot substitute an unchecked image. The
+generated Compose files retain their normal tags. Checkout deployments defer
+copying bind-mounted configuration (including nginx and TLS files) until
+preflight passes.
+
+For an outdated plain ASP.NET base, run `./scripts/deploy-docker.sh --pull-images`
+on a connected host and rebuild affected services, including locally built
+workers in registry deployments.
+If a cached `aspnet:10.0-noble-upgraded` fails, run
+`./scripts/deploy-docker.sh --prepare-offline --images-dir ./docker-images`
+on a connected host. Transfer the refreshed bundle, then run
+`./scripts/deploy-docker.sh --load-images --images-dir ./docker-images` to
+load it and continue deployment. For a failed registry image, select a serviced release.
+Use the deployment scripts rather than a direct `docker compose up`, which
+bypasses the check.
+
 ### 2. Generation Layer: `scripts/docker/compose-generator.sh`
 
 Dynamically generates `docker-compose.yml` from reusable YAML templates based on deployment options.
