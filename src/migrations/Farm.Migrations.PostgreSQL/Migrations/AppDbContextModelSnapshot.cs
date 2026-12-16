@@ -3178,6 +3178,19 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("AbortedBackendJobId")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<Guid?>("AbortedPrinterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("AbortedStartMax")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("AbortedStartMin")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3210,6 +3223,8 @@ namespace Farm.Migrations.PostgreSQL.Migrations
 
                     b.HasIndex("TransitionedAtUtc")
                         .IsDescending();
+
+                    b.HasIndex("AbortedPrinterId", "AbortedBackendJobId");
 
                     b.ToTable("JobStateHistories");
                 });
@@ -7520,6 +7535,10 @@ namespace Farm.Migrations.PostgreSQL.Migrations
 
                     b.Property<long>("PrinterConfigRevision")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("PrinterEndpointHashAtClaim")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("uuid");

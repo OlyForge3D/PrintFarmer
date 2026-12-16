@@ -337,7 +337,7 @@ public sealed class QueueReconciliationService(
         }
 
         // Query the authoritative backend for the current printer state.
-        BackendReconciliationOutcome outcome = await QueryBackendOutcomeAsync(
+        (BackendReconciliationOutcome outcome, double? historyStart) = await QueryBackendOutcomeAsync(
             printersSvc, attempt, ct);
         if (unresolvedStartMayReconcile && activeState.PhysicalControlRequiresReconciliation &&
             attempt.BackendSenderSettledAtUtc is null)
@@ -349,6 +349,11 @@ public sealed class QueueReconciliationService(
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
+        if (outcome == BackendReconciliationOutcome.CancelledOnBackend)
+        {
+            await BackendControlCommandConsumerService.LockPrinterAsync(db, attempt.PrinterId, ct);
+        }
+
         activeState.Revision = Math.Max(1, activeState.Revision) + 1;
         attempt.ReconciliationCount++;
         DateTime reconciledAt = _timeProvider.GetUtcNow().UtcDateTime;
@@ -493,7 +498,7 @@ public sealed class QueueReconciliationService(
                     job.FailureReason = null;
                     await BackendControlCommandConsumerService.ApplyTransitionAsync(
                         db, sequenceAllocator ?? throw new InvalidOperationException("Abort requires an outbox allocator."),
-                        abort, job, activeState, payload, _timeProvider, ct);
+                        abort, job, activeState, payload, _timeProvider, ct, historyStart);
                     break;
                 }
 
@@ -997,7 +1002,7 @@ public sealed class QueueReconciliationService(
         return intent;
     }
 
-    private async Task<BackendReconciliationOutcome> QueryBackendOutcomeAsync(
+    private async Task<(BackendReconciliationOutcome Outcome, double? HistoryStart)> QueryBackendOutcomeAsync(
         IPrintersService printersSvc,
         QueueDispatchAttempt attempt,
         CancellationToken ct)
@@ -1012,7 +1017,7 @@ public sealed class QueueReconciliationService(
                 logger.LogDebug(
                     "[Reconciliation] Printer {PrinterId} is offline — cannot reconcile attempt {AttemptId}",
                     attempt.PrinterId, attempt.Id);
-                return BackendReconciliationOutcome.BackendIndeterminate;
+                return (BackendReconciliationOutcome.BackendIndeterminate, null);
             }
 
             string? currentFile = status.FileName ?? status.JobName;
@@ -1028,7 +1033,7 @@ public sealed class QueueReconciliationService(
                 {
                     if (ActiveJobProvablyStartedAfterClaim(attempt, status, out DateTime? estimatedStartUtc))
                     {
-                        return BackendReconciliationOutcome.ActiveOnBackend;
+                        return (BackendReconciliationOutcome.ActiveOnBackend, null);
                     }
 
                     logger.LogWarning(
@@ -1041,7 +1046,7 @@ public sealed class QueueReconciliationService(
                         estimatedStartUtc,
                         NormalizeUtc(attempt.ClaimedAtUtc),
                         UncertainStartCreditMargin.TotalSeconds);
-                    return BackendReconciliationOutcome.BackendIndeterminate;
+                    return (BackendReconciliationOutcome.BackendIndeterminate, null);
                 }
 
                 // CRITICAL: a physically printing backend that we cannot positively match
@@ -1058,7 +1063,7 @@ public sealed class QueueReconciliationService(
                     attempt.BackendCommandId ?? "(none)",
                     attempt.BackendFileName ?? "(none)");
 
-                return BackendReconciliationOutcome.BackendIndeterminate;
+                return (BackendReconciliationOutcome.BackendIndeterminate, null);
             }
 
             if (!IsExplicitlyIdleOrTerminalState(status.State))
@@ -1069,7 +1074,7 @@ public sealed class QueueReconciliationService(
                     attempt.PrinterId,
                     status.State ?? "(null)",
                     attempt.Id);
-                return BackendReconciliationOutcome.BackendIndeterminate;
+                return (BackendReconciliationOutcome.BackendIndeterminate, null);
             }
 
             // The backend is explicitly idle/terminal. Both the exact provider-id probe and
@@ -1100,7 +1105,7 @@ public sealed class QueueReconciliationService(
                             "[Reconciliation] Provider history id '{Identity}' mismatched, predates attempt {AttemptId} or has an unknown terminal status; retaining every fence",
                             authoritativeBackendJobId,
                             attempt.Id);
-                        return BackendReconciliationOutcome.BackendIndeterminate;
+                        return (BackendReconciliationOutcome.BackendIndeterminate, null);
                     }
 
                     attempt.BackendFileIdentity = detailProbe.Job.Filename;
@@ -1108,7 +1113,7 @@ public sealed class QueueReconciliationService(
                         "[Reconciliation] Attempt {AttemptId} found by provider history id '{Identity}'",
                         attempt.Id,
                         authoritativeBackendJobId);
-                    return historyOutcome;
+                    return (historyOutcome, detailProbe.Job.StartTime);
                 }
 
                 if (detailProbe?.Status != HistoryDetailProbeStatus.NotFound)
@@ -1119,7 +1124,7 @@ public sealed class QueueReconciliationService(
                         authoritativeBackendJobId,
                         attempt.PrinterId,
                         detailProbe?.Status.ToString() ?? "null");
-                    return BackendReconciliationOutcome.BackendIndeterminate;
+                    return (BackendReconciliationOutcome.BackendIndeterminate, null);
                 }
 
                 logger.LogDebug(
@@ -1145,7 +1150,7 @@ public sealed class QueueReconciliationService(
                     "absence cannot be proven and every dispatch fence is retained",
                     attempt.Id,
                     historyProbe?.Status.ToString() ?? "null");
-                return BackendReconciliationOutcome.BackendIndeterminate;
+                return (BackendReconciliationOutcome.BackendIndeterminate, null);
             }
 
             if (!TrySelectHistoryMatch(attempt, historyProbe.History.Jobs, out HistoryJob? exactFileMatch))
@@ -1155,7 +1160,7 @@ public sealed class QueueReconciliationService(
                     "to it (started within {MarginSeconds}s of the claim, without a start time, or more than one after it); retaining every fence",
                     attempt.Id,
                     UncertainStartCreditMargin.TotalSeconds);
-                return BackendReconciliationOutcome.BackendIndeterminate;
+                return (BackendReconciliationOutcome.BackendIndeterminate, null);
             }
 
             if (exactFileMatch is not null &&
@@ -1171,7 +1176,7 @@ public sealed class QueueReconciliationService(
                     attempt.Id,
                     ambiguousExcluded.Filename ?? "(none)",
                     ambiguousExcluded.Reason);
-                return BackendReconciliationOutcome.BackendIndeterminate;
+                return (BackendReconciliationOutcome.BackendIndeterminate, null);
             }
 
             if (exactFileMatch is not null)
@@ -1183,7 +1188,7 @@ public sealed class QueueReconciliationService(
                     logger.LogWarning(
                         "[Reconciliation] History identity for attempt {AttemptId} predates its claim or has an unknown terminal status; retaining every fence",
                         attempt.Id);
-                    return BackendReconciliationOutcome.BackendIndeterminate;
+                    return (BackendReconciliationOutcome.BackendIndeterminate, null);
                 }
 
                 if (!string.IsNullOrWhiteSpace(exactFileMatch.JobId))
@@ -1197,7 +1202,7 @@ public sealed class QueueReconciliationService(
                     attempt.Id,
                     exactFileMatch.Filename,
                     exactFileMatch.JobId);
-                return historyOutcome;
+                return (historyOutcome, exactFileMatch.StartTime);
             }
 
             HistoryExcludedEntryEvidence? excludedMatch =
@@ -1212,7 +1217,7 @@ public sealed class QueueReconciliationService(
                     excludedMatch.BackendJobId ?? "(none)",
                     excludedMatch.Filename ?? "(none)",
                     excludedMatch.Reason);
-                return BackendReconciliationOutcome.BackendIndeterminate;
+                return (BackendReconciliationOutcome.BackendIndeterminate, null);
             }
 
             if (!hasBackendJobId)
@@ -1221,11 +1226,11 @@ public sealed class QueueReconciliationService(
                     "[Reconciliation] Attempt {AttemptId} has no authoritative backend job id and no exact history match; " +
                     "absence cannot be proven and every dispatch fence is retained",
                     attempt.Id);
-                return BackendReconciliationOutcome.BackendIndeterminate;
+                return (BackendReconciliationOutcome.BackendIndeterminate, null);
             }
 
             // Idle backend, every exact identity was authoritatively absent.
-            return BackendReconciliationOutcome.AbsentFromBackend;
+            return (BackendReconciliationOutcome.AbsentFromBackend, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1237,7 +1242,7 @@ public sealed class QueueReconciliationService(
                 ex,
                 "[Reconciliation] Backend query failed for printer {PrinterId} during reconciliation of attempt {AttemptId}",
                 attempt.PrinterId, attempt.Id);
-            return BackendReconciliationOutcome.BackendIndeterminate;
+            return (BackendReconciliationOutcome.BackendIndeterminate, null);
         }
     }
 
@@ -1288,6 +1293,7 @@ public sealed class QueueReconciliationService(
          normalized.Equals("complete", StringComparison.OrdinalIgnoreCase) ||
          normalized.Equals("completed", StringComparison.OrdinalIgnoreCase) ||
          normalized.Equals("finished", StringComparison.OrdinalIgnoreCase) ||
+         normalized.Equals("stopped", StringComparison.OrdinalIgnoreCase) ||
          normalized.Equals("cancelled", StringComparison.OrdinalIgnoreCase) ||
          normalized.Equals("canceled", StringComparison.OrdinalIgnoreCase) ||
          normalized.Equals("failed", StringComparison.OrdinalIgnoreCase));

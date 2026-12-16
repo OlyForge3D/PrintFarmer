@@ -13,7 +13,12 @@ public sealed record PrinterTerminalObservation(
 
     /// <summary>History UIDs must match exactly, never by file name.</summary>
     public bool IsHistoryJobId { get; init; }
+
+    // Restoring a retained callback is not authoritative history, even when matched by exact UID.
+    internal RetiringAbort? CancellationFallback { get; init; }
 }
+
+internal sealed record RetiringAbort(Guid Id, long Revision, DateTime NowUtc);
 
 /// <summary>
 /// Service for synchronizing print job completion status when printers finish printing.

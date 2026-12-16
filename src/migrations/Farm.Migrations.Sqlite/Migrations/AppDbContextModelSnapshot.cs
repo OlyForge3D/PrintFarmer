@@ -3167,6 +3167,19 @@ namespace Farm.Migrations.Sqlite.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("AbortedBackendJobId")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("AbortedPrinterId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("AbortedStartMax")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("AbortedStartMin")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
@@ -3199,6 +3212,8 @@ namespace Farm.Migrations.Sqlite.Migrations
 
                     b.HasIndex("TransitionedAtUtc")
                         .IsDescending();
+
+                    b.HasIndex("AbortedPrinterId", "AbortedBackendJobId");
 
                     b.ToTable("JobStateHistories");
                 });
@@ -7499,6 +7514,10 @@ namespace Farm.Migrations.Sqlite.Migrations
 
                     b.Property<long>("PrinterConfigRevision")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("PrinterEndpointHashAtClaim")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
 
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("TEXT");

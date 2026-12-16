@@ -3729,8 +3729,9 @@ public sealed class MoonrakerSubscriptionService(
     {
         try
         {
-            if (!PrintJobCompletionService.IsPrintingState(previousState) &&
-                !string.Equals(previousState, "paused", StringComparison.OrdinalIgnoreCase))
+            bool pausedFailure = string.Equals(previousState, "paused", StringComparison.OrdinalIgnoreCase) &&
+                PrintJobCompletionService.IsFailureState(newState);
+            if (!PrintJobCompletionService.IsPrintingState(previousState) && !pausedFailure)
             {
                 return;
             }

@@ -21,6 +21,7 @@ public class JobStateHistoryConfiguration : IEntityTypeConfiguration<JobStateHis
         builder.Property(h => h.TransitionedAtUtc).IsRequired();
         builder.Property(h => h.DurationInState).HasConversion<long>();
         builder.Property(h => h.Notes).HasMaxLength(500);
+        builder.Property(h => h.AbortedBackendJobId).HasMaxLength(512);
         builder.Property(h => h.CreatedAt).IsRequired();
 
         // Foreign Key - relationship configured in PrintJobConfiguration
@@ -31,6 +32,7 @@ public class JobStateHistoryConfiguration : IEntityTypeConfiguration<JobStateHis
 
         // Indexes
         builder.HasIndex(h => h.JobId);
+        builder.HasIndex(h => new { h.AbortedPrinterId, h.AbortedBackendJobId });
         builder.HasIndex(h => h.TransitionedAtUtc).IsDescending();
     }
 }

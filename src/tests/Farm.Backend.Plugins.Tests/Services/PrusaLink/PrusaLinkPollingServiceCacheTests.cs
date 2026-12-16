@@ -24,6 +24,7 @@ namespace Farm.Backend.Plugins.Tests.Services.PrusaLink;
 public class PrusaLinkPollingServiceCacheTests : IDisposable
 {
     private readonly Mock<IPrusaLinkClient> _prusaLinkClient = new(MockBehavior.Loose);
+    private readonly Mock<IPrintJobCompletionService> _completion = new();
     private readonly Mock<IPrintersRepository> _printersRepository = new(MockBehavior.Loose);
     private readonly Mock<IUnitOfWork> _unitOfWork = new(MockBehavior.Loose);
     private readonly PrusaLinkPollingService _service;
@@ -44,6 +45,7 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
 
         Mock<IServiceProvider> serviceProvider = new(MockBehavior.Loose);
         serviceProvider.Setup(p => p.GetService(typeof(IPrusaLinkClient))).Returns(_prusaLinkClient.Object);
+        serviceProvider.Setup(p => p.GetService(typeof(IPrintJobCompletionService))).Returns(_completion.Object);
         serviceProvider.Setup(p => p.GetService(typeof(IUnitOfWork))).Returns(_unitOfWork.Object);
         serviceProvider.Setup(p => p.GetService(typeof(ManagedSpoolProviderHelper))).Returns(spoolProvider);
 
@@ -153,6 +155,31 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
         {
             // Expected: the loop exits via cancellation once the single tick completes.
         }
+    }
+
+    [Theory]
+    [InlineData("STOPPED", true)]
+    [InlineData("stopped", true)]
+    [InlineData("ERROR", false)]
+    public async Task PollPrinterAsync_PrintingToFailure_IdentifiesOnlyStoppedAsCancellation(
+        string terminal, bool cancellation)
+    {
+        Guid printerId = Guid.NewGuid();
+        SeedCachedPrinter(printerId, new Printer
+        {
+            Id = printerId,
+            Name = "Test printer",
+            ServerUrl = "http://prusa.invalid",
+            Backend = (int)PrinterBackend.PrusaLink,
+        });
+
+        await RunOneTickAsync(printerId, IdleStatus() with { State = "PRINTING", JobName = "parts/model.gcode" });
+        await RunOneTickAsync(printerId, IdleStatus() with { State = terminal });
+
+        _completion.Verify(c => c.MarkCurrentJobAsFailedAsync(printerId, It.IsAny<string>(),
+            It.Is<PrinterTerminalObservation>(o => o.BackendIdentity == "parts/model.gcode" &&
+                o.IsCancellation == cancellation && !o.IsHistoryJobId), It.IsAny<CancellationToken>()), Times.Once);
+        _completion.VerifyNoOtherCalls();
     }
 
     [Fact]

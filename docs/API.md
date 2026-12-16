@@ -194,6 +194,9 @@ without repeating the command. A matching history ID with a timestamp
 before the print attempt does not confirm cancellation. After a
 `start_in_progress` warning, proven cancellation of that same print
 honors Abort (Queued) rather than Cancel (Cancelled).
+PrusaLink `STOPPED` allows that check but does not prove delivery.
+History synchronization preserves the requeued job even after receipt
+retention expires; a new run of the same file can still be imported.
 
 For a waiting job, send `X-Queue-Only: true` and the reviewed `If-Match`
 with `POST /api/job-queue/{id}/cancel`. This edit cannot send a hardware

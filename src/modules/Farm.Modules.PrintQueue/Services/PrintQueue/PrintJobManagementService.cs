@@ -3221,8 +3221,8 @@ public class PrintJobManagementService(
                     printer.Id, cancellationToken);
             }
 
-            HashSet<string> abortHistoryIds = _appDbContext is null ? [] :
-                await BackendControlCommandConsumerService.GetAbortHistoryIdsAsync(
+            AbortHistoryProtection? protection = _appDbContext is null ? null :
+                await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(
                     _appDbContext, printer.Id, history.Jobs.Select(h => h.JobId), cancellationToken);
             foreach (HistoryJob historyJob in history.Jobs)
             {
@@ -3231,14 +3231,9 @@ public class PrintJobManagementService(
                     break;
                 }
 
-                if (abortHistoryIds.Contains(historyJob.JobId))
-                {
-                    skipped++;
-                    continue;
-                }
-
                 // Skip jobs without a valid external ID
-                if (string.IsNullOrWhiteSpace(historyJob.JobId))
+                if (string.IsNullOrWhiteSpace(historyJob.JobId) ||
+                    protection?.Protects(historyJob.JobId, (long)historyJob.StartTime) == true)
                 {
                     skipped++;
                     continue;
@@ -3483,6 +3478,11 @@ public class PrintJobManagementService(
                         added -= excluded.Added;
                         updated -= excluded.Updated;
                         skipped += excluded.Added + excluded.Updated;
+                        if (excluded.Added + excluded.Updated > 0)
+                        {
+                            // Revisit the page after the racing observation settles, including real terminal outcomes.
+                            latestJobTimestamp = printer.ServiceState?.LastHistorySeedUtc ?? DateTime.MinValue;
+                        }
                     }
 
                     await _repository.SaveChangesAsync(cancellationToken);

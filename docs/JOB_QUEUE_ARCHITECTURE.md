@@ -703,12 +703,15 @@ Legacy commands already queued retain their original fences; the public job
 management service no longer exposes those enqueue methods. Unleased active
 jobs can receive synthetic ownership after delivery. An overlapping Abort
 can follow that ownership only when the synthetic claim captured the same
-job revision, printer configuration and print identity as the original
-snapshot. A replacement attempt is not eligible. If an orphan check
+job revision, printer configuration, backend endpoint and print identity
+as the original snapshot. Read the job and owner together. A synthetic
+claim stores an endpoint fingerprint, not the URL. A replacement attempt
+is not eligible. If an orphan check
 already completed the job, uncertain delivery cannot reclaim it.
 
 For a confirmed attempt with a history UID, Abort first tries to register
 a non-sendable observation so it can retain a matching Moonraker cancellation
+or PrusaLink `STOPPED` notification
 even before the reply. Registration failure does not veto delivery. Neither
 the observation nor its recovery acquires a physical control barrier.
 Registration alone never authorizes requeue, including after a disconnect
@@ -738,6 +741,24 @@ orphan checks and history imports cannot override that decision. Retention
 keeps the manual receipt and its dispatch attempt until ownership ends,
 even when dispatch acceptance predates the retention window. Explicit terminal callbacks
 and new operator controls remain available.
+
+Idle notifications (`standby`, `idle`, `ready`, `operational`, regardless
+of case) cannot credit a copy while Abort is unresolved. Moonraker can
+report failure or cancellation from paused, but paused to idle is not
+completion. After provider and filament I/O, terminal writers check the
+original job and attempt against fresh ownership before releasing a lease.
+Cancellation fallback checks for another live Abort in the same transaction,
+transferring the observation instead of failing that peer's print.
+
+Registration, terminal fallback and the final history-import check serialize
+on the printer row, not a farm-wide sequence lock for a history batch.
+SQLite still serializes writers. A committed Abort stores the printer,
+provider ID and print start in job state history, separately from expiring
+receipts and audits. Where only the claim and acceptance times are known,
+they bound the start in UTC seconds. Publishing a receipt alone does not
+exclude genuine completed or failed history. The aborted print releases
+its external import key so a later run, including an OctoPrint filename
+reuse, can be imported without changing the queued job.
 
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to

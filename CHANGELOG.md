@@ -2,8 +2,9 @@
 
 ### Fixed
 
-- Requeue the same print when Abort overlaps Pause or a Moonraker
-  cancellation arrives before exact Abort history (#4100).
+- Requeue the same print when Abort overlaps Pause or a Moonraker or
+  PrusaLink cancellation arrives before exact Abort history. Preserve that
+  outcome across history sync without hiding later prints (#4100).
 
 - Keep the slicer thumbnail visible in Focus and compact printer cards when
   Moonraker sends progress or duration updates without a print state (#4062).

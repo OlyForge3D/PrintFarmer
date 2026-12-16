@@ -819,6 +819,10 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             // We only want to match jobs that were created by PrintFarmer but not yet linked to a printer history ID.
             .Where(pj => pj.ExternalJobId == null && pj.SourcePrinterId == null)
             .Where(pj => !pj.WasSeededFromHistory)
+
+            // After Abort, QueuedAt describes the queue entry, not a subsequent print of this file.
+            .Where(pj => pj.ActualStartTime != null ||
+                !_context.JobStateHistories.Any(h => h.JobId == pj.Id && h.AbortedPrinterId != null))
             .Where(pj => (pj.ActualStartTime ?? pj.QueuedAt) >= startMinUtc && (pj.ActualStartTime ?? pj.QueuedAt) <= startMaxUtc)
             .Where(pj =>
                 pj.Name == fileNameOnly ||

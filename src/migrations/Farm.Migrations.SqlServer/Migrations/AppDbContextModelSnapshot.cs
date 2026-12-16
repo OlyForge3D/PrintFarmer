@@ -3186,6 +3186,19 @@ namespace Farm.Migrations.SqlServer.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("AbortedBackendJobId")
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
+
+                    b.Property<Guid?>("AbortedPrinterId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long?>("AbortedStartMax")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("AbortedStartMin")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
@@ -3218,6 +3231,8 @@ namespace Farm.Migrations.SqlServer.Migrations
 
                     b.HasIndex("TransitionedAtUtc")
                         .IsDescending();
+
+                    b.HasIndex("AbortedPrinterId", "AbortedBackendJobId");
 
                     b.ToTable("JobStateHistories");
                 });
@@ -7545,6 +7560,10 @@ namespace Farm.Migrations.SqlServer.Migrations
 
                     b.Property<long>("PrinterConfigRevision")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("PrinterEndpointHashAtClaim")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("uniqueidentifier");

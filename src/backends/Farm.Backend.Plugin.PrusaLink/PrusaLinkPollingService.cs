@@ -629,7 +629,10 @@ public sealed class PrusaLinkPollingService(
                 bool marked = await completionService.MarkCurrentJobAsFailedAsync(
                     printerId,
                     $"Printer state changed to {newState}",
-                    new PrinterTerminalObservation(previousJobName),
+                    new PrinterTerminalObservation(previousJobName)
+                    {
+                        IsCancellation = string.Equals(newState, "stopped", StringComparison.OrdinalIgnoreCase),
+                    },
                     ct);
                 if (marked)
                 {

@@ -21,5 +21,15 @@ public class JobStateHistory
 
     public string? Notes { get; set; } // Optional notes about the transition
 
+    /// <summary>Printer-scoped provider identity of an applied Abort, independent of dispatch retention.</summary>
+    public Guid? AbortedPrinterId { get; set; }
+
+    public string? AbortedBackendJobId { get; set; }
+
+    /// <summary>Inclusive Unix-second bounds. Equal when the provider supplied a print start.</summary>
+    public long? AbortedStartMin { get; set; }
+
+    public long? AbortedStartMax { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }

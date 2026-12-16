@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // </copyright>
 
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -10,6 +13,20 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Queue;
+
+internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRevision, string EndpointHash)
+{
+    internal static Task<ControlPrinterSnapshot?> ReadAsync(AppDbContext db, Guid printerId, CancellationToken ct) =>
+        db.Printers.AsNoTracking().Where(p => p.Id == printerId)
+            .Select(p => new ControlPrinterSnapshot(p.Name, p.ConfigurationRevision, Fingerprint(p.Backend, p.BackendPort, p.ServerUrl)))
+            .SingleOrDefaultAsync(ct);
+
+    private static string Fingerprint(int backend, int port, string url) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{backend}:{port}:{url}"))));
+
+    internal bool Matches(ControlPrinterSnapshot? current) =>
+        current is not null && ConfigurationRevision == current.ConfigurationRevision && EndpointHash == current.EndpointHash;
+}
 
 /// <summary>Result codes shared by all safety-sensitive printer actuation routes.</summary>
 public enum PrinterActuationResultCode
@@ -534,20 +551,25 @@ public sealed class PrinterPhysicalActuationService(
         PrinterDispatchState state,
         string actorSubject,
         DateTime now,
-        CancellationToken ct)
+        CancellationToken ct,
+        ControlPrinterSnapshot? expectedPrinter = null)
     {
         int attemptNumber = await db.QueueDispatchAttempts
             .CountAsync(candidate => candidate.PrintJobId == job.Id, ct) + 1;
+        ControlPrinterSnapshot? printer = await ControlPrinterSnapshot.ReadAsync(db, state.PrinterId, ct);
+        if (printer is null || (expectedPrinter is not null && !expectedPrinter.Matches(printer)))
+        {
+            throw new DbUpdateConcurrencyException("Printer changed during external control claim.");
+        }
+
         Guid attemptId = Guid.NewGuid();
         var attempt = new QueueDispatchAttempt
         {
             Id = attemptId,
             PrintJobId = job.Id,
             PrinterId = state.PrinterId,
-            PrinterConfigRevision = await db.Printers
-                .Where(printer => printer.Id == state.PrinterId)
-                .Select(printer => printer.ConfigurationRevision)
-                .SingleAsync(ct),
+            PrinterConfigRevision = printer.ConfigurationRevision,
+            PrinterEndpointHashAtClaim = printer.EndpointHash,
             AttemptNumber = attemptNumber,
             ActorSubject = actorSubject,
             StartPathKind = "ExternalControlOwnership",
