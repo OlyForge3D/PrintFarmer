@@ -448,6 +448,36 @@ describe('EditCameraModal printer links and location', () => {
     printersState.data = printers;
   });
 
+  const accessGuidance = 'Keep at least one printer you can access linked to this camera, then try again.';
+  const invalidDetails = 'The camera could not be saved because some of its details are not valid. Check the printers and location, then try again.';
+  it.each([
+    ['the printer-access code', { type: 'https://printfarmer.dev/problems/camera_printer_access_required', code: 'camera_printer_access_required' }, accessGuidance, invalidDetails],
+    ['no code', { type: 'https://tools.ietf.org/html/rfc9110#section-15.5.1' }, invalidDetails, accessGuidance],
+  ])('gives static guidance when unlinking the last visible printer is rejected with %s', async (_label, problemType, expected, other) => {
+    const serverMessage = 'Keep at least one printer you can access linked to this camera.';
+    // Shape produced by httpClient for the API's ValidationProblemDetails.
+    service.updateCamera.mockRejectedValue({
+      message: serverMessage,
+      statusCode: 400,
+      details: serverMessage,
+      data: { ...problemType, title: 'One or more validation errors occurred.', status: 400, errors: { PrinterIds: [serverMessage] }, traceId: '00-trace-p-hidden' },
+      isAxiosError: true,
+      isTimeout: false,
+    });
+    await loadModal(singlePrinterCamera);
+    fireEvent.click(screen.getByLabelText('Voron'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const alert = (await screen.findByText('Could not save camera')).closest('[role="alert"]');
+    expect(service.updateCamera).toHaveBeenCalledWith('camera-1', { printerIds: [] });
+    expect(alert).toHaveTextContent(expected);
+    expect(alert).not.toHaveTextContent(other);
+    for (const serverText of [serverMessage, 'validation errors', 'printfarmer.dev', 'rfc9110', 'p-hidden']) {
+      expect(document.body.textContent).not.toContain(serverText);
+    }
+    expect(screen.getByLabelText('Voron')).not.toBeChecked();
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
   it('derives and disables the location when exactly one printer is linked', async () => {
     await loadModal(singlePrinterCamera);
     const location = screen.getByLabelText('Location');

@@ -66,7 +66,8 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   An edit that would leave the camera linked only to printers you can't
   view is rejected before anything is saved, with error code
   `camera_printer_access_required` and its validation error keyed
-  `PrinterIds`. Unlinking every printer is still allowed when no hidden
+  `PrinterIds`. The camera editor then asks you to keep a printer you can
+  access linked. Unlinking every printer is still allowed when no hidden
   printer remains.
   An update may include `representativePrinterId` alongside `printerIds` to
   explicitly select the representative printer; it must be in that submitted
