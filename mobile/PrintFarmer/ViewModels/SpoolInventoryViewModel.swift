@@ -65,6 +65,7 @@ final class SpoolInventoryViewModel {
     @ObservationIgnored private var spoolService: (any SpoolServiceProtocol)?
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var loadingHighlightTarget = false
+    @ObservationIgnored private var editsDuringLoad: [InventoryEdit] = []
     @ObservationIgnored private var printerService: (any PrinterServiceProtocol)?
     @ObservationIgnored private var nfcScanner: (any SpoolScannerProtocol)?
     @ObservationIgnored weak var inventoryRouter: AppRouter?
@@ -76,6 +77,11 @@ final class SpoolInventoryViewModel {
         case add(ScannedSpoolData)
         case link(ScannedNFCTag, ScannedSpoolData?)
         case error(String)
+    }
+
+    private enum InventoryEdit {
+        case deleted(Int)
+        case tagged(SpoolmanSpool)
     }
 
     func configure(spoolService: any SpoolServiceProtocol) {
@@ -176,6 +182,8 @@ final class SpoolInventoryViewModel {
 
         loadGeneration &+= 1
         let generation = loadGeneration
+        let highlight = highlightGeneration
+        editsDuringLoad.removeAll()
         func canPublish() -> Bool {
             generation == loadGeneration && !Task.isCancelled && isCurrent()
         }
@@ -187,34 +195,40 @@ final class SpoolInventoryViewModel {
             if generation == loadGeneration {
                 isLoading = false
                 loadingHighlightTarget = false
+                editsDuringLoad.removeAll()
             }
         }
 
-        // Both links and scans can be superseded while awaiting assignments.
-        // Keep the last complete inventory visible until the target is current.
-        var targetPage: [SpoolmanSpool]?
+        // Keep the previous snapshot intact across every suspension, including
+        // an ordinary refresh overtaken by a link or a scan.
+        var page: [SpoolmanSpool]?
+        var lookupError: String?
         do {
             let result = try await spoolService.listSpools(limit: 200, offset: 0)
             guard canPublish() else { return }
-            if spoolId != nil { targetPage = result.items } else { spools = result.items }
+            page = result.items
             if let spoolId, !result.items.contains(where: { $0.id == spoolId }), result.totalCount > result.items.count {
                 let target = try await spoolService.spool(id: spoolId)
                 guard canPublish() else { return }
-                if let target { targetPage?.append(target) }
+                if let target { page?.append(target) }
             }
         } catch {
             guard canPublish() else { return }
             logger.warning("Failed to load spools: \(error.localizedDescription)")
-            errorMessage = error.localizedDescription
-            if spoolId != nil { scanError = error.localizedDescription }
+            lookupError = error.localizedDescription
+        }
+        guard var page else {
+            errorMessage = lookupError
+            if spoolId != nil { scanError = lookupError }
+            return
         }
 
+        var assignments: [Int: String]?
         if let printerService {
-            if spoolId == nil { printerAssignmentsLoaded = false }
             do {
                 let printers = try await printerService.list()
                 guard canPublish() else { return }
-                printerAssignments = Dictionary(
+                assignments = Dictionary(
                     printers.compactMap { printer in
                         guard printer.spoolInfo?.hasActiveSpool == true,
                               let spoolID = printer.spoolInfo?.activeSpoolId else { return nil }
@@ -222,19 +236,40 @@ final class SpoolInventoryViewModel {
                     },
                     uniquingKeysWith: { first, _ in first }
                 )
-                printerAssignmentsLoaded = true
             } catch {
                 guard canPublish() else { return }
-                printerAssignments = [:]
-                printerAssignmentsLoaded = false
                 logger.warning("Failed to load printer spool assignments: \(error.localizedDescription)")
             }
-        } else {
-            printerAssignmentsLoaded = false
         }
 
-        if let targetPage { spools = targetPage }
-        guard let spoolId, errorMessage == nil else { return }
+        // The cached list remains editable while the replacement is in flight.
+        for edit in editsDuringLoad {
+            switch edit {
+            case .deleted(let id):
+                page.removeAll { $0.id == id }
+                assignments?[id] = nil
+            case .tagged(let spool):
+                if let index = page.firstIndex(where: { $0.id == spool.id }) {
+                    page[index] = withNFCTag(page[index])
+                } else {
+                    page.insert(spool, at: 0)
+                }
+            }
+        }
+        spools = page
+        printerAssignments = assignments ?? [:]
+        printerAssignmentsLoaded = assignments != nil
+        guard let spoolId, highlight == highlightGeneration else { return }
+        if let lookupError {
+            errorMessage = lookupError
+            scanError = lookupError
+            return
+        }
+        // A concurrent delete error isn't a failed route. Don't retry a link
+        // already consumed successfully just because errorMessage is non-nil.
+        if inventoryRouter?.pendingSpoolHighlightId == spoolId {
+            inventoryRouter?.pendingSpoolHighlightId = nil
+        }
         revealSpool(spoolId)
     }
 
@@ -268,6 +303,7 @@ final class SpoolInventoryViewModel {
             loadGeneration &+= 1
             loadingHighlightTarget = false
             isLoading = false
+            editsDuringLoad.removeAll()
         }
         let generation = scanGeneration
         let epoch = inventoryRouter?.navigationEpoch
@@ -469,9 +505,11 @@ final class SpoolInventoryViewModel {
     func completeNFCTagLink(to spool: SpoolmanSpool) {
         pendingNFCTagLink = nil
         nfcTagLinkData = nil
-        markSpoolNFCWritten(id: spool.id)
-        if !spools.contains(where: { $0.id == spool.id }) {
+        if findSpool(byId: spool.id) == nil {
             spools.insert(spool, at: 0)
+            if isLoading { editsDuringLoad.append(.tagged(spool)) }
+        } else {
+            markSpoolNFCWritten(id: spool.id)
         }
         setHighlight(spoolId: spool.id)
     }
@@ -482,6 +520,8 @@ final class SpoolInventoryViewModel {
         do {
             try await spoolService.deleteSpool(id: spool.id)
             spools.removeAll { $0.id == spool.id }
+            printerAssignments[spool.id] = nil
+            if isLoading { editsDuringLoad.append(.deleted(spool.id)) }
         } catch {
             logger.warning("Failed to delete spool: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
@@ -577,9 +617,14 @@ final class SpoolInventoryViewModel {
     /// Updates local state after successful NFC write.
     private func markSpoolNFCWritten(id: Int) {
         guard let index = spools.firstIndex(where: { $0.id == id }) else { return }
-        let old = spools[index]
-        spools[index] = SpoolmanSpool(
-            id: old.id, name: old.name, material: old.material,
+        let tagged = withNFCTag(spools[index])
+        spools[index] = tagged
+        if isLoading { editsDuringLoad.append(.tagged(tagged)) }
+    }
+
+    private func withNFCTag(_ old: SpoolmanSpool) -> SpoolmanSpool {
+        SpoolmanSpool(
+            id: old.id, filamentId: old.filamentId, name: old.name, material: old.material,
             colorHex: old.colorHex, inUse: old.inUse,
             filamentName: old.filamentName, vendor: old.vendor,
             registeredAt: old.registeredAt, firstUsedAt: old.firstUsedAt,
