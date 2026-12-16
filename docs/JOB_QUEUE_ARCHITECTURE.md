@@ -443,6 +443,12 @@ Acceptance is monotonic: notification, analytics, or other post-accept failures
 cannot turn an accepted physical print into `Unknown`. Persisted and client
 failure details are typed and redacted.
 
+Each reconciliation attempt shares one `BackendTimeouts:StatusPollTimeoutSeconds`
+budget (default 10 seconds) across status, history detail and all history pages.
+A timeout is inconclusive: the worker retains the claim, moves on to other
+printers and checks again on a later scan. It does not resend the start or
+change file transfer timeouts. The two-minute delay between scans is unchanged.
+
 ### Indeterminate pre-start claim escape hatch (#2859)
 
 An indeterminate pre-start claim is the narrow state in which the dispatch claim

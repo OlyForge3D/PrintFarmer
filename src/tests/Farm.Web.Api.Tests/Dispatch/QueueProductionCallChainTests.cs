@@ -4764,6 +4764,130 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
+    public async Task ReconcileStaleAttemptsAsync_LateEmptyHistory_RetainsClaimUntilExactEvidence()
+    {
+        const string backendId = "lost-response";
+        (Fixture fixture, Guid attemptId) = await SeedUnknownReconciliationAttemptAsync(backendId);
+        var clock = new ManualTimeProvider();
+        clock.Advance(DateTimeOffset.UtcNow - clock.GetUtcNow());
+        var settings = new BackendTimeoutSettings { StatusPollTimeoutSeconds = 3 };
+        DateTime deadline = (clock.GetUtcNow() + settings.StatusPollTimeout).UtcDateTime;
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()))
+            .Callback(() => clock.Advance(TimeSpan.FromSeconds(1)))
+            .ReturnsAsync(new PrinterStatusDto(fixture.PrinterId, IsOnline: true, State: "idle"));
+        printers.Setup(p => p.ProbeHistoryJobAsync(fixture.PrinterId, backendId, It.IsAny<CancellationToken>()))
+            .Callback(() => clock.Advance(TimeSpan.FromSeconds(1)))
+            .ReturnsAsync(HistoryJobProbeResult.NotFound());
+        printers.Setup(p => p.ProbeHistoryListAsync(
+                fixture.PrinterId, 100, null, It.IsAny<DateTime?>(), null, "desc", It.IsAny<CancellationToken>()))
+            .Callback(() => clock.Advance(TimeSpan.FromSeconds(1)))
+            .ReturnsAsync(HistoryListProbeResult.Authoritative(new HistoryListResponse()));
+
+        await RunReconciliationAsync(printers.Object, clock, settings);
+
+        await AssertIndeterminateFencesAsync(fixture, attemptId);
+        await using (AppDbContext verify = CreateContext())
+        {
+            QueueDispatchAttempt attempt = await verify.QueueDispatchAttempts.SingleAsync();
+            attempt.ReconciliationCount.Should().Be(1);
+            attempt.LastReconciledAtUtc.Should().Be(deadline);
+            attempt.IsRetryable.Should().BeFalse();
+            (await verify.PrintJobs.SingleAsync()).CompletedCopies.Should().Be(0);
+            (await verify.QueueDispatchOutbox.CountAsync(e => e.AttemptId == attemptId &&
+                e.EventType == DispatchClaimService.EventTypeReconciliationIndeterminate)).Should().Be(1);
+        }
+
+        printers.Setup(p => p.ProbeHistoryJobAsync(fixture.PrinterId, backendId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(HistoryJobProbeResult.Found(new HistoryJob
+            {
+                JobId = backendId,
+                Filename = "completed.gcode",
+                Status = "completed",
+                StartTime = clock.GetUtcNow().ToUnixTimeSeconds(),
+            }));
+        await RunReconciliationAsync(printers.Object, clock, settings);
+        await RunReconciliationAsync(printers.Object, clock, settings);
+
+        await AssertReconciledTerminalAsync(fixture, attemptId, PrintJobStatus.Completed,
+            DispatchClaimService.EventTypeJobCompleted, expectedFailureCode: null);
+        await using AppDbContext final = CreateContext();
+        (await final.PrintJobs.SingleAsync()).CompletedCopies.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "DbHeavy")]
+    public async Task ReconcileStaleAttemptsAsync_PrusaLinkDetailCancelled_OnlyPersistsLocalTimeout(bool shutdown)
+    {
+        (Fixture fixture, Guid attemptId) = await SeedUnknownReconciliationAttemptAsync(
+            "slow-detail", PrinterBackend.PrusaLink);
+        var clock = new ManualTimeProvider();
+        using var caller = new CancellationTokenSource();
+        bool requestCancelled = false;
+        using var handler = new AsyncMessageHandler((_, token) =>
+        {
+            if (shutdown)
+            {
+                caller.Cancel();
+            }
+
+            clock.Advance(DefaultBackendTimeoutValues.StatusPollTimeout);
+            requestCancelled = token.IsCancellationRequested;
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+        using var http = new HttpClient(handler);
+        await using AppDbContext db = CreateContext();
+        PrintersService service = CreateConcreteHistoryPrintersService(
+            db, await db.Printers.SingleAsync(), new PrusaLinkClient(http, NullLogger<PrusaLinkClient>.Instance));
+
+        if (shutdown)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await RunReconciliationAsync(service, clock, ct: caller.Token));
+        }
+        else
+        {
+            await RunReconciliationAsync(service, clock, ct: caller.Token);
+        }
+
+        requestCancelled.Should().BeTrue();
+        await AssertIndeterminateFencesAsync(fixture, attemptId);
+        await using AppDbContext verify = CreateContext();
+        (await verify.QueueDispatchAttempts.SingleAsync()).ReconciliationCount.Should().Be(shutdown ? 0 : 1);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task ReconcileStaleAttemptsAsync_StatusTimeout_PreservesAcceptedAdHocLease()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
+        DispatchClaimService claims = CreateClaim(seed, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+        DispatchClaimResult claim = await claims.AcquireAdHocClaimAsync(
+            new AdHocDispatchClaimRequest(fixture.PrinterId, "op", "PrinterFile", "accepted.gcode"));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        Guid attemptId = claim.Attempt!.Id;
+        (await claims.RecordBackendAcceptedAsync(attemptId, "accepted")).Should().BeTrue();
+        var clock = new ManualTimeProvider();
+        clock.Advance(DateTimeOffset.UtcNow.AddMinutes(11) - clock.GetUtcNow());
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()))
+            .Callback(() => clock.Advance(DefaultBackendTimeoutValues.StatusPollTimeout))
+            .ReturnsAsync(new PrinterStatusDto(fixture.PrinterId, IsOnline: false, State: "offline"));
+
+        await RunReconciliationAsync(printers.Object, clock);
+
+        printers.Verify(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()), Times.Once);
+        await using AppDbContext verify = CreateContext();
+        (await verify.QueueDispatchAttempts.SingleAsync()).Outcome.Should().Be(DispatchAttemptOutcome.Accepted);
+        (await verify.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
     public async Task Reconciler_NullHistoryProbe_RetainsEveryFence()
     {
         (Fixture fixture, Guid attemptId) =
@@ -8826,7 +8950,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             candidate.AttemptId == attemptId)).Should().BeFalse();
     }
 
-    private async Task RunReconciliationAsync(IPrintersService printers, TimeProvider? timeProvider = null)
+    private async Task RunReconciliationAsync(
+        IPrintersService printers,
+        TimeProvider? timeProvider = null,
+        BackendTimeoutSettings? settings = null,
+        CancellationToken ct = default)
     {
         ServiceProvider provider = new ServiceCollection()
             .AddDbContext<AppDbContext>(options => options.UseSqlite(
@@ -8837,11 +8965,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             .BuildServiceProvider();
         await using (provider)
         {
-            var reconciler = new QueueReconciliationService(
+            using var reconciler = new QueueReconciliationService(
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 NullLogger<QueueReconciliationService>.Instance,
-                timeProvider: timeProvider);
-            await reconciler.ReconcileStaleAttemptsAsync(CancellationToken.None);
+                timeProvider,
+                settings is null ? null : Options.Create(settings));
+            await reconciler.ReconcileStaleAttemptsAsync(ct);
         }
     }
 

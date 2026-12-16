@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- Bound start confirmation to one status poll timeout per attempt so a stalled
+  PrusaLink history read no longer delays other printers until the file transfer
+  timeout. Unconfirmed starts keep their claims for reconciliation (#4142).
+
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without
   re-enabling a disabled camera. Concurrent camera edits no longer fail or
