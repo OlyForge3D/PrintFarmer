@@ -2,11 +2,6 @@
 
 ### Fixed
 
-- Bound start confirmation to one status poll timeout per attempt so a stalled
-  PrusaLink history read or OctoPrint status, job or history read no longer delays
-  other printers until the file transfer timeout. Unconfirmed starts keep their
-  claims for reconciliation (#4142).
-
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without
   re-enabling a disabled camera. Concurrent camera edits no longer fail or
@@ -31,6 +26,11 @@
 - Send Pause, Resume, Cancel and Emergency Stop to the selected printer
   without waiting for a queue lease or another control. Report backend
   acceptance, rejection or an unknown outcome instead of "queued" (#4065).
+
+- Bound start confirmation to one status poll timeout per attempt so a stalled
+  PrusaLink history read or OctoPrint status, job or history read no longer delays
+  other printers until the file transfer timeout. Unconfirmed starts keep their
+  claims for reconciliation (#4142).
 
 - Keep steady Moonraker heaters current in printer gauges and Focus history
   while the live subscription advances. Replayed readings still age out (#4063).
