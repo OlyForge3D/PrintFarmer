@@ -252,7 +252,7 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
             await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(3));
             if (stalledPath == "spool")
             {
-                printer.HasMmu.Should().BeTrue("startup metadata completed before the spool lookup");
+                printer.HasMmu.Should().BeTrue("a stalled spool lookup must not prevent startup metadata from completing");
             }
             else
             {
