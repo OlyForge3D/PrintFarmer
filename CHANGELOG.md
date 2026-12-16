@@ -37,6 +37,9 @@
   row, relative scan times, and a printer-filtered file-count link. Hide empty
   reasons and keep explanations in on-demand help in Expert mode. Exact scan
   timestamps support hover, keyboard focus, and touch (#4032).
+- Reject release and deployment images missing a stable 10.0.16 or later
+  patch of either .NET 10 shared framework before replacing services. This
+  includes stale cached ASP.NET bases (#4109).
 
 ### Features
 
