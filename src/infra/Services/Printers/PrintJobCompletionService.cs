@@ -985,6 +985,15 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 continue;
             }
 
+            if (currentPrinterSnapshot?.Status.UncommittedStopAttemptId is Guid stoppedAttemptId &&
+                activeAttempt?.Id == stoppedAttemptId && IsCompletionState(currentPrinterState))
+            {
+                _logger.LogDebug(
+                    "Ignoring ambiguous cached completion after a rolled-back STOPPED receipt for attempt {AttemptId}",
+                    stoppedAttemptId);
+                continue;
+            }
+
             if (IsCompletionState(currentPrinterState) || IsFailureState(currentPrinterState))
             {
                 candidates.Add((job, printerId, activeAttempt, isExternallyObservedJob, currentPrinterState));
@@ -1413,6 +1422,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 if (observation.IsCancellation &&
                     await BackendControlCommandConsumerService.TryRecordCancellationAsync(_db, attempt, ct))
                 {
+                    // Capture the owner before either the initial or final locked commit can fail.
+                    observation.StagedCancellationAttemptId = attempt.Id;
+
                     // A filename can identify the callback, but only exact history proves an Abort.
                     if (receipt is not null)
                     {

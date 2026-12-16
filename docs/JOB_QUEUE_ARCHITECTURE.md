@@ -804,9 +804,15 @@ printer information. Both observations must share the endpoint and row
 revision, even after an edit is reverted. The terminal writer rechecks
 that source and the poll generation under the printer lock. A rolled-back
 STOPPED receipt can retry only on another matching STOPPED poll from
-that revision. An intervening READY or IDLE cannot turn the rolled-back
-stop into copy credit, even if invalidation prevented publication or
-Abort was rejected. A committed receipt cannot replay. If a broadcast
+that revision. The poller does not interpret a subsequent READY or IDLE
+as completion. If the failed transaction staged an Abort cancellation
+marker, the poller remembers the exact attempt even when invalidation
+prevents publication. Its cached STOPPED and idle updates cannot give
+that attempt orphan completion credit after a rejected or unsent Abort.
+This in-memory evidence does not survive poller teardown, authorize a
+requeue, or block explicit terminal results or a replacement attempt.
+The generic orphan fallback without an Abort marker is unchanged (#4140).
+A committed receipt cannot replay. If a broadcast
 is invalidated in flight, the next current status
 is sent even if it matches the last confirmed frame.
 After provider and filament I/O, terminal writers check the

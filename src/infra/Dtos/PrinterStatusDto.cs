@@ -48,6 +48,10 @@ public record PrinterStatusDto(
     [JsonIgnore]
     public string? RawActivityState { get; init; }
 
+    /// <summary>Cached idle or STOPPED cannot prove completion of this dispatch attempt.</summary>
+    [JsonIgnore]
+    public Guid? UncommittedStopAttemptId { get; init; }
+
     /// <summary>Producer evidence captured before a live backend observation, never on cache replay.</summary>
     [JsonIgnore]
     public DateTime? ObservationStartedAtUtc { get; init; }

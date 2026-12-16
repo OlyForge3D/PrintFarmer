@@ -94,6 +94,8 @@ public sealed class PrusaLinkPollingService(
 
         public StoppedRetry? PendingStop { get; set; }
 
+        public Guid? UncommittedStopAttemptId { get; set; }
+
         public bool LastKnownIsOnline { get; set; }
 
         public DateTime LastPollTime { get; set; }
@@ -474,6 +476,18 @@ public sealed class PrusaLinkPollingService(
                         lock (gate)
                         {
                             bool committed = marked == true || observation.PollCommitted;
+
+                            // Unlike retry eligibility, negative evidence survives intervening idle
+                            // polls and invalidation, but can never authorize a terminal write.
+                            if (committed)
+                            {
+                                state.UncommittedStopAttemptId = null;
+                            }
+                            else if (observation.StagedCancellationAttemptId is Guid attemptId)
+                            {
+                                state.UncommittedStopAttemptId = attemptId;
+                            }
+
                             if (committed || stopped)
                             {
                                 // Retire the active baseline even if invalidation skips publication.
@@ -562,7 +576,12 @@ public sealed class PrusaLinkPollingService(
                     }
 
                     await PublishAsync(
-                        cacheUpdate with { RawActivityState = status.State, ObservationStartedAtUtc = observationStartedAtUtc },
+                        cacheUpdate with
+                        {
+                            RawActivityState = status.State,
+                            ObservationStartedAtUtc = observationStartedAtUtc,
+                            UncommittedStopAttemptId = stopped || cacheUpdate.State == "Idle" ? state.UncommittedStopAttemptId : null,
+                        },
                         originWatermark, signalRUpdate, () =>
                         {
                             state.PreviousState = previousState;

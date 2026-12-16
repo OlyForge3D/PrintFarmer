@@ -23,6 +23,7 @@ using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.AutoTagging;
 using Farm.Infrastructure.Services.Cost;
+using Farm.Infrastructure.Services.Diagnostics;
 using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
@@ -7008,9 +7009,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         state.ActiveDispatchAttemptId.Should().Be(claim.Attempt.Id);
     }
 
-    [Fact]
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     [Trait("Category", "DbHeavy")]
-    public async Task OrphanSync_AcceptedPrintingJob_AuditsInvokingActor()
+    public async Task OrphanSync_AcceptedPrintingJob_AuditsInvokingActor(bool previousAttemptStopped)
     {
         string actorSubject = Guid.NewGuid().ToString();
         await using AppDbContext seed = CreateContext();
@@ -7039,9 +7042,15 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         printingJob.UpdatedAt = printingJob.ActualStartTime.Value;
         await seed.SaveChangesAsync();
 
+        PrinterStatusCacheSnapshot current = FreshPrinterSnapshot(fixture.PrinterId, "idle");
+        if (previousAttemptStopped)
+        {
+            current = current with { Status = current.Status with { UncommittedStopAttemptId = Guid.NewGuid() } };
+        }
+
         await using AppDbContext syncContext = CreateContext();
         int synced = await CreateCompletionService(syncContext)
-            .SyncOrphanedPrintingJobsAsync(id => FreshPrinterSnapshot(id, "idle"), actorSubject);
+            .SyncOrphanedPrintingJobsAsync(_ => current, actorSubject);
 
         synced.Should().Be(1);
         await using AppDbContext verify = CreateContext();
@@ -10416,6 +10425,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         await poller.TickAsync("STOPPED", printingUrl);
+        if (rollback)
+        {
+            poller.Cache.GetSnapshot(id)!.Status.UncommittedStopAttemptId.Should()
+                .Be(invalidateDuringWrite ? null : claim.Attempt.Id);
+        }
+
         bool retained = await RetainedAsync();
         int beforeRetry = observations.Count;
         bool? committed = observations.FirstOrDefault()?.PollCommitted;
@@ -10445,15 +10460,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [Theory]
     [InlineData(null, "READY", false, 1)]
     [InlineData(null, "IDLE", true, 1)]
-    [InlineData("rejected", "IDLE", false, 1)]
-    [InlineData("rejected", "READY", true, 1)]
-    [InlineData("abort_not_sent", "READY", false, 1)]
+    [InlineData("control_unsupported", "IDLE", false, 1, true)]
+    [InlineData("control_unsupported", "READY", true, 1)]
+    [InlineData("control_unsupported", "READY", false, 1)]
+    [InlineData("abort_not_sent", "READY", false, 1, true)]
     [InlineData("abort_not_sent", "IDLE", true, 1)]
+    [InlineData("abort_not_sent", "IDLE", false, 1)]
     [InlineData(null, "IDLE", false, 2)]
     [InlineData("abort_not_sent", "READY", true, 2)]
+    [InlineData("control_unsupported", "IDLE", false, 2, true)]
     [Trait("Category", "DbHeavy")]
     public async Task TerminalEvent_PrusaStoppedRollback_DoesNotCreditIdleAfterFenceRetires(
-        string? rejection, string idle, bool invalidateDuringWrite, int copies)
+        string? rejection, string idle, bool invalidateDuringWrite, int copies, bool scanAtStop = false)
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: true, backend: PrinterBackend.PrusaLink, copies: copies);
@@ -10461,11 +10479,27 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         DispatchClaimService claims = CreateClaim(seed, DispatchTestDoubles.OnlineIdleReader(id));
         DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
             fixture.JobId, id, "operator-1", "Manual", fixture.AckKey, null, null));
-        (await claims.RecordBackendAcceptedAsync(claim.Attempt!.Id, "uid", "model.gcode")).Should().BeTrue();
+        (await claims.RecordBackendCallStartedAsync(claim.Attempt!.Id)).Should().BeTrue();
+        (await claims.RecordBackendAcceptedAsync(claim.Attempt.Id, "uid", "model.gcode")).Should().BeTrue();
+        seed.ChangeTracker.Clear();
+        PrintJob accepted = await seed.PrintJobs.SingleAsync();
+        accepted.ActualStartTime = DateTime.UtcNow.AddMinutes(-10);
+        await seed.SaveChangesAsync();
 
         var completion = new Mock<IPrintJobCompletionService>();
         await using var poller = new PrusaTerminalPolls(seed, id, completion.Object);
-        var interceptor = new CancellationReceiptInterceptor(null, reject: true);
+        var interceptor = new CancellationReceiptInterceptor(null, reject: true, requiredMarker: rejection is null ? null : claim.Attempt);
+        async Task ScanAsync(string raw, string normalized)
+        {
+            PrinterStatusDto cached = poller.Cache.GetSnapshot(id)!.Status;
+            cached.RawActivityState.Should().Be(raw);
+            cached.State.Should().Be(normalized);
+            JsonSerializer.Serialize(cached, JsonSerializerOptions.Web).Should().NotContain(claim.Attempt.Id.ToString());
+            await using AppDbContext worker = CreateContext();
+            (await CreateCompletionService(worker).SyncOrphanedPrintingJobsAsync(
+                poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(0);
+        }
+
         bool rolledBack = false;
         completion.Setup(c => c.MarkCurrentJobAsFailedAsync(id, It.IsAny<string>(), It.IsAny<PrinterTerminalObservation>(),
             It.IsAny<CancellationToken>())).Returns<Guid, string, PrinterTerminalObservation, CancellationToken>(
@@ -10524,13 +10558,28 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         rolledBack.Should().BeTrue();
         (await seed.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
+        if (scanAtStop)
+        {
+            await ScanAsync("STOPPED", "Complete");
+        }
+
         await poller.TickAsync(idle);
+        if (rejection is not null)
+        {
+            await ScanAsync(idle, "Idle");
+            await poller.TickAsync(idle);
+            await ScanAsync(idle, "Idle");
+            (await seed.QueueOperationAudits.AnyAsync(a => a.Operation == QueueAuditOperations.Reconciliation)).Should().BeFalse();
+        }
+
         var successes = seed.QueueDispatchOutbox.AsNoTracking().Where(c => c.AggregateId == fixture.JobId &&
             (c.EventType == QueueLifecycleEventWriter.EventTypeJobCompleted || c.EventType == QueueLifecycleEventWriter.EventTypeJobCopyCompleted));
         PrintJob job = await seed.PrintJobs.AsNoTracking().SingleAsync();
         job.Status.Should().Be(PrintJobStatus.Printing);
         job.CompletedCopies.Should().Be(0);
-        (await seed.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(claim.Attempt.Id);
+        var lease = await seed.PrinterDispatchStates.AsNoTracking().SingleAsync();
+        lease.ActiveDispatchAttemptId.Should().Be(claim.Attempt.Id);
+        lease.ActiveJobId.Should().Be(fixture.JobId);
         (await successes.CountAsync()).Should().Be(0);
         completion.Verify(c => c.MarkCurrentJobAsCompletedAsync(id, It.IsAny<string>(), It.IsAny<PrinterTerminalObservation>(),
             It.IsAny<CancellationToken>()), Times.Never);
@@ -10545,7 +10594,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         (await successes.SingleAsync()).EventType.Should().Be(copies == 1
             ? QueueLifecycleEventWriter.EventTypeJobCompleted
             : QueueLifecycleEventWriter.EventTypeJobCopyCompleted);
-        poller.VerifyPolls(5);
+        poller.VerifyPolls(rejection is null ? 5 : 6);
         printers.VerifyNoOtherCalls();
     }
 
@@ -10554,10 +10603,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         private const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         private readonly Guid _id;
         private readonly Mock<IPrusaLinkClient> _client = new();
-        private readonly Mock<IPrinterStatusCacheWriter> _writer = new();
+        private readonly IHubContext<PrinterHub> _hub = CreateHubContext();
         private readonly ServiceProvider _services;
         private readonly PrusaLinkPollingService _poller;
         private Action? _endTick;
+        private int _tick;
+
+        public PrinterStatusCache Cache { get; } = new(NullLogger<PrinterStatusCache>.Instance, Mock.Of<IDiagnosticChannelService>());
 
         public PrusaTerminalPolls(AppDbContext seed, Guid id, IPrintJobCompletionService completion)
         {
@@ -10574,8 +10626,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 .AddSingleton(new ManagedSpoolProviderHelper(Mock.Of<Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache>(),
                     NullLogger<ManagedSpoolProviderHelper>.Instance))
                 .BuildServiceProvider();
-            _poller = new PrusaLinkPollingService(CreateHubContext(), _services.GetRequiredService<IServiceScopeFactory>(),
-                NullLogger<PrusaLinkPollingService>.Instance, _writer.Object);
+            _poller = new PrusaLinkPollingService(_hub, _services.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<PrusaLinkPollingService>.Instance, Cache);
         }
 
         public void Invalidate()
@@ -10592,10 +10644,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 .Returns<string, PrinterCredential?, CancellationToken>((url, _, _) =>
                 {
                     string actual = url == printingUrl ? "PRINTING" : state;
-                    return Task.FromResult(new PrusaCompositeStatus(true, actual, null,
-                        actual == "STOPPED" ? null : "model.gcode", null, null, null));
+                    // Vary progress so even consecutive STOPPED ticks reach the hub callback.
+                    return Task.FromResult(new PrusaCompositeStatus(true, actual, ++_tick,
+                        actual is "PRINTING" or "PAUSED" ? "model.gcode" : null, null, null, null));
                 });
-            _writer.Setup(w => w.UpdateStatus(It.IsAny<PrinterStatusDto>(), It.IsAny<long?>())).Callback(end.Cancel);
+            Mock.Get(_hub.Clients.Group("test")).Setup(proxy => proxy.SendCoreAsync("printerupdated", It.IsAny<object?[]>(), end.Token))
+                .Callback(end.Cancel).Returns(Task.CompletedTask);
             try
             {
                 await (Task)_poller.GetType().GetMethod("PollPrinterAsync", Flags)!.Invoke(_poller, [_id, end.Token])!;
@@ -10620,7 +10674,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
     }
 
-    private sealed class CancellationReceiptInterceptor(Func<Task>? abort, bool reject) : DbTransactionInterceptor
+    private sealed class CancellationReceiptInterceptor(
+        Func<Task>? abort, bool reject, QueueDispatchAttempt? requiredMarker = null) : DbTransactionInterceptor
     {
         private int _started;
         private int _committing;
@@ -10638,15 +10693,25 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             return result;
         }
 
-        public override ValueTask<InterceptionResult> TransactionCommittingAsync(
+        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(
             DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
         {
             if (++_committing == 1 && reject)
             {
+                if (requiredMarker is not null)
+                {
+                    var row = await ((AppDbContext)eventData.Context!).QueueDispatchOutbox.AsNoTracking()
+                        .SingleOrDefaultAsync(e => e.EventType == BackendControlCommandConsumerService.ObservationEventType, cancellationToken);
+                    if (row is null || BackendControlCommandConsumerService.ReadAbort(row.PayloadJson, requiredMarker)?.CancellationObserved != true)
+                    {
+                        return result;
+                    }
+                }
+
                 throw new InvalidOperationException("marker commit rejected");
             }
 
-            return ValueTask.FromResult(result);
+            return result;
         }
     }
 

@@ -36,6 +36,9 @@ public sealed record PrinterTerminalObservation(
     /// <summary>Includes a retained cancellation even when the print itself has not yet ended.</summary>
     public bool PollCommitted { get; internal set; }
 
+    /// <summary>Exact owner of a staged STOPPED receipt. Staging alone does not prove cancellation.</summary>
+    public Guid? StagedCancellationAttemptId { get; internal set; }
+
     // Restoring a retained callback is not authoritative history, even when matched by exact UID.
     internal RetiringAbort? CancellationFallback { get; init; }
 }
