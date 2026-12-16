@@ -797,12 +797,10 @@ public interface IPrintersService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Synchronizes the Buddy camera entity when BuddyCameraIp is set, changed, or cleared.
-    /// Creates a new Camera when an IP is set for the first time, updates the StreamUrl when
-    /// the IP changes, or removes the Camera entity when the IP is cleared (empty string).
-    /// Does NOT save changes — caller must call SaveChangesAsync.
+    /// Saves the pending printer edits and its Buddy camera in one unit of work.
+    /// Re-registers the stream even when the host is unchanged. An empty host removes the camera.
     /// </summary>
-    Task SyncBuddyCameraAsync(Printer printer, string buddyCameraIp, CancellationToken ct);
+    Task SaveWithBuddyCameraAsync(Printer printer, string buddyCameraIp, CancellationToken ct);
 
     /// <summary>
     /// Starts printing a gcode file that exists on the printer's storage.

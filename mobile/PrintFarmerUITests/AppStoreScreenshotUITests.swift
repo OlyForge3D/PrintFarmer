@@ -1072,10 +1072,33 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             theme: "dark", contentSize: size, restoreFarmPosition: false,
             additionalArguments: idle ? ["--uitesting-issue3259-control-idle"] : []
         )
-        let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
+        let cardID = "farm-card-10000000-0001-0000-0000-000000000001"
+        let card = app.buttons[cardID]
+        let scan = app.buttons["navigation.scan"]
+        try require(scan)
         let printerList = app.scrollViews["farm.printerList"]
-        let list = printerList.exists ? printerList : app.scrollViews["farm.root"]
-        for _ in 0..<12 where !card.isHittable { list.swipeUp() }
+        // On iPad the inherited farm.root ID also labels the horizontal filter scroll.
+        let list = printerList.exists
+            ? printerList
+            : app.scrollViews.matching(identifier: "farm.root")
+                .containing(.button, identifier: cardID)
+                .firstMatch
+        // Hittability ignores the opaque Scan footer, which starts 8 pt above its only accessible
+        // element, the button. Where the list scrolls beneath that footer, XCTest can still tap a
+        // hittable card's frame centre beneath it, so the tap lands on the footer instead (#4103).
+        let footerTop = scan.frame.minY - 8
+        let footerCoversList = list.frame.maxY > footerTop
+        let cardIsClear = { card.isHittable && (!footerCoversList || card.frame.midY < footerTop) }
+        var isClear = cardIsClear()
+        for _ in 0..<12 {
+            guard !isClear else { break }
+            list.swipeUp()
+            isClear = cardIsClear()
+        }
+        guard isClear else {
+            XCTFail("Printer card is not hittable clear of the Scan footer.\n\(app.debugDescription)")
+            throw CatalogNavigationError.missingElement
+        }
         try tapRequired(card)
         let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
         try tapRequired(selector.buttons["Control"])

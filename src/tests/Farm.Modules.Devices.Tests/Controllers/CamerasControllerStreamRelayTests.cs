@@ -45,7 +45,7 @@ public class CamerasControllerStreamRelayTests
     {
         var existing = new Camera { Id = Guid.NewGuid(), Name = "Bench" };
         _cameras.Setup(s => s.FindByIdAsync(existing.Id, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
-        _cameras.Setup(s => s.UpdateAsync(existing.Id, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+        _cameras.Setup(s => s.UpdateAsync(existing.Id, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsNotNull<CameraAccessCheck>()))
             .ThrowsAsync(new CameraRelayException(Message));
 
         ActionResult<CameraDto> result = await CreateController().UpdateCameraAsync(
@@ -54,6 +54,27 @@ public class CamerasControllerStreamRelayTests
             CancellationToken.None);
 
         AssertStreamUrlProblem(result);
+    }
+
+    [Fact]
+    public async Task UpdateCamera_NoSourceLeft_ReturnsCodedProblemOnBothUrlFields()
+    {
+        var existing = new Camera { Id = Guid.NewGuid(), Name = "Bench" };
+        var rejection = new CameraSourceRequiredException();
+        _cameras.Setup(s => s.FindByIdAsync(existing.Id, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+        _cameras.Setup(s => s.UpdateAsync(existing.Id, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsNotNull<CameraAccessCheck>()))
+            .ThrowsAsync(rejection);
+
+        ActionResult<CameraDto> result = await CreateController().UpdateCameraAsync(
+            existing.Id,
+            new UpdateCameraDto { StreamUrl = "" },
+            CancellationToken.None);
+
+        ObjectResult problem = result.Result.Should().BeOfType<ObjectResult>().Subject;
+        ValidationProblemDetails details = problem.Value.Should().BeOfType<ValidationProblemDetails>().Subject;
+        details.Extensions.Should().ContainKey("code").WhoseValue.Should().Be("camera_source_required");
+        details.Errors.Keys.Should().BeEquivalentTo(["StreamUrl", "SnapshotUrl"]);
+        details.Errors.Values.Should().AllSatisfy(messages => messages.Should().Equal(rejection.Message));
     }
 
     private static void AssertStreamUrlProblem(ActionResult<CameraDto> result)

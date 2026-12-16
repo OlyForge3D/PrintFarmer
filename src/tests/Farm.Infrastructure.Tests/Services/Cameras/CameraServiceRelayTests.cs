@@ -23,14 +23,26 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     private const string RtspUrl = "rtsp://camera.example:554/live";
     private const string RelaySnapshot = "http://go2rtc:1984/api/frame.jpeg?src=relay";
 
-    private readonly AppDbContext _db = new(new DbContextOptionsBuilder<AppDbContext>()
+    private readonly DbContextOptions<AppDbContext> _options = new DbContextOptionsBuilder<AppDbContext>()
         .UseInMemoryDatabase($"CameraServiceRelayTests_{Guid.NewGuid():N}")
-        .Options);
+        .Options;
+    private readonly AppDbContext _db;
 
     private readonly Mock<IGo2RtcService> _relay = new();
+    private readonly List<AppDbContext> _otherContexts = [];
     private bool _failSave;
 
-    public async ValueTask DisposeAsync() => await _db.DisposeAsync();
+    public CameraServiceRelayTests() => _db = new AppDbContext(_options);
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (AppDbContext other in _otherContexts)
+        {
+            await other.DisposeAsync();
+        }
+
+        await _db.DisposeAsync();
+    }
 
     [Fact]
     public async Task CreateAsync_RtspWithRelay_RegistersStreamAndUsesRelaySnapshot()
@@ -68,16 +80,20 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         _relay.Verify(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    [Fact]
-    public async Task CreateAsync_RtspTheRelayCannotRegister_IsRejectedAndNotSaved()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreateAsync_RtspTheRelayCannotRegister_IsRejectedAndOnlyAttemptedSourcesAreRemoved(bool attempted)
     {
         _relay.Setup(r => r.IsEnabled).Returns(true);
-        _relay.Setup(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((string?)null);
+        _relay.Setup(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RelayRegistration(attempted, null));
 
         Func<Task> act = () => CreateSut().CreateAsync(new CreateCameraDto { Name = "Bench", StreamUrl = RtspUrl }, CancellationToken.None);
 
         (await act.Should().ThrowAsync<CameraRelayException>()).Which.Message.Should().NotContain("camera.example");
         (await _db.Cameras.CountAsync()).Should().Be(0);
+        _relay.Verify(r => r.RemoveStreamAsync(It.IsAny<Guid>(), CancellationToken.None), attempted ? Times.Once() : Times.Never());
     }
 
     [Fact]
@@ -144,11 +160,160 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     {
         Camera camera = await AddCameraAsync(RtspUrl);
         _relay.Setup(r => r.IsEnabled).Returns(true);
-        _relay.Setup(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((string?)null);
+        _relay.Setup(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RelayRegistration(true, null));
 
         CameraDto? updated = await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { Name = "Renamed" }, CancellationToken.None);
 
         updated!.Name.Should().Be("Renamed");
+    }
+
+    [Fact]
+    public async Task UpdateAsync_RtspClearedWithIndependentSnapshot_KeepsTheSnapshot()
+    {
+        Camera camera = await AddCameraAsync(RtspUrl);
+        camera.SnapshotUrl = "http://camera.example/snap.jpg";
+        await _db.SaveChangesAsync();
+        EnableRelay();
+
+        CameraDto? updated = await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = "" }, CancellationToken.None);
+
+        updated!.StreamUrl.Should().BeNull();
+        updated.SnapshotUrl.Should().Be("http://camera.example/snap.jpg");
+        _relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateAsync_RemovingOnlyRtspSource_RejectsBeforeChangingRelay(bool roundTrip)
+    {
+        Camera camera = await AddCameraAsync(RtspUrl);
+        string snapshot = $"http://go2rtc:1984/api/frame.jpeg?src={camera.Id}";
+        camera.SnapshotUrl = snapshot;
+        await _db.SaveChangesAsync();
+        EnableRelay();
+        var update = new UpdateCameraDto { StreamUrl = " ", SnapshotUrl = roundTrip ? snapshot : null };
+
+        Func<Task> edit = () => CreateSut().UpdateAsync(camera.Id, update, CancellationToken.None);
+
+        await edit.Should().ThrowAsync<CameraSourceRequiredException>();
+        _relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Never);
+        _relay.Verify(r => r.AddStreamAsync(camera.Id, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        Camera persisted = await _db.Cameras.AsNoTracking().SingleAsync();
+        persisted.StreamUrl.Should().Be(RtspUrl);
+        persisted.SnapshotUrl.Should().Be(snapshot);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_StaleRelaySnapshotAfterHttpReplacement_RejectsClear()
+    {
+        const string replacement = "http://camera.example/stream";
+        Camera camera = await AddCameraAsync(RtspUrl);
+        string snapshot = $"http://go2rtc:1984/api/frame.jpeg?src={camera.Id}";
+        camera.SnapshotUrl = snapshot;
+        await _db.SaveChangesAsync();
+        EnableRelay();
+        await using var other = new AppDbContext(_options);
+        CameraService pending = CreateSut(context: other);
+        await pending.FindByIdAsync(camera.Id, CancellationToken.None);
+        await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = replacement }, CancellationToken.None);
+
+        await Assert.ThrowsAsync<CameraSourceRequiredException>(() => pending.UpdateAsync(
+            camera.Id, new UpdateCameraDto { StreamUrl = "", SnapshotUrl = snapshot }, CancellationToken.None));
+
+        Camera saved = await _db.Cameras.AsNoTracking().SingleAsync();
+        saved.StreamUrl.Should().Be(replacement);
+        saved.SnapshotUrl.Should().BeNull();
+        _relay.Verify(r => r.RemoveStreamAsync(camera.Id, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_RenameOverlappingDisable_DoesNotReenableCamera()
+    {
+        Camera camera = await AddCameraAsync(RtspUrl);
+        await using var other = new AppDbContext(_options);
+        CameraService pending = CreateSut(context: other);
+        await pending.FindByIdAsync(camera.Id, CancellationToken.None);
+        await CreateSut().ToggleEnabledAsync(camera.Id, false, CancellationToken.None);
+
+        CameraDto? renamed = await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { Name = "Renamed", IsEnabled = true }, CancellationToken.None);
+
+        renamed!.IsEnabled.Should().BeFalse();
+        Camera saved = await _db.Cameras.AsNoTracking().SingleAsync();
+        saved.IsEnabled.Should().BeFalse();
+        saved.Name.Should().Be("Renamed");
+    }
+
+    [Fact]
+    public async Task UpdateAsync_RegistrationResponseLost_RestoresPreviousSourceBeforeRejecting()
+    {
+        Camera camera = await AddCameraAsync(RtspUrl);
+        const string attempted = "rtsp://attempt.example:554/live";
+        _relay.Setup(r => r.IsEnabled).Returns(true);
+        _relay.Setup(r => r.AddStreamAsync(camera.Id, attempted, It.IsAny<CancellationToken>())).ReturnsAsync(new RelayRegistration(true, null));
+        _relay.Setup(r => r.AddStreamAsync(camera.Id, RtspUrl, CancellationToken.None)).ReturnsAsync(new RelayRegistration(true, RelaySnapshot));
+
+        await Assert.ThrowsAsync<CameraRelayException>(() =>
+            CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = attempted }, CancellationToken.None));
+
+        _relay.Verify(r => r.AddStreamAsync(camera.Id, RtspUrl, CancellationToken.None), Times.Once);
+        (await _db.Cameras.AsNoTracking().SingleAsync()).StreamUrl.Should().Be(RtspUrl);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_CompetingEditDuringFailedSave_KeepsCommittedRegistration()
+    {
+        const string attempted = "rtsp://attempt.example:554/live";
+        const string committed = "rtsp://committed.example:554/live";
+        Camera camera = await AddCameraAsync(RtspUrl);
+        var registrations = new List<string>();
+        _relay.Setup(r => r.IsEnabled).Returns(true);
+        _relay.Setup(r => r.AddStreamAsync(camera.Id, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, string, CancellationToken>((_, url, _) => registrations.Add(url))
+            .ReturnsAsync(new RelayRegistration(true, $"http://go2rtc:1984/api/frame.jpeg?src={camera.Id}"));
+        var saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var save = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CameraService first = CreateSut(saveChanges: ct =>
+        {
+            saving.SetResult();
+            return save.Task.WaitAsync(ct);
+        });
+        await using var other = new AppDbContext(_options);
+        CameraService second = CreateSut(context: other);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        Task<DbUpdateException> failed = Assert.ThrowsAsync<DbUpdateException>(() =>
+            first.UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = attempted }, timeout.Token));
+        await saving.Task.WaitAsync(timeout.Token);
+        registrations.Should().Equal(attempted);
+        Task<CameraDto?> competing = second.UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = committed }, timeout.Token);
+        save.SetException(new DbUpdateException("simulated save failure"));
+
+        await failed;
+        await competing;
+        (await other.Cameras.AsNoTracking().SingleAsync()).StreamUrl.Should().Be(committed);
+        registrations.Should().Equal(attempted, RtspUrl, committed);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_AlreadyTrackedBeforeAnotherEdit_RollsBackToLatestCommit()
+    {
+        const string committed = "rtsp://committed.example:554/live";
+        Camera camera = await AddCameraAsync(RtspUrl);
+        EnableRelay();
+        await using var other = new AppDbContext(_options);
+        CameraService pending = CreateSut(context: other);
+        await pending.FindByIdAsync(camera.Id, CancellationToken.None);
+        await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = committed }, CancellationToken.None);
+        _failSave = true;
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => pending.UpdateAsync(
+            camera.Id, new UpdateCameraDto { StreamUrl = "rtsp://attempt.example:554/live" }, CancellationToken.None));
+
+        _relay.Verify(r => r.AddStreamAsync(camera.Id, committed, It.IsAny<CancellationToken>()), Times.Exactly(2));
+        _relay.Verify(r => r.AddStreamAsync(camera.Id, RtspUrl, It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -254,7 +419,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         _relay.Setup(r => r.IsEnabled).Returns(true);
         _relay.Setup(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Callback<Guid, string, CancellationToken>((id, _, _) => registered = id)
-            .ReturnsAsync(RelaySnapshot);
+            .ReturnsAsync(new RelayRegistration(true, RelaySnapshot));
         _failSave = true;
 
         Func<Task> act = () => CreateSut().CreateAsync(new CreateCameraDto { Name = "Bench", StreamUrl = RtspUrl }, CancellationToken.None);
@@ -281,25 +446,246 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Once);
     }
 
+    [Fact]
+    public async Task RemoveFromPrinterAsync_UnknownCameras_LeaveNoWriteGateEntries()
+    {
+        List<Guid> unknown = Enumerable.Range(0, 50).Select(_ => Guid.NewGuid()).ToList();
+
+        foreach (Guid id in unknown)
+        {
+            (await CreateSut().RemoveFromPrinterAsync(Guid.NewGuid(), id, CancellationToken.None))
+                .Should().Be(CameraPrinterRemovalResult.CameraNotFound);
+        }
+
+        unknown.Should().OnlyContain(id => CameraRelayWrites.Gate.ReferenceCount(id) == 0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemovingALinkAnotherEditAlreadyRemoved_ReportsNotLinked(bool fromPrinter)
+    {
+        Printer printer = await AddPrinterAsync("voron");
+        Camera camera = await AddCameraAsync(RtspUrl, printer);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UnlinkFromPrinterAsync(camera.Id, printer.Id, CancellationToken.None);
+
+        CameraPrinterRemovalResult result = fromPrinter
+            ? await pending.RemoveFromPrinterAsync(printer.Id, camera.Id, CancellationToken.None)
+            : await pending.UnlinkFromPrinterAsync(camera.Id, printer.Id, CancellationToken.None);
+
+        result.Should().Be(CameraPrinterRemovalResult.NotLinked);
+        (await _db.Cameras.AsNoTracking().CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task DeleteAsync_AfterAnotherEditRemovedALink_DeletesTheCamera()
+    {
+        Printer printer = await AddPrinterAsync("voron");
+        Camera camera = await AddCameraAsync(RtspUrl, printer);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UnlinkFromPrinterAsync(camera.Id, printer.Id, CancellationToken.None);
+
+        (await pending.DeleteAsync(camera.Id, CancellationToken.None)).Should().BeTrue();
+
+        (await _db.Cameras.AsNoTracking().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task LinkToPrinterAsync_AfterAnotherEditRemovedTheLink_LinksItAgain()
+    {
+        Printer printer = await AddPrinterAsync("voron");
+        Camera camera = await AddCameraAsync(RtspUrl, printer);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UnlinkFromPrinterAsync(camera.Id, printer.Id, CancellationToken.None);
+
+        CameraDto? linked = await pending.LinkToPrinterAsync(camera.Id, printer.Id, isPrimary: null, CancellationToken.None);
+
+        linked!.PrinterIds.Should().Equal(printer.Id);
+        (await PersistedPrinterIdsAsync(camera.Id)).Should().Equal(printer.Id);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_LocationAfterAnotherEditLeftOnePrinter_FollowsThatPrinter()
+    {
+        Printer kept = await AddPrinterAsync("voron");
+        Printer unlinked = await AddPrinterAsync("prusa");
+        var bench = new Location { Id = Guid.NewGuid(), Name = "Bench" };
+        _db.Locations.Add(bench);
+        Camera camera = await AddCameraAsync(RtspUrl, kept, unlinked);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UnlinkFromPrinterAsync(camera.Id, unlinked.Id, CancellationToken.None);
+
+        await pending.UpdateAsync(camera.Id, new UpdateCameraDto { LocationId = bench.Id }, CancellationToken.None);
+
+        (await PersistedPrinterIdsAsync(camera.Id)).Should().Equal(kept.Id);
+        (await _db.Cameras.AsNoTracking().SingleAsync()).LocationId.Should().BeNull(
+            because: "a camera linked to exactly one printer follows that printer's location");
+    }
+
+    [Fact]
+    public async Task UpdateAsync_AccessLostWhileQueued_LeavesRelayAndCameraUntouched()
+    {
+        EnableRelay();
+        Printer visible = await AddPrinterAsync("prusa");
+        Printer hidden = await AddPrinterAsync("voron");
+        Camera camera = await AddCameraAsync(RtspUrl, visible, hidden);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        Task<CameraDto?> update;
+        using (await CameraRelayWrites.Gate.AcquireAsync(camera.Id, CancellationToken.None))
+        {
+            update = pending.UpdateAsync(camera.Id, new UpdateCameraDto { StreamUrl = "rtsp://other.example/live" },
+                [hidden.Id], CancellationToken.None, (current, _) => Task.FromResult(current.IsLinkedTo(visible.Id)));
+            CameraRelayWrites.Gate.ReferenceCount(camera.Id).Should().Be(2);
+            _db.Remove(camera.PrinterLinks.Single(l => l.PrinterId == visible.Id));
+            await _db.SaveChangesAsync();
+        }
+
+        (await update.WaitAsync(TimeSpan.FromSeconds(5))).Should().BeNull();
+        (await _db.Cameras.AsNoTracking().SingleAsync()).StreamUrl.Should().Be(RtspUrl);
+        _relay.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task UpdateAsync_PrinterListFromBeforeOtherLinkEdits_KeepsThoseEdits()
+    {
+        Printer kept = await AddPrinterAsync("voron");
+        Printer unlinked = await AddPrinterAsync("prusa");
+        Printer linked = await AddPrinterAsync("bambu");
+        Printer added = await AddPrinterAsync("snapmaker");
+        Camera camera = await AddCameraAsync(RtspUrl, kept, unlinked);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UnlinkFromPrinterAsync(camera.Id, unlinked.Id, CancellationToken.None);
+        await CreateSut().LinkToPrinterAsync(camera.Id, linked.Id, isPrimary: null, CancellationToken.None);
+
+        // The form round-trips every printer it showed, plus the one the user added.
+        await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [kept.Id, unlinked.Id, added.Id] }, CancellationToken.None);
+
+        (await PersistedPrinterIdsAsync(camera.Id)).Should().BeEquivalentTo([kept.Id, added.Id, linked.Id]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_LegacyPrinterIdAfterConcurrentUnlink_KeepsRemovalAndAllowsReassignment(bool roundTrip)
+    {
+        Printer unlinked = await AddPrinterAsync("prusa");
+        Printer kept = await AddPrinterAsync("voron");
+        Printer linked = await AddPrinterAsync("bambu");
+        Printer replacement = await AddPrinterAsync("snapmaker");
+        Camera camera = await AddCameraAsync(RtspUrl, unlinked, kept);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UnlinkFromPrinterAsync(camera.Id, unlinked.Id, CancellationToken.None);
+        await CreateSut().LinkToPrinterAsync(camera.Id, linked.Id, isPrimary: null, CancellationToken.None);
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            Name = "Renamed",
+            PrinterId = roundTrip ? unlinked.Id : replacement.Id
+        }, CancellationToken.None);
+
+        saved!.Name.Should().Be("Renamed");
+        (await PersistedPrinterIdsAsync(camera.Id)).Should().BeEquivalentTo([roundTrip ? kept.Id : replacement.Id, linked.Id]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_UnchangedPrintersAfterConcurrentReorder_KeepsNewRepresentative(bool legacy)
+    {
+        Printer first = await AddPrinterAsync("prusa");
+        Printer second = await AddPrinterAsync("voron");
+        Camera camera = await AddCameraAsync(RtspUrl, first, second);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [second.Id, first.Id] }, CancellationToken.None);
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id,
+            legacy ? new UpdateCameraDto { PrinterId = first.Id } : new UpdateCameraDto { PrinterIds = [first.Id, second.Id] },
+            CancellationToken.None);
+
+        saved!.PrinterIds.Should().Equal(second.Id, first.Id);
+        (await _db.Set<CameraPrinter>().AsNoTracking().OrderBy(l => l.SortOrder).Select(l => l.PrinterId).ToListAsync())
+            .Should().Equal(second.Id, first.Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_AppendingOrPromotingAfterReorder_PreservesCurrentOrder(bool append)
+    {
+        Printer first = await AddPrinterAsync("prusa");
+        Printer second = await AddPrinterAsync("voron");
+        Printer third = await AddPrinterAsync("bambu");
+        Camera camera = await AddCameraAsync(RtspUrl, first, second);
+        if (!append)
+        {
+            camera.PrinterLinks.First().IsPrimary = false;
+            await _db.SaveChangesAsync();
+        }
+
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [second.Id, first.Id] }, CancellationToken.None);
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            PrinterIds = append ? [first.Id, second.Id, third.Id] : [first.Id, second.Id],
+            IsPrimary = !append
+        }, CancellationToken.None);
+
+        saved!.PrinterId.Should().Be(second.Id);
+        Guid[] expected = append ? [second.Id, first.Id, third.Id] : [second.Id, first.Id];
+        List<CameraPrinter> persisted = await _db.Set<CameraPrinter>().AsNoTracking().OrderBy(l => l.SortOrder).ToListAsync();
+        persisted.Select(l => l.PrinterId).Should().Equal(expected);
+        persisted.Should().OnlyContain(l => l.IsPrimary);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_ExplicitReorderAfterConcurrentReorder_AppliesRequestedOrder()
+    {
+        Printer first = await AddPrinterAsync("prusa");
+        Printer second = await AddPrinterAsync("voron");
+        Printer third = await AddPrinterAsync("bambu");
+        Camera camera = await AddCameraAsync(RtspUrl, first, second, third);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        await CreateSut().UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [second.Id, first.Id, third.Id] }, CancellationToken.None);
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [third.Id, second.Id, first.Id] }, CancellationToken.None);
+
+        saved!.PrinterId.Should().Be(third.Id);
+        (await _db.Set<CameraPrinter>().AsNoTracking().OrderBy(l => l.SortOrder).Select(l => l.PrinterId).ToListAsync())
+            .Should().Equal(third.Id, second.Id, first.Id);
+    }
+
     private void EnableRelay()
     {
         _relay.Setup(r => r.IsEnabled).Returns(true);
-        _relay.Setup(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(RelaySnapshot);
+        _relay.Setup(r => r.AddStreamAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RelayRegistration(true, RelaySnapshot));
     }
 
-    private CameraService CreateSut(IGo2RtcService? relay = null, ILogger<CameraService>? logger = null)
+    private CameraService CreateSut(IGo2RtcService? relay = null, ILogger<CameraService>? logger = null,
+        AppDbContext? context = null, Func<CancellationToken, Task<int>>? saveChanges = null)
     {
+        AppDbContext db = context ?? _db;
         var unitOfWork = new Mock<IUnitOfWork>();
-        unitOfWork.Setup(u => u.Cameras).Returns(new EfCameraRepository(_db));
+        unitOfWork.Setup(u => u.Cameras).Returns(new EfCameraRepository(db));
         unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
-            .Returns<CancellationToken>(ct => _failSave
+            .Returns<CancellationToken>(saveChanges ?? (ct => _failSave
                 ? Task.FromException<int>(new DbUpdateException("simulated save failure"))
-                : _db.SaveChangesAsync(ct));
+                : db.SaveChangesAsync(ct)));
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(p => p.FindByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns<Guid, CancellationToken>((id, ct) => db.Printers.SingleOrDefaultAsync(p => p.Id == id, ct));
         return new CameraService(
             unitOfWork.Object,
-            _db,
+            db,
             logger ?? NullLogger<CameraService>.Instance,
-            Mock.Of<IPrintersService>(),
+            printers.Object,
             Mock.Of<IStoragePathService>(),
             go2RtcService: relay ?? _relay.Object);
     }
@@ -334,7 +720,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         }
     }
 
-    private async Task<Camera> AddCameraAsync(string streamUrl)
+    private async Task<Camera> AddCameraAsync(string streamUrl, params Printer[] printers)
     {
         var camera = new Camera
         {
@@ -344,8 +730,34 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             Source = CameraSource.Standalone,
             IsEnabled = true,
         };
+        for (int i = 0; i < printers.Length; i++)
+        {
+            camera.LinkToPrinter(printers[i].Id, isPrimary: true, sortOrder: i);
+        }
+
         _db.Cameras.Add(camera);
         await _db.SaveChangesAsync();
         return camera;
     }
+
+    private async Task<Printer> AddPrinterAsync(string name)
+    {
+        var printer = new Printer { Id = Guid.NewGuid(), Name = name, ServerUrl = $"http://{name}.local", IsEnabled = true };
+        _db.Printers.Add(printer);
+        await _db.SaveChangesAsync();
+        return printer;
+    }
+
+    /// <summary>Loads the camera in another context, as the controller's access check does before the write gate.</summary>
+    private async Task<CameraService> PreloadInOtherContextAsync(Guid cameraId)
+    {
+        var other = new AppDbContext(_options);
+        _otherContexts.Add(other);
+        CameraService pending = CreateSut(context: other);
+        (await pending.FindByIdAsync(cameraId, CancellationToken.None)).Should().NotBeNull();
+        return pending;
+    }
+
+    private Task<List<Guid>> PersistedPrinterIdsAsync(Guid cameraId) =>
+        _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == cameraId).Select(l => l.PrinterId).ToListAsync();
 }

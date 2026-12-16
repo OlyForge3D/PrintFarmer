@@ -316,7 +316,7 @@ public sealed class PrinterCameraSynchronizer(
         camera.Source != CameraSource.Standalone && !IsBuddyCamera(camera);
 
     // Prusa Buddy cameras are configured from the printer's BuddyCameraIp (see
-    // PrintersService.SyncBuddyCameraAsync), not reported by the PrusaLink plugin.
+    // PrintersService.SaveWithBuddyCameraAsync), not reported by the PrusaLink plugin.
     internal static bool IsBuddyCamera(Camera camera) =>
         camera.Source == CameraSource.PrusaLink &&
         camera.StreamUrl?.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase) == true;
