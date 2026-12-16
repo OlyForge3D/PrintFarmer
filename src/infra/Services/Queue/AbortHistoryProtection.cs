@@ -25,6 +25,8 @@ public sealed class AbortHistoryProtection
     public bool IsPending(string id, long startSecond) =>
         _pending.TryGetValue(id, out var pending) && (!pending.Competing || startSecond == pending.Claim);
 
+    internal bool HasPendingKey(IReadOnlySet<string> ids) => _pending.Keys.Any(ids.Contains);
+
     public bool Protects(string id, long startSecond) =>
         IsPending(id, startSecond) || (_applied.TryGetValue(id, out var runs) &&
             (startSecond == 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max)));

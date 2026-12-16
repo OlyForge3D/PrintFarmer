@@ -103,19 +103,14 @@ public sealed class BackendControlCommandConsumerService(
         return protection;
     }
 
-    /// <summary>Recheck the staged history mutations under the same lock as Abort registration.</summary>
-    public static async Task<(int Added, int Updated)> ExcludeConcurrentAbortsAsync(
-        AppDbContext db, Guid printerId, CancellationToken ct)
+    /// <summary>Hold the registration lock through staged history changes and the watermark grant.</summary>
+    public static async Task<(int Added, int Updated, bool PendingSkip)> ExcludeConcurrentAbortsAsync(
+        AppDbContext db, Guid printerId, IReadOnlySet<string> skippedKnownIds, CancellationToken ct)
     {
+        await LockPrinterAsync(db, printerId, ct);
         var changes = db.ChangeTracker.Entries<PrintJob>()
             .Where(e => e.State != EntityState.Unchanged && e.Entity.SourcePrinterId == printerId &&
                 !string.IsNullOrWhiteSpace(e.Entity.ExternalJobId)).ToList();
-        if (changes.Count == 0)
-        {
-            return (0, 0);
-        }
-
-        await LockPrinterAsync(db, printerId, ct);
         var protection = await GetAbortHistoryProtectionAsync(db, printerId, changes.Select(e => e.Entity.ExternalJobId!), ct);
         var protectedIds = changes.Where(e => e.State != EntityState.Deleted && protection.Protects(e.Entity))
             .Select(e => e.Entity.ExternalJobId!).ToHashSet(StringComparer.Ordinal);
@@ -136,7 +131,7 @@ public sealed class BackendControlCommandConsumerService(
             change.State = EntityState.Detached;
         }
 
-        return (added, updated);
+        return (added, updated, protection.HasPendingKey(skippedKnownIds));
     }
 
     internal static BackendControlPayload? ReadAbort(string json, QueueDispatchAttempt attempt)

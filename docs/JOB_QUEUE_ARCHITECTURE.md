@@ -761,6 +761,8 @@ debit, after commit. A crash after commit can leave a debit unapplied.
 
 Registration, terminal fallback and the final history-import check serialize
 on the printer row, not a farm-wide sequence lock for a history batch.
+The import transaction holds that lock through the skipped-ID recheck
+and watermark write, including pages with no new rows.
 SQLite still serializes writers. A committed Abort stores the printer,
 provider ID and print start in job state history, separately from expiring
 receipts and audits. Where only the claim and Abort times are known,

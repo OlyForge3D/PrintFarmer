@@ -2274,6 +2274,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("mixed-page")]
     [InlineData("settle-during-initial")]
     [InlineData("settle-during-incremental")]
+    [InlineData("grant-initial")]
+    [InlineData("grant-incremental")]
     [Trait("Category", "DbHeavy")]
     public async Task OperatorAbort_SeededExternalPrint_OnlyExactHistorySettlesDespiteCompetingSync(string order)
     {
@@ -2294,6 +2296,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             .ReturnsAsync(BackendControlOutcome.Accepted());
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
             .ReturnsAsync(order is "active-sync" or "full-sync" or "startless-sync" or "pruned" or "reused-id" or "upgrade-applied" or "upgrade-paused"
+                or "grant-initial" or "grant-incremental"
                 ? BackendControlOutcome.Accepted() : BackendControlOutcome.Unknown("Lost response"));
         var history = new HistoryJob
         {
@@ -2431,6 +2434,51 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             }
 
             printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+            return;
+        }
+
+        if (order is "grant-initial" or "grant-incremental")
+        {
+            history.Status = "printing";
+            history.EndTime = null;
+            PrinterServiceState? state = await db.PrinterServiceStates.SingleOrDefaultAsync();
+            if (state is null)
+            {
+                state = new PrinterServiceState { PrinterId = printerId };
+                db.PrinterServiceStates.Add(state);
+            }
+
+            state.LastHistorySeedUtc = order == "grant-initial" ? null : job.ActualStartTime.Value.AddMinutes(-1);
+            await db.SaveChangesAsync();
+            bool blocked = false;
+            race.BeforeWatermark = async () =>
+            {
+                // Try to enter the same SQLite writer slot as Abort at the last possible moment.
+                await using AppDbContext writer = CreateContext();
+                ((SqliteConnection)writer.Database.GetDbConnection()).DefaultTimeout = 1;
+                try
+                {
+                    await using var transaction = await writer.Database.BeginTransactionAsync();
+                    await transaction.RollbackAsync();
+                }
+                catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6)
+                {
+                    blocked = true;
+                    return;
+                }
+
+                await controller.AbortPrintAsync(job.Id);
+            };
+            await using AppDbContext import = CreateContext(race);
+            await CreateManagementService(import, printers.Object).SeedHistoryFromPrintersAsync();
+            race.BeforeWatermark.Should().BeNull();
+            blocked.Should().BeTrue("Abort must not release a verified ID before the watermark is written");
+            race.GrantSerialized.Should().BeTrue();
+            (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should()
+                .Be(DateTimeOffset.FromUnixTimeSeconds((long)history.StartTime).UtcDateTime);
+            (await controller.AbortPrintAsync(job.Id)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+            await using AppDbContext result = CreateContext();
+            await AssertAbortedOnceAsync(result, job.Id, (await result.QueueDispatchAttempts.SingleAsync()).Id);
             return;
         }
 
@@ -11059,6 +11107,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         public Func<Task>? BeforeJobRead { get; set; }
         public Func<Task>? BeforeMarkerWrite { get; set; }
         public Func<Task>? BeforeHistoryProtection { get; set; }
+        public Func<Task>? BeforeWatermark { get; set; }
+        public bool GrantSerialized { get; private set; }
+        private DbTransaction? _printerLock;
         public Func<Task>? BeforeHistoryLoad { get; set; }
         public Func<Task>? BeforeOrphanCommit { get; set; }
         private bool _readExclusions;
@@ -11096,6 +11147,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
             DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
+            if (command.CommandText.StartsWith("UPDATE \"Printers\"", StringComparison.Ordinal))
+            {
+                _printerLock = command.Transaction;
+            }
+
+            if (BeforeWatermark is { } boundary && command.CommandText.StartsWith("UPDATE \"PrinterServiceState\"", StringComparison.Ordinal))
+            {
+                BeforeWatermark = null;
+                GrantSerialized = _printerLock is not null && ReferenceEquals(_printerLock, command.Transaction);
+                await boundary();
+            }
+
             if (BeforeMarkerWrite is { } run && command.CommandText.Contains("PayloadJson", StringComparison.Ordinal))
             {
                 BeforeMarkerWrite = null;

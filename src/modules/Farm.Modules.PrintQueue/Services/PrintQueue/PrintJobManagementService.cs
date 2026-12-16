@@ -3152,7 +3152,6 @@ public class PrintJobManagementService(
             int added = 0;
             int updated = 0;
             int skipped = 0;
-            bool saveSucceeded = true;
             bool revisitPage = false;
             HashSet<string> skippedKnownIds = new(StringComparer.OrdinalIgnoreCase);
 
@@ -3387,6 +3386,7 @@ public class PrintJobManagementService(
                             }
                             else
                             {
+                                skippedKnownIds.Add(historyJob.JobId);
                                 skipped++;
                             }
 
@@ -3448,8 +3448,9 @@ public class PrintJobManagementService(
                 }
             }
 
-            // Save all changes for this printer
-            if (added > 0 || updated > 0)
+            bool advance = !revisitPage && options.PersistHistoryWatermark &&
+                latestJobTimestamp > (printer.ServiceState?.LastHistorySeedUtc ?? DateTime.MinValue);
+            if (added > 0 || updated > 0 || advance)
             {
                 try
                 {
@@ -3458,14 +3459,38 @@ public class PrintJobManagementService(
                     if (_appDbContext is not null)
                     {
                         var excluded = await BackendControlCommandConsumerService.ExcludeConcurrentAbortsAsync(
-                            _appDbContext, printer.Id, cancellationToken);
+                            _appDbContext, printer.Id, skippedKnownIds, cancellationToken);
                         added -= excluded.Added;
                         updated -= excluded.Updated;
                         skipped += excluded.Added + excluded.Updated;
-                        revisitPage |= excluded.Added + excluded.Updated > 0;
+                        advance &= !excluded.PendingSkip && excluded.Added + excluded.Updated == 0;
                     }
 
-                    await _repository.SaveChangesAsync(cancellationToken);
+                    if (added > 0 || updated > 0)
+                    {
+                        await _repository.SaveChangesAsync(cancellationToken);
+                    }
+
+                    // Keep the printer lock until the watermark is committed, including
+                    // incremental pages with only known IDs and no staged mutations.
+                    if (advance && _appDbContext is not null)
+                    {
+                        foreach (string[] batch in skippedKnownIds.Chunk(1000))
+                        {
+                            var current = await _repository.GetExternalJobIdsForPrinterAsync(printer.Id, batch, cancellationToken);
+                            if (!batch.All(current.Contains))
+                            {
+                                advance = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (advance)
+                    {
+                        await _repository.UpdatePrinterLastHistorySeedAsync(printer.Id, latestJobTimestamp, cancellationToken);
+                    }
+
                     if (transaction is not null)
                     {
                         await transaction.CommitAsync(cancellationToken);
@@ -3473,7 +3498,7 @@ public class PrintJobManagementService(
                 }
                 catch (DbUpdateException ex) when (IsLikelyDuplicateExternalJobConflict(ex))
                 {
-                    saveSucceeded = false;
+                    advance = false;
                     _logger.LogWarning(
                         ex,
                         "[{LogPrefix}] Ignoring duplicate history ingest conflict for printer {PrinterName} ({PrinterId}); overlapping ingest attempt detected",
@@ -3487,22 +3512,8 @@ public class PrintJobManagementService(
                 }
             }
 
-            // Update the printer's last seed timestamp only when this sync mode owns the shared watermark.
-            if (saveSucceeded
-                && !revisitPage
-                && options.PersistHistoryWatermark
-                && latestJobTimestamp > (printer.ServiceState?.LastHistorySeedUtc ?? DateTime.MinValue))
+            if (advance)
             {
-                // Recheck skipped positives in one page-scoped read, not one query per job.
-                // A concurrent Abort can free an ID for a later print between snapshots.
-                if (_appDbContext is not null && skippedKnownIds.Count > 0 &&
-                    !skippedKnownIds.IsSubsetOf(await _repository.GetExternalJobIdsForPrinterAsync(
-                        printer.Id, skippedKnownIds, cancellationToken)))
-                {
-                    return (added, updated, skipped);
-                }
-
-                await _repository.UpdatePrinterLastHistorySeedAsync(printer.Id, latestJobTimestamp, cancellationToken);
                 _logger.LogDebug(
                     "[{LogPrefix}] Updated LastHistorySeedUtc for printer {PrinterName} to {Timestamp}",
                     options.LogPrefix,
