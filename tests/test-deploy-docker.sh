@@ -1930,11 +1930,16 @@ dotenv_value() {
         line=${line#export }
         [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
         key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
-        value=${value#\"}
-        value=${value%\"}
-        while [[ "$value" =~ \$\{([A-Za-z_][A-Za-z0-9_]*)\} ]]; do
-            value=${value//"${BASH_REMATCH[0]}"/$(printenv "${BASH_REMATCH[1]}")}
-        done
+        # Single-quoted values are literal.
+        if [[ "$value" == \'*\' ]]; then
+            value=${value:1:${#value}-2}
+        else
+            value=${value#\"}
+            value=${value%\"}
+            while [[ "$value" =~ \$\{([A-Za-z_][A-Za-z0-9_]*)\} ]]; do
+                value=${value//"${BASH_REMATCH[0]}"/$(printenv "${BASH_REMATCH[1]}")}
+            done
+        fi
         if [[ "$key" == "$1" ]]; then result=$value found=0; fi
     done < .env
     [[ "$found" == 0 ]] && printf '%s' "$result"
@@ -2861,8 +2866,10 @@ test_installer_compose_file_selection() {
     sed 's#"127.0.0.1:${HTTP_PORT:-8080}:#"${HTTP_PORT:-8080}:#' "$work/docker-compose.yml" > "$work/docker-compose.yml.old"
     cmp -s "$work/docker-compose.yml" "$work/docker-compose.yml.old" && { fail_test "No HTTP binding to migrate"; return 0; }
     mkdir -p "$work/other"
-    # environment|.env line|added file|refusal; Compose must also resolve the named files.
+    # environment|.env line|added file|refusal; Compose must also resolve the named files,
+    # and the selection stored in .env, which later commands use, is checked too.
     for scenario in "|COMPOSE_FILE=custom.yml||" "COMPOSE_FILE=custom.yml|||" "|COMPOSE_FILE=custom.yml:docker-compose.yml||" \
+                    "COMPOSE_FILE=docker-compose.yml|COMPOSE_FILE=custom.yml||" \
                     "||compose.yaml|" "|COMPOSE_FILE=link.yml:extra.yml|link.yml|" "|COMPOSE_FILE=other/docker-compose.yml|other/docker-compose.yml|" \
                     "|COMPOSE_FILE=docker-compose.yml:missing.yml||Cannot name the Compose files"; do
         IFS='|' read -r setting dotenv file expected <<< "$scenario"
@@ -2893,10 +2900,12 @@ test_installer_compose_file_selection() {
     assert_contains "$(cat "$log")" "compose -f docker-compose.yml -f extra.yml -f - up -d" || return 0
     assert_contains "$(cat "$work/docker-compose.yml")" '"127.0.0.1:${HTTP_PORT:-8080}:' "upgrade did not migrate the binding" || return 0
     cp "$work/.env.generated" "$work/.env"
-    # A fresh install refuses before reading, replacing or generating any file, with
-    # the selection from the environment, an existing .env or a preferred default file.
-    for scenario in "COMPOSE_FILE=custom.yml||" "|COMPOSE_FILE=custom.yml|.env" "||compose.yaml" "||compose.yml"; do
-        IFS='|' read -r setting dotenv file <<< "$scenario"
+    # A fresh install refuses before replacing or generating any file, with the selection
+    # from the environment, an existing .env or a preferred default file, or one the
+    # regenerated .env could not keep literally.
+    for scenario in "COMPOSE_FILE=custom.yml|||" "|COMPOSE_FILE=custom.yml|.env|" "||compose.yaml|" "||compose.yml|" \
+                    "|COMPOSE_FILE=docker-compose.yml:\$EXTRA|.env|Cannot keep COMPOSE_FILE=docker-compose.yml:\$EXTRA"; do
+        IFS='|' read -r setting dotenv file expected <<< "$scenario"
         rm -rf "$work-fresh"
         mkdir -p "$work-fresh"
         cp "$work/custom.yml" "$work-fresh/custom.yml"
@@ -2909,18 +2918,22 @@ test_installer_compose_file_selection() {
             : > "$log"
             capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' $mode"
             assert_not_equals "0" "$(get_output_exit_code)" "fresh install accepted another base: $scenario $mode" || return 0
-            assert_contains "$(get_output)" "not the docker-compose.yml that install.sh manages" "$scenario $mode" || return 0
+            assert_contains "$(get_output)" "${expected:-not the docker-compose.yml that install.sh manages}" "$scenario $mode" || return 0
             assert_equals "$before" "$(installer_tree "$work-fresh")" "fresh install changed files with $scenario $mode" || return 0
             calls=$(cat "$log")
             assert_not_contains "$calls" " pull" "$scenario" || return 0
             assert_not_contains "$calls" " up " "$scenario" || return 0
         done
     done
-    # Re-running the installer keeps an existing .env's selection, so the checked base and
-    # its overrides stay in use, even beside a compose.yaml Compose would otherwise prefer.
+    # Re-running the installer records the selection it checked, from the environment or
+    # the existing .env, so later helper commands without either variable use the same
+    # files: not a compose.yaml Compose would otherwise prefer, not a stale .env value the
+    # environment overrode, and not without the override.
     for scenario in "|COMPOSE_FILE=docker-compose.yml:extra.yml|compose.yaml" "|COMPOSE_FILE=docker-compose.yml:extra.yml|" \
                     "|COMPOSE_PATH_SEPARATOR=;\nexport COMPOSE_FILE=\"docker-compose.yml;extra.yml\"|" \
-                    "COMPOSE_FILE='docker-compose.yml;extra.yml'|COMPOSE_PATH_SEPARATOR=;|compose.yaml"; do
+                    "COMPOSE_FILE='docker-compose.yml;extra.yml'|COMPOSE_PATH_SEPARATOR=;|compose.yaml" \
+                    "COMPOSE_PATH_SEPARATOR=';' COMPOSE_FILE='docker-compose.yml;extra.yml'||compose.yaml" \
+                    "COMPOSE_FILE=docker-compose.yml:extra.yml|COMPOSE_FILE=custom.yml|custom.yml"; do
         IFS='|' read -r setting dotenv file <<< "$scenario"
         rm -rf "$work-fresh"
         mkdir -p "$work-fresh"
@@ -2931,7 +2944,48 @@ test_installer_compose_file_selection() {
         capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' $setting '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh'"
         assert_equals "0" "$(get_output_exit_code)" "reinstall with $scenario: $(get_output)" || return 0
         assert_contains "$(cat "$log")" "compose -f docker-compose.yml -f extra.yml -f - up -d" "$scenario" || return 0
-        assert_contains "$(cat "$work-fresh/.env")" "$(printf '%b' "$dotenv")" "reinstall dropped the selection: $scenario" || return 0
+        for cmd in start restart; do
+            : > "$log"
+            capture_output "env -u COMPOSE_FILE -u COMPOSE_PATH_SEPARATOR PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work-fresh/printfarmer.sh' $cmd"
+            assert_equals "0" "$(get_output_exit_code)" "$cmd after reinstall with $scenario: $(get_output)" || return 0
+            calls=$(cat "$log")
+            if [[ "$cmd" == restart ]]; then
+                assert_equals "compose -f docker-compose.yml -f extra.yml restart printfarmer extra-worker" "$(grep ' restart' "$log")" "$scenario" || return 0
+            else
+                assert_contains "$calls" "compose -f docker-compose.yml -f extra.yml -f - up -d" "$cmd after reinstall with $scenario" || return 0
+            fi
+            assert_contains "$calls" "$extra --list-runtimes" "$cmd after reinstall did not check the override's service" || return 0
+        done
+    done
+    # Recorded values are literal, so a file name Compose would cut at " #" when unquoted
+    # still reaches later helper commands.
+    rm -rf "$work-fresh"
+    mkdir -p "$work-fresh"
+    cp "$work/extra.yml" "$work-fresh/extra #1.yml"
+    cp "$work/.env.generated" "$work-fresh/.env"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' COMPOSE_FILE='docker-compose.yml:extra #1.yml' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh'"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    : > "$log"
+    capture_output "env -u COMPOSE_FILE -u COMPOSE_PATH_SEPARATOR PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work-fresh/printfarmer.sh' restart"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_equals "compose -f docker-compose.yml -f extra #1.yml restart printfarmer extra-worker" "$(grep ' restart' "$log")" || return 0
+    # An override with an unknown service stays selected, so later helper commands still
+    # refuse it rather than dropping it.
+    rm -rf "$work-fresh"
+    mkdir -p "$work-fresh"
+    cp "$work/bridge.yml" "$work-fresh/bridge.yml"
+    cp "$work/.env.generated" "$work-fresh/.env"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' COMPOSE_FILE=docker-compose.yml:bridge.yml '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh'"
+    assert_not_equals "0" "$(get_output_exit_code)" "reinstall started an unknown service" || return 0
+    for cmd in start restart; do
+        : > "$log"
+        capture_output "env -u COMPOSE_FILE -u COMPOSE_PATH_SEPARATOR PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work-fresh/printfarmer.sh' $cmd"
+        assert_not_equals "0" "$(get_output_exit_code)" "$cmd after reinstall dropped the override" || return 0
+        assert_contains "$(get_output)" "Cannot list .NET runtimes" "$cmd" || return 0
+        calls=$(cat "$log")
+        assert_contains "$calls" "$relay --list-runtimes" "$cmd" || return 0
+        assert_not_contains "$calls" " restart" "$cmd" || return 0
+        assert_not_contains "$calls" " up " "$cmd" || return 0
     done
     # Other names for the managed file in this directory are still the managed base.
     for setting in "COMPOSE_FILE=./docker-compose.yml:extra.yml" "COMPOSE_FILE='$work-fresh/docker-compose.yml'"; do

@@ -751,6 +751,30 @@ require_installer_base() {
     return 1
 }
 
+# Prints KEY='VALUE' for a regenerated .env, refusing a value it cannot keep
+# literally.
+installer_kept_line() {
+    if [[ "$2" == *[\'\$]* || "$2" == *$'\n'* || "$2" == *$'\r'* ]]; then
+        printf 'Cannot keep %s=%s in the regenerated .env. Use a literal list without single quotes, $ or line breaks.\n' "$1" "$2" >&2
+        return 1
+    fi
+    printf "%s='%s'\n" "$1" "$2"
+}
+
+# Prints the COMPOSE_FILE and COMPOSE_PATH_SEPARATOR this run uses, from the
+# environment or else the project .env, as literal .env lines, so later
+# commands without them in the environment select the same files.
+installer_kept_selection() {
+    local value=''
+    if [[ -n "${COMPOSE_FILE+set}" ]] || value=$(installer_dotenv_value COMPOSE_FILE); then
+        installer_kept_line COMPOSE_FILE "${COMPOSE_FILE-$value}" || return 1
+    fi
+    value=''
+    if [[ -n "${COMPOSE_PATH_SEPARATOR+set}" ]] || value=$(installer_dotenv_value COMPOSE_PATH_SEPARATOR); then
+        installer_kept_line COMPOSE_PATH_SEPARATOR "${COMPOSE_PATH_SEPARATOR-$value}" || return 1
+    fi
+}
+
 # Every service except the known non-.NET ones must pass the .NET inventory,
 # so an unrecognized service fails closed. The go2rtc camera relay is exempt
 # only while its image repository is go2rtc.
@@ -931,8 +955,10 @@ if [[ "$DO_UPGRADE" == "true" ]]; then
     step "Upgrading PrintFarmer"
     cd "$INSTALL_DIR"
     # The migrations below edit docker-compose.yml, so stop before changing
-    # anything when Compose would use another base file or cannot be named.
-    { require_installer_base && resolve_installer_services $COMPOSE_CMD; } ||
+    # anything when Compose would use another base file or cannot be named,
+    # now or in later commands that use the selection stored in .env.
+    { require_installer_base && (unset COMPOSE_FILE COMPOSE_PATH_SEPARATOR; require_installer_base) &&
+        resolve_installer_services $COMPOSE_CMD; } ||
         die "Upgrade stopped before changing anything."
     if [[ "$IMAGE_TAG" != "latest" ]]; then
         # Update .env with new image tag
@@ -1173,9 +1199,11 @@ mkdir -p "$INSTALL_DIR"
 INSTALL_DIR=$(cd "$INSTALL_DIR" && pwd -P) || die "Cannot resolve the installation directory."
 info "Directory: $INSTALL_DIR"
 # Before replacing or generating any file, refuse a directory whose Compose
-# selection has another base file. The regenerated .env keeps the selection
-# of an existing one.
-(cd "$INSTALL_DIR" && require_installer_base) || die "No files were changed in $INSTALL_DIR."
+# selection has another base file or cannot be kept in the regenerated .env,
+# which records the selection so later commands use it without COMPOSE_FILE
+# in their environment.
+KEPT_SELECTION=$(cd "$INSTALL_DIR" && require_installer_base && installer_kept_selection) ||
+    die "No files were changed in $INSTALL_DIR."
 
 # ─── Detect existing configuration ─────────────────────────────────────────
 EXISTING_ENV=""
@@ -1404,12 +1432,8 @@ PLATFORMEOF
     dimtext "Created appsettings.Platform.json for bare-metal .NET deployments"
 fi
 
-# Keep an existing .env's Compose file selection, which the base check above
-# approved and the helper commands use.
-if [[ -f "$INSTALL_DIR/.env" ]]; then
-    grep -E '^[[:space:]]*(export[[:space:]]+)?COMPOSE_(FILE|PATH_SEPARATOR)[[:space:]]*=' "$INSTALL_DIR/.env" >> "$ENV_TEMP_FILE" ||
-        [[ $? -eq 1 ]] || die "Could not keep the Compose file selection from $INSTALL_DIR/.env."
-fi
+# Record the Compose file selection checked before any change.
+[[ -z "$KEPT_SELECTION" ]] || printf '%s\n' "$KEPT_SELECTION" >> "$ENV_TEMP_FILE"
 mv "$ENV_TEMP_FILE" "$INSTALL_DIR/.env"
 ENV_TEMP_FILE=""
 trap - EXIT INT TERM HUP

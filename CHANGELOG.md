@@ -54,7 +54,8 @@
   releases before 2.19.0 do. The installer and its helper check and restart
   the Compose files Compose selects, including `COMPOSE_FILE`, and the
   upgrade and a fresh install stop before changing anything when Compose
-  would use a base file other than the installer's `docker-compose.yml`. The
+  would use a base file other than the installer's `docker-compose.yml`; a
+  fresh install records the Compose file selection it checked in `.env`. The
   relay is exempt only when its configured and container images are both
   go2rtc, and a local build rejects a non-Alpine nginx before preparing
   OrcaSlicer. Verified bases

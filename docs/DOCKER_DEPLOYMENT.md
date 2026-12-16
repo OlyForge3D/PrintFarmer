@@ -107,10 +107,13 @@ may follow it. The upgrade and a fresh install stop before changing any file,
 pulling or starting containers when Compose would use another base file: a
 `COMPOSE_FILE` that starts with another file, including another name or a hard
 link for `docker-compose.yml`, or a `compose.yaml` or `compose.yml` in the
-installation directory, which Compose prefers. Re-running `install.sh` keeps
-the `COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` entries of an existing `.env`
-when it regenerates the file, so the checked selection and its overrides stay
-in use.
+installation directory, which Compose prefers. `install.sh` records the
+`COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` it checked, from the environment or
+an existing `.env`, in the `.env` it generates, so later `printfarmer.sh`
+commands use the same files without these variables in their environment. A
+value with a single quote, `$` or a line break cannot be recorded literally and
+is refused before any change. `--upgrade` leaves these `.env` entries as they
+are and also refuses when the selection stored there has another base file.
 
 `./printfarmer.sh restart` keeps the existing containers, so it checks the image
 each application container runs rather than its current tag. Like Compose's
