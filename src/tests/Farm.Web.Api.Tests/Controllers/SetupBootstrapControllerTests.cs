@@ -1,12 +1,10 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Farm.Infrastructure.Contracts.Setup;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Services.Setup;
 using Farm.Infrastructure.Settings;
 using Farm.Web.Api.Controllers;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;

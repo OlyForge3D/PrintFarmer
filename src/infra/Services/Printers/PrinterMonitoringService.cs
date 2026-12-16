@@ -1,6 +1,5 @@
 ﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Attention;
 using Microsoft.EntityFrameworkCore;
 
 namespace Farm.Infrastructure.Services.Printers;

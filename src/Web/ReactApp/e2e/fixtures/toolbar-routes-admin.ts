@@ -232,6 +232,10 @@ export const toolbarAdminSeeds: Record<string, unknown> = {
   '/api/nfc-devices': [],
   '/api/nfc/bindings': [],
   '/api/obico-servers': [],
+  '/api/settings/PrintGuard': {
+    enabled: false, apiUrl: 'https://printguard.example.invalid', apiToken: '********',
+    requestTimeoutSeconds: 5, captureTimeoutSeconds: 5, rowVersion: 'fixture-v1',
+  },
   '/api/failure-detection/status': {
     monitoringEnabled: false, confidenceThreshold: 0.8, scanIntervalSeconds: 30,
     configuredPrinterCount: 0, activelyMonitoredPrinterCount: 0,

@@ -1,5 +1,4 @@
-﻿using System.Threading;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Maintenance;
 using Farm.Infrastructure.Services.Maintenance;
 using Farm.Infrastructure.Services.OperatorFeatures;
@@ -8,12 +7,10 @@ using Farm.Infrastructure.Services.Webhooks;
 using Farm.Modules.Maintenance.Controllers;
 using Farm.Modules.Maintenance.Controllers.Responses;
 using Farm.Modules.Maintenance.Hubs;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Maintenance.Tests.Controllers;
 

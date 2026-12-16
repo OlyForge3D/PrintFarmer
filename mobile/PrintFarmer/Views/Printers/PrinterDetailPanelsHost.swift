@@ -72,7 +72,6 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                         PrinterDetailIdentityHeader(printer: printer)
                     }
                     PrinterDetailPanelPicker(selection: $selection)
-                    .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
                     .frame(maxWidth: .infinity)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -115,7 +114,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
         var body: some View {
             ViewThatFits(in: .horizontal) {
                 NativePrinterDetailPanelPicker(
-                    selection: $selection, fontSize: fontSize, minimumWidth: minimumWidth
+                    selection: $selection, minimumWidth: minimumWidth, fontSize: fontSize
                 )
                 .frame(minWidth: minimumWidth)
 
@@ -151,8 +150,8 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
 
     private struct NativePrinterDetailPanelPicker: UIViewRepresentable {
         @Binding var selection: PrinterDetailPanel
-        let fontSize: CGFloat
         let minimumWidth: CGFloat
+        let fontSize: CGFloat
 
         func makeUIView(context: Context) -> UISegmentedControl {
             let control = UISegmentedControl(items: PrinterDetailPanel.allCases.map(\.title))
@@ -165,12 +164,22 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
         func updateUIView(_ control: UISegmentedControl, context: Context) {
             context.coordinator.selection = $selection
             control.selectedSegmentIndex = PrinterDetailPanel.allCases.firstIndex(of: selection) ?? 0
-            control.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: fontSize)], for: .normal)
-            control.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: fontSize, weight: .semibold)], for: .selected)
+            let normalFont = UIFont.systemFont(ofSize: fontSize)
+            let selectedFont = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
+            control.setTitleTextAttributes([
+                .font: normalFont
+            ], for: .normal)
+            control.setTitleTextAttributes([
+                .font: selectedFont
+            ], for: .selected)
         }
 
         func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISegmentedControl, context: Context) -> CGSize? {
-            CGSize(width: max(minimumWidth, proposal.width ?? minimumWidth), height: max(44, ceil(fontSize * 1.2) + 12))
+            let font = UIFont.systemFont(ofSize: fontSize)
+            return CGSize(
+                width: max(minimumWidth, proposal.width ?? minimumWidth),
+                height: max(44, ceil(font.lineHeight) + 12)
+            )
         }
 
         func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
@@ -225,7 +234,6 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.pfTextPrimary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityLabel("\(printer.name), printer detail")
                         .accessibilityIdentifier("printer.detail.destination.\(printer.id.uuidString.lowercased())")
@@ -236,15 +244,15 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                         Circle().fill(statusColor).frame(width: 6, height: 6)
                             .accessibilityHidden(true)
                         Text(status)
-                            .font(.caption)
-                            .foregroundStyle(statusColor)
-                            .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color.pfTextPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if printer.inMaintenance {
                         Text("Maintenance")
-                            .font(.caption)
+                            .font(.body)
                             .foregroundStyle(Color.pfTextPrimary)
-                            .dynamicTypeSize(dynamicTypeSize.isAccessibilitySize ? .xxxLarge : dynamicTypeSize)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -275,60 +283,34 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
 /// is never blanket-disabled by another pending action — is unit-testable
 /// without hosting a view or a live view model.
 enum PrinterDetailRunActionMapping {
-    /// - Parameters:
-    ///   - isOnline: Per-action gate restoring the ORIGINAL, pre-#2522 parity
-    ///     (Hicks review finding 13): the old `primaryControlsRow` (header)
-    ///     exposed Pause/Resume/Cancel purely from `isPrinting`/`isPaused`/
-    ///     `isPerformingAction`, with NO online check at all, while only the
-    ///     old `actionSection`'s Stop and Emergency Stop lived behind `if
-    ///     printer.isOnline`. A blanket `isOnline` gate over every
-    ///     descriptor (an earlier revision of this mapping) was stricter
-    ///     than either original surface for Pause/Resume/Cancel. So: Pause,
-    ///     Resume and Cancel are gated ONLY on print state and the pending
-    ///     guard; Stop and Emergency Stop additionally require `isOnline`.
-    ///   - isPrinting: Mirrors `PrinterDetailViewModel.isPrinting`.
-    ///   - isPaused: Mirrors `PrinterDetailViewModel.isPaused`.
-    ///   - isPerformingAction: Mirrors `PrinterDetailViewModel.isPerformingAction`,
-    ///     the single-flight guard the view model already applies uniformly
-    ///     to Pause/Resume/Cancel/Stop. Emergency Stop deliberately ignores
-    ///     this input — it must never be blanket-disabled because another
-    ///     action is pending (epic #2518 acceptance criterion).
-    ///   - pendingKinds: Mirrors `PrinterDetailViewModel.pendingRunActionKinds`
-    ///     (issue #2522, Vasquez review finding). Every descriptor previously
-    ///     used the `isPending` default of `false` unconditionally, so
-    ///     `PrinterRunActionBar`'s own re-entrant-tap guard — which keys off
-    ///     `isPending`, not `isEnabled` — never actually engaged, and
-    ///     VoiceOver never announced a "Pending" value/hint on the specific
-    ///     button genuinely in flight. Each descriptor now marks itself
-    ///     `isPending` exactly when ITS OWN kind is a member of this set —
-    ///     including Emergency Stop, whose `isEnabled` stays unconditionally
-    ///     `true` (per the acceptance criterion above) but whose `isPending`
-    ///     must still reflect its OWN in-flight state.
+    /// A pending command blocks only its own repeat tap. Cached printers
+    /// remain read-only except for Emergency Stop. Only Stop and Emergency
+    /// Stop additionally require online status.
     static func presentation(
         isOnline: Bool,
         isPrinting: Bool,
         isPaused: Bool,
-        isPerformingAction: Bool,
+        isShowingCachedPrinter: Bool,
         pendingKinds: Set<PrinterRunActionKind> = []
     ) -> PrinterRunActionPresentation {
         var descriptors: [PrinterRunActionDescriptor] = []
         if isPrinting {
             descriptors.append(.init(
-                kind: .pause, isEnabled: !isPerformingAction, isPending: pendingKinds.contains(.pause)
+                kind: .pause, isEnabled: !isShowingCachedPrinter, isPending: pendingKinds.contains(.pause)
             ))
         }
         if isPaused {
             descriptors.append(.init(
-                kind: .resume, isEnabled: !isPerformingAction, isPending: pendingKinds.contains(.resume)
+                kind: .resume, isEnabled: !isShowingCachedPrinter, isPending: pendingKinds.contains(.resume)
             ))
         }
         if isPrinting || isPaused {
             descriptors.append(.init(
-                kind: .cancel, isEnabled: !isPerformingAction, isPending: pendingKinds.contains(.cancel)
+                kind: .cancel, isEnabled: !isShowingCachedPrinter, isPending: pendingKinds.contains(.cancel)
             ))
             if isOnline {
                 descriptors.append(.init(
-                    kind: .stop, isEnabled: !isPerformingAction, isPending: pendingKinds.contains(.stop)
+                    kind: .stop, isEnabled: !isShowingCachedPrinter, isPending: pendingKinds.contains(.stop)
                 ))
             }
         }
@@ -732,18 +714,19 @@ struct PrinterDetailTemperatureStrip: View {
                 Text(title)
                     .foregroundStyle(Color.pfTextSecondary)
             }
-            .font(.footnote)
+            .font(dynamicTypeSize.isAccessibilitySize ? .body : .footnote)
             .padding(.bottom, 5)
             (
                 Text(compactTemperature(value.measured, isOnline: value.isOnline))
-                    .font(.system(size: essentialReadingSize))
+                    .font(dynamicTypeSize.isAccessibilitySize ? .title3 : .system(size: essentialReadingSize))
                 + Text(" / " + compactTemperature(value.target, isOnline: value.isOnline))
-                    .font(.footnote).foregroundColor(.pfTextSecondary)
+                    .font(dynamicTypeSize.isAccessibilitySize ? .body : .footnote)
+                    .foregroundColor(.pfTextSecondary)
             )
             .monospacedDigit()
-            // Keep measured and target on one compact line at every text size.
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.6)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18)

@@ -1,9 +1,10 @@
 {
-  "id": "f45aad7e-284f-46c4-b75c-fef81be0409a",
+  "id": "922d7eee-a893-4c59-ab36-dc8fd1cd41bc",
   "isOnline": true,
   "state": "Idle",
   "speedFactorPercent": null,
   "flowFactorPercent": null,
+  "isBackendUpdate": true,
   "sensors": [
     {
       "id": "extruder3",

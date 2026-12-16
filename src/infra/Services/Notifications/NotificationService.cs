@@ -3,7 +3,6 @@ using System.Net;
 using System.Text.Json;
 using Farm.Infrastructure.Contracts.Auth;
 using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Domain.Notifications;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Repositories.Notifications;

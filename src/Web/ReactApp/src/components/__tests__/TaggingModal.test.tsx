@@ -89,7 +89,7 @@ describe('TaggingModal — printer tag fleet invalidation (#1146 item 1)', () =>
     expect(hoisted.removeTagFromObject).not.toHaveBeenCalled();
   });
 
-  it('invalidates the fleet tags key on save so every compact card refetches immediately', async () => {
+  it('invalidates the shared fleet tags on save so reopened card menus see the assignment', async () => {
     const user = userEvent.setup();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const invalidateSpy = vi.spyOn(client, 'invalidateQueries');
@@ -178,11 +178,10 @@ describe('TaggingModal — selection resync on open/hydrate (late-hydration data
   });
 
   it('reseeds the selection once an async tag source hydrates from [] to existing tags while the modal stays mounted and open (rerender [] -> existing tags)', async () => {
-    // Mirrors CompactPrinterCard: the modal is mounted before its
-    // `usePrinterTagsFromFleet` fleet query resolves, so `initialTags` starts
-    // as `[]` and `tagsLoading` starts `true`.
+    // The compact card's Tags menu can open before its fleet query resolves.
     const user = userEvent.setup();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onClose = vi.fn();
     const { rerender } = render(
       <QueryClientProvider client={client}>
         <TaggingModal
@@ -190,7 +189,7 @@ describe('TaggingModal — selection resync on open/hydrate (late-hydration data
           objectType="Printer"
           initialTags={[]}
           isOpen
-          onClose={vi.fn()}
+          onClose={onClose}
           tagsLoading
         />
       </QueryClientProvider>,
@@ -209,7 +208,7 @@ describe('TaggingModal — selection resync on open/hydrate (late-hydration data
           objectType="Printer"
           initialTags={[{ id: 'tag-existing', name: 'Existing' }]}
           isOpen
-          onClose={vi.fn()}
+          onClose={onClose}
           tagsLoading={false}
         />
       </QueryClientProvider>,
@@ -221,7 +220,8 @@ describe('TaggingModal — selection resync on open/hydrate (late-hydration data
 
     // Saving now must not diff against the stale `[]` the state started
     // with — it must not issue a "remove" for the tag that just hydrated in.
-    await waitFor(() => expect(hoisted.assignTagToObject).not.toHaveBeenCalled());
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(hoisted.assignTagToObject).not.toHaveBeenCalled();
     expect(hoisted.removeTagFromObject).not.toHaveBeenCalled();
   });
 

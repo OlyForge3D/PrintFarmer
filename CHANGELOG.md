@@ -1,6 +1,61 @@
 ## [Unreleased]
 
+### Fixed
+
+- Pin Microsoft.Bcl.Cryptography to 10.0.16 for every project that uses the
+  shared infrastructure, replacing the 10.0.15 that Microsoft.Data.SqlClient
+  pulled in. This clears the NU1903 audit warning for GHSA-jhxf-6qff-p2jg
+  (CVE-2026-128145). The same advisory covers the .NET runtime, so the
+  deployment guide now names ASP.NET Core runtime 10.0.16 as the minimum for
+  every PrintFarmer .NET service (#4106).
+
+- Keep the slicer thumbnail visible in Focus and compact printer cards when
+  Moonraker sends progress or duration updates without a print state (#4062).
+
+- Send Pause, Resume, Cancel and Emergency Stop to the selected printer
+  without waiting for a queue lease or another control. Report backend
+  acceptance, rejection or an unknown outcome instead of "queued" (#4065).
+
+- Keep steady Moonraker heaters current in printer gauges and Focus history
+  while the live subscription advances. Replayed readings still age out (#4063).
+
+- Let signed-in users operate visible printers without print-start or Submit
+  privileges. Read-only API keys, saved settings and print dispatch keep their
+  existing restrictions (#4068).
+
+- Correct the Prusa CORE One L catalog build volume to Prusa's published
+  300 × 300 × 330 mm (previously 300 mm in Z). Existing printers that
+  still store 300 mm appear in per-printer catalog review instead of being
+  overwritten (#4041).
+
+- Clarify Edit Printer's **Printer file index** with a compact auto-index/status
+  row, relative scan times, and a printer-filtered file-count link. Hide empty
+  reasons and keep explanations in on-demand help in Expert mode. Exact scan
+  timestamps support hover, keyboard focus, and touch (#4032).
+
 ### Features
+
+- Choose a labelled part on a Moonraker plate map or by name before confirming
+  a skip. Focus, detailed cards and the sidebar show the same live current
+  object, paused state and already-skipped parts (#4070).
+
+- Scan fixed-height compact printer cards with model previews, temperature
+  gauges and contextual actions. Select a printer's name for a full-page Focus
+  view; return to the same filtered fleet position on desktop or phone (#4059).
+
+- Review catalog differences per printer with **Use template** / **Keep current**
+  choices. Flags compare stored values and respect persisted keeps; background
+  AutoApply fills only missing values and leaves existing settings for explicit
+  review. Remove the dashboard **Apply All** action. Apply
+  `PersistCatalogUpdateKeptValues` for saved decisions (#4031).
+
+- Hide printer cost hints in Expert mode, along with Edit Printer explanations
+  for file scans, camera location, dispatch defaults, the external spool holder,
+  and enabled failure detection. Keep permission notices, prerequisites, and errors (#4015).
+
+- Configure PrintGuard in Admin → Failure Detection, including its masked API
+  token and timeouts. Existing deployments keep their configuration until an
+  administrator saves the section; per-printer opt-ins are unchanged (#3995).
 
 - Regroup admin settings into Failure Detection, Costs & Energy, Planning,
   Operator Features and a single System page (#3745). Move browser slicer modes
@@ -82,6 +137,10 @@
   genesis before its four general slots become operational.
 
 ### Fixes
+
+- Edit Printer now allows Obico and PrintGuard opt-in when a linked, enabled
+  camera has a configured snapshot URL. Stream-only cameras cannot supply the
+  required frames. Existing opt-ins can still be disabled without a camera (#3997).
 
 - The web slicer's settings-view control now sits beside the profile menu in
   the Process header for all levels. Its pill shows Orca-style dots, and it no

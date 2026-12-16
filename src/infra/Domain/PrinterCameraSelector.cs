@@ -95,7 +95,7 @@ public static class PrinterCameraSelector
             return new PrinterCameraSelection(null, PrinterCameraAvailability.AllCamerasDisabled);
         }
 
-        List<Camera> withSnapshot = enabled.Where(c => !string.IsNullOrWhiteSpace(c.SnapshotUrl)).ToList();
+        List<Camera> withSnapshot = enabled.Where(c => c.HasConfiguredSnapshot()).ToList();
         if (withSnapshot.Count == 0)
         {
             return new PrinterCameraSelection(null, PrinterCameraAvailability.NoSnapshotUrl);

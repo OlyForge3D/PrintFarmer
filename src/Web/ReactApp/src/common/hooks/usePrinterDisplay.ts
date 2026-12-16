@@ -2,6 +2,8 @@ import { useMemo } from 'react';
 import type { Printer, PrinterStatusUpdate, MmuStatus } from '@/types/api';
 import { PrinterBackend } from '@/types/api';
 import { usePrinterStatusUpdates } from '@/common/hooks/useSignalR';
+import { isPrinterOccupyingState } from '@/common/utils/printerStateDisplay';
+import { listPredatesPrinterRun } from '@/services/printerJobSnapshots';
 
 /**
  * Consolidated printer display data that merges API printer data with real-time SignalR status.
@@ -24,39 +26,71 @@ export interface PrinterDisplay extends Printer {
 /** Merge API printer data with a real-time SignalR status, preferring the SignalR values. */
 function mergePrinterDisplay(printer: Printer, signalRStatus: PrinterStatusUpdate | undefined): PrinterDisplay {
   const isRealtimeStatus = signalRStatus !== undefined;
+  const isOnline = signalRStatus?.isOnline ?? printer.isOnline ?? false;
+  const sensors = signalRStatus?.sensors ?? printer.sensors;
   // Moonraker publishes complete heater snapshots; WhenWritingNull omits cleared fields.
   const hasMoonrakerSnapshot = printer.backend === PrinterBackend.Moonraker && signalRStatus?.sensors !== undefined;
+  const statusHotend = hasMoonrakerSnapshot || signalRStatus?.hotendTemp !== undefined;
+  const statusBed = hasMoonrakerSnapshot || signalRStatus?.bedTemp !== undefined;
+  // Nullable job fields are omitted on the wire. Never fill them from a different
+  // or unidentified print (including a rerun with a different versioned preview).
+  const identities = [
+    [signalRStatus?.jobName, printer.jobName],
+    [signalRStatus?.fileName, printer.fileName],
+    [signalRStatus?.currentJobThumbnailUrl, printer.currentJobThumbnailUrl],
+  ];
+  // A file (and even its versioned preview) can be reused by the next run.
+  // Do not carry run-specific fields across a completion or a new start.
+  const liveState = signalRStatus?.state?.trim().toLowerCase();
+  const listedState = printer.state?.trim().toLowerCase();
+  const compatibleStates = liveState === listedState
+    || (isPrinterOccupyingState(liveState) && isPrinterOccupyingState(listedState) && liveState !== 'starting');
+  const sameJob = !listPredatesPrinterRun(signalRStatus, printer.clientJobReadRevision)
+    && compatibleStates && identities.some(([live, listed]) => !!live && live === listed)
+    && !identities.some(([live, listed]) => !!live && !!listed && live !== listed)
+    && !(signalRStatus?.progress != null && printer.progress != null && signalRStatus.progress < printer.progress);
+  const listedJob = !signalRStatus || sameJob ? printer : undefined;
+  const lastKnownJob = !isOnline && !signalRStatus?.jobName && !signalRStatus?.fileName ? printer : listedJob;
 
   return {
     ...printer,
     // Always prefer SignalR values when available; provide sensible defaults if neither source has the value
-    isOnline: signalRStatus?.isOnline !== undefined ? signalRStatus.isOnline : (printer.isOnline ?? false),
+    isOnline,
+    // An offline event describes its own outage, never the older one retained by the list.
+    lastDisconnectedUtc: signalRStatus?.isOnline === false
+      ? signalRStatus.lastDisconnectedUtc ?? null
+      : printer.lastDisconnectedUtc,
     state: signalRStatus?.state !== undefined ? signalRStatus.state : (printer.state ?? 'Unknown'),
-    progress: signalRStatus?.progress !== undefined ? signalRStatus.progress : printer.progress,
-    jobName: signalRStatus?.jobName !== undefined ? signalRStatus.jobName : printer.jobName,
-    fileName: signalRStatus?.fileName !== undefined ? signalRStatus.fileName : printer.fileName,
-    thumbnailUrl: signalRStatus?.thumbnailUrl !== undefined ? signalRStatus.thumbnailUrl : printer.thumbnailUrl,
+    progress: signalRStatus?.progress ?? listedJob?.progress,
+    jobName: signalRStatus?.jobName ?? lastKnownJob?.jobName,
+    fileName: signalRStatus?.fileName ?? lastKnownJob?.fileName,
+    thumbnailUrl: signalRStatus?.thumbnailUrl ?? listedJob?.thumbnailUrl,
+    currentJobThumbnailUrl: signalRStatus?.currentJobThumbnailUrl ?? listedJob?.currentJobThumbnailUrl,
+    currentLayer: signalRStatus?.currentLayer ?? listedJob?.currentLayer,
+    totalLayers: signalRStatus?.totalLayers ?? listedJob?.totalLayers,
     cameraStreamUrl: signalRStatus?.cameraStreamUrl !== undefined ? signalRStatus.cameraStreamUrl : printer.cameraStreamUrl,
     cameraSnapshotUrl: signalRStatus?.cameraSnapshotUrl !== undefined ? signalRStatus.cameraSnapshotUrl : printer.cameraSnapshotUrl,
     homedAxes: hasMoonrakerSnapshot || signalRStatus?.homedAxes !== undefined ? signalRStatus?.homedAxes : printer.homedAxes,
     x: signalRStatus?.x !== undefined ? signalRStatus.x : printer.x,
     y: signalRStatus?.y !== undefined ? signalRStatus.y : printer.y,
     z: signalRStatus?.z !== undefined ? signalRStatus.z : printer.z,
-    hotendTemp: hasMoonrakerSnapshot || signalRStatus?.hotendTemp !== undefined ? signalRStatus?.hotendTemp : printer.hotendTemp,
+    hotendTemp: statusHotend ? signalRStatus?.hotendTemp : printer.hotendTemp,
+    hotendObservedAtUtc: statusHotend ? signalRStatus?.hotendObservedAtUtc : printer.hotendObservedAtUtc,
     activeExtruderId: hasMoonrakerSnapshot ? signalRStatus?.activeExtruderId ?? null
       : signalRStatus?.activeExtruderId !== undefined ? signalRStatus.activeExtruderId : printer.activeExtruderId,
-    bedTemp: hasMoonrakerSnapshot || signalRStatus?.bedTemp !== undefined ? signalRStatus?.bedTemp : printer.bedTemp,
-    hotendTarget: hasMoonrakerSnapshot || signalRStatus?.hotendTarget !== undefined ? signalRStatus?.hotendTarget : printer.hotendTarget,
-    bedTarget: hasMoonrakerSnapshot || signalRStatus?.bedTarget !== undefined ? signalRStatus?.bedTarget : printer.bedTarget,
+    bedTemp: statusBed ? signalRStatus?.bedTemp : printer.bedTemp,
+    bedObservedAtUtc: statusBed ? signalRStatus?.bedObservedAtUtc : printer.bedObservedAtUtc,
+    hotendTarget: statusHotend || signalRStatus?.hotendTarget !== undefined ? signalRStatus?.hotendTarget : printer.hotendTarget,
+    bedTarget: statusBed || signalRStatus?.bedTarget !== undefined ? signalRStatus?.bedTarget : printer.bedTarget,
     spoolInfo: signalRStatus?.spoolInfo !== undefined ? signalRStatus.spoolInfo : printer.spoolInfo,
     // Each event carries the complete sensor list, so a reported list replaces the API one
-    sensors: signalRStatus?.sensors !== undefined ? signalRStatus.sensors : printer.sensors,
+    sensors,
     // MMU status (only available from SignalR)
     mmuStatus: signalRStatus?.mmuStatus,
     // Pass through printTimeLeftSeconds from SignalR for ETA derivation
-    printTimeLeftSeconds: signalRStatus?.printTimeLeftSeconds ?? printer.printTimeLeftSeconds,
+    printTimeLeftSeconds: signalRStatus?.printTimeLeftSeconds ?? listedJob?.printTimeLeftSeconds,
     // Prefer API-computed ETA (more accurate); SignalR provides printTimeLeftSeconds for live updates
-    estimatedCompletionTimeUtc: signalRStatus?.estimatedCompletionTimeUtc ?? printer.estimatedCompletionTimeUtc,
+    estimatedCompletionTimeUtc: signalRStatus?.estimatedCompletionTimeUtc ?? listedJob?.estimatedCompletionTimeUtc,
     // Expose for debugging/inspection
     isRealtimeStatus,
     signalRStatus,
@@ -97,13 +131,7 @@ function mergePrinterDisplayCached(printer: Printer, signalRStatus: PrinterStatu
 export function usePrinterDisplay(printer: Printer): PrinterDisplay {
   const printerIds = useMemo(() => [printer.id], [printer.id]);
   const { printerStatuses } = usePrinterStatusUpdates(undefined, printerIds);
-  const signalRStatus = printerStatuses.get(printer.id);
-
-  // Compute display values - prefer SignalR, fall back to API
-  return useMemo(
-    () => mergePrinterDisplay(printer, signalRStatus),
-    [printer, signalRStatus]
-  );
+  return mergePrinterDisplayCached(printer, printerStatuses.get(printer.id));
 }
 
 /**
@@ -119,9 +147,5 @@ export function usePrinterDisplay(printer: Printer): PrinterDisplay {
 export function usePrinterDisplays(printers: Printer[]): PrinterDisplay[] {
   const printerIds = useMemo(() => printers.map((printer) => printer.id), [printers]);
   const { printerStatuses } = usePrinterStatusUpdates(undefined, printerIds);
-
-  return useMemo(
-    () => printers.map((printer) => mergePrinterDisplayCached(printer, printerStatuses.get(printer.id))),
-    [printers, printerStatuses]
-  );
+  return useMemo(() => printers.map(p => mergePrinterDisplayCached(p, printerStatuses.get(p.id))), [printers, printerStatuses]);
 }

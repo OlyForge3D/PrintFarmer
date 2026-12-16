@@ -53,10 +53,11 @@ are required.
 Preferences destination, including the user-menu entry and Printables links.
 `SettingsShell` owns the active route and renders the user preferences page.
 
-- **Preferences** starts with account settings: Guided/Expert printer-motion
-  guidance, locale, items per page, and Printables username. Guided shows help
-  and hints; Expert collapses them. This shared account preference also applies
-  to printer detail/sidebar shortcuts; it never changes permissions or motion
+- **Preferences** starts with account settings: Guided/Expert presentation,
+  locale, items per page, and Printables username. Guided shows extra hints in
+  printer controls and forms. Expert omits the [mode-specific printer form
+  hints](../README.md), not errors or prerequisites. This account preference
+  never changes permissions or motion
   protections. Changes here use the group's **Save Preferences** button.
 - **Appearance** uses `sub=appearance` and contains the existing full theme
   gallery and live preview, retaining immediate theme selection behavior.
@@ -112,7 +113,7 @@ opens its first accessible sub-page, using the existing per-destination grants.
 |---|---|
 | Farm Identity / `identity` | Farm Identity (`details`) |
 | System / `system` | Single page: database, logging, connectivity, networking, catalog updates and files |
-| Failure Detection / `failure-detection` | Single page: Obico configuration, server pool and read-only provider runtime |
+| Failure Detection / `failure-detection` | Obico configuration and server pool, editable PrintGuard settings, read-only provider runtime |
 | Costs & Energy / `costs` | Single CostTracking editor: farm rates, energy fallbacks and material prices |
 | Planning / `planning` | Single page: QueuePlanning, ShiftPlan, SpoolCoverage and HistorySeeding |
 | Operator Features / `operator-features` | Single page: farm-wide operator workflow switches |
@@ -156,9 +157,13 @@ the farm electricity rate read-only, links to Costs & Energy, and retains monito
 tariff overrides. `GET /api/settings/farm` remains available to slicer-mode readers;
 saving CostTracking or SlicerSettings invalidates that browser query.
 
-PrintGuard deployment configuration (`PFARM__PrintGuardShadow__*`) is not an
-editable database section. Its runtime status remains advisory; this page adds
-no automatic pause/cancel action and does not opt individual printers in.
+The PrintGuard editor uses the same per-section save and dirty tracking as
+Obico. Its literal `GET` and `POST /api/settings/PrintGuard` actions require
+`system_settings:admin`; the generic aggregate and metadata omit its secret-bearing
+storage model. Only a fixed token mask reaches the browser. The deployment values
+(`PFARM__PrintGuardShadow__*`) apply until the first explicit save. See
+[Configure PrintGuard](OBICO_ML_API.md#configure-printguard) for precedence and
+token rotation. Neither provider controls printers or opts them in automatically.
 
 ## NFC Management Authorization
 

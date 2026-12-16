@@ -3,7 +3,6 @@ using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Testing.Shared;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Farm.Web.Api.Tests.Contracts;

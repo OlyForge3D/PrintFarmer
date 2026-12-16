@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearSensitiveUserQueries } from '@/common/auth/sensitiveQueryCache';
 import { UserSettingsSection } from '@/features/settings/components/UserSettingsSection';
-import { PrinterMotionHelp } from '@/features/printers/components/PrinterControlsMode';
+import { PrinterMotionHelpTip } from '@/features/printers/components/PrinterControlsMode';
 import { USER_SETTINGS_KEY } from '@/features/settings/hooks/useUserSettings';
 import type { UpdateUserSettingsRequest, UserSettingsResponse } from '@/features/settings/types';
 
@@ -19,7 +19,7 @@ let client: QueryClient;
 function mount() {
   return render(<QueryClientProvider client={client}>
     <UserSettingsSection />
-    <section aria-label="Printer sidebar"><PrinterMotionHelp /></section>
+    <section aria-label="Printer sidebar"><PrinterMotionHelpTip /></section>
   </QueryClientProvider>);
 }
 const sidebar = () => within(screen.getByRole('region', { name: 'Printer sidebar' }));
@@ -44,11 +44,11 @@ describe('Preferences shared account persistence', () => {
     await screen.findByRole('radio', { name: 'Guided' });
     fireEvent.click(screen.getByRole('radio', { name: 'Expert' }));
     expect(mockPut).not.toHaveBeenCalled();
-    expect(sidebar().getByText(/Jog moves by/)).toBeVisible();
+    expect(sidebar().getByRole('button', { name: 'Motion controls help' })).toBeVisible();
     fireEvent.click(save());
     await waitFor(() => expect(server.printerControlMode).toBe('Expert'));
     await waitFor(() => expect(save()).toBeEnabled());
-    expect(sidebar().queryByText(/Jog moves by/)).not.toBeInTheDocument();
+    expect(sidebar().queryByRole('tooltip', { hidden: true })).not.toBeInTheDocument();
     expect(sidebar().queryByText(/Motion help/i)).not.toBeInTheDocument();
     expect(sidebar().queryByRole('button')).not.toBeInTheDocument();
     expect(mockPut).toHaveBeenCalledWith('/settings/user', {
@@ -59,7 +59,7 @@ describe('Preferences shared account persistence', () => {
     fireEvent.click(save());
     await waitFor(() => expect(server.printerControlMode).toBe('Guided'));
     await waitFor(() => expect(save()).toBeEnabled());
-    expect(sidebar().getByText(/Jog moves by/)).toBeVisible();
+    expect(sidebar().getByRole('button', { name: 'Motion controls help' })).toBeVisible();
     fireEvent.change(screen.getByLabelText('Items per page'), { target: { value: '50' } });
     await waitFor(() => expect(save()).toBeEnabled());
     fireEvent.click(save());

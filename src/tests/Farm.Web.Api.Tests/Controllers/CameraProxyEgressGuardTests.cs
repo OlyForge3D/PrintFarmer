@@ -4,12 +4,10 @@ using System.Text;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Printers;
-using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 
@@ -472,7 +470,6 @@ public sealed class CameraProxyEgressGuardTests
     {
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _cts = new();
-        private readonly Task _acceptLoop;
         private int _connectionCount;
         private string? _lastRequestHost;
 
@@ -480,7 +477,7 @@ public sealed class CameraProxyEgressGuardTests
         {
             _listener = new TcpListener(bindAddress, 0);
             _listener.Start();
-            _acceptLoop = AcceptLoopAsync(respondSuccessfully, _cts.Token);
+            _ = AcceptLoopAsync(respondSuccessfully, _cts.Token);
         }
 
         public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;

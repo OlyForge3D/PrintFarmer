@@ -2,7 +2,6 @@
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Services.DataManagement;
 using Farm.Web.Api.Services.Startup;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;

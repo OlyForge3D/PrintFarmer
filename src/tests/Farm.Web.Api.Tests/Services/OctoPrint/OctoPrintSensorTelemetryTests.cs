@@ -1,21 +1,14 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Backend.Plugin.OctoPrint;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.OctoPrint;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
-using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.OctoPrint;
 
@@ -57,6 +50,34 @@ public class OctoPrintSensorTelemetryTests : IDisposable
     }
 
     public void Dispose() => _adapter.Dispose();
+
+    [Fact]
+    public async Task ProgressOnlyFrameAndRetransmittedHistory_KeepSourceTimesUntilAHeaterReportsAgain()
+    {
+        var first = DateTimeOffset.FromUnixTimeSeconds(1_750_000_000);
+        DateTime later = first.AddMinutes(2).UtcDateTime;
+        string sample = $$$"""[{"time":{{{first.ToUnixTimeSeconds()}}},"tool0":{"actual":210},"bed":{"actual":60}}]""";
+        await HandleAsync(CurrentFrame(sample), first.UtcDateTime);
+        await HandleAsync(CurrentFrame("[]", progress: 0.1), later);
+        await HandleAsync(CurrentFrame(sample, progress: 0.2), later);
+
+        List<PrinterStatusUpdate> updates = SignalRUpdates();
+        updates.Should().HaveCount(3);
+        foreach (PrinterStatusUpdate update in updates)
+        {
+            Assert.All(update.Sensors, s => Assert.Equal(first.UtcDateTime, s.LastUpdated));
+        }
+
+        Assert.Equal(first.UtcDateTime, updates[^1].HotendObservedAtUtc);
+        Assert.Equal(first.UtcDateTime, updates[^1].BedObservedAtUtc);
+        Assert.Equal(updates[^1].Sensors, _cacheWrites[^1].Sensors);
+        await HandleAsync(CurrentFrame($$$"""[{"time":{{{first.AddMinutes(2).ToUnixTimeSeconds()}}},"bed":{"actual":60}}]"""), later);
+        var bed = Assert.Single(SignalRUpdates()[^1].Sensors);
+        Assert.Equal("bed", bed.Id);
+        Assert.Equal(later, bed.LastUpdated);
+        Assert.Equal(later, _cacheWrites[^1].BedObservedAtUtc);
+        Assert.Null(_cacheWrites[^1].HotendObservedAtUtc);
+    }
 
     [Fact]
     public void Client_AdvertisesSensorTelemetryWithoutControl()
@@ -189,9 +210,9 @@ public class OctoPrintSensorTelemetryTests : IDisposable
         ]
         """;
 
-    private static string CurrentFrame(string temps, bool operational = true) => $$$"""
+    private static string CurrentFrame(string temps, bool operational = true, double? progress = null) => $$$"""
         {"state":{"text":"x","flags":{"operational":{{{(operational ? "true" : "false")}}},"printing":false,"paused":false}},
-         "temps":{{{temps}}}}
+         "temps":{{{temps}}},"progress":{"completion":{{{JsonSerializer.Serialize(progress)}}}}}
         """;
 
     private static double? Number(PrinterSensorDto sensor, PrinterSensorQuantity quantity) =>

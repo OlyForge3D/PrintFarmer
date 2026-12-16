@@ -1,11 +1,11 @@
 ﻿using System.Text;
 using Farm.Infrastructure.Authorization;
+using Farm.Infrastructure.Domain;
 using Farm.Modules.Devices.Authentication;
 using Farm.Web.Api.Authorization;
 using Farm.Web.Api.Infrastructure.Authorization;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Farm.Web.Api.Startup;
@@ -164,6 +164,11 @@ public static class AuthenticationStartup
             {
                 _ = policy.RequireAuthenticatedUser();
                 _ = policy.AddRequirements(new DesktopScopeRequirement("LibrarySync"));
+            });
+            options.AddPolicy(nameof(ApiKeyScope.QueueStart), policy =>
+            {
+                _ = policy.RequireAuthenticatedUser();
+                _ = policy.AddRequirements(new DesktopScopeRequirement(nameof(ApiKeyScope.QueueStart)));
             });
 
             // Credential management must come from a real interactive session: a Desktop-exchange

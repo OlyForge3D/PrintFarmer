@@ -1,9 +1,5 @@
-﻿using Farm.Infrastructure.Telemetry;
-using Farm.Slicer.Module.Models;
+﻿using Farm.Slicer.Module.Models;
 using Farm.Slicer.Worker.Core;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.OrcaSlicer.Worker.Services;
 

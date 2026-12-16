@@ -1,7 +1,5 @@
 ﻿using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Settings;
 

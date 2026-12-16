@@ -1,9 +1,7 @@
 ﻿using System.Net;
 using System.Text.Json;
-using Farm.Infrastructure;
 using Farm.Slicer.Module.Data.Repositories;
 using Farm.Slicer.Module.Domain;
-using Farm.Testing.Shared;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Farm.Web.Api.Tests.Contracts;

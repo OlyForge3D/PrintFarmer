@@ -1,6 +1,5 @@
 ﻿using System.Security.Cryptography;
 using System.Text;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Interfaces;
@@ -8,14 +7,12 @@ using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Dispatch;
 
@@ -253,8 +250,7 @@ public class CalibrationQueueConcurrencyTests : IAsyncDisposable
             CalibrationSlicerVersion = "2.3.0",
             ConfigurationRevision = 1,
 
-            // Hard filament gate inputs.
-            CurrentSpoolId = CalibrationSpoolId,
+            // Hard filament gate inputs (the spool itself is loaded on the toolhead).
             CurrentMaterial = CalibrationMaterial,
             MaxBuildVolumeX = 200,
             MaxBuildVolumeY = 200,

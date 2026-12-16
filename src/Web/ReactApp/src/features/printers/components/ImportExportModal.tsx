@@ -12,6 +12,7 @@ import { printerHubService, PrinterImportProgress } from '@/services/printerHubS
 import { FileIcon } from '@/common/components/icons/MdiIcons';
 import ImportProgressTable from './ImportProgressTable';
 import { apiClient } from '@/services/api';
+import { readPrinterFleet } from '@/services/printerJobSnapshots';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 export interface ImportExportModalProps {
@@ -28,7 +29,7 @@ export default function ImportExportModal({ isOpen, onClose, onComplete }: Impor
   // Fetch printer count directly so it updates after import
   const { data: printers } = useQuery({
     queryKey: ['printers'],
-    queryFn: () => apiClient.getPrinters(),
+    queryFn: () => readPrinterFleet(() => apiClient.getPrinters()),
     enabled: isOpen, // Only fetch when modal is open
   });
   const printerCount = printers?.length ?? 0;

@@ -1,8 +1,4 @@
-﻿using Farm.Slicer.Module.Data.Repositories;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Models;
-
-namespace Farm.Slicer.Module.Tests.Helpers;
+﻿namespace Farm.Slicer.Module.Tests.Helpers;
 
 /// <summary>
 /// In-memory stub of <see cref="ISliceJobRepository"/> for unit/integration tests.

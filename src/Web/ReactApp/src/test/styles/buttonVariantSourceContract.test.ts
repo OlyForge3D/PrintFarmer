@@ -910,7 +910,7 @@ describe('Button caller contract — unmasked callers gate hover on :enabled (#1
    * revision of this comment claimed from a surface those sites do not sit on.
    *
    * A lexical source count can include mutually exclusive className branches;
-   * the assertions below validate each call site's effective utility tokens.
+   * this check inspects the union of their utility tokens at each call site.
    *
    * Matching is per token via `bareUtility`, not by regex over the raw string:
    * that is what makes it see `!text-pf-error`, `text-pf-error!` and a token

@@ -19,6 +19,9 @@ public class PrinterServiceState : IRevisionedEntity
     /// <summary>When the catalog model template was last applied.</summary>
     public DateTime? LastModelSyncAt { get; set; }
 
+    /// <summary>Template values that an operator chose to keep for this printer.</summary>
+    public string? CatalogUpdateKeptValuesJson { get; set; }
+
     /// <summary>When hardware capabilities were last updated.</summary>
     public DateTime LastCapabilityUpdate { get; set; } = DateTime.UtcNow;
 

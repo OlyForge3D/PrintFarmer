@@ -881,6 +881,7 @@ describe('MmuControlBox', () => {
   });
 
   it('offers the printer LOAD/UNLOAD macros from the slot panel only while the unit is disabled', () => {
+    permissions.operate = false;
     const onAction = vi.fn();
     render(
       <MmuControlBox
@@ -1179,43 +1180,48 @@ it('keeps selection separate from physical in-use and quantity on QidiBox', () =
 });
 
 
-it.each(['start', 'write'])('respects the separate queue:%s permission', (permission) => {
+it.each([true, false])('allows physical MMU commands without queue:start, keeping queue:write=%s for assignment', (canAssign) => {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  permissions.operate = permission !== 'start';
-  permissions.assign = permission !== 'write';
+  permissions.operate = false;
+  permissions.assign = canAssign;
   inventory.data = undefined;
   inventory.isError = false;
   render(<MmuControlBox printerId="printer-1" isOnline reviewedRowVersion="rev-1" toolheads={threePersistedGates}
     mmuStatus={status(qidiGates, { mmuType: MmuProtocol.Qidibox })} />);
   fireEvent.click(screen.getByTestId('mmu-gate-0'));
   const panel = screen.getByTestId('slot-panel');
-  const load = within(panel).getByTestId('slot-action-load');
+  for (const action of ['load', 'unload', 'eject']) {
+    const button = within(panel).getByTestId(`slot-action-${action}`);
+    expect(button).not.toHaveAttribute('aria-disabled', 'true');
+    expect(button).toBeEnabled();
+  }
   const assign = within(panel).getByTestId('slot-action-assign');
-  if (permission === 'start') {
-    // Disabled-by-permission stays focusable and explains itself.
-    expect(load).toHaveAttribute('aria-disabled', 'true');
-    expect(load).not.toBeDisabled();
-    expect(load).toHaveAccessibleDescription(/permission/);
+  if (canAssign) {
     expect(assign).not.toHaveAttribute('aria-disabled', 'true');
+    expect(assign).toBeEnabled();
   } else {
     expect(assign).toHaveAttribute('aria-disabled', 'true');
-    expect(load).not.toHaveAttribute('aria-disabled', 'true');
-    expect(load).toBeEnabled();
+    expect(assign).not.toBeDisabled();
+    expect(assign).toHaveAccessibleDescription(/permission/);
   }
 });
 
 
-it('preserves recovery during an apparently pending MMU action', async () => {
+it('preserves recovery during an apparently pending MMU action without queue:start', async () => {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  permissions.assign = permissions.operate = true;
+  permissions.assign = permissions.operate = false;
   let complete: () => void = () => {};
   vi.mocked(apiClient.mmuEject).mockImplementation(() => new Promise((resolve) => { complete = () => resolve({ success: true, message: 'Fixture complete' }); }));
   render(<MmuControlBox printerId="printer-1" isOnline reviewedRowVersion="rev-1" toolheads={threePersistedGates}
     mmuStatus={status(qidiGates, { mmuType: MmuProtocol.HappyHare, action: 'Error' })} />);
+  const home = screen.getByRole('button', { name: 'Home the MMU' });
+  expect(home).not.toHaveAttribute('aria-disabled', 'true');
+  expect(home).toBeEnabled();
   fireEvent.click(screen.getByTestId('mmu-gate-0'));
   const panel = screen.getByTestId('slot-panel');
   fireEvent.click(within(panel).getByTestId('slot-action-unload'));
   await waitFor(() => expect(within(panel).getByTestId('slot-action-load')).toHaveAttribute('aria-disabled', 'true'));
+  expect(home).toHaveAttribute('aria-disabled', 'true');
   const recover = screen.getByRole('button', { name: 'Recover the MMU from error' });
   expect(recover).not.toHaveAttribute('aria-disabled', 'true');
   expect(recover).toBeEnabled();

@@ -1,16 +1,13 @@
-﻿using System.Collections.Generic;
-using System.Text.Json;
+﻿using System.Text.Json;
 using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Services.FeatureFlags;
 using Farm.Infrastructure.Services.OperatorFeatures;
 using Farm.Modules.Calibration.Services.Capabilities;
 using Farm.Web.Api.Controllers;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 

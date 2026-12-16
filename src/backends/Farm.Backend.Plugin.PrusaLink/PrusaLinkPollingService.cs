@@ -1,7 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Mutations;
 using Farm.Infrastructure.Services.Printers;
@@ -426,6 +425,8 @@ public sealed class PrusaLinkPollingService(
                         Y: status.AxisY,
                         Z: status.AxisZ,
                         HotendTemp: status.HotendTemp,
+                        HotendObservedAtUtc: PrinterSensorNormalizer.MeasurementTime(status.Sensors, PrusaLinkSensorMapper.NozzleId, status.HotendTemp),
+                        BedObservedAtUtc: PrinterSensorNormalizer.MeasurementTime(status.Sensors, PrusaLinkSensorMapper.BedId, status.BedTemp),
                         BedTemp: status.BedTemp,
                         HotendTarget: status.HotendTarget,
                         BedTarget: status.BedTarget,
@@ -453,6 +454,8 @@ public sealed class PrusaLinkPollingService(
                         Y: status.AxisY,
                         Z: status.AxisZ,
                         HotendTemp: status.HotendTemp,
+                        HotendObservedAtUtc: cacheUpdate.HotendObservedAtUtc,
+                        BedObservedAtUtc: cacheUpdate.BedObservedAtUtc,
                         BedTemp: status.BedTemp,
                         HotendTarget: status.HotendTarget,
                         BedTarget: status.BedTarget,
@@ -569,7 +572,7 @@ public sealed class PrusaLinkPollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<Farm.Infrastructure.Repositories.UnitOfWork.IUnitOfWork>();
-        return await unitOfWork.Printers.GetByBackendAsync(PrinterBackend.PrusaLink, ct);
+        return await unitOfWork.Printers.GetByBackendWithToolheadsAsync(PrinterBackend.PrusaLink, ct);
     }
 
     /// <summary>
@@ -579,7 +582,7 @@ public sealed class PrusaLinkPollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<Farm.Infrastructure.Repositories.UnitOfWork.IUnitOfWork>();
-        return await unitOfWork.Printers.FindByIdAsync(printerId, ct);
+        return await unitOfWork.Printers.FindByIdWithToolheadsReadOnlyAsync(printerId, ct);
     }
 
     /// <summary>

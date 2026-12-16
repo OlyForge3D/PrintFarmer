@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure.Data;
-using Farm.Web.Api.Middleware;
-using Farm.Web.Api.Services;
+﻿using Farm.Web.Api.Middleware;
 
 namespace Farm.Web.Api.Startup;
 
@@ -103,6 +101,13 @@ public static class FeatureServicesStartup
         services.AddScoped<Farm.Infrastructure.Services.JobSchedulingService>();
 
         // Auto-dispatch ready gate (operator confirmation before dispatching the next queued job)
+        // Hosted so shutdown waits (bounded) for cancelled dispatches to record their claim cleanup (#3942).
+        // Deliberately not monitored by QueueConsumersHealthCheck: it is a shutdown drainer with no consumer loop.
+        services.AddSingleton<Farm.Infrastructure.Services.Queue.Dispatch.DetachedReadyDispatchRunner>();
+        services.AddSingleton<Farm.Infrastructure.Services.Queue.Dispatch.IDetachedReadyDispatchRunner>(sp =>
+            sp.GetRequiredService<Farm.Infrastructure.Services.Queue.Dispatch.DetachedReadyDispatchRunner>());
+        services.AddHostedService(sp =>
+            sp.GetRequiredService<Farm.Infrastructure.Services.Queue.Dispatch.DetachedReadyDispatchRunner>());
         services.AddScoped<Farm.Infrastructure.Services.AutoDispatch.IAutoDispatchService, Farm.Infrastructure.Services.AutoDispatch.AutoDispatchService>();
 
         // Prediction Service (Phase 4.2)

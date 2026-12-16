@@ -6,11 +6,13 @@ import { CameraHealthStatus, CameraSource, CameraType } from '@/types/api';
 import type { CameraConfigDto, DisplayCameraDto } from '@/types/api';
 import type { ReactNode } from 'react';
 
-const { service, locations, printersState } = vi.hoisted(() => ({
+const { service, locations, printersState, toastMock } = vi.hoisted(() => ({
   service: { getCameraConfig: vi.fn(), updateCamera: vi.fn(), detectCameraEndpoints: vi.fn() },
   locations: { getAllLocations: vi.fn() },
   printersState: { data: [] as Array<{ id: string; name: string; location?: { id: string; name: string } }> },
+  toastMock: { success: vi.fn(), error: vi.fn() },
 }));
+vi.mock('sonner', () => ({ toast: toastMock }));
 vi.mock('@/services/cameraService', () => ({ cameraService: service }));
 vi.mock('@/services/locationService', () => ({ locationService: locations }));
 vi.mock('@/common/hooks/useApi', () => ({ usePrinters: () => ({ data: printersState.data }) }));
@@ -68,6 +70,200 @@ async function loadModal(modalCamera: DisplayCameraDto = camera, lockPrinterId?:
 }
 
 describe('EditCameraModal configuration', () => {
+  it('associates client errors with fields and focuses the first invalid input', async () => {
+    await loadModal();
+    fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Snapshot URL'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const name = screen.getByLabelText(/Camera Name/);
+    expect(name).toHaveFocus();
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(name).toHaveAccessibleDescription('Camera name is required.');
+    expect(screen.getByLabelText('Stream URL')).toHaveAccessibleDescription('Add a stream URL or snapshot URL.');
+    expect(service.updateCamera).not.toHaveBeenCalled();
+  });
+
+  it.each(['Stream URL', 'Snapshot URL'])('clears both missing URL errors when %s is supplied', async (label) => {
+    await loadModal();
+    const stream = screen.getByLabelText('Stream URL');
+    const snapshot = screen.getByLabelText('Snapshot URL');
+    fireEvent.change(stream, { target: { value: '' } });
+    fireEvent.change(snapshot, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    expect(stream).toHaveFocus();
+    expect(stream).toHaveAttribute('aria-invalid', 'true');
+    expect(snapshot).toHaveAttribute('aria-invalid', 'true');
+    expect(snapshot).toHaveAccessibleDescription('Add a stream URL or snapshot URL.');
+    expect(screen.getByRole('alert')).toHaveTextContent('Add a stream URL or snapshot URL.');
+
+    fireEvent.change(screen.getByLabelText(label), { target: { value: 'https://camera.example/feed' } });
+    expect(stream).not.toHaveAttribute('aria-invalid');
+    expect(snapshot).not.toHaveAttribute('aria-invalid');
+    expect(screen.queryByText('Add a stream URL or snapshot URL.')).not.toBeInTheDocument();
+  });
+
+  it('keeps independent snapshot and sort errors when the stream is corrected', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { StreamUrl: ['Invalid stream'], SnapshotUrl: ['Invalid snapshot'], SortOrder: ['Invalid order'] } },
+      message: 'One or more validation errors occurred.',
+    });
+    await loadModal();
+    const stream = screen.getByLabelText('Stream URL');
+    fireEvent.change(stream, { target: { value: 'bad' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(stream).toHaveFocus());
+    fireEvent.change(stream, { target: { value: 'https://camera.example/feed' } });
+    expect(stream).not.toHaveAttribute('aria-invalid');
+    expect(screen.getByLabelText('Snapshot URL')).toHaveAccessibleDescription(
+      'Enter a valid HTTP or HTTPS snapshot URL of at most 2048 characters.',
+    );
+    expect(screen.getByLabelText('Sort Order')).toHaveAccessibleDescription('Enter a valid whole number for sort order.');
+  });
+
+  it('associates a structured server error with the stream and focuses it', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { StreamUrl: ['Invalid URL'] } },
+      message: 'Invalid URL',
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'bad' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const stream = screen.getByLabelText('Stream URL');
+    await waitFor(() => expect(stream).toHaveFocus());
+    expect(stream).toHaveAttribute('aria-invalid', 'true');
+    expect(stream).toHaveAccessibleDescription('Enter a valid HTTP, HTTPS, or RTSP stream URL of at most 2048 characters.');
+    expect(screen.queryByText('Could not save camera')).not.toBeInTheDocument();
+    fireEvent.change(stream, { target: { value: 'rtsp://camera.example/live' } });
+    expect(stream).not.toHaveAttribute('aria-invalid');
+  });
+
+  it('explains beside the stream field that RTSP needs the relay', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { StreamUrl: ['RTSP streams require the go2rtc relay, which is not enabled.'] } },
+      message: 'One or more validation errors occurred.',
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'rtsp://camera.example/live' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const stream = screen.getByLabelText('Stream URL');
+    await waitFor(() => expect(stream).toHaveFocus());
+    expect(stream).toHaveAccessibleDescription(
+      'RTSP streams need the go2rtc relay, which is not enabled. Enable the relay or use an HTTP or HTTPS stream URL.',
+    );
+  });
+
+  it('explains beside the stream field that the relay could not register the stream, not that it is disabled', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { StreamUrl: ['The go2rtc relay could not register this RTSP stream.'] } },
+      message: 'One or more validation errors occurred.',
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'rtsp://camera.example/live' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const stream = screen.getByLabelText('Stream URL');
+    await waitFor(() => expect(stream).toHaveFocus());
+    expect(stream).toHaveAccessibleDescription(
+      'The go2rtc relay could not register this RTSP stream. Check that the relay is running and the camera is reachable, or use an HTTP or HTTPS stream URL.',
+    );
+    expect(stream).not.toHaveAccessibleDescription(expect.stringContaining('not enabled'));
+  });
+
+  it('never renders credentials a server response echoes back', async () => {
+    const echoed = 'rtsp://viewer:hunter2@camera.example/live';
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { StreamUrl: [`The go2rtc relay could not register ${echoed}`] } },
+      message: `Rejected ${echoed}`,
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'rtsp://camera.example/live' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(screen.getByLabelText('Stream URL')).toHaveFocus());
+    expect(document.body.textContent).not.toContain('hunter2');
+
+    service.updateCamera.mockRejectedValue(new Error(`connect failed for ${echoed}`));
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'rtsp://camera.example/other' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    expect(await screen.findByText('Could not save camera')).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('hunter2');
+  });
+
+  it('marks a description over the limit invalid with the same treatment as the other fields', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { Description: ['Camera description cannot exceed 1024 characters.'] } },
+      message: 'One or more validation errors occurred.',
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'x'.repeat(1025) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const description = screen.getByLabelText('Description');
+    await waitFor(() => expect(description).toHaveFocus());
+    expect(description).toHaveAttribute('aria-invalid', 'true');
+    expect(description).toHaveClass('border-pf-error');
+    expect(description).toHaveAccessibleDescription('Enter a description of at most 1024 characters.');
+  });
+
+  it('keeps unstructured failures at dialog level without guessing a field', async () => {
+    service.updateCamera.mockRejectedValue(new Error('Connection failed'));
+    await loadModal();
+    fireEvent.change(screen.getByLabelText('Stream URL'), { target: { value: 'rtsp://camera.example/live' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const title = await screen.findByText('Could not save camera');
+    expect(title.closest('[role="alert"]')).toHaveTextContent('Check your connection and try again.');
+    expect(screen.getByLabelText('Stream URL')).not.toHaveAttribute('aria-invalid');
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  it('describes a rejected save that names no editable field as invalid details, not a connection problem', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { errors: { PrinterIds: ['Printer with ID was not found'] } },
+      message: 'One or more validation errors occurred.',
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const alert = (await screen.findByText('Could not save camera')).closest('[role="alert"]');
+    expect(alert).toHaveTextContent('some of its details are not valid');
+    expect(alert).not.toHaveTextContent('connection');
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, 'You do not have permission to change this camera.'],
+    [404, 'This camera no longer exists. Close this dialog and reload the camera list.'],
+    [503, 'The server could not save the camera. Try again in a moment.'],
+  ])('gives a status-appropriate dialog-level message for HTTP %i', async (statusCode, expected) => {
+    service.updateCamera.mockRejectedValue({ statusCode, data: { title: 'ignored server text' }, message: 'ignored server text' });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const title = await screen.findByText('Could not save camera');
+    const alert = title.closest('[role="alert"]');
+    expect(alert).toHaveTextContent(expected);
+    expect(alert).not.toHaveTextContent('ignored server text');
+  });
+
+  it('associates the explicit duplicate-name problem with the name field', async () => {
+    service.updateCamera.mockRejectedValue({
+      statusCode: 400,
+      data: { code: 'camera_name_conflict' },
+      message: 'A camera with this name already exists.',
+    });
+    await loadModal();
+    fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: 'Duplicate' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const name = screen.getByLabelText(/Camera Name/);
+    await waitFor(() => expect(name).toHaveFocus());
+    expect(name).toHaveAccessibleDescription('Choose a camera name that is not already in use.');
+  });
+
   it.each(['', '   '])('sends an explicit empty description when cleared to %j', async (description) => {
     await loadModal({ ...camera, description: 'Camera from vt01 printer' });
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: description } });

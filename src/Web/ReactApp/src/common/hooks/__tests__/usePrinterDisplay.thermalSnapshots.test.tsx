@@ -114,4 +114,34 @@ describe('Moonraker authoritative status snapshots', () => {
     expect(result.current.bedTemp).toBe(60);
     expect(result.current.bedTarget).toBe(65);
   });
+
+  it('does not date an undated printer list or cached seed on either display hook', () => {
+    vi.useFakeTimers();
+    try {
+      const printer: Printer = { id: 'legacy', backend: PrinterBackend.PrusaLink, name: 'Legacy printer', isOnline: true,
+        hotendTemp: 190, hotendTarget: 200, bedTemp: 60, bedTarget: 0 };
+      const other = { ...printer, id: 'other' };
+      const { result, rerender } = renderHook(({ p, b }) => ({
+        single: usePrinterDisplay(p), bulk: usePrinterDisplays([p, b])[0],
+      }), { initialProps: { p: printer, b: other } });
+      for (const display of Object.values(result.current)) {
+        expect(display.hotendObservedAtUtc).toBeUndefined();
+        expect(display.bedObservedAtUtc).toBeUndefined();
+      }
+      vi.advanceTimersByTime(40_000);
+      state.statuses = new Map([[printer.id, { id: printer.id, isOnline: true, progress: 10 }]]);
+      rerender({ p: { ...printer, cameraStreamUrl: 'fixture' }, b: { ...other, hotendTemp: 210 } });
+      for (const display of Object.values(result.current)) {
+        expect(display.hotendObservedAtUtc).toBeUndefined();
+        expect(display.bedObservedAtUtc).toBeUndefined();
+      }
+      const cached = { id: printer.id, isOnline: true, hotendTemp: 195 };
+      state.statuses = new Map([[printer.id, cached]]);
+      rerender({ p: printer, b: other });
+      for (const display of Object.values(result.current)) {
+        expect(display.hotendObservedAtUtc).toBeUndefined();
+        expect(display.hotendTarget).toBeUndefined(); // the old API setpoint isn't part of this reading
+      }
+    } finally { vi.useRealTimers(); }
+  });
 });

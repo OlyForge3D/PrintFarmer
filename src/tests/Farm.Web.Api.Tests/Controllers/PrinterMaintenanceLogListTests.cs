@@ -6,13 +6,11 @@ using Farm.Infrastructure.Repositories.Maintenance;
 using Farm.Infrastructure.Services.OperatorFeatures;
 using Farm.Modules.Maintenance.Controllers;
 using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 

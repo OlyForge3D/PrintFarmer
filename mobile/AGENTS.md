@@ -100,7 +100,11 @@ changed.
 1. **File issues for remaining work** - Create issues for anything that needs follow-up
 2. **Run quality gates** (if code changed) - Tests, linters, builds
 3. **Update issue status** - Close finished work via `Closes #N` in PR body
-4. **PUSH TO REMOTE** - Commit and push your changes:
+4. **PUSH TO REMOTE** - Commit and push your changes. If the branch has an open
+   PR, skip the rebase below and push only after every required reviewer approves
+   the exact local head, per
+   [Open-PR Push Hold](../.github/copilot-instructions.md#open-pr-push-hold);
+   until then, keep the session active rather than ending it. Without an open PR:
    ```bash
    git pull --rebase
    git push
@@ -111,4 +115,8 @@ changed.
 **CRITICAL RULES:**
 - Work is NOT complete until `git push` succeeds
 - NEVER stop before pushing—that leaves work stranded locally
-- If push fails, resolve and retry until it succeeds
+- On an open PR, "pushing" means pushing after unanimous required-reviewer
+  approval; never push unapproved commits to finish a session
+- If push fails on a branch without an open PR, resolve and retry until it succeeds.
+  On an open PR, retry only the unchanged approved SHA; a resolution that changes
+  the SHA goes back through the review loop

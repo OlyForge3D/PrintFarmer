@@ -618,7 +618,7 @@ public interface ISupportsSpoolman
 
 /// <summary>
 /// Capability interface for status clients whose backends do not have native Spoolman integration.
-/// These backends rely on PrintFarmer's database (Printer.CurrentSpoolId) as the source of truth
+/// These backends rely on PrintFarmer's database (the toolhead's CurrentSpoolId) as the source of truth
 /// for spool assignments, with spool details fetched from the central Spoolman instance.
 /// </summary>
 /// <remarks>
@@ -632,7 +632,7 @@ public interface IManagedSpoolProvider
     /// Resolves spool info from PrintFarmer's database and central Spoolman instance.
     /// Returns null if no spool is assigned or Spoolman is unavailable.
     /// </summary>
-    /// <param name="printer">The printer entity with CurrentSpoolId from the database</param>
+    /// <param name="printer">The printer entity with its toolheads (loaded spool) from the database</param>
     /// <param name="ct">Cancellation token</param>
     Task<PrinterSpoolInfoDto?> GetManagedSpoolInfoAsync(Printer printer, CancellationToken ct);
 }
@@ -755,6 +755,10 @@ public interface ISupportsObjectExclusion
     /// <param name="ct">Cancellation token to cancel the operation.</param>
     /// <returns>The active job objects, or null when no active job/object metadata is available.</returns>
     Task<PrintJobObjectListDto?> GetCurrentJobObjectsAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default);
+
+    /// <summary>Checks object names and run state without fetching optional map geometry.</summary>
+    Task<PrintJobObjectListDto?> GetJobObjectsForValidationAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct) =>
+        GetCurrentJobObjectsAsync(baseUrl, credential, ct);
 
     /// <summary>
     /// Excludes a named object from the active print.

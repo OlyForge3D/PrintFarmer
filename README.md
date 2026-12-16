@@ -33,15 +33,20 @@ filterable dropdown in Admin Control Center. Desktop/mobile web headers show the
 clock; existing schedules and UTC planning hours are unchanged.
 
 ✅ **Multi-Printer Dashboard** - Manage unlimited 3D printers from a single interface  
+✅ **[Compact fleet and Focus](./docs/UI.md#compact-fleet-and-focus)** - Scan job progress and temperature gauges, then open a printer without losing your place in the fleet.
 ✅ **Real-time Updates** - SignalR WebSocket for live status (temperatures, progress, state)  
 ✅ **Hierarchical Location System** - Organize printers into custom hierarchies (Warehouse > Floor > Room > Rack)  
 ✅ **Auto-Dispatch with 9-Factor Scoring** - Intelligent job assignment based on material, nozzle, build volume, and more  
 ✅ **Printer Discovery** - Auto-detect Moonraker and PrusaLink printers on network  
 ✅ **Cameras** - First-class `/cameras` page (all, by location, by printer); cameras link to many printers and are auto-discovered and kept in sync from printer backends  
 
-The Printer Dashboard uses a responsive three-column widget grid. Maintenance and
-configuration banner dismissals survive refresh for the same signed-in user and
-browser; new alerts or catalog revisions reappear. Profile-import tasks indicate
+The Printer Dashboard uses a responsive three-column widget grid. Maintenance
+banner dismissals survive refresh for the same signed-in user and browser;
+new alerts reappear. Catalog **Update** buttons open a per-printer value review:
+use each template value or keep the current value, without changing printer hardware.
+Kept values remain resolved until that template value changes. Background AutoApply
+fills missing values only; existing settings remain pending for explicit review.
+Profile-import tasks indicate
 missing imported slicer profiles, not available upgrades. See
 [dashboard dismissal behavior](docs/UI.md#dashboard-home) for scope and limitations.
 
@@ -63,7 +68,7 @@ See [camera bed-clear evidence](./docs/AUTO_DISPATCH.md#camera-bed-clear-evidenc
 out-of-service printers are excluded from dispatch and fleet availability alerts.
 See [printer service status](./docs/UI.md#printer-service-status).
 ✅ **Multi-Database Support** - SQLite, PostgreSQL, and SQL Server
-✅ **Advisory Print Monitoring** - [Obico per-print capacity routing and independent PrintGuard alerts](./docs/OBICO_ML_API.md#per-print-obico-routing); neither automatically pauses printers
+✅ **Advisory Print Monitoring** - Configure Obico and [PrintGuard](./docs/OBICO_ML_API.md#configure-printguard) in Admin → Failure Detection; opt in per printer for advisory alerts, never automatic pauses
 ✅ **Production Ready** - Docker deployment, health checks, comprehensive monitoring
 
 Admin configuration has dedicated Failure Detection, Costs & Energy, Planning,
@@ -81,6 +86,32 @@ with the filament and warns about NFC binding removal. Bulk deletion never remov
 it reports which filaments must be reviewed individually. See the
 [filament deletion contract](./docs/API_REFERENCE.md#spoolman-filament-deletion)
 for confirmation, concurrency and partial-failure behavior.
+
+### Live printer access
+
+Anyone signed in can use [live controls](docs/PERMISSION_MODEL.md#live-printer-controls)
+on printers visible to them. On shared farms, use printer groups to restrict
+visibility. Read-only API keys stay read-only. Starting prints and saving
+settings, including Z offsets, keep their existing permissions.
+
+### Active print controls
+
+Signed-in operators can pause, resume, cancel or stop a print on a visible
+printer, including one marked Out of Service. These requests go directly to
+the backend, not through the queue. Acceptance does not prove the printer
+has stopped. If the outcome is unknown, check the printer before retrying.
+See [active print controls](./docs/API.md#active-print-controls).
+
+### Skip an object on a Moonraker print
+
+In Focus, the detailed card or the printer sidebar, choose **Skip object…**
+during a printing or paused job. Select the failed part on the plate or by
+name, then check the full name before confirming. The live marker follows
+the print head, not your selection. PrintFarmer cannot undo a skip.
+
+Files without outlines use dots for known centres or a list for names only.
+**Fitted to objects** means the map does not show the actual bed edge.
+See [print objects and live updates](docs/API.md#print-job-objects).
 
 ### Moonraker temperature and sensor controls
 
@@ -115,8 +146,19 @@ Web controls offer **Guided** (the default) and **Expert** presentation. The
 selection is saved to your user account on the backend and follows you across
 devices, including the printer detail card and sidebar. Guided adds inline
 input hints and precautions; Expert keeps those in keyboard- and touch-accessible
-help. Neither mode changes permissions, valid-request requirements, firmware
+help. Guided also explains the cost fields in Add and Edit Printer. In Edit
+Printer it adds details about file scans, camera location, model dispatch
+defaults, the external spool holder, and failure detection. Expert omits
+these explanations. Prerequisites, permission notices, and errors stay visible.
+Neither mode changes permissions, valid-request requirements, firmware
 protections, concurrent-command coordination, or emergency-stop access.
+
+Edit Printer's **Printer file index** summarizes automatic indexing, scan status
+and relative scan times, with exact timestamps available by hovering, focusing,
+or tapping each time. Its file-count link
+opens **Files > On printers** filtered to that printer. Indexing captures metadata
+and thumbnails; it does not copy files to the server's local library. Use the
+separate **Copy to local library** action for that.
 
 The initiating control shows request activity immediately. Failures and
 unconfirmed outcomes remain visible in both modes. There are no motion receipts,

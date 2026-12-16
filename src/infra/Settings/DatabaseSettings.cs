@@ -1,7 +1,5 @@
-﻿using System;
-using System.ComponentModel.DataAnnotations;
+﻿using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
-using Farm.Infrastructure.Settings;
 
 namespace Farm.Infrastructure.Settings;
 

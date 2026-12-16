@@ -1,9 +1,5 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Modules.Printers.Controllers.Requests;
-using FluentAssertions;
-using Microsoft.AspNetCore.Http;
-using Moq;
 
 namespace Farm.Modules.Printers.Tests.Controllers.Requests;
 

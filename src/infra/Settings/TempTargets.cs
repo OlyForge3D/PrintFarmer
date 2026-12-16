@@ -1,6 +1,4 @@
-﻿using System.Text.Json;
-using System.Text.Json.Serialization;
-using Farm.Infrastructure;
+﻿using System.Text.Json.Serialization;
 
 namespace Farm.Infrastructure.Settings;
 

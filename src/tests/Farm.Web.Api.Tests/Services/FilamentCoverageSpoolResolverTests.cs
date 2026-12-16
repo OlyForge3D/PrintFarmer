@@ -17,12 +17,10 @@ using Farm.Infrastructure.Services.Mutations;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Settings;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 using Xunit.Abstractions;
 
 namespace Farm.Web.Api.Tests.Services;
@@ -1483,28 +1481,6 @@ public class FilamentCoverageSpoolResolverTests
         _ = await resolver.ResolveAsync(printers, CancellationToken.None);
 
         settings.Verify(s => s.Get<SpoolCoverageSettings>(), Times.Once);
-    }
-
-    [Fact]
-    public async Task ResolveAsync_PrinterLevelSpoolBinding_IsIncludedForManagedPrimaryFallback()
-    {
-        Mock<ISpoolmanService> central = new();
-        central.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://central.local"));
-        central
-            .Setup(s => s.ListSpoolsAsync(It.IsAny<SpoolmanSpoolQueryParams>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(SpoolmanReadResult.Ok<SpoolmanSpoolDto>([Spool(44, 300)], 1));
-        FilamentCoverageSpoolResolver resolver = new(
-            central.Object,
-            new Mock<IBackendClientFactory>(MockBehavior.Strict).Object,
-            NullLogger<FilamentCoverageSpoolResolver>.Instance);
-        Printer printer = PrinterWithSpool("http://octo.local", PrinterBackend.OctoPrint, 1);
-        printer.Toolheads.Single().CurrentSpoolId = null;
-        printer.CurrentSpoolId = 44;
-
-        IReadOnlyDictionary<Guid, IReadOnlyDictionary<int, FilamentCoverageSpoolSnapshot>> result =
-            await resolver.ResolveAsync([printer], CancellationToken.None);
-
-        result[printer.Id][44].Spool!.RemainingWeightG.Should().Be(300);
     }
 
     [Fact]

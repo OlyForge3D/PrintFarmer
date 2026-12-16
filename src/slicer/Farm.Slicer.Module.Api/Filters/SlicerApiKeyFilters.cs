@@ -1,7 +1,6 @@
 ﻿using Farm.Slicer.Module.Api.Authorization;
 using Farm.Slicer.Module.Services;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 
 namespace Farm.Slicer.Module.Api.Filters;

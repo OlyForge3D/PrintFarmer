@@ -12,7 +12,7 @@ vi.mock('@/services/api/autoDispatchApi', () => ({
   acknowledgeBedClearAndStart: vi.fn(),
 }));
 vi.mock('@/services/printer-signalr', () => ({ printerSignalRService: {} }));
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), warning: vi.fn() } }));
 
 const acknowledge = vi.mocked(acknowledgeBedClearAndStart);
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -143,5 +143,24 @@ describe('bed-clear idempotency on HTTP LAN', () => {
     );
     expect(acknowledge).not.toHaveBeenCalled();
     expect(localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  it('explains a client timeout as a pending printer hand-off instead of a failure', async () => {
+    acknowledge.mockRejectedValueOnce({
+      message: 'timeout of 30000ms exceeded',
+      statusCode: 500,
+      isAxiosError: true,
+      isTimeout: true,
+    });
+    const { result } = renderConfirmation();
+
+    act(() => { result.current.mutate(reviewedStatus); });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(toast.warning).toHaveBeenCalledWith(
+      'The printer is taking longer than expected to accept the job. PrintFarmer will keep checking — refresh in a minute before retrying.',
+      { duration: 8000 },
+    );
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

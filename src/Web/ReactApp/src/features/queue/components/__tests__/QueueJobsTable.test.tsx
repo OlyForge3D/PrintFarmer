@@ -3,6 +3,7 @@ import {
   screen,
   fireEvent,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -12,6 +13,7 @@ import type {
   FleetFilamentCoverage,
 } from "@/features/filament-coverage/types";
 import { QueueJobsTable } from "../QueueJobsTable";
+import { QueueJobsCardView, QueueJobsListView } from "../QueueJobsCollectionViews";
 import { QueuedPrintJobWithFileMetaDto } from "@/services/printQueueService";
 import { PrintJobPriority } from "@/types/api";
 import { getQueueMoveNeighbors } from "@/features/queue/utils/queueReordering";
@@ -275,8 +277,9 @@ describe("QueueJobsTable Component", () => {
 
     render(<QueueJobsTable jobs={mockJobs} {...mockHandlers} />);
 
-    const pauseButton = screen.getByText("Pause");
-    expect(pauseButton).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Pause another-print.gcode on Printer 1 Printing" }),
+    ).toBeInTheDocument();
   });
 
   it("should call onCancel when cancel button is clicked", () => {
@@ -290,8 +293,7 @@ describe("QueueJobsTable Component", () => {
 
     render(<QueueJobsTable jobs={mockJobs} {...mockHandlers} />);
 
-    const cancelButtons = screen.getAllByText("Cancel");
-    fireEvent.click(cancelButtons[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel test-print.gcode on Printer 1 Queued" }));
 
     expect(onCancel).toHaveBeenCalledWith("job-1");
   });
@@ -321,30 +323,22 @@ describe("QueueJobsTable Component", () => {
       "Cancel another-print.gcode on Printer 1 Printing",
     );
 
-    // Visible label must stay concise — only the accessible name is qualified.
-    expect(cancelButtons[0]).toHaveTextContent("Cancel");
-    expect(cancelButtons[0]).not.toHaveTextContent("test-print.gcode");
-    expect(cancelButtons[1]).toHaveTextContent("Cancel");
-    expect(cancelButtons[1]).not.toHaveTextContent("another-print.gcode");
+    for (const button of cancelButtons) expect(button).toHaveTextContent(/^$/);
 
     const abortButton = screen.getByRole("button", {
       name: "Abort another-print.gcode on Printer 1 Printing",
     });
-    expect(abortButton).toHaveTextContent("Abort");
-    expect(abortButton).not.toHaveTextContent("another-print.gcode");
+    expect(abortButton).toHaveTextContent(/^$/);
     expect(
       screen.getByRole("button", {
         name: "Pause another-print.gcode on Printer 1 Printing",
       }),
-    ).toHaveTextContent("Pause");
+    ).toHaveTextContent(/^$/);
   });
 
-  it.each([
-    { status: "Queued", visible: "Start Print", labelPrefix: "Start print" },
-    { status: "Assigned", visible: "Start Print", labelPrefix: "Start print" },
-  ])(
-    "qualifies the Start Print accessible name for a $status job without changing its visible label",
-    ({ status, visible, labelPrefix }) => {
+  it.each(["Queued", "Assigned"])(
+    "names the start glyph for a %s job",
+    (status) => {
       const job = createMockJob({
         job: { ...createMockJob().job, status },
       });
@@ -352,14 +346,13 @@ describe("QueueJobsTable Component", () => {
       render(<QueueJobsTable jobs={[job]} onCancel={vi.fn()} />);
 
       const button = screen.getByRole("button", {
-        name: `${labelPrefix} test-print.gcode on Printer 1 ${status}`,
+        name: `Start print test-print.gcode on Printer 1 ${status}`,
       });
-      expect(button).toHaveTextContent(visible);
-      expect(button).not.toHaveTextContent("test-print.gcode");
+      expect(button).toHaveTextContent(/^$/);
     },
   );
 
-  it("qualifies the Schedule accessible name without changing its visible label", () => {
+  it("names the schedule glyph and explains it on keyboard focus", () => {
     const job = createMockJob({
       job: { ...createMockJob().job, status: "Queued" },
     });
@@ -371,62 +364,105 @@ describe("QueueJobsTable Component", () => {
     const button = screen.getByRole("button", {
       name: "Schedule test-print.gcode on Printer 1 Queued",
     });
-    expect(button).toHaveTextContent("Schedule");
-    expect(button).not.toHaveTextContent("test-print.gcode");
+    expect(button).toHaveTextContent(/^$/);
+    fireEvent.focus(button);
+    expect(button).toHaveAccessibleDescription("Schedule this job for a specific time");
   });
 
-  it("qualifies the Pause and Abort accessible names for a Printing job without changing their visible labels", () => {
-    const job = createMockJob({
-      job: { ...createMockJob().job, status: "Printing" },
-    });
-
+  it.each([
+    { status: "Starting", glyphs: [["Abort", "Stop"], ["Cancel", "Cancel"]] },
+    { status: "Printing", glyphs: [["Pause", "Pause"], ["Abort", "Stop"], ["Cancel", "Cancel"]] },
+    { status: "Paused", glyphs: [["Resume", "Play"], ["Abort", "Stop"], ["Cancel", "Cancel"]] },
+  ])("renders $status row actions as named text-free glyphs in their existing order", ({ status, glyphs }) => {
+    const job = createMockJob({ job: { ...createMockJob().job, status } });
     render(
-      <QueueJobsTable
-        jobs={[job]}
-        onCancel={vi.fn()}
-        onPause={vi.fn()}
-        onAbortPrint={vi.fn()}
-      />,
+      <QueueJobsTable jobs={[job]} onCancel={vi.fn()} onPause={vi.fn()} onResume={vi.fn()} onAbortPrint={vi.fn()} />,
     );
 
-    const pauseButton = screen.getByRole("button", {
-      name: "Pause test-print.gcode on Printer 1 Printing",
+    const actionsCell = screen.getByRole("button", { name: /^Abort / }).closest("td");
+    expect(actionsCell).not.toBeNull();
+    const buttons = within(actionsCell!).getAllByRole("button");
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual(
+      glyphs.map(([action]) => `${action} test-print.gcode on Printer 1 ${status}`),
+    );
+    buttons.forEach((button, index) => {
+      expect(button).toHaveTextContent(/^$/);
+      expect(button.querySelector(`svg[aria-label="${glyphs[index][1]}"]`)).not.toBeNull();
     });
-    expect(pauseButton).toHaveTextContent("Pause");
-    expect(pauseButton).not.toHaveTextContent("test-print.gcode");
-
-    const abortButton = screen.getByRole("button", {
-      name: "Abort test-print.gcode on Printer 1 Printing",
-    });
-    expect(abortButton).toHaveTextContent("Abort");
-    expect(abortButton).not.toHaveTextContent("test-print.gcode");
   });
 
-  it("qualifies the Resume and Abort accessible names for a Paused job without changing their visible labels", () => {
-    const job = createMockJob({
-      job: { ...createMockJob().job, status: "Paused" },
-    });
+  it.each([
+    { status: "Printing", action: "Pause", handler: "onPause" },
+    { status: "Paused", action: "Resume", handler: "onResume" },
+    { status: "Starting", action: "Abort", handler: "onAbortPrint" },
+  ] as const)("$action glyph calls $handler without opening the row editor", ({ status, action, handler }) => {
+    const handlers = { onPause: vi.fn(), onResume: vi.fn(), onAbortPrint: vi.fn() };
+    const onEdit = vi.fn();
+    const job = createMockJob({ job: { ...createMockJob().job, status } });
+    render(<QueueJobsTable jobs={[job]} onCancel={vi.fn()} onEdit={onEdit} {...handlers} />);
 
-    render(
-      <QueueJobsTable
-        jobs={[job]}
-        onCancel={vi.fn()}
-        onResume={vi.fn()}
-        onAbortPrint={vi.fn()}
-      />,
+    fireEvent.click(screen.getByRole("button", { name: `${action} test-print.gcode on Printer 1 ${status}` }));
+
+    expect(handlers[handler]).toHaveBeenCalledWith("job-1");
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    { view: "table", View: QueueJobsTable },
+    { view: "cards", View: QueueJobsCardView },
+    { view: "list", View: QueueJobsListView },
+  ])("$view pending controls", ({ View }) => {
+    it.each(["pause", "resume", "abort", "cancel"] as const)(
+      "marks only the requested job's %s busy until settlement",
+      (action) => {
+        const status = action === "resume" ? "Paused" : "Printing";
+        const jobs = mockJobs.map(entry => ({ ...entry, job: { ...entry.job, status } }));
+        const activate = vi.fn();
+        const props = { jobs, onPause: activate, onResume: activate, onAbortPrint: activate, onCancel: activate };
+        const { rerender } = rtlRender(
+          <View {...props} isJobControlPending={(id, control) => id === "job-1" && control === action} />,
+        );
+        const [pending, otherJob] = screen.getAllByRole("button", { name: new RegExp(`^${action}\\b`, "i") });
+        expect(pending).toBeDisabled();
+        expect(pending).toHaveAttribute("aria-busy", "true");
+        expect(pending.querySelector("svg.animate-spin")).toBeVisible();
+        for (const button of screen.getAllByRole("button")) {
+          if (button === pending) continue;
+          expect(button).toBeEnabled();
+          expect(button).not.toHaveAttribute("aria-busy", "true");
+        }
+        fireEvent.click(pending);
+        fireEvent.click(otherJob);
+        expect(activate).toHaveBeenCalledExactlyOnceWith("job-2");
+
+        rerender(<View {...props} isJobControlPending={() => false} />);
+        expect(pending).toBeEnabled();
+        expect(pending).not.toHaveAttribute("aria-busy", "true");
+        expect(pending.querySelector("svg.animate-spin")).toBeNull();
+        fireEvent.click(pending);
+        expect(activate).toHaveBeenLastCalledWith("job-1");
+      },
     );
+  });
 
-    const resumeButton = screen.getByRole("button", {
-      name: "Resume test-print.gcode on Printer 1 Paused",
-    });
-    expect(resumeButton).toHaveTextContent("Resume");
-    expect(resumeButton).not.toHaveTextContent("test-print.gcode");
+  it("explains on focus that Abort keeps the job queued while Cancel removes it", () => {
+    const job = createMockJob({ job: { ...createMockJob().job, status: "Printing" } });
+    render(<QueueJobsTable jobs={[job]} onCancel={vi.fn()} onPause={vi.fn()} onAbortPrint={vi.fn()} />);
 
-    const abortButton = screen.getByRole("button", {
-      name: "Abort test-print.gcode on Printer 1 Paused",
-    });
-    expect(abortButton).toHaveTextContent("Abort");
-    expect(abortButton).not.toHaveTextContent("test-print.gcode");
+    const abortButton = screen.getByRole("button", { name: "Abort test-print.gcode on Printer 1 Printing" });
+    fireEvent.focus(abortButton);
+    expect(abortButton).toHaveAccessibleDescription("Abort current print attempt, keep job in queue");
+    fireEvent.blur(abortButton);
+
+    const cancelButton = screen.getByRole("button", { name: "Cancel test-print.gcode on Printer 1 Printing" });
+    fireEvent.focus(cancelButton);
+    expect(cancelButton).toHaveAccessibleDescription("Cancel job and remove from queue");
+    fireEvent.blur(cancelButton);
+
+    const pauseButton = screen.getByRole("button", { name: "Pause test-print.gcode on Printer 1 Printing" });
+    fireEvent.focus(pauseButton);
+    expect(screen.getByText("Pause print")).toBeInTheDocument();
+    expect(pauseButton).not.toHaveAccessibleDescription();
   });
 
   it("does not expose manual reorder controls", () => {
@@ -692,7 +728,7 @@ describe("QueueJobsTable Component", () => {
     onEdit.mockClear();
 
     // Enter on a child action control must NOT be hijacked into edit (WCAG 2.1.1).
-    const cancelButton = screen.getAllByText("Cancel")[0];
+    const cancelButton = screen.getAllByRole("button", { name: /^Cancel / })[0];
     fireEvent.keyDown(cancelButton, { key: "Enter" });
     expect(onEdit).not.toHaveBeenCalled();
   });

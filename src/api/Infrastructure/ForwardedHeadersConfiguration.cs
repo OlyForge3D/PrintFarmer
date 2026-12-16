@@ -1,11 +1,6 @@
-﻿using System;
-using System.Net;
+﻿using System.Net;
 using Farm.Infrastructure.Network;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.HttpOverrides;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using IPNetwork = System.Net.IPNetwork;
 
 namespace Farm.Web.Api.Infrastructure;

@@ -1,20 +1,11 @@
-﻿using System;
-using System.Linq;
-using System.Net;
-using System.Net.Http;
-using System.Net.Http.Json;
+﻿using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.AutoDispatch;
-using Farm.Web.Api.Tests.TestInfrastructure;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Controllers;
 
@@ -140,7 +131,7 @@ public class AutoDispatchPendingReadyTests : IClassFixture<CustomWebApplicationF
     }
 
     [Fact]
-    public async Task GetStatus_WhenQueuedJobsExistButPersistedStateIsNone_CanonicalizesPendingReadyAndReturnsFilamentChallenge()
+    public async Task GetStatus_WhenQueuedJobsExistButPersistedStateIsNone_CanonicalizesPendingReadyWithoutFilamentChallenge()
     {
         Printer printer = await CreateTestPrinterAsync(name: "none-state-printer");
         await CreateQueuedJobAsync(printer.Id, "queued-job-1", queuePosition: 1);
@@ -167,18 +158,16 @@ public class AutoDispatchPendingReadyTests : IClassFixture<CustomWebApplicationF
             $"\"{status.DispatchStateETag}\"");
         HttpResponseMessage readyResponse = await _client.SendAsync(readyRequest);
 
-        readyResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        AutoDispatchReadyResult? readyResult = await readyResponse.Content.ReadFromJsonAsync<AutoDispatchReadyResult>(JsonOptions);
-        readyResult.Should().NotBeNull();
-        readyResult!.Status.State.Should().Be("PendingReady");
-        readyResult.RequiresFilamentOverride.Should().BeTrue();
-        readyResult.FilamentCheck!.Outcome.Should().Be(FilamentCheckOutcome.Unknown);
-        readyResult.DispatchInitiated.Should().BeFalse();
+        string readyBody = await readyResponse.Content.ReadAsStringAsync();
+        readyResponse.StatusCode.Should().NotBe(HttpStatusCode.Conflict, readyBody);
+        readyBody.Should().NotContain("\"requiresFilamentOverride\":true");
     }
 
     [Fact]
-    public async Task MarkReady_WhenFilamentDataIsUnknown_ReturnsConflictWithoutDispatch()
+    public async Task MarkReady_WhenFilamentDataIsUnknown_DoesNotRequireFilamentOverride()
     {
+        // Issue #3947: an unknown spool never raises a filament challenge; the ready
+        // request proceeds to dispatch with filament tracking off.
         Printer printer = await CreateTestPrinterAsync(name: "unknown-filament-printer");
         await CreateQueuedJobAsync(printer.Id, "queued-job-1", queuePosition: 1);
 
@@ -196,16 +185,10 @@ public class AutoDispatchPendingReadyTests : IClassFixture<CustomWebApplicationF
 
         HttpResponseMessage readyResponse = await _client.SendAsync(readyRequest);
 
-        readyResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        AutoDispatchReadyResult? readyResult =
-            await readyResponse.Content.ReadFromJsonAsync<AutoDispatchReadyResult>(JsonOptions);
-        readyResult.Should().NotBeNull();
-        readyResult!.Status.State.Should().Be("PendingReady");
-        readyResult.DispatchInitiated.Should().BeFalse();
-        readyResult.RequiresFilamentOverride.Should().BeTrue();
-        readyResult.FilamentCheck!.Outcome.Should().Be(FilamentCheckOutcome.Unknown);
-        readyResult.FilamentCheck.Message.Should().Be("No spool is assigned to the printer.");
-        readyResult.FilamentCheckETag.Should().NotBeNullOrWhiteSpace();
+        string readyBody = await readyResponse.Content.ReadAsStringAsync();
+        readyResponse.StatusCode.Should().NotBe(HttpStatusCode.Conflict, readyBody);
+        readyBody.Should().NotContain("\"requiresFilamentOverride\":true");
+        readyBody.Should().NotContain("No spool is assigned");
     }
 
     [Fact]
@@ -223,6 +206,41 @@ public class AutoDispatchPendingReadyTests : IClassFixture<CustomWebApplicationF
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         string body = await response.Content.ReadAsStringAsync();
         body.Should().Contain("base-64 encoded ETag");
+    }
+
+    [Fact]
+    public async Task MarkReady_WhenAutoDispatchIsOff_ReturnsTypedErrorNamingPrinter()
+    {
+        Printer printer = await CreateTestPrinterAsync(name: "col1");
+        await CreateQueuedJobAsync(printer.Id, "queued-job-1", queuePosition: 1);
+        await TransitionPrinterToPendingReadyAsync(printer.Id);
+        HttpResponseMessage statusResponse = await _client!.GetAsync(
+            $"{CurrentRouteBase}/{printer.Id}/status");
+        statusResponse.EnsureSuccessStatusCode();
+        AutoDispatchStatusDto status =
+            (await statusResponse.Content.ReadFromJsonAsync<AutoDispatchStatusDto>(JsonOptions))!;
+        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Printer stored = await context.Printers.SingleAsync(p => p.Id == printer.Id);
+            stored.AutoDispatchEnabled = false;
+            await context.SaveChangesAsync();
+        }
+
+        using HttpRequestMessage readyRequest = new(
+            HttpMethod.Post,
+            $"{CurrentRouteBase}/{printer.Id}/ready");
+        readyRequest.Headers.TryAddWithoutValidation(
+            "If-Match",
+            $"\"{status.DispatchStateETag}\"");
+        HttpResponseMessage response = await _client.SendAsync(readyRequest);
+
+        string body = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, body);
+        using JsonDocument document = JsonDocument.Parse(body);
+        document.RootElement.GetProperty("error").GetString().Should().Be("auto_dispatch_disabled");
+        string? detail = document.RootElement.GetProperty("detail").GetString();
+        detail.Should().Contain("col1").And.NotContain(printer.Id.ToString());
     }
 
     private async Task<Printer> CreateTestPrinterAsync(string name)

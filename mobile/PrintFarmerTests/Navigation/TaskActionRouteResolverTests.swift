@@ -13,27 +13,15 @@ final class TaskActionRouteResolverTests: XCTestCase {
 
     // MARK: - Exact stable-ID routing (no title parsing)
 
-    func testHarvestRoutesToMetadataJobID() {
-        let task = makeTask(
-            taskType: .harvestReady,
-            entityType: "Printer",
-            entityId: printerA.uuidString,
-            title: "Harvest printer \(printerB.uuidString)", // decoy identity in title
-            metadataJson: #"{"jobId":"\#(jobA.uuidString)"}"#
-        )
-
-        XCTAssertEqual(resolve(task), .success(.harvest(jobID: jobA)))
-    }
-
-    func testHarvestFallsBackToJobEntityWhenEntityIsJob() {
+    func testHarvestReadyIsNotActionableEvenWithJobIdentity() {
         let task = makeTask(
             taskType: .harvestReady,
             entityType: "Job",
             entityId: jobA.uuidString,
-            metadataJson: nil
+            metadataJson: #"{"jobId":"\#(jobA.uuidString)"}"#
         )
 
-        XCTAssertEqual(resolve(task), .success(.harvest(jobID: jobA)))
+        XCTAssertEqual(resolve(task), .failure(.notActionable))
     }
 
     func testFilamentRunoutRoutesToPrinterEntity() {
@@ -110,26 +98,6 @@ final class TaskActionRouteResolverTests: XCTestCase {
         XCTAssertEqual(resolve(task), .failure(.notActionable))
     }
 
-    func testHarvestMissingJobIdentityFailsSafe() {
-        let task = makeTask(
-            taskType: .harvestReady,
-            entityType: "Printer",
-            entityId: printerA.uuidString,
-            metadataJson: nil
-        )
-        XCTAssertEqual(resolve(task), .failure(.missingIdentity(field: "jobId")))
-    }
-
-    func testHarvestMalformedMetadataJobIdFailsSafe() {
-        let task = makeTask(
-            taskType: .harvestReady,
-            entityType: "Printer",
-            entityId: printerA.uuidString,
-            metadataJson: #"{"jobId":"not-a-uuid"}"#
-        )
-        XCTAssertEqual(resolve(task), .failure(.malformedIdentity(field: "jobId")))
-    }
-
     func testMalformedMetadataJsonFailsSafe() {
         let task = makeTask(
             taskType: .filamentRunout,
@@ -168,16 +136,6 @@ final class TaskActionRouteResolverTests: XCTestCase {
             sourceId: "maintenancealert:not-a-uuid"
         )
         XCTAssertEqual(resolve(task), .failure(.malformedIdentity(field: "sourceId")))
-    }
-
-    func testHarvestFeatureDisabledFailsSafe() {
-        let task = makeTask(
-            taskType: .harvestReady,
-            entityType: "Job",
-            entityId: jobA.uuidString
-        )
-        let caps = TaskActionCapabilities(harvestEnabled: false)
-        XCTAssertEqual(TaskActionRouteResolver.destination(for: task, capabilities: caps), .failure(.featureDisabled))
     }
 
     func testSwapFeatureDisabledFailsSafe() {

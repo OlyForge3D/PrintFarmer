@@ -1,18 +1,14 @@
 ﻿using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Backend.Plugin.Core;
 using Farm.Backend.Plugin.TestEmulator;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
-using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Services.TestEmulator;
 
@@ -192,8 +188,8 @@ public class TestEmulatorSensorTelemetryTests : IDisposable
         await TickAsync(printerId);
 
         List<PrinterStatusUpdate> updates = SignalRUpdates();
-        updates.Should().HaveCount(2, "an identical tick is suppressed but a chamber-target-only change must be published");
-        Number(updates[1].Sensors.Single(s => s.Id == "chamber"), PrinterSensorQuantity.TargetTemperature).Should().Be(45);
+        updates.Should().HaveCount(3, "new measurements are published even when the numeric readings remain equal");
+        Number(updates[^1].Sensors.Single(s => s.Id == "chamber"), PrinterSensorQuantity.TargetTemperature).Should().Be(45);
         Number(_cacheWrites[^1].Sensors.Single(s => s.Id == "chamber"), PrinterSensorQuantity.TargetTemperature).Should().Be(45);
     }
 
@@ -214,7 +210,8 @@ public class TestEmulatorSensorTelemetryTests : IDisposable
         updates.Should().HaveCount(3);
         updates[1].IsOnline.Should().BeFalse();
         updates[1].Sensors.Should().HaveCount(7).And.OnlyContain(s => !s.Available);
-        updates[2].Sensors.Should().Equal(updates[0].Sensors);
+        updates[2].Sensors.Should().BeEquivalentTo(updates[0].Sensors, options => options.Excluding(s => s.LastUpdated));
+        Assert.True(updates[2].BedObservedAtUtc > updates[0].BedObservedAtUtc);
     }
 
     [Theory]
@@ -254,7 +251,8 @@ public class TestEmulatorSensorTelemetryTests : IDisposable
         updates[1].BedTemp.Should().Be(updates[0].BedTemp);
         Number(updates[1].Sensors.Single(s => s.Id == sensorId), quantity).Should().Be(value);
         updates[2].Sensors.Should().OnlyContain(s => !s.Available);
-        updates[3].Sensors.Should().Equal(updates[1].Sensors);
+        updates[3].Sensors.Should().BeEquivalentTo(updates[1].Sensors, options => options.Excluding(s => s.LastUpdated));
+        Assert.True(updates[3].BedObservedAtUtc > updates[1].BedObservedAtUtc);
         _cacheWrites[^1].Sensors.Should().Equal(updates[3].Sensors);
     }
 

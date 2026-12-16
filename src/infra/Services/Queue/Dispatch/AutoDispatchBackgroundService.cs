@@ -545,7 +545,7 @@ public sealed class AutoDispatchBackgroundService(
                 DispatchScore? score = await scorer.ScorePrinterForJobAsync(job.Id, printerId, ct);
                 if (score is not null &&
                     !score.Eliminated &&
-                    score.TotalScore >= settings.MinimumScoreThreshold)
+                    score.ThresholdScore >= settings.MinimumScoreThreshold)
                 {
                     return (job, score);
                 }

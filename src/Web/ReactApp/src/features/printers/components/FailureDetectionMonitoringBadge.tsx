@@ -20,6 +20,13 @@ interface FailureDetectionMonitoringBadgeProps {
   printerId?: string;
   printerName?: string;
   recentEvents?: FailureDetectionEvent[];
+  /** Keep the shield in place even when detection is off, so card controls never move. */
+  alwaysVisible?: boolean;
+  /** `touch` renders a 44 px target for compact cards and Focus. */
+  size?: 'default' | 'touch';
+  /** Controlled details dialog, for opening it from another entry such as Review detection. */
+  detailsOpen?: boolean;
+  onDetailsOpenChange?: (open: boolean) => void;
 }
 
 export function FailureDetectionMonitoringBadge({
@@ -30,10 +37,19 @@ export function FailureDetectionMonitoringBadge({
   printerId,
   printerName,
   recentEvents = [],
+  alwaysVisible = false,
+  size = 'default',
+  detailsOpen,
+  onDetailsOpenChange,
 }: FailureDetectionMonitoringBadgeProps) {
-  const [isDetailsOpen, setIsDetailsOpen] = useState(false);
+  const [uncontrolledDetailsOpen, setUncontrolledDetailsOpen] = useState(false);
+  const isDetailsOpen = detailsOpen ?? uncontrolledDetailsOpen;
+  const setIsDetailsOpen = (open: boolean) => {
+    if (detailsOpen === undefined) setUncontrolledDetailsOpen(open);
+    onDetailsOpenChange?.(open);
+  };
 
-  if (!enabled && !status) {
+  if (!enabled && !status && !alwaysVisible) {
     return null;
   }
 
@@ -69,7 +85,7 @@ export function FailureDetectionMonitoringBadge({
         className={clsx(
           // p-1 around a 16px icon makes a 24px square: a circular icon button,
           // which DESIGN-LANGUAGE sanctions as fully round.
-          'size-6 p-1 rounded-full transition-colors',
+          size === 'touch' ? 'size-11 p-3.5 rounded-full transition-colors' : 'size-6 p-1 rounded-full transition-colors',
           'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-pf-accent focus-visible:ring-offset-2',
           'hover:bg-white/10',
           className

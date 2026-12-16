@@ -1,7 +1,5 @@
 ﻿using Farm.OrcaSlicer.Worker.Services;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.OrcaSlicer.Worker.Health;
 

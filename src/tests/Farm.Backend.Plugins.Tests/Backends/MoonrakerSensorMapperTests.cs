@@ -1,8 +1,6 @@
 ﻿using System.Text.Json;
 using Farm.Backend.Plugin.Moonraker;
 using Farm.Infrastructure;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 
@@ -75,6 +73,45 @@ public sealed class MoonrakerSensorMapperTests
 
     private static IEnumerable<(PrinterSensorQuantity Quantity, object? Value, PrinterSensorUnit Unit)> Readings(PrinterSensorDto sensor) =>
         sensor.Readings.Select(r => (r.Quantity, r.Value.IsBoolean ? (object?)r.Value.Boolean : r.Value.Number, r.Unit));
+
+    [Fact]
+    public void Apply_SixMinutesOfPositionDeltas_SamplesSteadyHeatersWithoutRefreshingSafetyOrReplays()
+    {
+        var tracker = new MoonrakerSensorTracker();
+        tracker.Discover(AllObjects);
+        using JsonDocument snapshot = JsonDocument.Parse(FullStatus);
+        using JsonDocument delta = JsonDocument.Parse("""{"toolhead":{"position":[1,2,3,0]}}""");
+        tracker.Apply(snapshot.RootElement, T0, 100, subscriptionSnapshot: true);
+
+        for (int tick = 1; tick <= 1440; tick++)
+        {
+            double elapsed = tick * 0.25;
+            tracker.Apply(delta.RootElement, T0.AddSeconds(elapsed), 100 + elapsed);
+            if (tick % 20 is 0 or 19)
+            {
+                Assert.Equal(T0.AddSeconds(tick / 20 * 5), ById(tracker)["heater_bed"].LastUpdated);
+            }
+        }
+
+        Assert.Equal(T0, tracker.ReadScalar("heater_bed", "temperature").ObservedAtUtc);
+        Apply(tracker, """{"configfile":{"settings":{}}}""", T0.AddMinutes(8));
+        tracker.Apply(snapshot.RootElement, T0.AddMinutes(8), 100, subscriptionSnapshot: true);
+        Assert.Equal(T0.AddMinutes(6), ById(tracker)["heater_bed"].LastUpdated);
+        tracker.Apply(delta.RootElement, T0.AddMinutes(8), 465);
+        Assert.Equal(T0.AddSeconds(365), ById(tracker)["heater_bed"].LastUpdated);
+    }
+
+    [Fact]
+    public void Snapshot_TargetAndHumidityDeltasDoNotRemeasureHeaters()
+    {
+        MoonrakerSensorTracker tracker = DiscoverAndApply();
+        DateTime later = T0.AddMinutes(2);
+        Apply(tracker, """{"extruder":{"target":220},"temperature_sensor chamber":{"humidity":41},"heater_bed":{"temperature":60.2}}""", later);
+        var sensors = ById(tracker);
+        Assert.Equal(T0, sensors["extruder"].LastUpdated);
+        Assert.Equal(T0, sensors["temperature_sensor chamber"].LastUpdated);
+        Assert.Equal(later, sensors["heater_bed"].LastUpdated);
+    }
 
     [Fact]
     public void Snapshot_FullKlipperStatus_MapsOnlySensorObjectsWithStableIds()
@@ -359,7 +396,8 @@ public sealed class MoonrakerSensorMapperTests
             (PrinterSensorQuantity.Humidity, 42d, PrinterSensorUnit.Percent),
             (PrinterSensorQuantity.Pressure, 1012.3, PrinterSensorUnit.HectoPascal),
             (PrinterSensorQuantity.Gas, 52000d, PrinterSensorUnit.Ohm));
-        sensors["temperature_sensor chamber"].LastUpdated.Should().Be(t1);
+        sensors["temperature_sensor chamber"].LastUpdated.Should().Be(T0);
+        sensors["fan"].LastUpdated.Should().Be(t1);
         Readings(sensors["fan"]).Should().Equal((PrinterSensorQuantity.FanSpeed, 0d, PrinterSensorUnit.Percent));
         sensors["extruder"].LastUpdated.Should().Be(T0);
         sensors.Should().HaveCount(16);

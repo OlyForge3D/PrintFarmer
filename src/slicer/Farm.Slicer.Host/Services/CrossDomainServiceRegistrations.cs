@@ -1,6 +1,4 @@
 ﻿using Farm.Slicer.Module.Services;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Farm.Slicer.Host.Services;
 

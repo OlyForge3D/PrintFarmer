@@ -19,7 +19,7 @@ internal static class FlashForgeSensorMapper
     /// Returns the complete sensor snapshot for an online status, or null when the printer was
     /// not reachable (so the cache keeps the last values and marks them unavailable).
     /// </summary>
-    public static IReadOnlyList<PrinterSensorDto>? Map(PrinterCompositeStatus status)
+    public static IReadOnlyList<PrinterSensorDto>? Map(PrinterCompositeStatus status, DateTime? observedAtUtc = null)
     {
         if (!status.IsOnline)
         {
@@ -42,7 +42,7 @@ internal static class FlashForgeSensorMapper
             sensors.Add(Heater(BedId, "Bed", PrinterSensorKind.Bed, status.BedTemp, status.BedTarget));
         }
 
-        return PrinterSensorNormalizer.Normalize(sensors);
+        return PrinterSensorNormalizer.Normalize(PrinterSensorNormalizer.ObserveTemperatures(sensors, observedAtUtc ?? DateTime.UtcNow));
     }
 
     private static PrinterSensorDto Heater(string id, string displayName, PrinterSensorKind kind, double? actual, double? target)

@@ -432,11 +432,16 @@ public sealed class FlashForgePollingService(
                         DetectedExtruderCount: status.DetectedExtruderCount,
                         PrintTimeLeftSeconds: status.PrintTimeLeftSeconds);
                     IReadOnlyList<PrinterSensorDto>? sensors = status.IsOnline
-                        ? status.Sensors ?? FlashForgeSensorMapper.Map(status)
+                        ? status.Sensors ?? FlashForgeSensorMapper.Map(status, observationStartedAtUtc)
                         : null;
                     if (sensors is not null)
                     {
-                        cacheUpdate = cacheUpdate with { Sensors = sensors };
+                        cacheUpdate = cacheUpdate with
+                        {
+                            Sensors = sensors,
+                            HotendObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(sensors, FlashForgeSensorMapper.ExtruderId(0), status.HotendTemp),
+                            BedObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(sensors, FlashForgeSensorMapper.BedId, status.BedTemp),
+                        };
                     }
 
                     _statusCacheWriter.UpdateStatus(cacheUpdate with { ObservationStartedAtUtc = observationStartedAtUtc }, originWatermark);
@@ -453,6 +458,8 @@ public sealed class FlashForgePollingService(
                         Y: status.Y,
                         Z: status.Z,
                         HotendTemp: status.HotendTemp,
+                        HotendObservedAtUtc: cacheUpdate.HotendObservedAtUtc,
+                        BedObservedAtUtc: cacheUpdate.BedObservedAtUtc,
                         BedTemp: status.BedTemp,
                         HotendTarget: status.HotendTarget,
                         BedTarget: status.BedTarget,
@@ -572,7 +579,7 @@ public sealed class FlashForgePollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-        return await unitOfWork.Printers.GetByBackendAsync(PrinterBackend.FlashForge, ct);
+        return await unitOfWork.Printers.GetByBackendWithToolheadsAsync(PrinterBackend.FlashForge, ct);
     }
 
     /// <summary>
@@ -582,7 +589,7 @@ public sealed class FlashForgePollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-        return await unitOfWork.Printers.FindByIdAsync(printerId, ct);
+        return await unitOfWork.Printers.FindByIdWithToolheadsReadOnlyAsync(printerId, ct);
     }
 
     /// <summary>

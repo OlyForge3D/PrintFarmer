@@ -14,6 +14,7 @@ export interface PageParent {
 interface PageTemplateProps {
   /** Page title */
   title: string;
+  headingRef?: React.Ref<HTMLHeadingElement>;
   /** Optional subtitle/description */
   subtitle?: string;
   /** Optional icon component to display before title */
@@ -106,6 +107,7 @@ interface PageTemplateProps {
  */
 export function PageTemplate({
   title,
+  headingRef,
   subtitle,
   icon: Icon,
   titleActions,
@@ -176,6 +178,8 @@ export function PageTemplate({
                     />
                   )}
                   <h1
+                    ref={headingRef}
+                    tabIndex={headingRef ? -1 : undefined}
                     className={`min-w-0 text-2xl font-bold text-pf-text-primary ${titleWrap ? 'whitespace-normal break-words' : 'truncate'}`}
                   >
                     {title}

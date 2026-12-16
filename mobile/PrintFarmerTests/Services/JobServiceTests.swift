@@ -18,6 +18,36 @@ final class JobServiceTests: XCTestCase {
         super.tearDown()
     }
 
+    func testOnlyWaitingCancellationSendsQueueOnlyAndIfMatch() async throws {
+        mockAPIClient.stubResponse(json: """
+            {"success":true,"message":"Accepted","jobId":"\(jobId)","status":"accepted"}
+            """)
+        let pause = try await service.pause(id: jobId)
+        let resume = try await service.resume(id: jobId)
+        let abort = try await service.abort(id: jobId)
+        XCTAssertTrue(pause.success && resume.success && abort.success)
+        let controls = mockAPIClient.capturedRequests
+        XCTAssertEqual(controls.compactMap { $0.url?.path }, [
+            "/api/job-queue-analytics/jobs/\(jobId)/pause",
+            "/api/job-queue-analytics/jobs/\(jobId)/resume",
+            "/api/job-queue/\(jobId)/abort-print"
+        ])
+        for command in controls {
+            XCTAssertEqual(command.httpMethod, "POST")
+            XCTAssertNil(command.value(forHTTPHeaderField: "If-Match"))
+            XCTAssertNil(command.value(forHTTPHeaderField: "X-Queue-Only"))
+            XCTAssertEqual(command.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+        }
+
+        mockAPIClient.stubEmptySuccess()
+        try await service.cancel(id: jobId, reviewedRowVersion: "waiting-v2")
+        let waiting = try XCTUnwrap(mockAPIClient.capturedRequests.last)
+        XCTAssertEqual(waiting.url?.path, "/api/job-queue/\(jobId)/cancel")
+        XCTAssertEqual(waiting.httpMethod, "POST")
+        XCTAssertEqual(waiting.value(forHTTPHeaderField: "If-Match"), "\"waiting-v2\"")
+        XCTAssertEqual(waiting.value(forHTTPHeaderField: "X-Queue-Only"), "true")
+    }
+
     func testListAllJobsMarksAFullPageAsPossiblyTruncated() async throws {
         let rows = Array(
             repeating: TestJSON.queuedPrintJobResponseQueued,

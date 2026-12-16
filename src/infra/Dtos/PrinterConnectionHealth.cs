@@ -48,6 +48,7 @@ public sealed class PrinterConnectionHealth
 
     private readonly object _transitionLock = new();
     private readonly List<ConnectionStateTransition> _transitions = new(24);
+    private bool _onlineSinceDisconnect;
 
     /// <summary>
     /// Last N state transitions for diagnostics. Ring buffer capped at <see cref="MaxTransitions"/>.
@@ -88,6 +89,7 @@ public sealed class PrinterConnectionHealth
                 ConnectionMode = ConnectionMode,
             };
             snapshot._transitions.AddRange(_transitions);
+            snapshot._onlineSinceDisconnect = _onlineSinceDisconnect;
             return snapshot;
         }
     }
@@ -96,16 +98,45 @@ public sealed class PrinterConnectionHealth
     /// Records a state transition and updates connection timestamps.
     /// </summary>
     public void RecordTransition(PrinterConnectionState newState, string? reason = null)
+        => RecordTransitionCore(newState, reason);
+
+    /// <summary>
+    /// Confirms offline and returns the same outage timestamp used by the fleet list.
+    /// Failed retries without an intervening connection cannot start another outage.
+    /// </summary>
+    public DateTime? RecordOfflineTransition(string? reason)
+        => RecordTransitionCore(PrinterConnectionState.Offline, reason);
+
+    /// <summary>
+    /// An online status (e.g. HTTP fallback) proves reachability even while the transport retries.
+    /// It does not declare the WebSocket healthy.
+    /// </summary>
+    public void ObserveOnlineStatus()
+    {
+        lock (_transitionLock)
+        {
+            _onlineSinceDisconnect = true;
+        }
+    }
+
+    private DateTime? RecordTransitionCore(PrinterConnectionState newState, string? reason)
     {
         lock (_transitionLock)
         {
             var previous = ConnectionState;
-            if (previous == newState)
+            _onlineSinceDisconnect |= previous == PrinterConnectionState.Connected || newState == PrinterConnectionState.Connected;
+            var now = DateTime.UtcNow;
+            if (newState == PrinterConnectionState.Offline && _onlineSinceDisconnect)
             {
-                return;
+                LastDisconnectedUtc = now;
+                _onlineSinceDisconnect = false;
             }
 
-            var now = DateTime.UtcNow;
+            if (previous == newState)
+            {
+                return LastDisconnectedUtc;
+            }
+
             ConnectionState = newState;
 
             _transitions.Add(new ConnectionStateTransition(now, previous, newState, reason));
@@ -114,21 +145,17 @@ public sealed class PrinterConnectionHealth
                 _transitions.RemoveAt(0);
             }
 
-            switch (newState)
+            if (newState == PrinterConnectionState.Connected)
             {
-                case PrinterConnectionState.Connected:
-                    LastConnectedUtc = now;
-                    ConsecutiveFailures = 0;
-                    if (previous is PrinterConnectionState.Offline or PrinterConnectionState.Reconnecting)
-                    {
-                        TotalReconnects++;
-                    }
-
-                    break;
-                case PrinterConnectionState.Offline:
-                    LastDisconnectedUtc = now;
-                    break;
+                LastConnectedUtc = now;
+                ConsecutiveFailures = 0;
+                if (previous is PrinterConnectionState.Offline or PrinterConnectionState.Reconnecting)
+                {
+                    TotalReconnects++;
+                }
             }
+
+            return LastDisconnectedUtc;
         }
     }
 

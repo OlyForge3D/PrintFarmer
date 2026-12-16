@@ -1,6 +1,4 @@
 ﻿using Farm.Infrastructure.Services.Attention;
-using FluentAssertions;
-using Xunit;
 
 namespace Farm.Infrastructure.Tests.Services.Attention;
 

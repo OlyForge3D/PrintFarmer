@@ -1,14 +1,9 @@
 ﻿using System.Diagnostics;
 using System.Text.Json;
-using Farm.Infrastructure.Domain;
 using Farm.Slicer.Module.Api.Services;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Services;
-using Farm.Slicer.Module.Tests.TestInfrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Xunit;
 using Xunit.Abstractions;
 
 namespace Farm.Slicer.Module.Tests.Integration;

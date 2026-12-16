@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Infrastructure.Services.Printers;
+﻿namespace Farm.Infrastructure.Services.Printers;
 
 /// <summary>
 /// Thrown by backend HTTP clients when a printer firmware refuses a control

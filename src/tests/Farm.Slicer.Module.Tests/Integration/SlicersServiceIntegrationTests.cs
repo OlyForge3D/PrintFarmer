@@ -1,9 +1,4 @@
-﻿using System;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Api.Services;
-using FluentAssertions;
-using Microsoft.Extensions.DependencyInjection;
-using Xunit;
+﻿using Microsoft.Extensions.DependencyInjection;
 
 
 namespace Farm.Slicer.Module.Tests.Integration;

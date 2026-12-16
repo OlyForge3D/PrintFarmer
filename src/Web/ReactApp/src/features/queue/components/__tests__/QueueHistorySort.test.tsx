@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient } from "@/services/api";
 import QueueHistoryTab from "../QueueHistoryTab";
 
@@ -47,7 +47,23 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe("History server-owned header sorting", () => {
+  it("defaults phones to cards without persisting an implicit choice, then honors a saved table preference", async () => {
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true } as MediaQueryList)));
+    const user = userEvent.setup();
+    const { unmount } = render(<QueueHistoryTab dateFrom={dateFrom} dateTo={dateTo} />);
+    await screen.findByText("Zulu");
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(localStorage.getItem("printfarmer-queue-history-viewmode")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Table view" }));
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    unmount();
+    render(<QueueHistoryTab dateFrom={dateFrom} dateTo={dateTo} />);
+    expect(await screen.findByRole("table")).toBeInTheDocument();
+  });
+
   it.each([
     ["Job Name", "name", "name_desc"],
     ["Printer", "printer", "printer_desc"],

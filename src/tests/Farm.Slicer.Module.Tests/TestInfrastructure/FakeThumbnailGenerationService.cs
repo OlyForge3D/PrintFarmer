@@ -1,5 +1,4 @@
-﻿using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.Thumbnails;
+﻿using Farm.Infrastructure.Services.Thumbnails;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
