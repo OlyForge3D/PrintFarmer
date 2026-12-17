@@ -506,8 +506,17 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
           }
           poll = job.hasPendingBedClear || job.status === 'Starting';
           if (!poll && (job.status === 'Printing' || job.status === 'Paused')) {
+            // Abort can land between the two GETs. Don't record the printer's
+            // post-Abort revision as active when the job supplies its own.
+            const printerShowsQueue = pendingCalibration(status) && status.nextJobId === jobId;
+            if (candidate && printerShowsQueue &&
+                (job.rowVersion !== status.nextJobETag || job.dispatchStateRowVersion !== status.dispatchStateETag)) {
+              throw new Error('Active calibration and queued printer revisions disagree');
+            }
             observed = {
-              state: job.status, jobETag: job.rowVersion, dispatchStateETag: status.dispatchStateETag,
+              state: job.status, jobETag: job.rowVersion,
+              dispatchStateETag: printerShowsQueue && job.dispatchStateRowVersion
+                ? job.dispatchStateRowVersion : status.dispatchStateETag,
               jobDispatchETag: job.dispatchStateRowVersion,
             };
           }

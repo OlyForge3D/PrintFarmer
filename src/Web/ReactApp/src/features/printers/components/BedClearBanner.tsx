@@ -11,7 +11,7 @@ import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 interface BedClearBannerProps {
   printerId: string;
   printerName: string;
-  autoDispatchStatus: AutoDispatchStatus;
+  autoDispatchStatus: AutoDispatchStatus | undefined;
   printerState?: string | null;
   canConfirmBedClear?: boolean;
   canCancelDispatch?: boolean;
@@ -30,10 +30,14 @@ export function BedClearBanner({
 
   const visible = requiresBedClearConfirmation(autoDispatchStatus, printerState);
   const readyFlow = useBedClearReadyFlow(printerId, visible && canConfirmBedClear ? autoDispatchStatus : undefined);
+
+  // Keep outstanding checks across occupancy, but never reopen a hidden override.
+  if (!visible || !autoDispatchStatus) {
+    if (readyFlow.challenge) readyFlow.cancelFilamentOverride();
+    return null;
+  }
+
   const check = readyFlow.checkFor?.(autoDispatchStatus);
-
-  if (!visible) return null;
-
   const isConfirmPending = readyFlow.confirmation.isPending || readyFlow.markBedClear.isPending;
   const isAnyPending = isConfirmPending || skipNextJob.isPending || cancelAutoDispatch.isPending;
   // Skip and Cancel act on auto-dispatch, so they have nothing to do while it is off.
@@ -104,7 +108,7 @@ export function BedClearBanner({
             iconCenter={<CheckCircleIcon className="h-4 w-4" />}
             aria-label={`Confirm bed clear for ${printerName}`}
             title={canConfirmBedClear ? 'Confirm bed is clear' : 'Bed-clear acknowledgement and start permissions required'}
-            className="flex-1 h-9 p-0!"
+            className="flex-1 h-9 max-md:min-h-11 p-0!"
           />}
           {showAutoDispatchActions && (
             <>
@@ -117,7 +121,7 @@ export function BedClearBanner({
                 iconCenter={<SkipForwardIcon className="h-4 w-4" />}
                 aria-label="Skip next queued job"
                 title={canCancelDispatch ? 'Skip this job' : 'Queue cancel permission required'}
-                className="flex-1 h-9 p-0!"
+                className="flex-1 h-9 max-md:min-h-11 p-0!"
               />
               <Button
                 variant="secondary"
@@ -128,7 +132,7 @@ export function BedClearBanner({
                 iconCenter={<CloseIcon className="h-4 w-4" />}
                 aria-label="Cancel auto-dispatch"
                 title={canCancelDispatch ? 'Cancel auto-dispatch' : 'Queue cancel permission required'}
-                className="flex-1 h-9 p-0!"
+                className="flex-1 h-9 max-md:min-h-11 p-0!"
               />
             </>
           )}

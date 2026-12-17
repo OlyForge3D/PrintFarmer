@@ -545,6 +545,19 @@ describe('BedClearBanner', () => {
     expect(toast.warning).not.toHaveBeenCalled();
   });
 
+  it('does not reopen a previous filament challenge after the banner was hidden', async () => {
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultMaterialMismatch);
+    const banner = (status?: AutoDispatchStatus) =>
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={status} />;
+    const { rerender } = render(banner(baseStatus), { wrapper: createWrapper() });
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    await screen.findByTestId('filament-override-modal');
+    rerender(banner());
+    rerender(banner(baseStatus));
+    expect(screen.queryByTestId('filament-override-modal')).toBeNull();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(1);
+  });
+
   it('retries with an explicit server override and only reports dispatch after acceptance', async () => {
     vi.mocked(confirmAutoDispatchReady)
       .mockResolvedValueOnce(readyResultMaterialMismatch)

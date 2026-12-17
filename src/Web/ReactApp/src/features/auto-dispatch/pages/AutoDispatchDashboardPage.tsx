@@ -695,6 +695,7 @@ function PrinterStatusCard({
           <Button
             variant="success"
             size="sm"
+            className="max-md:min-h-11"
             onClick={() => onMarkReady(printer.printerId)}
             disabled={!printer.enabled || printer.isReady || isPending}
             iconLeft={<CheckIcon />}
@@ -706,6 +707,7 @@ function PrinterStatusCard({
           <Button
             variant="secondary"
             size="sm"
+            className="max-md:min-h-11"
             onClick={() => onSkip(printer.printerId)}
             disabled={!printer.enabled || isPending}
             iconLeft={<SkipForwardIcon />}

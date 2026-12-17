@@ -1,0 +1,123 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DetailedPrinterCard } from '@/features/printers/components/DetailedPrinterCard';
+import { PrinterFocusView } from '@/features/printers/components/PrinterFocusView';
+import { apiClient, type QueueJobRevisions } from '@/services/api';
+import { acknowledgeBedClearAndStart, getAutoDispatchStatus, getPrinterDispatchStatus } from '@/services/api/autoDispatchApi';
+import { PrinterBackend, type AutoDispatchDetailedStatus } from '@/types/api';
+import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
+
+const hasPermission = vi.hoisted(() => vi.fn<(resource: string, action: string) => boolean>());
+vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission }) }));
+vi.mock('@/services/api', () => ({ apiClient: { getQueueJob: vi.fn(), get: vi.fn().mockResolvedValue({ data: {} }) } }));
+vi.mock('@/services/api/autoDispatchApi', () => ({
+  acknowledgeBedClearAndStart: vi.fn(), getAutoDispatchStatus: vi.fn(), getPrinterDispatchStatus: vi.fn(),
+}));
+vi.mock('@/services/printer-signalr', () => ({
+  printerSignalRService: { connect: vi.fn(), onAutoDispatchStateChanged: () => () => {} },
+}));
+vi.mock('@/features/printers/hooks/usePrinterMenuActions', () => ({ usePrinterMenuActions: () => ({ items: [] }) }));
+vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({ useFailureDetectionAlert: () => ({ recentEvents: [] }) }));
+vi.mock('@/features/printers/hooks/usePrinterFailureDetectionStatus', () => ({ usePrinterFailureDetectionStatus: () => ({}) }));
+vi.mock('@/features/printers/hooks/useQueueSummariesFleet', () => ({
+  useQueueSummaryFromFleet: () => ({}), queueSummariesFleetQueryKey: ['printer-queue-summaries'],
+}));
+vi.mock('@/features/queue/hooks/useDispatchReconciliation', () => ({ useStuckDispatchClaim: () => undefined }));
+vi.mock('@/common/hooks/useSpoolmanConfigured', () => ({ useSpoolmanConfigured: () => ({ ready: false }) }));
+vi.mock('@/features/printers/components/PrinterHistoryModal', () => ({ PrinterHistoryModal: () => null }));
+vi.mock('@/features/printers/components/PrinterFilesModal', () => ({ PrinterFilesModal: () => null }));
+vi.mock('@/features/printers/components/SpoolPickerModal', () => ({ SpoolPickerModal: () => null }));
+
+const printer: PrinterDisplay = {
+  id: 'p', name: 'Cedar', modelName: 'MK4', ipAddress: '192.0.2.1', backend: PrinterBackend.Moonraker,
+  backendUrl: 'test', state: 'Idle', isOnline: true, isEnabled: true, isRealtimeStatus: true, signalRStatus: undefined,
+};
+const initial: AutoDispatchDetailedStatus = {
+  printerId: printer.id, printerName: printer.name, enabled: true, isReady: false, readyGateChecks: [],
+  state: 'PendingReady', queueDepth: 1, nextJobKind: 'FilamentCalibration', nextJobId: 'j',
+  nextJobPrinterConfigRevision: 7, nextJobETag: 'j1', dispatchStateETag: 'd1',
+};
+const requeued = { ...initial, nextJobETag: 'j3', dispatchStateETag: 'd3' };
+const queued = { id: 'j', assignedPrinterId: printer.id, jobKind: 'FilamentCalibration', status: 'Queued',
+  hasPendingBedClear: false, rowVersion: 'j3', dispatchStateRowVersion: 'd3' };
+const readJob = vi.mocked(apiClient.getQueueJob);
+const post = vi.mocked(acknowledgeBedClearAndStart);
+const confirm = { name: 'Confirm bed clear for Cedar' };
+
+describe.each(['detailed', 'focus'])('%s calibration banner', view => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    hasPermission.mockReturnValue(true);
+    post.mockRejectedValue({ statusCode: 408 });
+    readJob.mockReset().mockResolvedValue(queued);
+  });
+
+  async function mount() {
+    let row = initial;
+    vi.mocked(getAutoDispatchStatus).mockImplementation(async () => ({ globalEnabled: true, printers: [row] }));
+    vi.mocked(getPrinterDispatchStatus).mockImplementation(async () => row);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter>
+      {view === 'focus' ? <PrinterFocusView printer={printer} onBack={vi.fn()} history={{}} />
+        : <DetailedPrinterCard printer={printer} />}
+    </MemoryRouter></QueryClientProvider>);
+    const button = await screen.findByRole('button', confirm);
+    const show = async (next: AutoDispatchDetailedStatus) => {
+      row = next;
+      await act(async () => { await client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }); });
+    };
+    const occupy = async () => {
+      row = { ...initial, state: 'Printing', currentJobName: 'calibration.gcode', queueDepth: 0,
+        nextJobId: null, nextJobKind: null, nextJobETag: null };
+      readJob.mockResolvedValueOnce({ ...queued, status: 'Printing', rowVersion: 'j2', dispatchStateRowVersion: 'd2' });
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Bed clear confirmation required' })).toBeNull());
+      expect(readJob).toHaveBeenCalledExactlyOnceWith('j');
+    };
+    return { button, show, occupy };
+  }
+
+  it.each(['start', 'acknowledge-bed-clear'])('disables confirmation without queue:%s', async missing => {
+    hasPermission.mockImplementation((resource, action) => resource !== 'queue' || action !== missing);
+    const { button } = await mount();
+    expect(button).toBeDisabled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('keeps stale and failed reads guarded across occupancy until a fresh read verifies the requeue', async () => {
+    const { occupy, show } = await mount();
+    await occupy();
+    await show(initial);
+    const banner = await screen.findByRole('group', { name: 'Bed clear confirmation required' });
+    expect(banner).toHaveTextContent('Printing');
+    expect(screen.queryByRole('button', confirm)).toBeNull();
+    readJob.mockRejectedValueOnce(new Error('unavailable'));
+    await show(requeued);
+    const retry = await screen.findByRole('button', { name: 'Check again for Cedar' });
+    expect(screen.queryByRole('button', confirm)).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByRole('button', confirm)).toBeEnabled();
+    expect(readJob.mock.calls).toEqual([['j'], ['j'], ['j']]);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards an in-flight requeue read across permission loss', async () => {
+    const { occupy, show } = await mount();
+    await occupy();
+    let finish!: (job: QueueJobRevisions) => void;
+    readJob.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockRejectedValueOnce(new Error('offline'));
+    await show(requeued);
+    await screen.findByText('Checking Cedar…');
+    hasPermission.mockReturnValue(false);
+    await show({ ...requeued, lastActivity: 'revoked' });
+    await waitFor(() => expect(screen.queryByText('Checking Cedar…')).toBeNull());
+    await act(async () => finish(queued));
+    hasPermission.mockReturnValue(true);
+    await show(requeued);
+    expect(await screen.findByRole('button', { name: 'Check again for Cedar' })).toBeEnabled();
+    expect(screen.queryByRole('button', confirm)).toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+});

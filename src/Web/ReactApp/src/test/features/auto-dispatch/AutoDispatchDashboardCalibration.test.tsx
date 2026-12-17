@@ -76,6 +76,38 @@ describe('mounted dashboard calibration after Abort', () => {
     hasPermission.mockReturnValue(true);
   });
 
+  it('rereads an unchanged requeue when Abort lands between the first job and printer responses', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getAutoDispatchStatus).mockResolvedValueOnce({ globalEnabled: true, printers: [initial] })
+      .mockResolvedValue({ globalEnabled: true, printers: [requeued] });
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(requeued);
+    post.mockRejectedValue({ statusCode: 408 });
+    let finish!: (job: QueueJobRevisions) => void;
+    readJob.mockResolvedValueOnce({ ...queued, status: 'Paused', rowVersion: 'AQAAAAAAAAAC', dispatchStateRowVersion: initial.dispatchStateETag })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark Ready' }));
+    await screen.findByText('Checking Cedar…');
+    await waitFor(() => expect(readJob).toHaveBeenCalledTimes(2));
+    expect(ready()).toBeNull();
+    await act(async () => finish(queued));
+    expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
+    expect(getPrinterDispatchStatus).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a read-only retry if the follow-up job still lags the displayed requeue', async () => {
+    const show = await observeActive('Paused');
+    readJob.mockResolvedValueOnce({ ...queued, status: 'Paused', rowVersion: 'AQAAAAAAAAAC', dispatchStateRowVersion: initial.dispatchStateETag });
+    await show(requeued);
+    const retry = await screen.findByRole('button', { name: 'Check again for Cedar' });
+    expect(ready()).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
+    expect(readJob.mock.calls).toEqual([['j'], ['j'], ['j']]);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['Printing', 'Paused'] as const)('rechecks %s and sends fresh revisions only on explicit confirmation', async state => {
     const show = await observeActive(state);
     await show(requeued);
