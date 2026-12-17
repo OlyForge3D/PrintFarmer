@@ -107,7 +107,8 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   representative, or if you list it before every printer you kept and every
   concurrently linked printer you also submit, and you either keep a printer
   you saw or remove the printer that leads when you save. A printer you add
-  after a concurrently linked printer stays after it. This is separate from
+  after a concurrently linked printer stays after it and after the printers
+  you kept that you listed before it. This is separate from
   `isPrimary`, which controls whether the camera becomes primary on linked
   printers.
   If saving fails after a registration attempt, even when the relay's

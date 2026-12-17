@@ -901,11 +901,17 @@ public class CameraService : ICameraService
             : 0;
         int leadingSlot = nextSlot;
 
-        // New links the caller listed after a concurrent link follow it wherever it stays.
+        // New links the caller listed after a concurrent link follow it wherever it stays. Once the caller lists a
+        // kept link, later additions already follow that link, so they don't attach.
         Dictionary<Guid, List<Guid>> following = [];
         Guid? followed = null;
         foreach (Guid p in submitted)
         {
+            if (kept.Contains(p))
+            {
+                break;
+            }
+
             if (concurrentlyLinked.Contains(p))
             {
                 followed = p;
