@@ -288,8 +288,10 @@ Consumers use the checked image, not a tag that could move afterwards:
   removes the pinned tag again.
 - Prepare the bundle on a Docker daemon with the **same native architecture
   as the receiving builder**. `--platform` selects the deployment target,
-  not the builder. Preparation builds and pulls the .NET SDK and Node for the
-  native builder, Ubuntu for amd64 and ASP.NET, PostgreSQL and nginx for
+  not the builder. The .NET SDK, Node and the BuildKit Dockerfile frontend
+  (`docker/dockerfile:1`) use the native builder platform, even when
+  `DOCKER_DEFAULT_PLATFORM` differs. Ubuntu uses amd64, while ASP.NET,
+  PostgreSQL and nginx use
   the deployment target. An ARM64 bundle supports the core services, not
   local slicing: slicer-host and the worker require amd64 ASP.NET in
   addition to the API's ARM64 base. For those services use
@@ -317,8 +319,11 @@ Consumers use the checked image, not a tag that could move afterwards:
   (upgraded or standard), the BuildKit frontend and the attested OrcaSlicer
   binaries. It also pulls and exports `postgres:16-alpine` and `nginx:alpine`
   for Compose. Neither upgraded images nor a custom frontend `NGINX_TAG`
-  replace these runtime names. If a runtime pull fails after a successful
-  build, both compatible images must already be cached.
+  replace these runtime names. If a pull fails after a successful build,
+  both runtime images and the native Dockerfile frontend must be available
+  in the cache. Export warnings identify validation failures such as an
+  OCI platform or blob digest mismatch. Parser and filesystem errors
+  report only the error type.
   The separate AppImage download is optional. If preparation fails,
   partial TARs and a manifest can remain; neither proves completion. Refresh
   missing images and retry before transferring anything. For a rejected

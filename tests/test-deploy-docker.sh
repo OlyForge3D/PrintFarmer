@@ -3893,7 +3893,7 @@ EOF
     # A failed arm64 rebuild leaves a correctly labelled but unusable amd64 nginx.
     # The receiving builder is arm64; Ubuntu is still fixed to amd64.
     local sdk_image="mcr.microsoft.com/dotnet/sdk:$sdk"
-    local native="\"node:22-alpine-upgraded\":\"arm64\",\"$sdk_image-upgraded\":\"arm64\""
+    local native="\"node:22-alpine-upgraded\":\"arm64\",\"$sdk_image-upgraded\":\"arm64\",\"docker/dockerfile:1\":\"arm64\""
     local target='"postgres:16-alpine":"arm64","mcr.microsoft.com/dotnet/aspnet:10.0-noble":"arm64"'
     local arches="{$native,$target,\"nginx:alpine\":\"arm64\"}"
     run+=" BUILD_RC=1 BUILDER_PLATFORM=linux/aarch64"
@@ -3920,7 +3920,7 @@ EOF
         assert_file_not_exists "$dir/nginx-alpine-linux-arm64.tar" || return 0
         assert_file_not_exists "$dir/nginx-alpine-upgraded-linux-arm64.tar" || return 0
     done
-    # SDK and Node run on BUILDPLATFORM, not the deployment target in the TAR name.
+    # SDK, Node and the Dockerfile frontend use the builder, not the target in the TAR name.
     local sdk_tar="$dir/mcr.microsoft.com-dotnet-sdk-$sdk"
     run+=" BUILD_TARGET=linux/amd64"
     : > "$log.calls"
@@ -3929,17 +3929,18 @@ EOF
     assert_file_has_exact_line "$dir/manifest.txt" nginx:alpine-upgraded || return 0
     assert_file_has_exact_line "$dir/manifest.txt" node:22-alpine-upgraded || return 0
     assert_file_has_exact_line "$log.calls" "pull --platform linux/arm64 $sdk_image" || return 0
+    assert_file_has_exact_line "$log.calls" "pull --platform linux/arm64 docker/dockerfile:1" || return 0
     assert_file_has_exact_line "$dir/manifest.txt" "$sdk_image-upgraded" || return 0
     assert_file_exists "$sdk_tar-upgraded-linux-amd64.tar" || return 0
     # A stale amd64 SDK must not displace a usable standard arm64 SDK.
     cache+="${nl}$sdk_image="
-    arches="{\"node:22-alpine-upgraded\":\"arm64\",\"$sdk_image\":\"arm64\"}"
+    arches="{\"node:22-alpine-upgraded\":\"arm64\",\"docker/dockerfile:1\":\"arm64\",\"$sdk_image\":\"arm64\"}"
     capture_output "$run CACHED_IMAGES='$cache' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     assert_file_not_exists "$sdk_tar-upgraded-linux-amd64.tar" || return 0
     assert_file_has_exact_line "$dir/manifest.txt" "$sdk_image" || return 0
     assert_file_exists "$sdk_tar-linux-amd64.tar" || return 0
-    arches='{"node:22-alpine-upgraded":"arm64"}'
+    arches='{"node:22-alpine-upgraded":"arm64","docker/dockerfile:1":"arm64"}'
     capture_output "$run CACHED_IMAGES='$cache' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
     assert_equals "1" "$(get_output_exit_code)" "Both SDK archives are amd64: $(get_output)" || return 0
     assert_contains "$(get_output)" "Incomplete offline bundle" || return 0
@@ -4000,7 +4001,7 @@ EOF
     done
     capture_output "$run NGINX_TAG=alpine PULL_RC=1 bash '$helper'"
     assert_equals "0" "$(get_output_exit_code)" "Compatible runtime caches should survive a pull failure: $(get_output)" || return 0
-    assert_contains "$(get_output)" "Runtime pull failed" || return 0
+    assert_contains "$(get_output)" "Failed to pull postgres:16-alpine" || return 0
     for image in postgres:16-alpine nginx:alpine; do
         capture_output "$run NGINX_TAG=1.27-alpine PULL_RC=1 MISSING=$image bash '$helper'"
         assert_equals "1" "$(get_output_exit_code)" "$image: $(get_output)" || return 0
@@ -4022,6 +4023,28 @@ EOF
         assert_equals "1" "$(get_output_exit_code)" "$image: $(get_output)" || return 0
         assert_contains "$(get_output)" "Incomplete offline bundle" || return 0
         assert_not_contains "$(cat "$dir/manifest.txt")" "$image" || return 0
+    done
+    # A failed refresh is recoverable only with a native Dockerfile frontend.
+    local sdk
+    sdk=$(bash -c 'source "$1" >/dev/null && printf %s "${SDK_TAG%-upgraded}"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") ||
+        { fail_test "Could not resolve SDK_TAG"; return 0; }
+    local native="\"node:24-alpine-upgraded\":\"arm64\",\"mcr.microsoft.com/dotnet/sdk:$sdk-upgraded\":\"arm64\""
+    run+=" NGINX_TAG=alpine BUILDER_PLATFORM=linux/aarch64 DOCKER_DEFAULT_PLATFORM=linux/amd64"
+    : > "$log.calls"
+    : > "$log.receiver"
+    capture_output "$run PULL_RC=1 SAVED_ARCHES='{$native,\"docker/dockerfile:1\":\"arm64\"}' bash '$helper'"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_file_has_exact_line "$log.calls" "pull --platform linux/arm64 docker/dockerfile:1" || return 0
+    assert_file_has_exact_line "$log.receiver" "docker/dockerfile:1 arm64" || return 0
+    local pull_rc
+    for pull_rc in 1 0; do
+        capture_output "$run PULL_RC=$pull_rc SAVED_ARCHES='{$native}' bash '$helper'"
+        assert_equals "1" "$(get_output_exit_code)" "Exported amd64 frontend: $(get_output)" || return 0
+        assert_contains "$(get_output)" "docker/dockerfile:1 lacks linux/arm64" || return 0
+        assert_contains "$(get_output)" "Incomplete offline bundle" || return 0
+        assert_not_contains "$(get_output)" "materials prepared successfully" || return 0
+        assert_not_contains "$(cat "$dir/manifest.txt")" "docker/dockerfile:" || return 0
+        assert_file_not_exists "$dir/docker-dockerfile-1-linux-amd64.tar" || return 0
     done
     pass_test
 }

@@ -389,7 +389,7 @@ canonical_base_platform() {
 
 requires_stage_platform() {
     case "${1%%:*}" in
-        ubuntu|node|nginx|postgres|mcr.microsoft.com/dotnet/sdk|mcr.microsoft.com/dotnet/aspnet) return 0 ;;
+        ubuntu|node|docker/dockerfile|nginx|postgres|mcr.microsoft.com/dotnet/sdk|mcr.microsoft.com/dotnet/aspnet) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -400,7 +400,7 @@ offline_base_platform() {
     local platform
     case "${1%%:*}" in
         ubuntu) platform=linux/amd64 ;;
-        node|mcr.microsoft.com/dotnet/sdk)
+        node|docker/dockerfile|mcr.microsoft.com/dotnet/sdk)
             platform=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null) || return 1 ;;
         nginx|postgres|mcr.microsoft.com/dotnet/aspnet) platform="${DOCKER_BUILD_PLATFORM:-}" ;;
         *) printf '%s' "${DOCKER_BUILD_PLATFORM:-}"; return 0 ;;
@@ -2520,24 +2520,9 @@ build_base_images() {
     fi
     echo
 
-    # Pull BuildKit Dockerfile frontend (required for # syntax=docker/dockerfile:1)
-    print_info "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    print_info "Pulling: docker/dockerfile:1"
-    print_info "  BuildKit Dockerfile frontend parser"
-    print_info "  Required for advanced Dockerfile syntax features"
-    print_info "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-    if docker pull docker/dockerfile:1 > /dev/null 2>&1; then
-        print_success "✓ Pulled: docker/dockerfile:1"
-        ((successful++))
-    else
-        print_warning "⚠ Failed to pull docker/dockerfile:1 (builds may require network)"
-    fi
-    echo
-
     print_info "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     print_header "Base Image Build Summary"
-    print_info "Successful: $successful/$((total_images + 2))"
+    print_info "Successful: $successful/$((total_images + 1))"
     print_info "Failed: $failed/$total_images"
 
     if [ "$failed" -gt 0 ]; then
@@ -2601,9 +2586,9 @@ prepare_offline_deployment() {
     # BuildKit does not necessarily put FROM images into the local image store.
     if [ "$upgraded_built" = true ]; then
         echo
-        print_header "STEP 2/4: Pulling Compose Runtime Images"
-        if ! pull_base_images "$POSTGRES_RUNTIME_IMAGE" "$NGINX_RUNTIME_IMAGE"; then
-            print_warning "Runtime pull failed; export requires compatible cached copies of both runtime images."
+        print_header "STEP 2/4: Pulling Compose Runtime Images and BuildKit Frontend"
+        if ! pull_base_images "$POSTGRES_RUNTIME_IMAGE" "$NGINX_RUNTIME_IMAGE" "$DOCKER_BUILDKIT_IMAGE"; then
+            print_warning "Pull failed; export requires compatible cached copies of both runtime images and the BuildKit frontend."
         fi
     else
         echo

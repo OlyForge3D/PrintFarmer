@@ -7,7 +7,8 @@ image is trusted only under its default name.
 Usage:
   upgraded_bases.py check ARCHIVE [--expect IMAGE PINNED]
       exits 0 when the docker save archive holds no rejected upgraded base,
-      3 (printing the reason) when it does, and 1 when it cannot be read.
+      3 (printing the reason) when it does, and 1 for archive read or
+      structural validation errors.
       --expect also requires one saved image to carry both names, proving that
       IMAGE was saved as the checked image tagged PINNED. An OCI index.json
       must also give both names the same top-level target.
@@ -36,6 +37,10 @@ BASE_TAG_RE = re.compile(r"^(ubuntu|node|nginx):(.+?)-upgraded(-pinned-[0-9a-f]{
 PIN_TAG_RE = re.compile(r"^(ubuntu|node|nginx):upgraded-pinned-[0-9a-f]{64}$")
 
 
+class _ArchiveValidationError(ValueError):
+    """A fixed diagnostic safe to report without archive contents or paths."""
+
+
 def source_tag(tag):
     while tag.endswith("-upgraded"):
         tag = tag[:-len("-upgraded")]
@@ -53,6 +58,8 @@ def pinned_tag(identity):
 
 
 def _normalize(name):
+    if name.startswith(("docker.io/docker/dockerfile:", "index.docker.io/docker/dockerfile:")):
+        return name.split("/", 1)[1]
     # Docker expands a single-component Hub repository into library/<repo>.
     # Never strip a mirror's hostname or an unrelated user namespace.
     return re.sub(r"^(?:(?:index\.)?docker\.io/)?(?:library/)?(?=[^/]+$)", "", name)
@@ -61,7 +68,7 @@ def _normalize(name):
 def _read_json(archive, name):
     member = archive.extractfile(name)
     if member is None:
-        raise ValueError("%s is not a file" % name)
+        raise _ArchiveValidationError("archive member is not a file")
     return json.load(member)
 
 
@@ -77,7 +84,7 @@ def _index_targets(archive, export_name, platform):
     except KeyError:
         return None
     if index.get("schemaVersion") != 2 or not isinstance(index.get("manifests"), list):
-        raise ValueError("invalid OCI index")
+        raise _ArchiveValidationError("invalid OCI index")
     targets = {}
     for descriptor in index["manifests"]:
         annotations = descriptor.get("annotations") or {}
@@ -86,18 +93,18 @@ def _index_targets(archive, export_name, platform):
             if name:
                 name = _normalize(name)
                 if name == export_name and descriptor.get("platform") and _platform(descriptor["platform"]) != platform:
-                    raise ValueError("OCI export target has a different platform")
+                    raise _ArchiveValidationError("OCI export target has a different platform")
                 targets.setdefault(name, set()).add(descriptor["digest"])
     return targets
 
 
 def _oci_blob(archive, digest):
     if not DIGEST_RE.fullmatch(digest):
-        raise ValueError("invalid OCI digest")
+        raise _ArchiveValidationError("invalid OCI digest")
     with archive.extractfile("blobs/" + digest.replace(":", "/")) as member:
         data = member.read()
     if "sha256:" + hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError("OCI blob digest mismatch")
+        raise _ArchiveValidationError("OCI blob digest mismatch")
     return json.loads(data)
 
 
@@ -140,16 +147,16 @@ def _oci_configs(archive, targets, selected, require_all):
         seen.add((digest, eligible))
         document = _oci_blob(archive, digest)
         if document.get("schemaVersion") != 2 or ("config" in document) == ("manifests" in document):
-            raise ValueError("invalid OCI target")
+            raise _ArchiveValidationError("invalid OCI target")
         if "config" in document:
             config = _oci_blob(archive, document["config"]["digest"])
             if not isinstance(config.get("config"), dict):
-                raise ValueError("missing OCI image config")
+                raise _ArchiveValidationError("missing OCI image config")
             yield config, eligible
         else:
             children = document["manifests"]
             if not isinstance(children, list):
-                raise ValueError("invalid OCI index")
+                raise _ArchiveValidationError("invalid OCI index")
             # A standard pull can retain the upstream index without downloading
             # other architectures. Upgraded labels still require every child.
             images = set()
@@ -161,7 +168,7 @@ def _oci_configs(archive, targets, selected, require_all):
                 if require_all or matches:
                     images.add((child["digest"], matches))
             if not images:
-                raise ValueError("OCI index has no image")
+                raise _ArchiveValidationError("OCI index has no image")
             pending.update(images - seen)
 
 
@@ -184,7 +191,7 @@ def archive_problem(path, expect=None, export=None):
     with tarfile.open(path) as archive:
         manifest = _read_json(archive, "manifest.json")
         if not isinstance(manifest, list):
-            raise ValueError("manifest.json is not a list")
+            raise _ArchiveValidationError("manifest.json is not a list")
         entries = [[_normalize(name) for name in entry.get("RepoTags") or []] for entry in manifest]
         targets = _index_targets(archive, export_name, platform)
         if expect is not None:
@@ -379,6 +386,9 @@ def main(argv):
                 print(problem)
                 return 3
             return 0
+    except _ArchiveValidationError as error:
+        print(error, file=sys.stdout if command == "check" else sys.stderr)
+        return 1
     except (OSError, tarfile.TarError, ValueError, KeyError, TypeError, AttributeError) as error:
         # Only a check reports why; pinned prints nothing but tags.
         print("it cannot be read as a Docker image archive (%s)" % error.__class__.__name__,

@@ -109,8 +109,9 @@
   preparation honors `--env` tags and checks archived .NET SDK, Node, Ubuntu,
   ASP.NET, PostgreSQL and nginx platforms, including standard fallbacks.
   Bundles include the standard database and proxy names even with upgraded
-  build bases. ARM64 bundles exclude amd64-only local slicing. The SDK and
-  Node follow the native builder even for cross-target bundles, and Compose
+  build bases. ARM64 bundles exclude amd64-only local slicing. The SDK, Node
+  and Dockerfile frontend follow the native builder even for cross-target
+  bundles. Export warnings explain archive validation failures. Compose
   builds override stale upgraded SDK tags. Optional `--prepull` uses the
   same runtime and builder platforms. Online builds can resolve a target
   ASP.NET base when the cached standard tag is for another platform.

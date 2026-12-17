@@ -1747,6 +1747,42 @@ class UpgradedBaseTests(unittest.TestCase):
             # Only a standard fallback may omit the irrelevant platform's blobs.
             self.assertEqual(rc == 0, not pinned)
 
+    def test_frontend_export_checks_the_native_platform_under_hub_names(self):
+        image = "docker/dockerfile:1"
+        path = os.path.join(self.tmp, "frontend.tar")
+        for prefix in ("", "docker.io/", "index.docker.io/", "mirror.example/", "docker.io/library/"):
+            for arch in ("arm64", "amd64"):
+                with self.subTest(prefix=prefix, arch=arch):
+                    write_image_archive(path, [([image], None)], [(prefix + image, (0,))], architectures=["arm64"],
+                                        descriptor={"os": "linux", "architecture": arch})
+                    with unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+                        rc = self.bases.main(["check", path, "--export", image, "linux/arm64", ""])
+                    if prefix in ("mirror.example/", "docker.io/library/"):
+                        self.assertEqual(rc, 3)
+                    elif arch == "amd64":
+                        self.assertEqual((rc, out.getvalue().strip()), (1, "OCI export target has a different platform"))
+                    else:
+                        self.assertEqual((rc, out.getvalue()), (0, ""))
+
+    def test_archive_errors_report_only_explicit_validation_reasons(self):
+        image = "node:24-alpine-upgraded"
+        path = os.path.join(self.tmp, "image.tar")
+        write_image_archive(path, [([image], None)], [(image, (0,))])
+        with open(path, "rb+") as archive:
+            data = archive.read()
+            archive.seek(data.index(b'"schemaVersion": 2'))
+            archive.write(b'"schemaVersion": 3')
+        self.assertEqual(self.check(path), (1, "OCI blob digest mismatch"))
+        for error in (ValueError("private"), json.JSONDecodeError("private", "", 0),
+                      UnicodeDecodeError("utf-8", b"\xff", 0, 1, "private"), KeyError("private"), OSError("private")):
+            with self.subTest(error=type(error)), unittest.mock.patch.object(self.bases, "_read_json", side_effect=error):
+                generic = "it cannot be read as a Docker image archive (%s)" % type(error).__name__
+                self.assertEqual(self.check(path), (1, generic))
+                with unittest.mock.patch("sys.stdout", io.StringIO()) as out, \
+                        unittest.mock.patch("sys.stderr", io.StringIO()) as err:
+                    self.assertEqual(self.bases.main(["pinned", path]), 1)
+                self.assertEqual((out.getvalue(), err.getvalue().strip()), ("", generic))
+
     def test_export_matches_arm64_variant_in_descriptor_and_image(self):
         path = os.path.join(self.tmp, "images.tar")
         for target, descriptor, config, accepted in (("linux/aarch64", "v8", "", True),
