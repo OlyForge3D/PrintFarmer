@@ -2,6 +2,8 @@
 
 ### Fixed
 
+- Limit Queue History pages and totals to jobs the caller can view (#4122).
+
 - Restore **Mark Ready** after Abort returns a calibration job to the queue
   and fresh printer and job reads confirm it needs clearance again. Dashboard
   **Skip** and **Cancel** now say when queue cancel permission is missing

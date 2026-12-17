@@ -537,7 +537,7 @@ The validation-only control API is available only when
 | Route | Purpose |
 |---|---|
 | `GET /__emulator/printers` | Read the current instance state as a one-element array |
-| `POST /__emulator/reset` | Restore the complete configured fixture baseline: scenario, virtual time, files, history/totals, Spoolman, MMU, and faults |
+| `POST /__emulator/reset` | Restore the complete configured fixture baseline: scenario, virtual time, files, history/totals, Spoolman, MMU, and faults. Existing subscribers receive a fresh snapshot of their requested fields even when unchanged. Subsequent updates remain change-only. |
 | `POST /__emulator/printer/scenario` | Switch to `Ready`, `Printing`, `Paused`, or `Shutdown` |
 | `GET/POST /__emulator/printer/mmu` | Read or select `None`, `HappyHare`, `Afc`, `Qidibox`, or `SnapmakerU1` |
 | `POST /__emulator/printer/sensor` | Inject validated standard Klipper readings and broadcast changed subscribed fields |
