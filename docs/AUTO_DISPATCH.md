@@ -271,13 +271,15 @@ both permissions. **Skip** and
 **Cancel** need queue cancel permission; without it they stay focusable but
 unavailable, and the dashboard card says why.
 
-For standard jobs, printer cards show **Starting...** after dispatch only if
-the printer's list, detail and auto-dispatch records have not changed since
+For standard jobs, the dashboard and printer cards apply the server's answer
+to auto-dispatch status, and printer cards show **Starting...**, only if the
+printer's list, detail and auto-dispatch records have not changed since
 confirmation, and its live reports show no change in connection, state, job,
 progress or run in between. Temperature-only reports and the server's own
 status for the dispatch don't count as changes. Without the shared
 auto-dispatch status, the printer's own auto-dispatch record is protected the
-same way. A late response reports the earlier request, including any
+same way. A late response leaves the newer status in place until auto-dispatch
+status is read again, and reports the earlier request, including any
 confirmed filament override, without resetting newer job progress.
 
 If the queue is empty when you confirm, a job added later (including a
@@ -576,7 +578,7 @@ stateDiagram-v2
   1. Performs the filament pre-flight check for the exact queue-head job.
   2. If compatible, attempts that exact job immediately and reports success only when the printer accepts the dispatch.
   3. If incompatible or unknown, returns a confirmation challenge without dispatching and keeps the printer in `PendingReady`.
-  4. If the operator confirms, the client sends the reviewed job, dispatch-state, and filament-check revisions. The server rechecks all conditions. If auto-dispatch was switched off before the client saw it, the server refuses the override; the client shows that reason, closes the challenge, records no clear bed and reads auto-dispatch status again, rather than waiting for a refresh already under way. Losing bed-clear acknowledgement or start permission closes the challenge, including one still in flight, and regaining it does not reopen it; the operator must confirm again. The challenge also closes when that printer's ready action is no longer offered, for example because it starts printing, needs recovery, has auto-dispatch switched off or is filtered out of the dashboard. An answer to a request sent before then never opens it, even if the action returns. Retiring one printer's ready action does not retire a different printer's eligible action. An answer that arrives after a newer status for that printer, for example auto-dispatch switched off, leaves that status in place, and the client reads it again. A dashboard **Mark Ready** request sent without both permissions never opens the challenge, even if the permissions return before the server answers; a warning asks the operator to use **Mark Ready** again once they have both. The warning is not shown if the dashboard has closed by then, for example after signing out.
+  4. If the operator confirms, the client sends the reviewed job, dispatch-state, and filament-check revisions. The server rechecks all conditions. If auto-dispatch was switched off before the client saw it, the server refuses the override; the client shows that reason, closes the challenge, records no clear bed and reads auto-dispatch status again, rather than waiting for a refresh already under way. Losing bed-clear acknowledgement or start permission closes the challenge, including one still in flight, and regaining it does not reopen it; the operator must confirm again. The challenge also closes when that printer's ready action is no longer offered, for example because it starts printing, needs recovery, has auto-dispatch switched off or is filtered out of the dashboard. An answer to a request sent before then never opens it, even if the action returns. The challenge belongs to the queued job and dispatch-state revision it was raised for, because the override carries both: a replacement job, even at the same revision, a new revision of that job, a requeue or any other dispatch-state revision closes it, and an answer for an earlier one never opens it, so a stale override is never sent. The challenge's own dispatch-state revision, other updates to that printer and another printer's new job leave it open. Retiring one printer's ready action does not retire a different printer's eligible action. An answer that arrives after a newer status for that printer, for example auto-dispatch switched off, leaves that status in place, and the client reads it again. A dashboard **Mark Ready** request sent without both permissions never opens the challenge, even if the permissions return before the server answers; a warning asks the operator to use **Mark Ready** again once they have both. The warning is not shown if the dashboard has closed by then, for example after signing out.
   5. The authoritative dispatch claim reruns the filament check and fences the printer's spool assignment. If any reviewed condition changed, the new warning is shown and confirmation is required again. Otherwise the exact job is dispatched and the override is written to the durable dispatch audit.
 
 - **Skip** — Operator presses Skip button:

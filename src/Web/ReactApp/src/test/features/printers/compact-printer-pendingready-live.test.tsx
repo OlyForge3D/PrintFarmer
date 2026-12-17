@@ -80,17 +80,18 @@ const toggle = () => screen.getByRole('button', { name: /toggle auto-dispatch/i 
 const header = (label: string) => screen.getByRole('link', { name: `${p.name}, ${label}. Open printer` });
 // Query observers hear about new data on a later task.
 const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 0)));
-// Logs every cache update that shows the printer switched on, including one a later refetch would overwrite.
-function switchedOn(client: QueryClient, printerId: string) {
+// Logs every cache update whose row for the printer matches, including one a later refetch would overwrite.
+function writes(client: QueryClient, printerId: string, matches: (row: Partial<AutoDispatchStatus>) => boolean) {
   const written: unknown[] = [];
   client.getQueryCache().subscribe(event => {
     if (event.type !== 'updated') return;
     const data = event.query.state.data as Partial<AutoDispatchGlobalStatus & AutoDispatchStatus> | undefined;
     const row = data?.printers?.find(status => status.printerId === printerId) ?? (data?.printerId === printerId ? data : undefined);
-    if (row?.enabled) written.push(event.query.queryKey);
+    if (row && matches(row)) written.push(event.query.queryKey);
   });
   return written;
 }
+const switchedOn = (client: QueryClient, printerId: string) => writes(client, printerId, row => !!row.enabled);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -323,14 +324,16 @@ describe('compact dispatch safety', () => {
 
   // The server pushes the answer's own status before replying, and live reports replace each other
   // with every temperature reading. Neither is newer than the request; another job, revision or run is,
-  // even one sharing the answer's revision tags or a run that has already returned to idle.
-  it.each(['own push', 'temperature', 'live job', 'live run ended', 'other job push', 'later push'] as const)('judges a held reply against same-printer updates: %s', async change => {
+  // even one sharing the answer's revision tags or a run that has already returned to idle. A newer printer
+  // row or job report keeps the answer out of both dispatch caches too, not just the card's feedback.
+  it.each(['own push', 'temperature', 'live job', 'live run ended', 'list row', 'detail row', 'other job push', 'later push'] as const)('judges a held reply against same-printer updates: %s', async change => {
     const reviewed = status();
     const nextJob = { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' as const };
     const answered = status({ state: 'Printing', queueDepth: 1, dispatchStateETag: 'dispatch-2', currentJobName: 'gear.gcode' });
     const otherJob = { ...answered, nextJobId: 'job-2', nextJobName: 'other.gcode', queueDepth: 2 };
     const later = { ...answered, enabled: false, dispatchStateETag: 'dispatch-3' };
     const idle: PrinterStatusUpdate = { id: p.id, isOnline: true, state: 'Idle', hotendTemp: 24 };
+    const newer = { ...p, state: 'Printing', jobName: 'newer.gcode', progress: 43 };
     const report = (next: PrinterStatusUpdate) => {
       recordPrinterJobFrame(next, mocks.lastStatus(p.id));
       mocks.lastStatus.mockReturnValue(next);
@@ -344,6 +347,8 @@ describe('compact dispatch safety', () => {
     client.setQueryData(['printers', p.id], p);
     await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
     await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
+    const printerChanged = ['live job', 'live run ended', 'list row', 'detail row'].includes(change);
+    const answerWrites = writes(client, p.id, row => row.dispatchStateETag === 'dispatch-2');
     if (change === 'own push' || change === 'later push') { bulk(answered); emit(answered); }
     if (change === 'later push') { bulk(later); emit(later); }
     if (change === 'other job push') { bulk(otherJob); emit(otherJob); }
@@ -353,17 +358,21 @@ describe('compact dispatch safety', () => {
       report({ ...idle, state: 'Printing', jobName: 'newer.gcode', progress: 43 });
       report({ ...idle });
     }
+    if (change === 'list row') client.setQueryData(['printers'], [newer]);
+    if (change === 'detail row') client.setQueryData(['printers', p.id], newer);
     await act(async () => finish({ status: answered, nextJob, dispatchInitiated: true }));
     if (change === 'own push' || change === 'temperature') {
       expect(toast.success).toHaveBeenCalledWith('Dispatching "gear.gcode" to Test Printer');
       expect(client.getQueryData(['printers', p.id])).toMatchObject({ state: 'Starting...', jobName: 'gear.gcode', progress: 0 });
       expect(client.getQueryData(['printers'])).toEqual([expect.objectContaining({ state: 'Starting...', progress: 0 })]);
+      expect(answerWrites).toEqual(expect.arrayContaining([['auto-dispatch', 'status', p.id], ['auto-dispatch', 'global-status']]));
     } else {
       expect(toast.info).toHaveBeenCalledWith('Dispatch was requested for "gear.gcode". Test Printer has a newer status.');
       expect(toast.success).not.toHaveBeenCalled();
-      expect(client.getQueryData(['printers', p.id])).toEqual(p);
-      expect(client.getQueryData(['printers'])).toEqual([p]);
+      expect(client.getQueryData(['printers', p.id])).toEqual(change === 'detail row' ? newer : p);
+      expect(client.getQueryData(['printers'])).toEqual([change === 'list row' ? newer : p]);
     }
+    if (printerChanged) expect(answerWrites).toEqual([]);
     const shared = () => client.getQueryData<AutoDispatchGlobalStatus>(['auto-dispatch', 'global-status'])?.printers[0];
     if (change === 'later push') expect(shared()).toMatchObject({ enabled: false, dispatchStateETag: 'dispatch-3' });
     if (change === 'other job push') expect(shared()).toMatchObject({ nextJobId: 'job-2', queueDepth: 2 });
@@ -393,6 +402,73 @@ describe('compact dispatch safety', () => {
     expect(screen.getByRole('button', { name: 'Mark bed clear' })).not.toHaveAttribute('aria-disabled');
     expect(screen.queryByRole('dialog', { name: 'Filament Mismatch' })).toBeNull();
     expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(1);
+  });
+
+  // Consent answers one queued job occurrence at one dispatch-state revision. A replacement (even at the same
+  // revision), a new job revision, a requeue or another dispatch-state revision retires an open challenge and
+  // keeps a late one closed, so its stale override is never sent; the challenge's own revision and other row
+  // updates leave it open and confirmable.
+  const challengedJob = { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' as const, jobETag: 'job-revision' };
+  const filamentChallenge = (reviewed: AutoDispatchStatus): AutoDispatchReadyResult => ({
+    status: { ...reviewed, dispatchStateETag: 'challenge-revision' }, nextJob: challengedJob, requiresFilamentOverride: true,
+    filamentCheckETag: 'material-revision', filamentCheck: {
+      outcome: 'Incompatible', sufficient: true, materialMismatch: true, loadedMaterial: 'PLA', requiredMaterial: 'PETG',
+    },
+  });
+  const jobChanges = [
+    ['replaced job', { nextJobId: 'job-2' }],
+    ['job revision', { nextJobETag: 'job-revision-2' }],
+    ['requeue', { nextJobETag: 'job-revision-2', dispatchStateETag: 'dispatch-2', queueDepth: 3 }],
+    ['dispatch revision', { dispatchStateETag: 'dispatch-2' }],
+    ['unrelated update', { queueDepth: 3, attentionMessage: 'Check the spool' }],
+    ['own challenge revision', { dispatchStateETag: 'challenge-revision', queueDepth: 3 }],
+  ] as const;
+  const keepsConsent = (change: string) => change === 'unrelated update' || change === 'own challenge revision';
+  const mismatch = () => screen.queryByRole('dialog', { name: 'Filament Mismatch' });
+
+  it.each(jobChanges)('ties open filament consent to its queued job and dispatch revision: %s', async (change, fields) => {
+    const reviewed = status({ nextJobId: 'job-1', nextJobETag: 'job-revision' });
+    bulk(reviewed);
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(filamentChallenge(reviewed));
+    renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    const next = { ...reviewed, ...fields };
+    bulk(next);
+    emit(next);
+    await settle();
+    if (!keepsConsent(change)) {
+      await waitFor(() => expect(mismatch()).toBeNull());
+      expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+      return;
+    }
+    vi.mocked(confirmAutoDispatchReady)
+      .mockResolvedValueOnce({ status: reviewed, nextJob: challengedJob, dispatchInitiated: true, filamentOverrideApplied: true });
+    await userEvent.click(within(mismatch()!).getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(2, p.id, 'challenge-revision', true, 'job-revision', 'material-revision');
+  });
+
+  it.each(jobChanges)('keeps a late filament challenge closed unless its job and dispatch revision still apply: %s', async (change, fields) => {
+    const reviewed = status({ nextJobId: 'job-1', nextJobETag: 'job-revision' });
+    bulk(reviewed);
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
+    const next = { ...reviewed, ...fields };
+    bulk(next);
+    emit(next);
+    await settle();
+    await act(async () => answer(filamentChallenge(reviewed)));
+    await settle();
+    if (keepsConsent(change)) {
+      expect(mismatch()).toBeVisible();
+    } else {
+      expect(mismatch()).toBeNull();
+      expect(toast.warning).not.toHaveBeenCalled();
+    }
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
   });
 
   it('does not optimistically claim a job started while the backend is reconciling it', async () => {

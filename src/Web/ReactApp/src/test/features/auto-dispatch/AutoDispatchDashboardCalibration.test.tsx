@@ -9,11 +9,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutoDispatchDashboardPage } from '@/features/auto-dispatch/pages/AutoDispatchDashboardPage';
 import { __resetAutoDispatchGlobalStatusSingleFlightForTests } from '@/features/printers/hooks/useAutoDispatch';
 import { apiClient, type QueueJobRevisions } from '@/services/api';
+import { recordPrinterJobFrame } from '@/services/printerJobSnapshots';
 import {
   acknowledgeBedClearAndStart, cancelAutoDispatch, confirmAutoDispatchReady, getAutoDispatchStatus,
   getPrinterDispatchStatus, markPrinterBedClear, skipAutoDispatchJob,
 } from '@/services/api/autoDispatchApi';
-import type { ApiError, AutoDispatchDetailedStatus, AutoDispatchGlobalStatus, AutoDispatchReadyResult } from '@/types/api';
+import type {
+  ApiError, AutoDispatchDetailedStatus, AutoDispatchGlobalStatus, AutoDispatchReadyResult, PrinterStatusUpdate,
+} from '@/types/api';
 import { toast } from 'sonner';
 
 vi.mock('@/services/api', () => ({ apiClient: { getQueueJob: vi.fn() } }));
@@ -27,8 +30,9 @@ vi.mock('@/services/api/autoDispatchApi', () => ({
   skipAutoDispatchJob: vi.fn(),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+const lastStatus = vi.hoisted(() => vi.fn<(printerId: string) => PrinterStatusUpdate | undefined>());
 vi.mock('@/services/printer-signalr', () => ({
-  printerSignalRService: { connect: vi.fn(), onAutoDispatchStateChanged: () => () => {} },
+  printerSignalRService: { connect: vi.fn(), onAutoDispatchStateChanged: () => () => {}, getLastStatus: lastStatus },
 }));
 const hasPermission = vi.hoisted(() => vi.fn<(resource: string, action: string) => boolean>());
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission }) }));
@@ -1032,6 +1036,94 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     await act(async () => answer(challengeFor(birch)));
     expect(await screen.findByText('Material mismatch on Birch')).toBeVisible();
     expect(consent()).toBeEnabled();
+  });
+
+  // Consent answers one queued job occurrence at one dispatch-state revision: a replacement (even at the same
+  // revision), a new job revision, a requeue or another dispatch-state revision retires it open or late, so
+  // its stale override is never sent.
+  const jobChanges: [string, Partial<AutoDispatchDetailedStatus>][] = [
+    ['a replacement job at the same revision', { nextJobId: 'replacement' }],
+    ['a new job revision', { nextJobETag: 'AQAAAAAAAAAX' }],
+    ['a requeue', { nextJobETag: 'AQAAAAAAAAAX', dispatchStateETag: 'AQAAAAAAAAAY', queueDepth: 2 }],
+    ['a new dispatch-state revision for the same job', { dispatchStateETag: 'AQAAAAAAAAAY' }],
+  ];
+
+  it.each(jobChanges)('closes open consent when Cedar shows %s', async (_, fields) => {
+    readyPost.mockResolvedValueOnce(challengeFor(cedar));
+    const show = await mount();
+    fireEvent.click(markReady('Cedar'));
+    expect(await screen.findByText('Material mismatch on Cedar')).toBeVisible();
+    await show([{ ...cedar, ...fields }, birch]);
+    await waitFor(() => expect(consent()).toBeNull());
+    expect(markReady('Cedar')).toBeEnabled();
+    expect(readyPost).toHaveBeenCalledOnce();
+  });
+
+  it.each(jobChanges)('keeps a late challenge closed after Cedar shows %s', async (_, fields) => {
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const show = await mount();
+    fireEvent.click(markReady('Cedar'));
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
+    await show([{ ...cedar, ...fields }, birch]);
+    await act(async () => answer(challengeFor(cedar)));
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(consent()).toBeNull();
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(readyPost).toHaveBeenCalledOnce();
+  });
+
+  it('keeps Cedar consent through its unrelated updates and a new job on Birch', async () => {
+    readyPost.mockResolvedValueOnce(challengeFor(cedar))
+      .mockResolvedValueOnce({ status: cedar, dispatchInitiated: true, filamentOverrideApplied: true,
+        nextJob: challengeFor(cedar).nextJob });
+    const show = await mount();
+    fireEvent.click(markReady('Cedar'));
+    expect(await screen.findByText('Material mismatch on Cedar')).toBeVisible();
+    await show([{ ...cedar, queueDepth: 2, attentionMessage: 'Check the spool' }, { ...birch, nextJobId: 'k2' }]);
+    expect(screen.getByText('Material mismatch on Cedar')).toBeVisible();
+    fireEvent.click(consent()!);
+    await waitFor(() => expect(readyPost).toHaveBeenCalledTimes(2));
+    expect(readyPost).toHaveBeenLastCalledWith('p', cedar.dispatchStateETag, true, cedar.nextJobETag, 'AQAAAAAAAAAJ');
+  });
+
+  // The dashboard's own request is held to the same printer snapshot as the cards: a newer live job
+  // report keeps its answer out of both dispatch caches, not only out of optimistic feedback.
+  it.each([false, true])('applies a held dispatch answer only while Cedar reports no newer job (newer: %s)', async newer => {
+    const idle: PrinterStatusUpdate = { id: 'p', isOnline: true, state: 'Idle' };
+    const report = (next: PrinterStatusUpdate) => {
+      recordPrinterJobFrame(next, lastStatus('p'));
+      lastStatus.mockReturnValue(next);
+    };
+    report(idle);
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    await mount();
+    fireEvent.click(markReady('Cedar'));
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
+    const answered = { ...printing(cedar), dispatchStateETag: 'AQAAAAAAAAAM' };
+    // Logs every cache update carrying the answer, including one the post-request refresh would overwrite.
+    const written: unknown[] = [];
+    client.getQueryCache().subscribe(event => {
+      if (event.type !== 'updated') return;
+      const data = event.query.state.data as Partial<AutoDispatchGlobalStatus & AutoDispatchDetailedStatus> | undefined;
+      const row = data?.printers?.find(status => status.printerId === 'p') ?? (data?.printerId === 'p' ? data : undefined);
+      if (row?.dispatchStateETag === answered.dispatchStateETag) written.push(event.query.queryKey);
+    });
+    if (newer) report({ ...idle, state: 'Printing', jobName: 'other.gcode', progress: 12 });
+    vi.mocked(getAutoDispatchStatus).mockReturnValue(new Promise(() => {}));
+    vi.mocked(getPrinterDispatchStatus).mockReturnValue(new Promise(() => {}));
+    await act(async () => answer({ status: answered, nextJob: challengeFor(cedar).nextJob, dispatchInitiated: true }));
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    if (newer) {
+      expect(written).toEqual([]);
+      expect(toast.info).toHaveBeenCalledWith('Dispatch was requested for "PETG part". Cedar has a newer status.');
+      expect(toast.success).not.toHaveBeenCalled();
+    } else {
+      expect(written).toEqual(expect.arrayContaining([['auto-dispatch', 'status', 'p'], ['auto-dispatch', 'global-status']]));
+      expect(toast.success).toHaveBeenCalledWith('Dispatching "PETG part" to Cedar');
+    }
+    expect(readyPost).toHaveBeenCalledOnce();
   });
 
   it('moves keyboard focus to Cedar actions when its consent closes because printing started', async () => {

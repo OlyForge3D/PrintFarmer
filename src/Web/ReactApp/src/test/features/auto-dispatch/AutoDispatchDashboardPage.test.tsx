@@ -396,6 +396,8 @@ describe('AutoDispatchDashboardPage', () => {
       challenge: {
         status: mockPrinterStatus,
         printerName: 'Printer 1',
+        job: JSON.stringify(['job-1', 'job-v1']),
+        sent: mockPrinterStatus.dispatchStateETag ?? null,
         result: {
           status: mockPrinterStatus,
           nextJob: {
