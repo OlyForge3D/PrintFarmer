@@ -1656,60 +1656,76 @@ describe('Printer file catalog', () => {
     expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
   });
 
-  it('keeps the active deep-link history cadence and error independent of detail responses', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const pending = { ...captured, action: 'Copy', revision: 1, state: 'Pending' } satisfies PrinterFileOperation;
-    const other = { ...pending, id: 'other-operation', state: 'Cancelled' };
-    mocks.operations.mockResolvedValue([other]);
-    mocks.operation.mockResolvedValue(pending);
-    const { queryClient } = renderCatalog('/files?source=printers&operation=operation');
-    const panel = await screen.findByRole('region', { name: 'Copy operation' });
-    expect(within(panel).getByRole('status')).toHaveTextContent('Pending');
-    expect(mocks.operations).toHaveBeenCalledTimes(1);
-
-    mocks.operations.mockRejectedValueOnce(new Error('History unavailable'));
-    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(await screen.findByText('Failed to load recent operations: History unavailable')).toBeVisible();
-    expect(mocks.operations).toHaveBeenCalledTimes(2);
-
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-    mocks.operation.mockResolvedValue({ ...pending, revision: 2, state: 'Copying' });
-    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
-    await waitFor(() => expect(within(panel).getByRole('status')).toHaveTextContent('Copying'));
-    expect(screen.getByText('Failed to load recent operations: History unavailable')).toBeVisible();
-
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-    expect(mocks.operations).toHaveBeenCalledTimes(3);
-    await waitFor(() => expect(screen.queryByText('Failed to load recent operations: History unavailable')).not.toBeInTheDocument());
-    expect(screen.queryByRole('option', { name: 'Copy · Copying · operation' })).not.toBeInTheDocument();
-
-    mocks.operation.mockResolvedValue({ ...pending, revision: 3, state: 'LocalReady' });
-    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
-    await waitFor(() => expect(within(panel).getByRole('status')).toHaveTextContent('LocalReady'));
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(mocks.operations).toHaveBeenCalledTimes(3);
-    await act(async () => { await vi.advanceTimersByTimeAsync(26_000); });
-    expect(mocks.operations).toHaveBeenCalledTimes(4);
-  });
-
-  it('polls another active operation quickly and stops fast history polling after completion', async () => {
+  it('polls the selected running operation quickly while history keeps the slow cadence', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const pending = { ...captured, action: 'Copy', revision: 1, state: 'Pending' } satisfies PrinterFileOperation;
     mocks.operations.mockResolvedValue([pending]);
-    renderCatalog();
-    const selector = await screen.findByRole('combobox', { name: 'Resume a recent Copy or Queue operation' });
-    expect(within(selector).getByRole('option', { name: 'Copy · Pending · operation' })).toBeVisible();
-    expect(selector).toHaveValue('');
+    mocks.operation.mockResolvedValue(pending);
+    renderCatalog('/files?source=printers&operation=operation');
+    const panel = await screen.findByRole('region', { name: 'Copy operation' });
+    expect(within(panel).getByRole('status')).toHaveTextContent('Pending');
+    const lists = mocks.operations.mock.calls.length;
+    const details = mocks.operation.mock.calls.length;
 
-    mocks.operations.mockResolvedValue([{ ...pending, revision: 2, state: 'LocalReady' }]);
+    mocks.operation.mockResolvedValue({ ...pending, revision: 2, state: 'Copying' });
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(await within(selector).findByRole('option', { name: 'Copy · LocalReady · operation' })).toBeVisible();
-    const fetches = mocks.operations.mock.calls.length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(mocks.operations).toHaveBeenCalledTimes(fetches);
-    expect(mocks.operation).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(panel).getByRole('status')).toHaveTextContent('Copying'));
+    expect(mocks.operation.mock.calls.length).toBeGreaterThan(details);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(mocks.operations).toHaveBeenCalledTimes(lists);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(mocks.operations).toHaveBeenCalledTimes(lists + 1);
   });
 
+  it('keeps polling denied history and detail so restored access recovers while the page stays focused', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocks.operations.mockResolvedValue([captured]);
+    mocks.operation.mockResolvedValue(captured);
+    const { queryClient } = renderCatalog('/files?source=printers&operation=operation');
+    const label = { name: 'Resume a recent Copy or Queue operation' };
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+
+    mocks.operations.mockRejectedValue({ statusCode: 403, message: 'Forbidden' });
+    mocks.operation.mockRejectedValue({ statusCode: 404, message: 'Operation not found' });
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['printer-file-operations'] });
+      await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] });
+    });
+    expect(await screen.findByText('Failed to load operation: Operation not found')).toBeVisible();
+    expect(screen.getByText('Failed to load recent operations: Forbidden')).toBeVisible();
+    expect(screen.queryByRole('combobox', label)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Queue operation' })).not.toBeInTheDocument();
+
+    mocks.operations.mockResolvedValue([captured]);
+    mocks.operation.mockResolvedValue(captured);
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+    expect(screen.getByRole('combobox', label)).toHaveValue('operation');
+    expect(screen.queryByText('Failed to load recent operations: Forbidden')).not.toBeInTheDocument();
+    expect(screen.queryByText('Failed to load operation: Operation not found')).not.toBeInTheDocument();
+  });
+
+  it('keeps the panel hidden when the denying detail read is cancelled after recording its denial', async () => {
+    mocks.operations.mockResolvedValue([captured]);
+    mocks.operation.mockResolvedValue(captured);
+    const { queryClient } = renderCatalog('/files?source=printers&operation=operation');
+    const selectedOption = { name: 'Queue · AwaitingSourceConfirmation · operation' };
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+
+    let deny!: (reason: unknown) => void;
+    mocks.operation.mockImplementationOnce(() => new Promise((_, reject) => { deny = reject; }));
+    void queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] });
+    await waitFor(() => expect(mocks.operation).toHaveBeenCalledTimes(2));
+    await act(async () => { await queryClient.cancelQueries({ queryKey: ['printer-file-operation'] }); });
+    await act(async () => { deny({ statusCode: 404, message: 'Operation not found' }); });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Queue operation' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('option', selectedOption)).not.toBeInTheDocument();
+
+    mocks.operation.mockResolvedValue(captured);
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+    expect(screen.getByRole('option', selectedOption)).toBeVisible();
+  });
   it('polls only while mounted and never auto-confirms after reconnect/refetch', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const view = renderCatalog('/files?source=printers&operation=operation');

@@ -188,10 +188,11 @@ export function PrinterFileCatalog() {
       return read;
     },
     enabled: canRead && !!operationId,
+    // Finished and denied reads keep the slow cadence so revoked or restored access is noticed while focused.
     refetchInterval: query => {
       const data = query.state.data?.value;
       return data && isOperationRunning(compareOperationRevision(data, known.get(data.id)))
-        ? OPERATION_POLL_MS : false;
+        ? OPERATION_POLL_MS : CATALOG_POLL_MS;
     },
   });
   const detailDenied = progress.data?.denial;
@@ -216,14 +217,9 @@ export function PrinterFileCatalog() {
       return read;
     },
     enabled: canRead,
-    refetchInterval: query => {
-      const read = query.state.data;
-      if (read?.denial) return false;
-      return (detail && isOperationRunning(detail))
-        || read?.value?.some(item => canShowHistoryRow(item.id, read.started)
-          && isOperationRunning(compareOperationRevision(item, known.get(item.id))))
-        ? OPERATION_POLL_MS : CATALOG_POLL_MS;
-    },
+    // Each list read authorizes every row server-side, so it stays slow; the selected detail polls quickly.
+    // Denials keep polling too, so restored access is noticed while denied data stays hidden.
+    refetchInterval: CATALOG_POLL_MS,
   });
   const historyRead = history.data;
   const authorizedListStarted = historyRead?.value ? historyRead.started : 0;
@@ -248,9 +244,14 @@ export function PrinterFileCatalog() {
   // A detail read that started after the latest history denial can authorize the panel on its own.
   const detailAuthorized = selectedInHistory
     || (progress.data && progress.data.started > Math.max(historyRead?.deniedAt ?? 0, denials.history));
-  const operation = detailAuthorized && detail ? compareOperationRevision(detail, selectedInHistory) : undefined;
+  const detailDeniedAt = denials.details[operationId];
+  // A cancelled denied read leaves the older success cached; only a read started after the denial clears it.
+  const detailRevoked = !!detailDenied || (detailDeniedAt !== undefined && !selectedInHistory
+    && !(progress.data?.value && progress.data.started > detailDeniedAt));
+  const operation = !detailRevoked && detailAuthorized && detail
+    ? compareOperationRevision(detail, selectedInHistory) : undefined;
   const retained = new Map(recentOperations?.map(item => [item.id, item]));
-  const selectedRevision = !detailDenied && detailAuthorized && (operation ?? selectedInHistory ?? known.get(operationId));
+  const selectedRevision = !detailRevoked && detailAuthorized && (operation ?? selectedInHistory ?? known.get(operationId));
   if (selectedRevision) retained.set(operationId, selectedRevision);
   // Keep the newest visible revisions, including an evicted selection, without touching query errors or timers.
   if (observed.scope !== operationScope || retained.size !== known.size
