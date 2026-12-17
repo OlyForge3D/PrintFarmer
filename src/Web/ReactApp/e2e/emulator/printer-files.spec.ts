@@ -126,6 +126,40 @@ test.describe('Printer Files — Moonraker', () => {
     await deleteScratchGcodeFile(request, 'ready', SORT_SCRATCH_FILE);
   });
 
+  test('copies benchy twice and updates each recent operation without reloading', async ({ page, moonrakerSeedReady }, testInfo) => {
+    test.setTimeout(60_000);
+    const printer = moonrakerSeedReady.get(MOONRAKER_PRINTERS.ready)!;
+    const catalog = await openFileCatalog(page, printer.id);
+    const row = catalog.getByRole('row').filter({ hasText: MOONRAKER_FILES.benchy });
+    const operation = catalog.getByRole('region', { name: 'Copy operation', exact: true });
+    const selector = catalog.getByRole('combobox', { name: 'Resume a recent Copy or Queue operation' });
+    const assetLink = operation.getByRole('link');
+    let firstCopy: { id: string; asset: string } | undefined;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await row.getByRole('button', { name: 'Copy to local library', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Copy into local library' });
+      await dialog.getByRole('button', { name: 'Copy locally', exact: true }).click();
+      await expect.poll(() => {
+        const id = new URL(page.url()).searchParams.get('operation');
+        return !!id && id !== firstCopy?.id;
+      }).toBe(true);
+      const operationId = new URL(page.url()).searchParams.get('operation')!;
+      await expect(operation.getByRole('status')).toContainText('LocalReady', { timeout: 15_000 });
+      await expect(selector).toHaveValue(operationId);
+      await expect(selector.locator('option:checked')).toHaveText(`Copy · LocalReady · ${operationId}`, { timeout: 5_000 });
+      const href = await assetLink.getAttribute('href');
+      expect(href).toMatch(/^\/files\?type=gcode&file=.+/);
+      if (firstCopy) {
+        expect(href).toBe(firstCopy.asset);
+      } else {
+        firstCopy = { id: operationId, asset: href! };
+      }
+    }
+    await selector.scrollIntoViewIfNeeded();
+    await testInfo.attach('repeat-copy-selector', { body: await page.screenshot(), contentType: 'image/png' });
+  });
+
   test('can delete an uploaded file without touching the guaranteed benchy.gcode seed file', async ({ page, request, moonrakerSeedReady }) => {
     // Delete an uploaded scratch file so the assertion exercises mutation
     // without removing the canonical benchy fixture during the test.
