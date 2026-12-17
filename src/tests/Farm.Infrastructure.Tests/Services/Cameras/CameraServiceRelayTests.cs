@@ -831,7 +831,8 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         CameraDto? saved = await pending.UpdateAsync(camera.Id,
             new UpdateCameraDto { PrinterIds = [second.Id, first.Id], IsPrimary = true }, CancellationToken.None);
 
-        saved!.PrinterIds.Should().Equal(second.Id, concurrent.Id, first.Id);
+        // Only the moved printer changes position; the concurrent link keeps its place among the others.
+        saved!.PrinterIds.Should().Equal([second.Id, .. current.Where(id => id != second.Id)]);
         (await _db.Set<CameraPrinter>().AsNoTracking().SingleAsync(l => l.PrinterId == concurrent.Id && l.IsPrimary))
             .CameraId.Should().Be(original.Id);
     }
@@ -1013,6 +1014,112 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         saved!.PrinterId.Should().Be(x.Id);
         saved.PrinterIds.Should().Equal(expected);
         (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(expected);
+    }
+
+    [Theory]
+    [InlineData("select")]
+    [InlineData("reselect")]
+    [InlineData("moveFirst")]
+    [InlineData("selectAndAppend")]
+    [InlineData("selectAfterInsertion")]
+    [InlineData("selectLeaderOfInsertion")]
+    [InlineData("explicitReorder")]
+    public async Task UpdateAsync_LeaderFromStaleOpeningOrder_KeepsCurrentOrderOfOtherLinks(string edit)
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer b = await AddPrinterAsync("voron");
+        Printer c = await AddPrinterAsync("bambu");
+        Printer inserted = await AddPrinterAsync("snapmaker");
+        Printer added = await AddPrinterAsync("creality");
+        Camera other = await AddCameraAsync(RtspUrl, a);
+        Camera camera = await AddCameraAsync(RtspUrl, a, b, c);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        if (edit != "explicitReorder")
+        {
+            List<Guid> current = edit switch
+            {
+                "selectAfterInsertion" => [c.Id, inserted.Id, a.Id, b.Id],
+                "selectLeaderOfInsertion" => [a.Id, b.Id, inserted.Id, c.Id],
+                _ => [c.Id, a.Id, b.Id],
+            };
+            await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { PrinterIds = current }, CancellationToken.None);
+        }
+
+        Dictionary<Guid, int> ranksBefore = await RanksAsync(camera.Id);
+        Dictionary<Guid, int> otherRanksBefore = await RanksAsync(other.Id);
+        (Guid[] Submitted, Guid? Representative, Guid[] Expected) edited = edit switch
+        {
+            "select" => ([b.Id, a.Id, c.Id], b.Id, [b.Id, c.Id, a.Id]),
+            "reselect" => ([a.Id, b.Id, c.Id], a.Id, [a.Id, c.Id, b.Id]),
+            "moveFirst" => ([b.Id, a.Id, c.Id], null, [b.Id, c.Id, a.Id]),
+            "selectAndAppend" => ([b.Id, a.Id, c.Id, added.Id], b.Id, [b.Id, c.Id, a.Id, added.Id]),
+            "selectAfterInsertion" => ([b.Id, a.Id, c.Id], b.Id, [b.Id, c.Id, inserted.Id, a.Id]),
+            "selectLeaderOfInsertion" => ([b.Id, a.Id, c.Id], b.Id, [b.Id, a.Id, inserted.Id, c.Id]),
+            _ => ([b.Id, c.Id, a.Id], b.Id, [b.Id, c.Id, a.Id]),
+        };
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            OriginalPrinterIds = [a.Id, b.Id, c.Id],
+            PrinterIds = [.. edited.Submitted],
+            RepresentativePrinterId = edited.Representative,
+        }, CancellationToken.None);
+
+        Dictionary<Guid, int> ranksAfter = await RanksAsync(camera.Id);
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        saved!.PrinterId.Should().Be(edited.Expected[0]);
+        saved.PrinterIds.Should().Equal(edited.Expected);
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(edited.Expected);
+        ranksBefore.Count(rank => ranksAfter[rank.Key] != rank.Value).Should().Be(1, "only the moved printer needs a new rank");
+        (await RanksAsync(other.Id)).Should().BeEquivalentTo(otherRanksBefore);
+    }
+
+    [Theory]
+    [InlineData("standalone")]
+    [InlineData("standaloneLegacy")]
+    [InlineData("standaloneHidden")]
+    [InlineData("standaloneExplicit")]
+    [InlineData("replaceAfterConcurrentLeader")]
+    [InlineData("replaceLeader")]
+    public async Task UpdateAsync_AdditionWithoutOpeningAnchor_KeepsSurvivingLeaderUnlessChosen(string edit)
+    {
+        Printer opening = await AddPrinterAsync("prusa");
+        Printer concurrent = await AddPrinterAsync("bambu");
+        Printer added = await AddPrinterAsync("voron");
+        bool replaces = edit.StartsWith("replace", StringComparison.Ordinal);
+        Camera camera = replaces ? await AddCameraAsync(RtspUrl, opening) : await AddCameraAsync(RtspUrl);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        if (edit == "replaceAfterConcurrentLeader")
+        {
+            await CreateSut().UpdateAsync(camera.Id,
+                new UpdateCameraDto { PrinterIds = [concurrent.Id, opening.Id] }, CancellationToken.None);
+        }
+        else
+        {
+            await CreateSut().LinkToPrinterAsync(camera.Id, concurrent.Id, isPrimary: null, CancellationToken.None);
+        }
+
+        int concurrentRank = (await RanksAsync(camera.Id))[concurrent.Id];
+        IReadOnlyCollection<Guid> hidden = edit == "standaloneHidden" ? [concurrent.Id] : [];
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            OriginalPrinterIds = edit == "standaloneLegacy" ? null : replaces ? [opening.Id] : [],
+            PrinterIds = [added.Id],
+            RepresentativePrinterId = edit == "standaloneExplicit" ? added.Id : null,
+        }, [], CancellationToken.None, (_, _) => Task.FromResult<IReadOnlyCollection<Guid>?>(hidden));
+
+        // Only an explicit choice, or replacing the link that led when saving, may put the addition first.
+        Guid[] expected = edit is "standaloneExplicit" or "replaceLeader" ? [added.Id, concurrent.Id] : [concurrent.Id, added.Id];
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        if (hidden.Count == 0)
+        {
+            saved!.PrinterId.Should().Be(expected[0]);
+            saved.PrinterIds.Should().Equal(expected);
+        }
+
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(expected);
+        (await RanksAsync(camera.Id))[concurrent.Id].Should().Be(concurrentRank);
     }
 
     [Theory]
@@ -1603,4 +1710,8 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     private Task<List<Guid>> OrderedPrinterIdsAsync(Guid cameraId) =>
         _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == cameraId)
             .OrderBy(l => l.SortOrder).ThenBy(l => l.PrinterId).Select(l => l.PrinterId).ToListAsync();
+
+    private Task<Dictionary<Guid, int>> RanksAsync(Guid cameraId) =>
+        _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == cameraId)
+            .ToDictionaryAsync(l => l.PrinterId, l => l.SortOrder);
 }

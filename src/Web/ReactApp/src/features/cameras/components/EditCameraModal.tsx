@@ -61,6 +61,17 @@ function getInitialLocationId(camera: DisplayCameraDto): string {
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
+// The editor only chooses a leader. The other links keep their opening order and new links follow in check order.
+const submittedPrinterOrder = (printerIds: readonly string[], originalPrinterIds: readonly string[]) => {
+  const [leader] = printerIds;
+  if (leader === undefined) return [...printerIds];
+  return [
+    leader,
+    ...originalPrinterIds.filter((id) => id !== leader && printerIds.includes(id)),
+    ...printerIds.filter((id) => id !== leader && !originalPrinterIds.includes(id)),
+  ];
+};
+
 const hasNormalizedTextChange = (submitted: string, original: string | null | undefined) =>
   submitted.trim() !== (original ?? '').trim();
 
@@ -332,7 +343,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     if (formData.sortOrder !== camera.sortOrder) request.sortOrder = formData.sortOrder;
     if (formData.isEnabled !== camera.isEnabled) request.isEnabled = formData.isEnabled;
     if (hasPrinterChanges) {
-      request.printerIds = formData.printerIds;
+      request.printerIds = submittedPrinterOrder(formData.printerIds, formData.originalPrinterIds);
       request.originalPrinterIds = formData.originalPrinterIds;
     }
     if (formData.representativePrinterId !== null) {

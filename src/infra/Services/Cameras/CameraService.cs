@@ -880,19 +880,26 @@ public class CameraService : ICameraService
         List<Guid> retained = shown.Intersect(submitted).ToList();
         List<Guid> kept = retained.Where(requested.Contains).ToList();
         bool movedFirst = retained.Count > 0 && submitted[0] != retained[0] && kept.Contains(submitted[0]);
-        bool reordered = movedFirst
-            || (representativePrinterId is Guid representative && kept.Contains(representative))
-            || !submitted.Where(kept.Contains).SequenceEqual(kept);
-        int nextSlot = movedFirst ? 1 : submitted.TakeWhile(p => !retained.Contains(p)).Count();
 
-        List<Guid> surviving = current.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
+        // Choosing a leader only asks for that printer to lead. The other links keep their current order
+        // unless the caller also changed their order relative to each other.
+        Guid? leader = representativePrinterId ?? (movedFirst ? submitted[0] : null);
+        bool reordered = !submitted.Where(p => kept.Contains(p) && p != leader).SequenceEqual(kept.Where(p => p != leader));
+        List<Guid> visible = current.ToList();
+
+        // New links placed before a kept link lead it. With nothing kept, they only replace a leader the caller removed.
+        bool anchored = retained.Count > 0
+            || (visible.Count > 0 && shown.Contains(visible[0]) && !submitted.Contains(visible[0]));
+        int nextSlot = movedFirst ? 1 : anchored ? submitted.TakeWhile(p => !retained.Contains(p)).Count() : 0;
+
+        List<Guid> surviving = visible.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
         List<Guid> order = [.. requested];
         if (!reordered)
         {
-            var ordered = new Queue<Guid>(surviving.Where(retained.Contains));
+            var ordered = new Queue<Guid>(surviving.Where(p => retained.Contains(p) && p != leader));
             for (int i = 0; i < order.Count; i++)
             {
-                if (retained.Contains(order[i]))
+                if (retained.Contains(order[i]) && order[i] != leader)
                 {
                     order[i] = ordered.Dequeue();
                 }
@@ -912,13 +919,13 @@ public class CameraService : ICameraService
                 }
                 else
                 {
+                    // The leader moved, so it is no longer a neighbor of the links that followed it.
                     int previousIndex = -1;
-                    for (int previous = i - 1; previous >= 0; previous--)
+                    for (int previous = i - 1; previous >= 0 && previousIndex < 0; previous--)
                     {
-                        previousIndex = order.IndexOf(surviving[previous]);
-                        if (previousIndex >= 0)
+                        if (surviving[previous] != leader)
                         {
-                            break;
+                            previousIndex = order.IndexOf(surviving[previous]);
                         }
                     }
 
@@ -927,8 +934,7 @@ public class CameraService : ICameraService
                     slot = previousIndex + 1;
                 }
 
-                int minimumSlot = representativePrinterId.HasValue && order.Count > 0
-                    && order[0] == representativePrinterId.Value ? 1 : 0;
+                int minimumSlot = leader.HasValue && order.Count > 0 && order[0] == leader.Value ? 1 : 0;
                 slot = Math.Max(Math.Max(nextSlot, minimumSlot), slot);
                 order.Insert(slot, id);
                 nextSlot = slot + 1;

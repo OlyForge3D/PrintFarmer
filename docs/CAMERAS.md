@@ -93,7 +93,15 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   **Save Camera**. Unchecking that printer clears the selection.
   Selecting a printer removed while you edited has no effect.
   Omit `representativePrinterId` to preserve the representative implied by
-  the submitted order and concurrent changes. This is separate from
+  the submitted order and concurrent changes. Choosing a representative, or
+  moving one printer first, moves only that printer: the other links keep
+  their current order unless you also change their order relative to each
+  other. For example, if you saw `[A,B,C]`, someone else reordered it to
+  `[C,A,B]`, and you choose B, the result is `[B,C,A]`. The camera editor
+  sends the other links in their opening order and adds new printers in the
+  order you checked them. A printer you add doesn't take the lead from a
+  printer someone else linked while you edited unless you choose it as the
+  representative or you removed the printer that was leading. This is separate from
   `isPrimary`, which controls whether the camera becomes primary on linked
   printers.
   If saving fails after a registration attempt, even when the relay's

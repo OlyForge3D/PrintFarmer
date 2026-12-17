@@ -173,6 +173,46 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         (await Client.GetFromJsonAsync<CameraDto>(url, JsonOptions))!.PrinterIds.Should().Equal(expected);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateEndpoint_EditorSaveAfterConcurrentEdit_KeepsCurrentLeaderAndOrder(bool selectsRepresentative)
+    {
+        Printer a = await CreatePrinterAsync("A");
+        Printer b = await CreatePrinterAsync("B");
+        Printer c = await CreatePrinterAsync("C");
+        CameraDto opened = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = selectsRepresentative ? "Representative" : "Standalone",
+            StreamUrl = "http://example.com/stream",
+            PrinterIds = selectsRepresentative ? [a.Id, b.Id, c.Id] : null,
+        });
+        string url = $"/api/cameras/{opened.Id}";
+        object editor;
+        Guid[] expected;
+        if (selectsRepresentative)
+        {
+            (await Client.PutAsJsonAsync(url, new { originalPrinterIds = opened.PrinterIds, printerIds = new[] { c.Id, a.Id, b.Id } }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+            editor = new { originalPrinterIds = opened.PrinterIds, printerIds = new[] { b.Id, a.Id, c.Id }, representativePrinterId = b.Id };
+            expected = [b.Id, c.Id, a.Id];
+        }
+        else
+        {
+            (await Client.PostAsync($"{url}/printers/{a.Id}", content: null)).StatusCode.Should().Be(HttpStatusCode.OK);
+            editor = new { originalPrinterIds = opened.PrinterIds, printerIds = new[] { b.Id } };
+            expected = [a.Id, b.Id];
+        }
+
+        using HttpResponseMessage update = await Client.PutAsJsonAsync(url, editor);
+
+        update.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await update.Content.ReadFromJsonAsync<CameraDto>(JsonOptions))!.PrinterIds.Should().Equal(expected);
+        CameraDto reloaded = (await Client.GetFromJsonAsync<CameraDto>(url, JsonOptions))!;
+        reloaded.PrinterId.Should().Be(expected[0]);
+        reloaded.PrinterIds.Should().Equal(expected);
+    }
+
     [Fact]
     public async Task Create_Unlinked_AllowsExplicitLocation()
     {
