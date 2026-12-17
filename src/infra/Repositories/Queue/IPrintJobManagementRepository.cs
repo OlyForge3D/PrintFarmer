@@ -153,6 +153,7 @@ public interface IPrintJobManagementRepository
     /// <param name="dateEnd">Optional end date filter (inclusive).</param>
     /// <param name="deadlineStartUtc">Optional inclusive minimum deadline timestamp (UTC).</param>
     /// <param name="deadlineEndUtc">Optional inclusive maximum deadline timestamp (UTC).</param>
+    /// <param name="filterVisibleJobIds">Optional filter over matching job IDs, applied before statistics and paging.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Tuple of paginated jobs, total count, and statistics for the full filtered set.</returns>
     Task<(List<PrintJob> jobs, int totalCount, int completedCount, int failedCount, int cancelledCount, long totalPrintTimeSeconds)> GetHistoryAsync(
@@ -164,6 +165,7 @@ public interface IPrintJobManagementRepository
         DateTime? dateEnd = null,
         DateTime? deadlineStartUtc = null,
         DateTime? deadlineEndUtc = null,
+        Func<IReadOnlyCollection<Guid>, CancellationToken, Task<IReadOnlySet<Guid>>>? filterVisibleJobIds = null,
         CancellationToken ct = default);
 
     // ============= TIMELINE & HISTORY =============

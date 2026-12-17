@@ -12,6 +12,51 @@ namespace Farm.Infrastructure.Tests.Infrastructure.Repositories.Queue;
 
 public class EfPrintJobManagementRepositoryTests
 {
+    [Fact]
+    public async Task GetHistoryAsync_ConcurrentJobUpdate_KeepsScopedStatisticsAndPageOnSameSnapshot()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"history-snapshot-{Guid.NewGuid():N}.db");
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite($"Data Source={path};Pooling=False;Default Timeout=5")
+            .Options;
+        try
+        {
+            await using var reader = new AppDbContext(options);
+            await reader.Database.EnsureCreatedAsync();
+            _ = await reader.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
+            var job = new PrintJob
+            {
+                Id = Guid.NewGuid(),
+                Name = "Snapshot fixture",
+                Status = PrintJobStatus.Completed,
+                ActualPrintTime = TimeSpan.FromMinutes(10),
+            };
+            reader.PrintJobs.Add(job);
+            await reader.SaveChangesAsync();
+            reader.ChangeTracker.Clear();
+
+            var repository = new EfPrintJobManagementRepository(reader);
+            var history = await repository.GetHistoryAsync(filterVisibleJobIds: async (jobIds, ct) =>
+            {
+                Assert.Equal(job.Id, Assert.Single(jobIds));
+                await using var writer = new AppDbContext(options);
+                int updated = await writer.PrintJobs.Where(row => row.Id == job.Id)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Status, PrintJobStatus.Failed), ct);
+                Assert.Equal(1, updated);
+                return jobIds.ToHashSet();
+            });
+
+            Assert.Equal(1, history.completedCount);
+            Assert.Equal(0, history.failedCount);
+            Assert.Equal(PrintJobStatus.Completed, Assert.Single(history.jobs).Status);
+            Assert.Equal(PrintJobStatus.Failed, await reader.PrintJobs.Select(row => row.Status).SingleAsync());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Theory]
     [InlineData("name", false)]
     [InlineData("name_desc", true)]

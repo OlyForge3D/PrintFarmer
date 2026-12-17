@@ -1994,6 +1994,7 @@ public class PrintJobManagementServiceHistorySeedingTests
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
+                null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(([seeded, nativeWithSpool], 2, 2, 0, 0, 1200L));
 
@@ -2037,6 +2038,7 @@ public class PrintJobManagementServiceHistorySeedingTests
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
+                null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(([filamentOnly], 1, 1, 0, 0, 600L));
 
@@ -2092,6 +2094,7 @@ public class PrintJobManagementServiceHistorySeedingTests
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
+                null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(([seeded, viaGcodeFile], 2, 1, 0, 0, 600L));
 
@@ -2153,6 +2156,7 @@ public class PrintJobManagementServiceHistorySeedingTests
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
+                null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(([mixed], 1, 1, 0, 0, 600L));
 
@@ -2188,6 +2192,7 @@ public class PrintJobManagementServiceHistorySeedingTests
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
+                null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(([failed], 1, 0, 1, 0, 600L));
 
@@ -2222,6 +2227,7 @@ public class PrintJobManagementServiceHistorySeedingTests
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
                 It.IsAny<DateTime?>(),
+                null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(([failed], 1, 0, 0, 1, 0L));
 
