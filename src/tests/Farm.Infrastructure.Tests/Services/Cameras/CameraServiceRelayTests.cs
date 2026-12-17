@@ -1109,6 +1109,83 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task UpdateAsync_ReselectingRepresentative_PreservesSparseRanksAndCameraOrder()
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer b = await AddPrinterAsync("voron");
+        Camera other = await AddCameraAsync(RtspUrl, a);
+        other.PrinterLinks.Single().SortOrder = 1;
+        Camera camera = await AddCameraAsync(RtspUrl, a, b);
+        CameraPrinter first = camera.PrinterLinks.Single(l => l.PrinterId == a.Id);
+        first.IsPrimary = false;
+        first.SortOrder = 2;
+        camera.PrinterLinks.Single(l => l.PrinterId == b.Id).SortOrder = 3;
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+
+        await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [a.Id, b.Id], RepresentativePrinterId = a.Id }, CancellationToken.None);
+
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.PrinterId == a.Id)
+            .OrderBy(l => l.SortOrder).Select(l => l.CameraId).ToListAsync()).Should().Equal(other.Id, camera.Id);
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == camera.Id)
+            .OrderBy(l => l.SortOrder).Select(l => l.SortOrder).ToListAsync()).Should().Equal(2, 3);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_PrependBeforeRestrictedLinks_CountsOnlySurvivingNeighbors(bool preHidden)
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer hidden = await AddPrinterAsync("bambu");
+        Printer second = await AddPrinterAsync("snapmaker");
+        Printer added = await AddPrinterAsync("voron");
+        Camera camera = await AddCameraAsync(RtspUrl, a);
+        camera.LinkToPrinter(hidden.Id, isPrimary: false, sortOrder: 1);
+        camera.LinkToPrinter(second.Id, isPrimary: true, sortOrder: 10);
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        Guid[] restricted = [hidden.Id, second.Id];
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [added.Id, a.Id], RepresentativePrinterId = added.Id },
+            preHidden ? restricted : [], CancellationToken.None,
+            preHidden ? null : (_, _) => Task.FromResult<IReadOnlyCollection<Guid>?>(restricted));
+
+        saved!.PrinterIds.Should().Equal(added.Id, a.Id, hidden.Id, second.Id);
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == camera.Id)
+            .OrderBy(l => l.SortOrder).Select(l => new { l.PrinterId, l.SortOrder, l.IsPrimary }).ToListAsync())
+            .Should().Equal(new { PrinterId = added.Id, SortOrder = -1, IsPrimary = true },
+                new { PrinterId = a.Id, SortOrder = 0, IsPrimary = true },
+                new { PrinterId = hidden.Id, SortOrder = 1, IsPrimary = false },
+                new { PrinterId = second.Id, SortOrder = 10, IsPrimary = true });
+    }
+
+    [Fact]
+    public async Task UpdateAsync_PrependAtMinimumRank_RejectsInvertedTieBeforeStaging()
+    {
+        Printer[] printers = [await AddPrinterAsync("prusa"), await AddPrinterAsync("bambu"), await AddPrinterAsync("voron")];
+        Printer[] sorted = printers.OrderBy(p => p.Id).ToArray();
+        Printer a = sorted[0];
+        Printer added = sorted[1];
+        Printer hidden = sorted[2];
+        Camera camera = await AddCameraAsync(RtspUrl, a);
+        camera.PrinterLinks.Single().SortOrder = int.MinValue;
+        camera.LinkToPrinter(hidden.Id, isPrimary: false, sortOrder: int.MinValue);
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+
+        Func<Task> save = () => pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { Name = "Changed", PrinterIds = [added.Id, a.Id], RepresentativePrinterId = added.Id },
+            [hidden.Id], CancellationToken.None);
+
+        await save.Should().ThrowAsync<CameraPrinterOrderConflictException>();
+        _otherContexts[^1].ChangeTracker.HasChanges().Should().BeFalse();
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(a.Id, hidden.Id);
+    }
+
+    [Fact]
     public async Task UpdateAsync_ReorderAcrossTwoRestrictedLinks_KeepsBothFixedSlots()
     {
         Printer a = await AddPrinterAsync("prusa");

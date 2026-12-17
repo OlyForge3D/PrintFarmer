@@ -338,14 +338,20 @@ public class CameraService : ICameraService
         {
             using IDisposable write = await CameraRelayWrites.Gate.AcquireAsync(id, ct);
 
-            // Only link lists can be round-trips. A supplied scalar is an explicit assignment.
-            EntityEntry<Camera>? shown = _db.Cameras.Local.FindEntry(id);
-            List<Guid>? shownPrinterIds = shown?.Collection(c => c.PrinterLinks).IsLoaded == true
-                ? shown.Entity.OrderedPrinterLinks()
+            // The editor may have opened long before the PUT. Its snapshot describes intent, not access.
+            List<Guid>? shownPrinterIds = null;
+            if (dto.PrinterIds is not null && dto.OriginalPrinterIds is not null)
+            {
+                shownPrinterIds = dto.OriginalPrinterIds.Where(p => p != Guid.Empty).Distinct().ToList();
+            }
+            else if (_db.Cameras.Local.FindEntry(id) is { } shown && shown.Collection(c => c.PrinterLinks).IsLoaded)
+            {
+                shownPrinterIds = shown.Entity.OrderedPrinterLinks()
                     .Select(l => l.PrinterId)
-                    .Where(p => !preservedPrinterIds.Contains(p))
-                    .ToList()
-                : null;
+                    .Except(preservedPrinterIds)
+                    .ToList();
+            }
+
             Guid? shownPrimaryId = shownPrinterIds is { Count: > 0 } ? shownPrinterIds[0] : null;
             Camera? camera = await FindForWriteAsync(id, ct);
             if (camera is null)
@@ -362,7 +368,7 @@ public class CameraService : ICameraService
             List<Guid> printersBefore = camera.OrderedPrinterLinks().Select(l => l.PrinterId).ToList();
 
             // Only apply the caller's changes. Neither DTO shape may restore a removed link
-            // or drop a printer added since the access check.
+            // or drop a printer added since the original read.
             HashSet<Guid> removed = shownPrinterIds is null ? [] : [.. shownPrinterIds.Except(printersBefore)];
             HashSet<Guid> restricted = [.. preservedPrinterIds, .. hidden];
             HashSet<Guid> preserved = [.. restricted];
@@ -935,22 +941,42 @@ public class CameraService : ICameraService
     private static List<(Guid PrinterId, int SortOrder)> PlanPrinterLinkOrder(
         Camera camera, List<Guid> printerIds, HashSet<Guid> restricted)
     {
-        if (restricted.Count == 0)
-        {
-            return printerIds.Select((id, index) => (id, index)).ToList();
-        }
-
-        // Reinsert fixed links at their positions among surviving links, before staging any removals.
         List<CameraPrinter> current = camera.OrderedPrinterLinks().Where(l => printerIds.Contains(l.PrinterId)).ToList();
         Dictionary<Guid, int> fixedRanks = current.Where(l => restricted.Contains(l.PrinterId))
             .ToDictionary(l => l.PrinterId, l => l.SortOrder);
-        printerIds.RemoveAll(fixedRanks.ContainsKey);
-        for (int i = 0; i < current.Count; i++)
+        if (fixedRanks.Count > 0)
         {
-            if (fixedRanks.ContainsKey(current[i].PrinterId))
+            // Fixed slots count only surviving links. In [X,A] the new X must not consume A's slot.
+            HashSet<Guid> survivors = current.Select(l => l.PrinterId).ToHashSet();
+            printerIds.RemoveAll(fixedRanks.ContainsKey);
+            int slot = 0;
+            foreach (CameraPrinter link in current)
             {
-                printerIds.Insert(i, current[i].PrinterId);
+                if (fixedRanks.ContainsKey(link.PrinterId))
+                {
+                    printerIds.Insert(slot, link.PrinterId);
+                }
+                else
+                {
+                    while (!survivors.Contains(printerIds[slot]))
+                    {
+                        slot++;
+                    }
+                }
+
+                slot++;
             }
+        }
+
+        // A rank also orders cameras on that printer. Don't compact it for a no-op or a removal.
+        if (current.Select(l => l.PrinterId).SequenceEqual(printerIds))
+        {
+            return current.Where(l => !fixedRanks.ContainsKey(l.PrinterId)).Select(l => (l.PrinterId, l.SortOrder)).ToList();
+        }
+
+        if (fixedRanks.Count == 0)
+        {
+            return printerIds.Select((id, index) => (id, index)).ToList();
         }
 
         // Reserve a distinct rank for each slot before the next fixed link, even when its rank is negative.
@@ -989,9 +1015,8 @@ public class CameraService : ICameraService
 
     /// <summary>
     /// Replaces the camera's printer links with <paramref name="printerIds"/> while keeping exactly one
-    /// primary camera per affected printer. The submitted order is the camera's link order: each link's
-    /// <see cref="CameraPrinter.SortOrder"/> is set from its position, so the first printer becomes the
-    /// representative printer. Restricted links retain their sort order and position and are not targets
+    /// primary camera per affected printer. The first link in the merged order is the representative
+    /// printer. Restricted links retain their sort order and position among surviving links and are not targets
     /// of a primary change. Concurrent insertions keep their positions among surviving links.
     /// </summary>
     private async Task ApplyPrinterLinksAsync(

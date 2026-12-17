@@ -477,6 +477,7 @@ public class CamerasController(
     [RequirePermission("cameras", "admin")]
     [HttpPut("{id}")]
     [ProducesResponseType(typeof(CameraDto), 200)]
+    [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(503)]
     public async Task<ActionResult<CameraDto>> UpdateCameraAsync(Guid id, UpdateCameraDto request, CancellationToken ct)

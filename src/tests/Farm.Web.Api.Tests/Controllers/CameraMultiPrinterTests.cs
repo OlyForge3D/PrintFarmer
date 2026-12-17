@@ -8,6 +8,7 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Modules.Devices.Controllers;
+using Farm.Web.Api.Tests.Contracts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -124,6 +125,52 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         reloaded.PrinterName.Should().Be("Second");
         reloaded.PrinterIds.Should().Equal(second.Id, third.Id, first.Id);
         reloaded.Printers.Select(p => p.Id).Should().Equal(second.Id, third.Id, first.Id);
+    }
+
+    [Fact]
+    public async Task UpdateEndpoint_OpenApi_DescribesValidationResponseAndOriginalLinks()
+    {
+        using JsonDocument document = JsonDocument.Parse(await Client.GetStringAsync("/openapi/v1.json"));
+        JsonElement put = OpenApiSchemaTestSupport.GetOperation(document, "/api/cameras/{id}", "put");
+        put.GetProperty("responses").EnumerateObject().Select(p => p.Name).Should().Contain("400");
+        JsonElement schema = put.GetProperty("requestBody").GetProperty("content")
+            .GetProperty("application/json").GetProperty("schema");
+        JsonElement request = OpenApiSchemaTestSupport.ResolveRef(document, schema);
+        OpenApiSchemaTestSupport.GetProperty(request, "originalPrinterIds")
+            .GetProperty("items").GetProperty("format").GetString().Should().Be("uuid");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task UpdateEndpoint_LinksChangedBeforePut_MergesOnlyEditorChanges(bool removeB, bool editorRemovesB)
+    {
+        Printer a = await CreatePrinterAsync("A");
+        Printer b = await CreatePrinterAsync("B");
+        Printer c = await CreatePrinterAsync("C");
+        Printer d = await CreatePrinterAsync("D");
+        CameraDto opened = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = "Shared",
+            StreamUrl = "http://example.com/stream",
+            PrinterIds = [a.Id, b.Id],
+        });
+        string url = $"/api/cameras/{opened.Id}";
+        if (removeB)
+        {
+            (await Client.DeleteAsync($"{url}/printers/{b.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        }
+        (await Client.PostAsync($"{url}/printers/{c.Id}", content: null)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        Guid[] submitted = editorRemovesB ? [a.Id] : [a.Id, b.Id, d.Id];
+        using HttpResponseMessage update = await Client.PutAsJsonAsync(url,
+            new { originalPrinterIds = opened.PrinterIds, printerIds = submitted });
+
+        update.StatusCode.Should().Be(HttpStatusCode.OK);
+        Guid[] expected = editorRemovesB ? [a.Id, c.Id] : removeB ? [a.Id, c.Id, d.Id] : [a.Id, b.Id, c.Id, d.Id];
+        (await update.Content.ReadFromJsonAsync<CameraDto>(JsonOptions))!.PrinterIds.Should().Equal(expected);
+        (await Client.GetFromJsonAsync<CameraDto>(url, JsonOptions))!.PrinterIds.Should().Equal(expected);
     }
 
     [Fact]
@@ -304,9 +351,19 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         CancellationToken ct = timeout.Token;
         async Task<IActionResult?> WriteAsync() => operation switch
         {
-            "omit" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { Name = "Edited", PrinterIds = [visible.Id] }, ct)).Result,
+            "omit" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto
+            {
+                Name = "Edited",
+                OriginalPrinterIds = [visible.Id, target.Id],
+                PrinterIds = [visible.Id]
+            }, ct)).Result,
             "clear" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { Name = "Edited", PrinterIds = [] }, ct)).Result,
-            "replace" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { PrinterIds = [target.Id] }, ct)).Result,
+            "replace" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto
+            {
+                // An untrusted claim that the target was already linked must not bypass the access recheck.
+                OriginalPrinterIds = [visible.Id, target.Id],
+                PrinterIds = [target.Id]
+            }, ct)).Result,
             "legacy" => (await controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto { PrinterId = target.Id }, ct)).Result,
             "link" or "promote" => (await controller.LinkCameraToPrinterAsync(camera.Id, target.Id, new LinkCameraPrinterRequest { IsPrimary = true }, ct)).Result,
             "unlink" => await controller.UnlinkCameraFromPrinterAsync(camera.Id, target.Id, ct),

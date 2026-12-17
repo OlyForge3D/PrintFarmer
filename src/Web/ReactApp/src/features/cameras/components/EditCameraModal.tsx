@@ -28,6 +28,7 @@ interface EditCameraFormData {
   isEnabled: boolean;
   /** Linked printers; the primary printer is always first. */
   printerIds: string[];
+  originalPrinterIds: string[];
   /** An explicit selection, even when the user returns to the original printer. */
   representativePrinterId: string | null;
   /** Explicit location, only used when the camera is not linked to exactly one printer. */
@@ -42,6 +43,7 @@ const emptyFormData: EditCameraFormData = {
   sortOrder: 0,
   isEnabled: true,
   printerIds: [],
+  originalPrinterIds: [],
   representativePrinterId: null,
   locationId: '',
 };
@@ -192,6 +194,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     setConfigError(false);
     if (!isOpen || !camera) return;
     let cancelled = false;
+    const originalPrinterIds = getInitialPrinterIds(camera);
     setFormData({
       name: camera.name,
       description: camera.description ?? '',
@@ -199,7 +202,8 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
       snapshotUrl: '',
       sortOrder: camera.sortOrder,
       isEnabled: camera.isEnabled,
-      printerIds: getInitialPrinterIds(camera),
+      printerIds: originalPrinterIds,
+      originalPrinterIds,
       representativePrinterId: null,
       locationId: getInitialLocationId(camera),
     });
@@ -220,7 +224,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
   }, [camera, isOpen]);
 
   const hasPrinterChanges = !!camera && (
-    formData.representativePrinterId !== null || !sameIds(formData.printerIds, getInitialPrinterIds(camera))
+    formData.representativePrinterId !== null || !sameIds(formData.printerIds, formData.originalPrinterIds)
   );
 
   const hasChanges = useMemo(() => {
@@ -271,7 +275,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
 
   // Location follows the printer when exactly one is linked, or while the server still reports a derived location.
   const derivedLocation = useMemo(() => {
-    const unchangedDerived = !!camera?.isLocationDerived && sameIds(getInitialPrinterIds(camera), formData.printerIds);
+    const unchangedDerived = !!camera?.isLocationDerived && sameIds(formData.originalPrinterIds, formData.printerIds);
     if (formData.printerIds.length !== 1 && !unchangedDerived) return null;
     const [printerId] = formData.printerIds;
     const option = printerOptions.find((printerOption) => printerOption.id === printerId);
@@ -279,7 +283,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
       printerName: option?.name ?? 'the linked printer',
       locationName: (unchangedDerived ? camera?.effectiveLocationName : option?.locationName) ?? 'No location assigned',
     };
-  }, [camera, formData.printerIds, printerOptions]);
+  }, [camera, formData.originalPrinterIds, formData.printerIds, printerOptions]);
 
   const togglePrinter = (printerId: string, checked: boolean) => {
     if (!checked && printerId === lockPrinterId) return;
@@ -329,6 +333,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     if (formData.isEnabled !== camera.isEnabled) request.isEnabled = formData.isEnabled;
     if (hasPrinterChanges) {
       request.printerIds = formData.printerIds;
+      request.originalPrinterIds = formData.originalPrinterIds;
     }
     if (formData.representativePrinterId !== null) {
       request.representativePrinterId = formData.representativePrinterId;

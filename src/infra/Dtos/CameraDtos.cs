@@ -329,10 +329,17 @@ public class UpdateCameraDto
     public Guid? PrinterId { get; set; }
 
     /// <summary>
-    /// When supplied, replaces the camera's printer links with exactly this set (empty unlinks all).
+    /// Desired printer links. With <see cref="OriginalPrinterIds"/>, applies changes relative to that list.
     /// Takes precedence over <see cref="PrinterId"/>. Omit to keep the current links.
     /// </summary>
     public List<Guid>? PrinterIds { get; set; }
+
+    /// <summary>
+    /// Ordered visible links when editing began, including an empty list for a standalone camera.
+    /// Used only with <see cref="PrinterIds"/> to infer intent, never to authorize access.
+    /// Omit to use the server's initial read for this update.
+    /// </summary>
+    public List<Guid>? OriginalPrinterIds { get; set; }
 
     /// <summary>
     /// Explicitly selects the representative printer from <see cref="PrinterIds"/>.

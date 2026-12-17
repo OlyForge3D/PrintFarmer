@@ -3584,8 +3584,10 @@ export interface UpdateCameraDto {
   sortOrder?: number;
   location?: string;
   printerId?: string | null;
-  /** Replaces the camera's printer links; the first entry is representative unless explicitly selected otherwise. */
+  /** Desired printer links; the first entry is representative unless explicitly selected otherwise. */
   printerIds?: string[];
+  /** Ordered visible links when editing began. With printerIds, saves only changes from this list. */
+  originalPrinterIds?: string[];
   /** Explicit representative selection; must be included in printerIds. Omit to preserve current/concurrent intent. */
   representativePrinterId?: string;
   isPrimary?: boolean;

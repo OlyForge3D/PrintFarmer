@@ -55,14 +55,23 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   omit unchanged scalar fields or send `null`. An explicit value such as
   `isEnabled: true` applies even if someone disabled the camera while your
   edit was waiting.
+- When editing links, send the ordered visible `originalPrinterIds` from
+  when the form opened (`[]` for a standalone camera) alongside the desired
+  `printerIds`. For example, if you saw `[A,B]`, someone else removed B and
+  added C, and you submit `[A,B,D]`, the result is `[A,C,D]`. The opening
+  list does not grant access. Clients that omit it still use the server's
+  first read during the PUT and cannot protect edits made before that read.
 - The API serializes edits to the same camera within one server process.
   Each edit rechecks camera and destination access before writing. If you
   lose access to the camera or a requested printer while waiting, the edit
   returns 404. Omitting a now-hidden printer won't unlink it. Adding a
   printer or making the camera primary preserves concurrent insertions
   and the representative printer unless you explicitly change the order.
-  Hidden printers keep their place and sort rank, including negative or
-  nonconsecutive ranks. If the requested order cannot fit around those
+  Hidden printers keep their place among surviving links and their sort
+  rank, including negative or nonconsecutive ranks. Prepending a new printer
+  doesn't consume an existing printer's position. Reselecting the same
+  representative without changing the final order preserves camera ranks
+  on each printer. If the requested order cannot fit around those
   ranks, the API rejects the edit before saving with HTTP 400 and code
   `camera_printer_order_conflict` rather than silently reordering the links.
   Change the linked printers or ask a farm admin for help.

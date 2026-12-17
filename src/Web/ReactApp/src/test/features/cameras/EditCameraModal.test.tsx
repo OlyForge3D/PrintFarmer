@@ -470,7 +470,7 @@ describe('EditCameraModal printer links and location', () => {
     fireEvent.click(screen.getByLabelText('Voron'));
     fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
     const alert = (await screen.findByText('Could not save camera')).closest('[role="alert"]');
-    expect(service.updateCamera).toHaveBeenCalledWith('camera-1', { printerIds: [] });
+    expect(service.updateCamera).toHaveBeenCalledWith('camera-1', { originalPrinterIds: ['p1'], printerIds: [] });
     expect(alert).toHaveTextContent(expected);
     expect(alert).not.toHaveTextContent(other);
     for (const serverText of [serverMessage, 'validation errors', 'printfarmer.dev', 'rfc9110', 'p-hidden']) {
@@ -629,7 +629,10 @@ describe('EditCameraModal printer links and location', () => {
 
     expect(save).toBeEnabled();
     fireEvent.click(save);
-    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, expected));
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, {
+      originalPrinterIds: ['p2', 'p1'],
+      ...expected,
+    }));
   });
 
   it('omits the untouched name without dropping it from the success message', async () => {
@@ -640,13 +643,26 @@ describe('EditCameraModal printer links and location', () => {
     expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, { description: 'Bench' });
   });
 
-  it('sends the full printer set when another printer is linked', async () => {
+  it('sends the opening printer list separately from newly selected printers', async () => {
     printersState.data = [...printers, { id: 'p3', name: 'Prusa' }];
     await loadModal(multiPrinterCamera);
     fireEvent.click(screen.getByLabelText('Prusa'));
     fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
     await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
-    expect(service.updateCamera.mock.calls[0][1]).toEqual({ printerIds: ['p2', 'p1', 'p3'] });
+    expect(service.updateCamera.mock.calls[0][1]).toEqual({
+      originalPrinterIds: ['p2', 'p1'],
+      printerIds: ['p2', 'p1', 'p3'],
+    });
+  });
+
+  it('sends an empty opening list when linking a standalone camera', async () => {
+    await loadModal();
+    fireEvent.click(screen.getByLabelText('Voron'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(camera.id, {
+      originalPrinterIds: [],
+      printerIds: ['p1'],
+    }));
   });
 
   it('shows the derived location read-only whenever the server reports it as derived', async () => {
