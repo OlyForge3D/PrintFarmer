@@ -270,6 +270,83 @@ public sealed class CircuitBreakerDeadlineTests
         }
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task HalfOpenProbe_CallerCancellation_KeepsItHalfOpen_ThenTheNextProbeClosesOrReopensIt(
+        bool nonGeneric,
+        bool nextProbeSucceeds)
+    {
+        var log = new FailureLog();
+
+        // Threshold 1 opens on the first failure; a zero retry delay admits the next call as a half-open probe at once.
+        var breaker = new CircuitBreaker(failureThreshold: 1, retryDelay: TimeSpan.Zero, logger: log);
+        Func<Task> opening = async () => await RunAsync(_ => throw new TimeoutException("opening failure"), CancellationToken.None);
+        await opening.Should().ThrowExactlyAsync<TimeoutException>();
+        breaker.State.Should().Be(CircuitState.Open);
+        breaker.FailureCount.Should().Be(1);
+        DateTime openedAt = breaker.Metrics.LastFailureTime;
+
+        using var caller = new CancellationTokenSource();
+        OperationCanceledException neutral = new("caller abort", caller.Token);
+        var admitted = new TaskCompletionSource<CircuitState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task probe = RunAsync(
+            async token =>
+            {
+                admitted.TrySetResult(breaker.State);
+                var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using (token.Register(() => cancelled.TrySetResult()))
+                {
+                    await cancelled.Task.WaitAsync(TestWait);
+                }
+
+                throw neutral;
+            },
+            caller.Token);
+
+        (await admitted.Task.WaitAsync(TestWait)).Should().Be(CircuitState.HalfOpen, "the probe runs inside a real half-open transition");
+        probe.IsCompleted.Should().BeFalse("the probe is still in flight when its caller cancels");
+        await caller.CancelAsync();
+
+        Func<Task> cancelledProbe = async () => await probe.WaitAsync(TestWait);
+        (await cancelledProbe.Should().ThrowExactlyAsync<OperationCanceledException>()).Which.Should().BeSameAs(neutral);
+        breaker.State.Should().Be(CircuitState.HalfOpen, "a caller-cancelled probe neither closes nor reopens the breaker");
+        breaker.FailureCount.Should().Be(1, "a caller-cancelled probe adds no failure");
+        breaker.Metrics.LastFailureTime.Should().Be(openedAt);
+        log.Failures.Should().ContainSingle().Which.Should().EndWith(": opening failure");
+
+        if (nextProbeSucceeds)
+        {
+            (await RunAsync(_ => Task.FromResult(7), CancellationToken.None).WaitAsync(TestWait)).Should().Be(nonGeneric ? 0 : 7);
+            breaker.State.Should().Be(CircuitState.Closed);
+            breaker.FailureCount.Should().Be(0);
+            log.Failures.Should().ContainSingle();
+        }
+        else
+        {
+            Func<Task> failedProbe = async () =>
+                await RunAsync(_ => throw new TimeoutException("probe failure"), CancellationToken.None).WaitAsync(TestWait);
+            await failedProbe.Should().ThrowExactlyAsync<TimeoutException>();
+            breaker.State.Should().Be(CircuitState.Open);
+            breaker.FailureCount.Should().Be(2, "the failed probe adds exactly one failure");
+            breaker.Metrics.LastFailureTime.Should().BeOnOrAfter(openedAt);
+            log.Failures.Should().HaveCount(2).And.Subject.Last().Should().EndWith(": probe failure");
+        }
+
+        async Task<int> RunAsync(Func<CancellationToken, Task<int>> operation, CancellationToken ct)
+        {
+            if (nonGeneric)
+            {
+                await breaker.ExecuteAsync(token => (Task)operation(token), ct);
+                return 0;
+            }
+
+            return await breaker.ExecuteAsync(operation, ct);
+        }
+    }
+
     private sealed class HeldSynchronizationContext : SynchronizationContext
     {
         private readonly Channel<(SendOrPostCallback Callback, object? State)> _posted =
