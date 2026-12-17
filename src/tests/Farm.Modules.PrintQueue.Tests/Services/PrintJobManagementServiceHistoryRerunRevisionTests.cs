@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Services.Cameras;
@@ -40,6 +41,134 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         "Original printer unavailable. Choose a file in the G-code library to queue a new print.";
 
     public void Dispose() => _library.Delete(recursive: true);
+
+    [Fact]
+    public async Task RerunFromHistory_RecentOriginalImported_PreservesUndispatchedCopyAsync()
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        DateTimeOffset start = DateTimeOffset.UtcNow.AddMinutes(-3);
+        DateTimeOffset end = start.AddMinutes(2);
+        PrintJob original = await SeedJobAsync(db, job =>
+        {
+            job.ActualStartTime = start.UtcDateTime;
+            job.ActualEndTime = end.UtcDateTime;
+            job.UpdatedAt = end.UtcDateTime;
+            job.CompletedCopies = 1;
+            job.CreatorSubject = "original-owner";
+        });
+        PrintJobManagementService rerunService = CreateService(db);
+        QueuedPrintJobDto rerun = await rerunService.RerunFromHistoryAsync(
+            original.Id, "operator", await ReviewAsync(rerunService));
+        Guid copyId = Guid.Parse(rerun.Id);
+        PrintJobManagementService importer = CreateService(db, printers: HistoryProvider(
+            new HistoryJob
+            {
+                JobId = "original-completion",
+                Filename = original.Name,
+                StartTime = start.ToUnixTimeSeconds(),
+                EndTime = end.ToUnixTimeSeconds(),
+                Status = "completed",
+            }));
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            db.ChangeTracker.Clear();
+            await importer.SeedHistoryFromPrintersAsync();
+            Dictionary<Guid, PrintJob> jobs = await db.PrintJobs.AsNoTracking().ToDictionaryAsync(job => job.Id);
+            Assert.Equal(2, jobs.Count);
+            PrintJob copy = jobs[copyId];
+            Assert.Equal(PrintJobStatus.Queued, copy.Status);
+            Assert.Null(copy.ExternalJobId);
+            Assert.Null(copy.SourcePrinterId);
+            Assert.Null(copy.ActualStartTime);
+            Assert.Null(copy.ActualEndTime);
+            Assert.Equal(0, copy.CompletedCopies);
+            Assert.Equal("operator", copy.CreatorSubject);
+            Assert.Equal(original.AssignedPrinterId, copy.AssignedPrinterId);
+            PrintJob linked = jobs[original.Id];
+            Assert.Equal(PrintJobStatus.Completed, linked.Status);
+            Assert.Equal("original-completion", linked.ExternalJobId);
+            Assert.Equal(original.AssignedPrinterId, linked.SourcePrinterId);
+            Assert.Equal(1, linked.CompletedCopies);
+            Assert.Equal("original-owner", linked.CreatorSubject);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "maximum")]
+    [InlineData(true, "maximum")]
+    [InlineData(false, "start")]
+    [InlineData(true, "start")]
+    [InlineData(false, "end")]
+    [InlineData(true, "end")]
+    public async Task ImportHistory_WithTimestampAtOrBeyondUpperBound_PreservesValidNeighborAsync(
+        bool activeOnly, string timestampCase)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        long startSeconds = DateTimeOffset.UtcNow.AddMinutes(-2).ToUnixTimeSeconds();
+        DateTime start = DateTimeOffset.FromUnixTimeSeconds(startSeconds).UtcDateTime;
+        long maxSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+        DateTime? lastSeed = null;
+        PrintJob original = await SeedJobAsync(db, job =>
+        {
+            lastSeed = start.AddMinutes(-1);
+            job.AssignedPrinter!.ServiceState = new PrinterServiceState { LastHistorySeedUtc = lastSeed };
+            if (timestampCase == "maximum")
+            {
+                job.ActualStartTime = DateTimeOffset.FromUnixTimeSeconds(maxSeconds).UtcDateTime.AddMilliseconds(900);
+            }
+        });
+        PrintJobManagementService importer = CreateService(db, printers: HistoryProvider(
+            new HistoryJob
+            {
+                JobId = "neighbor",
+                Filename = "neighbor.gcode",
+                StartTime = startSeconds,
+                Status = "in_progress",
+            },
+            new HistoryJob
+            {
+                JobId = "boundary",
+                Filename = "boundary.gcode",
+                StartTime = timestampCase switch
+                {
+                    "maximum" => maxSeconds,
+                    "start" => maxSeconds + 1,
+                    _ => startSeconds + 1,
+                },
+                EndTime = timestampCase == "end" ? maxSeconds + 1 : null,
+                Status = "in_progress",
+            }));
+
+        if (activeOnly)
+        {
+            await importer.SyncActiveExternalJobsFromPrintersAsync();
+        }
+        else
+        {
+            await importer.SeedHistoryFromPrintersAsync();
+        }
+
+        PrintJob neighbor = Assert.Single(await db.PrintJobs.AsNoTracking().Where(job => job.Id != original.Id).ToListAsync());
+        Assert.Equal("neighbor", neighbor.ExternalJobId);
+        Assert.Equal(PrintJobStatus.Printing, neighbor.Status);
+        Assert.Equal(start, neighbor.ActualStartTime);
+        Assert.Null(neighbor.ActualEndTime);
+        Assert.Equal(activeOnly ? lastSeed : start,
+            (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
+    }
+
+    private static IPrintersService HistoryProvider(params HistoryJob[] jobs)
+    {
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(p => p.GetHistoryListAsync(
+                It.IsAny<Guid>(), It.IsAny<int?>(), 0, It.IsAny<DateTime?>(), null,
+                It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HistoryListResponse { Jobs = jobs });
+        return printers.Object;
+    }
 
     [Theory]
     [InlineData(PrintJobStatus.Completed)]
