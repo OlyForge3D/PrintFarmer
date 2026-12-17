@@ -245,7 +245,7 @@ vi.mock('@/common/components/ui', () => ({
 }));
 
 vi.mock('@/common/hooks/usePageTour', () => ({
-  usePageTour: () => ({ startTour: vi.fn() }),
+  usePageTour: () => ({ startTour: vi.fn(), stopTour: vi.fn() }),
 }));
 
 vi.mock('@/features/printers/tours/printers.tour', () => ({
