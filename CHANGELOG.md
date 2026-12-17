@@ -2,6 +2,8 @@
 
 ### Fixed
 
+- Limit Queue History pages and totals to jobs the caller can view (#4122).
+
 - Keep cancelled Moonraker and SDCP status checks from making a healthy
   printer appear offline and changing an accepted ad-hoc print to an unknown
   outcome, while status checks that timed out before the caller cancelled

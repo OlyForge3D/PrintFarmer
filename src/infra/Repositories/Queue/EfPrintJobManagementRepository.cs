@@ -399,6 +399,7 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
         DateTime? dateEnd = null,
         DateTime? deadlineStartUtc = null,
         DateTime? deadlineEndUtc = null,
+        Func<IReadOnlyCollection<Guid>, CancellationToken, Task<IReadOnlySet<Guid>>>? filterVisibleJobIds = null,
         CancellationToken ct = default)
     {
         IQueryable<PrintJob> query = _context.PrintJobs
@@ -450,6 +451,19 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
         if (deadlineEndUtc.HasValue)
         {
             query = query.Where(pj => pj.DeadlineAtUtc.HasValue && pj.DeadlineAtUtc.Value <= deadlineEndUtc.Value);
+        }
+
+        if (filterVisibleJobIds is not null)
+        {
+            List<Guid> candidateIds = await query.Select(pj => pj.Id).ToListAsync(ct);
+            IReadOnlySet<Guid> visibleIds = await filterVisibleJobIds(candidateIds, ct);
+            if (visibleIds.Count == 0)
+            {
+                return ([], 0, 0, 0, 0, 0L);
+            }
+
+            Guid[] visibleJobIds = visibleIds.ToArray();
+            query = query.Where(pj => EF.Parameter(visibleJobIds).Contains(pj.Id));
         }
 
         // Calculate statistics for the entire filtered result set (before pagination)
