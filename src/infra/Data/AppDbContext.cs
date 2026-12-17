@@ -645,11 +645,27 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
                 "IdempotencyScope IS NOT NULL AND IdempotencyKey IS NOT NULL AND JobKind = 1",
         };
 
+        // Named indexes: the calibration and request-ID indexes share columns but differ by filter.
         _ = modelBuilder.Entity<PrintJob>()
-            .HasIndex(j => new { j.IdempotencyScope, j.IdempotencyKey })
+            .HasIndex(j => new { j.IdempotencyScope, j.IdempotencyKey }, "IX_PrintJobs_Idempotency_Calibration")
             .HasFilter(idempotencyFilter)
-            .IsUnique()
-            .HasDatabaseName("IX_PrintJobs_Idempotency_Calibration");
+            .IsUnique();
+
+        // Caller-scoped request IDs on standard jobs: one job per (caller scope, request ID).
+        string requestIdFilter = Database.ProviderName switch
+        {
+            "Npgsql.EntityFrameworkCore.PostgreSQL" =>
+                "\"IdempotencyScope\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL AND \"JobKind\" = 0",
+            "Microsoft.EntityFrameworkCore.SqlServer" =>
+                "[IdempotencyScope] IS NOT NULL AND [IdempotencyKey] IS NOT NULL AND [JobKind] = 0",
+            _ =>
+                "IdempotencyScope IS NOT NULL AND IdempotencyKey IS NOT NULL AND JobKind = 0",
+        };
+
+        _ = modelBuilder.Entity<PrintJob>()
+            .HasIndex(j => new { j.IdempotencyScope, j.IdempotencyKey }, "IX_PrintJobs_Idempotency_Request")
+            .HasFilter(requestIdFilter)
+            .IsUnique();
 
         _ = modelBuilder.Entity<JobSchedule>()
             .HasIndex(schedule => schedule.RootPrintJobId)
@@ -1000,6 +1016,14 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             if (originalKind is not null)
             {
                 CheckImmutableField(entry, nameof(PrintJob.JobKind));
+            }
+
+            // A persisted request ID is the job's durable caller correlation; it never moves.
+            if (entry.OriginalValues[nameof(PrintJob.IdempotencyKey)] is not null)
+            {
+                CheckImmutableField(entry, nameof(PrintJob.IdempotencyScope));
+                CheckImmutableField(entry, nameof(PrintJob.IdempotencyKey));
+                CheckImmutableField(entry, nameof(PrintJob.IdempotencyRequestSha256));
             }
 
             // Only jobs that were ORIGINALLY calibration jobs carry the provenance constraint.

@@ -290,7 +290,8 @@ describe("ApiClient", () => {
           "/job-queue/job-1/dispatch",
           undefined,
           expect.objectContaining({
-            timeout: 0,
+            timeout: 10_000,
+            allowAuthReplay: false,
             headers: { "If-Match": '"reviewed-etag"' },
           })
         );
@@ -540,6 +541,8 @@ describe("ApiClient", () => {
           "/job-queue/job-1/dispatch-to",
           { printerId: "printer-1" },
           expect.objectContaining({
+            timeout: 10_000,
+            allowAuthReplay: false,
             headers: { "If-Match": '"job-v1"' },
             validateStatus: expect.any(Function),
           })

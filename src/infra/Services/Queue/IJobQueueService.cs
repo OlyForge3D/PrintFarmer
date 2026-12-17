@@ -45,6 +45,14 @@ public interface IJobQueueService
     /// <summary>Gets a print job by ID.</summary>
     Task<JobQueuePrintJobDto?> GetJobAsync(Guid id, CancellationToken ct);
 
+    /// <summary>
+    /// Gets the standard job this caller created with <paramref name="requestId"/> (the
+    /// <c>Idempotency-Key</c> sent on create), or <see langword="null"/>. Read-only: never
+    /// creates, replays, or dispatches anything.
+    /// </summary>
+    Task<JobQueuePrintJobDto?> GetJobByRequestIdAsync(Guid userId, string requestId, CancellationToken ct) =>
+        Task.FromResult<JobQueuePrintJobDto?>(null);
+
     /// <summary>Removes a job from the queue.</summary>
     /// <param name="id">Job identifier.</param>
     /// <param name="ct">Cancellation token.</param>

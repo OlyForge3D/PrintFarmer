@@ -88,7 +88,8 @@ public sealed class DatabaseMigrationTests
             "20261204220959_MoveLoadedSpoolToToolheads",
             "20261209211756_AddUserPageTourViews",
             "20261210060127_PersistCatalogUpdateKeptValues",
-            "20261216005150_PreserveAbortedPrintIdentity",
+            "20261216214201_AddPrintJobRequestIdIndex",
+            "20261216225150_PreserveAbortedPrintIdentity",
             "20261216234638_RetainAppliedAbortForBedClearance");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
@@ -1040,7 +1041,8 @@ public sealed class DatabaseMigrationTests
             "20261204220959_MoveLoadedSpoolToToolheads",
             "20261209211756_AddUserPageTourViews",
             "20261210060127_PersistCatalogUpdateKeptValues",
-            "20261216005150_PreserveAbortedPrintIdentity",
+            "20261216214201_AddPrintJobRequestIdIndex",
+            "20261216225150_PreserveAbortedPrintIdentity",
             "20261216234638_RetainAppliedAbortForBedClearance");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
@@ -1614,7 +1616,8 @@ public sealed class DatabaseMigrationTests
                 "20261204220953_MoveLoadedSpoolToToolheads",
                 "20261209211746_AddUserPageTourViews",
                 "20261210055837_PersistCatalogUpdateKeptValues",
-                "20261216005210_PreserveAbortedPrintIdentity",
+                "20261216214125_AddPrintJobRequestIdIndex",
+                "20261216225210_PreserveAbortedPrintIdentity",
                 "20261216234659_RetainAppliedAbortForBedClearance",
             ]
             :
@@ -1671,7 +1674,8 @@ public sealed class DatabaseMigrationTests
                 "20261204220956_MoveLoadedSpoolToToolheads",
                 "20261209211751_AddUserPageTourViews",
                 "20261210055855_PersistCatalogUpdateKeptValues",
-                "20261216005230_PreserveAbortedPrintIdentity",
+                "20261216214143_AddPrintJobRequestIdIndex",
+                "20261216225230_PreserveAbortedPrintIdentity",
                 "20261216234718_RetainAppliedAbortForBedClearance",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,

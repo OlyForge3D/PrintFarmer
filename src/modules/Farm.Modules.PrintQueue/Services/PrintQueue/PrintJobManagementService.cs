@@ -301,6 +301,7 @@ public class PrintJobManagementService(
                 status, filterModel, filterMaterial, deadlineStart, deadlineEnd, effectiveSortBy, limit, offset, effectiveQueuedFrom, effectiveQueuedTo, cancellationToken);
 
             Dictionary<Guid, string?> dispatchVersions = [];
+            Dictionary<Guid, (Guid? JobId, long Revision)> pendingBedClears = [];
             Dictionary<Guid, QueueDispatchAttempt> latestAttempts = [];
             if (_appDbContext is not null)
             {
@@ -310,17 +311,26 @@ public class PrintJobManagementService(
                     .Select(job => job.AssignedPrinterId!.Value)
                     .Distinct()
                     .ToArray();
-                Dictionary<Guid, long> dispatchRevisionValues =
-                    await _appDbContext.PrinterDispatchStates
+                DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+                var dispatchStates = await _appDbContext.PrinterDispatchStates
                     .AsNoTracking()
                     .Where(state => printerIds.Contains(state.PrinterId))
-                    .ToDictionaryAsync(
-                        state => state.PrinterId,
-                        state => state.Revision,
-                        cancellationToken);
-                dispatchVersions = dispatchRevisionValues.ToDictionary(
-                    pair => pair.Key,
-                    string? (pair) => RevisionETag.Encode(pair.Value));
+                    .Select(state => new
+                    {
+                        state.PrinterId,
+                        state.Revision,
+                        state.AcknowledgedJobRowVersion,
+                        PendingJobId = state.AcknowledgementExpiresAtUtc > now &&
+                            state.AcknowledgedQueueRevision == state.QueueRevision
+                                ? state.AcknowledgedJobId : null
+                    })
+                    .ToListAsync(cancellationToken);
+                dispatchVersions = dispatchStates.ToDictionary(
+                    state => state.PrinterId,
+                    string? (state) => RevisionETag.Encode(state.Revision));
+                pendingBedClears = dispatchStates.ToDictionary(
+                    state => state.PrinterId,
+                    state => (state.PendingJobId, RevisionETag.Decode(state.AcknowledgedJobRowVersion)));
                 List<QueueDispatchAttempt> attempts = await _appDbContext
                     .QueueDispatchAttempts
                     .AsNoTracking()
@@ -342,6 +352,10 @@ public class PrintJobManagementService(
                         MapToQueuedPrintJobWithFileMeta(
                             job,
                             dispatchVersions);
+                    dto.HasPendingBedClear = job.Status is PrintJobStatus.Queued or PrintJobStatus.Assigned &&
+                        job.AssignedPrinterId is Guid assignedId &&
+                        job.Revision > 0 &&
+                        pendingBedClears.GetValueOrDefault(assignedId) == (job.Id, job.Revision);
                     if (latestAttempts.TryGetValue(
                             job.Id,
                             out QueueDispatchAttempt? attempt))

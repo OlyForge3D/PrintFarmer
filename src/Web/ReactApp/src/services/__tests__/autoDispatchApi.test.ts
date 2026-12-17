@@ -78,6 +78,8 @@ describe('autoDispatchApi', () => {
       '/auto-dispatch/printer-1/ready',
       undefined,
       expect.objectContaining({
+        timeout: 10_000,
+        allowAuthReplay: false,
         headers: { 'If-Match': '"dispatch-etag"' },
         validateStatus: expect.any(Function),
       })

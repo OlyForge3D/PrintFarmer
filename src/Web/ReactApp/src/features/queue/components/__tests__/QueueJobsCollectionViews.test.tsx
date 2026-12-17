@@ -113,7 +113,7 @@ describe("Queue view mode + collection renderers", () => {
   });
 
   it("shows dispatch feedback instead of the card glyph and disables pending actions", () => {
-    render(<QueueJobsCardView jobs={[createMockJob()]} dispatchingJobId="job-1"
+    render(<QueueJobsCardView jobs={[createMockJob()]} dispatchingJobIds={new Set(["job-1"])}
       isJobControlPending={(id, action) => id === "job-1" && action === "cancel"}
     />);
     const start = screen.getByRole("button", { name: /^Start print .*Starting\.\.\./ });

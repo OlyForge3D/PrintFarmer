@@ -206,6 +206,43 @@ square for Abort. Abort stops the current print attempt but keeps the job in
 the queue; the red circled-X Cancel removes it. These actions retain their
 text labels in List and Cards.
 
+### Checking a manual start
+
+The web app waits up to ten seconds **per action** for bed clearance, Start
+or Resolve. This limits the browser wait, not the upload. **Checking**
+followed by the printer name means the app is reading saved state. If the
+read fails, **Check again** only reads; it never repeats a command. A
+timeout alone doesn't mean a print started or failed. Abort and Cancel
+remain available for active jobs.
+
+On reload the queue uses the latest `job.dispatchResult` and the
+`hasPendingBedClear` hint on each queue entry. The hint is tied to the
+acknowledged job revision: a requeue after Abort or an intermediate copy
+does not inherit a pending start from the previous run. `GET /api/job-queue/{id}`
+checks the exact job, current command validity and latest dispatch attempt.
+An in-progress attempt stays pending. Only an unknown start requiring
+reconciliation offers **Resolve**. Check the printer in person before
+releasing it or marking a copy finished. If the saved row is still queued
+and no command is pending, starting it requires another explicit action
+against the reviewed revision.
+
+If **Release printer and cancel job** releases the printer but the cancel
+doesn't land, the dialog stays open on that exact job: the printer is
+released and the job is still queued and on hold. **Check again** only
+reads. **Cancel queued job** (requires `queue:cancel`) asks for confirmation,
+then sends one queue-only cancel against the reviewed revision and reads the
+job back. A stale or refused cancel is reported, not retried. Nothing is sent
+to the printer.
+
+**Queue & Start Now** on a G-code file sends a new request ID with its create
+call. If no reply arrives within ten seconds, the dialog never starts the job
+and stays locked against a second submission. It reads back only the job that
+request created, through `GET /api/job-queue/requests?requestId=`. A late
+reply is ignored. Finding the job shows it as queued; starting it is a
+separate click.
+
+### Reordering jobs
+
 The React active-queue dashboard offers Move up/Move down buttons and native
 pointer drag in table, list, and card views. Reordering is available only to
 users with `Queue.Write` while the dashboard shows the unfiltered priority

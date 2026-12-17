@@ -37,8 +37,21 @@ export interface PrintJobDto {
 }
 
 export const printJobQueueService = {
-  async enqueue(req: EnqueuePrintJobRequest): Promise<PrintJobDto> {
-    const response = await apiClient.post<PrintJobDto>('/job-queue', req);
+  /**
+   * `requestId` is sent as `Idempotency-Key`: the server keeps one job per caller and ID, and
+   * `apiClient.getQueueJobByRequestId` can read that job back if this reply is lost.
+   */
+  async enqueue(
+    req: EnqueuePrintJobRequest,
+    options?: { allowAuthReplay: false; requestId?: string }
+  ): Promise<PrintJobDto> {
+    if (!options) {
+      return (await apiClient.post<PrintJobDto>('/job-queue', req)).data;
+    }
+    const response = await apiClient.post<PrintJobDto>('/job-queue', req, {
+      allowAuthReplay: options.allowAuthReplay,
+      ...(options.requestId ? { headers: { 'Idempotency-Key': options.requestId } } : {}),
+    });
     return response.data;
   }
 };

@@ -1109,6 +1109,73 @@ public class JobQueueControllerTests
         Assert.IsType<NotFoundObjectResult>(actionResult.Result);
     }
 
+    public static TheoryData<Exception> SanitizedReadFailures() => new()
+    {
+        new Microsoft.Data.Sqlite.SqliteException("disk I/O error: /var/lib/farm.db", 10),
+        new Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException(
+            "retries exhausted",
+            new Microsoft.Data.Sqlite.SqliteException("disk I/O error: /var/lib/farm.db", 10)),
+    };
+
+    [Theory]
+    [MemberData(nameof(SanitizedReadFailures))]
+    public async Task GetJobAsync_StorageFailure_ReturnsSanitizedProblem(Exception failure)
+    {
+        Guid jobId = Guid.NewGuid();
+        _queueServiceMock
+            .Setup(s => s.GetJobAsync(jobId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+
+        ActionResult<JobQueuePrintJobDto> result = await _controller.GetJobAsync(jobId);
+
+        AssertSanitizedReadProblem(result);
+    }
+
+    [Theory]
+    [MemberData(nameof(SanitizedReadFailures))]
+    public async Task GetJobByRequestIdAsync_StorageFailure_ReturnsSanitizedProblem(Exception failure)
+    {
+        _queueServiceMock
+            .Setup(s => s.GetJobByRequestIdAsync(It.IsAny<Guid>(), "request-1", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+
+        ActionResult<JobQueuePrintJobDto> result = await _controller.GetJobByRequestIdAsync("request-1");
+
+        AssertSanitizedReadProblem(result);
+    }
+
+    [Fact]
+    public async Task GetJobAsync_UnexpectedDefect_IsLeftToTheGlobalHandler()
+    {
+        Guid jobId = Guid.NewGuid();
+        _queueServiceMock
+            .Setup(s => s.GetJobAsync(jobId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new NotSupportedException("defect"));
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => _controller.GetJobAsync(jobId));
+    }
+
+    [Fact]
+    public async Task GetJobByRequestIdAsync_RetryExhaustedDefect_IsLeftToTheGlobalHandler()
+    {
+        _queueServiceMock
+            .Setup(s => s.GetJobByRequestIdAsync(It.IsAny<Guid>(), "request-1", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException(
+                "retries exhausted",
+                new NotSupportedException("defect")));
+
+        await Assert.ThrowsAsync<Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException>(
+            () => _controller.GetJobByRequestIdAsync("request-1"));
+    }
+
+    private static void AssertSanitizedReadProblem(ActionResult<JobQueuePrintJobDto> result)
+    {
+        ObjectResult problem = Assert.IsType<ObjectResult>(result.Result);
+        Assert.Equal(500, problem.StatusCode);
+        ProblemDetails details = Assert.IsType<ProblemDetails>(problem.Value);
+        Assert.Equal("An error occurred while retrieving the job", details.Detail);
+    }
+
     [Fact]
     public async Task GetJobAsync_InaccessibleResource_ReturnsHiddenNotFound()
     {

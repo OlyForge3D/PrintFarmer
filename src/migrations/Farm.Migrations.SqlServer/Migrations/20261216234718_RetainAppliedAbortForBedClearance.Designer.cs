@@ -5528,10 +5528,13 @@ namespace Farm.Migrations.SqlServer.Migrations
                         .HasDatabaseName("IX_PrintJobs_ExternalJobId_SourcePrinterId")
                         .HasFilter("[ExternalJobId] IS NOT NULL AND [SourcePrinterId] IS NOT NULL");
 
-                    b.HasIndex("IdempotencyScope", "IdempotencyKey")
+                    b.HasIndex(new[] { "IdempotencyScope", "IdempotencyKey" }, "IX_PrintJobs_Idempotency_Calibration")
                         .IsUnique()
-                        .HasDatabaseName("IX_PrintJobs_Idempotency_Calibration")
                         .HasFilter("[IdempotencyScope] IS NOT NULL AND [IdempotencyKey] IS NOT NULL AND [JobKind] = 1");
+
+                    b.HasIndex(new[] { "IdempotencyScope", "IdempotencyKey" }, "IX_PrintJobs_Idempotency_Request")
+                        .IsUnique()
+                        .HasFilter("[IdempotencyScope] IS NOT NULL AND [IdempotencyKey] IS NOT NULL AND [JobKind] = 0");
 
                     b.ToTable("PrintJobs", t =>
                         {

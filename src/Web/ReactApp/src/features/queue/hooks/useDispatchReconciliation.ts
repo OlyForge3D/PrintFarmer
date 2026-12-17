@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '@/services/api';
+import { manualStartDeadline } from '@/services/api/manualStart';
 import type {
   AutoDispatchEffectiveState,
   DispatchReconciliationRequiredError,
@@ -23,7 +24,8 @@ export function useDispatchReconciliation(
   const baseKey = dispatchReconciliationQueryKey(printerId ?? '');
   return useQuery({
     queryKey: freshnessKey === undefined ? baseKey : [...baseKey, freshnessKey ?? ''],
-    queryFn: () => apiClient.getDispatchReconciliation(printerId!),
+    queryFn: () => manualStartDeadline()(() => apiClient.getDispatchReconciliation(printerId!)),
+    networkMode: 'always',
     enabled: enabled && !!printerId && freshnessKey !== null,
     staleTime: RECONCILIATION_STALE_TIME_MS,
     retry: false,

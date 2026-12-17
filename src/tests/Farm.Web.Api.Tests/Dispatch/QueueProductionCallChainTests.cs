@@ -2495,7 +2495,16 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             DateTime? appliedAbort = await upgrade.JobStateHistories.Where(h => h.AbortedPrinterId == printerId)
                 .MaxAsync(h => (DateTime?)h.TransitionedAtUtc);
             IMigrator migrator = upgrade.GetService<IMigrator>();
-            await migrator.MigrateAsync("20261210060127_PersistCatalogUpdateKeptValues");
+            await migrator.MigrateAsync(order == "upgrade-applied"
+                ? "20261216214201_AddPrintJobRequestIdIndex"
+                : "20261210060127_PersistCatalogUpdateKeptValues");
+            if (order == "upgrade-applied")
+            {
+                (await upgrade.Database.GetPendingMigrationsAsync()).Should().Equal(
+                    "20261216225150_PreserveAbortedPrintIdentity",
+                    "20261216234638_RetainAppliedAbortForBedClearance");
+            }
+
             if (order is "upgrade-applied" or "upgrade-epoch")
             {
                 // The previous version retained this unique key on a requeued external job.
@@ -2506,6 +2515,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             await upgrade.Database.ExecuteSqlInterpolatedAsync(
                 $"UPDATE PrinterDispatchStates SET BedPreConfirmed = 1, AutoDispatchState = {(int)gate} WHERE PrinterId = {printerId}");
             await migrator.MigrateAsync();
+            (await upgrade.Database.SqlQueryRaw<string>("""
+                SELECT name AS Value FROM pragma_index_list('PrintJobs')
+                WHERE name LIKE 'IX_PrintJobs_Idempotency_%' AND "unique" = 1 AND partial = 1
+                """).ToListAsync()).Should().BeEquivalentTo(
+                    "IX_PrintJobs_Idempotency_Calibration", "IX_PrintJobs_Idempotency_Request");
             PrinterDispatchState upgraded = await upgrade.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == printerId);
             upgraded.LastBedClearInvalidationAtUtc.Should().Be(appliedAbort);
             upgraded.BedPreConfirmed.Should().Be(!appliedAbort.HasValue);
@@ -10085,6 +10099,46 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         db.ChangeTracker.Clear();
         await AssertNeedsFreshClearanceAsync(db, fixture, reader);
         sender.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_RequeuedJob_NoLongerProjectsPendingBedClear(bool abort)
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: true, copies: 2);
+        Guid id = fixture.PrinterId;
+        PrintJobManagementService manager = CreateManagementService(db);
+        (await manager.GetAllQueuedJobsAsync()).Single().HasPendingBedClear.Should().BeTrue();
+
+        // A manual start can win before the pending exact-job command is consumed.
+        DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(id));
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, id, "operator-1", "Manual", null, null, null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        (await claims.RecordBackendAcceptedAsync(claim.Attempt!.Id, "first-copy", "model.gcode")).Should().BeTrue();
+        db.ChangeTracker.Clear();
+        if (abort)
+        {
+            var printers = new Mock<IPrintersService>(MockBehavior.Strict);
+            printers.Setup(p => p.ExecuteControlAsync(id, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(BackendControlOutcome.Accepted());
+            JobQueueController controller = CreateJobQueueController(
+                manager, Mock.Of<IBedClearAcknowledgementService>(), db,
+                controls: CreateOperatorControls(id, printers.Object, TimeProvider.System));
+            (await controller.AbortPrintAsync(fixture.JobId)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+        }
+        else
+        {
+            (await CreateCompletionService(db).MarkCurrentJobAsCompletedAsync(id, "finished",
+                new PrinterTerminalObservation("model.gcode", claim.Attempt.Id))).Should().BeTrue();
+        }
+
+        await using AppDbContext saved = CreateContext();
+        (await saved.PrintJobs.SingleAsync()).Status.Should().Be(PrintJobStatus.Queued);
+        (await CreateManagementService(saved).GetAllQueuedJobsAsync()).Single().HasPendingBedClear.Should().BeFalse();
     }
 
     [Theory]
