@@ -47,12 +47,17 @@ function renderButton(props: HarnessProps = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  render(
+  const ui = (next: HarnessProps) => (
     <QueryClientProvider client={client}>
-      <Harness {...props} />
+      <Harness {...next} />
     </QueryClientProvider>
   );
+  const view = render(ui(props));
+  return { client, rerender: (next: HarnessProps) => view.rerender(ui(next)) };
 }
+
+const banner = () => screen.queryByRole('region', { name: 'Bed clear check' });
+const toolbar = () => screen.getByRole('toolbar', { name: 'Printer actions' });
 
 const unconfirmed = {
   printerId: 'printer-1',
@@ -181,5 +186,60 @@ describe('MarkBedClearButton', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps one mark and a disabled icon when the printer drops out mid-check', async () => {
+    const { rerender } = renderButton();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear for Core One' }));
+    vi.useFakeTimers();
+    try {
+      api.markPrinterBedClear.mockReturnValueOnce(new Promise<never>(() => {}));
+      api.getPrinterBedClear.mockReturnValue(new Promise<never>(() => {}));
+      fireEvent.click(screen.getByRole('button', { name: 'Mark bed clear' }));
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      // Before any check exists, the in-flight mark already disables the icon.
+      expect(banner()).toBeNull();
+      expect(screen.getByRole('button', { name: 'Mark bed clear for Core One', hidden: true })).toBeDisabled();
+
+      await act(() => vi.advanceTimersByTimeAsync(9_000));
+      expect(within(banner()!).getByRole('status')).toHaveTextContent('Checking Core One…');
+
+      rerender({ isOnline: false });
+      expect(banner()).toBeNull();
+      expect(within(toolbar()).queryByRole('button')).toBeNull();
+
+      rerender({ isOnline: true });
+      await act(async () => {});
+      expect(within(toolbar()).getByRole('button', { name: 'Mark bed clear for Core One' })).toBeDisabled();
+      expect(within(banner()!).getByRole('status')).toHaveTextContent('Checking Core One…');
+      // Focus left with the card's controls, so the returning banner recovers it.
+      expect(banner()).toContainElement(document.activeElement as HTMLElement);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(api.markPrinterBedClear).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops an unconfirmed banner once a later read reports the bed clear', async () => {
+    const { client } = renderButton();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear for Core One' }));
+    vi.useFakeTimers();
+    try {
+      api.markPrinterBedClear.mockReturnValueOnce(new Promise<never>(() => {}));
+      api.getPrinterBedClear.mockReturnValueOnce(new Promise<never>(() => {}));
+      fireEvent.click(screen.getByRole('button', { name: 'Mark bed clear' }));
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(within(banner()!).getByRole('alert')).toHaveTextContent('Can’t confirm Core One.');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    api.getPrinterBedClear.mockResolvedValueOnce({ ...unconfirmed, confirmed: true });
+    await act(() => client.refetchQueries());
+
+    await waitFor(() => expect(banner()).toBeNull());
+    expect(within(toolbar()).getByRole('button', { name: 'Bed marked clear for Core One' })).toBeDisabled();
+    expect(api.markPrinterBedClear).toHaveBeenCalledTimes(1);
   });
 });

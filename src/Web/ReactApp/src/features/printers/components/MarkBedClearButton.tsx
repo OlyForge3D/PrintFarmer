@@ -72,7 +72,9 @@ function CheckBanner({ control, check, isConfirmOpen }: {
   const banner = useRef<HTMLDivElement>(null);
   const holder = control.focusHolder;
   // The confirmation dialog closes after the check starts and its trigger is disabled,
-  // so move focus here rather than leaving it on the page body.
+  // so move focus here rather than leaving it on the page body. The same applies when the
+  // banner returns after the card's controls dropped out (e.g. the printer briefly went
+  // offline); it never takes focus from a live control.
   useEffect(() => {
     if (!isConfirmOpen && focusLost()) {
       banner.current?.querySelector<HTMLElement>('[tabindex="-1"]')?.focus({ preventScroll: true });

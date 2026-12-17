@@ -34,12 +34,14 @@ export function useMarkBedClearControl(printerId: string, printerName: string, i
     !requiresBedClearConfirmation(autoDispatchStatus, state);
 
   const { data: bedClear } = usePrinterBedClear(printerId, isEligible);
+  const isConfirmed = bedClear?.confirmed ?? false;
 
   return {
     printerName,
     isEligible,
-    isConfirmed: bedClear?.confirmed ?? false,
-    check: isEligible ? markBedClear.checks?.[printerId] : undefined,
+    isConfirmed,
+    // The mark can only start while unconfirmed, so a confirmed read since then settles it.
+    check: isEligible && !isConfirmed ? markBedClear.checks?.[printerId] : undefined,
     isPending: markBedClear.isPending,
     isConfirmOpen,
     setIsConfirmOpen,
