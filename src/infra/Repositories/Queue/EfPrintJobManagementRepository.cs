@@ -402,6 +402,11 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
         Func<IReadOnlyCollection<Guid>, CancellationToken, Task<IReadOnlySet<Guid>>>? filterVisibleJobIds = null,
         CancellationToken ct = default)
     {
+        // Keep visibility, counts, and page rows consistent if a job's scope changes during the read.
+        await using ProviderSafeSerializableTransactionScope? transaction = filterVisibleJobIds is null
+            ? null
+            : await ProviderSafeSerializableTransaction.BeginAsync(_context, ct);
+
         IQueryable<PrintJob> query = _context.PrintJobs
             .AsNoTracking()
             .Include(pj => pj.GcodeFile)
@@ -505,6 +510,7 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             _ => query.OrderByDescending(pj => pj.ActualEndTime ?? pj.QueuedAt)
         };
 
+        List<PrintJob> jobs;
         if (mode is "filament" or "filament_desc" or "cost" or "cost_desc")
         {
             // Match the table's toolhead-first totals and actual/estimate fallback before paging.
@@ -528,12 +534,18 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
                 "cost" => values.OrderBy(value => value.Cost <= 0).ThenBy(value => value.Cost),
                 _ => values.OrderBy(value => value.Cost <= 0).ThenByDescending(value => value.Cost)
             };
-            List<PrintJob> sortedJobs = await sortedValues.ThenBy(value => value.Job.Id)
+            jobs = await sortedValues.ThenBy(value => value.Job.Id)
                 .Skip(offset).Take(limit).Select(value => value.Job).ToListAsync(ct);
-            return (sortedJobs, totalCount, completedCount, failedCount, cancelledCount, totalPrintTimeSeconds);
+        }
+        else
+        {
+            jobs = await ordered.ThenBy(pj => pj.Id).Skip(offset).Take(limit).ToListAsync(ct);
         }
 
-        List<PrintJob> jobs = await ordered.ThenBy(pj => pj.Id).Skip(offset).Take(limit).ToListAsync(ct);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(ct);
+        }
 
         return (jobs, totalCount, completedCount, failedCount, cancelledCount, totalPrintTimeSeconds);
     }
