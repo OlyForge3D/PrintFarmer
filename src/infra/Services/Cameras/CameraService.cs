@@ -890,16 +890,17 @@ public class CameraService : ICameraService
         // New links placed before a kept link lead it. With nothing kept, they only replace a leader the caller removed.
         bool anchored = retained.Count > 0
             || (visible.Count > 0 && shown.Contains(visible[0]) && !submitted.Contains(visible[0]));
-        int nextSlot = movedFirst ? 1 : anchored ? submitted.TakeWhile(p => !retained.Contains(p)).Count() : 0;
+
+        // Links someone else added while the caller edited keep their current place even if the caller also
+        // submitted them, so the caller's other additions can't take their lead without an explicit choice.
+        HashSet<Guid> concurrentlyLinked = [.. requested.Where(p => p != leader && visible.Contains(p) && !shown.Contains(p))];
+        int nextSlot = movedFirst ? 1
+            : anchored ? submitted.TakeWhile(p => !retained.Contains(p)).Count(p => !concurrentlyLinked.Contains(p))
+            : 0;
         int leadingSlot = nextSlot;
 
         List<Guid> surviving = visible.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
-
-        // With nothing to anchor them, links someone else added while the caller edited keep their current
-        // place even if the caller also submitted them, so the caller's other additions can't take their lead.
-        List<Guid> order = anchored
-            ? [.. requested]
-            : [.. requested.Where(p => p == leader || !visible.Contains(p) || shown.Contains(p))];
+        List<Guid> order = [.. requested.Where(p => !concurrentlyLinked.Contains(p))];
         if (!reordered)
         {
             var ordered = new Queue<Guid>(surviving.Where(p => retained.Contains(p) && p != leader));

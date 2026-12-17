@@ -1143,6 +1143,57 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         (await RanksAsync(other.Id)).Should().BeEquivalentTo(otherRanksBefore);
     }
 
+    [Theory]
+    [InlineData("ahead")]
+    [InlineData("aheadExplicit")]
+    [InlineData("behind")]
+    [InlineData("leadingAddition")]
+    public async Task UpdateAsync_ResubmittedConcurrentLink_KeepsItsPlaceAndFallbackUnlessChosen(string edit)
+    {
+        Printer x = await AddPrinterAsync("prusa");
+        Printer a = await AddPrinterAsync("bambu");
+        Printer b = await AddPrinterAsync("voron");
+        Camera primary = await AddCameraAsync(RtspUrl, x);
+        primary.IsEnabled = false;
+        Camera peer = await AddCameraAsync(RtspUrl);
+        peer.SnapshotUrl = "http://peer.example/snapshot.jpg";
+        peer.LinkToPrinter(x.Id, isPrimary: false, sortOrder: 1);
+        Camera camera = await AddCameraAsync(RtspUrl);
+        camera.LinkToPrinter(x.Id, isPrimary: false, sortOrder: 2);
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        camera.LinkToPrinter(a.Id, isPrimary: false, sortOrder: edit == "behind" ? 4 : 0);
+        await _db.SaveChangesAsync();
+        Dictionary<Guid, int> ranksBefore = await RanksAsync(camera.Id);
+
+        // The editor sends the printer it opened with first, then checked printers in check order.
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            OriginalPrinterIds = [x.Id],
+            PrinterIds = edit == "leadingAddition" ? [b.Id, x.Id, a.Id] : [x.Id, b.Id, a.Id],
+            RepresentativePrinterId = edit == "aheadExplicit" ? b.Id : null,
+        }, CancellationToken.None);
+
+        Guid[] expected = edit switch
+        {
+            "behind" => [x.Id, a.Id, b.Id],
+            "aheadExplicit" or "leadingAddition" => [b.Id, a.Id, x.Id],
+            _ => [a.Id, x.Id, b.Id],
+        };
+        Dictionary<Guid, int> ranksAfter = await RanksAsync(camera.Id);
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        saved!.PrinterId.Should().Be(expected[0]);
+        saved.PrinterIds.Should().Equal(expected);
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(expected);
+        ranksAfter[a.Id].Should().Be(ranksBefore[a.Id]);
+        ranksAfter[x.Id].Should().Be(ranksBefore[x.Id]);
+        await using var reader = new AppDbContext(_options);
+        List<Camera> cameras = await new EfCameraRepository(reader).GetByPrinterIdAsync(x.Id, CancellationToken.None);
+        IReadOnlyList<Camera> ordered = PrinterCameraSelector.OrderCamerasForPrinter(cameras, x.Id);
+        ordered.Select(c => c.Id).Should().Equal(primary.Id, peer.Id, camera.Id);
+        ordered.First(c => c.IsEnabled).Id.Should().Be(peer.Id);
+    }
+
     [Fact]
     public async Task UpdateAsync_ExplicitReorderAfterConcurrentInsertion_RejectsOrderThatCannotFitHiddenLink()
     {
