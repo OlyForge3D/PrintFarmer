@@ -443,6 +443,14 @@ Acceptance is monotonic: notification, analytics, or other post-accept failures
 cannot turn an accepted physical print into `Unknown`. Persisted and client
 failure details are typed and redacted.
 
+PrusaLink starts use the backend **Command timeout** to find writable storage.
+Only an unsupported storage endpoint (HTTP 404 or 405) permits the legacy USB
+fallback. Discovery timeout or cancellation never starts a transfer. Once
+discovery succeeds, an upload-and-start uses the **File upload timeout** for
+the whole PUT, including its response. Starting an existing file instead uses
+the **Print control timeout**. A lost acknowledgement after a possible start
+means `Unknown`, not permission to retry.
+
 Each reconciliation attempt shares one `BackendTimeouts:StatusPollTimeoutSeconds`
 budget (default 10 seconds) across status, history detail and all history pages.
 A timeout is inconclusive: the worker retains the claim, moves on to other
