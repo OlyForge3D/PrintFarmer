@@ -132,7 +132,8 @@ another base file.
 
 On install or reinstall, including `--dry-run`, the installer runs Compose
 `config` with the proposed `.env`, generated base and selected overrides
-before replacing files. A private staging directory exposes the proposed files
+before replacing files. A private, non-hidden staging directory lets Snap
+Docker read the project under the home directory. It exposes the proposed files
 under their final names, so both interpolation and service `env_file: .env`
 use the new environment. Other entries in the installation directory are
 linked into staging. Use relative paths within the project for these inputs:
@@ -201,6 +202,9 @@ on a connected host. Transfer the refreshed bundle, then run
 load it and continue deployment. `--prepare-offline` builds the upgraded Ubuntu,
 Node and nginx bases from the configured `UBUNTU_TAG`, `NODE_TAG` and
 `NGINX_TAG` and records each base in the image's `printfarmer-base-image` label.
+The inventory uses the effective tags after `--env` overrides. For example,
+`--env ASPNET_TAG=10.0-bookworm-slim` builds and exports the Bookworm tag,
+not the default Noble tag. Set the same variables when running the publisher.
 A tag that already ends in `-upgraded`, as a generated `.env` records it, names
 the same base. This includes the SDK version selected by `global.json`:
 the Bash builders use the unsuffixed SDK source and the publisher looks for
@@ -240,7 +244,9 @@ Consumers use the checked image, not a tag that could move afterwards:
 - The registry `--build-missing` preflight, used by
   `deploy-docker.sh --use-registry`, `pfdev deploy` and `pfdev redeploy`, and
   `runtime_preflight.ps1`, pins upgraded tags in Compose build arguments the
-  same way. It builds rejected ones from the standard base. The builds that
+  same way. It checks all missing frontend images for Alpine nginx before
+  building or pulling any service. A cached frontend needs no rebuild.
+  It builds rejected bases from the standard tag. The builds that
   `pfdev build` and `pfdev redeploy` run before it use Compose's own tags and
   are not checked.
 - The export saves each verified base together with its pinned tag. It keeps
@@ -254,6 +260,13 @@ Consumers use the checked image, not a tag that could move afterwards:
   contain an image. Missing image descriptors, unreadable configurations or
   a conflicting source label on any platform reject the bundle. Loading
   removes the pinned tag again.
+- Prepare the bundle on a Docker daemon with the **same native architecture
+  as the receiving builder**. `--platform` selects the deployment target,
+  not the builder. Preparation builds and pulls Node for the native builder,
+  Ubuntu for amd64 and nginx for the deployment target. Export checks the
+  actual archives for these platforms. An incompatible upgraded archive
+  falls back to the standard tag; an incompatible or missing fallback
+  leaves the bundle incomplete.
 - `--prepare-offline` requires a fresh archive for every configured base
   (upgraded or standard), the BuildKit frontend and the attested OrcaSlicer
   binaries. The separate AppImage download is optional. If preparation fails,

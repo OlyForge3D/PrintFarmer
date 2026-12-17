@@ -79,12 +79,27 @@ def preflight(compose, services, build_missing):
     if not set(services).issubset(candidates):
         raise MigrationError("requested service missing from resolved Compose configuration")
 
-    checked = set()
-    pins = {}
+    # A non-Alpine frontend can be used from cache but never built. Check
+    # every such dependency before mutating the cache for an earlier service.
+    cache_only = {}
     for name, service in candidates.items():
         image = service.get("image")
         if not image or image.startswith("-"):
             raise MigrationError("no explicit candidate image for %s" % name)
+        build = service.get("build") or {}
+        if build_missing and build.get("target") == "frontend-runtime":
+            tag = (build.get("args") or {}).get("NGINX_TAG") or "alpine"
+            if not nginx_supported(tag):
+                cache_only[name] = ("NGINX_TAG=%s is not an Alpine nginx image. The frontend runtime installs "
+                                    "packages with apk; use a tag such as alpine or 1.27-alpine." % tag)
+                code, identity = runner.run(["docker", "image", "inspect", "--format", "{{.Id}}", image], check=False)
+                if code or not DIGEST_RE.fullmatch(identity.strip()):
+                    raise MigrationError(cache_only[name])
+
+    checked = set()
+    pins = {}
+    for name, service in candidates.items():
+        image = service["image"]
         platform = service.get("platform")
         build = service.get("build") or {}
         target = build.get("target")
@@ -94,11 +109,9 @@ def preflight(compose, services, build_missing):
             if build:
                 if not build_missing:
                     raise MigrationError("expected local image %s for %s after build" % (image, name))
+                if name in cache_only:
+                    raise MigrationError(cache_only[name])
                 build_args = build.get("args") or {}
-                nginx_tag = build_args.get("NGINX_TAG") or "alpine"
-                if target == "frontend-runtime" and not nginx_supported(nginx_tag):
-                    raise MigrationError("NGINX_TAG=%s is not an Alpine nginx image. The frontend runtime installs "
-                                         "packages with apk; use a tag such as alpine or 1.27-alpine." % nginx_tag)
                 aspnet_tag = build_args.get("ASPNET_TAG") or ""
                 if aspnet_tag.endswith("-upgraded") and target != "frontend-runtime":
                     verify_dotnet_image(runner, "mcr.microsoft.com/dotnet/aspnet:" + aspnet_tag, platform)

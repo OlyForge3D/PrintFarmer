@@ -112,6 +112,10 @@ _tag_remove() {
 }
 
 case "${1:-}" in
+    info)
+        [[ "${2:-}" == --format && "${3:-}" == '{{.OSType}}/{{.Architecture}}' ]] || exit 2
+        echo linux/x86_64
+        ;;
     run)
         [[ "${!#}" == --list-runtimes ]] || exit 2
         printf 'Microsoft.NETCore.App 10.0.16 [/shared]\nMicrosoft.AspNetCore.App %s [/shared]\n' "${MOCK_ASPNET_VERSION:-10.0.16}"

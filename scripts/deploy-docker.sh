@@ -62,9 +62,6 @@ if [[ -f "$VERSIONS_FILE" ]]; then
     export SDK_TAG ASPNET_TAG NODE_TAG NGINX_TAG UBUNTU_TAG ORCASLICER_VERSION ORCASLICER_SHA256 BUILD_VERBOSITY
 fi
 
-# Runtime display version is independent of the exact compiler SDK.
-DOTNET_MAJOR_VERSION="${ASPNET_TAG%%-*}"
-
 # Default flags
 DRY_RUN=false
 NON_INTERACTIVE=false
@@ -264,9 +261,6 @@ _init_image_arrays() {
     DOCKER_UPGRADED_IMAGES+=("$DOCKER_BUILDKIT_IMAGE")
 }
 
-# Initialize on script load
-_init_image_arrays
-
 # ============================================================================
 # OFFLINE DEPLOYMENT FUNCTIONS
 # ============================================================================
@@ -363,15 +357,33 @@ nginx_tag_supported() {
     return 1
 }
 
-# Checks the upgraded Ubuntu, Node and nginx bases inside a saved archive:
-# 0 when it holds none or only verified ones, 3 when one is not verifiably
-# built from its tag's base, and 1 when the archive cannot be read. With an
-# image and pinned tag, the archive must also hold that image as the pinned one.
+# Bundles assume the receiving Docker builder has the same native platform
+# as the preparing daemon. BUILDPLATFORM is independent of --platform.
+offline_base_platform() {
+    local platform
+    case "${1%%:*}" in
+        ubuntu) platform=linux/amd64 ;;
+        node)
+            platform=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null) || return 1
+            case "$platform" in
+                linux/x86_64) platform=linux/amd64 ;;
+                linux/aarch64) platform=linux/arm64 ;;
+            esac ;;
+        nginx) platform="${DOCKER_BUILD_PLATFORM:-}" ;;
+        *) printf '%s' "${DOCKER_BUILD_PLATFORM:-}"; return 0 ;;
+    esac
+    [[ "$platform" == linux/amd64 || "$platform" == linux/arm64 ]] || return 1
+    printf '%s' "$platform"
+}
+
+# Load checks all upgraded labels. Export also checks the saved stage
+# platform and, for upgraded images, that both names still refer to one image.
 check_upgraded_base_archive() {
-    local python_cmd
+    local python_cmd platform
     python_cmd=$(resolve_python_cmd) || return 1
-    if [ "$#" -eq 3 ]; then
-        "$python_cmd" "$SCRIPT_DIR/registry/upgraded_bases.py" check "$1" --expect "$2" "$3"
+    if [ "$#" -ge 2 ]; then
+        platform=$(offline_base_platform "$2") || { echo "cannot determine the consuming stage platform"; return 1; }
+        "$python_cmd" "$SCRIPT_DIR/registry/upgraded_bases.py" check "$1" --export "$2" "$platform" "${3:-}"
     else
         "$python_cmd" "$SCRIPT_DIR/registry/upgraded_bases.py" check "$1"
     fi
@@ -1761,7 +1773,17 @@ pull_base_images() {
             print_info "Pulling $image..."
         fi
 
-        if docker pull "$image" 2>&1; then
+        local pull_cmd=(docker pull) platform
+        case "$image" in
+            ubuntu:*|node:*|nginx:*)
+                if ! platform=$(offline_base_platform "$image"); then
+                    print_warning "Cannot determine the consuming stage platform for $image"
+                    fail_count=$((fail_count + 1))
+                    continue
+                fi
+                pull_cmd+=(--platform "$platform") ;;
+        esac
+        if "${pull_cmd[@]}" "$image" 2>&1; then
             print_success "✓ $image"
             ((success_count++))
         else
@@ -1788,7 +1810,7 @@ pull_base_images() {
 # Filenames include platform information (e.g., image-name-linux-amd64.tar)
 save_images_to_tar() {
     local target_dir="${1:-.}"
-    local mode="${2:-partial}" incomplete=false
+    local mode="${2:-partial}" incomplete=false archive_problem
     local manifest_path="$target_dir/manifest.txt"
 
     print_header "💾 Exporting Images to TAR Files"
@@ -1867,7 +1889,7 @@ save_images_to_tar() {
             unpin_base_build_tags
         fi
         if [[ "$save_rc" -eq 0 && -f "$tar_file" && -s "$tar_file" ]]; then
-            local archive_rc=0 archive_problem=""
+            local archive_rc=0
             if [ -n "$pinned_image" ]; then
                 archive_problem=$(check_upgraded_base_archive "$tar_file" "$image" "$pinned_image") || archive_rc=$?
             fi
@@ -1922,6 +1944,15 @@ save_images_to_tar() {
 
         print_info "Exporting $base_image to $tar_file..."
         if docker save -o "$tar_file" "$base_image" > /dev/null 2>&1 && [[ -f "$tar_file" && -s "$tar_file" ]]; then
+            case "$base_image" in
+                ubuntu:*|node:*|nginx:*)
+                    if ! archive_problem=$(check_upgraded_base_archive "$tar_file" "$base_image"); then
+                        print_warning "  Skipping $base_image: ${archive_problem:-the exported archive cannot be checked}."
+                        remove_export_archive "$tar_file" || return 1
+                        incomplete=true
+                        continue
+                    fi ;;
+            esac
             local file_size
             file_size=$(stat -f%z "$tar_file" 2>/dev/null || stat -c%s "$tar_file" 2>/dev/null)
             local file_size_mb=$((file_size / 1048576))
@@ -2281,9 +2312,14 @@ build_base_images() {
             Dockerfile.base-nginx) build_cmd+=(--build-arg "NGINX_TAG=$base_tag") ;;
         esac
 
-        # Add platform flag if DOCKER_BUILD_PLATFORM is set (e.g., on macOS Apple Silicon)
-        if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
-            build_cmd+=(--platform "${DOCKER_BUILD_PLATFORM}")
+        local platform
+        if ! platform=$(offline_base_platform "$base_image"); then
+            print_warning "Cannot determine the consuming stage platform for $base_image"
+            failed=$((failed + 1))
+            continue
+        fi
+        if [ -n "$platform" ]; then
+            build_cmd+=(--platform "$platform")
         fi
 
         build_cmd+=(.)
@@ -8995,6 +9031,10 @@ while [ $# -gt 0 ]; do
 done
 
 set -- "${_ARGS_KEEP[@]:-}"
+
+# Build, pull and export must see the same tags, including both --env forms.
+DOTNET_MAJOR_VERSION="${ASPNET_TAG%%-*}"
+_init_image_arrays
 
 # Apply --native-arch override after argument parsing
 # This overrides the macOS Apple Silicon amd64 default

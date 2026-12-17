@@ -11,6 +11,9 @@ Usage:
       --expect also requires one saved image to carry both names, proving that
       IMAGE was saved as the checked image tagged PINNED. An OCI index.json
       must also give both names the same top-level target.
+  upgraded_bases.py check ARCHIVE --export IMAGE PLATFORM PINNED
+      also requires IMAGE to include PLATFORM in the saved archive.
+      Pass an empty PINNED for a standard fallback without a temporary tag.
   upgraded_bases.py pinned ARCHIVE
       prints the temporary pinned tags held by the archive: <repo>:upgraded-pinned-<id>,
       or <repo>:<source>-upgraded-pinned-<id> from earlier exports.
@@ -104,7 +107,11 @@ def _buildkit_attestation(child):
             and child.get("mediaType") == "application/vnd.oci.image.manifest.v1+json")
 
 
-def _oci_configs(archive, targets):
+def _platform(config):
+    return "%s/%s" % (config.get("os"), config.get("architecture"))
+
+
+def _oci_configs(archive, targets, selected=None):
     """Follow nested platform indexes, not just docker save's host manifest."""
     pending = set(targets)
     seen = set()
@@ -123,7 +130,10 @@ def _oci_configs(archive, targets):
             children = document["manifests"]
             if not isinstance(children, list):
                 raise ValueError("invalid OCI index")
-            images = {child["digest"] for child in children if not _buildkit_attestation(child)}
+            # A standard pull can retain the upstream index without downloading
+            # other architectures. Upgraded labels still require every child.
+            images = {child["digest"] for child in children if not _buildkit_attestation(child)
+                      and (not selected or not child.get("platform") or _platform(child["platform"]) == selected)}
             if not images:
                 raise ValueError("OCI index has no image")
             pending.update(images - seen)
@@ -137,10 +147,12 @@ def _base_problem(name, config):
     return None
 
 
-def archive_problem(path, expect=None):
+def archive_problem(path, expect=None, export=None):
     """Return None when the archive holds only verified upgraded bases, otherwise the reason."""
     if expect is not None:
         expect = tuple(_normalize(name) for name in expect)
+    export_name, platform = (_normalize(export[0]), export[1]) if export else (None, None)
+
     with tarfile.open(path) as archive:
         manifest = _read_json(archive, "manifest.json")
         if not isinstance(manifest, list):
@@ -168,17 +180,30 @@ def archive_problem(path, expect=None):
 
             if upgraded(targets) != upgraded(name for names in entries for name in names):
                 return "OCI and Docker upgraded image names disagree"
-            for name in upgraded(targets):
+            checked_names = upgraded(targets)
+            if export_name:
+                if export_name not in targets:
+                    return "%s is not in the OCI index" % export_name
+                checked_names.add(export_name)
+            for name in checked_names:
                 pin = PIN_TAG_RE.fullmatch(name)
                 if pin:
                     if not any(base.startswith(pin.group(1) + ":") and BASE_TAG_RE.fullmatch(base)
                                and targets[base] == targets[name] for base in targets):
                         return "%s is a temporary tag without its upgraded base" % name
                     continue
-                for config in _oci_configs(archive, targets[name]):
-                    problem = _base_problem(name, config)
-                    if problem:
-                        return problem
+                compatible = False
+                is_base = BASE_TAG_RE.fullmatch(name)
+                for config in _oci_configs(archive, targets[name], None if is_base else platform):
+                    if is_base:
+                        problem = _base_problem(name, config)
+                        if problem:
+                            return problem
+                    if name == export_name and _platform(config) == platform:
+                        compatible = True
+                if name == export_name and not compatible:
+                    return "%s lacks %s in the OCI index" % (name, platform)
+        compatible = False
         for entry, names in zip(manifest, entries):
             bases = [(name, BASE_TAG_RE.fullmatch(name)) for name in names]
             bases = [(name, match) for name, match in bases if match]
@@ -188,13 +213,17 @@ def archive_problem(path, expect=None):
                 pin = PIN_TAG_RE.match(name)
                 if pin and not any(match.group(1) == pin.group(1) for _, match in bases):
                     return "%s is a temporary tag without its upgraded base" % name
-            if not bases:
+            if not bases and export_name not in names:
                 continue
             config = _read_json(archive, entry["Config"])
+            if export_name in names and _platform(config) == platform:
+                compatible = True
             for name, _ in bases:
                 problem = _base_problem(name, config)
                 if problem:
                     return problem
+        if export_name and not compatible:
+            return "%s lacks %s in the Docker manifest" % (export_name, platform)
     return None
 
 
@@ -308,8 +337,15 @@ def main(argv):
             for tag in pinned_archive_tags(argv[1]):
                 print(tag)
             return 0
-        if len(argv) in (2, 5) and command == "check" and (len(argv) == 2 or argv[2] == "--expect"):
-            problem = archive_problem(argv[1], tuple(argv[3:5]) if len(argv) == 5 else None)
+        if command == "check" and len(argv) >= 2:
+            if len(argv) == 6 and argv[2] == "--export":
+                expect = (argv[3], argv[5]) if argv[5] else None
+                problem = archive_problem(argv[1], expect, (argv[3], argv[4]))
+            elif len(argv) == 2 or (len(argv) == 5 and argv[2] == "--expect"):
+                problem = archive_problem(argv[1], argv[3:5] or None)
+            else:
+                print(__doc__, file=sys.stderr)
+                return 2
             if problem:
                 print(problem)
                 return 3

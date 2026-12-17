@@ -2069,6 +2069,7 @@ case "${1:-}" in
             # stop the start path before pull.
             if [[ -n "${FAIL_DEFAULT_CONFIG:-}" && "$#" == 2 ]]; then exit 1; fi
             if [[ "${2:-}" == --env-file ]]; then
+                if [[ -n "${SNAP_HOME:-}" && "$5" == "$SNAP_HOME"/.* ]]; then exit 1; fi
                 [[ -f "$3" && -f "$5" ]] || exit 1
                 if [[ "${LATE_COMPOSE_DIR:-}" == 1 ]]; then mkdir docker-compose.yml; fi
                 grep -q '^WebAuthn__Origin=' "$3" || exit 1
@@ -3448,10 +3449,12 @@ EOF
     cat > "$mock_bin/write-archive.py" <<'EOF'
 import io
 import json
+import os
 import sys
 import tarfile
 
 out, label, mode, names = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+arch = json.loads(os.environ.get("SAVED_ARCHES", "{}")).get(names[0], "amd64")
 entries = [(names[1:], label), (names[:1], mode[6:])] if mode.startswith("moved:") else [(names, label)]
 with tarfile.open(out, "w") as archive:
     def add(name, data):
@@ -3462,7 +3465,7 @@ with tarfile.open(out, "w") as archive:
     for index, (tags, value) in enumerate(entries):
         config = "blobs/sha256/%064d" % index
         labels = {"printfarmer-base-image": value} if value else None
-        add(config, json.dumps({"config": {"Labels": labels}}).encode())
+        add(config, json.dumps({"os": "linux", "architecture": arch, "config": {"Labels": labels}}).encode())
         manifest.append({"Config": config, "RepoTags": tags, "Layers": []})
     add("manifest.json", json.dumps(manifest).encode())
 EOF
@@ -3478,6 +3481,7 @@ cached() {
     return 1
 }
 case "${1:-}" in
+    info) echo "${BUILDER_PLATFORM-linux/x86_64}" ;;
     build) python3 "${0%/*}/resolve-build.py" "$@" >> "$BUILD_LOG" ;;
     image)
         if [[ "${2:-}" == rm ]]; then printf '%s\n' "$3" >> "$BUILD_LOG.rm"; exit 0; fi
@@ -3534,6 +3538,7 @@ source "$DEPLOY_SCRIPT"
 prepare_orcaslicer_binary_cache() { return 0; }
 # As prepare_offline_deployment calls it.
 build_base_images "$TEST_TEMP_DIR/base-build-out" || echo "build_base_images rc=\$?"
+if [[ "\$PREPARE_OFFLINE" == true ]]; then save_images_to_tar "\$IMAGES_DIR" || exit \$?; fi
 EOF
     chmod +x "$helper"
     # setting|expected output tags of deploy-docker.sh --prepare-offline. A generated .env
@@ -3555,6 +3560,18 @@ EOF
             assert_equals "${tag%-upgraded}" "$from" "deploy-docker.sh built $tag from $from" || return 0
             assert_equals "$from" "$label" "$tag records its base" || return 0
         done
+    done
+    local runtime=mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim
+    for setting in '--env ASPNET_TAG=10.0-bookworm-slim' '--env=ASPNET_TAG=10.0-bookworm-slim-upgraded'; do
+        : > "$log"
+        rm -f "$log.saved"
+        capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' ASPNET_TAG=10.0-noble CACHED_IMAGES='$runtime-upgraded=${nl}mcr.microsoft.com/dotnet/aspnet:10.0-noble-upgraded=' '$helper' --prepare-offline --images-dir '$work/out' --platform linux/amd64 $setting --env=NODE_TAG=22-alpine"
+        assert_contains "$(cat "$log")" "$runtime-upgraded|$runtime|" "$setting: $(cat "$log")" || return 0
+        assert_contains "$(cat "$log")" "node:22-alpine-upgraded|node:22-alpine|" || return 0
+        assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+        assert_equals "$runtime-upgraded" "$(cat "$log.saved")" || return 0
+        assert_equals "$runtime-upgraded" "$(cat "$work/out/manifest.txt")" || return 0
+        assert_file_exists "$work/out/mcr.microsoft.com-dotnet-aspnet-10.0-bookworm-slim-upgraded-linux-amd64.tar" || return 0
     done
     : > "$log"
     capture_output "env -u UBUNTU_TAG -u NODE_TAG -u NGINX_TAG HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' NGINX_TAG=stable '$helper'"
@@ -3675,8 +3692,8 @@ test_offline_export_completeness() {
 #!/bin/bash
 set -euo pipefail
 source "$DEPLOY_SCRIPT"
-DOCKER_BUILD_PLATFORM=linux/amd64
-build_base_images() { return 0; }
+DOCKER_BUILD_PLATFORM=\${BUILD_TARGET:-linux/amd64}
+build_base_images() { return "\${BUILD_RC:-0}"; }
 validate_orcaslicer_binary_image() { return 0; }
 cache_orcaslicer() { return 0; }
 "\$@" || exit \$?
@@ -3729,6 +3746,37 @@ EOF
             fi
         fi
     done
+    # A failed arm64 rebuild leaves a correctly labelled but unusable amd64 nginx.
+    # The receiving builder is arm64; Ubuntu is still fixed to amd64.
+    local arches='{"node:22-alpine-upgraded":"arm64","nginx:alpine":"arm64"}'
+    run+=" BUILD_RC=1 BUILD_TARGET=linux/arm64 BUILDER_PLATFORM=linux/aarch64"
+    cache+="${nl}nginx:alpine-upgraded=nginx:alpine"
+    : > "$log.calls"
+    capture_output "$run CACHED_IMAGES='$cache' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_file_not_exists "$dir/nginx-alpine-upgraded-linux-arm64.tar" "Stale amd64 upgrade displaced a usable nginx" || return 0
+    assert_file_exists "$dir/nginx-alpine-linux-arm64.tar" || return 0
+    assert_file_has_exact_line "$dir/manifest.txt" nginx:alpine || return 0
+    assert_file_has_exact_line "$dir/manifest.txt" node:22-alpine-upgraded || return 0
+    assert_file_has_exact_line "$dir/manifest.txt" ubuntu:24.04 || return 0
+    assert_file_has_exact_line "$log.calls" "pull --platform linux/arm64 nginx:alpine" || return 0
+    for scenario in absent amd64 unknown; do
+        cache_entries="$cache"
+        if [[ "$scenario" == absent ]]; then cache_entries=${cache_entries/nginx:alpine=/}; fi
+        arches="{\"node:22-alpine-upgraded\":\"arm64\",\"nginx:alpine\":\"$scenario\"}"
+        capture_output "$run CACHED_IMAGES='$cache_entries' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
+        assert_equals "1" "$(get_output_exit_code)" "$scenario: $(get_output)" || return 0
+        assert_contains "$(get_output)" "Incomplete offline bundle" || return 0
+        assert_not_contains "$(cat "$dir/manifest.txt")" "nginx:" || return 0
+        assert_file_not_exists "$dir/nginx-alpine-linux-arm64.tar" || return 0
+        assert_file_not_exists "$dir/nginx-alpine-upgraded-linux-arm64.tar" || return 0
+    done
+    # Cross-target prep must not substitute the target for Node's BUILDPLATFORM.
+    arches='{"node:22-alpine-upgraded":"arm64"}'
+    capture_output "$run BUILD_TARGET=linux/amd64 CACHED_IMAGES='$cache' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_file_has_exact_line "$dir/manifest.txt" nginx:alpine-upgraded || return 0
+    assert_file_has_exact_line "$dir/manifest.txt" node:22-alpine-upgraded || return 0
     pass_test
 }
 
@@ -3912,12 +3960,16 @@ EOF
 test_installer_lite_slicer_worker_key() {
     start_test "installer lite profile configures slicer worker authentication"
 
-    local install_dir="$TEST_TEMP_DIR/installer-lite"
+    local home="$TEST_TEMP_DIR/installer-lite"
+    mkdir -p "$home"
+    home=$(cd "$home" && pwd -P)
+    local install_dir="$home/printfarmer"
     local mock_bin="$TEST_TEMP_DIR/installer-bin"
     local expected_key="test-worker-shared-key-907"
     create_installer_docker_stub "$mock_bin"
 
-    capture_output "PATH='$mock_bin:$PATH' WORKER_SHARED_API_KEY='$expected_key' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18907 --dir '$install_dir' --dry-run"
+    capture_output "(cd '$home' && env -u PRINTFARMER_DIR HOME='$home' SNAP_HOME='$home' PATH='$mock_bin:$PATH' WORKER_SHARED_API_KEY='$expected_key' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18907 --dry-run)"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     local output
     output=$(get_output)
 
@@ -4152,7 +4204,7 @@ test_installer_env_write_is_atomic() {
     local temp_count
     temp_count=$(find "$install_dir" -maxdepth 1 -name '.env.tmp.*' -type f | wc -l | tr -d ' ')
     assert_equals "0" "$temp_count" "Failed replacement should clean the mode-600 temporary file"
-    temp_count=$(find "$TEST_TEMP_DIR" -maxdepth 2 -name '.printfarmer-stage.*' | wc -l | tr -d ' ')
+    temp_count=$(find "$TEST_TEMP_DIR" -maxdepth 2 -name '*printfarmer-stage.*' | wc -l | tr -d ' ')
     assert_equals "0" "$temp_count" "Failed replacement should clean the staging directory"
 
     pass_test

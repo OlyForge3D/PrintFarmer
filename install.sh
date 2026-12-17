@@ -1934,7 +1934,8 @@ fi
 # files themselves stay on the destination filesystem for atomic replacement.
 stage_parent=${INSTALL_DIR%/*}/
 if [[ ! -w "$stage_parent" ]]; then stage_parent="$INSTALL_DIR/"; fi
-STAGED_PROJECT=$(mktemp -d "${stage_parent}.printfarmer-stage.XXXXXX")
+# Snap Docker cannot read a hidden directory directly under the user's home.
+STAGED_PROJECT=$(mktemp -d "${stage_parent}printfarmer-stage.XXXXXX")
 ln -s "$ENV_TEMP_FILE" "$STAGED_PROJECT/.env"
 ln -s "$COMPOSE_TEMP_FILE" "$STAGED_PROJECT/docker-compose.yml"
 for input in "$INSTALL_DIR"/* "$INSTALL_DIR"/.[!.]* "$INSTALL_DIR"/..?*; do

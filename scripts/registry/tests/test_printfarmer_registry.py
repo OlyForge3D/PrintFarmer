@@ -1336,10 +1336,11 @@ class RealGeneratorTests(RegistryTestCase):
         self.check_provider("sqlserver")
 
 
-def write_image_archive(path, entries, descriptors=None, attestation=None):
+def write_image_archive(path, entries, descriptors=None, attestation=None, architectures=None):
     """Write a docker save style archive; ENTRIES are (repo tags, base label or None).
 
     DESCRIPTORS lists (image name, tuple of platform config indices or digest).
+    A None index simulates an arm64 child absent from a single-platform pull.
     """
     import tarfile
     import hashlib
@@ -1359,9 +1360,12 @@ def write_image_archive(path, entries, descriptors=None, attestation=None):
             return {"digest": "sha256:" + digest, "size": len(data)}
 
         manifest_entries, platforms = [], []
-        for tags, label in entries:
+        for i, (tags, label) in enumerate(entries):
             labels = {"printfarmer-base-image": label} if label is not None else None
-            config = blob({"config": {"Labels": labels}})
+            data = {"config": {"Labels": labels}}
+            if architectures:
+                data.update(os="linux", architecture=architectures[i])
+            config = blob(data)
             platforms.append(blob({"schemaVersion": 2, "config": config, "layers": []}))
             if tags:
                 manifest_entries.append({"Config": "blobs/" + config["digest"].replace(":", "/"),
@@ -1372,10 +1376,11 @@ def write_image_archive(path, entries, descriptors=None, attestation=None):
             for name, indices in descriptors:
                 if isinstance(indices, str):
                     target = {"digest": indices}
-                elif len(indices) == 1 and not attestation:
+                elif len(indices) == 1 and indices[0] is not None and not attestation:
                     target = platforms[indices[0]].copy()
                 else:
-                    children = [platforms[i] for i in indices]
+                    absent = {"digest": "sha256:" + "f" * 64, "platform": {"os": "linux", "architecture": "arm64"}}
+                    children = [platforms[i] if i is not None else absent for i in indices]
                     if attestation:
                         metadata = {"digest": "sha256:" + "e" * 64}
                         if attestation == "included":
@@ -1694,20 +1699,45 @@ class UpgradedBaseTests(unittest.TestCase):
                 with self.subTest(metadata=metadata, images=images, args=args):
                     self.assertEqual(self.check(path, *args)[0] == 0, accepted)
 
-    def preflight_config(self, config, build_missing=True, present=()):
+    def test_export_requires_the_stage_platform_in_both_archive_formats(self):
+        path = os.path.join(self.tmp, "images.tar")
+        for pinned in ("", self.PINNED):
+            image = "node:22-alpine-upgraded" if pinned else "node:22-alpine"
+            names = [image, pinned] if pinned else [image]
+            label = "node:22-alpine" if pinned else None
+            for docker, index, accepted in (("amd64", (0, 1), True), ("amd64", (1,), False),
+                                            ("arm64", (0, 1), False), ("unknown", (0,), False)):
+                with self.subTest(image=image, docker=docker, index=index):
+                    write_image_archive(path, [(names, label), ([], label)], [(n, index) for n in names],
+                                        attestation="omitted", architectures=[docker, "arm64" if docker == "amd64" else "amd64"])
+                    with unittest.mock.patch("sys.stdout", io.StringIO()):
+                        rc = self.bases.main(["check", path, "--export", image, "linux/amd64", pinned])
+                    self.assertEqual(rc, 0 if accepted else 3)
+                    self.assertEqual(self.check(path), (0, ""))
+            write_image_archive(path, [(names, label)], [(n, (0, None)) for n in names], architectures=["amd64"])
+            with unittest.mock.patch("sys.stdout", io.StringIO()):
+                rc = self.bases.main(["check", path, "--export", image, "linux/amd64", pinned])
+            # Only a standard fallback may omit the irrelevant platform's blobs.
+            self.assertEqual(rc == 0, not pinned)
+
+    def preflight_config(self, config, build_missing=True, present=(), mutations=None):
         import runtime_preflight
-        builds = []
+        cached = set(present)
+        builds = [] if mutations is None else mutations
 
         class FakeRunner:
             def run(self, command, check=True):
                 if "config" in command:
                     return 0, json.dumps(config)
                 if command[:3] == ["docker", "image", "inspect"]:
-                    return (0, "sha256:" + "d" * 64) if command[-1] in present or builds else (1, "")
+                    return (0, "sha256:" + "d" * 64) if command[-1] in cached else (1, "")
+                if command[:2] == ["docker", "tag"]:
+                    builds.append(command)
                 return 0, ""
 
         def fake_run(command, check, stdout):
             builds.append(command)
+            cached.add(config["services"][command[-1]]["image"] if "build" in command else command[-1])
 
         with unittest.mock.patch.object(runtime_preflight, "Runner", FakeRunner), \
                 unittest.mock.patch.object(runtime_preflight, "verify_dotnet_image"), \
@@ -1719,9 +1749,15 @@ class UpgradedBaseTests(unittest.TestCase):
         import printfarmer_registry
         frontend = {"image": "printfarmer-frontend:latest",
                     "build": {"target": "frontend-runtime", "args": {"NGINX_TAG": "stable"}}}
-        api = {"image": "custom-api:current"}
+        api = {"image": "custom-api:current", "build": {"target": "api-runtime"}}
+        config = {"services": {"api": api, "db": {"image": "postgres:16-alpine"},
+                               "web": dict(frontend, image="cached-web"), "frontend": frontend}}
+        mutations = []
         with self.assertRaisesRegex(printfarmer_registry.MigrationError, "NGINX_TAG=stable is not an Alpine nginx image"):
-            self.preflight_config({"services": {"api": api, "frontend": frontend}}, present=["custom-api:current"])
+            self.preflight_config(config, present=["cached-web"], mutations=mutations)
+        self.assertEqual(mutations, [])
+        self.assertEqual(self.preflight_config(config, present=["cached-web", frontend["image"]]),
+                         [["docker", "compose", "build", "api"], ["docker", "pull", "postgres:16-alpine"]])
         # Only the frontend runtime uses NGINX_TAG; a worker build with the same arguments proceeds.
         worker = {"image": "printfarmer-orcaslicer-worker:latest",
                   "build": {"target": "orcaslicer-worker", "args": {"NGINX_TAG": "stable"}}}
