@@ -10905,11 +10905,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     }
 
     [Fact]
-    [Trait("Category", "DbHeavy")]
+    [Trait("Category", "Docker")]
     public async Task SqlServer_AbortLock_AllowsSequenceOwningAssignmentButExcludesPrinterEdits()
     {
         string? configured = Environment.GetEnvironmentVariable("PFARM_TEST_SQLSERVER_CONN");
-        Assert.False(string.IsNullOrWhiteSpace(configured), "DbHeavy requires the isolated CI SQL Server.");
+        Assert.False(string.IsNullOrWhiteSpace(configured), "Set PFARM_TEST_SQLSERVER_CONN to an isolated test SQL Server.");
         var connection = new SqlConnectionStringBuilder(configured)
         {
             InitialCatalog = $"AbortLock_{Guid.NewGuid():N}",
