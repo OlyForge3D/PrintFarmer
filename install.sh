@@ -635,20 +635,130 @@ publish_installer_bind_configs() {
     done
 }
 
+# Compose accepts both KEY=value and KEY: value, optionally exported or quoted.
+installer_dotenv_value() {
+    local line value found=false pattern="^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[:=][[:space:]]*(.*)$"
+    [[ -f .env ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line#$'\xef\xbb\xbf'}
+        line=${line%$'\r'}
+        [[ "$line" =~ $pattern ]] || continue
+        value=${BASH_REMATCH[2]} found=true
+        case "$value" in
+            \"*\"*) value=${value#\"}; value=${value%%\"*} ;;
+            \'*\'*) value=${value#\'}; value=${value%%\'*} ;;
+            *) value=${value%%[[:space:]]#*}; value=${value%"${value##*[![:space:]]}"} ;;
+        esac
+    done < .env
+    [[ "$found" == true ]] && printf '%s' "$value"
+}
+
 # The curl installer and its generated helper must work without a checkout
-# or host Python. Inspect the pulled images, not a running app or its volumes.
-check_installer_runtimes() {
-    local images service image identity inventory framework override found=false
-    installer_compose=("$@" -f docker-compose.yml)
-    for override in docker-compose.override.yml docker-compose.override.yaml; do
-        if [[ -f "$override" ]]; then
-            installer_compose+=(-f "$override")
-            break
+# or host Python. Inspect local images, not a running app or its volumes.
+# Like Compose, sets the caller's files and separator from COMPOSE_FILE and
+# COMPOSE_PATH_SEPARATOR (default :) in the environment, else the project .env.
+installer_compose_setting() {
+    local alternate disabled
+    # Generating a new .env would otherwise hide a misplaced BOM from Compose.
+    if [[ -f .env ]] && ! LC_ALL=C awk 'NR > 1 && /^\357\273\277/ { exit 1 }' .env; then
+        printf 'Cannot read .env as a Compose file. A UTF-8 BOM is allowed only at the start.\n' >&2
+        return 1
+    fi
+    alternate=$(installer_dotenv_value COMPOSE_ENV_FILES) || alternate=''
+    disabled=$(installer_dotenv_value COMPOSE_DISABLE_ENV_FILE) || disabled=''
+    if [[ -n "${COMPOSE_ENV_FILES:-$alternate}" ]]; then
+        printf 'Unset COMPOSE_ENV_FILES and use the installation .env before continuing.\n' >&2
+        return 1
+    fi
+    case "${COMPOSE_DISABLE_ENV_FILE:-$disabled}" in
+        ''|0|false|False|FALSE|f|F) ;;
+        *) printf 'Unset COMPOSE_DISABLE_ENV_FILE so Compose reads the installation .env.\n' >&2; return 1 ;;
+    esac
+    if [[ -n "${COMPOSE_FILE+set}" ]] || files=$(installer_dotenv_value COMPOSE_FILE); then
+        files=${COMPOSE_FILE-$files}
+        if [[ -z "$files" ]]; then
+            printf 'COMPOSE_FILE is empty. Unset it for default discovery or specify the Compose files.\n' >&2
+            return 1
         fi
-    done
-    # Use Compose's canonical service -> image mapping, not the unordered
-    # --images list. Never print or save the rest of the interpolated config.
-    images=$("${installer_compose[@]}" config | awk '
+    else
+        files=''
+    fi
+    if [[ -n "${COMPOSE_PATH_SEPARATOR+set}" ]]; then
+        separator=$COMPOSE_PATH_SEPARATOR
+    else
+        separator=$(installer_dotenv_value COMPOSE_PATH_SEPARATOR) || separator=''
+    fi
+    [[ -n "$separator" ]] || separator=:
+}
+
+# Compare names in the physical directory, not inodes: publishing with mv
+# replaces the managed pathname without changing any other hard link.
+is_installer_base() {
+    local base=$1 dir
+    [[ "${base##*/}" == docker-compose.yml ]] || return 1
+    [[ "$base" == */* ]] || return 0
+    dir=$(CDPATH='' cd -- "${base%/*}/" 2>/dev/null && pwd -P) && [[ "$dir" == "$(pwd -P)" ]]
+}
+
+# During generation substitute the candidate for every occurrence of the
+# managed file. Relative overrides still use the installation directory.
+installer_compose_files() {
+    local files separator file staged=${1:-}
+    installer_files=()
+    # Like Compose: the COMPOSE_FILE list, otherwise the first default file
+    # and the first default override.
+    installer_compose_setting || return 1
+    if [[ -n "$files" ]]; then
+        while :; do
+            file=${files%%"$separator"*}
+            if [[ -z "$file" || "$file" == - ]]; then
+                printf 'COMPOSE_FILE must name a file at every position.\n' >&2
+                return 1
+            fi
+            if [[ -n "$staged" ]] && is_installer_base "$file"; then file=$staged; fi
+            installer_files+=(-f "$file")
+            [[ "$files" == *"$separator"* ]] || break
+            files=${files#*"$separator"}
+        done
+    else
+        for file in compose.yaml compose.yml docker-compose.yml docker-compose.yaml ''; do
+            if [[ -f "$file" || ( -n "$staged" && "$file" == docker-compose.yml ) ]]; then
+                installer_files+=(-f "${staged:-$file}")
+                break
+            fi
+        done
+        if [[ -z "$file" ]]; then
+            printf 'No Compose file in %s\n' "$PWD" >&2
+            return 1
+        fi
+        for file in compose.override.yml compose.override.yaml docker-compose.override.yml docker-compose.override.yaml; do
+            if [[ -f "$file" ]]; then
+                installer_files+=(-f "$file")
+                break
+            fi
+        done
+    fi
+}
+
+# Sets installer_compose, naming the Compose files every other command uses,
+# and installer_images, Compose's canonical "service image" pairs.
+resolve_installer_services() {
+    local config named
+    installer_compose_files || return 1
+    installer_compose=("$@" "${installer_files[@]}")
+    # Pinned starts need the files named, so they must give the project
+    # Compose selects itself; .env references Compose expands, for example,
+    # are refused. Never print or save the interpolated config.
+    if ! config=$("$@" config < /dev/null) || ! named=$("${installer_compose[@]}" config < /dev/null) || [[ "$config" != "$named" ]]; then
+        printf 'Cannot name the Compose files this project uses. Set COMPOSE_FILE to a literal list of files.\n' >&2
+        return 1
+    fi
+    installer_images=$(builtin printf '%s\n' "$config" | installer_service_images)
+}
+
+# Use Compose's canonical service -> image mapping, not the unordered --images list.
+installer_service_images() {
+    awk '
         /^services:$/ { services = 1; next }
         /^[^ ]/ { services = 0 }
         services && /^  [^ ]/ {
@@ -658,7 +768,105 @@ check_installer_runtimes() {
         }
         services && /^    image: / { print name, $2; images++ }
         END { if (!count || images != count) exit 1 }
-    ') || return 1
+    '
+}
+
+# Staging hides existing destinations, and mv to a directory would succeed inside it.
+require_installer_outputs() {
+    local target
+    local targets=(.env docker-compose.yml)
+    if [[ "$DO_UPGRADE" != true ]]; then
+        targets+=(printfarmer.sh)
+        if [[ "$IS_ARM" == true ]]; then targets+=(appsettings.Platform.json); fi
+    fi
+    for target in "${targets[@]}"; do
+        if [[ -e "$target" && ! -f "$target" ]]; then
+            printf '%s must be a regular file in the installation directory.\n' "$target" >&2
+            return 1
+        fi
+    done
+}
+
+# install.sh generates and migrates docker-compose.yml in this directory, so
+# it must be the first Compose file the installation selects; overrides may
+# follow it. Checked by name rather than file identity, because the upgrade
+# migrations replace the file, and without Compose so it can run before
+# install.sh writes anything.
+require_installer_base() {
+    local files separator base
+    require_installer_outputs || return 1
+    installer_compose_setting || return 1
+    if [[ -n "$files" ]]; then
+        base=${files%%"$separator"*}
+    elif [[ -f compose.yaml ]]; then
+        base=compose.yaml
+    elif [[ -f compose.yml ]]; then
+        base=compose.yml
+    elif [[ ! -f docker-compose.yml && -f docker-compose.yaml ]]; then
+        base=docker-compose.yaml
+    else
+        return 0
+    fi
+    is_installer_base "$base" && return 0
+    printf 'Compose would use %s, not the docker-compose.yml that install.sh manages here, as its base file. Start COMPOSE_FILE with docker-compose.yml, or remove the other default Compose file.\n' "$base" >&2
+    return 1
+}
+
+# Prints KEY='VALUE' for a regenerated .env, refusing a value it cannot keep
+# literally. Compose reads a backslash before the closing quote as an escape.
+installer_kept_line() {
+    if [[ "$2" == *[\'\$\\]* || "$2" == *$'\n'* || "$2" == *$'\r'* ]]; then
+        printf 'Cannot keep %s=%s in the regenerated .env. Use a literal list without single quotes, backslashes, $ or line breaks.\n' "$1" "$2" >&2
+        return 1
+    fi
+    printf "%s='%s'\n" "$1" "$2"
+}
+
+# Prints the COMPOSE_FILE and COMPOSE_PATH_SEPARATOR this run uses, from the
+# environment or else the project .env, as literal .env lines, so later
+# commands without them in the environment select the same files.
+installer_kept_selection() {
+    local value=''
+    if [[ -n "${COMPOSE_FILE+set}" ]] || value=$(installer_dotenv_value COMPOSE_FILE); then
+        installer_kept_line COMPOSE_FILE "${COMPOSE_FILE-$value}" || return 1
+    fi
+    value=''
+    if [[ -n "${COMPOSE_PATH_SEPARATOR+set}" ]] || value=$(installer_dotenv_value COMPOSE_PATH_SEPARATOR); then
+        installer_kept_line COMPOSE_PATH_SEPARATOR "${COMPOSE_PATH_SEPARATOR-$value}" || return 1
+    fi
+}
+
+# Every service except the known non-.NET ones must pass the .NET inventory,
+# so an unrecognized service fails closed. The go2rtc camera relay is exempt
+# only while its image repository is go2rtc.
+installer_dotnet_service() {
+    local relay='^([^/@]+/)*go2rtc([:@][^/]*)?$'
+    case "$1" in
+        nginx-proxy|prometheus|frontend|database|grafana) return 1 ;;
+        go2rtc) [[ ! "$2" =~ $relay ]] ;;
+    esac
+}
+
+check_installer_dotnet_image() {
+    local inventory framework
+    if ! inventory=$(docker run --rm --network none --pull never --entrypoint dotnet "$1" --list-runtimes < /dev/null); then
+        printf 'Cannot list .NET runtimes in %s\n' "$2" >&2
+        return 1
+    fi
+    for framework in Microsoft.NETCore.App Microsoft.AspNetCore.App; do
+        if ! awk -v name="$framework" '
+            $1 == name && $2 ~ /^10\.0\.[1-9][0-9]*$/ && substr($2, 6) + 0 >= 16 { ok = 1 }
+            END { exit !ok }
+        ' <<< "$inventory"; then
+            printf '%s requires %s 10.0.16 or a later stable 10.0 patch\n' "$2" "$framework" >&2
+            return 1
+        fi
+    done
+}
+
+check_installer_runtimes() {
+    local service image identity found=false
+    resolve_installer_services "$@" || return 1
     installer_pins='services:'
     installer_bind_profile=lite
     while read -r service image; do
@@ -670,26 +878,131 @@ check_installer_runtimes() {
         [[ "$identity" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
         case "$service" in
             api|printfarmer|monolith) found=true ;;
-            nginx-proxy)
-                if [[ "$installer_bind_profile" != full ]]; then installer_bind_profile=standard; fi
-                continue ;;
-            prometheus) installer_bind_profile=full; continue ;;
-            frontend|database|grafana) continue ;;
+            nginx-proxy) if [[ "$installer_bind_profile" != full ]]; then installer_bind_profile=standard; fi ;;
+            prometheus) installer_bind_profile=full ;;
         esac
-        inventory=$(docker run --rm --network none --pull never --entrypoint dotnet "$identity" --list-runtimes) || return 1
-        for framework in Microsoft.NETCore.App Microsoft.AspNetCore.App; do
-            if ! awk -v name="$framework" '
-                $1 == name && $2 ~ /^10\.0\.[1-9][0-9]*$/ && substr($2, 6) + 0 >= 16 { ok = 1 }
-                END { exit !ok }
-            ' <<< "$inventory"; then
-                printf '%s requires %s 10.0.16 or a later stable 10.0 patch\n' "$image" "$framework" >&2
-                return 1
-            fi
-        done
+        installer_dotnet_service "$service" "$image" || continue
+        check_installer_dotnet_image "$identity" "$image" || return 1
         printf -v installer_pins '%s\n  %s:\n    image: %s' "$installer_pins" "$service" "$identity"
-    done <<< "$images"
+    done <<< "$installer_images"
     if [[ "$found" != true ]]; then
         printf 'No PrintFarmer application image in Compose configuration\n' >&2
+        return 1
+    fi
+}
+
+# List what 'compose restart' selects for the configured services. Sets
+# installer_restart_services (services with a container), installer_restart_ids
+# ("service container" per service container), installer_restart_checks
+# ("service container image created configured" for every selected container,
+# including one-offs that Compose restarts before v2.7.0) and installer_missing
+# ("service image" without a service container).
+collect_installer_containers() {
+    local service image containers container details identity oneoff created label records present version
+    local oneoffs_restarted=true release='^v?([0-9]+)\.([0-9]+)\.' name='^[a-zA-Z0-9._-]+$'
+    installer_restart_services='' installer_restart_ids='' installer_restart_checks='' installer_missing=''
+    # An unknown version is treated like Compose before v2.7.0.
+    if version=$("$@" version --short 2>/dev/null < /dev/null) &&
+        [[ "$version" =~ $release ]] &&
+        (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 7) )); then
+        oneoffs_restarted=false
+    fi
+    # List the project once: before v2.15.0, 'ps <service>' fails for a
+    # configured service without a container. -a keeps stopped containers,
+    # which restart also starts.
+    if ! containers=$("${installer_compose[@]}" ps -a -q < /dev/null); then
+        printf 'Cannot list Compose containers\n' >&2
+        return 1
+    fi
+    records=''
+    while read -r container; do
+        [[ -n "$container" ]] || continue
+        if [[ ! "$container" =~ ^[0-9a-f]{12,64}$ ]]; then
+            printf 'Unexpected Compose container ID\n' >&2
+            return 1
+        fi
+        if ! details=$(docker inspect --format '{{.Image}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{.Config.Image}}|{{index .Config.Labels "com.docker.compose.service"}}' "$container" < /dev/null); then
+            printf 'Cannot inspect container %s\n' "${container:0:12}" >&2
+            return 1
+        fi
+        IFS='|' read -r identity oneoff created label <<< "$details"
+        if [[ ! "$label" =~ $name ]]; then
+            printf 'Unexpected Compose metadata for container %s\n' "${container:0:12}" >&2
+            return 1
+        fi
+        records+="$label|$container|$identity|$oneoff|$created"$'\n'
+    done <<< "$containers"
+    while read -r service image; do
+        [[ -n "$service" && -n "$image" && "$image" != -* ]] || return 1
+        present=false
+        while IFS='|' read -r label container identity oneoff created; do
+            [[ "$label" == "$service" ]] || continue
+            # A one-off never counts as the service's container.
+            case "$oneoff" in
+                False)
+                    present=true
+                    installer_restart_ids+="$service $container"$'\n'
+                    ;;
+                True) [[ "$oneoffs_restarted" == true ]] || continue ;;
+                *)
+                    printf 'Unexpected Compose metadata for %s container %s\n' "$service" "${container:0:12}" >&2
+                    return 1
+                    ;;
+            esac
+            if [[ ! "$identity" =~ ^sha256:[0-9a-f]{64}$ || -z "$created" ]]; then
+                printf 'Unexpected image for %s container %s\n' "$service" "${container:0:12}" >&2
+                return 1
+            fi
+            installer_restart_checks+="$service $container $identity $created $image"$'\n'
+        done <<< "$records"
+        if [[ "$present" == true ]]; then
+            installer_restart_services+="$service "
+        else
+            installer_missing+="$service $image"$'\n'
+        fi
+    done <<< "$installer_images"
+}
+
+# 'compose restart' reuses existing containers, so classify and check each one
+# by the image it was created from and runs, not the image its tag names now.
+check_installer_containers() {
+    local service image container identity created found=false
+    resolve_installer_services "$@" || return 1
+    collect_installer_containers "$@" || return 1
+    while read -r service image; do
+        [[ -n "$service" ]] || continue
+        # An absent relay or unchecked service has nothing to restart.
+        installer_dotnet_service "$service" "$image" || continue
+        printf 'No %s container to restart. Use ./printfarmer.sh start.\n' "$service" >&2
+        return 1
+    done <<< "$installer_missing"
+    while read -r service container identity created configured; do
+        [[ -n "$service" ]] || continue
+        case "$service" in api|printfarmer|monolith) found=true ;; esac
+        # Exempt only when both the configured image and the one the container
+        # was created from are exempt, such as go2rtc on both sides.
+        if ! installer_dotnet_service "$service" "$created" && ! installer_dotnet_service "$service" "$configured"; then
+            continue
+        fi
+        if ! check_installer_dotnet_image "$identity" "$service container ${container:0:12} ($identity)"; then
+            printf 'Not restarted. Recreate it from checked images with ./printfarmer.sh start or update.\n' >&2
+            return 1
+        fi
+    done <<< "$installer_restart_checks"
+    if [[ "$found" != true ]]; then
+        printf 'No PrintFarmer application image in Compose configuration\n' >&2
+        return 1
+    fi
+}
+
+# Compose selects containers again when it restarts them. Report a service
+# container replaced in the meantime, which it may have restarted unchecked.
+check_installer_restarted() {
+    local checked=$1
+    shift
+    collect_installer_containers "$@" || return 1
+    if [[ "$installer_restart_ids" != "$checked" ]]; then
+        printf 'Containers changed during restart and may not have been checked. Recreate them from checked images with ./printfarmer.sh start.\n' >&2
         return 1
     fi
 }
@@ -702,6 +1015,12 @@ if [[ "$DO_UPGRADE" == "true" ]]; then
     fi
     step "Upgrading PrintFarmer"
     cd "$INSTALL_DIR"
+    # The migrations below edit docker-compose.yml, so stop before changing
+    # anything when Compose would use another base file or cannot be named,
+    # now or in later commands that use the selection stored in .env.
+    { require_installer_base && (unset COMPOSE_FILE COMPOSE_PATH_SEPARATOR; require_installer_base) &&
+        resolve_installer_services $COMPOSE_CMD; } ||
+        die "Upgrade stopped before changing anything."
     if [[ "$IMAGE_TAG" != "latest" ]]; then
         # Update .env with new image tag
         if [[ -f .env ]]; then
@@ -713,7 +1032,7 @@ if [[ "$DO_UPGRADE" == "true" ]]; then
     fi
     ensure_upgrade_loopback_binding "docker-compose.yml"
     ensure_upgrade_slicer_worker_key ".env" "docker-compose.yml"
-    run_with_spinner "Pulling latest images" $COMPOSE_CMD pull || die "Pull failed"
+    run_with_spinner "Pulling latest images" "${installer_compose[@]}" pull || die "Pull failed"
     check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; existing containers were not restarted."
     publish_installer_bind_configs . "$installer_bind_profile"
     info "Restarting containers..."
@@ -940,6 +1259,12 @@ check_disk_space "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 INSTALL_DIR=$(cd "$INSTALL_DIR" && pwd -P) || die "Cannot resolve the installation directory."
 info "Directory: $INSTALL_DIR"
+# Before replacing or generating any file, refuse a directory whose Compose
+# selection has another base file or cannot be kept in the regenerated .env,
+# which records the selection so later commands use it without COMPOSE_FILE
+# in their environment.
+KEPT_SELECTION=$(cd "$INSTALL_DIR" && require_installer_base && installer_kept_selection) ||
+    die "No files were changed in $INSTALL_DIR."
 
 # ─── Detect existing configuration ─────────────────────────────────────────
 EXISTING_ENV=""
@@ -1055,14 +1380,20 @@ if [[ "$DB_ENGINE" == "postgres" ]]; then
 fi
 GENERATED_AT="$(date '+%Y-%m-%d %H:%M:%S')"
 ENV_TEMP_FILE="$(mktemp "$INSTALL_DIR/.env.tmp.XXXXXX")"
-chmod 600 "$ENV_TEMP_FILE"
-cleanup_generated_env() {
-    if [[ -n "${ENV_TEMP_FILE:-}" && -f "$ENV_TEMP_FILE" ]]; then
-        rm -f "$ENV_TEMP_FILE"
+COMPOSE_TEMP_FILE=""
+STAGED_PROJECT=""
+cleanup_generated_files() {
+    rm -f "$ENV_TEMP_FILE"
+    if [[ -n "$COMPOSE_TEMP_FILE" ]]; then rm -f "$COMPOSE_TEMP_FILE"; fi
+    if [[ -n "$STAGED_PROJECT" ]]; then
+        find "$STAGED_PROJECT" -maxdepth 1 -type l -delete
+        rmdir "$STAGED_PROJECT"
     fi
 }
-trap cleanup_generated_env EXIT
-trap 'cleanup_generated_env; exit 1' INT TERM HUP
+trap cleanup_generated_files EXIT
+trap 'exit 1' INT TERM HUP
+chmod 600 "$ENV_TEMP_FILE"
+COMPOSE_TEMP_FILE="$(mktemp "$INSTALL_DIR/.docker-compose.tmp.XXXXXX")"
 
 if [[ "$DB_ENGINE" == "postgres" ]]; then
     CONNSTR="${CONNSTR_PRESERVED:-Host=database;Port=5432;Database=printfarmer;Username=printfarmer;Password=${DB_PASSWORD}}"
@@ -1151,28 +1482,10 @@ PFARM__Platform__ModelFilesEnabled=false
 PFARM__Platform__ThumbnailGenerationEnabled=false
 PFARM__Platform__Architecture=${ARCH}
 ARMEOF
-
-    # For bare-metal (non-Docker) .NET deployments, write appsettings.Platform.json
-    cat > "$INSTALL_DIR/appsettings.Platform.json" <<'PLATFORMEOF'
-{
-  "Slicer": {
-    "Enabled": false
-  },
-  "Platform": {
-    "ModelFilesEnabled": false,
-    "ThumbnailGenerationEnabled": false,
-    "Architecture": "arm64"
-  }
-}
-PLATFORMEOF
-    dimtext "Created appsettings.Platform.json for bare-metal .NET deployments"
 fi
 
-mv "$ENV_TEMP_FILE" "$INSTALL_DIR/.env"
-ENV_TEMP_FILE=""
-trap - EXIT INT TERM HUP
-
-ok "Environment config"
+# Record the Compose file selection checked before any change.
+[[ -z "$KEPT_SELECTION" ]] || printf '%s\n' "$KEPT_SELECTION" >> "$ENV_TEMP_FILE"
 
 # A reinstall may use the same bind mounts as a running deployment.
 stage_installer_bind_configs() {
@@ -1312,7 +1625,7 @@ info "Generating docker-compose.yml..."
 
 if [[ "$DEPLOY_PROFILE" == "lite" ]]; then
     # ── LITE: single monolith container ──────────────────────────────────────
-    cat > "$INSTALL_DIR/docker-compose.yml" <<COMPOSEEOF
+    cat > "$COMPOSE_TEMP_FILE" <<COMPOSEEOF
 # PrintFarmer — generated $(date '+%Y-%m-%d %H:%M:%S')
 # Profile: lite | Database: sqlite | Single container
 # Docs: https://github.com/OlyForge3D/PrintFarmer
@@ -1501,7 +1814,7 @@ else
   printfarmer-grafana-data:'
     fi
 
-    cat > "$INSTALL_DIR/docker-compose.yml" <<COMPOSEEOF
+    cat > "$COMPOSE_TEMP_FILE" <<COMPOSEEOF
 # PrintFarmer — generated $(date '+%Y-%m-%d %H:%M:%S')
 # Profile: ${DEPLOY_PROFILE} | Database: ${DB_ENGINE} | Images: \${REGISTRY_HOST}/*:\${IMAGE_TAG}
 # Docs: https://github.com/OlyForge3D/PrintFarmer
@@ -1615,7 +1928,56 @@ COMPOSEEOF
 
 fi
 
+# --env-file handles interpolation, but service env_file paths are relative
+# to the first Compose file. Give both files their final names and keep
+# neighboring inputs (including hidden env files) available by reference.
+# A sibling also keeps ../ paths relative to the same parent. The generated
+# files themselves stay on the destination filesystem for atomic replacement.
+stage_parent=${INSTALL_DIR%/*}/
+if [[ ! -w "$stage_parent" ]]; then stage_parent="$INSTALL_DIR/"; fi
+# Snap Docker cannot read a hidden directory directly under the user's home.
+STAGED_PROJECT=$(mktemp -d "${stage_parent}printfarmer-stage.XXXXXX")
+ln -s "$ENV_TEMP_FILE" "$STAGED_PROJECT/.env"
+ln -s "$COMPOSE_TEMP_FILE" "$STAGED_PROJECT/docker-compose.yml"
+for input in "$INSTALL_DIR"/* "$INSTALL_DIR"/.[!.]* "$INSTALL_DIR"/..?*; do
+    [[ -e "$input" && "$input" != "$STAGED_PROJECT" ]] || continue
+    [[ "$input" != "$ENV_TEMP_FILE" && "$input" != "$COMPOSE_TEMP_FILE" ]] || continue
+    case "${input##*/}" in .env|docker-compose.yml) continue ;; esac
+    ln -s "$input" "$STAGED_PROJECT/"
+done
+if ! (
+    cd "$INSTALL_DIR" && installer_compose_files "$STAGED_PROJECT/docker-compose.yml" &&
+        $COMPOSE_CMD --env-file "$ENV_TEMP_FILE" "${installer_files[@]}" config < /dev/null |
+        installer_service_images > /dev/null
+); then
+    die "Cannot validate the generated Compose project. Check the selected overrides. No files were replaced."
+fi
+(cd "$INSTALL_DIR" && require_installer_outputs) || die "Installation outputs changed. No files were replaced."
+mv "$ENV_TEMP_FILE" "$INSTALL_DIR/.env"
+mv "$COMPOSE_TEMP_FILE" "$INSTALL_DIR/docker-compose.yml"
+[[ -f "$INSTALL_DIR/.env" && -f "$INSTALL_DIR/docker-compose.yml" ]] ||
+    die "Could not publish the generated files in $INSTALL_DIR."
+cleanup_generated_files
+trap - EXIT INT TERM HUP
+ok "Environment config"
 ok "docker-compose.yml"
+
+if [[ "$IS_ARM" == "true" ]]; then
+    # For bare-metal (non-Docker) .NET deployments, write appsettings.Platform.json
+    cat > "$INSTALL_DIR/appsettings.Platform.json" <<'PLATFORMEOF'
+{
+  "Slicer": {
+    "Enabled": false
+  },
+  "Platform": {
+    "ModelFilesEnabled": false,
+    "ThumbnailGenerationEnabled": false,
+    "Architecture": "arm64"
+  }
+}
+PLATFORMEOF
+    dimtext "Created appsettings.Platform.json for bare-metal .NET deployments"
+fi
 stage_installer_bind_configs
 
 # ─── Write management helper script ─────────────────────────────────────────
@@ -1626,20 +1988,38 @@ cat > "$INSTALL_DIR/printfarmer.sh" <<MGMTEOF
 set -euo pipefail
 cd "\$(dirname "\$0")"
 CMD="${COMPOSE_CMD}"
+$(declare -f installer_dotenv_value)
+$(declare -f installer_compose_setting)
+$(declare -f is_installer_base)
+$(declare -f installer_compose_files)
+$(declare -f installer_service_images)
+$(declare -f resolve_installer_services)
+$(declare -f installer_dotnet_service)
+$(declare -f check_installer_dotnet_image)
 $(declare -f check_installer_runtimes)
+$(declare -f collect_installer_containers)
+$(declare -f check_installer_containers)
+$(declare -f check_installer_restarted)
 $(declare -f publish_installer_bind_configs)
 start_checked() {
     check_installer_runtimes \$CMD || return 1
     publish_installer_bind_configs . "\$installer_bind_profile" || return 1
     "\${installer_compose[@]}" -f - up -d --no-build --pull never "\$@" <<< "\$installer_pins"
 }
+restart_checked() {
+    check_installer_containers \$CMD || return 1
+    # Name the checked services: without them, Compose v2.3-v2.9 also restart
+    # containers of services no longer configured.
+    "\${installer_compose[@]}" restart \$installer_restart_services || return 1
+    check_installer_restarted "\$installer_restart_ids" \$CMD
+}
 case "\${1:-help}" in
     logs)    \$CMD logs -f --tail=100 ;;
     status)  \$CMD ps ;;
     stop)    \$CMD down ;;
     start)   start_checked ;;
-    restart) \$CMD restart ;;
-    update)  \$CMD pull && start_checked --remove-orphans ;;
+    restart) restart_checked ;;
+    update)  resolve_installer_services \$CMD && "\${installer_compose[@]}" pull && start_checked --remove-orphans ;;
     backup)
         echo "Backing up data volumes..."
         ts=\$(date +%Y%m%d_%H%M%S)
@@ -1707,8 +2087,12 @@ fi
 
 if [[ "$START" == "true" ]]; then
     cd "$INSTALL_DIR"
+    # Generation keeps the base checked above; recheck before pulling anyway.
+    if ! require_installer_base || ! resolve_installer_services $COMPOSE_CMD; then
+        die "Containers were not started."
+    fi
 
-    run_with_spinner "Pulling container images (first run takes 2-5 min)" $COMPOSE_CMD pull \
+    run_with_spinner "Pulling container images (first run takes 2-5 min)" "${installer_compose[@]}" pull \
         || die "Failed to pull images. Check your internet connection and try again."
 
     check_installer_runtimes $COMPOSE_CMD || die "Runtime preflight failed; containers were not started."

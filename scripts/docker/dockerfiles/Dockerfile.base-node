@@ -1,21 +1,31 @@
-# Dockerfile for pre-caching upgraded Node.js Alpine base image
-# Usage: docker build -f Dockerfile.base-node -t node:24-alpine-upgraded .
+# Dockerfile for pre-caching upgraded Node.js base image (Alpine or Debian;
+# the frontend-build stage that uses it needs only npm)
+# Usage: docker build -f Dockerfile.base-node --build-arg NODE_TAG=24-alpine -t node:24-alpine-upgraded .
 # Then: docker save -o node-24-alpine-upgraded.tar node:24-alpine-upgraded
 # This image is used as base for frontend-build stage
 
-FROM node:24-alpine
+ARG NODE_TAG=24-alpine
+FROM node:${NODE_TAG}
+# Record the base so publishers can verify an image matches its tag.
+ARG NODE_TAG
 
-# Cache-busting argument: change this to force fresh apk updates
+# Cache-busting argument: change this to force fresh package updates
 # Usage: docker build --build-arg CACHE_BUST=$(date +%s) ...
 ARG CACHE_BUST=latest
 
 # Update and upgrade all packages, then clean cache
 # This creates a fully-patched base image that can be cached offline
 RUN echo "Cache bust: ${CACHE_BUST}" && \
-    apk update && \
-    apk upgrade && \
-    apk cache clean && \
+    if command -v apk >/dev/null 2>&1; then \
+        apk update && apk upgrade && apk cache clean; \
+    elif command -v apt-get >/dev/null 2>&1; then \
+        apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && \
+        apt-get clean && rm -rf /var/lib/apt/lists/*; \
+    else \
+        echo "node:${NODE_TAG} has neither apk nor apt-get; use an Alpine or Debian Node image" >&2; exit 1; \
+    fi && \
     rm -rf /tmp/* /var/tmp/*
 
 # Set a label to identify this as a pre-cached image
-LABEL prebuild="true" purpose="base-image" updated="true"
+LABEL printfarmer-base-image="node:${NODE_TAG}" \
+      prebuild="true" purpose="base-image" updated="true"

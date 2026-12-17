@@ -69,6 +69,34 @@ public sealed class CameraServiceNotificationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task UnlinkFromPrinterAsync_NotifyAfterRequestCancellation()
+    {
+        Printer printer = await AddPrinterAsync();
+        Camera removed = await AddCameraAsync("Removed", printer.Id, isPrimary: false, sortOrder: 1);
+        Camera kept = await AddCameraAsync("Kept", printer.Id, isPrimary: true, sortOrder: 0);
+        using var requestCancellation = new CancellationTokenSource();
+
+        async Task<int> SaveAndCancelAsync(CancellationToken _)
+        {
+            int saved = await _db.SaveChangesAsync(CancellationToken.None);
+            requestCancellation.Cancel();
+            return saved;
+        }
+
+        CameraPrinterRemovalResult result = await CreateSut(SaveAndCancelAsync)
+            .UnlinkFromPrinterAsync(removed.Id, printer.Id, requestCancellation.Token);
+
+        result.Should().Be(CameraPrinterRemovalResult.Unlinked);
+        requestCancellation.IsCancellationRequested.Should().BeTrue();
+        (string group, string method, object?[] args) = _broadcasts.Should().ContainSingle().Subject;
+        group.Should().Be(AuthorizedHubGroups.Printer(printer.Id));
+        method.Should().Be("camerasupdated");
+        CamerasUpdatedEvent payload = args.Should().ContainSingle().Which.Should().BeOfType<CamerasUpdatedEvent>().Subject;
+        payload.PrinterId.Should().Be(printer.Id);
+        payload.CameraIds.Should().Equal(kept.Id);
+    }
+
+    [Fact]
     public async Task LinkToPrinterAsync_BroadcastsPrinterCamerasIncludingNewLink()
     {
         Printer printer = await AddPrinterAsync();
@@ -84,13 +112,50 @@ public sealed class CameraServiceNotificationTests : IAsyncDisposable
             .Which.CameraIds.Should().Equal(camera.Id);
     }
 
-    private CameraService CreateSut()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeleteAndLastPrinterRemoval_NotifyAfterRequestCancellationAsync(bool removeFromPrinter)
+    {
+        Printer printer = await AddPrinterAsync();
+        Camera camera = await AddCameraAsync("Camera", printer.Id, isPrimary: true, sortOrder: 0);
+        camera.Source = CameraSource.Moonraker;
+        await _db.SaveChangesAsync();
+        using var requestCancellation = new CancellationTokenSource();
+
+        async Task<int> SaveAndCancelAsync(CancellationToken _)
+        {
+            int saved = await _db.SaveChangesAsync(CancellationToken.None);
+            requestCancellation.Cancel();
+            return saved;
+        }
+
+        CameraService sut = CreateSut(SaveAndCancelAsync);
+        if (removeFromPrinter)
+        {
+            (await sut.RemoveFromPrinterAsync(printer.Id, camera.Id, requestCancellation.Token))
+                .Should().Be(CameraPrinterRemovalResult.Deleted);
+        }
+        else
+        {
+            (await sut.DeleteAsync(camera.Id, requestCancellation.Token)).Should().BeTrue();
+        }
+
+        requestCancellation.IsCancellationRequested.Should().BeTrue();
+        (string group, string method, object?[] args) = _broadcasts.Should().ContainSingle().Subject;
+        group.Should().Be(AuthorizedHubGroups.Printer(printer.Id));
+        method.Should().Be("camerasupdated");
+        args.Should().ContainSingle().Which.Should().BeOfType<CamerasUpdatedEvent>()
+            .Which.CameraIds.Should().BeEmpty();
+    }
+
+    private CameraService CreateSut(Func<CancellationToken, Task<int>>? saveChanges = null)
     {
         var unitOfWork = new Mock<IUnitOfWork>();
         var cameras = new EfCameraRepository(_db);
         unitOfWork.Setup(u => u.Cameras).Returns(cameras);
         unitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
-            .Returns<CancellationToken>(ct => _db.SaveChangesAsync(ct));
+            .Returns<CancellationToken>(ct => saveChanges is null ? _db.SaveChangesAsync(ct) : saveChanges(ct));
         return new CameraService(
             unitOfWork.Object,
             _db,

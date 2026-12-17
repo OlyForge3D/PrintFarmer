@@ -71,10 +71,118 @@ Before starting or replacing services, the deployment scripts run
 `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` must offer a stable
 10.0 patch of **10.0.16 or later**. A tag, SDK version, preview, or .NET 11
 installation is not proof. A missing framework or failed probe stops startup.
-Use Docker Compose v2 and Python 3.8+ for checkout-based deployments. The
-standalone installer and its generated `printfarmer.sh` helper use `awk` instead.
-Older generated helpers do not gain this check automatically. Use the current
-`install.sh --upgrade` for those installations.
+
+The standalone installer and its generated `printfarmer.sh` helper use `awk`
+for the .NET runtime preflight. Helpers generated before that preflight was
+introduced do not check the runtimes. For those installations, run the current
+`install.sh --upgrade`. It checks the .NET application images for that
+upgrade only and does not regenerate `printfarmer.sh`.
+
+Use Docker Compose v2 and Python 3.8+ for checkout-based deployments.
+Registry deployments (`--use-registry`) and the manual
+`docker-compose.registry.yml` override need Docker Compose 2.19.0 or newer.
+Earlier releases do not apply the `build: !reset null` that removes the
+registry services' build definitions (2.18 applies it to only some services).
+A kept definition can build a service locally, or fail with an unclear build
+error, instead of using the registry image. `--use-registry` checks the merged
+configuration and stops before pulling registry services when Compose kept a
+build definition. An optional `--prepull` of common bases runs earlier.
+
+The standalone checks skip only known non-.NET services: nginx, the frontend,
+the database, Prometheus, Grafana and the `go2rtc` camera relay from
+`docker-compose.go2rtc.yml` while its image repository is `go2rtc`, including a
+mirrored `GO2RTC_IMAGE`. Every other service, including any service an
+override or `COMPOSE_FILE` adds, must pass the .NET check.
+
+The installer and `printfarmer.sh` check, start, update and restart the Compose
+files that Compose itself selects, as `status`, `pull` and the other helper
+commands use them. `COMPOSE_FILE` is read from the environment or the
+installation's `.env` and split by `COMPOSE_PATH_SEPARATOR` (default `:`).
+Both `KEY=value` and `KEY: value` are accepted for literal selectors. To use
+default discovery, **unset** `COMPOSE_FILE` rather than setting it to an empty
+value. Put a UTF-8 BOM only at the beginning of `.env` if your Compose
+version supports it. A directory at `.env` or `docker-compose.yml` stops the
+installer before it replaces files. Install and reinstall also check
+`printfarmer.sh` and, on ARM, `appsettings.Platform.json`. Upgrade does not
+rewrite those two files.
+Use the installation's `.env` for these commands. Unset `COMPOSE_ENV_FILES`
+and do not enable `COMPOSE_DISABLE_ENV_FILE`: the installer and checked helper
+commands refuse alternate environment sources rather than validate a different
+selection from the one Compose will use.
+Without `COMPOSE_FILE`, they use the first of `compose.yaml`, `compose.yml`,
+`docker-compose.yml` and `docker-compose.yaml` with the first of
+`compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`
+and `docker-compose.override.yaml`. Checked starts must name these files, so they
+stop before changing anything unless Compose resolves the same configuration
+from them. Give `COMPOSE_FILE` as a literal list of files, not with
+`${VARIABLE}` references. The installer, `--upgrade` and `printfarmer.sh update`
+resolve the selection before pulling and pass those files explicitly to `pull`.
+They check the pulled images before starting containers.
+
+`install.sh` generates and `--upgrade` migrates the installation's
+`docker-compose.yml`, so that file must come first in the selection; overrides
+may follow it. The upgrade and a fresh install stop before changing any file,
+pulling or starting containers when Compose would use another base file: a
+`COMPOSE_FILE` that starts with another file, including another name or a hard
+link for `docker-compose.yml`, or a `compose.yaml` or `compose.yml` in the
+installation directory, which Compose prefers. Without an explicit selection,
+installation also stops if creating `docker-compose.yml` would hide an existing
+`docker-compose.yaml`. If both already exist, `docker-compose.yml` wins.
+`install.sh` records the
+`COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` it checked, from the environment or
+an existing `.env`, in the `.env` it generates, so later `printfarmer.sh`
+commands use the same files without these variables in their environment. A
+value with a single quote, backslash, `$` or line break cannot be recorded
+literally and is refused before any change. `--upgrade` leaves these `.env`
+entries as they are and also refuses when the selection stored there has
+another base file.
+
+On install or reinstall, including `--dry-run`, the installer runs Compose
+`config` with the proposed `.env`, generated base and selected overrides
+before replacing files. A private, non-hidden staging directory lets Snap
+Docker read the project under the home directory. It exposes the proposed files
+under their final names, so both interpolation and service `env_file: .env`
+use the new environment. Other entries in the installation directory are
+linked into staging. Use relative paths within the project for these inputs:
+absolute paths still read the installed files, and `../` paths can resolve
+differently if the parent is not writable and staging must be inside the
+installation directory. If an override is missing
+or the combined configuration is invalid, correct the selection or override
+and rerun the installer. A successful dry run still writes the generated files.
+Repeated entries for the managed base use the proposed file at each position.
+Use direct overrides: references inside another file (such as `extends.file`)
+still read files on disk. Do not edit or replace paths during installation:
+the installer rechecks destinations after validation, but does not lock them
+and replaces files individually, not as one transaction.
+Reinstall replaces a symlink at `docker-compose.yml`
+with a regular file; both generated files are owner-only.
+
+`./printfarmer.sh restart` keeps the existing containers, so it checks the image
+each application container runs rather than its current tag. Like Compose's
+restart, it checks running and stopped service containers. Compose 2.7.0 and
+later do not restart one-off `docker compose run` containers, so the check
+skips them; with earlier or unrecognized Compose versions it checks them too.
+The relay is skipped only when both its configured image and the image its
+container was created from are go2rtc images.
+Restart lists the installation's containers once and assigns each to its
+service by Compose label, so on every Compose v2 release a configured service
+without a container, such as a relay added after the last start, is absent
+rather than an error. Restart refuses before restarting anything when the
+containers cannot be listed or inspected, an application container is missing,
+a container has unexpected Compose labels or an application container is below
+the floor. Recreate containers from checked images with `./printfarmer.sh start` or
+`update`. Restart names only the configured services that have a container, so
+it does not start a container left by a service removed from the configuration,
+an override or an inactive profile. Compose still selects the containers itself
+when it restarts them. Running other Compose or Docker commands for the
+installation during a restart is not supported: a container replaced in between
+can be restarted without the check. Restart therefore lists the service
+containers again afterwards and fails if they differ from the checked ones.
+
+If your helper predates the restart preflight, its `restart` command does
+not check the runtimes in existing containers. Use the current
+`install.sh --upgrade` instead. It pulls and checks images before running
+`docker compose up`; it does not add restart checks to the installed helper.
 
 If the standalone installer rejects a first start, it leaves nginx and
 Prometheus defaults staged outside the live bind files. After selecting
@@ -95,14 +203,164 @@ preflight passes.
 
 For an outdated plain ASP.NET base, run `./scripts/deploy-docker.sh --pull-images`
 on a connected host and rebuild affected services, including locally built
-workers in registry deployments.
+workers in registry deployments. Use `--platform` for a different target.
+`--prepull` requests the standard ASP.NET tag, proxy and database for the
+deployment target and Node for the builder. These pulls are optional.
+If the cached standard ASP.NET image is for another platform,
+an online build lets BuildKit resolve the target and still checks the built
+applications before startup. `--load-images` and `--deploy-offline` require
+the selected ASP.NET image to pass the local probe before building.
 If a cached `aspnet:10.0-noble-upgraded` fails, run
 `./scripts/deploy-docker.sh --prepare-offline --images-dir ./docker-images`
 on a connected host. Transfer the refreshed bundle, then run
 `./scripts/deploy-docker.sh --load-images --images-dir ./docker-images` to
-load it and continue deployment. For a failed registry image, select a serviced release.
-Use the deployment scripts rather than a direct `docker compose up`, which
-bypasses the check.
+load it and continue deployment. `--prepare-offline` builds the upgraded Ubuntu,
+Node and nginx bases from the configured `UBUNTU_TAG`, `NODE_TAG` and
+`NGINX_TAG` and records each base in the image's `printfarmer-base-image` label.
+The inventory uses the effective tags after `--env` overrides. Conflicting
+`SDK_TAG` or `DOTNET_SDK_VERSION` values are refused because `global.json`
+pins the compiler. Runtime tags remain configurable. For example,
+`--env ASPNET_TAG=10.0-bookworm-slim` builds and exports the Bookworm tag,
+not the default Noble tag. Set the same variables when running the publisher.
+A tag that already ends in `-upgraded`, as a generated `.env` records it, names
+the same base. This includes the SDK version selected by `global.json`:
+the Bash builders use the unsuffixed SDK source and the publisher looks for
+exactly one `-upgraded` suffix. `scripts/docker/build-base-images.sh` and `build-base-images.ps1`
+build only the default tags. They save each under the image name deployment and
+the publisher use, such as `node:24-alpine-upgraded` in
+`node-24-alpine-upgraded.tar`. `scripts/push-upgraded-to-registry.sh` publishes
+the upgraded bases for the configured `ASPNET_TAG` (default `10.0-noble`),
+`UBUNTU_TAG`, `NODE_TAG` and `NGINX_TAG`. Builds without the label always used
+`ubuntu:24.04`, `node:24-alpine` and `nginx:alpine`, so before pushing anything
+the publisher refuses an upgraded Ubuntu, Node or nginx base whose label names
+another base, or an unlabelled one under any other tag. Remove such an image
+with `docker image rm`, then rebuild it with `--prepare-offline` on a connected
+host. Until then deployment and the `--prepare-offline` export use the standard
+base instead, including after a failed rebuild.
+
+Consumers use the checked image, not a tag that could move afterwards:
+
+- Deployment builds tag each verified upgraded base with its checked image ID
+  (`<repo>:upgraded-pinned-<id>`, which fits any valid source tag) and pass that
+  tag to Compose, overriding tags
+  already written into the generated Compose file. If the checkout needs to
+  build the OrcaSlicer binary layer first, that build also uses the checked
+  Ubuntu pin or the configured standard `UBUNTU_TAG`, not a hardcoded default.
+  A verified binary cache skips that build. Each build releases its own pins.
+  Each pin must match its Dockerfile stage: Ubuntu always
+  needs `linux/amd64` for OrcaSlicer, Node and the .NET SDK use the builder's native platform,
+  and nginx uses the frontend target. Without an explicit target, nginx
+  follows the Compose project's `DOCKER_DEFAULT_PLATFORM` or the native
+  platform. When neither the build request nor the service sets a platform
+  and the shell has no `DOCKER_DEFAULT_PLATFORM`, checking the project
+  default for an nginx pin requires `docker compose config --environment`
+  (Compose 2.28.0 or later). Older versions use the standard nginx tag
+  in that case. An arm64 Mac targeting amd64 needs arm64 .NET SDK and Node
+  bases and an amd64 nginx base locally for offline builds. On arm64 Linux, cache
+  amd64 Ubuntu if the build needs the `orcaslicer-binaries` stage.
+  Pins require the integrated Docker builder. For other builders, mismatched
+  or unknown platforms, or a multi-platform nginx build, the build uses the
+  standard tag instead. This includes an incompatible upgraded SDK left on
+  the receiving host. The build passes `SDK_TAG` explicitly, even if an
+  older Compose file names that upgrade. Make sure the standard fallback
+  is cached before going offline.
+- Offline image commands accept `linux/amd64` and `linux/arm64`. Equivalent
+  spellings such as `linux/aarch64` and `linux/arm64/v8` select the same
+  `-linux-arm64.tar` files. If the script cannot detect the host platform,
+  pass `--platform linux/amd64` or `--platform linux/arm64` for the intended
+  deployment target. A different variant such as `linux/arm64/v9`
+  is not equivalent: offline commands reject it before changing the bundle.
+- The registry `--build-missing` preflight, used by
+  `deploy-docker.sh --use-registry`, `pfdev deploy` and `pfdev redeploy`, and
+  `runtime_preflight.ps1`, pins upgraded tags in Compose build arguments the
+  same way. It checks all missing frontend images for Alpine nginx before
+  building or pulling any service. A cached frontend needs no rebuild.
+  It builds rejected bases from the standard tag. The builds that
+  `pfdev build` and `pfdev redeploy` run before it use Compose's own tags and
+  are not checked.
+- The export saves each verified base together with its pinned tag. It keeps
+  the archive only if Docker saved both names as one image and, where the
+  archive has an OCI `index.json`, as the same top-level image. Export and
+  loading check each upgraded base across all indexed platforms, not just
+  the host. Official Docker Hub names such as `docker.io/node`, `library/node`
+  and `index.docker.io/library/node` receive the same checks and temporary
+  tag cleanup as `node`. BuildKit's marked `unknown/unknown` attestation manifests are
+  metadata, not image platforms, and need not be bundled. Each index must
+  contain an image. Missing image descriptors, unreadable configurations or
+  a conflicting source label on any platform reject the bundle. Loading
+  removes the pinned tag again.
+- Prepare the bundle on a Docker daemon with the **same native architecture
+  as the receiving builder**. `--platform` selects the deployment target,
+  not the builder. The .NET SDK, Node and the BuildKit Dockerfile frontend
+  (`docker/dockerfile:1`) use the native builder platform, even when
+  `DOCKER_DEFAULT_PLATFORM` differs. Ubuntu uses amd64, while ASP.NET,
+  PostgreSQL and nginx use
+  the deployment target. An ARM64 bundle supports the core services, not
+  local slicing: slicer-host and the worker require amd64 ASP.NET in
+  addition to the API's ARM64 base. For those services use
+  `--platform linux/amd64` on both hosts. Preparation rejects an ARM64
+  target when the invocation enables local workers. It does not read a
+  saved deployment configuration. The receiving deployment checks again
+  after applying saved or interactive worker settings. **Disable local
+  workers on an offline ARM64 receiver**, even if the Compose generator
+  normally omits them on that host. The receiver's check is authoritative.
+  Use a separate preparation daemon for cross-target pulls: a classic
+  image store can replace the preparing host's native runtime tags.
+  If only the standard ASP.NET image was exported, the local build probes
+  and uses it even when `ASPNET_TAG` includes the `-upgraded` suffix.
+  The TAR filename suffix identifies the deployment target, not necessarily
+  the image inside. Export checks each of these archives against the platform
+  of the stage that uses it. An incompatible upgraded archive
+  falls back to the standard tag; an incompatible or missing fallback
+  leaves the bundle incomplete. If Docker reports the wrong platform in
+  `manifest.json` even after a platform-specific pull, the containerd image
+  store may also hold a native copy of the same tag. On a disposable
+  preparation host, remove the affected standard tag, pull it again with
+  `--platform` set to the stage's platform and retry preparation. Alternatively,
+  use a clean image store so other projects keep their cached images.
+- `--prepare-offline` requires a fresh archive for every configured base
+  (upgraded or standard), the BuildKit frontend and the attested OrcaSlicer
+  binaries. It also pulls and exports `postgres:16-alpine` and `nginx:alpine`
+  for Compose. Neither upgraded images nor a custom frontend `NGINX_TAG`
+  replace these runtime names. If a pull fails after a successful build,
+  both runtime images and the native Dockerfile frontend must be available
+  in the cache. Export warnings identify validation failures such as an
+  OCI platform or blob digest mismatch. An index missing the requested
+  platform is distinguished from one with no runnable images. Parser,
+  decompression and filesystem errors report only the error type.
+  The separate AppImage download is optional. If preparation fails,
+  partial TARs and a manifest can remain; neither proves completion. Refresh
+  missing images and retry before transferring anything. For a rejected
+  upgraded base, remove and rebuild it or pull its standard fallback first.
+- `--save-images` can save a **partial cache**, not a complete deployment.
+  Check `manifest.txt` for the images actually saved. An empty export fails.
+  An export removes skipped or failed archives for the current tags and
+  platform, including unused standard fallbacks. If removal fails, so does
+  the export. Use a fresh directory when changing tags or platforms: the
+  loader scans TARs, not the manifest, and older archives can still be loaded.
+- `--load-images` and automatic loading skip any archive that fails inspection,
+  regardless of filename. This includes bundles containing a rejected base and
+  compression formats the host Python cannot read. For a rejected base,
+  rebuild the bundle with `--prepare-offline` on a connected host. For an
+  unreadable archive, check Python 3.8+ and the file. Use uncompressed `docker save`
+  archives for portability. Other verified archives still load. If none load,
+  `--load-images` fails; automatic loading can continue without the cache.
+
+If a script is interrupted, a leftover `upgraded-pinned-` tag names the checked
+image and is safe to remove. Windows importers that use `docker load`
+directly also leave these tags in place. Bash loading also removes the
+`<tag>-upgraded-pinned-<id>` tags that earlier exports saved.
+
+`NODE_TAG` may name an Alpine or Debian Node image. `NGINX_TAG` must name an
+Alpine nginx image, because the frontend runtime installs packages with apk.
+Deployment builds, `--prepare-offline`, `--save-images`, the publisher and
+the registry `--build-missing` preflight (when it builds the frontend) refuse
+other nginx tags before building, exporting or pushing.
+
+The publisher publishes the ASP.NET base only after the same check, exits
+non-zero and lists every image it did not publish. For a failed registry
+image, select a serviced release. Use the deployment scripts rather than a
+direct `docker compose up`, which bypasses the check.
 
 ### 2. Generation Layer: `scripts/docker/compose-generator.sh`
 

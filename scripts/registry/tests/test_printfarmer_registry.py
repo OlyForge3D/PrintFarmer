@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import printfarmer_registry as reg  # noqa: E402
@@ -1333,6 +1334,628 @@ class RealGeneratorTests(RegistryTestCase):
 
     def test_generated_sqlserver_deployment(self):
         self.check_provider("sqlserver")
+
+
+def write_image_archive(path, entries, descriptors=None, attestation=None, architectures=None, variant="", descriptor=None):
+    """Write a docker save style archive; ENTRIES are (repo tags, base label or None).
+
+    DESCRIPTORS lists (image name, tuple of platform config indices or digest).
+    A None index simulates an arm64 child absent from a single-platform pull.
+    """
+    import tarfile
+    import hashlib
+    with tarfile.open(path, "w") as archive:
+        saved = set()
+
+        def add(name, data):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        def blob(value):
+            data = json.dumps(value).encode()
+            digest = hashlib.sha256(data).hexdigest()
+            if digest not in saved:
+                add("blobs/sha256/" + digest, data)
+                saved.add(digest)
+            return {"digest": "sha256:" + digest, "size": len(data)}
+
+        manifest_entries, platforms = [], []
+        for i, (tags, label) in enumerate(entries):
+            labels = {"printfarmer-base-image": label} if label is not None else None
+            data = {"config": {"Labels": labels}}
+            if architectures:
+                data.update(os="linux", architecture=architectures[i])
+                if variant:
+                    data["variant"] = variant
+            config = blob(data)
+            platforms.append(blob({"schemaVersion": 2, "config": config, "layers": []}))
+            if descriptor:
+                platforms[-1]["platform"] = descriptor
+            if tags:
+                manifest_entries.append({"Config": "blobs/" + config["digest"].replace(":", "/"),
+                                         "RepoTags": tags, "Layers": []})
+        add("manifest.json", json.dumps(manifest_entries).encode())
+        if descriptors is not None:
+            targets = []
+            for name, indices in descriptors:
+                if isinstance(indices, str):
+                    target = {"digest": indices}
+                elif len(indices) == 1 and indices[0] is not None and not attestation:
+                    target = platforms[indices[0]].copy()
+                else:
+                    absent = {"digest": "sha256:" + "f" * 64, "platform": {"os": "linux", "architecture": "arm64"}}
+                    children = [platforms[i] if i is not None else absent for i in indices]
+                    if attestation:
+                        metadata = {"digest": "sha256:" + "e" * 64}
+                        if attestation == "included":
+                            config = blob({"architecture": "unknown", "os": "unknown", "config": {}})
+                            metadata = blob({"schemaVersion": 2, "config": config, "layers": []})
+                        metadata["mediaType"] = "application/vnd.oci.image.manifest.v1+json"
+                        metadata["platform"] = {"architecture": "unknown", "os": "unknown"}
+                        metadata["annotations"] = {"vnd.docker.reference.type": "attestation-manifest",
+                                                   "vnd.docker.reference.digest": platforms[0]["digest"]}
+                        if attestation == "runnable":
+                            metadata["platform"] = {"architecture": "arm64", "os": "linux"}
+                        if attestation == "unmarked":
+                            del metadata["annotations"]
+                        children.append(metadata)
+                    target = blob({"schemaVersion": 2, "manifests": children})
+                if name:
+                    target["annotations"] = {"io.containerd.image.name": name}
+                targets.append(target)
+            add("index.json", json.dumps({"schemaVersion": 2, "manifests": targets}).encode())
+
+
+class UpgradedBaseTests(unittest.TestCase):
+    """Issue #4125: upgraded Ubuntu, Node and nginx bases are consumed only as checked images."""
+
+    PINNED = "node:upgraded-pinned-" + "c" * 64
+    LEGACY_PINNED = "node:22-alpine-upgraded-pinned-" + "c" * 64
+
+    def setUp(self):
+        import upgraded_bases
+        self.bases = upgraded_bases
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+
+    def archive(self, *entries):
+        path = os.path.join(self.tmp, "image.tar")
+        write_image_archive(path, entries)
+        return path
+
+    def check(self, path, *expect):
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            code = self.bases.main(["check", path, *(["--expect", *expect] if expect else [])])
+        return code, out.getvalue().strip()
+
+    def test_archive_must_hold_the_checked_image_under_the_intended_tag(self):
+        same = self.archive((["node:22-alpine-upgraded", self.PINNED], "node:22-alpine"))
+        self.assertEqual(self.check(same, "node:22-alpine-upgraded", self.PINNED), (0, ""))
+        # The upgraded tag moved between the check and docker save.
+        moved = self.archive(([self.PINNED], "node:22-alpine"), (["node:22-alpine-upgraded"], "node:22-alpine"))
+        code, reason = self.check(moved, "node:22-alpine-upgraded", self.PINNED)
+        self.assertEqual(code, 3)
+        self.assertIn("other than the one checked", reason)
+        self.assertEqual(self.check(self.archive((["postgres:16-alpine"], None)),
+                                    "node:22-alpine-upgraded", self.PINNED)[0], 3)
+
+    def test_archive_labels_follow_the_upgraded_tag_rule(self):
+        self.assertEqual(self.check(self.archive((["docker.io/library/node:24-alpine-upgraded"], None)))[0], 0)
+        self.assertEqual(self.check(self.archive((["node:22-alpine-upgraded"], "node:22-alpine"),
+                                                 (["printfarmer-api:latest"], None)))[0], 0)
+        for tags, label in ((["node:22-alpine-upgraded"], None), (["node:22-alpine-upgraded"], "node:24-alpine"),
+                            ([self.LEGACY_PINNED], "node:24-alpine"), (["nginx:1.27-alpine-upgraded"], "nginx:alpine")):
+            code, reason = self.check(self.archive((tags, label)))
+            self.assertEqual(code, 3, (tags, label))
+            self.assertIn("not verifiably built from", reason)
+        broken = os.path.join(self.tmp, "broken.tar")
+        with open(broken, "w") as handle:
+            handle.write("not an archive")
+        self.assertEqual(self.check(broken)[0], 1)
+
+    def test_pinned_tag_is_trusted_only_beside_its_checked_upgraded_tag(self):
+        # A pin names only the image ID, so any source tag fits; earlier pins named the source.
+        self.assertEqual("node:" + self.bases.pinned_tag("sha256:" + "c" * 64), self.PINNED)
+        source = "24-alpine-" + "0" * 109
+        upgraded = "node:%s-upgraded" % source
+        self.assertEqual(len(upgraded), len("node:") + 128)
+        self.assertEqual(self.check(self.archive(([upgraded, self.PINNED], "node:" + source)), upgraded, self.PINNED),
+                         (0, ""))
+        for tags in ([self.PINNED], [self.PINNED, "ubuntu:24.04-upgraded"], [self.PINNED, "printfarmer-api:latest"]):
+            code, reason = self.check(self.archive((tags, "node:24-alpine")))
+            self.assertEqual(code, 3, tags)
+            self.assertIn("temporary tag without its upgraded base", reason)
+        legacy = self.archive((["node:22-alpine-upgraded", self.LEGACY_PINNED], "node:22-alpine"))
+        self.assertEqual(self.check(legacy, "node:22-alpine-upgraded", self.LEGACY_PINNED), (0, ""))
+
+    def test_pinned_archive_tags_are_listed_for_removal_after_load(self):
+        path = self.archive((["node:22-alpine-upgraded", "docker.io/library/" + self.PINNED, self.LEGACY_PINNED],
+                             "node:22-alpine"))
+        self.assertEqual(self.bases.pinned_archive_tags(path), [self.PINNED, self.LEGACY_PINNED])
+
+    def test_hub_aliases_check_the_source_and_remove_only_official_pins(self):
+        base = "node:22-alpine-upgraded"
+        for prefix in ("docker.io/", "index.docker.io/", "library/", "index.docker.io/library/"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.check(self.archive(([prefix + base], "node:24-alpine")))[0], 3)
+                path = os.path.join(self.tmp, "images.tar")
+                for label, expected in (("node:22-alpine", 0), ("node:24-alpine", 3)):
+                    write_image_archive(path, [([prefix + base, prefix + self.PINNED], label)],
+                                        [(base, (0,)), (prefix + self.PINNED, (0,))])
+                    for args in ((), (base, self.PINNED), (prefix + base, prefix + self.PINNED)):
+                        self.assertEqual(self.check(path, *args)[0], expected)
+                self.assertEqual(self.bases.pinned_archive_tags(path), [self.PINNED])
+        for prefix in ("docker.io/acme/", "mirror.example/library/", "library/team/"):
+            path = self.archive(([prefix + base, prefix + self.PINNED], "node:24-alpine"))
+            self.assertEqual(self.check(path), (0, ""))
+            self.assertEqual(self.bases.pinned_archive_tags(path), [])
+
+    def build(self, args, inspect, fail=False, builder="linux/x86_64", platform="linux/amd64", driver="docker"):
+        import runtime_preflight
+        calls = []
+
+        class FakeRunner:
+            def run(self, command, check=True):
+                calls.append(command)
+                if command == ["docker", "buildx", "inspect"]:
+                    return 0, "Driver:        " + driver
+                if command[:2] == ["docker", "info"]:
+                    return 0, builder
+                if command[:3] == ["docker", "image", "inspect"] and command[-1].startswith("sha256:"):
+                    return 0, platform
+                if command[:3] == ["docker", "image", "inspect"]:
+                    found = inspect.get(command[-1])
+                    return (0, found + "\n") if found else (1, "")
+                return 0, ""
+
+        builds = []
+
+        def fake_run(command, check, stdout):
+            builds.append(command)
+            if fail:
+                raise subprocess.CalledProcessError(1, command)
+
+        import subprocess
+        service = {"build": {"args": args}}
+        with unittest.mock.patch.object(runtime_preflight.subprocess, "run", fake_run):
+            if fail:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    runtime_preflight.build_service(FakeRunner(), ["docker", "compose"], "orcaslicer-worker", service)
+            else:
+                runtime_preflight.build_service(FakeRunner(), ["docker", "compose"], "orcaslicer-worker", service)
+        return builds[0], calls
+
+    def test_build_missing_builds_from_verified_bases_despite_literal_compose_tags(self):
+        import runtime_preflight
+        checked = "sha256:" + "c" * 64
+        worker = "printfarmer-orcaslicer-worker:latest"
+        config = {"services": {"orcaslicer-worker": {"image": worker, "build": {"target": "orcaslicer-worker", "args": {
+            "UBUNTU_TAG": "22.04-upgraded", "NODE_TAG": "22-alpine-upgraded-upgraded", "NGINX_TAG": "alpine",
+            "ASPNET_TAG": "10.0-noble"}}}}}
+        bases = {"ubuntu:22.04-upgraded": "%s|ubuntu:24.04" % checked, "node:22-alpine-upgraded": "%s|node:22-alpine" % checked}
+        calls, builds = [], []
+
+        class FakeRunner:
+            def run(self, command, check=True):
+                calls.append(command)
+                if "config" in command:
+                    return 0, json.dumps(config)
+                if command == ["docker", "buildx", "inspect"]:
+                    return 0, "Driver: docker"
+                if command[:2] == ["docker", "info"]:
+                    return 0, "linux/x86_64"
+                if command[:3] == ["docker", "image", "inspect"]:
+                    if command[-1] == checked:
+                        return 0, "linux/amd64"
+                    if command[-1] == worker:
+                        return (0, "sha256:" + "d" * 64) if builds else (1, "")
+                    return (0, bases[command[-1]]) if command[-1] in bases else (1, "")
+                return 0, ""
+
+        def fake_run(command, check, stdout):
+            builds.append(command)
+
+        with unittest.mock.patch.object(runtime_preflight, "Runner", FakeRunner), \
+                unittest.mock.patch.object(runtime_preflight, "verify_dotnet_image"), \
+                unittest.mock.patch.object(runtime_preflight.subprocess, "run", fake_run):
+            pins = runtime_preflight.preflight(["docker", "compose"], ["orcaslicer-worker"], True)
+        # A rejected cached Ubuntu falls back to the standard base; the checked Node is pinned.
+        self.assertEqual(builds, [["docker", "compose", "build", "--build-arg", "UBUNTU_TAG=22.04",
+                                   "--build-arg", "NODE_TAG=upgraded-pinned-" + "c" * 64,
+                                   "orcaslicer-worker"]])
+        self.assertIn(["docker", "tag", checked, self.PINNED], calls)
+        self.assertEqual(calls.index(["docker", "image", "rm", self.PINNED]), len(calls) - 2)
+        self.assertEqual(pins["services"]["orcaslicer-worker"]["image"], "sha256:" + "d" * 64)
+
+    def test_build_missing_pins_only_bases_matching_their_stage(self):
+        import runtime_preflight
+        checked = "sha256:" + "c" * 64
+        tag = self.PINNED.split(":")[1]
+        amd, arm = "linux/amd64", "linux/arm64"
+        for repo, target, platforms, default, cached, match in (
+                ("ubuntu", arm, [], arm, amd, True), ("ubuntu", arm, [], arm, arm, False),
+                ("ubuntu", amd, [], "", None, False), ("ubuntu", amd, [], "", "windows/amd64", False),
+                ("nginx", amd, [], arm, arm, False), ("nginx", arm, [], amd, arm, True),
+                ("nginx", None, [], amd, arm, False), ("nginx", None, [], arm, arm, True),
+                ("nginx", None, [], "", amd, True), ("nginx", None, [], "", arm, False),
+                ("nginx", None, [arm], "", arm, True), ("nginx", arm, [arm, amd], "", arm, False),
+                ("nginx", "linux/arm64/v8", ["linux/aarch64"], "", arm, True),
+                ("nginx", None, [], "linux/aarch64", "linux/arm64/v8", True),
+                ("nginx", arm, [], "", "linux/aarch64", True),
+                ("nginx", "linux/arm64/v9", [], "", arm, False),
+                ("nginx", arm, ["linux/arm/v7"], "", arm, False),
+                ("nginx", arm, [], "", "linux/arm64/v9", False),
+                ("nginx", arm, [arm, "linux/aarch64"], "", arm, False),
+                ("nginx", amd, [], "", None, False), ("nginx", amd, [], "", "windows/amd64", False)):
+            with self.subTest(repo=repo, target=target, platforms=platforms, default=default, cached=cached), \
+                    unittest.mock.patch.dict(os.environ, {"DOCKER_DEFAULT_PLATFORM": default}):
+                name, stage, source = (("frontend", "frontend-runtime", "alpine") if repo == "nginx"
+                                       else ("orcaslicer-worker", "orcaslicer-worker", "24.04"))
+                arg = repo.upper() + "_TAG"
+                base = repo + ":" + source
+                config = {"services": {name: {"image": "app:local", "platform": target, "build": {
+                    "target": stage, "platforms": platforms, "args": {arg: source + "-upgraded"}}}}}
+                calls = []
+
+                def run(command, check=True):
+                    calls.append(command)
+                    if "config" in command:
+                        return 0, json.dumps(config)
+                    if command[-1] == "app:local":
+                        return (0, "sha256:" + "d" * 64) if build.called else (1, "")
+                    if command[-1] == base + "-upgraded":
+                        return 0, checked + "|" + base
+                    if command[-1] == checked:
+                        return (0, cached) if cached else (1, "")
+                    if command[:2] == ["docker", "info"]:
+                        return 0, "linux/x86_64"
+                    if command == ["docker", "buildx", "inspect"]:
+                        return 0, "Driver: docker"
+                    return 0, ""
+
+                with unittest.mock.patch.object(runtime_preflight, "Runner") as runner, \
+                        unittest.mock.patch.object(runtime_preflight, "verify_dotnet_image"), \
+                        unittest.mock.patch.object(runtime_preflight.subprocess, "run") as build:
+                    runner.return_value.run.side_effect = run
+                    runtime_preflight.preflight(["docker", "compose"], [name], True)
+                self.assertEqual(build.call_args.args[0], ["docker", "compose", "build", "--build-arg",
+                                                          arg + "=" + (tag if match else source), name])
+                self.assertEqual([cmd for cmd in calls if cmd[1] == "tag"],
+                                 [["docker", "tag", checked, repo + ":" + tag]] if match else [])
+                self.assertEqual(["docker", "image", "rm", repo + ":" + tag] in calls, match)
+
+    def test_node_pin_must_match_builder_not_requested_target(self):
+        checked = "sha256:" + "c" * 64
+        cached = {"node:22-alpine-upgraded": checked + "|node:22-alpine"}
+        for builder, platform, match in (("linux/aarch64", "linux/amd64", False),
+                                         ("linux/aarch64", "linux/arm64", True),
+                                         ("linux/arm64/v8", "linux/aarch64", True),
+                                         ("linux/arm64/v9", "linux/arm64", False),
+                                         ("", "linux/amd64", False), ("linux/amd64", "", False),
+                                         ("linux/amd64", "windows/amd64", False)):
+            with self.subTest(builder=builder, platform=platform), \
+                    unittest.mock.patch.dict(os.environ, {"DOCKER_DEFAULT_PLATFORM": "linux/amd64"}):
+                build, calls = self.build({"NODE_TAG": "22-alpine-upgraded"}, cached,
+                                          builder=builder, platform=platform)
+                tag = self.PINNED.split(":")[1] if match else "22-alpine"
+                self.assertIn("NODE_TAG=" + tag, build)
+                self.assertEqual(["docker", "tag", checked, self.PINNED] in calls, match)
+                self.assertEqual(["docker", "image", "rm", self.PINNED] in calls, match)
+        build, _ = self.build({"NODE_TAG": "22-alpine-upgraded"}, cached, driver="docker-container")
+        self.assertIn("NODE_TAG=22-alpine", build)
+
+    def test_build_missing_checks_sdk_against_native_builder_not_deployment_target(self):
+        checked = "sha256:" + "c" * 64
+        repo = "mcr.microsoft.com/dotnet/sdk"
+        pin = self.PINNED.split(":")[1]
+        cache = {repo + ":approved-upgraded": checked + "|"}
+        for platform, expected in (("linux/arm64/v8", pin), ("linux/amd64", "approved"),
+                                   ("linux/arm64/v9", "approved")):
+            with self.subTest(platform=platform):
+                build, calls = self.build({"SDK_TAG": "approved-upgraded"}, cache,
+                                          builder="linux/aarch64", platform=platform)
+                self.assertIn("SDK_TAG=" + expected, build)
+                self.assertEqual(["docker", "tag", checked, repo + ":" + pin] in calls, expected == pin)
+                self.assertEqual(["docker", "image", "rm", repo + ":" + pin] in calls, expected == pin)
+
+    def test_build_missing_removes_pins_when_the_build_fails(self):
+        identity = "sha256:" + "c" * 64
+        _, calls = self.build({"NODE_TAG": "22-alpine-upgraded"},
+                              {"node:22-alpine-upgraded": "%s|node:22-alpine" % identity}, fail=True)
+        self.assertEqual(calls[-1], ["docker", "image", "rm", self.PINNED])
+
+    def test_build_missing_pins_bases_with_long_source_tags(self):
+        identity = "sha256:" + "c" * 64
+        source = "24-alpine-" + "0" * 109
+        build, calls = self.build({"NODE_TAG": source + "-upgraded"},
+                                  {"node:%s-upgraded" % source: "%s|node:%s" % (identity, source)})
+        self.assertEqual(build, ["docker", "compose", "build", "--build-arg", "NODE_TAG=upgraded-pinned-" + "c" * 64,
+                                 "orcaslicer-worker"])
+        self.assertIn(["docker", "tag", identity, self.PINNED], calls)
+        self.assertEqual(calls[-1], ["docker", "image", "rm", self.PINNED])
+
+    def test_build_missing_uses_the_standard_base_when_no_upgraded_one_exists(self):
+        build, calls = self.build({"NODE_TAG": "22-alpine-upgraded"}, {})
+        self.assertEqual(build, ["docker", "compose", "build", "--build-arg", "NODE_TAG=22-alpine",
+                                 "orcaslicer-worker"])
+        self.assertFalse([call for call in calls if call[:2] == ["docker", "tag"]])
+
+    def test_index_must_give_both_names_the_same_top_level_image(self):
+        # containerd groups manifest.json by the host platform's manifest, so a tag moved to
+        # an index that holds the checked image still shares a legacy entry with the pin.
+        index_digest, manifest_digest = (0, 0), (0,)
+        entries = (["node:22-alpine-upgraded", self.PINNED], "node:22-alpine")
+        for names, code in (([("docker.io/library/node:22-alpine-upgraded", manifest_digest),
+                              ("docker.io/library/" + self.PINNED, manifest_digest)], 0),
+                            ([("docker.io/library/node:22-alpine-upgraded", index_digest),
+                              ("docker.io/library/" + self.PINNED, manifest_digest)], 3),
+                            ([("docker.io/library/node:22-alpine-upgraded", manifest_digest),
+                              (None, manifest_digest)], 3)):
+            path = os.path.join(self.tmp, "index.tar")
+            write_image_archive(path, [entries], descriptors=names)
+            result = self.check(path, "node:22-alpine-upgraded", self.PINNED)
+            self.assertEqual(result[0], code, (names, result))
+            if code:
+                self.assertIn("other than the one checked", result[1])
+
+    def test_every_upgraded_oci_platform_must_match_even_on_generic_load(self):
+        tag = "node:22-alpine-upgraded"
+        path = os.path.join(self.tmp, "images.tar")
+        for label, expected in (("node:22-alpine", 0), ("node:24-alpine", 3), (None, 3)):
+            write_image_archive(path, [([tag, self.PINNED], "node:22-alpine"), ([], label)],
+                                [(tag, (0, 1)), (self.PINNED, (0, 1))])
+            for args in ((), (tag, self.PINNED)):
+                self.assertEqual(self.check(path, *args)[0], expected, (label, args))
+        for target in ("sha256:" + "e" * 64, "bad", ()):
+            write_image_archive(path, [([tag], "node:22-alpine")], [(tag, target)])
+            self.assertNotEqual(self.check(path)[0], 0, target)
+        write_image_archive(path, [(["example/app:latest"], None), ([], "node:24-alpine")], [(tag, (1,))])
+        self.assertNotEqual(self.check(path)[0], 0)
+
+    def test_buildkit_attestation_is_not_an_upgraded_platform(self):
+        path = os.path.join(self.tmp, "images.tar")
+        tag = "node:22-alpine-upgraded"
+        entries = [([tag, self.PINNED], "node:22-alpine")]
+        for metadata, images, accepted in (("included", (0,), True), ("omitted", (0,), True),
+                                            ("included", (), False), ("runnable", (0,), False),
+                                            ("unmarked", (0,), False)):
+            write_image_archive(path, entries, [(tag, images), (self.PINNED, images)], attestation=metadata)
+            for args in ((), (tag, self.PINNED)):
+                with self.subTest(metadata=metadata, images=images, args=args):
+                    self.assertEqual(self.check(path, *args)[0] == 0, accepted)
+
+    def test_export_requires_the_stage_platform_in_both_archive_formats(self):
+        path = os.path.join(self.tmp, "images.tar")
+        for pinned in ("", self.PINNED):
+            image = "node:22-alpine-upgraded" if pinned else "node:22-alpine"
+            names = [image, pinned] if pinned else [image]
+            label = "node:22-alpine" if pinned else None
+            for docker, index, accepted in (("amd64", (0, 1), True), ("amd64", (1,), False),
+                                            ("arm64", (0, 1), False), ("unknown", (0,), False)):
+                with self.subTest(image=image, docker=docker, index=index):
+                    write_image_archive(path, [(names, label), ([], label)], [(n, index) for n in names],
+                                        attestation="omitted", architectures=[docker, "arm64" if docker == "amd64" else "amd64"])
+                    with unittest.mock.patch("sys.stdout", io.StringIO()):
+                        rc = self.bases.main(["check", path, "--export", image, "linux/amd64", pinned])
+                    self.assertEqual(rc, 0 if accepted else 3)
+                    self.assertEqual(self.check(path), (0, ""))
+            write_image_archive(path, [(names, label)], [(n, (0, None)) for n in names], architectures=["amd64"])
+            with unittest.mock.patch("sys.stdout", io.StringIO()):
+                rc = self.bases.main(["check", path, "--export", image, "linux/amd64", pinned])
+            # Only a standard fallback may omit the irrelevant platform's blobs.
+            self.assertEqual(rc == 0, not pinned)
+
+    def test_frontend_export_checks_the_native_platform_under_hub_names(self):
+        image = "docker/dockerfile:1"
+        path = os.path.join(self.tmp, "frontend.tar")
+        for prefix in ("", "docker.io/", "index.docker.io/", "mirror.example/", "docker.io/library/"):
+            for arch in ("arm64", "amd64"):
+                with self.subTest(prefix=prefix, arch=arch):
+                    write_image_archive(path, [([image], None)], [(prefix + image, (0,))], architectures=["arm64"],
+                                        descriptor={"os": "linux", "architecture": arch})
+                    with unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+                        rc = self.bases.main(["check", path, "--export", image, "linux/arm64", ""])
+                    if prefix in ("mirror.example/", "docker.io/library/"):
+                        self.assertEqual(rc, 3)
+                    elif arch == "amd64":
+                        self.assertEqual((rc, out.getvalue().strip()), (1, "OCI export target has a different platform"))
+                    else:
+                        self.assertEqual((rc, out.getvalue()), (0, ""))
+
+    def test_archive_errors_report_only_explicit_validation_reasons(self):
+        image = "node:24-alpine-upgraded"
+        path = os.path.join(self.tmp, "image.tar")
+        write_image_archive(path, [([image], None)], [(image, (0,))])
+        with open(path, "rb+") as archive:
+            data = archive.read()
+            archive.seek(data.index(b'"schemaVersion": 2'))
+            archive.write(b'"schemaVersion": 3')
+        self.assertEqual(self.check(path), (1, "OCI blob digest mismatch"))
+        for error in (ValueError("private"), json.JSONDecodeError("private", "", 0),
+                      UnicodeDecodeError("utf-8", b"\xff", 0, 1, "private"), KeyError("private"), OSError("private")):
+            with self.subTest(error=type(error)), unittest.mock.patch.object(self.bases, "_read_json", side_effect=error):
+                generic = "it cannot be read as a Docker image archive (%s)" % type(error).__name__
+                self.assertEqual(self.check(path), (1, generic))
+                with unittest.mock.patch("sys.stdout", io.StringIO()) as out, \
+                        unittest.mock.patch("sys.stderr", io.StringIO()) as err:
+                    self.assertEqual(self.bases.main(["pinned", path]), 1)
+                self.assertEqual((out.getvalue(), err.getvalue().strip()), ("", generic))
+
+    def test_oci_index_distinguishes_missing_platform_from_no_image(self):
+        path = os.path.join(self.tmp, "sdk.tar")
+        image = "mcr.microsoft.com/dotnet/sdk:10.0.405"
+        missing = "OCI index lacks the requested platform linux/arm64"
+        for children, metadata, arch, reason in (
+            ((0, 1), None, "amd64", missing),
+            ((0,), "omitted", "amd64", missing),
+            ((), None, "amd64", "OCI index has no image"),
+            ((), "included", "amd64", "OCI index has no image"),
+            ((0,), "omitted", "arm64", ""),
+        ):
+            with self.subTest(children=children, metadata=metadata, arch=arch):
+                write_image_archive(path, [([image], None), ([], "other")], [(image, children)], attestation=metadata,
+                                    architectures=[arch, arch], descriptor={"os": "linux", "architecture": arch})
+                with unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+                    rc = self.bases.main(["check", path, "--export", image, "linux/arm64", ""])
+                self.assertEqual((rc, out.getvalue().strip()), (1 if reason else 0, reason))
+
+    def test_damaged_compressed_archives_report_only_the_error_type(self):
+        import gzip
+        import hashlib
+        import tarfile
+        from contextlib import suppress
+
+        # Keep the damaged blocks beyond tarfile's initial format detection.
+        path = self.archive((["node:22-alpine-upgraded", self.PINNED], hashlib.shake_256(b"pad").hexdigest(32768)))
+        with open(path, "rb") as archive:
+            data = archive.read()
+        gz = gzip.compress(data)
+        cases = {"truncated gzip": gz[:len(gz) // 2], "deflate": gz[:10] + b"\xff" * 16}
+        with suppress(ImportError):
+            import lzma
+            xz = bytearray(lzma.compress(data))
+            xz[len(xz) // 2] ^= 1
+            cases["xz"] = xz
+        if hasattr(tarfile.TarFile, "zstopen"):
+            with suppress(ImportError):
+                from compression import zstd
+                cases["zstd"] = zstd.compress(data[:len(data) // 2]) + b"not-a-frame"
+        for codec, damaged in cases.items():
+            with open(path, "wb") as archive:
+                archive.write(damaged)
+            for mode in ("check", "pinned"):
+                with self.subTest(mode=mode, codec=codec), unittest.mock.patch("sys.stdout", io.StringIO()) as out, \
+                        unittest.mock.patch("sys.stderr", io.StringIO()) as err:
+                    self.assertEqual(self.bases.main([mode, path]), 1)
+                    diagnostic, empty = (out, err) if mode == "check" else (err, out)
+                    self.assertEqual(empty.getvalue(), "")
+                    self.assertRegex(diagnostic.getvalue(), r"^it cannot be read as a Docker image archive \(\w+\)\n\Z")
+
+    def test_export_matches_arm64_variant_in_descriptor_and_image(self):
+        path = os.path.join(self.tmp, "images.tar")
+        for target, descriptor, config, accepted in (("linux/aarch64", "v8", "", True),
+                                                     ("linux/arm64/v8", "", "v8", True),
+                                                     ("linux/arm64", "v9", "", False),
+                                                     ("linux/arm64", "", "v9", False),
+                                                     ("linux/arm64/v9", "v9", "v9", False)):
+            for pinned in ("", self.PINNED):
+                with self.subTest(target=target, descriptor=descriptor, config=config, pinned=pinned):
+                    image = "node:22-alpine-upgraded" if pinned else "node:22-alpine"
+                    names = [image, pinned] if pinned else [image]
+                    label = "node:22-alpine" if pinned else None
+                    write_image_archive(path, [(names, label)], [(n, (0,)) for n in names],
+                                        architectures=["arm64"], variant=config, attestation="omitted",
+                                        descriptor={"os": "linux", "architecture": "arm64", "variant": descriptor})
+                    with unittest.mock.patch("sys.stdout", io.StringIO()):
+                        rc = self.bases.main(["check", path, "--export", image, target, pinned])
+                    self.assertEqual(rc == 0, accepted)
+
+    def preflight_config(self, config, build_missing=True, present=(), mutations=None):
+        import runtime_preflight
+        cached = set(present)
+        builds = [] if mutations is None else mutations
+
+        class FakeRunner:
+            def run(self, command, check=True):
+                if "config" in command:
+                    return 0, json.dumps(config)
+                if command[:3] == ["docker", "image", "inspect"]:
+                    return (0, "sha256:" + "d" * 64) if command[-1] in cached else (1, "")
+                if command[:2] == ["docker", "tag"]:
+                    builds.append(command)
+                return 0, ""
+
+        def fake_run(command, check, stdout):
+            builds.append(command)
+            cached.add(config["services"][command[-1]]["image"] if "build" in command else command[-1])
+
+        with unittest.mock.patch.object(runtime_preflight, "Runner", FakeRunner), \
+                unittest.mock.patch.object(runtime_preflight, "verify_dotnet_image"), \
+                unittest.mock.patch.object(runtime_preflight.subprocess, "run", fake_run):
+            runtime_preflight.preflight(["docker", "compose"], [], build_missing)
+        return builds
+
+    def test_build_missing_refuses_a_non_alpine_nginx_frontend(self):
+        import printfarmer_registry
+        frontend = {"image": "printfarmer-frontend:latest",
+                    "build": {"target": "frontend-runtime", "args": {"NGINX_TAG": "stable"}}}
+        api = {"image": "custom-api:current", "build": {"target": "api-runtime"}}
+        config = {"services": {"api": api, "db": {"image": "postgres:16-alpine"},
+                               "web": dict(frontend, image="cached-web"), "frontend": frontend}}
+        mutations = []
+        with self.assertRaisesRegex(printfarmer_registry.MigrationError, "NGINX_TAG=stable is not an Alpine nginx image"):
+            self.preflight_config(config, present=["cached-web"], mutations=mutations)
+        self.assertEqual(mutations, [])
+        self.assertEqual(self.preflight_config(config, present=["cached-web", frontend["image"]]),
+                         [["docker", "compose", "build", "api"], ["docker", "pull", "postgres:16-alpine"]])
+        # Only the frontend runtime uses NGINX_TAG; a worker build with the same arguments proceeds.
+        worker = {"image": "printfarmer-orcaslicer-worker:latest",
+                  "build": {"target": "orcaslicer-worker", "args": {"NGINX_TAG": "stable"}}}
+        builds = self.preflight_config({"services": {"api": api, "orcaslicer-worker": worker}}, present=["custom-api:current"])
+        self.assertEqual(builds, [["docker", "compose", "build", "orcaslicer-worker"]])
+
+    def check_registry(self, services, code=0):
+        import runtime_preflight
+        calls = []
+
+        class FakeRunner:
+            def run(self, command, check=True):
+                calls.append(command)
+                return code, json.dumps({"services": services})
+
+        with unittest.mock.patch.object(runtime_preflight, "Runner", FakeRunner):
+            runtime_preflight.check_registry_services(["docker", "compose"], ["api", "frontend", "printer-discovery"])
+        self.assertEqual(calls, [["docker", "compose", "config", "--format", "json"]])
+
+    def test_registry_services_must_lose_their_build_definitions(self):
+        import printfarmer_registry
+        registry = {"image": "example/printfarmer-api:latest"}
+        kept = {"image": "example/printfarmer-frontend:latest", "build": {"context": "null", "target": "frontend-runtime"}}
+        worker = {"image": "worker:current", "build": {"target": "orcaslicer-worker"}}
+        # Workers are still built locally, and an unconfigured discovery service is ignored.
+        self.check_registry({"api": registry, "orcaslicer-worker": worker})
+        # Compose before 2.19.0 keeps them all; 2.18 resets only some services.
+        for services, named in (({"api": dict(kept, image=registry["image"]), "frontend": kept}, "api, frontend"),
+                                ({"api": registry, "frontend": kept}, "frontend")):
+            with self.assertRaises(printfarmer_registry.MigrationError) as raised:
+                self.check_registry(services)
+            self.assertIn("kept the build definitions of %s despite" % named, str(raised.exception))
+            self.assertIn("Docker Compose 2.19.0 or newer", str(raised.exception))
+        with self.assertRaisesRegex(printfarmer_registry.MigrationError, "could not resolve"):
+            self.check_registry({}, code=1)
+
+
+@unittest.skipUnless(compose_available(), "docker compose CLI not available")
+class RealComposeResetTests(unittest.TestCase):
+    """The registry override's build: !reset null, as the installed Compose merges it."""
+
+    def test_registry_check_matches_the_installed_compose(self):
+        import printfarmer_registry
+        import runtime_preflight
+        import subprocess
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base, override = os.path.join(tmp.name, "base.yml"), os.path.join(tmp.name, "override.yml")
+        with open(base, "w") as handle:
+            handle.write("services:\n"
+                         "  api:\n    image: printfarmer-api:local\n    build: {context: ., target: api-runtime}\n"
+                         "  frontend:\n    image: printfarmer-frontend:local\n    build: {context: ., target: frontend-runtime}\n"
+                         "  orcaslicer-worker:\n    image: worker:local\n    build: {context: ., target: orcaslicer-worker}\n")
+        with open(override, "w") as handle:
+            handle.write("services:\n"
+                         "  api:\n    image: example/printfarmer-api:v1\n    build: !reset null\n\n"
+                         "  frontend:\n    image: example/printfarmer-frontend:v1\n    build: !reset null\n")
+        compose = ["docker", "compose", "-p", "pf-reset-check", "-f", base, "-f", override]
+        version = subprocess.run(["docker", "compose", "version", "--short"], stdout=subprocess.PIPE,
+                                 universal_newlines=True).stdout.strip().lstrip("v")
+        parts = tuple(int(part) for part in re.findall(r"\d+", version)[:3])
+        if parts >= (2, 19, 0):
+            runtime_preflight.check_registry_services(compose, ["api", "frontend", "printer-discovery"])
+        else:
+            with self.assertRaises(printfarmer_registry.MigrationError):
+                runtime_preflight.check_registry_services(compose, ["api", "frontend", "printer-discovery"])
 
 
 if __name__ == "__main__":
