@@ -1152,6 +1152,8 @@ current revisions are known and at least one differs from the expected
 job and Ready revisions. After assignment, it uses the revisions saved
 by that assignment. A claim write failure with unchanged or missing
 revision evidence still produces a failure record and notification.
+For these failures, check the queue and printer status. The worker
+cannot establish that another operation changed the selection.
 
 **Payload:**
 ```json

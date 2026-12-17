@@ -10403,6 +10403,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 state.ActiveDispatchAttemptId.Should().BeNull();
                 state.AutoDispatchState.Should().Be(AutoDispatchState.Ready);
                 (await db.QueueDispatchOutbox.AnyAsync()).Should().BeFalse();
+                DispatchLog failure = await db.DispatchLogs.SingleAsync(l => l.Action == DispatchAction.Failed);
+                failure.Reason.Should().Contain("Check the queue and printer status").And.NotContain("ETag");
+                Mock.Get(hub.Clients.Group("test")).Verify(c => c.SendCoreAsync(
+                    "dispatchfailed", It.Is<object?[]>(args => args[0] is DispatchFailedEvent &&
+                        failure.Reason == "Auto-dispatch failed: " + ((DispatchFailedEvent)args[0]!).Reason),
+                    It.IsAny<CancellationToken>()), Times.Once);
             }
 
             (await db.DispatchLogs.CountAsync(l => l.Action == DispatchAction.Failed)).Should().Be(claimFailure ? 1 : 0);

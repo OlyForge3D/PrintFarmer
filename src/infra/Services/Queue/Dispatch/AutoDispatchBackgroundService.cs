@@ -801,6 +801,10 @@ public sealed class AutoDispatchBackgroundService(
         Exception exception,
         CancellationToken ct)
     {
+        // A mapped claim error does not prove another writer changed the selection.
+        string reason = exception is QueueRevisionConflictException
+            ? "Automatic dispatch could not confirm the job and Ready approval. Check the queue and printer status."
+            : exception.Message;
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         db.DispatchLogs.Add(new DispatchLog(_timeProvider.GetUtcNow())
@@ -810,7 +814,7 @@ public sealed class AutoDispatchBackgroundService(
             PrinterId = plan.PrinterId,
             Action = DispatchAction.Failed,
             Score = score.TotalScore,
-            Reason = $"Auto-dispatch failed: {exception.Message}",
+            Reason = $"Auto-dispatch failed: {reason}",
         });
 
         try
@@ -831,7 +835,7 @@ public sealed class AutoDispatchBackgroundService(
                 JobId = plan.JobId,
                 PrinterId = plan.PrinterId,
                 PrinterName = plan.PrinterName,
-                Reason = exception.Message,
+                Reason = reason,
             },
             ct);
     }
