@@ -60,12 +60,21 @@ These are the minimal endpoints required for PrusaSlicer, OrcaSlicer, and SuperS
 ### 1. Choose the Authentication Mode
 
 The **OctoPrint/Slicer API → Require API key** setting controls slicer access.
-Changes take effect on subsequent requests without restarting PrintFarmer.
+It is **on by default**. Changes made in PrintFarmer's settings take effect on
+subsequent requests without restarting PrintFarmer.
 
 | Setting | Slicer configuration | Access |
 |---------|----------------------|--------|
 | Off | Leave the API key blank | Anonymous compatibility checks, uploads, and queue submission are allowed. |
-| On | Supply a valid, active, user-owned OctoPrint-purpose API key | Uploads use the owning user's queue permissions and printer-group access. |
+| On (default) | Supply a valid, active, user-owned OctoPrint-purpose API key | Uploads use the owning user's queue permissions and printer-group access. |
+
+On upgrade, saved settings and deployment overrides are not rewritten. If you
+previously relied on the old default without saving an override, configure a
+user-owned OctoPrint-purpose key in each slicer before upgrading. To keep
+anonymous compatibility deliberately, turn the setting off on a trusted
+network, or set `OctoPrint:RequireApiKey=false` (environment variable:
+`PFARM__OctoPrint__RequireApiKey=false`) when no saved OctoPrint setting takes
+precedence.
 
 Anonymous mode is intended for trusted networks: anyone who can reach these
 endpoints can upload and submit jobs without per-user permission or group checks.

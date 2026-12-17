@@ -64,7 +64,7 @@ public sealed class OctoPrintOptionalAuthenticationTests : IAsyncLifetime
     private readonly Mock<ITokenRevocationService> _tokenRevocationService = new();
     private readonly IHost _host;
     private HttpClient _client = null!;
-    private OctoPrintSettings _settings = new();
+    private OctoPrintSettings _settings = new() { RequireApiKey = false };
     private string? _uploadedContent;
 
     public OctoPrintOptionalAuthenticationTests()
@@ -223,11 +223,26 @@ public sealed class OctoPrintOptionalAuthenticationTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Upload_RequiredWithoutCredentials_RejectsBeforeSaving(bool print)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Upload_DefaultWithoutCredentials_RejectsBeforeSaving(bool loadShippedSettings, bool print)
     {
-        _settings = new OctoPrintSettings { RequireApiKey = true };
+        _settings = new OctoPrintSettings();
+        if (loadShippedSettings)
+        {
+            DirectoryInfo? root = new(AppContext.BaseDirectory);
+            while (root is not null && !File.Exists(Path.Combine(root.FullName, "VERSION")))
+            {
+                root = root.Parent;
+            }
+
+            Assert.NotNull(root);
+            using var configuration = new ConfigurationManager();
+            configuration.AddJsonFile(Path.Combine(root.FullName, "src", "api", "appsettings.json"));
+            configuration.GetSection(OctoPrintSettings.SectionName).Bind(_settings);
+        }
 
         using HttpResponseMessage response = await UploadAsync(print);
 
