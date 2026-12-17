@@ -336,6 +336,22 @@ public sealed class SpoolmanFilamentDeletionTests
     }
 
     [Fact]
+    public async Task DeleteSpoolFromSpoolmanAsync_LongProxyPath_StillSendsDelete()
+    {
+        string baseUrl = $"http://spoolman.local/{new string('a', 280)}";
+        var settings = new Mock<ISettingsService>();
+        settings.Setup(s => s.Get<SpoolmanSettings>()).Returns(new SpoolmanSettings { BaseUrl = baseUrl });
+        using var handler = new SpoolmanHandler();
+        using var http = new HttpClient(handler);
+        var service = new SpoolmanService(http, settings.Object, NullLogger<SpoolmanService>.Instance,
+            AppDbTestHelpers.PermissiveEgressGuard(), spoolBindingMutationGate: new SpoolBindingMutationGate());
+
+        await service.DeleteSpoolFromSpoolmanAsync(7, CancellationToken.None);
+
+        Assert.Equal([$"/{new string('a', 280)}/api/v1/spool/7"], handler.Deletes);
+    }
+
+    [Fact]
     public async Task DeleteSpoolFromSpoolmanAsync_RemoteFailure_KeepsLocalReferences()
     {
         using var handler = new SpoolmanHandler { FailingDelete = "/api/v1/spool/7" };

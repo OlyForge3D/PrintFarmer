@@ -16,6 +16,7 @@ using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Catalog;
 using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Services.StorageManagement;
+using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -4825,9 +4826,7 @@ public class PrintersService(
     /// <inheritdoc/>
     public async Task<CommandResult> SetActiveSpoolAsync(Guid id, int? spoolId, CancellationToken ct)
     {
-        using SpoolBindingMutationGate.Lease? bindingLease = spoolBindingMutationGate is not null && spoolId.HasValue
-            ? await spoolBindingMutationGate.EnterAsync(_spoolmanService.GetConfig()?.BaseUrl, spoolId.Value, ct).ConfigureAwait(false)
-            : null;
+        using SpoolBindingMutationGate.Lease? bindingLease = await EnterCentralSpoolBindingAsync(id, spoolId, ct).ConfigureAwait(false);
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
         if (p is null)
         {
@@ -4869,6 +4868,10 @@ public class PrintersService(
             PrinterSpoolInfoDto? spoolInfo = spoolId.HasValue
                 ? await BuildDbSpoolInfoAsync(p, spoolId, ct).ConfigureAwait(false)
                 : null;
+            if (!await IsCurrentCentralSpoolBindingSourceAsync(bindingLease, ct).ConfigureAwait(false))
+            {
+                return new CommandResult(false, "The central Spoolman server changed while assigning the spool");
+            }
 
             // Write the assignment to the printer's active spool toolhead (the sole filament
             // source, else the primary). A printer without toolheads gets its default primary
@@ -4987,9 +4990,7 @@ public class PrintersService(
         SpoolBindPolicy policy,
         CancellationToken ct)
     {
-        using SpoolBindingMutationGate.Lease? bindingLease = spoolBindingMutationGate is not null && spoolId > 0
-            ? await spoolBindingMutationGate.EnterAsync(_spoolmanService.GetConfig()?.BaseUrl, spoolId, ct).ConfigureAwait(false)
-            : null;
+        using SpoolBindingMutationGate.Lease? bindingLease = await EnterCentralSpoolBindingAsync(id, spoolId, ct).ConfigureAwait(false);
 
         // Load printer with toolheads collection
         Printer? p = await _unitOfWork.Printers
@@ -4999,11 +5000,6 @@ public class PrintersService(
         if (p is null)
         {
             return new CommandResult(false, $"Printer {id} not found");
-        }
-
-        if (bindingLease?.DeletedWhileWaiting == true && p.Backend != (int)PrinterBackend.Moonraker)
-        {
-            return new CommandResult(false, $"Spool {spoolId} was deleted while waiting to assign it");
         }
 
         // Bounds check: reject toolhead indices outside safe range
@@ -5027,7 +5023,11 @@ public class PrintersService(
             return new CommandResult(false, $"Spool id {spoolId} is invalid; use the clear-spool endpoint to release toolhead T{toolheadIndex}");
         }
 
-        // Find the toolhead by index
+        if (bindingLease?.DeletedWhileWaiting == true && p.Backend != (int)PrinterBackend.Moonraker)
+        {
+            return new CommandResult(false, $"Spool {spoolId} was deleted while waiting to assign it");
+        }
+
         Toolhead? toolhead = p.Toolheads.FirstOrDefault(t => t.Index == toolheadIndex);
 
         // H-3: natural idempotency backstop. Re-binding the SAME spool to the SAME
@@ -5068,6 +5068,10 @@ public class PrintersService(
                 policy,
                 ct).ConfigureAwait(false);
             SpoolmanSpoolDto? spool = resolution.Spool;
+            if (!await IsCurrentCentralSpoolBindingSourceAsync(bindingLease, ct).ConfigureAwait(false))
+            {
+                return new CommandResult(false, "The central Spoolman server changed while assigning the spool");
+            }
 
             if (policy == SpoolBindPolicy.Guided && spool is null)
             {
@@ -5278,6 +5282,34 @@ public class PrintersService(
         printer.Toolheads.Add(primary);
         _unitOfWork.Printers.AddToolheads([primary]);
         return primary;
+    }
+
+    private async Task<SpoolBindingMutationGate.Lease?> EnterCentralSpoolBindingAsync(Guid printerId, int? spoolId, CancellationToken ct)
+    {
+        if (spoolBindingMutationGate is null || spoolId is not > 0)
+        {
+            return null;
+        }
+
+        int? backend = await _db.Printers.Where(p => p.Id == printerId).Select(p => (int?)p.Backend)
+            .SingleOrDefaultAsync(ct).ConfigureAwait(false);
+        return backend is null or (int)PrinterBackend.Moonraker
+            ? null
+            : await spoolBindingMutationGate.EnterAsync(_spoolmanService.GetConfig()?.BaseUrl, spoolId.Value, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> IsCurrentCentralSpoolBindingSourceAsync(SpoolBindingMutationGate.Lease? bindingLease, CancellationToken ct)
+    {
+        if (bindingLease is null || configuration is null)
+        {
+            return true;
+        }
+
+        AppSettingsEntity? settings = await _db.AppSettingsEntities.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.Key == SpoolmanSettings.SectionName, ct).ConfigureAwait(false);
+        string? currentUrl = DeletedSpoolReferenceCleaner.ReadBaseUrl(settings, configuration, _logger);
+        return !string.IsNullOrWhiteSpace(currentUrl) &&
+            CanonicalSpoolIdentity.NormalizeSourceIdentity(currentUrl) == bindingLease.Source;
     }
 
     private void MarkSpoolMetadataForWrite(Toolhead toolhead)

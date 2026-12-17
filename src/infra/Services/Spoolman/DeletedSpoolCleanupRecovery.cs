@@ -33,6 +33,7 @@ public sealed class DeletedSpoolCleanupRecovery(
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
                 using var lease = await mutationGate.EnterAsync(pending.BaseUrl, pending.SpoolId, timeout.Token).ConfigureAwait(false);
+                lease?.MarkDeleted();
                 _ = await cleaner.ClearDeletedCentralSpoolAsync(pending.BaseUrl, pending.SpoolId, timeout.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException && !stoppingToken.IsCancellationRequested)

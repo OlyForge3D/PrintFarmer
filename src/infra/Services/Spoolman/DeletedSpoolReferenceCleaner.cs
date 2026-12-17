@@ -54,7 +54,7 @@ public sealed class DeletedSpoolReferenceCleaner(
         for (int attempt = 0; attempt < 3; attempt++)
         {
             AppSettingsEntity? settings = await centralSettings.AsNoTracking().SingleOrDefaultAsync(ct).ConfigureAwait(false);
-            string? configuredUrl = ReadBaseUrl(settings);
+            string? configuredUrl = ReadBaseUrl(settings, configuration, _logger);
             if (string.IsNullOrWhiteSpace(configuredUrl) ||
                 CanonicalSpoolIdentity.NormalizeSourceIdentity(configuredUrl) != deletedSource)
             {
@@ -82,7 +82,7 @@ public sealed class DeletedSpoolReferenceCleaner(
         throw new TimeoutException("Spoolman settings kept changing during local spool cleanup.");
     }
 
-    private string? ReadBaseUrl(AppSettingsEntity? settings)
+    internal static string? ReadBaseUrl(AppSettingsEntity? settings, IConfiguration configuration, ILogger logger)
     {
         if (!string.IsNullOrWhiteSpace(settings?.SettingsJson))
         {
@@ -95,7 +95,7 @@ public sealed class DeletedSpoolReferenceCleaner(
             }
             catch (JsonException ex)
             {
-                _logger.LogWarning(ex, "Invalid stored Spoolman settings; using configured defaults for cleanup");
+                logger.LogWarning(ex, "Invalid stored Spoolman settings; using configured defaults");
             }
         }
 
