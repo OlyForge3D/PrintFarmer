@@ -321,7 +321,7 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
           </div>
 
         <div
-          className="grid shrink-0 grid-cols-2 content-start gap-x-1"
+          className="grid shrink-0 grid-cols-[repeat(2,2.75rem)] content-start gap-x-1"
           role="toolbar"
           aria-label="Printer actions"
         >
@@ -397,6 +397,7 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
               printerName={printer.name}
               isOnline={isOnline}
               state={state}
+              className="col-span-2"
             />
         </div>
         </div>

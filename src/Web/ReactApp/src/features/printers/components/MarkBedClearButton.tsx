@@ -17,6 +17,8 @@ interface MarkBedClearButtonProps {
   printerName: string;
   isOnline: boolean;
   state: string;
+  /** Extra classes for the persistent wrapper, e.g. to span a toolbar grid. */
+  className?: string;
 }
 
 const CONFIRMED_TITLE =
@@ -27,6 +29,7 @@ export function MarkBedClearButton({
   printerName,
   isOnline,
   state,
+  className,
 }: MarkBedClearButtonProps) {
   const { hasPermission } = useAuth();
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
@@ -65,7 +68,7 @@ export function MarkBedClearButton({
   return (
     <>
       {/* Persists across the check so focus has somewhere to return when it ends. */}
-      <span role="group" aria-label={`Bed clear for ${printerName}`} tabIndex={-1} data-start-check-focus className="inline-flex min-w-0">
+      <span role="group" aria-label={`Bed clear for ${printerName}`} tabIndex={-1} data-start-check-focus className={`inline-flex min-w-0 ${className ?? ''}`}>
       {check ? <StartCheckStatus printerName={printerName} {...check} /> : <Button
         type="button"
         variant="ghost"
