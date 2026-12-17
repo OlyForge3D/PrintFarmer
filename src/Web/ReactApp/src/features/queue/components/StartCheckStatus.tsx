@@ -19,7 +19,7 @@ function focusLost() {
 
 export function StartCheckStatus({
   printerName, failed, onCheck, compact, pendingText, poll, onResolve,
-  checkingText, failedText, checkLabel, centered, autoFocus,
+  checkingText, failedText, checkLabel, centered, autoFocus, stacked,
 }: StartCheckState & {
   printerName: string;
   compact?: boolean;
@@ -28,6 +28,8 @@ export function StartCheckStatus({
   failedText?: string;
   checkLabel?: string;
   centered?: boolean;
+  /** Puts the action on its own row, centered under the message. */
+  stacked?: boolean;
   /** Takes focus on mount when the control that started the check was disabled or removed. */
   autoFocus?: boolean;
 }) {
@@ -59,7 +61,7 @@ export function StartCheckStatus({
 
   const text = onResolve ? `PrintFarmer can't confirm whether ${name} started this print.`
     : failed ? failedText ?? `Can’t confirm ${name}.` : pendingText ?? checkingText ?? `Checking ${name}…`;
-  const layout = `flex items-center ${compact ? 'min-w-0 gap-1 text-xs' : 'flex-wrap gap-2 text-sm'} ${
+  const layout = stacked ? 'flex flex-col gap-2 text-sm' : `flex items-center ${compact ? 'min-w-0 gap-1 text-xs' : 'flex-wrap gap-2 text-sm'} ${
     centered ? 'justify-center text-center' : ''}`;
   const label = <span className={compact ? 'truncate' : '[overflow-wrap:anywhere]'} title={text}>{text}</span>;
 
@@ -69,7 +71,7 @@ export function StartCheckStatus({
       {actionable ? (
         <div key="alert" role="alert" className={`${layout} text-pf-warning-text`}>
           {label}
-          <Button variant="secondary" size="sm" className="min-h-11 shrink-0"
+          <Button variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
             onClick={event => {
               event.stopPropagation();
               if (onResolve) return onResolve();

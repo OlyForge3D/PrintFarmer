@@ -30,7 +30,8 @@ import { CancelPrintConfirmation } from '@/features/printers/components/CancelPr
 import { usePrinterControls } from '@/features/printers/hooks/use-printer-controls';
 import { BedClearBanner } from '@/features/printers/components/BedClearBanner';
 import { DispatchRecoveryBanner } from '@/features/printers/components/DispatchRecoveryBanner';
-import { MarkBedClearButton } from '@/features/printers/components/MarkBedClearButton';
+import { MarkBedClearButton, MarkBedClearCheckBanner } from '@/features/printers/components/MarkBedClearButton';
+import { useMarkBedClearControl } from '@/features/printers/hooks/useMarkBedClearControl';
 import { PrintProgressBar } from '@/features/printers/components/PrintProgressBar';
 import { PrinterImage } from '@/common/components/PrinterImage';
 import { EstimatedCompletionBadge } from '@/features/printers/components/EstimatedCompletionBadge';
@@ -206,6 +207,7 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
     isOnline,
   });
   const isPendingReady = requiresBedClearConfirmation(autoDispatchStatus, state);
+  const bedClear = useMarkBedClearControl(printer.id, printer.name, isOnline, state);
 
   const canOpenHistoryNow = canOpenHistory({ isOnline, isEnabled, support });
   const canOpenFilesNow = canOpenFiles({ isOnline, isEnabled, support });
@@ -321,7 +323,7 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
           </div>
 
         <div
-          className="grid shrink-0 grid-cols-[repeat(2,2.75rem)] content-start gap-x-1"
+          className="grid shrink-0 grid-cols-2 content-start gap-x-1"
           role="toolbar"
           aria-label="Printer actions"
         >
@@ -392,13 +394,7 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
               iconCenter={<EditIcon className="h-4 w-4" />}
             >
             </Button>
-            <MarkBedClearButton
-              printerId={printer.id}
-              printerName={printer.name}
-              isOnline={isOnline}
-              state={state}
-              className="col-span-2"
-            />
+            <MarkBedClearButton control={bedClear} />
         </div>
         </div>
 
@@ -426,6 +422,12 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
             autoDispatchStatus={autoDispatchStatus}
             printerState={state}
           />
+        </div>
+      )}
+
+      {bedClear.check && (
+        <div className="mb-3">
+          <MarkBedClearCheckBanner control={bedClear} />
         </div>
       )}
 

@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MarkBedClearButton } from '@/features/printers/components/MarkBedClearButton';
+import { MarkBedClearButton, MarkBedClearCheckBanner } from '@/features/printers/components/MarkBedClearButton';
+import { useMarkBedClearControl } from '@/features/printers/hooks/useMarkBedClearControl';
 
 const { api, auth, toast, fleet } = vi.hoisted(() => ({
   api: {
@@ -26,19 +27,29 @@ vi.mock('@/features/printers/hooks/useAutoDispatch', async (importOriginal) => (
   useAutoDispatchStatus: () => ({ data: undefined }),
 }));
 
-function renderButton(props: Partial<Parameters<typeof MarkBedClearButton>[0]> = {}) {
+interface HarnessProps {
+  isOnline?: boolean;
+  state?: string;
+}
+
+/** Mirrors DetailedPrinterCard: the icon sits in the toolbar, the check in the banner area. */
+function Harness({ isOnline = true, state = 'Complete' }: HarnessProps) {
+  const control = useMarkBedClearControl('printer-1', 'Core One', isOnline, state);
+  return (
+    <>
+      <div role="toolbar" aria-label="Printer actions"><MarkBedClearButton control={control} /></div>
+      {control.check && <section aria-label="Bed clear check"><MarkBedClearCheckBanner control={control} /></section>}
+    </>
+  );
+}
+
+function renderButton(props: HarnessProps = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   render(
     <QueryClientProvider client={client}>
-      <MarkBedClearButton
-        printerId="printer-1"
-        printerName="Core One"
-        isOnline
-        state="Complete"
-        {...props}
-      />
+      <Harness {...props} />
     </QueryClientProvider>
   );
 }
@@ -141,18 +152,29 @@ describe('MarkBedClearButton', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Mark bed clear' }));
 
       await act(() => vi.advanceTimersByTimeAsync(10_000));
-      expect(screen.getByRole('status')).toHaveTextContent('Checking Core One…');
+      const banner = screen.getByRole('region', { name: 'Bed clear check' });
+      const toolbar = screen.getByRole('toolbar', { name: 'Printer actions' });
+      expect(within(banner).getByRole('status')).toHaveTextContent('Checking Core One…');
+      expect(within(toolbar).queryByRole('status')).toBeNull();
+      // The icon stays put but can't start a second confirmation while the check runs.
+      expect(within(toolbar).getByRole('button', { name: 'Mark bed clear for Core One' })).toBeDisabled();
+      expect(banner).toContainElement(document.activeElement as HTMLElement);
 
       if (readStalls) {
         await act(() => vi.advanceTimersByTimeAsync(10_000));
-        expect(screen.getByText('Can’t confirm Core One.')).toBeInTheDocument();
+        expect(within(banner).getByRole('alert')).toHaveTextContent('Can’t confirm Core One.');
+        const checkAgain = within(banner).getByRole('button', { name: 'Check again for Core One' });
+        expect(within(toolbar).queryByRole('button', { name: 'Check again for Core One' })).toBeNull();
         api.getPrinterBedClear.mockResolvedValueOnce({ ...unconfirmed, confirmed: true });
-        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Check again for Core One' })));
+        await act(async () => fireEvent.click(checkAgain));
       } else {
         await act(async () => resolveRead({ ...unconfirmed, confirmed: true }));
       }
 
       expect(screen.getByRole('button', { name: 'Bed marked clear for Core One' })).toBeDisabled();
+      expect(screen.queryByRole('region', { name: 'Bed clear check' })).toBeNull();
+      await act(async () => {});
+      expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Bed clear for Core One' }));
       expect(api.markPrinterBedClear).toHaveBeenCalledTimes(1);
       expect(toast.success).not.toHaveBeenCalled();
       expect(toast.error).not.toHaveBeenCalled();
