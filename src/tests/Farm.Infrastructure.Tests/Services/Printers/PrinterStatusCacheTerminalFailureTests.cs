@@ -1,0 +1,145 @@
+﻿using Farm.Infrastructure.Services.Diagnostics;
+using Farm.Infrastructure.Services.Printers;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+
+namespace Farm.Infrastructure.Tests.Services.Printers;
+
+/// <summary>
+/// Terminal-failure evidence lets orphan recovery fail a print whose stop write was lost
+/// instead of crediting the normalized Complete/Idle state as a successful copy (#4140).
+/// </summary>
+public sealed class PrinterStatusCacheTerminalFailureTests
+{
+    private readonly Guid _printerId = Guid.NewGuid();
+    private readonly PrinterStatusCache _cache = new(
+        NullLogger<PrinterStatusCache>.Instance,
+        new Mock<IDiagnosticChannelService>(MockBehavior.Loose).Object);
+
+    [Theory]
+    [InlineData("PRINTING")]
+    [InlineData("PAUSED")]
+    public void StopAfterActivePrint_RecordsRawStateAndJobName(string activeState)
+    {
+        Observe(activeState, "Printing", "part.gcode");
+        Observe("STOPPED", "Complete", jobName: null);
+
+        PrinterStatusCacheSnapshot snapshot = _cache.GetSnapshot(_printerId)!;
+        snapshot.TerminalFailureState.Should().Be("STOPPED");
+        snapshot.TerminalFailureObservedAtUtc.Should().Be(snapshot.UpdatedAtUtc);
+        snapshot.TerminalFailureJobName.Should().Be("part.gcode");
+    }
+
+    [Fact]
+    public void StopWithoutPrecedingPrint_RecordsNoEvidence()
+    {
+        Observe("IDLE", "Idle", jobName: null);
+        Observe("STOPPED", "Complete", jobName: null);
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull();
+    }
+
+    [Fact]
+    public void NormalizedErrorWithoutRawState_RecordsNoEvidence()
+    {
+        Observe(raw: null, state: "Printing", jobName: "part.gcode");
+        Observe(raw: null, state: "Error", jobName: "part.gcode");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull(
+            "normalized Error can be a recoverable attention state on backends without raw states");
+    }
+
+    [Fact]
+    public void StopAfterDisconnectDuringPrint_RecordsEvidence()
+    {
+        Observe("PRINTING", "Printing", "part.gcode");
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: null));
+        Observe("STOPPED", "Complete", "part.gcode");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED");
+    }
+
+    [Fact]
+    public void Evidence_SurvivesReadyAndOffline_AndClearsOnNextActivePrint()
+    {
+        Observe("PRINTING", "Printing", "part.gcode");
+        Observe("STOPPED", "Complete", "part.gcode");
+        DateTime observedAtUtc = _cache.GetSnapshot(_printerId)!.TerminalFailureObservedAtUtc!.Value;
+
+        Observe("READY", "Idle", jobName: null);
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: null));
+        Observe("IDLE", "Idle", jobName: null);
+        PrinterStatusCacheSnapshot retained = _cache.GetSnapshot(_printerId)!;
+        retained.TerminalFailureState.Should().Be("STOPPED");
+        retained.TerminalFailureObservedAtUtc.Should().Be(observedAtUtc);
+
+        Observe("PRINTING", "Printing", "next.gcode");
+        PrinterStatusCacheSnapshot cleared = _cache.GetSnapshot(_printerId)!;
+        cleared.TerminalFailureState.Should().BeNull();
+        cleared.TerminalFailureObservedAtUtc.Should().BeNull();
+        cleared.TerminalFailureJobName.Should().BeNull();
+    }
+
+    [Fact]
+    public void OrphanEvidence_IgnoredWhenObservedBeforeJobBecameActive()
+    {
+        DateTime observedAtUtc = DateTime.UtcNow.AddMinutes(-10);
+        PrinterStatusCacheSnapshot snapshot = Snapshot("Idle", "STOPPED", observedAtUtc, "part.gcode");
+
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                snapshot, "Idle", observedAtUtc.AddTicks(1), "part.gcode")
+            .Should().BeNull();
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                snapshot, "Idle", observedAtUtc, "part.gcode")
+            .Should().Be("STOPPED");
+    }
+
+    [Fact]
+    public void OrphanEvidence_RequiresMatchingIdentityWhenBothAreKnown()
+    {
+        DateTime observedAtUtc = DateTime.UtcNow;
+        DateTime jobActive = observedAtUtc.AddMinutes(-10);
+
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                Snapshot("Complete", "STOPPED", observedAtUtc, "usb/other.gcode"), "Complete", jobActive, "part.gcode")
+            .Should().BeNull();
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                Snapshot("Complete", "STOPPED", observedAtUtc, "usb/part.gcode"), "Complete", jobActive, "part.gcode")
+            .Should().Be("STOPPED");
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                Snapshot("Complete", "STOPPED", observedAtUtc, jobName: null), "Complete", jobActive, "part.gcode")
+            .Should().Be("STOPPED", "an unnamed stop cannot be attributed elsewhere");
+    }
+
+    [Theory]
+    [InlineData("Canceled")]
+    [InlineData("cancelled")]
+    [InlineData("error")]
+    public void OrphanEvidence_AcceptsEveryRecordedTerminalSpelling(string terminalState)
+    {
+        DateTime observedAtUtc = DateTime.UtcNow;
+
+        PrinterStateClassifier.IsPrintTerminatedState(terminalState).Should().BeTrue();
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                Snapshot("Idle", terminalState, observedAtUtc, jobName: null), "Idle", observedAtUtc.AddMinutes(-10))
+            .Should().Be(terminalState);
+    }
+
+    private void Observe(string? raw, string state, string? jobName) =>
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: true, State: state, JobName: jobName)
+        {
+            RawActivityState = raw,
+        });
+
+    private PrinterStatusCacheSnapshot Snapshot(
+        string state,
+        string terminalState,
+        DateTime observedAtUtc,
+        string? jobName) =>
+        new(
+            new PrinterStatusDto(_printerId, IsOnline: true, State: state),
+            observedAtUtc,
+            TerminalFailureState: terminalState,
+            TerminalFailureObservedAtUtc: observedAtUtc,
+            TerminalFailureJobName: jobName);
+}

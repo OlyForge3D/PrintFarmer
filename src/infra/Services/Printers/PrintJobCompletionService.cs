@@ -76,7 +76,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     [
 
         // Moonraker
-        "error", "cancelled",
+        "error", "cancelled", "canceled",
 
         // PrusaLink
         "stopped",
@@ -149,19 +149,28 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     /// <summary>
     /// Returns the cached terminal failure state (for example PrusaLink <c>STOPPED</c>) that the
     /// printer reported after this job became active, when the current cached state would
-    /// otherwise be read as a completion. Evidence from before the job started is ignored so a
-    /// previous stopped print cannot fail a later job.
+    /// otherwise be read as a completion. Evidence from before the job started, or naming a
+    /// different print than this job's known identities, is ignored so an earlier stopped print
+    /// cannot fail a later job.
     /// </summary>
     internal static string? TerminalFailureStateDuringJob(
         PrinterStatusCacheSnapshot? snapshot,
         string? currentPrinterState,
-        DateTime jobActiveTimeUtc)
+        DateTime jobActiveTimeUtc,
+        params string?[] jobIdentities)
     {
         if (snapshot?.TerminalFailureState is not string failureState
             || snapshot.TerminalFailureObservedAtUtc is not DateTime observedAtUtc
             || observedAtUtc < jobActiveTimeUtc
             || !IsCompletionState(currentPrinterState)
             || !IsFailureState(failureState))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(snapshot.TerminalFailureJobName)
+            && jobIdentities.Any(identity => !string.IsNullOrWhiteSpace(identity))
+            && !MatchesIdentity(snapshot.TerminalFailureJobName, jobIdentities))
         {
             return null;
         }
@@ -956,7 +965,13 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             string? terminalFailureState = TerminalFailureStateDuringJob(
                 currentPrinterSnapshot,
                 currentPrinterState,
-                jobActiveTime);
+                jobActiveTime,
+                activeAttempt?.BackendFileName,
+                activeAttempt?.BackendJobId,
+                job.GcodeFile?.Name,
+                job.GcodeFile?.FileName,
+                job.Name,
+                job.ExternalJobId);
             string? cachedPrinterState = currentPrinterState;
             if (terminalFailureState is not null)
             {
@@ -968,9 +983,10 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
             _logger.Log(
                 verbose ? LogLevel.Warning : LogLevel.Debug,
-                "[OrphanedJobSync] Printer {PrinterId} cached state='{CachedState}' for job {JobId} (job status={JobStatus})",
+                "[OrphanedJobSync] Printer {PrinterId} cached state='{CachedState}' terminal failure evidence='{TerminalFailureState}' for job {JobId} (job status={JobStatus})",
                 printerId,
-                currentPrinterState ?? "(null/offline)",
+                cachedPrinterState ?? "(null/offline)",
+                terminalFailureState ?? "(none)",
                 job.Id,
                 job.Status);
 
@@ -1103,7 +1119,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     {
                         source = "orphan_sync",
                         jobSource = isExternallyObservedJob ? "external" : "dispatch",
-                        observedPrinterState = currentPrinterState,
+                        observedPrinterState = cachedPrinterState,
+                        terminalFailureState,
                         fromState = PrintJobStatus.Printing.ToString(),
                         toState = job.Status.ToString(),
                     });
