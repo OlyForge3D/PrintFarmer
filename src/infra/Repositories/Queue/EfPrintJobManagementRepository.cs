@@ -826,7 +826,9 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             .Include(pj => pj.GcodeFile)
             .Take(2)
             .ToListAsync(ct);
-        return candidates is [PrintJob candidate] ? candidate : null;
+
+        // EF returns a tracked entity linked earlier in this batch even though the stored row is unlinked.
+        return candidates is [PrintJob { ExternalJobId: null, SourcePrinterId: null } candidate] ? candidate : null;
     }
 
     public async Task<bool> HasCompetingHistoryMatchesAsync(

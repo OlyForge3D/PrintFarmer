@@ -3415,6 +3415,28 @@ public class PrintJobManagementService(
 
             PrinterBackend backend = (PrinterBackend)printer.Backend;
             DateTime? retryBeforeUtc = null;
+
+            // A malformed row with a usable start must stay inside the next fetch range.
+            void DeferRetry(DateTime startUtc)
+            {
+                if (hasWatermark && startUtc > DateTime.UnixEpoch && startUtc <= utcNow
+                    && (!seedSinceUtc.HasValue || startUtc > seedSinceUtc.Value)
+                    && (!retryBeforeUtc.HasValue || startUtc < retryBeforeUtc.Value))
+                {
+                    retryBeforeUtc = startUtc;
+                }
+            }
+
+            // Providers can move a malformed row out of Jobs into excluded evidence.
+            foreach (HistoryExcludedEntryEvidence excluded in history.ExcludedEntries)
+            {
+                if (excluded.StartTime is double excludedStart
+                    && TryConvertHistoryTimestamp(excludedStart, out DateTime excludedStartUtc))
+                {
+                    DeferRetry(excludedStartUtc);
+                }
+            }
+
             List<(HistoryJob Job, DateTime StartUtc, DateTime? EndUtc)> validHistory = new(history.Jobs.Length);
             foreach (HistoryJob job in history.Jobs)
             {
@@ -3428,11 +3450,9 @@ public class PrintJobManagementService(
                 bool startInRange = TryConvertHistoryTimestamp(job.StartTime, out DateTime startUtc);
                 if (!startInRange || (job.EndTime is double endSeconds && !TryConvertHistoryTimestamp(endSeconds, out endUtc)))
                 {
-                    if (hasWatermark && startInRange && startUtc > DateTime.UnixEpoch && startUtc <= utcNow
-                        && (!seedSinceUtc.HasValue || startUtc > seedSinceUtc.Value)
-                        && (!retryBeforeUtc.HasValue || startUtc < retryBeforeUtc.Value))
+                    if (startInRange)
                     {
-                        retryBeforeUtc = startUtc;
+                        DeferRetry(startUtc);
                     }
 
                     _logger.LogWarning(
@@ -3478,6 +3498,9 @@ public class PrintJobManagementService(
                     printer.Id, cancellationToken);
             }
 
+            // Occurrences added in this batch are not yet visible to repository lookups.
+            Dictionary<string, DateTime> batchOccurrenceStarts = new(StringComparer.OrdinalIgnoreCase);
+
             foreach ((HistoryJob historyJob, DateTime startTimeUtc, DateTime? endTimeUtc) in validHistory)
             {
                 if (cancellationToken.IsCancellationRequested)
@@ -3498,7 +3521,7 @@ public class PrintJobManagementService(
                 }
 
                 string externalJobId = await ResolveHistoryOccurrenceIdAsync(
-                    printer.Id, backend, historyJob.JobId, startTimeUtc, existingExternalJobIds, cancellationToken);
+                    printer.Id, backend, historyJob.JobId, startTimeUtc, existingExternalJobIds, batchOccurrenceStarts, cancellationToken);
                 if (externalJobId.Length > MaxExternalJobIdLength)
                 {
                     skipped++;
@@ -3655,6 +3678,7 @@ public class PrintJobManagementService(
                             UpdatePrintJobFromHistory(matchingExisting, historyJob, startTimeUtc, endTimeUtc);
                             matchingExisting.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
                             existingExternalJobIds.Add(externalJobId); // Track for this batch
+                            batchOccurrenceStarts.TryAdd(externalJobId, startTimeUtc);
                             if (hasValidStartTime)
                             {
                                 existingActualStartTimes.Add(startTimeUtc);
@@ -3682,6 +3706,7 @@ public class PrintJobManagementService(
                         _repository.Add(newJob);
 #pragma warning restore CA1849
                         existingExternalJobIds.Add(externalJobId); // Track for this batch
+                        batchOccurrenceStarts.TryAdd(externalJobId, startTimeUtc);
                         if (hasValidStartTime)
                         {
                             existingActualStartTimes.Add(startTimeUtc);
@@ -3921,19 +3946,27 @@ public class PrintJobManagementService(
         string providerJobId,
         DateTime historyStartUtc,
         HashSet<string> existingExternalJobIds,
+        Dictionary<string, DateTime> batchOccurrenceStarts,
         CancellationToken cancellationToken)
     {
-        if (backend != PrinterBackend.OctoPrint
-            || historyStartUtc <= DateTime.UnixEpoch
-            || !existingExternalJobIds.Contains(providerJobId))
+        if (backend != PrinterBackend.OctoPrint || historyStartUtc <= DateTime.UnixEpoch)
+        {
+            return providerJobId;
+        }
+
+        string qualifiedId = $"{providerJobId}@{new DateTimeOffset(historyStartUtc, TimeSpan.Zero).ToUnixTimeSeconds()}";
+        if (batchOccurrenceStarts.TryGetValue(providerJobId, out DateTime batchStartUtc))
+        {
+            return batchStartUtc == historyStartUtc ? providerJobId : qualifiedId;
+        }
+
+        if (!existingExternalJobIds.Contains(providerJobId))
         {
             return providerJobId;
         }
 
         PrintJob? stored = await _repository.GetByExternalIdAsync(printerId, providerJobId, cancellationToken);
-        return stored is null || HasSameHistoryStart(stored, historyStartUtc)
-            ? providerJobId
-            : $"{providerJobId}@{new DateTimeOffset(historyStartUtc, TimeSpan.Zero).ToUnixTimeSeconds()}";
+        return stored is null || HasSameHistoryStart(stored, historyStartUtc) ? providerJobId : qualifiedId;
     }
 
     private static bool TryConvertHistoryTimestamp(double unixSeconds, out DateTime utc)
