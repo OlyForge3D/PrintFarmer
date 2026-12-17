@@ -26,6 +26,8 @@ const sizeClasses: Record<ModalSize, string> = {
 };
 
 const AUTOFOCUS_SELECTOR = '[data-autofocus], [autofocus]';
+const MAIN_REGION_SELECTOR = '[data-main-content]';
+const MODAL_ROOT_SELECTOR = '[aria-modal="true"]';
 
 export interface ModalProps {
   /** Whether the modal is open */
@@ -146,10 +148,21 @@ export function Modal({
       ? document.activeElement
       : null;
     // Candidates in order: the opener, then its ancestors recorded now, because closing may disable,
-    // hide, or remove the opener while a container around it (a focus holder) persists.
+    // hide, or remove the opener while a container around it (a focus holder) persists. The walk stops
+    // below the page's main region and at the enclosing modal root, so focus never falls back to a landmark.
     const returnFocusCandidates: HTMLElement[] = [];
-    for (let element = previouslyFocusedElement; element && element !== document.body; element = element.parentElement) {
+    for (
+      let element = previouslyFocusedElement;
+      element && element !== document.body;
+      element = element.parentElement
+    ) {
+      if (element !== previouslyFocusedElement && element.matches(MAIN_REGION_SELECTOR)) {
+        break;
+      }
       returnFocusCandidates.push(element);
+      if (element.matches(MODAL_ROOT_SELECTOR)) {
+        break;
+      }
     }
 
     registerModalRoot(modalRoot);
@@ -178,9 +191,16 @@ export function Modal({
             return;
           }
           const activeModal = getActiveModalRoot();
-          const target = returnFocusCandidates.find((element, index) => canReceiveFocus(element, index === 0));
-          if (target && (!activeModal || activeModal.contains(target))) {
-            target.focus();
+          // Browsers silently refuse focus on some elements that look focusable (e.g. `display: contents`),
+          // so confirm focus landed before settling on a candidate.
+          for (const [index, element] of returnFocusCandidates.entries()) {
+            if (!canReceiveFocus(element, index === 0) || (activeModal && !activeModal.contains(element))) {
+              continue;
+            }
+            element.focus(index === 0 ? undefined : { preventScroll: true });
+            if (document.activeElement === element) {
+              return;
+            }
           }
         });
       }

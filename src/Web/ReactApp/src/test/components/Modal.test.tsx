@@ -523,11 +523,11 @@ describe('Modal', () => {
     });
 
     describe('when confirming disables, hides, or removes the trigger', () => {
-      type Outcome = 'disabled' | 'hidden' | 'removed';
+      type Outcome = 'disabled' | 'hidden' | 'removed' | 'wrapper hidden';
       const nextFrame = () => new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
 
-      function ConfirmHarness({ outcome, holder = true, nestedNext = false }: {
-        outcome: Outcome; holder?: boolean; nestedNext?: boolean;
+      function ConfirmHarness({ outcome, holder = true, nestedNext = false, inMain = false }: {
+        outcome: Outcome; holder?: boolean; nestedNext?: boolean; inMain?: boolean;
       }) {
         const [open, setOpen] = useState(false);
         const [done, setDone] = useState(false);
@@ -535,9 +535,13 @@ describe('Modal', () => {
           <button type="button" disabled={done && outcome === 'disabled'} hidden={done && outcome === 'hidden'}
             onClick={() => setOpen(true)}>Mark done</button>
         );
+        const wrapped = <span style={{ display: done && outcome === 'wrapper hidden' ? 'none' : undefined }}>{trigger}</span>;
+        const region = holder
+          ? <div role="group" aria-label="Done holder" tabIndex={-1}>{wrapped}</div>
+          : <div>{wrapped}</div>;
         return (
           <>
-            {holder ? <div role="group" aria-label="Done holder" tabIndex={-1}>{trigger}</div> : <div>{trigger}</div>}
+            {inMain ? <main data-main-content tabIndex={-1}>{region}</main> : region}
             <Modal isOpen={open} onClose={() => setOpen(false)} showCloseButton={false} title="Confirm">
               <button type="button" onClick={() => { setDone(true); setOpen(false); }}>Confirm</button>
             </Modal>
@@ -558,7 +562,7 @@ describe('Modal', () => {
         await nextFrame();
       }
 
-      it.each<Outcome>(['disabled', 'hidden', 'removed'])(
+      it.each<Outcome>(['disabled', 'hidden', 'removed', 'wrapper hidden'])(
         'returns focus to the nearest focusable container around a %s trigger',
         async (outcome) => {
           render(<ConfirmHarness outcome={outcome} />);
@@ -571,6 +575,22 @@ describe('Modal', () => {
         render(<ConfirmHarness outcome="removed" holder={false} />);
         await confirmWithKeyboard();
         expect(document.body).toHaveFocus();
+      });
+
+      it('does not fall back to the page main region', async () => {
+        render(<ConfirmHarness outcome="removed" holder={false} inMain />);
+        await confirmWithKeyboard();
+        expect(document.body).toHaveFocus();
+      });
+
+      it('moves on to the next container when focusing a candidate does not take', async () => {
+        render(<ConfirmHarness outcome="removed" />);
+        const holder = screen.getByRole('group', { name: 'Done holder' });
+        const wrapper = holder.firstElementChild as HTMLElement;
+        wrapper.tabIndex = -1;
+        vi.spyOn(wrapper, 'focus').mockImplementation(() => {});
+        await confirmWithKeyboard();
+        expect(holder).toHaveFocus();
       });
 
       it('falls back within the parent dialog when a nested confirmation disables its trigger', async () => {

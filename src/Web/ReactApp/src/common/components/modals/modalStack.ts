@@ -77,7 +77,17 @@ export function canReceiveFocus(element: HTMLElement, knownFocusable = false) {
     && (knownFocusable || element.matches(FOCUSABLE_SELECTOR) || element.hasAttribute('tabindex'))
     && !element.matches(':disabled')
     && !element.closest('[hidden], [aria-hidden="true"], [inert]')
+    && !hasDisplayNoneAncestor(element)
     && isElementRendered(element);
+}
+
+function hasDisplayNoneAncestor(element: HTMLElement) {
+  for (let ancestor = element.parentElement; ancestor && ancestor !== document.body; ancestor = ancestor.parentElement) {
+    if (window.getComputedStyle(ancestor).display === 'none') {
+      return true;
+    }
+  }
+  return false;
 }
 
 function restoreSiblingState(element: HTMLElement) {
