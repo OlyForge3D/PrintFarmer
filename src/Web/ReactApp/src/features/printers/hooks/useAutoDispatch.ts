@@ -485,7 +485,17 @@ function useBedClearChecks(printerOnly: boolean) {
       },
     }));
   };
-  return { checks, check, recordClear };
+  /** Drops a check that a newer read already answered; its own read, if pending, is ignored. */
+  const settleCheck = (printerId: string) => {
+    reading.current.delete(printerId);
+    setChecks(previous => {
+      if (!(printerId in previous)) return previous;
+      const next = { ...previous };
+      delete next[printerId];
+      return next;
+    });
+  };
+  return { checks, check, recordClear, settleCheck };
 }
 
 export function useConfirmBedClear() {
@@ -818,7 +828,7 @@ export function usePrinterBedClear(printerId: string, enabled: boolean) {
 
 export function useMarkPrinterBedClear() {
   const qc = useQueryClient();
-  const { checks, check, recordClear } = useBedClearChecks(true);
+  const { checks, check, recordClear, settleCheck } = useBedClearChecks(true);
   const mutation = useMutation({
     networkMode: 'always',
     retry: false,
@@ -850,5 +860,5 @@ export function useMarkPrinterBedClear() {
       void handleMutationError(qc, error, 'Failed to mark bed clear', printerId);
     },
   });
-  return { ...mutation, checks };
+  return { ...mutation, checks, settleCheck };
 }

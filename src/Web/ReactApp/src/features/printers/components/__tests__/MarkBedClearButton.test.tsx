@@ -221,7 +221,10 @@ describe('MarkBedClearButton', () => {
     }
   });
 
-  it('drops an unconfirmed banner once a later read reports the bed clear', async () => {
+  it.each([
+    ['after the check failed', true],
+    ['while its read is still pending', false],
+  ])('retires a check that a later read confirms %s, so a new completion can be marked', async (_label, failFirst) => {
     const { client } = renderButton();
     fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear for Core One' }));
     vi.useFakeTimers();
@@ -229,17 +232,29 @@ describe('MarkBedClearButton', () => {
       api.markPrinterBedClear.mockReturnValueOnce(new Promise<never>(() => {}));
       api.getPrinterBedClear.mockReturnValueOnce(new Promise<never>(() => {}));
       fireEvent.click(screen.getByRole('button', { name: 'Mark bed clear' }));
-      await act(() => vi.advanceTimersByTimeAsync(20_000));
-      expect(within(banner()!).getByRole('alert')).toHaveTextContent('Can’t confirm Core One.');
+      await act(() => vi.advanceTimersByTimeAsync(failFirst ? 20_000 : 10_000));
+      expect(within(banner()!).getByRole(failFirst ? 'alert' : 'status')).toBeInTheDocument();
+
+      const read = async (confirmed: boolean) => {
+        api.getPrinterBedClear.mockResolvedValueOnce({ ...unconfirmed, confirmed });
+        await act(async () => {
+          void client.refetchQueries();
+          await vi.advanceTimersByTimeAsync(100);
+        });
+      };
+      await read(true);
+      expect(banner()).toBeNull();
+      expect(within(toolbar()).getByRole('button', { name: 'Bed marked clear for Core One' })).toBeDisabled();
+
+      // A new print used the confirmation and completed again before the check's own read
+      // gave up; that late read can't revive the check.
+      await read(false);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(banner()).toBeNull();
+      expect(within(toolbar()).getByRole('button', { name: 'Mark bed clear for Core One' })).toBeEnabled();
+      expect(api.markPrinterBedClear).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
-
-    api.getPrinterBedClear.mockResolvedValueOnce({ ...unconfirmed, confirmed: true });
-    await act(() => client.refetchQueries());
-
-    await waitFor(() => expect(banner()).toBeNull());
-    expect(within(toolbar()).getByRole('button', { name: 'Bed marked clear for Core One' })).toBeDisabled();
-    expect(api.markPrinterBedClear).toHaveBeenCalledTimes(1);
   });
 });

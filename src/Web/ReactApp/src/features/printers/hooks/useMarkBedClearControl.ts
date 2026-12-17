@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '@/features/auth/hooks/useAuth';
 import {
   useAutoDispatchStatus,
@@ -35,13 +35,21 @@ export function useMarkBedClearControl(printerId: string, printerName: string, i
 
   const { data: bedClear } = usePrinterBedClear(printerId, isEligible);
   const isConfirmed = bedClear?.confirmed ?? false;
+  const pendingCheck = markBedClear.checks?.[printerId];
+  const { settleCheck } = markBedClear;
+  // The mark can only start while unconfirmed, so a confirmed read since then answers it.
+  // Retire the check outright, or a later unconfirmed read (a new completion) revives it.
+  // A brief disconnect doesn't confirm anything, so unresolved checks survive it.
+  useEffect(() => {
+    if (isConfirmed && pendingCheck) settleCheck(printerId);
+  }, [isConfirmed, pendingCheck, settleCheck, printerId]);
 
   return {
     printerName,
     isEligible,
     isConfirmed,
-    // The mark can only start while unconfirmed, so a confirmed read since then settles it.
-    check: isEligible && !isConfirmed ? markBedClear.checks?.[printerId] : undefined,
+    // Hidden at once; the effect above retires it after this render.
+    check: isEligible && !isConfirmed ? pendingCheck : undefined,
     isPending: markBedClear.isPending,
     isConfirmOpen,
     setIsConfirmOpen,
