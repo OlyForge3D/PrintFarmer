@@ -1,0 +1,182 @@
+name: iOS 3685 iPad golden qualification (temporary)
+
+# Temporary, isolated qualification for PR #4087 / #3685. It never lands: this
+# file exists only on its qualification branch, whose single commit sits on the
+# reviewed PR head. It reuses the PR CI iPad unit leg steps verbatim, but
+# selects PrinterDetailControlsSnapshotTests, so the strict iPad golden
+# (`.iPad.png`, chosen by host idiom) is compared on Xcode 27.2 + iOS 27.2.
+on:
+  push:
+    branches: [jpapiez-squad-3685-ipad-golden-qual-e3c650d6]
+
+concurrency:
+  group: ios-qualify-3685-ipad-golden
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 27.2
+  LANDING_HEAD_SHA: e3c650d69e33ae844c81302c034d8482ac98ebf2
+  QUALIFICATION_FILE: .github/workflows/ios-qualify-3685-ipad-golden.yml
+
+jobs:
+  ipad-golden:
+    name: Strict iPad golden (PrinterDetailControlsSnapshotTests)
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      IOS_SIMULATOR_DEVICE_FAMILY: iPad
+      IOS_SIMULATOR_DEVICE_PREFERENCE: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
+      UNIT_TEST_SELECTOR: PrintFarmerTests/PrinterDetailControlsSnapshotTests
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Prove tested tree equals the reviewed PR head
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$LANDING_HEAD_SHA"
+          test "$(git rev-list --count HEAD^..HEAD)" = 1
+          changed="$(git diff --name-only "$LANDING_HEAD_SHA" HEAD)"
+          printf 'changed vs landing head: %s\n' "$changed"
+          test "$changed" = "$QUALIFICATION_FILE"
+          mkdir -p build/GoldenEvidence
+          {
+            printf 'qualification_sha=%s\nlanding_head_sha=%s\n' "$(git rev-parse HEAD)" "$LANDING_HEAD_SHA"
+            printf 'only_difference=%s\n' "$changed"
+            shasum -a 256 PrintFarmerTests/Views/__Snapshots__/PrinterDetailControlsSnapshotTests/*.png
+          } | tee build/GoldenEvidence/provenance.txt
+
+      - name: Select and verify Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain
+
+      - name: Verify preinstalled iOS 27.2 simulator runtime
+        timeout-minutes: 10
+        run: |
+          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+          DEVICE_PREFIX="${IOS_SIMULATOR_DEVICE_PREFIX:-${IOS_SIMULATOR_DEVICE_FAMILY} }"
+          # The xcode-27 image preinstalls this exact runtime. Never download or
+          # substitute one: iOS-27-2-iPhone19-4 (24B91016s) shares name/version.
+          if ! xcrun simctl list runtimes -j | jq -e \
+            --arg runtime "$RUNTIME_ID" \
+            '.runtimes[] | select(.identifier == $runtime and .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            >/dev/null; then
+            echo "::error::Preinstalled iOS 27.2 runtime $RUNTIME_ID build 24B8117 is unavailable on this runner; no download or fallback is attempted."
+            xcrun simctl list runtimes -j | jq -c '.runtimes[] | {identifier, version, buildversion, isAvailable}'
+            exit 1
+          fi
+          if ! xcrun simctl list devices available -j | jq -e \
+            --arg runtime "$RUNTIME_ID" --arg prefix "$DEVICE_PREFIX" \
+            '.devices[$runtime][]? | select(.isAvailable == true and (.name | startswith($prefix)))' >/dev/null; then
+            if ! DEVICE_TYPE="$(xcrun simctl list devicetypes -j | jq -e \
+              --arg family "$IOS_SIMULATOR_DEVICE_FAMILY" \
+              --arg preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" \
+              '[($preferences | split(","))[] as $name
+                | .devicetypes[]
+                | select(.name == $name and .productFamily == $family)] | first')"; then
+              echo "::error::No installed $IOS_SIMULATOR_DEVICE_FAMILY simulator type matches its preference list."
+              exit 1
+            fi
+            DEVICE_NAME="$(printf '%s\n' "$DEVICE_TYPE" | jq -r '.name')"
+            DEVICE_TYPE_ID="$(printf '%s\n' "$DEVICE_TYPE" | jq -r '.identifier')"
+            xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE_ID" "$RUNTIME_ID"
+          fi
+
+      - name: Resolve pinned iOS simulator destination
+        run: |
+          ../scripts/ci/resolve-ios-simulator.sh
+          xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
+      - name: Test bounded XCTest runner
+        run: python3 -m unittest discover -s scripts/tests -p 'test_run_tests.py' -v
+
+      - name: Reset and boot iOS simulator
+        run: |
+          xcrun simctl shutdown "$SIMULATOR_UDID" || true
+          xcrun simctl erase "$SIMULATOR_UDID"
+          ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
+
+      - name: Build unit tests for testing
+        timeout-minutes: 20
+        run: |
+          xcodebuild \
+            -project PrintFarmer.xcodeproj \
+            -scheme PrintFarmer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -destination-timeout 90 \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            SWIFT_STRICT_CONCURRENCY=minimal \
+            build-for-testing
+
+      - name: Run strict iPad golden suite
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          python3 scripts/run-tests.py -- \
+            -project PrintFarmer.xcodeproj \
+            -scheme PrintFarmer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -destination-timeout 90 \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -parallel-testing-enabled NO \
+            -disable-concurrent-destination-testing \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            test-without-building \
+            "-only-testing:$UNIT_TEST_SELECTOR" \
+            -resultBundlePath build/TestResults.xcresult \
+            2>&1 | tee build/TestResults.log
+
+      - name: Require the iPad golden comparison to have passed
+        run: |
+          set -euo pipefail
+          grep -F "Test Case '-[PrintFarmerTests.PrinterDetailControlsSnapshotTests test_snapshot_printerDetailBorderedDestructiveControls_darkMode]' passed" build/TestResults.log
+          {
+            xcodebuild -version
+            printf 'family=%s\nname=%s\nruntime=%s\nudid=%s\n' \
+              "$SIMULATOR_FAMILY" "$SIMULATOR_NAME" "$SIMULATOR_RUNTIME" "$SIMULATOR_UDID"
+          } | tee -a build/GoldenEvidence/provenance.txt
+
+      - name: Export golden attachments
+        if: always()
+        run: |
+          mkdir -p build/GoldenEvidence/attachments
+          test -d build/TestResults.xcresult || exit 0
+          xcrun xcresulttool export attachments \
+            --test-id 'PrinterDetailControlsSnapshotTests/test_snapshot_printerDetailBorderedDestructiveControls_darkMode()' \
+            --path build/TestResults.xcresult \
+            --output-path build/GoldenEvidence/attachments || true
+          find build/GoldenEvidence -type f | sort
+
+      - name: Diagnose simulator runtime loss
+        if: failure()
+        timeout-minutes: 1
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-3685-ipad-golden-qualification
+          path: |
+            mobile/build/TestResults.xcresult
+            mobile/build/TestResults.log
+            mobile/build/TestResults.events.jsonl
+            mobile/build/TestResults.timing.json
+            mobile/build/GoldenEvidence/
+          retention-days: 7
