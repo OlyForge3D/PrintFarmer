@@ -531,6 +531,13 @@ public class JobQueueController(
             }
         }
 
+        // If we exhausted the window, also consume its trailing internal receipts.
+        // A full response must stop at the last emitted event, not the end of the scan.
+        if (events.Count < limit && rawCandidates.Count > 0)
+        {
+            nextSequence = rawCandidates[^1].Sequence;
+        }
+
         bool hasMore = await db.QueueDispatchOutbox
             .AsNoTracking()
             .AnyAsync(

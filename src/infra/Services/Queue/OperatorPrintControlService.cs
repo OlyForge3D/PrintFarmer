@@ -137,61 +137,19 @@ public sealed class OperatorPrintControlService(
 
             // Pause can claim an external print and advance its revision in one commit.
             // Never pair the earlier start-barrier read with that newer job revision.
-            List<Target> candidates = await (
-                from job in db.PrintJobs.AsNoTracking().WhereOccupiesPrinter()
-                join owner in db.PrinterDispatchStates on job.AssignedPrinterId equals owner.PrinterId into owners
-                from state in owners.DefaultIfEmpty()
-                where job.AssignedPrinterId == printerId &&
-                    (state == null || state.ActiveJobId == null || state.ActiveJobId == job.Id)
-                select new Target(job.Id, job.Revision, state == null ? null : state.ActiveDispatchAttemptId,
-                    job.Status == PrintJobStatus.Starting, job.ActualStartTime, job.ExternalJobId))
-                .Take(2).ToListAsync(ct);
-            target = candidates.Count == 1 ? candidates[0] : null;
+            target = await ReadTargetAsync(db, printerId, ct);
         }
         catch (System.Data.Common.DbException ex)
         {
             logger.LogWarning(ex, "No queue snapshot for {Operation} on {PrinterId}; sending without a job transition", operation, printerId);
         }
 
-        // A Starting job can become an accepted owner during any direct send.
-        // This receipt is never a hardware command; failure to record it must not veto the send.
-        Guid? receiptId = null;
-        if (target is { AttemptId: not null })
-        {
-            // SQLite's synchronous BEGIN IMMEDIATE busy loop does not observe cancellation.
-            SqliteConnection? sqlite = db.Database.IsSqlite() ? (SqliteConnection)db.Database.GetDbConnection() : null;
-            int originalTimeout = sqlite?.DefaultTimeout ?? 0;
-            try
-            {
-                if (sqlite is not null)
-                {
-                    sqlite.DefaultTimeout = 1;
-                }
-
-                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                deadline.CancelAfter(TimeSpan.FromSeconds(1));
-
-                // Commit may succeed even if its acknowledgement times out. Settle only this request's receipt.
-                receiptId = Guid.NewGuid();
-                if (!await ObserveSenderAsync(db, printerId, printer, target, operation, actor, requestedJobId, receiptId.Value, deadline.Token))
-                {
-                    receiptId = null;
-                }
-            }
-            catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or OperationCanceledException or InvalidOperationException)
-            {
-                logger.LogWarning(ex, "Could not register in-flight {Operation} on {PrinterId}; sending directly", operation, printerId);
-            }
-            finally
-            {
-                if (sqlite is not null)
-                {
-                    sqlite.DefaultTimeout = originalTimeout;
-                }
-            }
-        }
-
-        BackendControlOutcome outcome = await SendAsync(printerId, operation, ct);
+        // An emergency stop must not queue behind the observation writer.
+        Task<BackendControlOutcome>? stop = operation == BackendControlOperation.EmergencyStop ? SendAsync(printerId, operation, ct) : null;
+        Guid? receiptId = target is { AttemptId: not null }
+            ? await RegisterSenderAsync(db, printerId, printer, target, operation, actor, requestedJobId, ct)
+            : null;
+        BackendControlOutcome outcome = await (stop ?? SendAsync(printerId, operation, ct));
 
         try
         {
@@ -356,6 +314,157 @@ public sealed class OperatorPrintControlService(
         }
 
         return job;
+    }
+
+    private static async Task<Target?> ReadTargetAsync(AppDbContext db, Guid printerId, CancellationToken ct)
+    {
+        List<Target> candidates = await (
+            from job in db.PrintJobs.AsNoTracking().WhereOccupiesPrinter()
+            join owner in db.PrinterDispatchStates on job.AssignedPrinterId equals owner.PrinterId into owners
+            from state in owners.DefaultIfEmpty()
+            where job.AssignedPrinterId == printerId &&
+                (state == null || state.ActiveJobId == null || state.ActiveJobId == job.Id)
+            select new Target(job.Id, job.Revision, state == null ? null : state.ActiveDispatchAttemptId,
+                job.Status == PrintJobStatus.Starting, job.ActualStartTime, job.ExternalJobId))
+            .Take(2).ToListAsync(ct);
+        return candidates.Count == 1 ? candidates[0] : null;
+    }
+
+    // Unlike direct printer controls, an incident action is specific to the observed
+    // job. A provider acknowledgement resolves the incident, not a queue intent.
+    internal async Task<bool?> ExecuteIncidentAsync(
+        Guid printerId, PrintJob incident, BackendControlOperation operation, string actor, CancellationToken ct)
+    {
+        await using AppDbContext db = await contexts.CreateDbContextAsync(ct);
+        ControlPrinterSnapshot? printer = await ControlPrinterSnapshot.ReadAsync(db, printerId, ct);
+        Target? target = await ReadTargetAsync(db, printerId, ct);
+        if (printer is null || target is null || target.JobId != incident.Id || target.Revision != incident.Revision)
+        {
+            return null;
+        }
+
+        if (target.AttemptId is Guid attemptId)
+        {
+            QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.AsNoTracking().SingleOrDefaultAsync(
+                a => a.Id == attemptId && a.PrinterId == printerId && a.PrintJobId == incident.Id, ct);
+            if (attempt is null || !printer.MatchesTerminalSource(attempt))
+            {
+                return null;
+            }
+        }
+
+        Guid? receiptId = target.AttemptId.HasValue
+            ? await RegisterSenderAsync(db, printerId, printer, target, operation, actor, incident.Id, ct)
+            : null;
+        try
+        {
+            async Task<bool> IsCurrentAsync(Printer resolved) =>
+                resolved.Id == printerId && resolved.Revision == printer.Revision &&
+                ControlPrinterSnapshot.Fingerprint(resolved.Backend, resolved.BackendPort, resolved.ServerUrl) == printer.EndpointHash &&
+                printer == await ControlPrinterSnapshot.ReadAsync(db, printerId, ct) &&
+                target == await ReadTargetAsync(db, printerId, ct);
+
+            ct.ThrowIfCancellationRequested();
+            var outcome = await PrinterDirectControl.TrackSenderAsync(
+                printerId, () => printers.ExecuteIncidentControlAsync(printerId, operation, IsCurrentAsync, ct));
+            if (outcome.ErrorCode is "incident_changed" or "printer_not_found")
+            {
+                return null;
+            }
+
+            bool accepted = outcome.Status == BackendControlStatus.Accepted;
+            if (accepted && (printer != await ControlPrinterSnapshot.ReadAsync(db, printerId, ct) ||
+                !await IsIncidentCurrentAsync(db, printerId, target, operation, ct)))
+            {
+                return null;
+            }
+
+            return accepted;
+        }
+        finally
+        {
+            if (receiptId.HasValue)
+            {
+                await EndIncidentObservationAsync(receiptId.Value);
+            }
+        }
+    }
+
+    private static Task<bool> IsIncidentCurrentAsync(
+        AppDbContext db, Guid printerId, Target target, BackendControlOperation operation, CancellationToken ct)
+    {
+        // A successful Cancel can finish before the provider responds. Require
+        // the same assignment and no replacement even when no lease exists.
+        var active = db.PrintJobs.WhereOccupiesPrinter();
+        return db.PrintJobs.AsNoTracking().AnyAsync(
+            j => j.Id == target.JobId && j.AssignedPrinterId == printerId && j.ActualStartTime == target.StartedAt &&
+                (PrintJobOccupancy.Statuses.Contains(j.Status) ||
+                    (operation == BackendControlOperation.Cancel && j.Status == PrintJobStatus.Cancelled)) &&
+                !active.Any(other => other.AssignedPrinterId == printerId && other.Id != j.Id) &&
+                !db.PrinterDispatchStates.Any(s => s.PrinterId == printerId && s.ActiveJobId != null &&
+                    (s.ActiveJobId != j.Id || s.ActiveDispatchAttemptId != target.AttemptId)),
+            ct);
+    }
+
+    private async Task EndIncidentObservationAsync(Guid receiptId)
+    {
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await using AppDbContext db = await contexts.CreateDbContextAsync(deadline.Token);
+            db.Database.SetCommandTimeout(1);
+            QueueDispatchOutbox? receipt = await db.QueueDispatchOutbox.SingleOrDefaultAsync(
+                c => c.Id == receiptId && c.Status == QueueOutboxEventStatus.Processing &&
+                    c.FailureCode == BackendControlCommandConsumerService.DirectControlInFlight, deadline.Token);
+            if (receipt is not null)
+            {
+                BackendControlCommandConsumerService.SupersedeObservation(receipt, _clock.GetUtcNow().UtcDateTime);
+                await db.SaveChangesAsync(deadline.Token);
+            }
+        }
+        catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Incident observation {ReceiptId} will expire without replay", receiptId);
+        }
+    }
+
+    private async Task<Guid?> RegisterSenderAsync(
+        AppDbContext db, Guid printerId, ControlPrinterSnapshot printer, Target target, BackendControlOperation operation, string actor,
+        Guid? requestedJobId, CancellationToken ct)
+    {
+        // SQLite's synchronous BEGIN IMMEDIATE busy loop does not observe cancellation.
+        SqliteConnection? sqlite = db.Database.IsSqlite() ? (SqliteConnection)db.Database.GetDbConnection() : null;
+        int originalTimeout = sqlite?.DefaultTimeout ?? 0;
+
+        // Commit can succeed even if its acknowledgement times out. Settle only this receipt.
+        Guid receiptId = Guid.NewGuid();
+        try
+        {
+            if (sqlite is not null)
+            {
+                sqlite.DefaultTimeout = 1;
+            }
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(1));
+            if (!await ObserveSenderAsync(db, printerId, printer, target, operation, actor, requestedJobId, receiptId, deadline.Token))
+            {
+                return null;
+            }
+        }
+        catch (Exception ex) when (ex is DbUpdateException or System.Data.Common.DbException or OperationCanceledException or InvalidOperationException)
+        {
+            logger.LogWarning(ex, "Could not register in-flight {Operation} on {PrinterId}; sending directly", operation, printerId);
+        }
+        finally
+        {
+            if (sqlite is not null)
+            {
+                sqlite.DefaultTimeout = originalTimeout;
+            }
+        }
+
+        return receiptId;
     }
 
     private async Task<bool> ObserveSenderAsync(

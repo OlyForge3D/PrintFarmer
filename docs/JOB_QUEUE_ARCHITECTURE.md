@@ -715,7 +715,11 @@ resolves the open points of the contract above as follows:
   task returns. The sending host tracks that task through completion. Other
   hosts can see recent in-flight observations for five minutes, including
   when Start becomes accepted during the control request. Superseding a
-  Starting receipt retires its intent, not this short warning. A missing,
+  Starting receipt or advancing an interrupted Abort to manual review does
+  not end this short warning. Failure-card Pause, Resume and Cancel share
+  the sender checks, but recheck the original incident job and printer after
+  lookup and before resolving the incident. Emergency stop starts without
+  waiting for registration. A missing,
   failed or expired registration is not proof of cessation: explicit sender
   isolation is required even if the original Start sender settled. A neutral
   marker never triggers delivery or supplies a terminal outcome.
@@ -808,6 +812,8 @@ SignalR queue events require explicit authorized printer/project/job
 subscriptions. Clients proactively drain the change feed on initial connection
 and reconnect, detect later sequence gaps, and refetch
 `GET /api/job-queue/changes?afterSequence={n}` as REST authority.
+An empty page can advance `nextSequence` past internal control observations.
+Continue from that cursor while `hasMore` is true.
 `GET /api/job-queue/subscription-resources` returns the complete, unpaginated
 authorized current job/printer/project snapshot used to restore groups. Queue
 events invalidate both the production `queue-jobs` list and `queue-stats`.
@@ -984,7 +990,12 @@ exclude genuine completed or failed history. The aborted print releases
 its external import key so a later run, including an OctoPrint filename
 reuse, can be imported without changing the queued job.
 Retirement clears both import fields for a native job so a later dispatch
-can link to its own history. External jobs retain their source printer.
+can link to its own history. While that dispatch owns the printer, the
+importer checks its accepted provider ID and claim time before relinking,
+including when repairing duplicates. If Start returned no provider ID,
+only an active report can link by filename and time. Even with the exact
+ID, history import leaves terminal settlement to the completion path so
+copy credit and lease release stay atomic. External jobs retain their source printer.
 If another waiting job now occupies the old queue position, Abort,
 disconnected recovery and intermediate exact-history completion reserve
 a free position in the same transaction without moving the waiting job.

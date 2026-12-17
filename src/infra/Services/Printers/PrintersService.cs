@@ -3956,6 +3956,7 @@ public class PrintersService(
     public async Task<bool> PauseAsync(Guid id, CancellationToken ct)
     {
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         if (p == null)
         {
             return false;
@@ -3991,6 +3992,7 @@ public class PrintersService(
     public async Task<bool> ResumeAsync(Guid id, CancellationToken ct)
     {
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         if (p == null)
         {
             return false;
@@ -4027,6 +4029,7 @@ public class PrintersService(
     public async Task<bool> CancelPrintAsync(Guid id, CancellationToken ct)
     {
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         if (p == null)
         {
             return false;
@@ -4057,11 +4060,25 @@ public class PrintersService(
     public Task<BackendControlOutcome> ExecuteQueuedAbortAsync(Guid id, long expectedPrinterRevision, CancellationToken ct) =>
         ExecuteControlCoreAsync(id, BackendControlOperation.Abort, expectedPrinterRevision, ct);
 
+    /// <inheritdoc />
+    public Task<BackendControlOutcome> ExecuteIncidentControlAsync(
+        Guid id, BackendControlOperation operation, Func<Printer, Task<bool>> isCurrent, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(isCurrent);
+        if (operation is not (BackendControlOperation.Pause or BackendControlOperation.Resume or BackendControlOperation.Cancel))
+        {
+            throw new ArgumentOutOfRangeException(nameof(operation));
+        }
+
+        return ExecuteControlCoreAsync(id, operation, null, ct, isCurrent);
+    }
+
     private async Task<BackendControlOutcome> ExecuteControlCoreAsync(
         Guid id,
         BackendControlOperation operation,
         long? expectedPrinterRevision,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<Printer, Task<bool>>? isCurrent = null)
     {
         // Bound lookup separately from delivery: a late read must never continue into CancelAsync.
         Printer? printer;
@@ -4100,6 +4117,11 @@ public class PrintersService(
         if (operation == BackendControlOperation.Abort && ct.IsCancellationRequested)
         {
             return BackendControlOutcome.Rejected("abort_not_sent", "Abort cancelled before delivery.");
+        }
+
+        if (isCurrent is not null && !await isCurrent(printer).ConfigureAwait(false))
+        {
+            return BackendControlOutcome.Rejected("incident_changed", "The incident's active print changed before delivery.");
         }
 
         if (operation != BackendControlOperation.Abort)

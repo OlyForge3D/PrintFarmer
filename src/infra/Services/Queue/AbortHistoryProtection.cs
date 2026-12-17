@@ -8,6 +8,8 @@ public sealed class AbortHistoryProtection
     private readonly Dictionary<string, List<(long Min, long Max)>> _applied = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (bool Competing, long Claim)> _pending = new(StringComparer.Ordinal);
     private Guid? _pendingOwner;
+    private QueueDispatchAttempt? _redispatch;
+    private string? _linkedId;
 
     internal static void RetireOccurrence(
         JobStateHistory transition, PrintJob job, QueueDispatchAttempt attempt, DateTime? originalStart,
@@ -73,6 +75,33 @@ public sealed class AbortHistoryProtection
         }
     }
 
+    internal void ProtectRedispatch(QueueDispatchAttempt attempt, string? linkedId)
+    {
+        _redispatch = attempt;
+        _linkedId = linkedId;
+    }
+
+    // Only the completion path can credit a copy and release its lease together.
+    public bool DeferTerminal(string id, long startSecond) =>
+        _redispatch is { } owner && (_linkedId == id ||
+            (owner.BackendJobId == id && (startSecond <= 0 || startSecond >= UnixSecond(owner.ClaimedAtUtc))));
+
+    // Once retirement frees both keys, the filename/time heuristic must not link a
+    // different occurrence to this active copy, even during seeded-duplicate repair.
+    public bool CanLink(Guid jobId, string id, long startSecond, PrintJobStatus status)
+    {
+        if (_redispatch is not { } owner || owner.PrintJobId != jobId)
+        {
+            return true;
+        }
+
+        // A provider without a Start UID can still link an active report for
+        // display. Its filename/time match cannot settle the owner.
+        return owner.Outcome == DispatchAttemptOutcome.Accepted && startSecond >= UnixSecond(owner.ClaimedAtUtc) &&
+            status is PrintJobStatus.Printing or PrintJobStatus.Paused &&
+            (string.IsNullOrWhiteSpace(owner.BackendJobId) || owner.BackendJobId == id);
+    }
+
     internal void ProtectApplied(string id, long min, long max)
     {
         if (!_applied.TryGetValue(id, out var runs))
@@ -96,6 +125,10 @@ public sealed class AbortHistoryProtection
 
     internal bool Protects(PrintJob staged, bool deleted) =>
         _pendingOwner == staged.Id ||
+        (!staged.Status.OccupiesPrinter() &&
+            DeferTerminal(staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch))) ||
+        (_redispatch?.PrintJobId == staged.Id && (deleted ||
+            !CanLink(staged.Id, staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch), staged.Status))) ||
         (!deleted && Protects(staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch)));
 
     internal static long UnixSecond(DateTime utc) =>

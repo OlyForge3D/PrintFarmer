@@ -94,6 +94,8 @@ public sealed class BackendControlCommandConsumerService(
             {
                 Attempt = attempt,
                 job.Id,
+                Redispatched = !job.IsExternalPrint && !job.WasSeededFromHistory &&
+                    db.JobStateHistories.Any(h => h.JobId == job.Id && h.RetiredPrinterId != null),
                 LinkedId = job.SourcePrinterId == printerId ? job.ExternalJobId : null,
                 receipt.PayloadJson,
                 receipt.FailureCode,
@@ -109,6 +111,11 @@ public sealed class BackendControlCommandConsumerService(
             {
                 protection.ProtectOwner(owner.Id, owner.LinkedId);
                 break;
+            }
+
+            if (owner.Redispatched)
+            {
+                protection.ProtectRedispatch(owner.Attempt, owner.LinkedId);
             }
 
             bool uncertainStart = owner.Attempt.Outcome is DispatchAttemptOutcome.Unknown or DispatchAttemptOutcome.InProgress;
@@ -205,7 +212,7 @@ public sealed class BackendControlCommandConsumerService(
 
     // Start can settle between registration and the caller giving up. Superseding a
     // Starting receipt retires its intent, not the provider task. Use creation time
-    // because callback evidence can move the next reconciliation to the Unix epoch.
+    // because a callback can force immediate reconciliation and manual review.
     internal static Task<bool> HasRecentSenderAsync(
         AppDbContext db, QueueDispatchAttempt attempt, DateTime now, CancellationToken ct) =>
         db.QueueDispatchOutbox.AnyAsync(
@@ -213,7 +220,8 @@ public sealed class BackendControlCommandConsumerService(
                 c.CreatedAtUtc >= now - StaleLeaseAge &&
                 ((c.Status == QueueOutboxEventStatus.Processing &&
                   (c.FailureCode == DirectControlInFlight || c.FailureCode == "abort_in_flight" || c.FailureCode == "backend_control_unknown")) ||
-                 (c.JobStatus == nameof(PrintJobStatus.Starting) && c.FailureCode == SupersededObservation)),
+                 (c.JobStatus == nameof(PrintJobStatus.Starting) && c.FailureCode == SupersededObservation) ||
+                 c.FailureCode == "manual_control_reconciliation_required"),
             ct);
 
     internal static async Task<bool> HasLiveAbortAsync(

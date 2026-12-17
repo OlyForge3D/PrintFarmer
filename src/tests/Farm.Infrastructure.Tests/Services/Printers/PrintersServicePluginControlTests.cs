@@ -16,6 +16,8 @@ public sealed class PrintersServicePluginControlTests
     [Theory]
     [InlineData(BackendControlOperation.Resume)]
     [InlineData(BackendControlOperation.EmergencyStop)]
+    [InlineData(BackendControlOperation.Pause)]
+    [InlineData(BackendControlOperation.Cancel)]
     public async Task CancelledLookup_DoesNotStartLateControl(BackendControlOperation operation)
     {
         await using var db = CreateDbContext();
@@ -26,9 +28,13 @@ public sealed class PrintersServicePluginControlTests
         var emergency = client.As<ISupportsEmergencyStop>();
         PrintersService service = CreateService(db, printer, client.Object, lookup: lookup);
         using var cancellation = new CancellationTokenSource();
-        Task send = operation == BackendControlOperation.EmergencyStop
-            ? service.EmergencyStopAsync(printer.Id, cancellation.Token)
-            : service.ExecuteControlAsync(printer.Id, operation, cancellation.Token);
+        Task send = operation switch
+        {
+            BackendControlOperation.EmergencyStop => service.EmergencyStopAsync(printer.Id, cancellation.Token),
+            BackendControlOperation.Pause => service.PauseAsync(printer.Id, cancellation.Token),
+            BackendControlOperation.Cancel => service.CancelPrintAsync(printer.Id, cancellation.Token),
+            _ => service.ExecuteControlAsync(printer.Id, operation, cancellation.Token),
+        };
         cancellation.Cancel();
         lookup.SetResult(printer);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.WaitAsync(TimeSpan.FromSeconds(5)));

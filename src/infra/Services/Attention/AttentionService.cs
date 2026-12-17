@@ -39,7 +39,8 @@ public sealed class AttentionService(
     Farm.Infrastructure.Services.FailureDetection.IFailureDetectionIncidentHistoryService? failureHistory = null,
     IPartHarvestService? partHarvestService = null,
     IOperatorFeatureGate? featureGate = null,
-    IMaintenanceAlertResolutionService? alertResolution = null) : IAttentionService
+    IMaintenanceAlertResolutionService? alertResolution = null,
+    OperatorPrintControlService? controls = null) : IAttentionService
 {
     /// <summary>Default number of items returned when the caller does not specify a limit.</summary>
     public const int DefaultLimit = 100;
@@ -330,7 +331,7 @@ public sealed class AttentionService(
 
         return item.Kind switch
         {
-            AttentionKind.Failure => await DispatchFailureAsync(item, actionKind, cancellationToken),
+            AttentionKind.Failure => await DispatchFailureAsync(item, actionKind, userId, cancellationToken),
             AttentionKind.Maintenance => await DispatchMaintenanceAsync(item, actionKind, userName, cancellationToken),
             AttentionKind.Offline => new AttentionActionResult(AttentionActionOutcome.InvalidAction, "Offline items expose snooze only."),
             AttentionKind.Harvest => await DispatchHarvestAsync(userId, item, actionKind, cancellationToken),
@@ -361,7 +362,7 @@ public sealed class AttentionService(
         return null;
     }
 
-    private async Task<AttentionActionResult> DispatchFailureAsync(AttentionItemDto item, AttentionActionKind actionKind, CancellationToken ct)
+    private async Task<AttentionActionResult> DispatchFailureAsync(AttentionItemDto item, AttentionActionKind actionKind, Guid userId, CancellationToken ct)
     {
         // Stale-incident + job-identity safety: never issue Pause/Resume/Cancel unless
         // the printer's currently-attached job matches the incident's JobId. Name matches
@@ -404,15 +405,28 @@ public sealed class AttentionService(
 
         try
         {
-            bool ok = actionKind switch
+            (BackendControlOperation Operation, Func<Task<bool>>? Send) action = actionKind switch
             {
-                AttentionActionKind.Pause => await _printers.PauseAsync(item.PrinterId, ct),
-                AttentionActionKind.Resume => await _printers.ResumeAsync(item.PrinterId, ct),
-                AttentionActionKind.Cancel => await _printers.CancelPrintAsync(item.PrinterId, ct),
-                _ => false,
+                AttentionActionKind.Pause => (BackendControlOperation.Pause, () => _printers.PauseAsync(item.PrinterId, ct)),
+                AttentionActionKind.Resume => (BackendControlOperation.Resume, () => _printers.ResumeAsync(item.PrinterId, ct)),
+                AttentionActionKind.Cancel => (BackendControlOperation.Cancel, () => _printers.CancelPrintAsync(item.PrinterId, ct)),
+                _ => default,
             };
 
-            if (!ok)
+            if (action.Send is null)
+            {
+                return new AttentionActionResult(AttentionActionOutcome.Failed, "Unsupported incident action.");
+            }
+
+            bool? ok = controls is null
+                ? await PrinterDirectControl.TrackSenderAsync(item.PrinterId, action.Send)
+                : await controls.ExecuteIncidentAsync(item.PrinterId, job, action.Operation, userId.ToString(), ct);
+            if (ok is null)
+            {
+                return new AttentionActionResult(AttentionActionOutcome.Conflict, "The incident's active print changed; refresh the feed.");
+            }
+
+            if (!ok.Value)
             {
                 // Downstream refused; leave the incident unresolved and emit no event.
                 return new AttentionActionResult(AttentionActionOutcome.Failed, "Downstream refused the command.");
