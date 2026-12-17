@@ -42,15 +42,19 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
 
     public void Dispose() => _library.Delete(recursive: true);
 
-    [Fact]
-    public async Task RerunFromHistory_RecentOriginalImported_PreservesUndispatchedCopyAsync()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RerunFromHistory_RecentOriginalImported_PreservesRerunIdentityAsync(bool startCopyBeforeReplay)
     {
         await using SqliteConnection connection = await OpenAsync();
         await using AppDbContext db = await CreateContextAsync(connection);
         DateTimeOffset start = DateTimeOffset.UtcNow.AddMinutes(-3);
         DateTimeOffset end = start.AddMinutes(2);
+        DateTime priorWatermark = start.AddMinutes(-1).UtcDateTime;
         PrintJob original = await SeedJobAsync(db, job =>
         {
+            job.AssignedPrinter!.ServiceState = new PrinterServiceState { LastHistorySeedUtc = priorWatermark };
             job.ActualStartTime = start.UtcDateTime;
             job.ActualEndTime = end.UtcDateTime;
             job.UpdatedAt = end.UtcDateTime;
@@ -61,27 +65,41 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         QueuedPrintJobDto rerun = await rerunService.RerunFromHistoryAsync(
             original.Id, "operator", await ReviewAsync(rerunService));
         Guid copyId = Guid.Parse(rerun.Id);
+        TimeSpan providerSkew = startCopyBeforeReplay ? TimeSpan.FromMinutes(5) : TimeSpan.Zero;
         PrintJobManagementService importer = CreateService(db, printers: HistoryProvider(
             new HistoryJob
             {
                 JobId = "original-completion",
                 Filename = original.Name,
-                StartTime = start.ToUnixTimeSeconds(),
-                EndTime = end.ToUnixTimeSeconds(),
+                StartTime = start.Add(providerSkew).ToUnixTimeSeconds(),
+                EndTime = end.Add(providerSkew).ToUnixTimeSeconds(),
                 Status = "completed",
-            }));
+            }).Object);
 
         for (int pass = 0; pass < 2; pass++)
         {
             db.ChangeTracker.Clear();
+            bool copyStarted = pass == 1 && startCopyBeforeReplay;
+            DateTime? copyStart = null;
+            if (copyStarted)
+            {
+                PrintJob startedCopy = await db.PrintJobs.SingleAsync(job => job.Id == copyId);
+                copyStart = end.AddMinutes(2).UtcDateTime;
+                startedCopy.ActualStartTime = copyStart;
+                startedCopy.UpdatedAt = copyStart.Value;
+                startedCopy.Status = PrintJobStatus.Printing;
+                await db.SaveChangesAsync();
+                db.ChangeTracker.Clear();
+            }
+
             await importer.SeedHistoryFromPrintersAsync();
             Dictionary<Guid, PrintJob> jobs = await db.PrintJobs.AsNoTracking().ToDictionaryAsync(job => job.Id);
             Assert.Equal(2, jobs.Count);
             PrintJob copy = jobs[copyId];
-            Assert.Equal(PrintJobStatus.Queued, copy.Status);
+            Assert.Equal(copyStarted ? PrintJobStatus.Printing : PrintJobStatus.Queued, copy.Status);
             Assert.Null(copy.ExternalJobId);
             Assert.Null(copy.SourcePrinterId);
-            Assert.Null(copy.ActualStartTime);
+            Assert.Equal(copyStart, copy.ActualStartTime);
             Assert.Null(copy.ActualEndTime);
             Assert.Equal(0, copy.CompletedCopies);
             Assert.Equal("operator", copy.CreatorSubject);
@@ -92,6 +110,9 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             Assert.Equal(original.AssignedPrinterId, linked.SourcePrinterId);
             Assert.Equal(1, linked.CompletedCopies);
             Assert.Equal("original-owner", linked.CreatorSubject);
+            Assert.Equal(
+                startCopyBeforeReplay ? priorWatermark : DateTimeOffset.FromUnixTimeSeconds(start.ToUnixTimeSeconds()).UtcDateTime,
+                (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
         }
     }
 
@@ -140,7 +161,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
                 },
                 EndTime = timestampCase == "end" ? maxSeconds + 1 : null,
                 Status = "in_progress",
-            }));
+            }).Object);
 
         if (activeOnly)
         {
@@ -160,14 +181,48 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
     }
 
-    private static IPrintersService HistoryProvider(params HistoryJob[] jobs)
+    [Fact]
+    public async Task SeedHistoryFromPrinters_PersistedFutureWatermark_RecoversIncrementalSyncAsync()
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        DateTimeOffset start = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-3).ToUnixTimeSeconds());
+        PrintJob original = await SeedJobAsync(db, job =>
+            job.AssignedPrinter!.ServiceState = new PrinterServiceState { LastHistorySeedUtc = DateTime.MaxValue });
+        Guid printerId = original.AssignedPrinterId!.Value;
+        Mock<IPrintersService> provider = HistoryProvider(new HistoryJob
+        {
+            JobId = "completion-after-poisoned-watermark",
+            Filename = "another-file.gcode",
+            StartTime = start.ToUnixTimeSeconds(),
+            EndTime = start.AddMinutes(2).ToUnixTimeSeconds(),
+            Status = "completed",
+        });
+        PrintJobManagementService importer = CreateService(db, printers: provider.Object);
+
+        await importer.SeedHistoryFromPrintersAsync();
+        db.ChangeTracker.Clear();
+        await importer.SeedHistoryFromPrintersAsync();
+
+        PrintJob imported = Assert.Single(await db.PrintJobs.AsNoTracking().Where(job => job.Id != original.Id).ToListAsync());
+        Assert.Equal("completion-after-poisoned-watermark", imported.ExternalJobId);
+        Assert.Equal(PrintJobStatus.Completed, imported.Status);
+        Assert.Equal(start.UtcDateTime,
+            (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
+        provider.Verify(p => p.GetHistoryListAsync(printerId, It.IsAny<int?>(), 0, null,
+            null, null, It.IsAny<CancellationToken>()), Times.Once);
+        provider.Verify(p => p.GetHistoryListAsync(printerId, It.IsAny<int?>(), 0, start.UtcDateTime,
+            null, null, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private static Mock<IPrintersService> HistoryProvider(params HistoryJob[] jobs)
     {
         var printers = new Mock<IPrintersService>();
         printers.Setup(p => p.GetHistoryListAsync(
                 It.IsAny<Guid>(), It.IsAny<int?>(), 0, It.IsAny<DateTime?>(), null,
                 It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new HistoryListResponse { Jobs = jobs });
-        return printers.Object;
+        return printers;
     }
 
     [Theory]

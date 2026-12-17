@@ -680,9 +680,11 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
 
     public async Task UpdatePrinterLastHistorySeedAsync(Guid printerId, DateTime lastSeedUtc, CancellationToken ct = default)
     {
-        // Keep history-watermark updates isolated from concurrent user edits to Printer.
+        // A recovery run may replace a future watermark, but may not rewind one another run already repaired.
+        DateTime utcNow = _timeProvider.GetUtcNow().UtcDateTime;
         await _context.PrinterServiceStates
-            .Where(s => s.PrinterId == printerId)
+            .Where(s => s.PrinterId == printerId
+                && (!s.LastHistorySeedUtc.HasValue || s.LastHistorySeedUtc < lastSeedUtc || s.LastHistorySeedUtc > utcNow))
             .ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(state => state.LastHistorySeedUtc, lastSeedUtc)

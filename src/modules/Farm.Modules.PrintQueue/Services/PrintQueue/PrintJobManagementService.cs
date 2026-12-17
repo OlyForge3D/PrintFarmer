@@ -3360,11 +3360,17 @@ public class PrintJobManagementService(
             bool saveSucceeded = true;
 
             bool hasWatermark = options.UseSharedHistoryWatermark;
-            bool isInitialSeed = hasWatermark && options.AllowInitialBackfill && (!printer.ServiceState?.LastHistorySeedUtc.HasValue ?? true);
             DateTime? seedSinceUtc = hasWatermark ? printer.ServiceState?.LastHistorySeedUtc : null;
-            DateTime latestJobTimestamp = hasWatermark
-                ? printer.ServiceState?.LastHistorySeedUtc ?? DateTime.MinValue
-                : DateTime.MinValue;
+            if (seedSinceUtc > utcNow)
+            {
+                _logger.LogWarning(
+                    "[{LogPrefix}] Ignoring future history watermark {Timestamp} for printer {PrinterId}; backfilling history",
+                    options.LogPrefix, seedSinceUtc, printer.Id);
+                seedSinceUtc = null;
+            }
+
+            bool isInitialSeed = hasWatermark && options.AllowInitialBackfill && !seedSinceUtc.HasValue;
+            DateTime latestJobTimestamp = seedSinceUtc ?? DateTime.MinValue;
 
             int fallbackFetchLimit = isInitialSeed ? options.InitialFetchLimit : options.IncrementalFetchLimit;
             (int fetchLimit, string? fetchOrder) = options.ActiveOnly
@@ -3514,22 +3520,21 @@ public class PrintJobManagementService(
                 {
                     if (existingExternalJobIds.Contains(historyJob.JobId))
                     {
-                        // Job exists. First, try to clean up a previously-created duplicate (print initiated via PrintFarmer)
-                        // by linking the PrintFarmer job to the history external ID and removing the seeded duplicate.
-                        PrintJob? matchingExisting = await _repository.FindExistingJobForHistoryMatchAsync(
-                            printer.Id,
-                            historyJob.Filename,
-                            startTimeUtc,
-                            endTimeUtc,
-                            cancellationToken);
+                        PrintJob? knownJob = await _repository.GetByExternalIdAsync(
+                            printer.Id, historyJob.JobId, cancellationToken);
 
-                        PrintJob? seededJob = null;
-                        if (matchingExisting != null)
+                        // Only a history-seeded duplicate can give up its identity to a native job.
+                        // Replaying history must not transfer a native job's established link.
+                        if (knownJob is { WasSeededFromHistory: true })
                         {
-                            seededJob = await _repository.GetByExternalIdAsync(
-                                printer.Id, historyJob.JobId, cancellationToken);
+                            PrintJob? matchingExisting = await _repository.FindExistingJobForHistoryMatchAsync(
+                                printer.Id,
+                                historyJob.Filename,
+                                startTimeUtc,
+                                endTimeUtc,
+                                cancellationToken);
 
-                            if (seededJob != null && seededJob.Id != matchingExisting.Id)
+                            if (matchingExisting != null && knownJob.Id != matchingExisting.Id)
                             {
                                 matchingExisting.ExternalJobId = historyJob.JobId;
                                 matchingExisting.SourcePrinterId = printer.Id;
@@ -3540,54 +3545,25 @@ public class PrintJobManagementService(
                                     existingActualStartTimes.Add(startTimeUtc);
                                 }
 
-                                _repository.Remove(seededJob);
+                                _repository.Remove(knownJob);
                                 updated++;
                                 continue;
                             }
                         }
 
-                        // Otherwise, update the seeded job only on initial seed (for completeness).
-                        if (isInitialSeed)
+                        if (knownJob != null && (isInitialSeed || options.UpdateKnownJobsOnIncremental))
                         {
-                            seededJob ??= await _repository.GetByExternalIdAsync(
-                                printer.Id, historyJob.JobId, cancellationToken);
-
-                            if (seededJob != null)
+                            UpdatePrintJobFromHistory(knownJob, historyJob, startTimeUtc, endTimeUtc);
+                            knownJob.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
+                            if (hasValidStartTime)
                             {
-                                UpdatePrintJobFromHistory(seededJob, historyJob, startTimeUtc, endTimeUtc);
-                                seededJob.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
-                                if (hasValidStartTime)
-                                {
-                                    existingActualStartTimes.Add(startTimeUtc);
-                                }
-
-                                updated++;
+                                existingActualStartTimes.Add(startTimeUtc);
                             }
+
+                            updated++;
                         }
-                        else if (options.UpdateKnownJobsOnIncremental)
+                        else if (!isInitialSeed)
                         {
-                            seededJob ??= await _repository.GetByExternalIdAsync(
-                                printer.Id, historyJob.JobId, cancellationToken);
-
-                            if (seededJob != null)
-                            {
-                                UpdatePrintJobFromHistory(seededJob, historyJob, startTimeUtc, endTimeUtc);
-                                seededJob.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
-                                if (hasValidStartTime)
-                                {
-                                    existingActualStartTimes.Add(startTimeUtc);
-                                }
-
-                                updated++;
-                            }
-                            else
-                            {
-                                skipped++;
-                            }
-                        }
-                        else
-                        {
-                            // On incremental, skip already-known jobs
                             skipped++;
                         }
                     }
@@ -3703,7 +3679,7 @@ public class PrintJobManagementService(
             // Update the printer's last seed timestamp only when this sync mode owns the shared watermark.
             if (saveSucceeded
                 && options.PersistHistoryWatermark
-                && latestJobTimestamp > (printer.ServiceState?.LastHistorySeedUtc ?? DateTime.MinValue))
+                && latestJobTimestamp > (seedSinceUtc ?? DateTime.MinValue))
             {
                 await _repository.UpdatePrinterLastHistorySeedAsync(printer.Id, latestJobTimestamp, cancellationToken);
                 _logger.LogDebug(

@@ -120,9 +120,12 @@ Rerun never picks a replacement printer automatically. Calibration jobs require
 a new calibration attempt, even if the printer is also unavailable.
 
 Printer history can link a record to an existing local job only when the job has
-a recorded start; queue time is not evidence that a rerun printed. History sync
-logs and skips records with unrepresentable timestamps without dropping valid
-records from the same page. Future starts do not advance the full-sync watermark.
+a recorded start; queue time is not evidence that a rerun printed. Replaying a
+record does not move an established link between local jobs. History sync logs
+and skips records with unrepresentable timestamps without dropping valid records
+from the same page. Future starts do not advance the full-sync watermark. If an
+older version saved a future watermark, full sync backfills and replaces it
+when it finds a valid start that is not in the future.
 
 When the original printer is missing or unassigned, nothing is queued. The alert
 reads: “Original printer unavailable. Choose a file in the G-code library to queue a new print.”
