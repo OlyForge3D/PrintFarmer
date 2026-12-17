@@ -10956,7 +10956,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 await concurrent.Database.ExecuteSqlRawAsync("SET LOCK_TIMEOUT 1000", ct);
                 Func<Task> change = async () => await concurrent.Printers.Where(p => p.Id == printer.Id)
                     .ExecuteUpdateAsync(set => set.SetProperty(p => p.BackendPort, 8888), ct);
-                (await change.Should().ThrowAsync<SqlException>()).Which.Number.Should().Be(1222);
+                var failure = await Assert.ThrowsAsync<InvalidOperationException>(change);
+                Assert.IsType<SqlException>(failure.InnerException).Number.Should().Be(1222);
             }
 
             // Hold the sequence as UpdateJob does before its save-time destination read.
@@ -10972,13 +10973,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                     Status = PrintJobStatus.Assigned,
                     IfMatchJobRowVersion = Convert.ToBase64String(job.RowVersion!),
                 }, ct);
+                registrationSequence.IsCompleted.Should().BeFalse();
                 await assignment.CommitAsync(ct);
             }
 
             long next = await registrationSequence;
             await registration.RollbackAsync(ct);
-            (await db.PrintJobs.AsNoTracking().SingleAsync(ct)).Status.Should().Be(PrintJobStatus.Assigned);
-            (await db.QueueDispatchOutbox.SingleAsync(e => e.AggregateId == job.Id, ct)).Sequence.Should().Be(next - 1);
+            await using var committed = new AppDbContext(options);
+            (await committed.PrintJobs.SingleAsync(j => j.Id == job.Id, ct)).Status.Should().Be(PrintJobStatus.Assigned);
+            QueueDispatchOutbox update = await committed.QueueDispatchOutbox.SingleAsync(e => e.AggregateId == job.Id, ct);
+            update.EventType.Should().Be(QueueLifecycleEventWriter.EventTypeJobUpdated);
+            update.Sequence.Should().Be(next - 1);
+            (await committed.OutboxSequenceStates.SingleAsync(ct)).NextSequence.Should().Be(update.Sequence);
         }
         finally
         {
