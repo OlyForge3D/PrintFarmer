@@ -11,11 +11,23 @@ namespace Farm.Moonraker.Emulator.Endpoints;
 /// </summary>
 public static class BroadcastService
 {
-    public static async Task NotifyStatusUpdateAsync(PrinterAggregate printer)
+    public static Task NotifyStatusUpdateAsync(PrinterAggregate printer) =>
+        NotifyStatusUpdateAsync(printer, resetSubscriptions: false);
+
+    private static async Task NotifyStatusUpdateAsync(PrinterAggregate printer, bool resetSubscriptions)
     {
         foreach (WsSubscription sub in printer.Connections.Values.ToArray())
         {
-            await SendAsync(sub, () => BuildStatusNotification(printer, sub));
+            await SendAsync(sub, () =>
+            {
+                if (resetSubscriptions)
+                {
+                    sub.SuppressNotificationsUntil = null;
+                    sub.LastFieldValues.Clear();
+                }
+
+                return BuildStatusNotification(printer, sub);
+            });
         }
     }
 
@@ -108,7 +120,10 @@ public static class BroadcastService
     /// every endpoint that can move Klippy's connection state so the broadcast behavior is
     /// identical regardless of which one triggered the transition.
     /// </summary>
-    public static async Task NotifyKlippyTransitionIfChangedAsync(PrinterAggregate printer, string previousKlippyState)
+    public static async Task NotifyKlippyTransitionIfChangedAsync(
+        PrinterAggregate printer,
+        string previousKlippyState,
+        bool resetSubscriptions = false)
     {
         if (previousKlippyState != printer.KlippyState)
         {
@@ -121,7 +136,7 @@ public static class BroadcastService
             await NotifyKlippyAsync(printer, method);
         }
 
-        await NotifyStatusUpdateAsync(printer);
+        await NotifyStatusUpdateAsync(printer, resetSubscriptions);
     }
 
     private static async Task SendAsync(WsSubscription sub, Func<string?> buildPayload)

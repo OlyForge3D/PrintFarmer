@@ -62,7 +62,7 @@ public static class ControlApiEndpoints
                     string previousKlippyState = printer.KlippyState;
                     MmuMode previousMmuMode = printer.Mmu.Mode;
                     registry.ResetToInitial();
-                    await NotifyScenarioTransitionAsync(printer, previousKlippyState);
+                    await BroadcastService.NotifyKlippyTransitionIfChangedAsync(printer, previousKlippyState, resetSubscriptions: true);
                     await ReconnectIfObjectTopologyChangedAsync(printer, previousMmuMode);
                     return Results.Ok(PrinterSummary(printer));
                 },
@@ -104,7 +104,7 @@ public static class ControlApiEndpoints
                     string previousKlippyState = printer.KlippyState;
                     MmuMode previousMmuMode = printer.Mmu.Mode;
                     registry.ResetToInitial();
-                    await NotifyScenarioTransitionAsync(printer, previousKlippyState);
+                    await BroadcastService.NotifyKlippyTransitionIfChangedAsync(printer, previousKlippyState, resetSubscriptions: true);
                     await ReconnectIfObjectTopologyChangedAsync(printer, previousMmuMode);
                     return Results.Ok(PrinterSummary(printer));
                 },

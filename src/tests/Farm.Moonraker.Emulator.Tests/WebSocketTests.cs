@@ -146,6 +146,64 @@ public sealed class WebSocketTests : IClassFixture<ReadyPrinterFactory>
     }
 
     [Fact]
+    public async Task Reset_WaitsForSocketGateBeforeClearingSuppressionAndBaseline()
+    {
+        await ResetPrinterAsync();
+        using HttpClient client = _factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        PrinterAggregate printer = _factory.Services.GetRequiredService<PrinterRegistry>().Printer;
+        var publishEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var socket = new Mock<WebSocket>(MockBehavior.Strict);
+        socket.SetupGet(peer => peer.State).Returns(() =>
+        {
+            publishEntered.TrySetResult();
+            return WebSocketState.Open;
+        });
+        string? payload = null;
+        socket.Setup(peer => peer.SendAsync(It.IsAny<ArraySegment<byte>>(), WebSocketMessageType.Text, true, It.IsAny<CancellationToken>()))
+            .Callback<ArraySegment<byte>, WebSocketMessageType, bool, CancellationToken>((bytes, _, _, _) =>
+                payload = Encoding.UTF8.GetString(bytes.AsSpan()))
+            .Returns(Task.CompletedTask);
+        DateTimeOffset suppressedUntil = printer.Clock.UtcNow.AddHours(1);
+        var subscription = new WsSubscription { Socket = socket.Object, SuppressNotificationsUntil = suppressedUntil };
+        subscription.Objects["print_stats"] = ["state"];
+        subscription.LastFieldValues["print_stats"] = new Dictionary<string, string> { ["state"] = "\"standby\"" };
+        double beforeReset = printer.Clock.NextEventTime();
+        Guid id = Guid.NewGuid();
+
+        await subscription.SendGate.WaitAsync(timeout.Token);
+        printer.Connections[id] = subscription;
+        try
+        {
+            Task<HttpResponseMessage> reset = client.PostAsync("/__emulator/reset", null, timeout.Token);
+            try
+            {
+                await publishEntered.Task.WaitAsync(timeout.Token);
+                subscription.SuppressNotificationsUntil.Should().Be(suppressedUntil);
+                subscription.LastFieldValues["print_stats"]["state"].Should().Be("\"standby\"");
+                payload.Should().BeNull();
+            }
+            finally
+            {
+                subscription.SendGate.Release();
+            }
+
+            using HttpResponseMessage response = await reset;
+            response.EnsureSuccessStatusCode();
+            subscription.SuppressNotificationsUntil.Should().BeNull();
+            using JsonDocument notification = JsonDocument.Parse(payload!);
+            notification.RootElement.GetProperty("method").GetString().Should().Be("notify_status_update");
+            JsonElement parameters = notification.RootElement.GetProperty("params");
+            parameters[0].GetProperty("print_stats").GetProperty("state").GetString().Should().Be("standby");
+            parameters[1].GetDouble().Should().BeGreaterThan(beforeReset);
+        }
+        finally
+        {
+            printer.Connections.TryRemove(id, out _);
+        }
+    }
+
+    [Fact]
     public async Task StatusNotifications_ContainOnlyFieldsChangedSincePriorSnapshot()
     {
         await ResetPrinterAsync();
