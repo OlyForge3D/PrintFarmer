@@ -1263,13 +1263,15 @@ public sealed class PrusaLinkHistoryAuthorityTests
     public async Task UploadAndStartPrintAsync_Explicit4xx_IsFailedBeforeStart(
         HttpStatusCode statusCode)
     {
+        int puts = 0;
         using var handler = new InlineHandler(request =>
         {
             if (request.Method == HttpMethod.Get)
             {
-                throw new HttpRequestException("storage probe unavailable");
+                return JsonResponse(HttpStatusCode.OK, """{"storage_list":[{"path":"/usb","available":true}]}""");
             }
 
+            puts++;
             return new HttpResponseMessage(statusCode);
         });
         using var http = new HttpClient(handler);
@@ -1283,6 +1285,7 @@ public sealed class PrusaLinkHistoryAuthorityTests
             "calibration.gcode",
             content);
 
+        puts.Should().Be(1);
         result.Success.Should().BeFalse();
         result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
     }
@@ -1296,7 +1299,7 @@ public sealed class PrusaLinkHistoryAuthorityTests
         {
             if (request.Method == HttpMethod.Get)
             {
-                throw new HttpRequestException("storage probe unavailable");
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
 
             put = request;
@@ -1316,6 +1319,7 @@ public sealed class PrusaLinkHistoryAuthorityTests
         result.Success.Should().BeTrue();
         put.Should().NotBeNull();
         put!.Method.Should().Be(HttpMethod.Put);
+        put.RequestUri!.AbsolutePath.Should().StartWith("/api/v1/files/usb/");
         Uri.UnescapeDataString(put.RequestUri!.AbsolutePath).Should().EndWith("/" + fileName);
         Uri.UnescapeDataString(put.RequestUri.AbsolutePath).Should().NotContain("/pf-");
         put.Headers.GetValues("Overwrite").Should().ContainSingle().Which.Should().Be("?1");

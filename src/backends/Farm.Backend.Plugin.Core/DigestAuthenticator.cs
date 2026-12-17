@@ -128,9 +128,29 @@ public sealed class DigestAuthenticator
     /// </summary>
     /// <param name="request">The sent request.</param>
     /// <returns>A fresh, unsent copy. The caller owns and must dispose it.</returns>
-    public static async Task<HttpRequestMessage> CloneRequestAsync(HttpRequestMessage request)
+    public static Task<HttpRequestMessage> CloneRequestAsync(HttpRequestMessage request) =>
+        CloneRequestAsync(request, CancellationToken.None);
+
+    internal static async Task<HttpRequestMessage> CloneRequestAsync(HttpRequestMessage request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ct.ThrowIfCancellationRequested();
+
+        // A challenged upload must keep its original deadline while rewinding the body.
+        byte[]? contentBytes = null;
+        if (request.Content != null)
+        {
+            // StreamContent may already be consumed and unbuffered, so rewind the raw stream.
+            Stream contentStream = await request.Content.ReadAsStreamAsync(ct);
+            if (contentStream.CanSeek)
+            {
+                contentStream.Position = 0;
+            }
+
+            using MemoryStream ms = new();
+            await contentStream.CopyToAsync(ms, ct);
+            contentBytes = ms.ToArray();
+        }
 
         HttpRequestMessage clone = new(request.Method, request.RequestUri)
         {
@@ -149,26 +169,11 @@ public sealed class DigestAuthenticator
             clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
         }
 
-        if (request.Content != null)
+        if (contentBytes is not null)
         {
-            // After the first SendAsync the underlying stream has been consumed.
-            // ReadAsByteArrayAsync() on an already-serialized StreamContent returns
-            // empty bytes because the stream position is at the end and the internal
-            // buffer was never populated. Instead, access the raw stream directly,
-            // rewind it if possible, and copy into a fresh byte array.
-            Stream contentStream = await request.Content.ReadAsStreamAsync();
-            if (contentStream.CanSeek)
-            {
-                contentStream.Position = 0;
-            }
-
-            using MemoryStream ms = new();
-            await contentStream.CopyToAsync(ms);
-            byte[] contentBytes = ms.ToArray();
-
             clone.Content = new ByteArrayContent(contentBytes);
 
-            foreach (KeyValuePair<string, IEnumerable<string>> header in request.Content.Headers)
+            foreach (KeyValuePair<string, IEnumerable<string>> header in request.Content!.Headers)
             {
                 clone.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
             }

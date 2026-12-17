@@ -53,7 +53,7 @@ public class DigestAuthHandler : DelegatingHandler
 #pragma warning restore IDISP017
 
         // Create new request with digest auth (can't reuse the original after sending)
-        using HttpRequestMessage retryRequest = await DigestAuthenticator.CloneRequestAsync(request);
+        using HttpRequestMessage retryRequest = await DigestAuthenticator.CloneRequestAsync(request, cancellationToken);
         _authenticator.ApplyAuthorization(retryRequest);
 
         return await base.SendAsync(retryRequest, cancellationToken);
