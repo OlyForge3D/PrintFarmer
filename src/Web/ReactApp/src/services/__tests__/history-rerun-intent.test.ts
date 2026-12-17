@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bumpAuthEpoch } from '@/common/auth/authEpoch';
 import {
   createHistoryRerunSubmitter,
@@ -13,13 +13,13 @@ const selection = { fileVersion: 'file-v1', printerVersion: 'printer-v1' };
 const refreshed = { fileVersion: 'file-v1', printerVersion: 'printer-v2' };
 const httpError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { response: { status } });
 
+/** Serializes in call order, like readwrite IndexedDB transactions created when each call starts. */
 function memoryStore() {
   const entries = new Map<string, StoredRerunIntent>();
   let queue = Promise.resolve();
-  const store: PendingRerunStore = (key, update) => {
-    // Serialize like a readwrite IndexedDB transaction.
+  const transact = (ordered: boolean): PendingRerunStore => (key, update) => {
     const run = queue.then(() => {
-      const outcome = update(entries.get(key));
+      const outcome = update(entries.get(key), ordered);
       if (outcome.write === null) entries.delete(key);
       else if (outcome.write) entries.set(key, outcome.write);
       return outcome.result;
@@ -27,17 +27,13 @@ function memoryStore() {
     queue = run.then(() => undefined, () => undefined);
     return run;
   };
-  return { entries, store };
+  return { entries, store: transact(true), unordered: transact(false) };
 }
 
 const allSettled = (entries: Map<string, StoredRerunIntent>) =>
-  entries.size > 0 && [...entries.values()].every(entry => entry.settledGeneration !== undefined);
+  entries.size > 0 && [...entries.values()].every(entry => entry.settled);
 
 describe('submitHistoryRerun intent lifecycle', () => {
-  beforeEach(() => {
-    localStorage.clear();
-    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 17));
-  });
   afterEach(() => vi.restoreAllMocks());
 
   it('sends the confirming actor and clears the intent after success', async () => {
@@ -112,19 +108,9 @@ describe('submitHistoryRerun intent lifecycle', () => {
     expect(send.mock.calls[2][0].actorId).toBe('actor-b');
   });
 
-  it.each([
-    ['five minutes forwards', 5 * 60_000],
-    ['an hour backwards', -60 * 60_000],
-  ])('reuses the intent when a confirmation began before another tab settled it, clock moved %s', async (_name, shift) => {
-    const { entries, store } = memoryStore();
-    let holdNext: Promise<void> | undefined;
-    const delayed: PendingRerunStore = async (key, update) => {
-      const hold = holdNext;
-      holdNext = undefined;
-      if (hold) await hold;
-      return store(key, update);
-    };
-    const submit = createHistoryRerunSubmitter(delayed);
+  it('reuses the intent when a confirmation starts before another tab settles it', async () => {
+    const { store } = memoryStore();
+    const submit = createHistoryRerunSubmitter(store);
     let releaseFirst!: () => void;
     const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
     const send = vi.fn<(request: HistoryRerunRequest) => Promise<string>>()
@@ -133,37 +119,45 @@ describe('submitHistoryRerun intent lifecycle', () => {
 
     const first = submit('actor-a', 'job-1', selection, send);
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-    // The overlapping confirmation reaches storage only after the first answer settles the intent,
-    // and the wall clock moves meanwhile; neither may make it a new rerun.
-    let releaseOverlap!: () => void;
-    holdNext = new Promise<void>(resolve => { releaseOverlap = resolve; });
+    // Its transaction is created before the first answer's, so it reads the unsettled intent.
     const overlapping = submit('actor-a', 'job-1', refreshed, send);
-    vi.mocked(Date.now).mockReturnValue(Date.UTC(2026, 11, 17) + shift);
     releaseFirst();
     const firstId = await first;
-    expect(allSettled(entries)).toBe(true);
-    releaseOverlap();
 
     expect(await overlapping).toBe(firstId);
     expect(send.mock.calls[1][0]).toEqual(send.mock.calls[0][0]);
-    // A confirmation that begins after the answer is a new rerun, whatever the clock did.
-    const later = await submit('actor-a', 'job-1', refreshed, send);
-    expect(later).not.toBe(firstId);
+  });
+
+  it('recovers a settled intent when its order is unknown, then treats the next confirmation as new', async () => {
+    const { entries, store, unordered } = memoryStore();
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    let replay = false;
+    const send = vi.fn<(request: HistoryRerunRequest) => Promise<{ intentId: string; replayedExistingCopy?: boolean }>>()
+      .mockImplementationOnce(async request => { await firstGate; return { intentId: request.intentId }; })
+      .mockImplementation(async request => ({ intentId: request.intentId, ...(replay ? { replayedExistingCopy: true } : {}) }));
+    let holdOpen!: () => void;
+    const opening = new Promise<void>(resolve => { holdOpen = resolve; });
+    // A tab whose connection is still opening reaches storage only after the answer settles.
+    const opened: PendingRerunStore = async (key, update) => { await opening; return unordered(key, update); };
+
+    const first = createHistoryRerunSubmitter(store)('actor-a', 'job-1', selection, send);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const overlapping = createHistoryRerunSubmitter(opened)('actor-a', 'job-1', refreshed, send);
+    releaseFirst();
+    const { intentId } = await first;
+    expect(allSettled(entries)).toBe(true);
+    replay = true;
+    holdOpen();
+
+    // It may have overlapped, so it must not mint a new UUID; the server says no copy was added.
+    expect(await overlapping).toEqual({ intentId, replayedExistingCopy: true });
+    expect(send.mock.calls[1][0]).toEqual(send.mock.calls[0][0]);
+    replay = false;
+    const later = await createHistoryRerunSubmitter(store)('actor-a', 'job-1', refreshed, send);
+    expect(later.intentId).not.toBe(intentId);
     expect(send.mock.calls[2][0]).toMatchObject(refreshed);
   });
-  it('recovers the same intent when the settle counter cannot advance', async () => {
-    const { entries, store } = memoryStore();
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const counter = { read: () => 0, next: () => { throw new DOMException('full', 'QuotaExceededError'); } };
-    const submit = createHistoryRerunSubmitter(store, counter);
-    const send = vi.fn(async (request: HistoryRerunRequest) => request.intentId);
-
-    const first = await submit('actor-a', 'job-1', selection, send);
-
-    expect(allSettled(entries)).toBe(false);
-    expect(await submit('actor-a', 'job-1', refreshed, send)).toBe(first);
-  });
-
   it('keeps the server answer when clearing the settled intent fails', async () => {
     const { store } = memoryStore();
     let writes = 0;

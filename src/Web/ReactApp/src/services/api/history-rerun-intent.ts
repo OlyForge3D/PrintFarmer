@@ -5,66 +5,87 @@ import { generateUUID } from '@/utils/uuid';
 
 export type HistoryRerunRequest = HistoryRerunIdentity & { intentId: string; actorId: string };
 
-/** A stored intent; `settledGeneration` orders the server's final answer against confirmations. */
-export type StoredRerunIntent = HistoryRerunRequest & { settledGeneration?: number };
+/** A stored intent; `settled` marks one whose final answer has arrived. */
+export type StoredRerunIntent = HistoryRerunRequest & { settled?: true };
 
 /**
- * A settle counter that every tab of this origin reads synchronously, so a confirmation can
- * record, at the moment it starts, which answers had already arrived. It ignores the wall clock.
+ * Atomically reads one stored intent and optionally replaces (value) or removes (null) it.
+ * `ordered` is true when this call created its readwrite transaction synchronously. IndexedDB
+ * runs such transactions in creation order across tabs, so the read reflects every settlement
+ * that happened before this call and none that happened after it.
  */
-export type SettleCounter = { read: () => number; next: () => number };
-
-const counterKey = 'printfarmer.historyRerun.settleGeneration';
-const localStorageCounter: SettleCounter = {
-  read: () => Number(localStorage.getItem(counterKey)) || 0,
-  next: () => {
-    const value = localStorageCounter.read() + 1;
-    localStorage.setItem(counterKey, String(value));
-    return value;
-  },
-};
-
-/** Atomically reads one stored intent and optionally replaces (value) or removes (null) it. */
 export type PendingRerunStore = <T>(
   key: string,
-  update: (current: StoredRerunIntent | undefined) => { result: T; write?: StoredRerunIntent | null },
+  update: (current: StoredRerunIntent | undefined, ordered: boolean) => { result: T; write?: StoredRerunIntent | null },
 ) => Promise<T>;
 
 const storeName = 'pending';
 export const rerunStorageUnavailable =
   'This browser cannot save the rerun safely. Allow site storage for PrintFarmer and try again.';
 
-const indexedDbStore: PendingRerunStore = async (key, update) => {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('printfarmer-history-reruns', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(storeName);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+// Keep one connection open so a confirmation can create its transaction the moment it starts.
+let connection: IDBDatabase | undefined;
+let opening: Promise<IDBDatabase> | undefined;
+const forget = (db?: IDBDatabase) => {
+  if (db && db !== connection) return;
+  connection = undefined;
+  opening = undefined;
+};
+const openConnection = () => opening ??= new Promise<IDBDatabase>((resolve, reject) => {
+  const request = indexedDB.open('printfarmer-history-reruns', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore(storeName);
+  request.onsuccess = () => {
+    const db = request.result;
+    db.onversionchange = () => { db.close(); forget(db); };
+    db.onclose = () => forget(db);
+    connection = db;
+    resolve(db);
+  };
+  request.onerror = () => reject(request.error);
+}).catch(error => {
+  forget();
+  throw error;
+});
+
+const runTransaction = <T>(
+  db: IDBDatabase,
+  key: string,
+  update: Parameters<PendingRerunStore>[1],
+  ordered: boolean,
+) => {
+  // Created synchronously: this call's place in the cross-tab order is fixed here.
+  const transaction = db.transaction(storeName, 'readwrite');
+  const store = transaction.objectStore(storeName);
+  let outcome: { result: unknown; write?: StoredRerunIntent | null };
+  const lookup = store.get(key);
+  lookup.onsuccess = () => {
+    outcome = update(lookup.result, ordered);
+    if (outcome.write === null) store.delete(key);
+    else if (outcome.write) store.put(outcome.write, key);
+  };
+  return new Promise<T>((resolve, reject) => {
+    transaction.oncomplete = () => resolve(outcome.result as T);
+    transaction.onabort = () => reject(transaction.error);
   });
-  try {
-    // A readwrite transaction serializes the read and write across tabs.
-    return await new Promise((resolve, reject) => {
-      const transaction = db.transaction(storeName, 'readwrite');
-      const store = transaction.objectStore(storeName);
-      let outcome: ReturnType<typeof update>;
-      const lookup = store.get(key);
-      lookup.onsuccess = () => {
-        outcome = update(lookup.result);
-        if (outcome.write === null) store.delete(key);
-        else if (outcome.write) store.put(outcome.write, key);
-      };
-      transaction.oncomplete = () => resolve(outcome.result);
-      transaction.onabort = () => reject(transaction.error);
-    });
-  } finally {
-    db.close();
-  }
 };
 
+const indexedDbStore: PendingRerunStore = <T>(key: string, update: Parameters<PendingRerunStore>[1]) => {
+  if (connection) {
+    try {
+      return runTransaction<T>(connection, key, update, true);
+    } catch {
+      // The connection is closing; fall back to a new one, whose order is then unknown.
+      forget(connection);
+    }
+  }
+  return openConnection().then(db => runTransaction<T>(db, key, update, false));
+};
+
+if (typeof indexedDB !== 'undefined') void openConnection().catch(() => undefined);
 /** Only these responses settle the intent itself; anything else may still have queued a copy. */
 const isAuthoritative = (status: number | undefined) => status === 400 || status === 412;
 
-export function createHistoryRerunSubmitter(store: PendingRerunStore, settles: SettleCounter = localStorageCounter) {
+export function createHistoryRerunSubmitter(store: PendingRerunStore) {
   /** Reuse the outstanding confirmation across reloads and tabs, including its original selection. */
   return async function submitHistoryRerun<T>(
     actorId: string,
@@ -77,13 +98,13 @@ export function createHistoryRerunSubmitter(store: PendingRerunStore, settles: S
     // The read and possible insert must serialize across tabs before either sends its POST.
     let pending: HistoryRerunRequest;
     try {
-      const started = settles.read();
-      pending = await store(key, current => {
-        // A confirmation that began before another tab's answer settled overlapped that request,
-        // however long it waited, so it reuses the intent and the server replays the same copy.
-        if (current && (current.settledGeneration === undefined || current.settledGeneration > started)) {
+      pending = await store(key, (current, ordered) => {
+        // An unsettled intent may still queue its copy, so every confirmation reuses it. A settled
+        // one settled before this confirmation began only when the read is ordered; otherwise treat
+        // it as overlapping and let the server replay it. The next ordered confirmation is new.
+        if (current && (!current.settled || !ordered)) {
           const request: StoredRerunIntent = { ...current };
-          delete request.settledGeneration;
+          delete request.settled;
           return { result: request };
         }
         const request = { ...reviewed, intentId: generateUUID(), actorId };
@@ -98,9 +119,8 @@ export function createHistoryRerunSubmitter(store: PendingRerunStore, settles: S
       try {
         await store(key, current => ({
           result: undefined,
-          // If the counter cannot advance, the intent stays unsettled and is recovered, not repeated.
-          write: current?.intentId === pending.intentId && current.settledGeneration === undefined
-            ? { ...current, settledGeneration: settles.next() }
+          write: current?.intentId === pending.intentId && !current.settled
+            ? { ...current, settled: true }
             : undefined,
         }));
       } catch (error) {
