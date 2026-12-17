@@ -75,8 +75,9 @@ export function CameraCard({
 
   const visibility = useCameraPreviewVisibility();
   const { previewContainerRef, isPreviewVisible } = visibility;
+  // Pass the stream only while it is selected, so leaving stream mode clears a remembered stream failure.
   const { streamSrc, streamUnsupported, streamFailed } = useAuthenticatedMjpegStream(
-    cameraStreamUrl,
+    cameraMode === 'stream' && hasStream ? cameraStreamUrl : null,
     cameraMode === 'stream' && hasStream && isPreviewVisible,
   );
   const safeStreamRoute = getAuthenticatedCameraProxyRoute(cameraStreamUrl);

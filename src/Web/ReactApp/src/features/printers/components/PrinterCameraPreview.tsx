@@ -127,8 +127,9 @@ export function PrinterCameraPreview({
   const showLiveStream = cameraMode === 'stream' && hasStream;
   const visibility = useCameraPreviewVisibility();
   const { previewContainerRef, isPreviewVisible } = visibility;
+  // Pass the stream only while it is selected, so leaving stream mode clears a remembered stream failure.
   const { streamSrc, streamUnsupported, streamFailed } = useAuthenticatedMjpegStream(
-    cameraStreamUrl,
+    showLiveStream ? cameraStreamUrl : null,
     showLiveStream && failedRawStreamKey !== rawStreamKey && isPreviewVisible,
   );
   const safeStreamRoute = getAuthenticatedCameraProxyRoute(cameraStreamUrl);

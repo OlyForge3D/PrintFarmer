@@ -148,6 +148,19 @@ describe('CameraCard preview fallback', () => {
       expect(screen.queryByText('Connecting to camera')).toBeNull();
     });
 
+    it('drops a remembered stream failure once snapshot mode is selected', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+      render(<CameraCard printer={{ ...protectedPrinter, cameraSnapshotUrl: 'http://printer.local/snapshot.jpg' }} />);
+      setIntersecting(true);
+      expect(await screen.findByRole('status', { name: /^Preview failed/ })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Snapshot mode' }));
+
+      expect(screen.getByRole('button', { name: 'Snapshot mode' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.queryByRole('status', { name: /^Preview failed/ })).toBeNull();
+      expect(screen.queryByText('Live stream unavailable; reconnecting')).toBeNull();
+    });
+
     it('keeps "Camera unavailable" when a displayed frame fails to load', () => {
       render(<CameraCard printer={{ ...printer, cameraSnapshotUrl: undefined }} />);
       setIntersecting(true);
