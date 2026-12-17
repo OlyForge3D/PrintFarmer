@@ -1618,14 +1618,18 @@ describe('Printer file catalog', () => {
     view.unmount();
 
     queryClient.removeQueries({ queryKey: ['printer-file-operations'] });
-    let finishDetail!: (value: PrinterFileOperation) => void;
-    mocks.operation.mockImplementationOnce(() => new Promise(resolve => { finishDetail = resolve; }));
+    let failDetail!: (reason: unknown) => void;
+    mocks.operation.mockImplementationOnce(() => new Promise((_, reject) => { failDetail = reject; }));
     mocks.operations.mockRejectedValue(new Error('History unavailable'));
     renderCatalog('/files?source=printers&operation=operation', queryClient);
     expect(await screen.findByText('Failed to load recent operations: History unavailable')).toBeVisible();
     expect(screen.queryByRole('region', { name: 'Queue operation' })).not.toBeInTheDocument();
+    await act(async () => { failDetail(new Error('Details unavailable')); });
+    expect(await screen.findByText('Failed to load operation: Details unavailable')).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Queue operation' })).not.toBeInTheDocument();
 
-    await act(async () => { finishDetail(captured); });
+    mocks.operation.mockResolvedValue(captured);
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
     expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
   });
 
