@@ -4547,7 +4547,7 @@ export class ApiClient {
 
   /** Submit a confirmed History rerun; the caller retains its ID until the outcome is known. */
   async rerunFromHistory(
-    jobId: string, reviewed: HistoryRerunIdentity & { intentId: string }
+    jobId: string, reviewed: HistoryRerunIdentity & { intentId: string; actorId: string }
   ): Promise<QueuedPrintJobDto> {
     const response = await this.client.post<QueuedPrintJobDto>(
       `/job-queue/${encodeURIComponent(jobId)}/rerun-from-history`,

@@ -13,7 +13,7 @@ test('History reuses an ambiguous intent after reload, then allows a separately 
     startedAtUtc: '2026-10-30T12:00:00Z', completedAtUtc: '2026-10-30T13:00:00Z',
   };
   const selection = { fileVersion: 'reviewed-file', printerVersion: 'reviewed-printer' };
-  const payloads: Array<typeof selection & { intentId: string }> = [];
+  const payloads: Array<typeof selection & { intentId: string; actorId: string }> = [];
   const copies = new Map<string, string>();
   const requests = await mountRoutedToolbarPage(page, '/printQueue/history', tracerRouteSeeds, async () => {
     await page.route(`**${historyPath}?*`, route => route.fulfill({
@@ -59,7 +59,7 @@ test('History reuses an ambiguous intent after reload, then allows a separately 
   await expect(rerun).toBeVisible();
   await confirmAndWaitForRefresh();
   expect(payloads).toEqual([
-    { ...selection, intentId: expect.stringMatching(/^[0-9a-f-]{36}$/) },
+    { ...selection, actorId: expect.any(String), intentId: expect.stringMatching(/^[0-9a-f-]{36}$/) },
     payloads[0],
   ]);
   expect(copies.size).toBe(1);
@@ -68,10 +68,59 @@ test('History reuses an ambiguous intent after reload, then allows a separately 
   expect(payloads[2]).toEqual({
     ...selection,
     printerVersion: 'refreshed-token',
+    actorId: payloads[0].actorId,
     intentId: expect.stringMatching(/^[0-9a-f-]{36}$/),
   });
   expect(payloads[2].intentId).not.toBe(payloads[0].intentId);
   expect(copies.size).toBe(2);
   expect(requests.writes).toEqual([]);
   expect(requests.external).toEqual([]);
+});
+
+test('Concurrent History confirmations in two tabs share one intent', async ({ context }) => {
+  const path = '/api/job-queue/history-1/rerun-from-history';
+  const selection = { fileVersion: 'reviewed-file', printerVersion: 'reviewed-printer' };
+  const payloads: Array<typeof selection & { intentId: string; actorId: string }> = [];
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const open = async () => {
+    const tab = await context.newPage();
+    const requests = await mountRoutedToolbarPage(tab, '/printQueue/history', tracerRouteSeeds, async () => {
+      await tab.route('**/api/job-queue-analytics/history?*', route => route.fulfill({
+        json: {
+          totalCount: 1,
+          entries: [{
+            id: 'history-1', jobName: 'Completed bracket', printerName: 'Printer Alpha',
+            status: 'Completed', completionPercentage: 100, actualPrintTimeSeconds: 3600,
+            startedAtUtc: '2026-10-30T12:00:00Z', completedAtUtc: '2026-10-30T13:00:00Z',
+            rerunIdentity: selection,
+          }],
+        },
+      }));
+      await tab.route(`**${path}`, async route => {
+        payloads.push(route.request().postDataJSON());
+        // Hold both responses until each tab has sent its request.
+        await held;
+        await route.fulfill({ json: { id: 'copy-1' } });
+      });
+    });
+    return { tab, requests };
+  };
+  const tabs = [await open(), await open()];
+
+  await Promise.all(tabs.map(async ({ tab }) => {
+    await tab.getByRole('button', { name: /^(Rerun|Rerun Completed bracket)$/ }).click();
+    await tab.getByRole('dialog').getByRole('button', { name: 'Rerun Job', exact: true }).click();
+  }));
+  await expect.poll(() => payloads.length).toBe(2);
+  release();
+
+  expect(payloads[1]).toEqual(payloads[0]);
+  expect(payloads[0]).toEqual({
+    ...selection, actorId: expect.any(String), intentId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+  });
+  for (const { requests } of tabs) {
+    expect(requests.writes).toEqual([]);
+    expect(requests.external).toEqual([]);
+  }
 });

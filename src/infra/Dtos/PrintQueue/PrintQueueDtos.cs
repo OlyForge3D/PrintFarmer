@@ -633,6 +633,10 @@ public sealed record HistoryRerunIdentity(string FileVersion, string PrinterVers
     /// <summary>Client-generated identifier for one confirmed rerun, reused for retries.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public Guid IntentId { get; init; }
+
+    /// <summary>Account that confirmed the rerun; the server refuses it under any other account.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid ActorId { get; init; }
 }
 
 /// <summary>

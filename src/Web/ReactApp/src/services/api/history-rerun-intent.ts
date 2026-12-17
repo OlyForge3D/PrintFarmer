@@ -3,62 +3,89 @@ import { mutationErrorStatus } from '@/common/utils/mutationError';
 import type { HistoryRerunIdentity } from '@/types/api';
 import { generateUUID } from '@/utils/uuid';
 
-type HistoryRerunRequest = HistoryRerunIdentity & { intentId: string };
-const storeName = 'pending';
+export type HistoryRerunRequest = HistoryRerunIdentity & { intentId: string; actorId: string };
 
-async function updatePending<T>(
+/** Atomically reads one pending intent and optionally replaces (value) or removes (null) it. */
+export type PendingRerunStore = <T>(
   key: string,
-  update: (store: IDBObjectStore, current: HistoryRerunRequest | undefined) => T,
-): Promise<T> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('printfarmer-history-reruns', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(storeName);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
+  update: (current: HistoryRerunRequest | undefined) => { result: T; write?: HistoryRerunRequest | null },
+) => Promise<T>;
+
+const storeName = 'pending';
+export const rerunStorageUnavailable =
+  'This browser cannot save the rerun safely. Allow site storage for PrintFarmer and try again.';
+
+const indexedDbStore: PendingRerunStore = async (key, update) => {
+  let db: IDBDatabase;
   try {
-    return await new Promise<T>((resolve, reject) => {
+    db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('printfarmer-history-reruns', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(storeName);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } catch (error) {
+    throw new Error(rerunStorageUnavailable, { cause: error });
+  }
+  try {
+    // A readwrite transaction serializes the read and write across tabs.
+    return await new Promise((resolve, reject) => {
       const transaction = db.transaction(storeName, 'readwrite');
       const store = transaction.objectStore(storeName);
-      let updated: T;
+      let outcome: ReturnType<typeof update>;
       const lookup = store.get(key);
-      lookup.onsuccess = () => { updated = update(store, lookup.result); };
-      transaction.oncomplete = () => resolve(updated);
+      lookup.onsuccess = () => {
+        outcome = update(lookup.result);
+        if (outcome.write === null) store.delete(key);
+        else if (outcome.write) store.put(outcome.write, key);
+      };
+      transaction.oncomplete = () => resolve(outcome.result);
       transaction.onabort = () => reject(transaction.error);
     });
   } finally {
     db.close();
   }
+};
+
+/** Only these responses settle the intent itself; anything else may still have queued a copy. */
+const isAuthoritative = (status: number | undefined) => status === 400 || status === 412;
+
+export function createHistoryRerunSubmitter(store: PendingRerunStore) {
+  /** Reuse the outstanding confirmation across reloads and tabs, including its original selection. */
+  return async function submitHistoryRerun<T>(
+    actorId: string,
+    jobId: string,
+    reviewed: HistoryRerunIdentity,
+    send: (request: HistoryRerunRequest) => Promise<T>,
+  ): Promise<T> {
+    const epoch = getAuthEpoch();
+    const key = JSON.stringify([actorId, jobId]);
+    // The read and possible insert must serialize across tabs before either sends its POST.
+    const pending = await store(key, current => {
+      if (current) return { result: current };
+      const request = { ...reviewed, intentId: generateUUID(), actorId };
+      return { result: request, write: request };
+    });
+    // The server also refuses another account's token, which this tab may not have noticed yet.
+    if (getAuthEpoch() !== epoch) throw new Error('The active account changed before the History rerun was sent.');
+    const clear = async () => {
+      try {
+        await store(key, current => ({ result: undefined, write: current?.intentId === pending.intentId ? null : undefined }));
+      } catch (error) {
+        // The server's answer is final; a stale intent only replays that answer once.
+        console.warn('Could not clear the settled History rerun intent.', error);
+      }
+    };
+    let result: T;
+    try {
+      result = await send(pending);
+    } catch (error) {
+      if (isAuthoritative(mutationErrorStatus(error))) await clear();
+      throw error;
+    }
+    await clear();
+    return result;
+  };
 }
 
-/** Reuse the outstanding confirmation across reloads and tabs, including its original selection. */
-export async function submitHistoryRerun<T>(
-  actorId: string,
-  jobId: string,
-  reviewed: HistoryRerunIdentity,
-  send: (request: HistoryRerunRequest) => Promise<T>,
-): Promise<T> {
-  const epoch = getAuthEpoch();
-  const key = JSON.stringify([actorId, jobId]);
-  // The read and possible insert must serialize across tabs before either sends its POST.
-  const pending = await updatePending(key, (store, current) => {
-    if (current) return current;
-    const request = { ...reviewed, intentId: generateUUID() };
-    store.add(request, key);
-    return request;
-  });
-  const clear = () => updatePending(key, (store, current) => {
-    if (current?.intentId === pending.intentId) store.delete(key);
-  });
-  if (getAuthEpoch() !== epoch) throw new Error('The active account changed before the History rerun was sent.');
-  let result: T;
-  try {
-    result = await send(pending);
-  } catch (error) {
-    const status = mutationErrorStatus(error);
-    if (status === 400 || status === 412) await clear();
-    throw error;
-  }
-  await clear();
-  return result;
-}
+export const submitHistoryRerun = createHistoryRerunSubmitter(indexedDbStore);
