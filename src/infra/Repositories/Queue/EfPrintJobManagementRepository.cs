@@ -820,9 +820,10 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             .Where(pj => pj.ExternalJobId == null && pj.SourcePrinterId == null)
             .Where(pj => !pj.WasSeededFromHistory)
 
-            // After Abort, QueuedAt describes the queue entry, not a subsequent print of this file.
-            .Where(pj => pj.ActualStartTime != null ||
-                !_context.JobStateHistories.Any(h => h.JobId == pj.Id && h.AbortedPrinterId != null))
+            // Requeued copies need a new start. A disconnected final copy retains its original
+            // start for reporting, not for linking it to history from the replacement printer.
+            .Where(pj => !_context.JobStateHistories.Any(h => h.JobId == pj.Id && h.RetiredPrinterId != null &&
+                (pj.ActualStartTime == null || h.ToState == nameof(PrintJobStatus.Completed))))
             .Where(pj => (pj.ActualStartTime ?? pj.QueuedAt) >= startMinUtc && (pj.ActualStartTime ?? pj.QueuedAt) <= startMaxUtc)
             .Where(pj =>
                 pj.Name == fileNameOnly ||

@@ -30,6 +30,8 @@ public sealed record PrinterTerminalObservation(
 
     internal ControlPrinterSnapshot? ProbeSource { get; init; }
 
+    internal double? HistoryStart { get; init; }
+
     internal Func<bool>? IsCurrentPoll { get; private init; }
 
     /// <summary>The poller must refresh instead of consuming a transition from an obsolete row.</summary>

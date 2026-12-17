@@ -1025,7 +1025,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 (activeAttempt is null && job.AssignedPrinter is { } original &&
                  !await _db.Printers.AnyAsync(p => p.Id == printerId && p.Revision == original.Revision, ct)) ||
                 (activeAttempt is not null &&
-                 (!await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, activeAttempt, false, ct) ||
+                 (!await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, activeAttempt, null, ct) ||
                   await HasUnresolvedControlAsync(job.Id, activeAttempt.Id, null, ct))))
             {
                 continue;
@@ -1416,7 +1416,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             if (attempt?.PrintJobId is null || attempt.PrinterId != printerId ||
                 state.ActiveJobId != attempt.PrintJobId ||
                 (original is { } captured && captured.Job.Id != attempt.PrintJobId) ||
-                !await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, attempt, observation.IsHistoryJobId, ct) ||
+                !await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, attempt, observation, ct) ||
                 !MatchesAttemptIdentity(attempt, observation))
             {
                 _logger.LogWarning(
@@ -1468,6 +1468,25 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                         _db, _sequenceAllocator, state, attempt, rejection, ct)))
                 {
                     return new([], null);
+                }
+
+                if (confirmed.Job.Status == PrintJobStatus.Queued &&
+                    observation is { IsHistoryJobId: true, ProbeSource: { } historySource })
+                {
+                    var originalJob = _db.Entry(confirmed.Job).OriginalValues;
+                    var transition = new JobStateHistory
+                    {
+                        Id = Guid.NewGuid(),
+                        JobId = confirmed.Job.Id,
+                        FromState = originalJob.GetValue<PrintJobStatus>(nameof(PrintJob.Status)).ToString(),
+                        ToState = nameof(PrintJobStatus.Queued),
+                        TransitionedAtUtc = confirmed.Job.UpdatedAt,
+                        CreatedAt = confirmed.Job.UpdatedAt,
+                        Notes = "Copy completed on printer; additional copies remain",
+                    };
+                    AbortHistoryProtection.RetireOccurrence(transition, confirmed.Job, attempt,
+                        originalJob.GetValue<DateTime?>(nameof(PrintJob.ActualStartTime)), observation.HistoryStart, historySource.EndpointHash);
+                    _db.JobStateHistories.Add(transition);
                 }
 
                 return new([confirmed.Job], activeAttemptId);

@@ -106,7 +106,7 @@ public sealed class BackendControlCommandConsumerService(
             // import key, not an unlinked provider UID on a different printer.
             if (!source.MatchesTerminalSource(owner.Attempt))
             {
-                protection.ProtectDisconnectedOwner(owner.Id, owner.LinkedId);
+                protection.ProtectOwner(owner.Id, owner.LinkedId);
                 break;
             }
 
@@ -114,6 +114,8 @@ public sealed class BackendControlCommandConsumerService(
             if (owner.PayloadJson is not null && (owner.FailureCode != SupersededObservation || uncertainStart) &&
                 ReadAbort(owner.PayloadJson, owner.Attempt) is not null)
             {
+                // The importer may have linked a native job even when Start returned no UID.
+                protection.ProtectOwner(owner.Id, owner.LinkedId);
                 protection.ProtectPending(owner.Attempt, owner.Competing);
                 break;
             }
@@ -123,14 +125,14 @@ public sealed class BackendControlCommandConsumerService(
         foreach (string[] batch in ids.Chunk(1000))
         {
             var applied = await db.JobStateHistories.AsNoTracking()
-                .Where(h => h.AbortedPrinterId == printerId && batch.Contains(h.AbortedBackendJobId!))
-                .Where(h => h.AbortedEndpointHash == endpoint ||
-                    (h.AbortedEndpointHash == null && h.AbortedLegacyPrinterRevision == printer.Revision))
-                .Select(h => new { h.AbortedBackendJobId, h.AbortedStartMin, h.AbortedStartMax })
+                .Where(h => h.RetiredPrinterId == printerId && batch.Contains(h.RetiredBackendJobId!))
+                .Where(h => h.RetiredEndpointHash == endpoint ||
+                    (h.RetiredEndpointHash == null && h.RetiredLegacyPrinterRevision == printer.Revision))
+                .Select(h => new { h.RetiredBackendJobId, h.RetiredStartMin, h.RetiredStartMax })
                 .ToListAsync(ct);
-            foreach (var row in applied.Where(r => r.AbortedStartMin.HasValue && r.AbortedStartMax.HasValue))
+            foreach (var row in applied.Where(r => r.RetiredStartMin.HasValue && r.RetiredStartMax.HasValue))
             {
-                protection.ProtectApplied(row.AbortedBackendJobId!, row.AbortedStartMin!.Value, row.AbortedStartMax!.Value);
+                protection.ProtectApplied(row.RetiredBackendJobId!, row.RetiredStartMin!.Value, row.RetiredStartMax!.Value);
             }
         }
 
@@ -154,7 +156,7 @@ public sealed class BackendControlCommandConsumerService(
             .Where(e => e.State != EntityState.Unchanged && e.Entity.SourcePrinterId == printerId &&
                 !string.IsNullOrWhiteSpace(e.Entity.ExternalJobId)).ToList();
         var protection = await GetAbortHistoryProtectionAsync(db, printer, changes.Select(e => e.Entity.ExternalJobId!), ct);
-        var protectedIds = changes.Where(e => e.State != EntityState.Deleted && protection.Protects(e.Entity))
+        var protectedIds = changes.Where(e => protection.Protects(e.Entity, e.State == EntityState.Deleted))
             .Select(e => e.Entity.ExternalJobId!).ToHashSet(StringComparer.Ordinal);
         int added = 0;
         int updated = 0;
@@ -790,6 +792,17 @@ public sealed class BackendControlCommandConsumerService(
                     attempt.BackendCallPhase = DispatchBackendCallPhase.Terminal;
                     attempt.TerminalAtUtc = now;
                 }
+                else if (command.EventType == EventType && attempt.LegacyControlPrinterRevision is not null)
+                {
+                    // Pin the endpoint while the upgrade revision is still trustworthy. A later
+                    // firmware refresh must not disconnect a settled Pause or Resume.
+                    var source = await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct);
+                    if (source?.MatchesDurableClaim(attempt) == true)
+                    {
+                        attempt.PrinterEndpointHashAtClaim = source.EndpointHash;
+                        attempt.LegacyControlPrinterRevision = null;
+                    }
+                }
 
                 attempt.RequiresReconciliation = false;
                 attempt.UpdatedAtUtc = now;
@@ -809,35 +822,13 @@ public sealed class BackendControlCommandConsumerService(
             ToState = job.Status.ToString(),
             TransitionedAtUtc = now,
             CreatedAt = now,
-            AbortedPrinterId = abort ? payload.PrinterId : null,
+            RetiredPrinterId = abort ? payload.PrinterId : null,
             Notes = $"Hardware {payload.Operation} accepted",
         };
-        if (abort && attempt is not null && !string.IsNullOrWhiteSpace(attempt.BackendJobId))
+        if (abort && attempt is not null)
         {
-            // Only a committed Abort transition survives as proof. An observation may also
-            // be published when Start reconciliation finds a genuine completion or failure.
-            long claim = AbortHistoryProtection.UnixSecond(attempt.ClaimedAtUtc);
-            long? providerStart = historyStart is > 0 ? (long)historyStart.Value : null;
-            if (job.SourcePrinterId == payload.PrinterId && job.ExternalJobId == attempt.BackendJobId)
-            {
-                if (originalStart > DateTime.UnixEpoch)
-                {
-                    providerStart ??= AbortHistoryProtection.UnixSecond(originalStart.Value);
-                }
-
-                // Release the unique import key for a later run of the same file.
-                job.ExternalJobId = null;
-            }
-
-            transition.AbortedBackendJobId = attempt.BackendJobId;
-            transition.AbortedEndpointHash = attempt.PrinterEndpointHashAtClaim;
-            if (transition.AbortedEndpointHash is null)
-            {
-                transition.AbortedLegacyPrinterRevision = attempt.LegacyControlPrinterRevision;
-            }
-
-            transition.AbortedStartMin = providerStart ?? claim;
-            transition.AbortedStartMax = providerStart ?? Math.Max(claim, AbortHistoryProtection.UnixSecond(now));
+            AbortHistoryProtection.RetireOccurrence(
+                transition, job, attempt, originalStart, historyStart, attempt.PrinterEndpointHashAtClaim);
         }
 
         db.JobStateHistories.Add(transition);
@@ -1483,7 +1474,7 @@ public sealed class BackendControlCommandConsumerService(
 
                 if (outcome is BackendReconciliationOutcome.CompletedOnBackend or BackendReconciliationOutcome.FailedOnBackend &&
                     await RecordTerminalAsync(payload, outcome == BackendReconciliationOutcome.CompletedOnBackend, history.Status,
-                        probeSource, ct, durableAbort: durableAbort))
+                        probeSource, ct, durableAbort: durableAbort, historyStart: history.StartTime))
                 {
                     if (durableAbort is null)
                     {
@@ -1518,7 +1509,8 @@ public sealed class BackendControlCommandConsumerService(
 
     private async Task<bool> RecordTerminalAsync(
         BackendControlPayload payload, bool completed, string reason, ControlPrinterSnapshot probeSource,
-        CancellationToken ct, RetiringAbort? retiring = null, DurableAbortRejection? durableAbort = null)
+        CancellationToken ct, RetiringAbort? retiring = null, DurableAbortRejection? durableAbort = null,
+        double? historyStart = null)
     {
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         IPrintJobCompletionService completion = scope.ServiceProvider.GetRequiredService<IPrintJobCompletionService>();
@@ -1526,6 +1518,7 @@ public sealed class BackendControlCommandConsumerService(
         {
             IsHistoryJobId = true,
             ProbeSource = probeSource,
+            HistoryStart = historyStart,
             CancellationFallback = retiring,
             DurableAbort = durableAbort,
         };

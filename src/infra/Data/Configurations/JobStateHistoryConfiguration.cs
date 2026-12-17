@@ -21,9 +21,15 @@ public class JobStateHistoryConfiguration : IEntityTypeConfiguration<JobStateHis
         builder.Property(h => h.TransitionedAtUtc).IsRequired();
         builder.Property(h => h.DurationInState).HasConversion<long>();
         builder.Property(h => h.Notes).HasMaxLength(500);
-        builder.Property(h => h.AbortedBackendJobId).HasMaxLength(512);
-        builder.Property(h => h.AbortedEndpointHash).HasMaxLength(64);
         builder.Property(h => h.CreatedAt).IsRequired();
+
+        // Keep the existing occurrence index and column names across the Abort upgrades.
+        builder.Property(h => h.RetiredPrinterId).HasColumnName("AbortedPrinterId");
+        builder.Property(h => h.RetiredBackendJobId).HasColumnName("AbortedBackendJobId").HasMaxLength(512);
+        builder.Property(h => h.RetiredEndpointHash).HasColumnName("AbortedEndpointHash").HasMaxLength(64);
+        builder.Property(h => h.RetiredLegacyPrinterRevision).HasColumnName("AbortedLegacyPrinterRevision");
+        builder.Property(h => h.RetiredStartMin).HasColumnName("AbortedStartMin");
+        builder.Property(h => h.RetiredStartMax).HasColumnName("AbortedStartMax");
 
         // Foreign Key - relationship configured in PrintJobConfiguration
         builder.HasOne(h => h.PrintJob)
@@ -33,7 +39,7 @@ public class JobStateHistoryConfiguration : IEntityTypeConfiguration<JobStateHis
 
         // Indexes
         builder.HasIndex(h => h.JobId);
-        builder.HasIndex(h => new { h.AbortedPrinterId, h.AbortedBackendJobId });
+        builder.HasIndex(h => new { h.RetiredPrinterId, h.RetiredBackendJobId });
         builder.HasIndex(h => h.TransitionedAtUtc).IsDescending();
     }
 }

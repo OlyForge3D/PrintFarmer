@@ -21,20 +21,20 @@ public class JobStateHistory
 
     public string? Notes { get; set; } // Optional notes about the transition
 
-    /// <summary>Printer-scoped provider identity of an applied Abort, independent of dispatch retention.</summary>
-    public Guid? AbortedPrinterId { get; set; }
+    /// <summary>Printer-scoped occurrence retired when an Abort or intermediate copy returns a job to the queue.</summary>
+    public Guid? RetiredPrinterId { get; set; }
 
-    public string? AbortedBackendJobId { get; set; }
+    public string? RetiredBackendJobId { get; set; }
 
-    public string? AbortedEndpointHash { get; set; }
+    public string? RetiredEndpointHash { get; set; }
 
     /// <summary>Upgrade-only fallback for old attempts with no endpoint fingerprint.</summary>
-    public long? AbortedLegacyPrinterRevision { get; set; }
+    public long? RetiredLegacyPrinterRevision { get; set; }
 
     /// <summary>Inclusive Unix-second bounds. Equal when the provider supplied a print start.</summary>
-    public long? AbortedStartMin { get; set; }
+    public long? RetiredStartMin { get; set; }
 
-    public long? AbortedStartMax { get; set; }
+    public long? RetiredStartMax { get; set; }
 
     public DateTime CreatedAt { get; set; }
 }

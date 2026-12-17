@@ -2,14 +2,49 @@
 
 namespace Farm.Infrastructure.Services.Queue;
 
-/// <summary>Per-printer history exclusions, scoped to an active owner or an aborted print occurrence.</summary>
+/// <summary>Per-printer history exclusions, scoped to an active owner or a retired print occurrence.</summary>
 public sealed class AbortHistoryProtection
 {
     private readonly Dictionary<string, List<(long Min, long Max)>> _applied = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (bool Competing, long Claim)> _pending = new(StringComparer.Ordinal);
     private Guid? _pendingOwner;
 
-    internal void ProtectDisconnectedOwner(Guid jobId, string? linkedId)
+    internal static void RetireOccurrence(
+        JobStateHistory transition, PrintJob job, QueueDispatchAttempt attempt, DateTime? originalStart,
+        double? historyStart, string? endpointHash)
+    {
+        transition.RetiredPrinterId = attempt.PrinterId;
+        string? id = attempt.BackendJobId;
+        long? start = historyStart is > 0 ? (long)historyStart.Value : null;
+        if (job.SourcePrinterId == attempt.PrinterId && !string.IsNullOrWhiteSpace(job.ExternalJobId))
+        {
+            // Import can link a dispatched job even when Start returned no UID. This is
+            // an import key only, never a provider lookup ID or evidence for sending.
+            if (string.IsNullOrWhiteSpace(id) && (!job.IsExternalPrint || job.WasSeededFromHistory))
+            {
+                id = job.ExternalJobId;
+            }
+
+            if (id == job.ExternalJobId && originalStart > DateTime.UnixEpoch)
+            {
+                start ??= UnixSecond(originalStart.Value);
+            }
+
+            job.ExternalJobId = null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            long claim = UnixSecond(attempt.ClaimedAtUtc);
+            transition.RetiredBackendJobId = id;
+            transition.RetiredEndpointHash = endpointHash;
+            transition.RetiredLegacyPrinterRevision = endpointHash is null ? attempt.LegacyControlPrinterRevision : null;
+            transition.RetiredStartMin = start ?? claim;
+            transition.RetiredStartMax = start ?? Math.Max(claim, UnixSecond(transition.TransitionedAtUtc));
+        }
+    }
+
+    internal void ProtectOwner(Guid jobId, string? linkedId)
     {
         _pendingOwner = jobId;
         if (!string.IsNullOrWhiteSpace(linkedId))
@@ -20,8 +55,6 @@ public sealed class AbortHistoryProtection
 
     internal void ProtectPending(QueueDispatchAttempt attempt, bool competing)
     {
-        // Even without a UID, the importer's file/time match can target the active Starting job.
-        _pendingOwner = attempt.PrintJobId;
         if (!string.IsNullOrWhiteSpace(attempt.BackendJobId))
         {
             _pending[attempt.BackendJobId] = (competing, UnixSecond(attempt.ClaimedAtUtc));
@@ -49,9 +82,9 @@ public sealed class AbortHistoryProtection
         IsPending(id, startSecond) || (_applied.TryGetValue(id, out var runs) &&
             (startSecond <= 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max)));
 
-    internal bool Protects(PrintJob staged) =>
+    internal bool Protects(PrintJob staged, bool deleted) =>
         _pendingOwner == staged.Id ||
-        Protects(staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch));
+        (!deleted && Protects(staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch)));
 
     internal static long UnixSecond(DateTime utc) =>
         new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();

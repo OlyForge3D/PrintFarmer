@@ -664,6 +664,21 @@ The safety invariants for this boundary are:
 The implementation (`DispatchRecoveryService`, `DispatchRecoveryController`)
 resolves the open points of the contract above as follows:
 
+- **Disconnected print.** The same recovery API also accepts a matching
+  `Accepted` owner of a `Printing` or `Paused` job when its stored printer
+  source no longer matches. It leaves the recorded outcome visible as
+  `Accepted` on the reconciliation read. There must be no physical command
+  barrier or live sender. The service checks the printer again under lock,
+  requires the same operator assertions and revisions, and journals the
+  actual prior state. Check the original printer, not just the replacement.
+  Use the API above: read requires `queue:read` and printer View access;
+  recovery requires `queue:reconcile` and printer Manage access. The web
+  printer card probes `Starting` only, not `Printing` or `Paused`.
+  Recovery releases the old import link and invalidates bed clearance. Unless
+  the operator confirms a finished final copy, the job is queued and blocked
+  exactly as for an indeterminate start. A confirmed final copy retains its
+  timestamps but cannot link to replacement history by filename and time.
+  A connected owner is not eligible.
 - **Distinct disposition.** An accepted recovery sets the attempt to the
   terminal, non-retryable `DispatchAttemptOutcome.OperatorRecovered`
   (`errorCode: "operator_recovery"`). It never records backend rejection,
@@ -941,8 +956,12 @@ with a valid start counts toward the
 history watermark even on an otherwise empty page. Pending exclusions,
 including unresolved manual reviews, and
 concurrently released import keys keep the page eligible for another
-sync. The shared watermark can stall until manual review is resolved. Without
-a UID the queued job is not linked by filename and queue time.
+sync. The shared watermark can stall until manual review is resolved.
+If history already linked an active job whose Start returned no UID, both
+guards protect that link against duplicate repair. A committed Abort retires
+the linked occurrence without treating the link or a synthetic tracking key
+as a provider lookup ID. Without a UID the queued job is not linked by
+filename and queue time.
 Publishing a receipt alone does not
 exclude genuine completed or failed history. The aborted print releases
 its external import key so a later run, including an OctoPrint filename
@@ -961,9 +980,14 @@ The sender checks the resolved printer against preflight before delivery.
 A changed or unverifiable revision prevents a pending send; after
 possible delivery it requires manual review instead of replay. With a
 known ID, settlement copies the revision to the history exclusion.
-Any printer row save, including a background firmware refresh, can retire
-a legacy pin. Clearing an unsent command does not let a replacement
-printer's callbacks, cached status or history close the retained job.
+Any printer row save can retire a legacy revision pin. A successfully
+settled queued Pause or Resume with a still-valid pin captures the endpoint
+fingerprint, so subsequent firmware refreshes do not block completion.
+Clearing an unsent command does not let a replacement printer's callbacks,
+cached status or history close the retained job. While that owner is
+disconnected, its linked key can stall the watermark until operator recovery.
+A fresh direct Abort can settle exact history against its own verified
+endpoint without reviving the older queued send.
 Endpoint changes before upgrade cannot be reconstructed from a legacy
 claim without a fingerprint.
 
@@ -972,8 +996,13 @@ during both history reads and the final import write. Online `error`
 permits an exact history lookup but does not prove cancellation. After a
 lost response, only matching cancellation history requeues the job.
 Exact failure or completion instead rejects the durable Abort and records
-the actual outcome in one transaction. Retrying after a failed write
-rechecks the evidence without sending another command.
+the actual outcome in one transaction. An intermediate copy completed
+through this check retires that occurrence for import without recording
+an Abort. It earns one copy credit, and a later distinct run is eligible
+for import. A filename-based history ID without a matching seeded print
+start cannot settle a lost response; unresolved queued delivery needs
+manual review, not another send. Retrying after a failed write rechecks
+the evidence without sending another command.
 `RetainAppliedAbortForBedClearance` seeds the dispatch state's clearance
 cutoff from each printer's latest recorded Abort, independently of job
 retention. It retires unversioned pre-clear and Ready permissions on

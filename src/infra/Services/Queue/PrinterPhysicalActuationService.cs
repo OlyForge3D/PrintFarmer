@@ -43,8 +43,16 @@ internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRev
             : attempt.PrinterEndpointHashAtClaim is null || EndpointHash == attempt.PrinterEndpointHashAtClaim;
 
     internal static async Task<bool> MatchesTerminalSourceAsync(
-        AppDbContext db, QueueDispatchAttempt attempt, bool exactHistory, CancellationToken ct)
+        AppDbContext db, QueueDispatchAttempt attempt, PrinterTerminalObservation? observation, CancellationToken ct)
     {
+        // A fresh direct probe has its own fingerprint. It cannot renew the pin for a queued send.
+        if (observation is { IsHistoryJobId: true, ProbeSource: { } probe, DurableAbort: null, CancellationFallback: null })
+        {
+            return probe.MatchesClaim(attempt);
+        }
+
+        bool exactHistory = observation?.IsHistoryJobId == true;
+
         // Unpinned pre-upgrade owners can still receive ordinary callbacks, not history credit.
         if (attempt.LegacyControlPrinterRevision is null && attempt.PrinterEndpointHashAtClaim is null)
         {
