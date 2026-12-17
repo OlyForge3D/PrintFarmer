@@ -119,7 +119,15 @@ export function SkipObjectEntry({ printer, blockedReason, showCounts = false }: 
       </Button>
       {reason && <p id={reasonId} className="mt-1 text-xs text-pf-text-secondary">{reason}</p>}
       {list.isError && !blockedReason && (
-        <Button type="button" size="sm" variant="link" onClick={() => void list.refetch()}>Retry loading objects</Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="link"
+          className="max-sm:min-h-11 max-sm:min-w-11 any-pointer-coarse:min-h-11 any-pointer-coarse:min-w-11"
+          onClick={() => void list.refetch()}
+        >
+          Retry loading objects
+        </Button>
       )}
       {open && data && (
         <SkipObjectDialog
