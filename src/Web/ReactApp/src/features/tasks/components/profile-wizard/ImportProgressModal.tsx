@@ -2,6 +2,9 @@ import React, { useId } from 'react';
 import { Modal } from '@/common/components/modals/Modal';
 import { Download, Package, Printer, Palette, Settings, Loader2 } from 'lucide-react';
 
+// impeccable-disable-next-line bounce-easing -- Retain the existing dot animation only when normal motion is preferred.
+const progressDotClassName = 'w-2 h-2 rounded-full bg-pf-accent motion-safe:animate-bounce';
+
 interface ImportProgressModalProps {
   /** Whether the modal is open */
   isOpen: boolean;
@@ -87,9 +90,9 @@ export const ImportProgressModal: React.FC<ImportProgressModalProps> = ({
 
         {/* Progress indicator dots */}
         <div className="flex justify-center gap-1.5 mt-6">
-          <div data-testid="import-progress-dot" className="w-2 h-2 rounded-full bg-pf-accent motion-safe:animate-bounce" />
-          <div data-testid="import-progress-dot" className="w-2 h-2 rounded-full bg-pf-accent motion-safe:animate-bounce motion-safe:[animation-delay:150ms]" />
-          <div data-testid="import-progress-dot" className="w-2 h-2 rounded-full bg-pf-accent motion-safe:animate-bounce motion-safe:[animation-delay:300ms]" />
+          <div data-testid="import-progress-dot" className={progressDotClassName} />
+          <div data-testid="import-progress-dot" className={`${progressDotClassName} motion-safe:[animation-delay:150ms]`} />
+          <div data-testid="import-progress-dot" className={`${progressDotClassName} motion-safe:[animation-delay:300ms]`} />
         </div>
       </div>
     </Modal>

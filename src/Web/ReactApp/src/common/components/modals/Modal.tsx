@@ -33,7 +33,7 @@ export interface ModalProps {
   onClose: () => void;
   /** Modal title (optional - header hidden if no title and showCloseButton is false) */
   title?: string;
-  /** ID of a title rendered in the modal content instead of the header */
+  /** ID of a title rendered in the modal content when `title` is not set */
   'aria-labelledby'?: string;
   /** ID of descriptive text within the modal */
   'aria-describedby'?: string;

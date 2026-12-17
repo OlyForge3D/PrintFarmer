@@ -4,6 +4,7 @@ import { mountRoutedToolbarPage } from './fixtures/toolbar-routed';
 const modelId = 'fixture-model';
 const importPath = `/api/slicer/profiles/import-selected-for-model/${modelId}`;
 const seeds = {
+  '/api/printers': [],
   [`/api/catalog/printer-models/${modelId}`]: { id: modelId, name: 'Fixture CoreXY', manufacturerId: 'fixture-maker' },
   '/api/catalog/manufacturers/fixture-maker': { id: 'fixture-maker', name: 'Fixture Maker' },
   [`/api/slicer/profiles/machine/for-model/${modelId}`]: [{ name: 'Fixture Machine', manufacturer: 'Fixture Maker' }],
@@ -12,6 +13,7 @@ const seeds = {
   },
   '/api/slicer/profiles/process/for-machines': [{ name: 'Fixture Process' }],
   '/api/slicer/profiles/filament/for-machines': [{ name: 'Fixture PLA', manufacturer: 'Fixture Maker', material: 'PLA' }],
+  '/api/slicer/profiles/filament/templates': [],
 };
 
 test.use({ serviceWorkers: 'block' });
@@ -22,7 +24,7 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
     let releaseImport: () => void = () => {};
     const importGate = new Promise<void>(resolve => { releaseImport = resolve; });
     try {
-      await mountRoutedToolbarPage(page, `/profiles/import?modelId=${modelId}`, seeds, async () => {
+      const requests = await mountRoutedToolbarPage(page, `/profiles/import?modelId=${modelId}`, seeds, async () => {
         await page.route('**/src/main.tsx', route => route.continue());
         await page.route(`**${importPath}`, async route => {
           await importGate;
@@ -73,6 +75,10 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
           }
         }
       }
+
+      expect(requests.unhandled).toEqual([]);
+      expect(requests.external).toEqual([]);
+      expect(requests.errors).toEqual([]);
 
       releaseImport();
       await expect(dialog).toBeHidden();
