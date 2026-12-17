@@ -454,11 +454,13 @@ and native dimensions. The catalog render profile in
 `mobile/ui-coverage/catalog.json` names the same Xcode and runtime builds.
 Device archives use the independent [distribution SDK guard](#release-eligibility).
 
-Both live-sensor proofs build for testing and boot their fresh simulator
-before starting the disposable API and emulator. This keeps SQLite background
-writes out of the native build and cold boot. `ios-build.log` and `ios-boot.log`
-separate those failures from login and sensor assertions in `test.log`.
-Build, boot and the named `test-without-building` share the 1,440-second budget.
+Both live-sensor proofs boot a fresh simulator before `build-for-testing`,
+as in PR CI. The native build separates first boot from service startup.
+Only then do the emulator and API start, each with its own 90-second readiness
+check. This keeps SQLite writes out of boot and compilation. `ios-boot.log`
+and `ios-build.log` separate those failures from login and sensor assertions
+in `test.log`. Boot, build and the named `test-without-building` share the
+1,440-second budget.
 The backend UI proof advances the frozen Moonraker emulator clock one second
 before each live temperature or fan write. Equal event times are stale, even
 when the control request succeeded. For TestEmulator, each poll can refresh
