@@ -903,9 +903,11 @@ authenticated account (for example, after another tab switched accounts), the se
 returns `409` before doing any work and records nothing; the confirming operator can
 finish the same intent later. The web client stores unresolved confirmations in
 IndexedDB so a reload or another tab can resend the same intent, and refuses to send
-if that storage is unavailable. Once settled, the stored intent keeps the time its
-answer arrived: a confirmation that began before then overlapped the earlier request
-and reuses its intent however long it waited, while a later one creates a new intent. A settled time later than the current clock (the clock moved backwards) never blocks a new rerun. History's compact receipts are
+if that storage is unavailable. Once settled, the stored intent records the next value
+of a settle counter that every tab reads synchronously from `localStorage`. A
+confirmation that read a lower value when it began overlapped the earlier request and
+reuses its intent however long it waited; a later one creates a new intent. The wall
+clock plays no part, so adjusting it cannot split or block a confirmation. History's compact receipts are
 retained independently of the seven-day generic response cache.
 These values bind the selection to the job, not to its editable notes or harvest
 state. They are not credentials or a client-supplied checksum. The printer

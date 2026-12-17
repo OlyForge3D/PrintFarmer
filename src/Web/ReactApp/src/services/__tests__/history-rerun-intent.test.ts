@@ -31,13 +31,12 @@ function memoryStore() {
 }
 
 const allSettled = (entries: Map<string, StoredRerunIntent>) =>
-  entries.size > 0 && [...entries.values()].every(entry => entry.settledAt !== undefined);
+  entries.size > 0 && [...entries.values()].every(entry => entry.settledGeneration !== undefined);
 
 describe('submitHistoryRerun intent lifecycle', () => {
   beforeEach(() => {
-    // Every clock read is later than the one before, as with real sequential confirmations.
-    let now = 0;
-    vi.spyOn(Date, 'now').mockImplementation(() => ++now);
+    localStorage.clear();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 17));
   });
   afterEach(() => vi.restoreAllMocks());
 
@@ -113,7 +112,10 @@ describe('submitHistoryRerun intent lifecycle', () => {
     expect(send.mock.calls[2][0].actorId).toBe('actor-b');
   });
 
-  it('reuses the intent when a confirmation began before another tab settled it', async () => {
+  it.each([
+    ['five minutes forwards', 5 * 60_000],
+    ['an hour backwards', -60 * 60_000],
+  ])('reuses the intent when a confirmation began before another tab settled it, clock moved %s', async (_name, shift) => {
     const { entries, store } = memoryStore();
     let holdNext: Promise<void> | undefined;
     const delayed: PendingRerunStore = async (key, update) => {
@@ -132,12 +134,11 @@ describe('submitHistoryRerun intent lifecycle', () => {
     const first = submit('actor-a', 'job-1', selection, send);
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     // The overlapping confirmation reaches storage only after the first answer settles the intent,
-    // here several minutes later, so elapsed time alone must not make it a new rerun.
+    // and the wall clock moves meanwhile; neither may make it a new rerun.
     let releaseOverlap!: () => void;
     holdNext = new Promise<void>(resolve => { releaseOverlap = resolve; });
     const overlapping = submit('actor-a', 'job-1', refreshed, send);
-    const now = Date.now();
-    vi.mocked(Date.now).mockImplementation(() => now + 5 * 60_000);
+    vi.mocked(Date.now).mockReturnValue(Date.UTC(2026, 11, 17) + shift);
     releaseFirst();
     const firstId = await first;
     expect(allSettled(entries)).toBe(true);
@@ -145,22 +146,24 @@ describe('submitHistoryRerun intent lifecycle', () => {
 
     expect(await overlapping).toBe(firstId);
     expect(send.mock.calls[1][0]).toEqual(send.mock.calls[0][0]);
-    vi.mocked(Date.now).mockImplementation(() => now + 6 * 60_000);
+    // A confirmation that begins after the answer is a new rerun, whatever the clock did.
     const later = await submit('actor-a', 'job-1', refreshed, send);
     expect(later).not.toBe(firstId);
     expect(send.mock.calls[2][0]).toMatchObject(refreshed);
   });
-  it('creates a new intent when the clock moved back well before an old answer', async () => {
+  it('recovers the same intent when the settle counter cannot advance', async () => {
     const { entries, store } = memoryStore();
-    const submit = createHistoryRerunSubmitter(store);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const counter = { read: () => 0, next: () => { throw new DOMException('full', 'QuotaExceededError'); } };
+    const submit = createHistoryRerunSubmitter(store, counter);
     const send = vi.fn(async (request: HistoryRerunRequest) => request.intentId);
-    vi.mocked(Date.now).mockReturnValue(10 * 60_000);
-    const first = await submit('actor-a', 'job-1', selection, send);
-    expect(allSettled(entries)).toBe(true);
 
-    vi.mocked(Date.now).mockReturnValue(0);
-    expect(await submit('actor-a', 'job-1', refreshed, send)).not.toBe(first);
+    const first = await submit('actor-a', 'job-1', selection, send);
+
+    expect(allSettled(entries)).toBe(false);
+    expect(await submit('actor-a', 'job-1', refreshed, send)).toBe(first);
   });
+
   it('keeps the server answer when clearing the settled intent fails', async () => {
     const { store } = memoryStore();
     let writes = 0;

@@ -5,8 +5,24 @@ import { generateUUID } from '@/utils/uuid';
 
 export type HistoryRerunRequest = HistoryRerunIdentity & { intentId: string; actorId: string };
 
-/** A stored intent; `settledAt` records when the server's final answer arrived. */
-export type StoredRerunIntent = HistoryRerunRequest & { settledAt?: number };
+/** A stored intent; `settledGeneration` orders the server's final answer against confirmations. */
+export type StoredRerunIntent = HistoryRerunRequest & { settledGeneration?: number };
+
+/**
+ * A settle counter that every tab of this origin reads synchronously, so a confirmation can
+ * record, at the moment it starts, which answers had already arrived. It ignores the wall clock.
+ */
+export type SettleCounter = { read: () => number; next: () => number };
+
+const counterKey = 'printfarmer.historyRerun.settleGeneration';
+const localStorageCounter: SettleCounter = {
+  read: () => Number(localStorage.getItem(counterKey)) || 0,
+  next: () => {
+    const value = localStorageCounter.read() + 1;
+    localStorage.setItem(counterKey, String(value));
+    return value;
+  },
+};
 
 /** Atomically reads one stored intent and optionally replaces (value) or removes (null) it. */
 export type PendingRerunStore = <T>(
@@ -48,15 +64,7 @@ const indexedDbStore: PendingRerunStore = async (key, update) => {
 /** Only these responses settle the intent itself; anything else may still have queued a copy. */
 const isAuthoritative = (status: number | undefined) => status === 400 || status === 412;
 
-/**
- * A confirmation overlapped a settled request when the answer arrived after it began and before
- * it read storage, however long it waited. An answer stamped later than that read can only come
- * from a wall clock that has since moved backwards, so it must not block a new rerun.
- */
-const overlapped = (settledAt: number, startedAt: number, readAt: number) =>
-  settledAt >= startedAt && settledAt <= readAt;
-
-export function createHistoryRerunSubmitter(store: PendingRerunStore) {
+export function createHistoryRerunSubmitter(store: PendingRerunStore, settles: SettleCounter = localStorageCounter) {
   /** Reuse the outstanding confirmation across reloads and tabs, including its original selection. */
   return async function submitHistoryRerun<T>(
     actorId: string,
@@ -65,17 +73,17 @@ export function createHistoryRerunSubmitter(store: PendingRerunStore) {
     send: (request: HistoryRerunRequest) => Promise<T>,
   ): Promise<T> {
     const epoch = getAuthEpoch();
-    const startedAt = Date.now();
     const key = JSON.stringify([actorId, jobId]);
     // The read and possible insert must serialize across tabs before either sends its POST.
     let pending: HistoryRerunRequest;
     try {
+      const started = settles.read();
       pending = await store(key, current => {
         // A confirmation that began before another tab's answer settled overlapped that request,
-        // so it reuses the intent and the server replays the same copy. Later ones are new reruns.
-        if (current && (current.settledAt === undefined || overlapped(current.settledAt, startedAt, Date.now()))) {
+        // however long it waited, so it reuses the intent and the server replays the same copy.
+        if (current && (current.settledGeneration === undefined || current.settledGeneration > started)) {
           const request: StoredRerunIntent = { ...current };
-          delete request.settledAt;
+          delete request.settledGeneration;
           return { result: request };
         }
         const request = { ...reviewed, intentId: generateUUID(), actorId };
@@ -90,8 +98,9 @@ export function createHistoryRerunSubmitter(store: PendingRerunStore) {
       try {
         await store(key, current => ({
           result: undefined,
-          write: current?.intentId === pending.intentId
-            ? { ...current, settledAt: current.settledAt ?? Date.now() }
+          // If the counter cannot advance, the intent stays unsettled and is recovered, not repeated.
+          write: current?.intentId === pending.intentId && current.settledGeneration === undefined
+            ? { ...current, settledGeneration: settles.next() }
             : undefined,
         }));
       } catch (error) {
