@@ -2,6 +2,12 @@
 
 ### Fixed
 
+- Limit Queue History pages and totals to jobs the caller can view (#4122).
+
+- Require authentication by default for OctoPrint-compatible slicer uploads
+  and queue submissions (#4004). Saved operator overrides are preserved; see
+  [slicer authentication and upgrade guidance](docs/SLICER_CONFIGURATION.md#1-choose-the-authentication-mode).
+
 - Keep cancelled Moonraker and SDCP status checks from making a healthy
   printer appear offline and changing an accepted ad-hoc print to an unknown
   outcome, while status checks that timed out before the caller cancelled
@@ -29,6 +35,11 @@
   re-enabling a disabled camera. Concurrent camera edits no longer fail or
   undo each other's printer links, and clearing a stream that leaves no
   usable source now explains the fix on both URL fields (#4112).
+
+- Recheck printer access when queued camera edits run. The editor now sends
+  only changed fields, adding a printer preserves concurrent links in
+  order, and choosing a primary printer moves only that printer. Deleting a
+  camera still attempts relay cleanup if the client disconnects (#4132).
 
 - Pin Fido2's System.Formats.Cbor dependency to 10.0.16 instead of the
   unsupported 9.0.24 release. The API uses ASP.NET Core's copy, so keep

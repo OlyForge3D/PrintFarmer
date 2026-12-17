@@ -66,7 +66,8 @@ When triaging, the Lead should ask:
     current session; they must not assume tool names from another host. If a required
     read-only capability is unavailable, the reviewer reports an explicit environment
     blocker naming the capability and blocked review step. Implementation agents retain
-    the full process-tracking requirement.
+    the full process-tracking requirement. For Vasquez, resolve the model at dispatch
+    under [her charter](agents/vasquez/charter.md#model), before `defaultModel`.
 11. **Read-only agents are `task` calls, not sessions.** Code reviewers in particular are always spawned with `task`, never `create_session`. Same file, same reason: one definition, no drift.
 12. **Risk-based review scope is canonical.** Follow `.github/copilot-instructions.md` § "Risk-Based
     Review Scope": standard and documentation-only changes use one qualified non-author reviewer;

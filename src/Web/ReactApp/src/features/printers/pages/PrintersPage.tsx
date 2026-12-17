@@ -245,10 +245,15 @@ export function PrintersPage() {
   }>({ isOpen: false, printers: [] });
 
   const navigate = useNavigate();
-  const { startTour } = usePageTour({ tourId: 'printers', steps: printersTour });
+  const { startTour, stopTour } = usePageTour({ tourId: 'printers', steps: printersTour });
 
   // Page-level discovery modal state (header button opens modal)
   const [showDiscovery, setShowDiscovery] = useState(false);
+  const openDiscovery = (trigger?: HTMLButtonElement) => {
+    stopTour();
+    trigger?.focus({ preventScroll: true });
+    setShowDiscovery(true);
+  };
 
   // Discovery availability: one shared TanStack Query hook (admin-gated,
   // visibility/backoff handled by local convention defaults) replacing the
@@ -404,7 +409,7 @@ export function PrintersPage() {
     },
     {
       key: 'd',
-      handler: () => setShowDiscovery(true),
+      handler: () => openDiscovery(),
       description: 'Discover printers on network'
     },
     {
@@ -632,7 +637,7 @@ export function PrintersPage() {
           {hasPermission('printers', 'create') && <AddPrinterButton onSuccess={refetchPrinters} />}
           {hasPermission('printers', 'admin') && discoveryAvailable && (
             <Button control variant="secondary" aria-label="Discover Printers on the local network"
-              onClick={() => setShowDiscovery(true)}
+              onClick={(event) => openDiscovery(event.currentTarget)}
               onMouseEnter={() => PrinterDiscoveryModal.preload()}
               onFocus={() => PrinterDiscoveryModal.preload()}
               iconLeft={<PrinterSearchIcon className="w-4 h-4" ariaLabel="Discover" />}>

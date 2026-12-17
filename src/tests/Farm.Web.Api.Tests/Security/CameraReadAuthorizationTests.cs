@@ -524,7 +524,7 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
         _cameras.Verify(
-            s => s.RemoveFromPrinterAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+            s => s.RemoveFromPrinterAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>(), It.IsAny<CameraAccessCheck?>()),
             Times.Never);
     }
 
@@ -575,8 +575,8 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
         (Guid cameraId, Guid firstPrinterId, Guid secondPrinterId, Guid secondRoleId) = await SeedMultiPrinterCameraAsync();
         IReadOnlyCollection<Guid>? preserved = null;
         _cameras
-            .Setup(s => s.UpdateAsync(cameraId, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsNotNull<CameraAccessCheck>()))
-            .Callback<Guid, UpdateCameraDto, IReadOnlyCollection<Guid>, CancellationToken, CameraAccessCheck?>((_, _, hidden, _, _) => preserved = hidden)
+            .Setup(s => s.UpdateAsync(cameraId, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsNotNull<CameraUpdateAccessCheck>()))
+            .Callback<Guid, UpdateCameraDto, IReadOnlyCollection<Guid>, CancellationToken, CameraUpdateAccessCheck?>((_, _, hidden, _, _) => preserved = hidden)
             .ReturnsAsync(() => ToMultiPrinterDto(cameraId, firstPrinterId, secondPrinterId));
         using HttpClient client = await CreateClientWithRoleAsync(secondRoleId);
         client.DefaultRequestHeaders.Add("X-Test-Permissions", "cameras:admin");
@@ -600,7 +600,7 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
             s => s.UpdateAsync(It.IsAny<Guid>(), It.IsAny<UpdateCameraDto>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _cameras.Verify(
-            s => s.UpdateAsync(It.IsAny<Guid>(), It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsAny<CameraAccessCheck?>()),
+            s => s.UpdateAsync(It.IsAny<Guid>(), It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsAny<CameraUpdateAccessCheck?>()),
             Times.Never);
         _cameras.Verify(s => s.DeleteAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>(), It.IsAny<CameraAccessCheck?>()), Times.Never);
         _cameras.Verify(s => s.ToggleEnabledAsync(It.IsAny<Guid>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<CameraAccessCheck?>()), Times.Never);
