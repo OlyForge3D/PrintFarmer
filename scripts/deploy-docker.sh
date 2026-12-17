@@ -418,7 +418,7 @@ validate_offline_platforms() (
     fi
     normalize_worker_configuration || return 1
     if [[ "$ENABLE_ORCA_WORKER" == yes ]]; then
-        print_error "Offline slicing needs linux/amd64 ASP.NET for slicer-host and workers. Use --platform linux/amd64 or disable slicing for an ARM64 bundle."
+        print_error "Offline slicing needs linux/amd64 ASP.NET for slicer-host and workers. Use --platform linux/amd64 or disable local workers for an ARM64 bundle."
         return 1
     fi
 )
@@ -443,12 +443,18 @@ resolve_image_tag() {
     local image_prefix="$1"  # e.g., "mcr.microsoft.com/dotnet/sdk"
     local base_tag="$2"      # e.g., "10.0-noble"
     case "$image_prefix" in
-        mcr.microsoft.com/dotnet/sdk) base_tag=${base_tag%-upgraded} ;;
+        mcr.microsoft.com/dotnet/sdk|mcr.microsoft.com/dotnet/aspnet) base_tag=${base_tag%-upgraded} ;;
         ubuntu|node|nginx) base_tag=$(upgraded_source_tag "$base_tag") ;;
     esac
     local upgraded_tag="${base_tag}-upgraded"
 
     if test_image_exists "${image_prefix}:${upgraded_tag}"; then
+        if [[ "$image_prefix" == mcr.microsoft.com/dotnet/aspnet ]] &&
+           aspnet_platform_conflicts "$image_prefix:$upgraded_tag" && test_image_exists "$image_prefix:$base_tag"; then
+            print_warning "Ignoring $upgraded_tag for $DOCKER_BUILD_PLATFORM. Using the standard ASP.NET base." >&2
+            echo "$base_tag"
+            return 0
+        fi
         if upgraded_base_verified "${image_prefix}:${upgraded_tag}"; then
             echo "$upgraded_tag"
             return 0
@@ -3223,7 +3229,7 @@ SIMPLIFIED OFFLINE DEPLOYMENT (RECOMMENDED):
           - Proceed with normal deployment
 
 MANUAL IMAGE MANAGEMENT OPTIONS (Advanced):
-    --prepare-offline            Build and export base, runtime and OrcaSlicer images; cache AppImage. Offline slicing requires --platform linux/amd64.
+    --prepare-offline            Build and export base, runtime and OrcaSlicer images; cache AppImage. Local workers require --platform linux/amd64.
     --deploy-offline             Load cached images + OrcaSlicer binaries and proceed with deployment
     --pull-images                Download all base container images from registry
     --save-images                Save cached images to TAR (partial saves allowed; empty saves fail)
@@ -6298,16 +6304,8 @@ EOF
         nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
         # Auto-loading cached tar files can have installed the upgraded base
         # after generation of the Compose file and its environment.
-        if [[ "$ASPNET_TAG" != *-upgraded ]]; then
-            ASPNET_TAG=$(resolve_image_tag "mcr.microsoft.com/dotnet/aspnet" "$ASPNET_TAG")
-        fi
-        if [[ "$ASPNET_TAG" == *-upgraded ]] && aspnet_platform_conflicts "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG" &&
-           test_image_exists "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}"; then
-            print_warning "Ignoring $ASPNET_TAG for $DOCKER_BUILD_PLATFORM. Using the standard ASP.NET base."
-            ASPNET_TAG=${ASPNET_TAG%-upgraded}
-            check_aspnet_base "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG" || return 1
-        fi
-        if [[ "$ASPNET_TAG" == *-upgraded ]]; then
+        ASPNET_TAG=$(resolve_image_tag "mcr.microsoft.com/dotnet/aspnet" "$ASPNET_TAG")
+        if [[ "$ASPNET_TAG" == *-upgraded ]] || test_image_exists "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG"; then
             check_aspnet_base "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG" || return 1
         fi
         if ! GIT_SHA="$(resolve_local_build_git_sha "$REPO_ROOT" "${GIT_SHA:-}")"; then

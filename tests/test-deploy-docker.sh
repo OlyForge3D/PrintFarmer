@@ -2035,6 +2035,7 @@ case "${1:-}" in
         fi
         ;;
     image)
+        if [[ "${!#}" == "${MISSING_ASPNET:-}" ]]; then exit 1; fi
         if [[ "${4:-}" == '{{.Os}}/{{.Architecture}}'*'.Variant'* ]]; then
             if [[ "${!#}" == "${NODE_ID:-}" ]]; then
                 echo "${NODE_PLATFORM-linux/amd64}"
@@ -2191,6 +2192,7 @@ case "${1:-}" in
         ;;
     run)
         [[ "$*" == "run --rm --network none --pull never "*"--entrypoint dotnet "*' --list-runtimes' ]] || exit 2
+        if [[ "${@: -2:1}" == "${MISSING_ASPNET:-}" ]]; then exit 125; fi
         if [[ "${@: -2:1}" == "$(image_id alexxit/go2rtc)" ]]; then
             echo 'exec: "dotnet": executable file not found in $PATH' >&2
             exit 127
@@ -2221,7 +2223,7 @@ test_deployment_runtime_preflight() {
     local -x PATH="$work/bin:$PATH"
     create_installer_docker_stub "$work/bin"
     touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
-    for stale in "$base" 'custom-api:current' 'worker:current' 'example/printfarmer-api:latest' 'none'; do
+    for stale in "$base" 'custom-api:current' 'worker:current' 'example/printfarmer-api:latest' 'none' 'standard-only'; do
         : > "$log"
         rc=0
         output=$(
@@ -2233,6 +2235,9 @@ test_deployment_runtime_preflight() {
             export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
             export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
             export ASPNET_TAG=10.0-noble
+            if [[ "$stale" == standard-only ]]; then
+                export MISSING_ASPNET="$base" ASPNET_TAG=10.0-noble-upgraded STALE_IMAGE=none
+            fi
             export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
             export RUNTIME_CONFIG='{"services":{"api":{"image":"custom-api:current"},"frontend":{"image":"nginx"},"database":{"image":"postgres"},"orcaslicer-worker-2":{"image":"worker:current"}}}'
             if [[ "$stale" == example/* ]]; then
@@ -2254,7 +2259,12 @@ test_deployment_runtime_preflight() {
         ) || rc=$?
         local calls
         calls=$(cat "$log")
-        if [[ "$stale" == none ]]; then
+        if [[ "$stale" == standard-only ]]; then
+            assert_equals "0" "$rc" "$output" || return 0
+            assert_contains "$calls" "--entrypoint dotnet ${base%-upgraded} --list-runtimes" || return 0
+            assert_not_contains "$calls" "--entrypoint dotnet $base " || return 0
+            assert_contains "$calls" "--build-arg ASPNET_TAG=10.0-noble " || return 0
+        elif [[ "$stale" == none ]]; then
             assert_equals "0" "$rc" "$output" || return 0
             assert_contains "$calls" "--build-arg ASPNET_TAG=10.0-noble-upgraded" || return 0
             assert_contains "$calls" "$(printf 'sha256:%064d' 2) --list-runtimes" || return 0

@@ -287,9 +287,16 @@ Consumers use the checked image, not a tag that could move afterwards:
   the deployment target. An ARM64 bundle supports the core services, not
   local slicing: slicer-host and the worker require amd64 ASP.NET in
   addition to the API's ARM64 base. For those services use
-  `--platform linux/amd64` on both hosts. Offline preparation rejects
-  an ARM64 target with local slicing enabled rather than exporting an
-  incomplete set of ASP.NET variants.
+  `--platform linux/amd64` on both hosts. Preparation rejects an ARM64
+  target when the invocation enables local workers. It does not read a
+  saved deployment configuration. The receiving deployment checks again
+  after applying saved or interactive worker settings. **Disable local
+  workers on an offline ARM64 receiver**, even if the Compose generator
+  normally omits them on that host. The receiver's check is authoritative.
+  Use a separate preparation daemon for cross-target pulls: a classic
+  image store can replace the preparing host's native runtime tags.
+  If only the standard ASP.NET image was exported, the local build probes
+  and uses it even when `ASPNET_TAG` includes the `-upgraded` suffix.
   The TAR filename suffix identifies the deployment target, not necessarily
   the image inside. Export checks each of these archives against the platform
   of the stage that uses it. An incompatible upgraded archive
