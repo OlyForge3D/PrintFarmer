@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { PrintJobPriority, type QueuedPrintJobWithFileMetaDto } from '@/types/api';
 import { ActiveJobsWidget } from '../ActiveJobsWidget';
 
 // Regression test for issue #2101: the dashboard widget summed all active jobs
@@ -35,6 +36,35 @@ describe('ActiveJobsWidget', () => {
       </MemoryRouter>
     );
   };
+
+  it('shows external printing and paused job names from global queue metadata', () => {
+    const data: QueuedPrintJobWithFileMetaDto[] = [
+      { status: 'Printing', displayName: '', fileName: 'benchy.gcode', printerName: 'Moonraker Printing' },
+      { status: 'Paused', displayName: ' ', fileName: 'bracket.gcode', printerName: 'Moonraker Paused' },
+    ].map(({ status, displayName, fileName, printerName }) => {
+      const timestamp = '2026-12-07T17:00:00Z';
+      return {
+        job: {
+          id: status,
+          name: fileName,
+          status,
+          priority: PrintJobPriority.Normal,
+          queuePosition: 0,
+          createdAtUtc: timestamp,
+          updatedAtUtc: timestamp,
+          queuedAtUtc: timestamp,
+        },
+        gcodeFile: { id: '', name: displayName, fileName, fileSizeBytes: 0, createdAtUtc: timestamp },
+        assignedPrinter: { id: printerName, name: printerName, modelName: 'Moonraker', status, isOnline: true },
+      };
+    });
+    vi.mocked(useJobQueue).mockReturnValue({ data } as ReturnType<typeof useJobQueue>);
+
+    renderWidget();
+
+    expect(screen.getByText('benchy.gcode')).toBeVisible();
+    expect(screen.getByText('bracket.gcode')).toBeVisible();
+  });
 
   it('labels a mix of Printing and Paused jobs (0 Queued) as active jobs, not queued', () => {
     // Matches the reported repro: /printQueue shows 0 queued, 1 printing, 1 paused,
@@ -74,6 +104,7 @@ describe('ActiveJobsWidget', () => {
     renderWidget();
 
     expect(screen.getByText('1 active job')).toBeInTheDocument();
+    expect(screen.getByText('Unknown Job')).toBeVisible();
   });
 
   it('shows "No Active Jobs" empty state when the queue is empty', () => {
