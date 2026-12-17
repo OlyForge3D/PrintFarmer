@@ -1,207 +1,998 @@
-name: iOS visual and accessibility candidates
+# Disposable W02 preview only. Never merge. Attempt 1 rejects reruns, not a second
+# dispatch: a sole dispatcher must separately verify and consume one approval.
+name: Job Abort and Scan link comparison W02 (4089 V04/V05)
+run-name: V04/V05 W02 iPhone and iPad preview (expected failing baselines, not PR CI)
 
 on:
-  pull_request:
-    paths:
-      - 'mobile/**'
-      - '.github/workflows/ios-ui-coverage.yml'
-      - 'scripts/ci/resolve-ios-simulator.sh'
-      - 'scripts/ci/boot-ios-simulator.sh'
   workflow_dispatch:
+    inputs:
+      common_diff:
+        description: Frozen shared V04/V05 XCTest changes against 3e141bd8 (UTF-8 LF)
+        required: true
+        type: string
+      product_v2:
+        description: Frozen v2 product correction on the common leg (UTF-8 LF)
+        required: true
+        type: string
+      tests_v2:
+        description: Frozen v2 after-only XCTests on the v2 product (UTF-8 LF)
+        required: true
+        type: string
+      product_v1:
+        description: Frozen v1 product correction on the common leg (UTF-8 LF)
+        required: true
+        type: string
+      tests_v1:
+        description: Frozen v1 after-only XCTests on the v1 product (UTF-8 LF)
+        required: true
+        type: string
+      probe_red:
+        description: Frozen v2 retry probes on the v1 after tree (UTF-8 LF)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-ui-coverage-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: job-scan-v04v05-w02-4089-3e141bd8
+  cancel-in-progress: false
+
+env:
+  LEG_SELECTORS: >-
+    {"before": ["JobDetailViewModelTests/testCancelledAcceptedControlReadCannotRestoreRepeatAction",
+    "JobDetailViewModelTests/testAcceptedAbortOverlappingPauseWaitsForCurrentRead",
+    "JobDetailViewModelTests/testPostControlAndReturnReadsRestoreAbortOnlyFromLatestRead",
+    "JobDetailViewModelTests/testFailedPostControlRefreshRetainsAbortWarningButNotWaitingEdits",
+    "PrinterDetailPanelsTests/testReturningJobDisablesVisibleControlsUntilRefreshCompletes",
+    "PrinterDetailPanelsTests/testAcceptedJobControlShowsFailedRefreshAlongsideRetainedJob",
+    "PrinterDetailPanelsTests/testSpoolLinkWaitsForGlobalScanDismissalBeforeRevealingInventory"],
+    "after_extra": ["AppRouterTests/testExternalRouteWaitsForItsScanSheetDismissal",
+    "AppRouterTests/testScanRequestsAndScannerOwnedResultsProceedWhileScanSheetIsOpen",
+    "AppRouterTests/testReplacedScanHostOrIdentityResetCannotStrandOrReplayRoutes",
+    "AppRouterTests/testDeferredExternalScanWaitsForDismissalWithoutCancellingPrinterNavigation",
+    "AppRouterTests/testDeferredExternalScanPreservesSpoolResultAfterDismissal",
+    "AppRouterTests/testNewExternalRequestDuringDismissalCoalescesWithoutEarlyConsumption",
+    "SpoolInventoryViewModelTests"],
+    "red": ["SpoolInventoryViewModelTests/testResultRoutedDuringDismissalWaitsForRetriedScanAndOutlivesOldExpiry",
+    "SpoolInventoryViewModelTests/testRetriedScanResultSupersedesResultWaitingBehindIt"]}
 
 jobs:
-  contract:
-    name: iOS catalog reporting contract
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Validate honest coverage reporting
-        working-directory: mobile
-        run: python3 -m unittest discover -s scripts/tests -p 'test_ui_coverage.py' -v
-
-  candidates:
-    name: iOS capture and accessibility (${{ matrix.family }})
-    needs: contract
-    runs-on: macos-26
-    timeout-minutes: 141
+  preview:
+    name: V04/V05 on a fresh ${{ matrix.device }}
+    if: >-
+      github.repository == 'OlyForge3D/PrintFarmer' &&
+      github.ref == 'refs/heads/jpapiez-job-scan-v04v05-w02-4089' &&
+      github.run_attempt == '1'
+    runs-on: xcode-27
+    timeout-minutes: 190
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         include:
           - family: iPhone
-            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
+            device: iPhone 17
           - family: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
+            device: iPad Pro 13-inch (M5)
     env:
-      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
-      IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
-      IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 26.5
+      DEVICE_FAMILY: ${{ matrix.family }}
+      DEVICE_TYPE_NAME: ${{ matrix.device }}
     defaults:
       run:
-        working-directory: mobile
+        shell: bash
     steps:
+      - name: Refuse anything but a GitHub-hosted first attempt before checkout
+        timeout-minutes: 1
+        env:
+          HOST_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$HOST_KIND" = github-hosted
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/jpapiez-job-scan-v04v05-w02-4089
+          test "$GITHUB_RUN_ATTEMPT" = 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        timeout-minutes: 4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: 3e141bd859b88caae5bbdc74a5c98c880b83d684
+          path: before
           persist-credentials: false
-      - name: Initialize all-row blocked report
+
+      - name: Authenticate all inputs and verify every leg's source tree
+        timeout-minutes: 4
+        shell: python3 {0}
+        env:
+          HOST_KIND: ${{ runner.environment }}
         run: |
-          mkdir -p build/ui-coverage
-          git rev-parse HEAD > build/ui-coverage/source-sha.txt
-          python3 scripts/report-ui-coverage.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-            --blocked-reason "No native receipts produced yet; inspect retained runner logs." \
-            --output build/ui-coverage/report.json
-      - name: Verify pinned host and Xcode
-        id: xcode
+          import base64
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          env = os.environ
+          if (env["HOST_KIND"] != "github-hosted" or env["GITHUB_EVENT_NAME"] != "workflow_dispatch"
+                  or env["GITHUB_REPOSITORY"] != "OlyForge3D/PrintFarmer"
+                  or env["GITHUB_REF"] != "refs/heads/jpapiez-job-scan-v04v05-w02-4089"
+                  or env["GITHUB_RUN_ATTEMPT"] != "1" or env["GITHUB_WORKFLOW_SHA"] != env["GITHUB_SHA"]):
+              raise SystemExit("Not the hosted preview ref's first attempt")
+          family = env["DEVICE_FAMILY"]
+          if (family, env["DEVICE_TYPE_NAME"]) not in (("iPhone", "iPhone 17"), ("iPad", "iPad Pro 13-inch (M5)")):
+              raise SystemExit("Unexpected device")
+
+          # BEGIN GENERATED PINS (tools/gen_pins.py)
+          base = "3e141bd859b88caae5bbdc74a5c98c880b83d684"
+          pins = {
+              "common_diff": (18458, "22a7efe2e888ef9c5366f7471117132c04441e8f2dc24097bf4031094eb4fec4"),
+              "product_v2": (9797, "c7926aa382ff7b30c56c1b4bc6cfa28ebd907dad9cc257dcbb14f1a59c25ab3e"),
+              "tests_v2": (10449, "0b850bfd7e92b11a26f781a55ec4227a43dfa78ee20c9a3b851fece1c52f6149"),
+              "product_v1": (7735, "f665407d19e6bf65485fe053dcf665863cefcf514b8fd99bcc88ee14313bcc71"),
+              "tests_v1": (6974, "7c9508ca3d856634cb0770da227f6fea9981047ec7aa9ce819ff73c01f59e26e"),
+              "probe_red": (3976, "1725743fc39c22395420170effdcec0c62ba394a0eebf003e01e4d25a1874a1e"),
+              "ipad_fixture": (1014, "2f4da12bbb6bee6ea2f6fe72e8ba3eb07020883ac9e71234744751b143810a14"),
+              "geometry_fixture": (5321, "34babfa708e055f99eb03a0ff3a725decd2d3b12256ad6fd8b6f35a5bad8db3c"),
+          }
+          paths = {
+              "common_diff": ["mobile/PrintFarmerTests/ViewModels/JobDetailViewModelTests.swift", "mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift"],
+              "product_v2": ["mobile/PrintFarmer/Navigation/AppRouter.swift", "mobile/PrintFarmer/ViewModels/JobDetailViewModel.swift", "mobile/PrintFarmer/ViewModels/SpoolInventoryViewModel.swift", "mobile/PrintFarmer/Views/ContentView.swift", "mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift"],
+              "tests_v2": ["mobile/PrintFarmerTests/Navigation/AppRouterTests.swift", "mobile/PrintFarmerTests/ViewModels/SpoolInventoryViewModelTests.swift"],
+              "product_v1": ["mobile/PrintFarmer/Navigation/AppRouter.swift", "mobile/PrintFarmer/ViewModels/JobDetailViewModel.swift", "mobile/PrintFarmer/Views/ContentView.swift"],
+              "tests_v1": ["mobile/PrintFarmerTests/Navigation/AppRouterTests.swift", "mobile/PrintFarmerTests/ViewModels/SpoolInventoryViewModelTests.swift"],
+              "probe_red": ["mobile/PrintFarmerTests/ViewModels/SpoolInventoryViewModelTests.swift"],
+              "ipad_fixture": ["mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift"],
+              "geometry_fixture": ["mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift"],
+          }
+          plans = {
+              "iPhone": {
+                  "before": [["common_diff", "81b7e326d7356727be72aba39416b742b4717e6f"], ["geometry_fixture", "0d622c803980792348a72a0d63b22baf5b9f4028"]],
+                  "after": [["common_diff", "81b7e326d7356727be72aba39416b742b4717e6f"], ["product_v2", "4f81801b0077568e6c7054669ee5f0acbe15a7fc"], ["tests_v2", "85ad2fa19a3a408cc9c9c8c5e98a7e4b1481e705"], ["geometry_fixture", "ac5a1a3fe461c97da9586199e0cdf2a09b36a8f0"]],
+                  "red": [["common_diff", "81b7e326d7356727be72aba39416b742b4717e6f"], ["product_v1", "3dc37af75785b3b5614b64165c1df252649d5774"], ["tests_v1", "d1306e7031811de9e6256da8b2a6bd00d5fdfde1"], ["probe_red", "10566f4123075e925dea46c788ddb3780741d1ab"]],
+              },
+              "iPad": {
+                  "before": [["common_diff", "81b7e326d7356727be72aba39416b742b4717e6f"], ["ipad_fixture", "fcf193f84c66618e5ef5de6fbfb2d2eaec51b9f8"], ["geometry_fixture", "4d031cb79a3172f5b1ea95093dc6a24f07f8d716"]],
+                  "after": [["common_diff", "81b7e326d7356727be72aba39416b742b4717e6f"], ["product_v2", "4f81801b0077568e6c7054669ee5f0acbe15a7fc"], ["tests_v2", "85ad2fa19a3a408cc9c9c8c5e98a7e4b1481e705"], ["ipad_fixture", "c1b26403470cc9e65f386384fe248104a0f1ab1d"], ["geometry_fixture", "7f6c81e9950843fe5642868557131203cfa7ed1b"]],
+              },
+          }
+          manifests = {"iPhone": {"before": "203b69eef83c57353d9b2d6fe1e9e8c4a76414fd870f9ff2e521c91143955ac0", "after": "d1a3de41cbc0dfcaeae146dcfa0480c1b4b57f4d8482c7f866ccb1e269b4f694", "red": "bc73db16245bdbb0cb373d54604e2891ec03fde33ed3421b88864e25a735dab1"}, "iPad": {"before": "811c4f2351a2b441d88621d308976227eb2107026f19364180d967772dfed583", "after": "c2c3cc33946a07abe86260a9381930d102ff16d2ca93aca5a559d54f88c23d5f"}}
+          embedded = {
+              "ipad_fixture": (
+                  "ZGlmZiAtLWdpdCBhL21vYmlsZS9QcmludEZhcm1lclRlc3RzL1ZpZXdzL1ByaW50ZXJEZXRhaWxQYW5lbHNUZXN0cy5zd2lm"
+                  "dCBiL21vYmlsZS9QcmludEZhcm1lclRlc3RzL1ZpZXdzL1ByaW50ZXJEZXRhaWxQYW5lbHNUZXN0cy5zd2lmdAppbmRleCAx"
+                  "MGVmNzlmNDguLmE0MzgwMjRiOCAxMDA2NDQKLS0tIGEvbW9iaWxlL1ByaW50RmFybWVyVGVzdHMvVmlld3MvUHJpbnRlckRl"
+                  "dGFpbFBhbmVsc1Rlc3RzLnN3aWZ0CisrKyBiL21vYmlsZS9QcmludEZhcm1lclRlc3RzL1ZpZXdzL1ByaW50ZXJEZXRhaWxQ"
+                  "YW5lbHNUZXN0cy5zd2lmdApAQCAtMTA0Myw3ICsxMDQzLDEyIEBAIGZpbmFsIGNsYXNzIFByaW50ZXJEZXRhaWxQYW5lbHNU"
+                  "ZXN0czogWENUZXN0Q2FzZSB7CiAgICAgICAgICAgICAuZmlyc3QgeyAkMC5hY3RpdmF0aW9uU3RhdGUgPT0gLmZvcmVncm91"
+                  "bmRBY3RpdmUgfSkKICAgICAgICAgbGV0IHByZXZpb3VzS2V5ID0gc2NlbmUua2V5V2luZG93CiAgICAgICAgIGxldCB3aW5k"
+                  "b3cgPSBVSVdpbmRvdyh3aW5kb3dTY2VuZTogc2NlbmUpCi0gICAgICAgIHdpbmRvdy5mcmFtZSA9IENHUmVjdCh4OiAwLCB5"
+                  "OiAwLCB3aWR0aDogMzkzLCBoZWlnaHQ6IDg1MikKKyAgICAgICAgLy8gaVBhZCBjYXB0dXJlLW9ubHkgZml4dHVyZTogcmVu"
+                  "ZGVyIHRoZSBmdWxsIGZvcmVncm91bmQgc2NlbmUuCisgICAgICAgIGlmICNhdmFpbGFibGUoaU9TIDI2LjAsICopIHsKKyAg"
+                  "ICAgICAgICAgIHdpbmRvdy5mcmFtZSA9IHNjZW5lLmVmZmVjdGl2ZUdlb21ldHJ5LmNvb3JkaW5hdGVTcGFjZS5ib3VuZHMK"
+                  "KyAgICAgICAgfSBlbHNlIHsKKyAgICAgICAgICAgIHdpbmRvdy5mcmFtZSA9IHNjZW5lLmNvb3JkaW5hdGVTcGFjZS5ib3Vu"
+                  "ZHMKKyAgICAgICAgfQogICAgICAgICB3aW5kb3cub3ZlcnJpZGVVc2VySW50ZXJmYWNlU3R5bGUgPSAubGlnaHQKICAgICAg"
+                  "ICAgd2luZG93LnJvb3RWaWV3Q29udHJvbGxlciA9IGNvbnRyb2xsZXIKICAgICAgICAgd2luZG93Lm1ha2VLZXlBbmRWaXNp"
+                  "YmxlKCkK"
+              ),
+              "geometry_fixture": (
+                  "ZGlmZiAtLWdpdCBhL21vYmlsZS9QcmludEZhcm1lclRlc3RzL1ZpZXdzL1ByaW50ZXJEZXRhaWxQYW5lbHNUZXN0cy5zd2lm"
+                  "dCBiL21vYmlsZS9QcmludEZhcm1lclRlc3RzL1ZpZXdzL1ByaW50ZXJEZXRhaWxQYW5lbHNUZXN0cy5zd2lmdAppbmRleCAx"
+                  "ZDY3Y2ZlNzY0NTM3ZmMwMTQ4YjEyMWFmZTEyMjM2NzdkYTA1ODlhLi5lZjYzYWJmZjU4ZjVhZWE3ZTA2MGQ0ZTEwZWUzNzVh"
+                  "ZDM2OWNhOTdmIDEwMDY0NAotLS0gYS9tb2JpbGUvUHJpbnRGYXJtZXJUZXN0cy9WaWV3cy9QcmludGVyRGV0YWlsUGFuZWxz"
+                  "VGVzdHMuc3dpZnQKKysrIGIvbW9iaWxlL1ByaW50RmFybWVyVGVzdHMvVmlld3MvUHJpbnRlckRldGFpbFBhbmVsc1Rlc3Rz"
+                  "LnN3aWZ0CkBAIC0xLDIgKzEsMyBAQAogaW1wb3J0IFhDVGVzdAoraW1wb3J0IENyeXB0b0tpdAogaW1wb3J0IG9zCkBAIC0x"
+                  "MTIxLDMgKzExMjIsNCBAQCBmaW5hbCBjbGFzcyBQcmludGVyRGV0YWlsUGFuZWxzVGVzdHM6IFhDVGVzdENhc2UgewogICAg"
+                  "ICAgICB2YXIgcmVuZGVyZWQgPSBmYWxzZQotICAgICAgICBsZXQgaW1hZ2UgPSBVSUdyYXBoaWNzSW1hZ2VSZW5kZXJlcihi"
+                  "b3VuZHM6IHdpbmRvdy5ib3VuZHMpLmltYWdlIHsgXyBpbgorICAgICAgICBsZXQgcmVuZGVyZXIgPSBVSUdyYXBoaWNzSW1h"
+                  "Z2VSZW5kZXJlcihib3VuZHM6IHdpbmRvdy5ib3VuZHMpCisgICAgICAgIGxldCBpbWFnZSA9IHJlbmRlcmVyLmltYWdlIHsg"
+                  "XyBpbgogICAgICAgICAgICAgcmVuZGVyZWQgPSB3aW5kb3cuZHJhd0hpZXJhcmNoeShpbjogd2luZG93LmJvdW5kcywgYWZ0"
+                  "ZXJTY3JlZW5VcGRhdGVzOiB0cnVlKQpAQCAtMTEyNiwzICsxMTI4LDY3IEBAIGZpbmFsIGNsYXNzIFByaW50ZXJEZXRhaWxQ"
+                  "YW5lbHNUZXN0czogWENUZXN0Q2FzZSB7CiAgICAgICAgIGd1YXJkIHJlbmRlcmVkIGVsc2UgeyByZXR1cm4gfQotICAgICAg"
+                  "ICBsZXQgYXR0YWNobWVudCA9IFhDVEF0dGFjaG1lbnQoaW1hZ2U6IGltYWdlKQorICAgICAgICAvLyBFdmlkZW5jZS1vbmx5"
+                  "IGZpeHR1cmU6IGF0dGFjaCB0aGUgZXhhY3QgUE5HIGJ5dGVzIHdpdGggdGhlIHJ1bnRpbWUgZ2VvbWV0cnkgdGhhdCByZW5k"
+                  "ZXJlZCB0aGVtLgorICAgICAgICBndWFyZCBsZXQgcG5nID0gaW1hZ2UucG5nRGF0YSgpLCBsZXQgcGl4ZWxzID0gaW1hZ2Uu"
+                  "Y2dJbWFnZSwgbGV0IHNjZW5lID0gd2luZG93LndpbmRvd1NjZW5lIGVsc2UgeworICAgICAgICAgICAgcmV0dXJuIFhDVEZh"
+                  "aWwoIlVuZW5jb2RhYmxlIHdpbmRvdyBjYXB0dXJlIGZvciBcKG5hbWUpIikKKyAgICAgICAgfQorICAgICAgICBmdW5jIGJv"
+                  "eChfIHJlY3Q6IENHUmVjdCkgLT4gW0RvdWJsZV0geworICAgICAgICAgICAgW0RvdWJsZShyZWN0Lm1pblgpLCBEb3VibGUo"
+                  "cmVjdC5taW5ZKSwgRG91YmxlKHJlY3Qud2lkdGgpLCBEb3VibGUocmVjdC5oZWlnaHQpXQorICAgICAgICB9CisgICAgICAg"
+                  "IHZhciBzY2VuZUJvdW5kcyA9IENHUmVjdC56ZXJvCisgICAgICAgIHZhciBvcmllbnRhdGlvbiA9IFVJSW50ZXJmYWNlT3Jp"
+                  "ZW50YXRpb24udW5rbm93bgorICAgICAgICB2YXIgYm91bmRzU291cmNlID0gImVmZmVjdGl2ZUdlb21ldHJ5IgorICAgICAg"
+                  "ICBpZiAjYXZhaWxhYmxlKGlPUyAyNi4wLCAqKSB7CisgICAgICAgICAgICBzY2VuZUJvdW5kcyA9IHNjZW5lLmVmZmVjdGl2"
+                  "ZUdlb21ldHJ5LmNvb3JkaW5hdGVTcGFjZS5ib3VuZHMKKyAgICAgICAgICAgIG9yaWVudGF0aW9uID0gc2NlbmUuZWZmZWN0"
+                  "aXZlR2VvbWV0cnkuaW50ZXJmYWNlT3JpZW50YXRpb24KKyAgICAgICAgfSBlbHNlIHsKKyAgICAgICAgICAgIHNjZW5lQm91"
+                  "bmRzID0gc2NlbmUuY29vcmRpbmF0ZVNwYWNlLmJvdW5kcworICAgICAgICAgICAgb3JpZW50YXRpb24gPSBzY2VuZS5pbnRl"
+                  "cmZhY2VPcmllbnRhdGlvbgorICAgICAgICAgICAgYm91bmRzU291cmNlID0gImNvb3JkaW5hdGVTcGFjZSIKKyAgICAgICAg"
+                  "fQorICAgICAgICB2YXIgcmVuZGVyZXJTY2FsZTogQW55ID0gTlNOdWxsKCkKKyAgICAgICAgaWYgbGV0IGZvcm1hdCA9IHJl"
+                  "bmRlcmVyLmZvcm1hdCBhcz8gVUlHcmFwaGljc0ltYWdlUmVuZGVyZXJGb3JtYXQgeworICAgICAgICAgICAgcmVuZGVyZXJT"
+                  "Y2FsZSA9IERvdWJsZShmb3JtYXQuc2NhbGUpCisgICAgICAgIH0KKyAgICAgICAgdmFyIHJvd3M6IFtTdHJpbmc6IFtEb3Vi"
+                  "bGVdXSA9IFs6XQorICAgICAgICBmb3IgZWxlbWVudCBpbiBWaXNpYmxlVGV4dC5lbGVtZW50cyhpbjogd2luZG93KSB7Cisg"
+                  "ICAgICAgICAgICBpZiByb3dzWyJsaXN0Il0gPT0gbmlsLCBsZXQgbGlzdCA9IGVsZW1lbnQgYXM/IFVJQ29sbGVjdGlvblZp"
+                  "ZXcsIGxpc3QuYWNjZXNzaWJpbGl0eUlkZW50aWZpZXIgPT0gImludmVudG9yeS5zcG9vbExpc3QiIHsKKyAgICAgICAgICAg"
+                  "ICAgICByb3dzWyJsaXN0Il0gPSBib3gobGlzdC5jb252ZXJ0KGxpc3QuYm91bmRzLCB0bzogd2luZG93KSkKKyAgICAgICAg"
+                  "ICAgIH0KKyAgICAgICAgICAgIGZvciBzcG9vbCBpbiBbImVTVU4gUEVURyIsICJQcnVzYW1lbnQgUExBIl0gd2hlcmUgcm93"
+                  "c1tzcG9vbF0gPT0gbmlsICYmIGVsZW1lbnQuYWNjZXNzaWJpbGl0eUxhYmVsPy5oYXNQcmVmaXgoc3Bvb2wgKyAiLCIpID09"
+                  "IHRydWUgeworICAgICAgICAgICAgICAgIHJvd3Nbc3Bvb2xdID0gYm94KHdpbmRvdy5jb252ZXJ0KGVsZW1lbnQuYWNjZXNz"
+                  "aWJpbGl0eUZyYW1lLCBmcm9tOiBzY2VuZS5zY3JlZW4uY29vcmRpbmF0ZVNwYWNlKSkKKyAgICAgICAgICAgIH0KKyAgICAg"
+                  "ICAgfQorICAgICAgICBsZXQgZGlnZXN0ID0gU0hBMjU2Lmhhc2goZGF0YTogcG5nKS5tYXAgeyBTdHJpbmcoZm9ybWF0OiAi"
+                  "JTAyeCIsICQwKSB9LmpvaW5lZCgpCisgICAgICAgIGxldCBwbmdSZWNvcmQ6IFtTdHJpbmc6IEFueV0gPSBbImJ5dGVzIjog"
+                  "cG5nLmNvdW50LCAic2hhMjU2IjogZGlnZXN0XQorICAgICAgICBsZXQgaW1hZ2VSZWNvcmQ6IFtTdHJpbmc6IEFueV0gPSBb"
+                  "CisgICAgICAgICAgICAicG9pbnRzIjogW0RvdWJsZShpbWFnZS5zaXplLndpZHRoKSwgRG91YmxlKGltYWdlLnNpemUuaGVp"
+                  "Z2h0KV0sCisgICAgICAgICAgICAic2NhbGUiOiBEb3VibGUoaW1hZ2Uuc2NhbGUpLCAicGl4ZWxzIjogW3BpeGVscy53aWR0"
+                  "aCwgcGl4ZWxzLmhlaWdodF0sCisgICAgICAgIF0KKyAgICAgICAgbGV0IHJlbmRlcmVyUmVjb3JkOiBbU3RyaW5nOiBBbnld"
+                  "ID0gWyJzY2FsZSI6IHJlbmRlcmVyU2NhbGVdCisgICAgICAgIGxldCB0cmFpdHMgPSB3aW5kb3cudHJhaXRDb2xsZWN0aW9u"
+                  "CisgICAgICAgIGxldCB3aW5kb3dSZWNvcmQ6IFtTdHJpbmc6IEFueV0gPSBbCisgICAgICAgICAgICAiZnJhbWUiOiBib3go"
+                  "d2luZG93LmZyYW1lKSwgImJvdW5kcyI6IGJveCh3aW5kb3cuYm91bmRzKSwgImRpc3BsYXlTY2FsZSI6IERvdWJsZSh0cmFp"
+                  "dHMuZGlzcGxheVNjYWxlKSwKKyAgICAgICAgICAgICJpZGlvbSI6IHRyYWl0cy51c2VySW50ZXJmYWNlSWRpb20ucmF3VmFs"
+                  "dWUsICJob3Jpem9udGFsU2l6ZUNsYXNzIjogdHJhaXRzLmhvcml6b250YWxTaXplQ2xhc3MucmF3VmFsdWUsCisgICAgICAg"
+                  "ICAgICAidmVydGljYWxTaXplQ2xhc3MiOiB0cmFpdHMudmVydGljYWxTaXplQ2xhc3MucmF3VmFsdWUsICJzdHlsZSI6IHRy"
+                  "YWl0cy51c2VySW50ZXJmYWNlU3R5bGUucmF3VmFsdWUsCisgICAgICAgIF0KKyAgICAgICAgbGV0IHNjZW5lUmVjb3JkOiBb"
+                  "U3RyaW5nOiBBbnldID0gWworICAgICAgICAgICAgImJvdW5kcyI6IGJveChzY2VuZUJvdW5kcyksICJib3VuZHNTb3VyY2Ui"
+                  "OiBib3VuZHNTb3VyY2UsCisgICAgICAgICAgICAiZGlzcGxheVNjYWxlIjogRG91YmxlKHNjZW5lLnRyYWl0Q29sbGVjdGlv"
+                  "bi5kaXNwbGF5U2NhbGUpLAorICAgICAgICAgICAgIm9yaWVudGF0aW9uIjogb3JpZW50YXRpb24ucmF3VmFsdWUsCisgICAg"
+                  "ICAgIF0KKyAgICAgICAgbGV0IHNjcmVlblJlY29yZDogW1N0cmluZzogQW55XSA9IFsKKyAgICAgICAgICAgICJib3VuZHMi"
+                  "OiBib3goc2NlbmUuc2NyZWVuLmJvdW5kcyksICJzY2FsZSI6IERvdWJsZShzY2VuZS5zY3JlZW4uc2NhbGUpLAorICAgICAg"
+                  "ICAgICAgIm5hdGl2ZUJvdW5kcyI6IGJveChzY2VuZS5zY3JlZW4ubmF0aXZlQm91bmRzKSwgIm5hdGl2ZVNjYWxlIjogRG91"
+                  "YmxlKHNjZW5lLnNjcmVlbi5uYXRpdmVTY2FsZSksCisgICAgICAgIF0KKyAgICAgICAgbGV0IGRldmljZVJlY29yZDogW1N0"
+                  "cmluZzogQW55XSA9IFsKKyAgICAgICAgICAgICJpZGlvbSI6IFVJRGV2aWNlLmN1cnJlbnQudXNlckludGVyZmFjZUlkaW9t"
+                  "LnJhd1ZhbHVlLCAibW9kZWwiOiBVSURldmljZS5jdXJyZW50Lm1vZGVsLAorICAgICAgICAgICAgInN5c3RlbU5hbWUiOiBV"
+                  "SURldmljZS5jdXJyZW50LnN5c3RlbU5hbWUsICJzeXN0ZW1WZXJzaW9uIjogVUlEZXZpY2UuY3VycmVudC5zeXN0ZW1WZXJz"
+                  "aW9uLAorICAgICAgICBdCisgICAgICAgIGxldCBnZW9tZXRyeTogW1N0cmluZzogQW55XSA9IFsKKyAgICAgICAgICAgICJj"
+                  "YXB0dXJlIjogbmFtZSwgInRlc3QiOiBzZWxmLm5hbWUsICJwbmciOiBwbmdSZWNvcmQsICJpbWFnZSI6IGltYWdlUmVjb3Jk"
+                  "LCAicmVuZGVyZXIiOiByZW5kZXJlclJlY29yZCwKKyAgICAgICAgICAgICJ3aW5kb3ciOiB3aW5kb3dSZWNvcmQsICJzY2Vu"
+                  "ZSI6IHNjZW5lUmVjb3JkLCAic2NyZWVuIjogc2NyZWVuUmVjb3JkLCAiZGV2aWNlIjogZGV2aWNlUmVjb3JkLCAicm93cyI6"
+                  "IHJvd3MsCisgICAgICAgIF0KKyAgICAgICAgZ3VhcmQgbGV0IGpzb24gPSB0cnk/IEpTT05TZXJpYWxpemF0aW9uLmRhdGEo"
+                  "d2l0aEpTT05PYmplY3Q6IGdlb21ldHJ5LCBvcHRpb25zOiBbLnByZXR0eVByaW50ZWQsIC5zb3J0ZWRLZXlzXSkgZWxzZSB7"
+                  "CisgICAgICAgICAgICByZXR1cm4gWENURmFpbCgiVW5lbmNvZGFibGUgY2FwdHVyZSBnZW9tZXRyeSBmb3IgXChuYW1lKSIp"
+                  "CisgICAgICAgIH0KKyAgICAgICAgbGV0IGF0dGFjaG1lbnQgPSBYQ1RBdHRhY2htZW50KGRhdGE6IHBuZywgdW5pZm9ybVR5"
+                  "cGVJZGVudGlmaWVyOiAicHVibGljLnBuZyIpCiAgICAgICAgIGF0dGFjaG1lbnQubmFtZSA9IG5hbWUKQEAgLTExMzAsMiAr"
+                  "MTE5Niw2IEBAIGZpbmFsIGNsYXNzIFByaW50ZXJEZXRhaWxQYW5lbHNUZXN0czogWENUZXN0Q2FzZSB7CiAgICAgICAgIGFk"
+                  "ZChhdHRhY2htZW50KQorICAgICAgICBsZXQgcmVjb3JkID0gWENUQXR0YWNobWVudChkYXRhOiBqc29uLCB1bmlmb3JtVHlw"
+                  "ZUlkZW50aWZpZXI6ICJwdWJsaWMuanNvbiIpCisgICAgICAgIHJlY29yZC5uYW1lID0gbmFtZSArICItZ2VvbWV0cnkiCisg"
+                  "ICAgICAgIHJlY29yZC5saWZldGltZSA9IC5rZWVwQWx3YXlzCisgICAgICAgIGFkZChyZWNvcmQpCiAgICAgfQo="
+              ),
+          }
+          # END GENERATED PINS
+          inputs = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())["inputs"]
+          if inputs.keys() != pins.keys() - embedded.keys():
+              raise SystemExit("Unexpected input set")
+          patches = {key: value.encode("utf-8") for key, value in inputs.items()}
+          # The capture-only fixtures travel in this reviewed file to keep the dispatch payload small.
+          patches.update((key, base64.b64decode("".join(text), validate=True)) for key, text in embedded.items())
+          for key, data in patches.items():
+              if (len(data), hashlib.sha256(data).hexdigest()) != pins[key]:
+                  raise SystemExit("Unrecognized patch bytes")
+          budgets = {"before": 900, "after": 1500, "red": 600}
+          exits = {"before": 65, "after": 0, "red": 65}
+          plans, manifests = plans[family], manifests[family]
+          legs = [leg for leg in ("before", "after", "red") if leg in plans]
+          plan = json.loads(env["LEG_SELECTORS"])
+          selectors = {"before": plan["before"], "after": plan["before"] + plan["after_extra"], "red": plan["red"]}
+
+          def git(root, *args, data=None):
+              # Keep git apply diagnostics (including source lines) out of the logs.
+              return subprocess.check_output(["git", "-C", root, *args], input=data, stderr=subprocess.PIPE)
+
+          out = Path("evidence")
+          out.mkdir()
+          for leg in legs[1:]:
+              git("before", "worktree", "add", "--detach", f"../{leg}", base)
+          for leg in legs:
+              root = Path(leg)
+              if git(root, "rev-parse", "HEAD").decode().strip() != base or git(root, "status", "--porcelain"):
+                  raise SystemExit("Wrong or dirty source")
+              trees = []
+              for key, tree in plans[leg]:
+                  data = patches[key]
+                  stats = git(root, "apply", "--numstat", "-z", data=data)
+                  if sorted(row.split(b"\t", 2)[2].decode() for row in stats.split(b"\0") if row) != sorted(paths[key]):
+                      raise SystemExit("Unexpected input paths")
+                  git(root, "apply", "--check", "--index", data=data)
+                  git(root, "apply", "--index", data=data)
+                  if git(root, "write-tree").decode().strip() != tree:
+                      raise SystemExit("Unexpected source tree")
+                  trees.append({"applied": key, "tree": tree})
+              changed = sorted(git(root, "diff", "--cached", "--name-only", "HEAD").decode().splitlines())
+              hashes = {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in changed}
+              manifest = "".join(f"{hashes[p]}  {p}\n" for p in changed).encode()
+              if hashlib.sha256(manifest).hexdigest() != manifests[leg]:
+                  raise SystemExit("Unrecognized leg manifest")
+              folder = out / leg
+              folder.mkdir()
+              (folder / "source.sha256").write_bytes(manifest)
+              (folder / "selectors.txt").write_text("".join(f"-only-testing:PrintFarmerTests/{s}\n" for s in selectors[leg]))
+              (folder / "budget.txt").write_text(f"{budgets[leg]}\n")
+              (folder / "expected-exit.txt").write_text(f"{exits[leg]}\n")
+              (folder / "source.json").write_text(json.dumps({
+                  "checkout": base, "family": family, "device": env["DEVICE_TYPE_NAME"], "leg": leg,
+                  "steps": trees, "pinsBytesSha256": pins, "filesSha256": hashes,
+                  "repository": env["GITHUB_REPOSITORY"], "ref": env["GITHUB_REF"],
+                  "workflowSha": env["GITHUB_WORKFLOW_SHA"], "runId": env["GITHUB_RUN_ID"],
+                  "attempt": env["GITHUB_RUN_ATTEMPT"],
+              }, indent=2) + "\n")
+          (out / "legs.txt").write_text("".join(f"{leg}\n" for leg in legs))
+
+          packages = [
+              ("evgenyneu/keychain-swift.git", "24.0.0", "5e1b02b6a9dac2a759a1d5dbc175c86bd192a608"),
+              ("pointfreeco/swift-custom-dump", "1.7.3", "4fb9e7cbb4b8f5a7354005db39447f570d6b3e19"),
+              ("pointfreeco/swift-issue-reporting", "2.1.2", "b23bb4493c439d3e05152bc167014235ba3d47fc"),
+              ("pointfreeco/swift-snapshot-testing.git", "1.19.7", "1488390b0735e726564b948bf08b384398bdab5c"),
+              ("swiftlang/swift-syntax", "604.0.0", "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf"),
+          ]
+          packages = [{"identity": Path(repo).stem, "kind": "remoteSourceControl",
+                       "location": "https://github.com/" + repo, "state": {"revision": revision, "version": version}}
+                      for repo, version, revision in packages]
+          lock = json.dumps({"version": 2, "pins": packages}, indent=2)
+          (out / "Package.resolved").write_text(lock)
+          for leg in legs:
+              path = Path(leg) / "mobile/PrintFarmer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+              path.parent.mkdir(parents=True, exist_ok=True)
+              with path.open("x") as f:
+                  f.write(lock)
+
+      - name: Select Xcode 27.2 and create a fresh iOS 27.2 simulator
+        timeout-minutes: 6
         run: |
           set -euo pipefail
-          sw_vers | tee build/ui-coverage/host.txt
-          if [ ! -d /Applications/Xcode_26.6.app ]; then
-            echo "::error::Pinned Xcode 26.6 is unavailable on this hosted macos-26 image."
-            python3 scripts/report-ui-coverage.py \
-              --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-              --blocked-reason "Hosted macos-26 image lacks /Applications/Xcode_26.6.app; native execution blocked." \
-              --output build/ui-coverage/report.json
-            exit 1
-          fi
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
-          xcodebuild -version | tee build/ui-coverage/xcode.txt
-          test "$(head -n 1 build/ui-coverage/xcode.txt)" = "Xcode 26.6"
-          test "$(sed -n '2s/^Build version //p' build/ui-coverage/xcode.txt)" = "17F113"
-      - name: Prepare approved simulator
-        id: simulator
-        timeout-minutes: 30
+          trap 'echo "$?" > evidence/setup.exit' EXIT
+          exec > evidence/setup.log 2>&1
+          sw_vers | tee evidence/host.txt
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 27
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version | tee evidence/xcode.txt
+          test "$(head -n 1 evidence/xcode.txt)" = "Xcode 27.2"
+          test "$(sed -n '2p' evidence/xcode.txt)" = "Build version 27B52"
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
+          xcrun simctl list runtimes -j > evidence/runtimes.json
+          jq -e --arg id "$runtime" \
+            '[.runtimes[] | select(.identifier == $id)] | length == 1 and (.[0] | .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            evidence/runtimes.json
+          xcrun simctl list devicetypes -j > evidence/devicetypes.json
+          type="$(jq -er --arg name "$DEVICE_TYPE_NAME" --arg family "$DEVICE_FAMILY" \
+            '[.devicetypes[] | select(.name == $name)] | if length == 1 and .[0].productFamily == $family then .[0].identifier else error("device type") end' \
+            evidence/devicetypes.json)"
+          jq -e --arg id "$runtime" --arg type "$type" \
+            '.runtimes[] | select(.identifier == $id) | any(.supportedDeviceTypes[]; .identifier == $type)' \
+            evidence/runtimes.json
+          { profile="$(jq -er --arg type "$type" '.devicetypes[] | select(.identifier == $type) | .bundlePath' evidence/devicetypes.json)/Contents/Resources/profile.plist" \
+            && plutil -convert json -o evidence/device-profile.json "$profile"; } || echo "device profile unavailable"
+          created="$(xcrun simctl create "V04V05 $DEVICE_TYPE_NAME" "$type" "$runtime")"
+          xcrun simctl list devices available -j > evidence/devices.json
+          jq -e --arg id "$runtime" --arg udid "$created" --arg type "$type" \
+            '[.devices[$id][] | select(.udid == $udid)] | length == 1 and (.[0] | .deviceTypeIdentifier == $type and .isAvailable and .state == "Shutdown")' \
+            evidence/devices.json
+          printf '%s\n' "$created" > evidence/udid.txt
+          printf '%s\n' "$type" > evidence/devicetype.txt
+          echo "SIMULATOR_UDID=$created" >> "$GITHUB_ENV"
+
+      - name: Build every leg separately and check its package graph before launch
+        timeout-minutes: 75
+        shell: python3 {0}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          out = Path("evidence").resolve()
+          expected = {pin["identity"]: pin["state"]["revision"]
+                      for pin in json.loads((out / "Package.resolved").read_bytes())["pins"]}
+          for leg in (out / "legs.txt").read_text().split():
+              folder = out / leg
+              mobile = Path(leg) / "mobile"
+              with (folder / "build.log").open("wb") as log:
+                  result = subprocess.run([
+                      "xcodebuild", "-project", "PrintFarmer.xcodeproj", "-scheme", "PrintFarmer",
+                      "-testPlan", "PrintFarmer", "-configuration", "Debug", "-destination",
+                      "platform=iOS Simulator,id=" + os.environ["SIMULATOR_UDID"], "-destination-timeout", "90",
+                      "-onlyUsePackageVersionsFromResolvedFile", "-derivedDataPath", "build",
+                      "-clonedSourcePackagesDirPath", "build/SourcePackages",
+                      "CODE_SIGN_IDENTITY=-", "CODE_SIGNING_REQUIRED=NO", "-resultBundlePath",
+                      folder / "Build.xcresult", "build-for-testing",
+                  ], cwd=mobile, stdout=log, stderr=subprocess.STDOUT)
+              (folder / "build.exit").write_text(str(result.returncode) + "\n")
+              result.check_returncode()
+              actual = {
+                  path.name: subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+                  for path in (mobile / "build/SourcePackages/checkouts").iterdir() if path.is_dir()
+              }
+              (folder / "package-revisions.json").write_text(json.dumps(actual, indent=2) + "\n")
+              if actual != expected:
+                  raise SystemExit("Unexpected Swift package graph")
+
+      - name: Boot once and wait without another boot request
+        timeout-minutes: 15
         run: |
           set -euo pipefail
-          exec > >(tee build/ui-coverage/simulator-preparation.log) 2>&1
-          runtime=com.apple.CoreSimulator.SimRuntime.iOS-26-5
-          if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" \
-            '.runtimes[] | select(.identifier == $id and .buildversion == "23F77" and .isAvailable)' >/dev/null; then
-            sudo xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64
-          fi
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devicetypes -j > build/ui-coverage/device-types.json
-          selected="$(python3 scripts/select-ui-coverage-device.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" < build/ui-coverage/device-types.json)"
-          device="$(printf '%s\n' "$selected" | jq -er '.identifier')"
-          name="$(printf '%s\n' "$selected" | jq -er '.name')"
-          created_udid="$(xcrun simctl create "$name" "$device" "$runtime")"
-          export IOS_SIMULATOR_DEVICE_PREFERENCE="$name"
-          # The resolver still enforces the approved runtime, but the UUID returned
-          # by create is authoritative: a preinstalled device can share the name.
-          ../scripts/ci/resolve-ios-simulator.sh --udid > /dev/null
-          printf '%s\n' "$created_udid" > build/ui-coverage/simulator-udid.txt
-          echo "SIMULATOR_UDID=$created_udid" >> "$GITHUB_ENV"
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devices available -j > build/ui-coverage/devices.json
-          jq -e --arg id "$runtime" --arg udid "$created_udid" \
-            '.devices[$id] // [] | any(.udid == $udid and .isAvailable)' \
-            build/ui-coverage/devices.json > /dev/null
-      - name: Boot isolated hosted simulator and stabilize system chrome
-        run: |
-          ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
+          trap 'echo "$?" > evidence/boot.exit' EXIT
+          exec > evidence/boot.log 2>&1
+          test "$SIMULATOR_UDID" = "$(cat evidence/udid.txt)"
+          xcrun simctl boot "$SIMULATOR_UDID"
+          xcrun simctl bootstatus "$SIMULATOR_UDID"
           xcrun simctl status_bar "$SIMULATOR_UDID" override \
             --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --batteryState charged --batteryLevel 100
-      - name: Build test targets
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
-            build-for-testing 2>&1 | tee build/ui-coverage/build.log
-      - name: Capture isolated native candidates and audit accessibility
+
+      - name: Run each leg once on the same device and retain expected baseline failures
         id: capture
-        timeout-minutes: 46
+        timeout-minutes: 58
         run: |
-          set -o pipefail
-          python3 scripts/run-tests.py --invocation-timeout 2700 -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests \
-            -only-testing:PrintFarmerTests/UITestBootstrapTests \
-            -resultBundlePath build/ui-coverage/Candidates.xcresult \
-            2>&1 | tee build/ui-coverage/test.log
-      - name: Capture isolated root states and audit accessibility
-        id: capture_root
-        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
-        timeout-minutes: 25
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogRootVisualAccessibilityUITests \
-            -resultBundlePath build/ui-coverage/RootCandidates.xcresult \
-            2>&1 | tee build/ui-coverage/root-test.log
-      - name: Export native receipts and images
+          set -euo pipefail
+          status=0
+          legs=()
+          while IFS= read -r leg; do legs+=("$leg"); done < evidence/legs.txt
+          host=com.olyforge3d.printfarmer.ios
+          first=1
+          for leg in "${legs[@]}"; do
+            out="$GITHUB_WORKSPACE/evidence/$leg"
+            selectors=()
+            while IFS= read -r selector; do selectors+=("$selector"); done < "$out/selectors.txt"
+            budget="$(cat "$out/budget.txt")"
+            expected="$(cat "$out/expected-exit.txt")"
+            cd "$GITHUB_WORKSPACE/$leg/mobile"
+            # Each leg starts without the previous leg's app container or keychain items. A leg that
+            # cannot be isolated still runs so its evidence is kept, but its receipt is rejected.
+            isolated=0
+            {
+              echo "leg=$leg first=$first"
+              /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" \
+                build/Build/Products/Debug-iphonesimulator/PrintFarmer.app/Info.plist | grep -qx "$host" || isolated=1
+              if [[ "$first" != 1 ]]; then
+                if xcrun simctl get_app_container "$SIMULATOR_UDID" "$host" app >/dev/null 2>&1; then
+                  xcrun simctl uninstall "$SIMULATOR_UDID" "$host" || isolated=1
+                fi
+                xcrun simctl keychain "$SIMULATOR_UDID" reset || isolated=1
+              fi
+              if xcrun simctl get_app_container "$SIMULATOR_UDID" "$host" app >/dev/null 2>&1; then isolated=1; fi
+              echo "isolation=$isolated"
+            } > "$out/isolation.log" 2>&1
+            echo "$isolated" > "$out/isolation.exit"
+            first=0
+            if [[ "$isolated" != 0 ]]; then
+              echo "$leg: host app or keychain could not be isolated"
+              status=1
+            fi
+            code=0
+            python3 scripts/run-tests.py --invocation-timeout "$budget" -- test-without-building \
+              -project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan PrintFarmer \
+              -testLanguage en -testRegion US -configuration Debug \
+              -onlyUsePackageVersionsFromResolvedFile \
+              -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -destination-timeout 90 \
+              -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+              -parallel-testing-enabled NO -disable-concurrent-destination-testing \
+              -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 \
+              CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO "${selectors[@]}" \
+              -resultBundlePath "$out/Run.xcresult" > "$out/test.log" 2>&1 || code=$?
+            echo "$code" > "$out/test.exit"
+            echo "$leg observed native exit: $code (expected $expected)"
+            if [[ "$code" != "$expected" ]]; then status=1; fi
+          done
+          xcrun simctl list devices -j > "$GITHUB_WORKSPACE/evidence/devices-after-run.json" || status=1
+          exit "$status"
+
+      - name: Export available attachments independently of assertion failures
         id: export
         if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        timeout-minutes: 6
         run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/Candidates.xcresult \
-            --output-path build/ui-coverage/attachments
-      - name: Export root-state native receipts and images
-        id: export_root
-        if: ${{ !cancelled() && (steps.capture_root.outcome == 'success' || steps.capture_root.outcome == 'failure') }}
+          set -euo pipefail
+          failed=0
+          for leg in before after; do
+            out="evidence/$leg"
+            code=0
+            xcrun xcresulttool export attachments --path "$out/Run.xcresult" \
+              --output-path "$out/attachments" > "$out/export.log" 2>&1 || code=$?
+            echo "$code" > "$out/export.exit"
+            if [[ "$code" != 0 ]]; then failed=1; fi
+          done
+          exit "$failed"
+
+      - name: Require exact first-attempt receipts for every leg
+        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        timeout-minutes: 2
+        shell: python3 {0}
         run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/RootCandidates.xcresult \
-            --output-path build/ui-coverage/root-attachments
-      - name: Report temporary candidates and accessibility findings
-        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export_root.outcome == 'success') }}
-        env:
-          OPERATOR_EXPORT: ${{ steps.export.outcome }}
-          ROOT_EXPORT: ${{ steps.export_root.outcome }}
+          from collections import Counter
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import runpy
+          import sys
+          import traceback
+
+          out = Path("evidence")
+
+          def keep(kind, value, tb):
+              (out / "receipts-traceback.txt").write_text("".join(traceback.format_exception(kind, value, tb)))
+              sys.__excepthook__(kind, value, tb)
+
+          sys.excepthook = keep
+          plan = json.loads(os.environ["LEG_SELECTORS"])
+          spool = Path("after/mobile/PrintFarmerTests/ViewModels/SpoolInventoryViewModelTests.swift").read_text()
+          spool = [f"SpoolInventoryViewModelTests/{name}" for name in re.findall(r"^\s*func (test\w+)\(\)", spool, re.M)]
+          expected = {
+              "before": (65, plan["before"], {"JobDetailViewModelTests.swift", "PrinterDetailPanelsTests.swift"}),
+              "after": (0, plan["before"] + plan["after_extra"][:-1] + spool, set()),
+              "red": (65, plan["red"], {"SpoolInventoryViewModelTests.swift"}),
+          }
+          if (len(spool) != 66 or len(set(expected["after"][1])) != 79 or plan["after_extra"][-1] != "SpoolInventoryViewModelTests"
+                  or not set(plan["red"]) <= set(spool)):
+              raise SystemExit("Unexpected after-leg test inventory")
+          interrupt = re.compile(r"XCTUnwrap failed|caught error|threw error|exceeded execution time allowance|crashed", re.I)
+          scan = "PrinterDetailPanelsTests/testSpoolLinkWaitsForGlobalScanDismissalBeforeRevealingInventory()"
+          passing = "JobDetailViewModelTests/testPostControlAndReturnReadsRestoreAbortOnlyFromLatestRead()"
+          revealed = r"XCTUnwrap failed: .* - Revealed spool 2 is highlighted"
+
+
+          def scan_issues(leg):
+              # Exact baseline Scan issues, located in this leg's own source (fixtures shift line numbers).
+              lines = Path(leg, "mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift").read_text().splitlines()
+
+              def one(hits):
+                  if len(hits) != 1:
+                      raise ValueError(f"{len(hits)} Scan anchors")
+                  return hits[0]
+
+              start = one([n for n, line in enumerate(lines)
+                           if "func testSpoolLinkWaitsForGlobalScanDismissalBeforeRevealingInventory()" in line])
+              end = next(n for n in range(start + 1, len(lines)) if re.match(r"    (private )?func ", lines[n]))
+
+              def at(test):
+                  return one([n + 1 for n in range(start, end) if test(lines[n].strip())])
+
+              at(lambda line: line.startswith('try await waitForHost("Revealed spool 2 is highlighted"'))
+              unwrap = one([n + 1 for n, line in enumerate(lines)
+                            if line.strip() == "_ = try XCTUnwrap(condition() ? true : nil, message)"])
+              return [
+                  (at(lambda line: '"The link must not switch tabs behind the scanner"' in line),
+                   r'XCTAssertEqual failed: \("filament"\) is not equal to \("farm"\) - The link must not switch tabs behind the scanner'),
+                  (at(lambda line: line == "XCTAssertTrue(router.hasDeferredRoute)"), r"XCTAssertTrue failed"),
+                  (at(lambda line: '"No inventory read may run behind the scanner"' in line),
+                   r'XCTAssertEqual failed: \("1"\) is not equal to \("0"\) - No inventory read may run behind the scanner'),
+                  (unwrap, revealed),
+              ]
+
+
+          errors = []
+          receipts = {}
+          for leg in (out / "legs.txt").read_text().split():
+              folder = out / leg
+              code, names, files = expected[leg]
+              ids = sorted(f"{name}()" for name in names)
+              problems = []
+              observed = None
+              try:
+                  if (folder / "isolation.exit").read_text().strip() != "0":
+                      problems.append("leg not isolated from the previous leg")
+                  observed = int((folder / "test.exit").read_text())
+                  selectors = (folder / "selectors.txt").read_text().splitlines()
+                  wanted = plan["before"] + plan["after_extra"] if leg == "after" else names
+                  if selectors != [f"-only-testing:PrintFarmerTests/{s}" for s in wanted]:
+                      problems.append("wrong selection")
+                  events = runpy.run_path(f"{leg}/mobile/scripts/run-tests.py")["TestEvents"]()
+                  stream = folder / "Run.events.jsonl"
+                  with stream.open() as f:
+                      events.read(f, 0)
+                  timing = json.loads((folder / "Run.timing.json").read_text())
+                  tests = [{**t, "attempt": 1} for t in events.tests]
+                  attempt, = timing["attempt_results"]
+                  if (observed != code or timing["exit_code"] != code
+                          or timing["xcodebuild_exit_codes"] != [code] or timing["termination_reason"] is not None
+                          or timing["stream_error"] is not None or timing["max_attempts_per_test"] != 1
+                          or attempt["attempt"] != 1 or attempt["exit_code"] != code
+                          or attempt["xcodebuild_exit_code"] != code or attempt["termination_reason"] is not None
+                          or attempt["stream_error"] is not None or attempt["tests"] != events.tests
+                          or timing["invocation_budget_seconds"] != int((folder / "budget.txt").read_text())
+                          or timing["retry_selectors"] or timing["flaky_tests"] or timing["repetition_errors"]
+                          or events.partial_line or events.active or events.unclassified_issues
+                          or (events.invocation_started, events.invocation_finished,
+                              events.action_started, events.action_finished) != (1, 1, 1, 1)
+                          or timing["tests"] != tests):
+                      problems.append("unexpected exit, stream or timing")
+                  statuses = {t["identifier"]: t["status"] for t in tests}
+                  if len(statuses) != len(tests) or sorted(statuses) != ids:
+                      problems.append("unexpected test inventory")
+                  failed = sorted(t for t, s in statuses.items() if s in ("Failure", "Failed"))
+                  if any(s not in ("Success", "Failure", "Failed") for s in statuses.values()):
+                      problems.append("skipped or unknown test status")
+                  if sorted(timing["failed_tests"]) != failed or sorted(Counter(events.failure_issues)) != failed:
+                      problems.append("failures not attributed to their tests")
+                  if (bool(failed) != bool(code) or (leg == "red" and failed != ids)
+                          or (leg == "before" and failed != sorted(set(ids) - {passing}))):
+                      problems.append("unexpected pass/fail set")
+                  issues = []
+                  for line in stream.read_text().splitlines():
+                      event = json.loads(line)
+                      if event["name"]["_value"] != "issueEmitted":
+                          continue
+                      issue = event["structuredPayload"]["issue"]
+                      url = issue["documentLocationInCreatingWorkspace"]["url"]["_value"]
+                      location = re.search(r"/(\w+\.swift)#.*\bStartingLineNumber=(\d+)\b", url)
+                      issues.append({
+                          "test": "/".join(issue["testCaseName"]["_value"].rsplit(".", 2)[-2:]),
+                          "file": location[1] if location else None,
+                          "line": int(location[2]) + 1 if location else None,
+                          "issueType": issue["issueType"]["_value"], "message": issue["message"]["_value"],
+                      })
+                  expected_scan = scan_issues(leg) if leg == "before" else []
+                  if len(issues) != len(events.failure_issues) or any(
+                          i["file"] not in files or i["test"] not in failed for i in issues):
+                      problems.append("misattributed issue")
+                  if any(interrupt.search(i["message"]) and not (
+                          leg == "before" and i["test"] == scan and i["file"] == "PrinterDetailPanelsTests.swift"
+                          and i["line"] == expected_scan[-1][0] and re.fullmatch(revealed, i["message"]))
+                         for i in issues):
+                      problems.append("interrupting issue")
+                  if leg == "before":
+                      actual = sorted((i["line"], i["message"]) for i in issues if i["test"] == scan)
+                      if (len(actual) != len(expected_scan)
+                              or any(i["test"] == scan and i["file"] != "PrinterDetailPanelsTests.swift" for i in issues)
+                              or any(line != want or not re.fullmatch(pattern, message)
+                                     for (line, message), (want, pattern) in zip(actual, sorted(expected_scan)))):
+                          problems.append(f"baseline Scan issues are not exactly {[l for l, _ in expected_scan]}")
+                  if leg == "red" and {i["test"] for i in issues
+                                       if "Nothing loads behind the retried scanner" in i["message"]} != set(ids):
+                      problems.append("red probes did not fail on the retried-scanner read")
+                  receipts[leg] = {"observedExit": observed, "expectedExit": code, "tests": statuses,
+                                   "failed": failed, "issues": issues,
+                                   "reportedSeconds": {t["identifier"]: t.get("reported_seconds") for t in tests}}
+                  (folder / "receipt.json").write_text(json.dumps(receipts[leg], indent=2) + "\n")
+              except Exception as error:
+                  (folder / "receipt-traceback.txt").write_text(traceback.format_exc())
+                  problems.append(f"unreadable receipt ({type(error).__name__}; observed exit {observed})")
+              errors += [f"{leg}: {p}" for p in problems]
+          if {"before", "after"} <= receipts.keys():
+              receipts["transitions"] = {t: [receipts["before"]["tests"].get(t), receipts["after"]["tests"].get(t)]
+                                         for t in sorted(receipts["before"]["tests"])}
+          (out / "receipts.json").write_text(json.dumps({"errors": errors, **receipts}, indent=2) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"### {os.environ['DEVICE_TYPE_NAME']} receipts\n\n")
+              for leg in ("before", "after", "red"):
+                  if leg in receipts:
+                      r = receipts[leg]
+                      summary.write(f"- {leg}: observed exit {r['observedExit']} (expected {r['expectedExit']}), "
+                                    f"{len(r['tests'])} tests, {len(r['failed'])} failed, {len(r['issues'])} issues\n")
+              for test, (before, after) in receipts.get("transitions", {}).items():
+                  summary.write(f"- `{test}`: {before} -> {after}\n")
+              summary.writelines(f"- ERROR {e}\n" for e in errors)
+          if errors:
+              raise SystemExit("; ".join(errors))
+          print("All first-attempt receipts verified")
+
+      - name: Require the exact attributed captures and runtime geometry for both legs
+        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export.outcome == 'failure') }}
+        timeout-minutes: 3
+        shell: python3 {0}
         run: |
-          attachments=()
-          if [ "$OPERATOR_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/attachments)
-          fi
-          if [ "$ROOT_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/root-attachments)
-          fi
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" "${attachments[@]}" \
-            --metadata-directory build/ui-coverage \
-            --output build/ui-coverage/report.json
-          echo "::warning::This is partial candidate evidence, not full 37-row coverage. Screenshots are temporary artifacts, not visual-regression baselines."
-      - name: Preserve specific native setup blockers
-        if: ${{ failure() && steps.capture.outcome == 'skipped' }}
-        env:
-          BLOCKER: ${{ steps.xcode.outcome == 'failure' && 'Pinned host/Xcode verification failed; inspect host.txt and Xcode step logs.' || steps.simulator.outcome == 'failure' && 'Approved simulator preparation failed; inspect simulator-preparation.log.' || 'Native boot or test-target build failed before capture; inspect build and boot logs.' }}
-        run: |
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" --blocked-reason "$BLOCKER" \
-            --output build/ui-coverage/report.json
-      - name: Retain evidence and blockers
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import sqlite3
+          import traceback
+          import zlib
+
+          out = Path("evidence")
+          family = os.environ["DEVICE_FAMILY"]
+          device = os.environ["DEVICE_TYPE_NAME"]
+          errors = []
+          report = {"family": family, "device": device, "errors": errors}
+          panel = "PrinterDetailPanelsTests/"
+          returning = "testReturningJobDisablesVisibleControlsUntilRefreshCompletes"
+          refresh = "testAcceptedJobControlShowsFailedRefreshAlongsideRetainedJob"
+          scan = "testSpoolLinkWaitsForGlobalScanDismissalBeforeRevealingInventory"
+          expected = {f"Job-return-{s}-{state}": returning
+                      for s in ("Printing", "Paused", "Starting", "Queued", "Assigned")
+                      for state in ("loading", "loaded", "cancelled")}
+          expected |= {f"Job-return-{s}-{state}": returning for s in ("Printing", "Paused")
+                       for state in ("pending", "overlap-failed", "recovered", "control-failed",
+                                     "control-recovered", "return-supersedes")}
+          expected |= {name: refresh for name in ("Job-refresh-failed", "Job-read-error-with-feedback",
+                                                   "Job-read-error-late-rejection")}
+          expected |= {"Scan-spool-link-waiting": scan, "Scan-spool-link-revealed": scan}
+          # Expected runtime values; every observed value below comes from the test process itself.
+          scale = {"iPhone": 3.0, "iPad": 2.0}[family]
+          idiom = {"iPhone": 0, "iPad": 1}[family]
+          keys = {"capture", "test", "png", "image", "renderer", "window", "scene", "screen", "device", "rows"}
+          pixels = {"iPhone": [1179, 2556], "iPad": [2064, 2752]}[family]
+          window = {"iPhone": [393.0, 852.0], "iPad": [1032.0, 1376.0]}[family]
+
+
+          def field(record, *path):
+              for key in path:
+                  if not isinstance(record, dict) or key not in record or record[key] is None:
+                      raise LookupError("missing runtime value " + ".".join(path))
+                  record = record[key]
+              return record
+
+
+          def png_size(data):
+              if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+                  raise ValueError("not a PNG")
+              return [int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")]
+
+
+          def png_rows(data, last):
+              # Unfilter rows 0..last of a non-interlaced 8/16-bit RGB(A) PNG with the standard library only.
+              pos, idat, head = 8, [], b""
+              while pos < len(data):
+                  size = int.from_bytes(data[pos:pos + 4], "big")
+                  kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + size]
+                  head = body if kind == b"IHDR" else head
+                  if kind == b"IDAT":
+                      idat.append(body)
+                  pos += 12 + size
+              height, depth, color, interlace = int.from_bytes(head[4:8], "big"), head[8], head[9], head[12]
+              if depth not in (8, 16) or color not in (2, 6) or interlace or not 0 <= last < height:
+                  raise ValueError(f"unsupported PNG depth={depth} color={color} interlace={interlace} last={last}")
+              bpp = (4 if color == 6 else 3) * depth // 8
+              stride = int.from_bytes(head[0:4], "big") * bpp
+              raw = zlib.decompressobj().decompress(b"".join(idat), (last + 1) * (stride + 1))
+              if len(raw) < (last + 1) * (stride + 1):
+                  raise ValueError("truncated PNG")
+              rows, prev = [], bytearray(stride)
+              for y in range(last + 1):
+                  kind, cur = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+                  for i in range(stride) if kind else ():
+                      a = cur[i - bpp] if i >= bpp else 0
+                      b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+                      if kind == 1:
+                          cur[i] = (cur[i] + a) & 255
+                      elif kind == 2:
+                          cur[i] = (cur[i] + b) & 255
+                      elif kind == 3:
+                          cur[i] = (cur[i] + (a + b) // 2) & 255
+                      elif kind == 4:
+                          p = a + b - c
+                          pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                          cur[i] = (cur[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+                      else:
+                          raise ValueError(f"bad PNG filter {kind}")
+                  rows.append(cur)
+                  prev = cur
+              return rows, bpp, depth // 8
+
+
+          def tint(data, g):
+              # PETG minus PLA in the exported PNG, 8 pt inside each list edge, at each row's visible midY.
+              rows = field(g, "rows")
+              lx, ly, lw, lh = field(rows, "list")
+              mids = {}
+              for spool in ("eSUN PETG", "Prusament PLA"):
+                  x, y, w, h = field(rows, spool)
+                  top, bottom = max(y, ly), min(y + h, ly + lh)
+                  if bottom - top < 8:
+                      raise ValueError(f"{spool} row is not visible in the list")
+                  mids[spool] = (top + bottom) / 2
+              points = [(round(x * scale), round(mids[s] * scale)) for x in (lx + 8, lx + lw - 8)
+                        for s in ("eSUN PETG", "Prusament PLA")]
+              width, height = png_size(data)
+              if any(not (1 <= px < width - 1 and 1 <= py < height - 1) for px, py in points):
+                  raise ValueError("tint sample outside the PNG")
+              pixels, bpp, size = png_rows(data, max(py for _, py in points) + 1)
+
+              def rgb(px, py):
+                  return [sum(int.from_bytes(pixels[yy][xx * bpp + c * size:xx * bpp + (c + 1) * size], "big")
+                              for yy in (py - 1, py, py + 1) for xx in (px - 1, px, px + 1)) / 9 / (257 if size == 2 else 1)
+                          for c in range(3)]
+
+              samples = [rgb(px, py) for px, py in points]
+              deltas = [[round(t - p, 1) for t, p in zip(samples[i], samples[i + 1])] for i in (0, 2)]
+              return {"points": points, "rgb": [[round(v, 1) for v in s] for s in samples], "deltas": deltas,
+                      "tinted": all(d[0] <= -15 and d[1] - d[0] >= 12 for d in deltas),
+                      "clear": all(abs(v) <= 3 for d in deltas for v in d)}
+
+
+          def identity(leg):
+              # Every leg's own result stream names its single run destination and test plan configuration.
+              target = ("arm64", udid, device, model, "27.2 (24B8117)", "com.apple.platform.iphonesimulator")
+              starts, groups, text = [], [], (out / leg / "Run.events.jsonl").read_text()
+              for line in text.splitlines():
+                  event = json.loads(line)
+                  head = event.get("structuredPayload", {}).get("head", {})
+                  if event["name"]["_value"] == "actionStarted":
+                      run = head["runDestination"]
+                      record = run["targetDeviceRecord"]
+                      starts.append((run["targetArchitecture"]["_value"], record["identifier"]["_value"],
+                                     record["modelName"]["_value"], record["modelCode"]["_value"],
+                                     record["operatingSystemVersionWithBuildNumber"]["_value"],
+                                     record["platformRecord"]["identifier"]["_value"]))
+                  if (event["name"]["_value"] == "logSectionCreated" and head.get("domainType", {}).get("_value")
+                          == "Xcode.IDEActivityLogDomainType.TestLogConfigurationGroup"):
+                      groups.append((head["title"]["_value"], head.get("subtitle", {}).get("_value")))
+              record = {"stream": {"destinations": starts, "configurations": groups,
+                                   "deviceRecords": text.count('"targetDeviceRecord"')}}
+              if (starts != [target] or record["stream"]["deviceRecords"] != 1
+                      or groups != [("Testing Default", "Test plan PrintFarmer")]):
+                  raise ValueError(f"result stream destination or configuration differs: {record}")
+              if leg not in ("before", "after"):
+                  return record
+              # Exporting attachments materialises the bundle database; it must agree with the stream.
+              path = (out / leg / "Run.xcresult/database.sqlite3").resolve()
+              db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+              try:
+                  dest = db.execute("SELECT r.rowid, r.architecture, d.identifier, d.modelName, d.modelCode, "
+                                    "d.operatingSystemVersionWithBuildNumber, p.identifier FROM RunDestinations r "
+                                    "JOIN Devices d ON r.device_fk = d.rowid JOIN Platforms p ON d.platform_fk = p.rowid").fetchall()
+                  sims = db.execute("SELECT d.identifier FROM Devices d JOIN Platforms p ON d.platform_fk = p.rowid "
+                                    "WHERE p.identifier != 'com.apple.platform.macosx'").fetchall()
+                  confs = db.execute("SELECT rowid, name FROM TestPlanConfigurations").fetchall()
+                  used = db.execute("SELECT DISTINCT destination_fk, configuration_fk "
+                                    "FROM TestCaseResultsByDestinationAndConfiguration").fetchall()
+                  # Aggregate rows leave either key NULL; only the concrete destination/configuration rows count.
+                  concrete = db.execute("SELECT COUNT(*), COUNT(DISTINCT testCase_fk) FROM "
+                                        "TestCaseResultsByDestinationAndConfiguration WHERE destination_fk = ? AND "
+                                        "configuration_fk = ?", (dest[0][0], confs[0][0])).fetchone() if dest and confs else None
+              finally:
+                  db.close()
+              tests = {"before": 7, "after": 79}[leg]
+              record["xcresult"] = {"destinations": dest, "simulators": sims, "configurations": confs, "results": used,
+                                    "concreteResults": concrete}
+              if (len(dest) != 1 or dest[0][1:] != target or sims != [(udid,)] or len(confs) != 1 or confs[0][1] != "Default"
+                      or any(d not in (None, dest[0][0]) or c not in (None, confs[0][0]) for d, c in used)
+                      or concrete != (tests, tests)):
+                  raise ValueError(f"XCResult device or configuration differs: {record['xcresult']}")
+              return record
+
+
+          def check(leg, name, method, image, g):
+              problems = []
+              if set(g) != keys:
+                  problems.append(f"runtime record fields {sorted(set(g) ^ keys)} differ")
+              data = image.read_bytes()
+              seen = png_size(data)
+              digest = hashlib.sha256(data).hexdigest()
+              test = re.fullmatch(r"-\[(?:\w+\.)?PrinterDetailPanelsTests (\w+)\]", field(g, "test"))
+              if field(g, "capture") != name or not test or test[1] != method:
+                  problems.append("geometry names another capture or test")
+              if field(g, "png", "sha256") != digest or field(g, "png", "bytes") != len(data):
+                  problems.append("geometry describes other PNG bytes")
+              if field(g, "image", "pixels") != seen or seen != pixels:
+                  problems.append(f"PNG {seen[0]}x{seen[1]} differs from runtime or expected {pixels}")
+              scales = {"image": field(g, "image", "scale"), "renderer": field(g, "renderer", "scale"),
+                        "window": field(g, "window", "displayScale"), "scene": field(g, "scene", "displayScale"),
+                        "screen": field(g, "screen", "scale")}
+              if any(v != scale for v in scales.values()):
+                  problems.append(f"runtime scales {scales} are not {scale}")
+              points = field(g, "image", "points")
+              if points != window or field(g, "window", "bounds")[2:] != window:
+                  problems.append(f"window {points} is not {window} points")
+              if [round(p * scale) for p in points] != seen:
+                  problems.append("points times runtime scale differ from PNG pixels")
+              scene, screen = field(g, "scene", "bounds"), field(g, "screen", "bounds")
+              frame = field(g, "window", "frame")
+              if scene[2:] != screen[2:] or field(g, "scene", "orientation") != 1:
+                  problems.append("scene is not the full portrait screen")
+              if family == "iPad" and (frame != scene or scene[2:] != window):
+                  problems.append("iPad window is not the full foreground scene")
+              if not (scene[0] <= frame[0] and scene[1] <= frame[1] and frame[0] + frame[2] <= scene[0] + scene[2]
+                      and frame[1] + frame[3] <= scene[1] + scene[3]):
+                  problems.append("window extends outside the scene")
+              if field(g, "device", "idiom") != idiom or field(g, "window", "idiom") != idiom:
+                  problems.append("unexpected app idiom")
+              if field(g, "window", "style") != 1:
+                  problems.append("window is not Light")
+              # UIDevice documents no per-idiom systemName literal; record it and require one value for every capture.
+              system = field(g, "device", "systemName")
+              if not isinstance(system, str) or not system.strip() or field(g, "device", "systemVersion") != "27.2":
+                  problems.append("unexpected system name or version")
+              shared = {k: v for k, v in g.items() if k not in ("capture", "test", "png", "rows")}
+              return problems, digest, seen, shared
+
+
+          try:
+              udid = (out / "udid.txt").read_text().strip()
+              kind = (out / "devicetype.txt").read_text().strip()
+              model, = [t["modelIdentifier"] for t in json.loads((out / "devicetypes.json").read_text())["devicetypes"]
+                        if t["identifier"] == kind]
+              report |= {"udid": udid, "deviceType": kind, "modelIdentifier": model,
+                         "expected": {"scale": scale, "idiom": idiom, "pixels": pixels, "windowPoints": window}}
+              if len(expected) != 32:
+                  raise SystemExit("Unexpected capture inventory")
+              booted = [(runtime, d["udid"], d["deviceTypeIdentifier"])
+                        for runtime, devices in json.loads((out / "devices-after-run.json").read_text())["devices"].items()
+                        for d in devices if d["state"] == "Booted"]
+              report["booted"] = booted
+              if booted != [("com.apple.CoreSimulator.SimRuntime.iOS-27-2", udid, kind)]:
+                  errors.append(f"booted simulators after the run were {booted}")
+              report["identity"] = {}
+              for leg in (out / "legs.txt").read_text().split():
+                  try:
+                      report["identity"][leg] = identity(leg)
+                  except Exception as error:
+                      (out / leg / "identity-traceback.txt").write_text(traceback.format_exc())
+                      errors.append(f"{leg}: unproven run identity ({type(error).__name__}: {error})")
+              baseline = None
+              stamps = {}
+              for leg in ("before", "after"):
+                  folder = out / leg / "attachments"
+                  found, records, stamps[leg] = {}, {}, []
+                  report[leg] = found
+                  try:
+                      groups = json.loads((folder / "manifest.json").read_text())
+                  except Exception as error:
+                      (out / leg / "images-traceback.txt").write_text(traceback.format_exc())
+                      errors.append(f"{leg}: unreadable attachment manifest ({type(error).__name__})")
+                      groups = []
+                  for group in groups:
+                      for item in group["attachments"]:
+                          label = item["suggestedHumanReadableName"]
+                          match = re.fullmatch(r"([A-Za-z-]+?)(-geometry)?(?:_\d+_[\da-fA-F-]{36})?(?:\.\w+)?", label)
+                          name, geo = (match[1], bool(match[2])) if match else (label, False)
+                          method = expected.get(name)
+                          path = folder / item["exportedFileName"]
+                          slot = records if geo else found
+                          if (method is None or name in slot or "/" in item["exportedFileName"]
+                                  or group["testIdentifier"] not in (f"{panel}{method}()", f"PrintFarmerTests/{panel}{method}()")
+                                  or item["deviceId"] != udid or item["configurationName"] != "Default"
+                                  or not path.is_file() or path.is_symlink()):
+                              errors.append(f"{leg}: misattributed, unexpected or duplicate attachment {label}")
+                              continue
+                          stamps[leg].append(item["timestamp"])
+                          slot[name] = {"path": str(path.relative_to(out)),
+                                        "associatedWithFailure": item["isAssociatedWithFailure"]}
+                  for name in sorted(expected.keys() - found.keys()):
+                      errors.append(f"{leg}: missing image {name}")
+                  for name in sorted(expected.keys() - records.keys()):
+                      errors.append(f"{leg}: missing runtime geometry {name}")
+                  for name in sorted(found.keys() & records.keys()):
+                      try:
+                          g = json.loads((out / records[name]["path"]).read_text())
+                          problems, digest, seen, shared = check(leg, name, expected[name], out / found[name]["path"], g)
+                          found[name] |= {"geometry": records[name]["path"], "sha256": digest, "pixels": seen}
+                          if name == "Scan-spool-link-revealed" and seen != pixels:
+                              problems.append("PNG tint not measured on an unexpected PNG size")
+                          elif name == "Scan-spool-link-revealed":
+                              try:
+                                  found[name]["tint"] = sample = tint((out / found[name]["path"]).read_bytes(), g)
+                                  if not sample["tinted" if leg == "after" else "clear"]:
+                                      problems.append(f"exported PNG PETG row is not {'tinted' if leg == 'after' else 'clear'}: "
+                                                      f"{sample['deltas']}")
+                              except Exception as error:
+                                  (out / leg / "tint-traceback.txt").write_text(traceback.format_exc())
+                                  problems.append(f"unverifiable PNG tint ({type(error).__name__}: {error})")
+                          if baseline is None:
+                              baseline = shared
+                              report["runtime"] = shared
+                          elif shared != baseline:
+                              problems.append("runtime geometry differs from the first capture")
+                      except Exception as error:
+                          (out / leg / f"images-{name}-traceback.txt").write_text(traceback.format_exc())
+                          problems = [f"unverifiable ({type(error).__name__}: {error})"]
+                      found[name]["problems"] = problems
+                      errors += [f"{leg}: {name}: {p}" for p in problems]
+              if stamps["before"] and stamps["after"] and max(stamps["before"]) >= min(stamps["after"]):
+                  errors.append("before and after attachments overlap in time")
+              report["changed"] = sorted(n for n in expected if "sha256" in report["before"].get(n, {})
+                                         and "sha256" in report["after"].get(n, {})
+                                         and report["before"][n]["sha256"] != report["after"][n]["sha256"])
+          except BaseException as error:
+              (out / "images-traceback.txt").write_text(traceback.format_exc())
+              errors.append(f"image gate stopped ({type(error).__name__}: {error})")
+          (out / "images.json").write_text(json.dumps(report, indent=2) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"\n### {device} captures\n\n")
+              observed = report.get("runtime", {}).get("device", {})
+              summary.write(f"- recorded system: {observed.get('systemName')!r} {observed.get('systemVersion')!r}, "
+                            f"model {observed.get('model')!r}, idiom {observed.get('idiom')!r}\n")
+              for leg in ("before", "after"):
+                  verified = sum("sha256" in v and not v["problems"] for v in report.get(leg, {}).values())
+                  summary.write(f"- {leg}: {verified}/32 images with matching runtime geometry\n")
+              summary.writelines(f"- changed `{n}`\n" for n in report.get("changed", []))
+              summary.writelines(f"- ERROR {e}\n" for e in errors)
+          if errors:
+              raise SystemExit("; ".join(errors[:20]))
+          print(f"Both legs captured all 32 images with runtime geometry; {len(report['changed'])} differ")
+
+      - name: Preserve original results, provenance and partial failures
         if: always()
+        timeout-minutes: 6
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: ios-ui-coverage-${{ matrix.family }}
-          path: mobile/build/ui-coverage
+          name: job-scan-v04v05-w02-4089-${{ github.run_id }}-${{ matrix.family }}
+          path: evidence
+          include-hidden-files: true
           retention-days: 3
           if-no-files-found: error
