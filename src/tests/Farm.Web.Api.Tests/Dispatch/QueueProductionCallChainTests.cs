@@ -5373,6 +5373,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("STOPPED", "IDLE", 1, true)]
     [InlineData("STOPPED", null, 2, true)]
     [InlineData("STOPPED", "READY", 2, true)]
+    [InlineData("STOPPED", "BUSY,READY", 1, true)]
     [InlineData("Canceled", "IDLE", 1, false)]
     public async Task OrphanSync_PrusaLinkStopWriteRolledBack_FailsJobInsteadOfCreditingCopy(
         string stopState,
@@ -5392,7 +5393,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await poller.TickAsync(stopState, backendFileName);
         if (laterState is not null)
         {
-            await poller.TickAsync(laterState, jobName: null);
+            foreach (string later in laterState.Split(','))
+            {
+                await poller.TickAsync(later, jobName: null);
+            }
         }
 
         // The poller only writes a failure for states it classifies as failures; either way

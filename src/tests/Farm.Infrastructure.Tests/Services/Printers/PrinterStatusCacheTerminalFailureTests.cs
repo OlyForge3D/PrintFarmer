@@ -163,15 +163,49 @@ public sealed class PrinterStatusCacheTerminalFailureTests
         _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("BUSY")]
+    [InlineData("PREPARING")]
+    public void BusyPrintThenDisconnectThenStop_RecordsEvidence(string activeRaw)
+    {
+        Observe(activeRaw, "Printing", "part.gcode");
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: null));
+        Observe("STOPPED", "Complete", jobName: null);
+
+        PrinterStatusCacheSnapshot snapshot = _cache.GetSnapshot(_printerId)!;
+        snapshot.TerminalFailureState.Should().Be("STOPPED");
+        snapshot.TerminalFailureJobName.Should().Be("part.gcode");
+    }
+
     [Fact]
-    public void RawStateNormalizedToPrinting_ClearsEvidence()
+    public void StopOnReconnectCarryingNextPrintName_KeepsPrintActiveBeforeDisconnect()
+    {
+        Observe("PRINTING", "Printing", "a.gcode");
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: null));
+        Observe("STOPPED", "Complete", "b.gcode");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureJobName.Should().Be("a.gcode");
+    }
+
+    [Fact]
+    public void NonPrintingBusyAfterStop_KeepsEvidence()
     {
         Observe("PRINTING", "Printing", "part.gcode");
         Observe("STOPPED", "Complete", "part.gcode");
 
-        Observe("BUSY", "Printing", "part.gcode");
+        Observe("BUSY", "Printing", jobName: null);
+        Observe("READY", "Idle", jobName: null);
 
-        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull();
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED");
+    }
+
+    [Fact]
+    public void BusyBeforeStop_CountsAsPrecedingPrint()
+    {
+        Observe("BUSY", "Printing", "part.gcode");
+        Observe("STOPPED", "Complete", "part.gcode");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED");
     }
 
     [Fact]
