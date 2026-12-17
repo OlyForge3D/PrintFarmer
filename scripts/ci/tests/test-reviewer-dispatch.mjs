@@ -33,7 +33,6 @@ test('reviewer agent definitions: tool grants, model diversity, and read-only bo
     {
       file: '.github/agents/code-review-gemini.agent.md',
       expectedName: 'Vasquez',
-      expectedModelFamily: 'gemini',
       expectedReviewer: 'vasquez',
       expectedLens: 'trust/failure/concurrency',
     },
@@ -57,12 +56,17 @@ test('reviewer agent definitions: tool grants, model diversity, and read-only bo
       // Verify frontmatter structure
       assert.equal(meta.name, spec.expectedName, `Agent name should be ${spec.expectedName}`);
       assert.ok(meta.description && meta.description.length > 0, 'Agent must have a description');
-      assert.ok(meta.model, 'Agent must specify a model');
-      assert.ok(
-        meta.model.toLowerCase().includes(spec.expectedModelFamily),
-        `Model ${meta.model} should belong to family ${spec.expectedModelFamily}`,
-      );
-      modelsSeen.add(meta.model);
+      if (spec.expectedModelFamily) {
+        assert.ok(
+          meta.model?.toLowerCase().includes(spec.expectedModelFamily),
+          `Model ${meta.model} should belong to family ${spec.expectedModelFamily}`,
+        );
+        modelsSeen.add(meta.model);
+      } else {
+        assert.equal(meta.model, undefined, 'Vasquez must allow runtime selection');
+        assert.match(body, /vasquez\/charter\.md#model/);
+        assert.match(body, /Gemini is preferred, not required/);
+      }
 
       // Verify tool grants: MUST be ["*"] to ensure CLI task agents have access to CLI tools
       // rather than non-existent IDE tools (e.g. read/problems)
@@ -117,9 +121,34 @@ test('reviewer agent definitions: tool grants, model diversity, and read-only bo
     });
   }
 
-  await t.test('review panel model diversity: all 3 reviewers use distinct model families', () => {
-    assert.equal(modelsSeen.size, 3, 'All 3 review panel agents must use distinct models');
+  await t.test('Bishop and Hicks retain distinct configured models', () => {
+    assert.equal(modelsSeen.size, 2);
   });
+});
+
+test('Vasquez dispatch bypasses static model IDs and the shared default', async () => {
+  const read = file => readFile(path.join(repositoryRoot, file), 'utf8');
+  const config = JSON.parse(await read('.squad/config.json'));
+  assert.equal(config.agentModelOverrides?.vasquez, undefined);
+  assert.equal(config.agentReasoningEffortOverrides.vasquez, 'medium');
+  const charter = await read('.squad/agents/vasquez/charter.md');
+  assert.match(charter, /Prefer an available Gemini/);
+  assert.match(charter, /omit `model`/);
+  assert.match(charter, /report a blocker, never a verdict/);
+  assert.match(charter, /actual model[\s\S]*?otherwise `unknown`/);
+  assert.doesNotMatch(charter, /gemini[- ]\d/i);
+  for (const file of [
+    '.github/prompts/review.prompt.md', '.github/agents/squad.agent.md',
+    '.squad/templates/squad.agent.md.template', '.github/model-selection-reference.md',
+    '.squad/templates/model-selection-reference.md', '.copilot/skills/model-selection/SKILL.md',
+  ]) {
+    const text = await read(file);
+    const policy = text.split(/\r?\n\r?\n/).find(section => section.includes('vasquez/charter.md#model'));
+    assert.ok(policy, `${file} must reference the Vasquez charter`);
+    assert.match(policy, /`defaultModel`/, file);
+    assert.match(policy, /omit `model`/, file);
+    assert.doesNotMatch(text, /Vasquez.*(?:gemini[- ]\d|model:\s*")/i, file);
+  }
 });
 
 test('review prompt template (.github/prompts/review.prompt.md)', async () => {

@@ -18,12 +18,11 @@
 
 Squad supports 18 models across three routing tiers (premium, standard, fast/cheap). These tiers are policy groupings, not verified pricing claims. The coordinator must select the right model for each agent spawn while preserving explicit user preferences.
 
-## Vasquez User Override
+## Vasquez dispatch exception
 
-The user explicitly authorizes `gemini-3.8-flash` for every Vasquez review. Resolve this exact
-configured ID from `.squad/config.json` → `agentModelOverrides.vasquez` before the normal
-hierarchy. Do not pass `latest`, infer a Gemini Pro ID, or substitute another model. If this
-exact model is unavailable, do not dispatch Vasquez; report the reviewer as blocked.
+For Vasquez, use the [charter](../../../.squad/agents/vasquez/charter.md#model)
+instead of the hierarchy below, including `defaultModel`. Prefer available Gemini
+where permitted; otherwise omit `model` for runtime selection.
 
 ## 5-Layer Model Resolution Hierarchy
 

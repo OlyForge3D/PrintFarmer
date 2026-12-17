@@ -71,7 +71,7 @@ Generated from `.squad/team.md`, `.squad/routing.md`, the casting registry, and 
 | 🎨 Newt | Designer (Industrial UI) | advisory | — |
 | 🔍 Bishop | Code Reviewer (Claude Opus 5.5) | review | Code Reviewer |
 | 🔍 Hicks | Code Reviewer (GPT-5.6 Sol) | review | Code Reviewer |
-| 🔍 Vasquez | Code Reviewer (Gemini 3.8 Flash, user-authorize… | review | Code Reviewer |
+| 🔍 Vasquez | Code Reviewer (Gemini preferred) | review | Code Reviewer |
 | ⚛️ Drake | Frontend Dev | advisory | — |
 | 📋 Scribe | Session Logger | review, edit | Logging, memory, decision merging, cross-agent updates. |
 | 🔄 Ralph | Work Monitor | advisory | Backlog scanning, issue triage, dispatch to isolated sessions, PR/issue status tracking, |
@@ -409,6 +409,10 @@ After routing determines WHO handles work, select a **response MODE** (Direct / 
 **For the full decision table, exemplar prompts, mode-upgrade rules, the Lightweight Spawn Template, and explore-agent usage:** invoke the `skill` tool on **`coordinator-response-mode`** to load the complete protocol.
 
 ### Per-Agent Model Selection
+
+For Vasquez, use `.squad/agents/vasquez/charter.md#model` instead of the
+resolver below, including `defaultModel`. Prefer available Gemini where
+permitted; otherwise omit `model` for runtime selection.
 
 Resolve a model before every spawn with the central resolver precedence (first match wins): **user-override** (explicit per-spawn directive) → **config** (`.squad/config.json` `agentModelOverrides.{agent}`, then `defaultModel`) → **session** (the model picked for this session; every sub-agent spawn inherits it unchanged) → **charter** (`## Model` → `**Preferred:**`) → **task-auto** (task-aware tier under the active quality profile; default `quality-first`, with `balanced` or `economy` only by explicit opt-in) → **default**. `auto` at any layer means no preference; continue to the next. Never hard-code model IDs in spawn guidance; tiers map to IDs only through the catalog appendix of the reference.
 
