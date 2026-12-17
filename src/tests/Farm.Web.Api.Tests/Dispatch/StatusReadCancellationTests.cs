@@ -310,6 +310,10 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     [InlineData(PrinterBackend.Moonraker, true, CancellationSource.Breaker)]
     [InlineData(PrinterBackend.SDCP, false, CancellationSource.Breaker)]
     [InlineData(PrinterBackend.SDCP, true, CancellationSource.Breaker)]
+    [InlineData(PrinterBackend.Moonraker, false, CancellationSource.BreakerHeldPropagation)]
+    [InlineData(PrinterBackend.Moonraker, true, CancellationSource.BreakerHeldPropagation)]
+    [InlineData(PrinterBackend.SDCP, false, CancellationSource.BreakerHeldPropagation)]
+    [InlineData(PrinterBackend.SDCP, true, CancellationSource.BreakerHeldPropagation)]
     [InlineData(PrinterBackend.Moonraker, false, CancellationSource.Caller)]
     [InlineData(PrinterBackend.Moonraker, true, CancellationSource.Caller)]
     [InlineData(PrinterBackend.SDCP, false, CancellationSource.Caller)]
@@ -330,7 +334,10 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         Printer printer = BuildPrinter(backend, "http://printer.test");
         using var caller = new CancellationTokenSource();
         // Only the breaker-first case uses a short breaker; caller-first cases must not race a clock.
-        TimeSpan? breakerTimeout = first == CancellationSource.Breaker ? TimeSpan.FromMilliseconds(50) : null;
+        bool breakerFirst = first is CancellationSource.Breaker or CancellationSource.BreakerHeldPropagation;
+        TimeSpan? breakerTimeout = breakerFirst ? TimeSpan.FromMilliseconds(50) : null;
+        using var releasePropagation = new ManualResetEventSlim();
+        var propagationHeld = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int transportCalls = 0;
         bool? callerCancelledWhenBreakerTokenFired = null;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -358,6 +365,21 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
                 case CancellationSource.Caller:
                     await caller.CancelAsync();
                     break;
+                case CancellationSource.BreakerHeldPropagation:
+                    // The breaker deadline has fired and is propagating; the caller cancels before anything handles it.
+                    var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    using (token.Register(() =>
+                    {
+                        propagationHeld.TrySetResult(caller.IsCancellationRequested);
+                        releasePropagation.Wait(TestWait);
+                        held.TrySetResult();
+                    }))
+                    {
+                        await held.Task.WaitAsync(TestWait);
+                    }
+
+                    callerCancelledWhenBreakerTokenFired = false;
+                    throw new TaskCanceledException("unmarked cancellation", null, token);
             }
 
             var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -419,15 +441,17 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             await entered.Task.WaitAsync(TestWait);
             caller.Cancel();
         }
+        else if (first == CancellationSource.BreakerHeldPropagation)
+        {
+            (await propagationHeld.Task.WaitAsync(TestWait)).Should().BeFalse();
+            await caller.CancelAsync();
+            releasePropagation.Set();
+        }
 
         Func<Task> read = async () => await readTask.WaitAsync(TestWait);
         if (!dtoRead)
         {
             await read();
-        }
-        else if (first == CancellationSource.Breaker)
-        {
-            await read.Should().ThrowExactlyAsync<TaskCanceledException>();
         }
         else
         {
@@ -435,14 +459,14 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
                 .Which.CancellationToken.Should().Be(caller.Token);
         }
 
-        if (first is CancellationSource.Breaker or CancellationSource.Caller)
+        if (first is CancellationSource.Breaker or CancellationSource.BreakerHeldPropagation or CancellationSource.Caller)
         {
             callerCancelledWhenBreakerTokenFired.Should().Be(first == CancellationSource.Caller);
         }
 
         caller.IsCancellationRequested.Should().BeTrue();
         transportCalls.Should().Be(1);
-        if (first == CancellationSource.Breaker)
+        if (breakerFirst)
         {
             breaker.FailureCount.Should().Be(1, "a breaker timeout stays a printer fault when the caller cancels afterwards");
         }
@@ -587,16 +611,21 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     }
 
     [Theory]
-    [InlineData("/printer/info", false)]
-    [InlineData("/printer/info", true)]
-    [InlineData("/server/webcams/list", false)]
-    [InlineData("/server/webcams/list", true)]
-    public async Task Moonraker_CallerBeforeClientDeadline_LeavesCancellationUnmarked(string stalledPath, bool preCancelled)
+    [InlineData("/printer/info")]
+    [InlineData("/server/webcams/list")]
+    [InlineData(null)]
+    public async Task Moonraker_CallerBeforeClientDeadline_LeavesCancellationUnmarked(string? stalledPath)
     {
         Printer printer = BuildPrinter(PrinterBackend.Moonraker, "http://moonraker.test");
         using var caller = new CancellationTokenSource();
+        var paths = new List<string>();
         using var handler = new MoonrakerHandler(async (path, token) =>
         {
+            lock (paths)
+            {
+                paths.Add(path);
+            }
+
             if (path != stalledPath)
             {
                 return;
@@ -614,8 +643,9 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         });
         using var http = new HttpClient(handler);
         var client = new MoonrakerClient(http, NullLogger<MoonrakerClient>.Instance, Timeouts);
-        if (preCancelled)
+        if (stalledPath is null)
         {
+            // An already-cancelled caller stops in the first stage and never reaches the camera reader.
             await caller.CancelAsync();
         }
 
@@ -624,16 +654,24 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
 
         OperationCanceledException cancelled = (await read.Should().ThrowAsync<OperationCanceledException>()).Which;
         (cancelled.InnerException is TimeoutException).Should().BeFalse("a caller cancellation is not a client deadline");
+        if (stalledPath is null)
+        {
+            Snapshot(paths).Should().Equal(["/printer/info"], "an already-cancelled caller stops in the first stage");
+        }
+        else
+        {
+            Snapshot(paths).Should().Contain(stalledPath, "the cancellation must happen in the {0} stage", stalledPath);
+        }
     }
 
     [Theory]
-    [InlineData(SdcpStall.Connect, false)]
-    [InlineData(SdcpStall.Connect, true)]
-    [InlineData(SdcpStall.Receive, false)]
-    [InlineData(SdcpStall.Receive, true)]
-    public async Task Sdcp_CallerBeforeClientDeadline_LeavesCancellationUnmarked(SdcpStall stage, bool preCancelled)
+    [InlineData(SdcpStall.Connect)]
+    [InlineData(SdcpStall.Receive)]
+    [InlineData(null)]
+    public async Task Sdcp_CallerBeforeClientDeadline_LeavesCancellationUnmarked(SdcpStall? stage)
     {
         using var caller = new CancellationTokenSource();
+        bool receiveReached = false;
         await using SdcpServer server = await SdcpServer.StartAsync(async context =>
         {
             CancellationToken aborted = context.RequestAborted;
@@ -646,15 +684,18 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             }
 
             using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
+            // The client has sent its status request and is now waiting in the receive stage.
             await socket.ReceiveAsync(new byte[4096], aborted);
+            receiveReached = true;
             await caller.CancelAsync();
             await DrainUntilClosedAsync(socket, aborted);
         });
         Printer printer = BuildPrinter(PrinterBackend.SDCP, server.BaseUrl);
         using var http = new HttpClient();
         var client = new SdcpClient(http, NullLogger<SdcpClient>.Instance, Timeouts);
-        if (preCancelled)
+        if (stage is null)
         {
+            // An already-cancelled caller stops before the connection attempt, whichever stage would run first.
             await caller.CancelAsync();
         }
 
@@ -662,11 +703,116 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
 
         OperationCanceledException cancelled = (await read.Should().ThrowAsync<OperationCanceledException>()).Which;
         (cancelled.InnerException is TimeoutException).Should().BeFalse("a caller cancellation is not a client deadline");
+        if (stage is null)
+        {
+            server.Calls().Should().BeEmpty();
+        }
+        else
+        {
+            server.Calls().Should().ContainSingle();
+            receiveReached.Should().Be(stage == SdcpStall.Receive);
+        }
+    }
+
+    [Theory]
+    [InlineData("/printer/info", false)]
+    [InlineData("/printer/info", true)]
+    [InlineData("/server/webcams/list", false)]
+    [InlineData("/server/webcams/list", true)]
+    public async Task Moonraker_CallerCancelledFirst_StaysNeutralWhenPropagationIsHeldPastTheClientDeadline(
+        string stalledPath,
+        bool dtoRead)
+    {
+        Printer printer = BuildPrinter(PrinterBackend.Moonraker, "http://moonraker.test");
+        using var caller = new CancellationTokenSource();
+        var reached = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deadlineFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var paths = new List<string>();
+        using var handler = new MoonrakerHandler(async (path, token) =>
+        {
+            lock (paths)
+            {
+                paths.Add(path);
+            }
+
+            if (path != stalledPath)
+            {
+                return;
+            }
+
+            reached.TrySetResult(token);
+            var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (token.Register(() => fired.TrySetResult()))
+            {
+                await fired.Task.WaitAsync(TestWait);
+            }
+
+            deadlineFired.TrySetResult();
+            token.ThrowIfCancellationRequested();
+        });
+        using var http = new HttpClient(handler);
+        var client = new MoonrakerClient(http, NullLogger<MoonrakerClient>.Instance, ShortClientDeadlines);
+        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
+        CircuitBreaker breaker = breakers.GetCircuitBreaker($"moonraker-{printer.Id}");
+        var status = new MoonrakerStatusClient(client, breakers, CreateSpoolHelper(), NullLogger<MoonrakerStatusClient>.Instance);
+
+        Task read = Task.Run(async () => await ReadAsync(status, printer, dtoRead, caller.Token));
+        CancellationToken request = await reached.Task.WaitAsync(TestWait);
+        await CancelCallerHoldingPropagationAsync(caller, request, deadlineFired.Task);
+
+        await AssertCallerFirstNeutralAsync(read, dtoRead, caller, breaker);
+        Snapshot(paths).Should().Contain(stalledPath, "the read must reach the {0} stage", stalledPath);
+    }
+
+    [Theory]
+    [InlineData(SdcpStall.Connect, false)]
+    [InlineData(SdcpStall.Connect, true)]
+    [InlineData(SdcpStall.Receive, false)]
+    [InlineData(SdcpStall.Receive, true)]
+    public async Task Sdcp_CallerCancelledFirst_StaysNeutralWhenPropagationIsHeldPastTheClientDeadline(
+        SdcpStall stage,
+        bool dtoRead)
+    {
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serverSawAbort = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using SdcpServer server = await SdcpServer.StartAsync(async context =>
+        {
+            CancellationToken aborted = context.RequestAborted;
+            if (stage == SdcpStall.Connect)
+            {
+                reached.TrySetResult();
+                serverSawAbort.TrySetResult(await ObserveAbortAsync(aborted));
+                return;
+            }
+
+            using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
+            // The client has sent its status request and is now waiting in the receive stage.
+            await socket.ReceiveAsync(new byte[4096], aborted);
+            reached.TrySetResult();
+            serverSawAbort.TrySetResult(await ObserveSocketAbortAsync(socket, aborted));
+        });
+        Printer printer = BuildPrinter(PrinterBackend.SDCP, server.BaseUrl);
+        using var http = new HttpClient();
+        var client = new SdcpClient(http, NullLogger<SdcpClient>.Instance, ShortClientDeadlines);
+        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
+        CircuitBreaker breaker = breakers.GetCircuitBreaker($"sdcp-{printer.Id}");
+        var status = new SdcpStatusClient(client, breakers, CreateSpoolHelper(), NullLogger<SdcpStatusClient>.Instance);
+        using var caller = new CancellationTokenSource();
+
+        Task read = Task.Run(async () => await ReadAsync(status, printer, dtoRead, caller.Token));
+        await reached.Task.WaitAsync(TestWait);
+        Task<bool> clientAborted = serverSawAbort.Task;
+        await CancelCallerHoldingPropagationAsync(caller, request: null, clientAborted);
+
+        (await clientAborted).Should().BeTrue("only the client's own deadline can abort while caller propagation is held");
+        await AssertCallerFirstNeutralAsync(read, dtoRead, caller, breaker);
+        server.Calls().Should().ContainSingle();
     }
 
     public enum CancellationSource
     {
         Breaker,
+        BreakerHeldPropagation,
         Caller,
         CallerInlineAbort,
         CallerBeforeCall,
@@ -688,6 +834,61 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         {
             (await status.GetPrinterStatusAsync(printer, ct)).IsOnline.Should().BeFalse();
         }
+    }
+
+    /// <summary>
+    /// Cancels the caller while one of the caller's own callbacks holds propagation into the read's linked tokens,
+    /// keeps holding until the client's deadline has fired, then releases propagation.
+    /// </summary>
+    private static async Task CancelCallerHoldingPropagationAsync(
+        CancellationTokenSource caller,
+        CancellationToken? request,
+        Task clientDeadlineFired)
+    {
+        using var release = new ManualResetEventSlim();
+        var holding = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Registered after the read linked its tokens to the caller, so it runs before that propagation.
+        using CancellationTokenRegistration hold = caller.Token.Register(() =>
+        {
+            holding.TrySetResult(request?.IsCancellationRequested ?? false);
+            release.Wait(TestWait);
+        });
+        Task cancelling = Task.Run(caller.Cancel);
+        try
+        {
+            (await holding.Task.WaitAsync(TestWait)).Should()
+                .BeFalse("caller propagation must still be held when the hold starts");
+            await clientDeadlineFired.WaitAsync(TestWait);
+        }
+        finally
+        {
+            release.Set();
+            await cancelling.WaitAsync(TestWait);
+        }
+    }
+
+    private static async Task AssertCallerFirstNeutralAsync(
+        Task read,
+        bool dtoRead,
+        CancellationTokenSource caller,
+        CircuitBreaker breaker)
+    {
+        Func<Task> completed = async () => await read.WaitAsync(TestWait);
+        if (dtoRead)
+        {
+            OperationCanceledException cancelled = (await completed.Should().ThrowExactlyAsync<OperationCanceledException>()).Which;
+            cancelled.CancellationToken.Should().Be(caller.Token);
+            (cancelled.InnerException?.InnerException is TimeoutException).Should()
+                .BeFalse("a caller-first abort must not be marked as a client timeout");
+        }
+        else
+        {
+            await completed();
+        }
+
+        breaker.FailureCount.Should().Be(0, "the caller cancelled before the client's deadline fired");
+        breaker.State.Should().Be(CircuitState.Closed);
     }
 
     private static async Task AssertClientDeadlineCountedAsync(

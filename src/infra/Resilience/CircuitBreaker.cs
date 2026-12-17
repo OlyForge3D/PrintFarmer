@@ -42,18 +42,18 @@ public class CircuitBreaker(int failureThreshold = 5, TimeSpan? timeout = null, 
             }
         }
 
+        using OrderedDeadline deadline = new(_timeout, ct);
         try
         {
-            using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(_timeout);
-
-            T? result = await operation(timeoutCts.Token);
+            T? result = await operation(deadline.Token);
 
             OnSuccess();
             return result;
         }
-        catch (Exception ex) when (IsTransientFailure(ex))
+        catch (Exception ex) when (IsTransientFailure(ex) || (ex is OperationCanceledException && deadline.TimedOut))
         {
+            // A breaker deadline that fired before the caller cancelled is a failure even if the operation reports
+            // the later caller cancellation.
             OnFailure(ex);
             throw;
         }
