@@ -703,9 +703,9 @@ interface FilamentOverrideChallenge {
 }
 
 export function useAutoDispatchReadyFlow(
-  onDispatchInitiated?: (result: AutoDispatchReadyResult) => void,
-  visible?: readonly AutoDispatchStatus[],
-  challengeAllowed = true,
+  onDispatchInitiated: ((result: AutoDispatchReadyResult) => void) | undefined,
+  visible: readonly AutoDispatchStatus[] | undefined,
+  challengeAllowed: boolean,
 ) {
   const confirmation = useConfirmBedClear(visible);
   const markBedClear = useMarkPrinterBedClear();
@@ -724,19 +724,25 @@ export function useAutoDispatchReadyFlow(
     });
   };
   const [challenge, setChallenge] = useState<FilamentOverrideChallenge | null>(null);
-  // Losing the right to answer a challenge retires it. Identity says which requests may still
-  // install one, so an answer to a request sent earlier can't reopen it after a regrant.
-  const challengeScope = useRef({});
-  const retireChallenge = useEffectEvent(() => {
-    challengeScope.current = {};
+  // Only a request sent while the operator may answer a challenge can install one. Each allowed
+  // period has its own identity and denial has none, so neither an answer to a request sent while
+  // denied nor one sent before a revoke can open consent, even after a regrant.
+  const challengeScope = useRef<object | null>(challengeAllowed ? {} : null);
+  const currentScope = () => (challengeAllowed ? (challengeScope.current ??= {}) : null);
+  const syncChallengeScope = useEffectEvent((allowed: boolean) => {
+    if (allowed) {
+      challengeScope.current ??= {};
+      return;
+    }
+    challengeScope.current = null;
     setChallenge(null);
   });
-  useEffect(() => { if (!challengeAllowed) retireChallenge(); }, [challengeAllowed]);
+  useEffect(() => { syncChallengeScope(challengeAllowed); }, [challengeAllowed]);
 
   const handleStandardResult = (
     result: AutoDispatchReadyResult,
     printerName: string,
-    scope: object,
+    scope: object | null,
   ) => {
     if (!result.nextJob) {
       toast.success(`Bed clear confirmed for ${printerName} — no jobs queued`);
@@ -745,7 +751,15 @@ export function useAutoDispatchReadyFlow(
 
     const dispatchInitiated = result.dispatchInitiated === true;
     if (result.requiresFilamentOverride && !dispatchInitiated) {
-      if (scope === challengeScope.current) setChallenge({ status: result.status, printerName, result });
+      if (scope && scope === challengeScope.current) {
+        setChallenge({ status: result.status, printerName, result });
+      } else if (!scope) {
+        // Accurate before or after a regrant: this request was sent while denied and can't be confirmed.
+        toast.warning(
+          `${printerName} needs a filament override, but this request was sent without bed-clear acknowledgement and start permissions, so it can't be confirmed. With both permissions, use Mark Ready again to review it.`,
+          { duration: 10000 }
+        );
+      }
       return;
     }
 
@@ -793,7 +807,7 @@ export function useAutoDispatchReadyFlow(
     printerName: string
   ) => {
     const wait = manualStartDeadline();
-    const scope = challengeScope.current;
+    const scope = currentScope();
     // With auto-dispatch off, confirming only records the clear bed; the
     // operator starts the next job manually (issue #4027).
     if (!status.enabled) {
@@ -831,11 +845,11 @@ export function useAutoDispatchReadyFlow(
   };
 
   const confirmFilamentOverride = async () => {
-    if (!challenge) return;
+    if (!challengeAllowed || !challenge) return;
     const id = challenge.status.printerId;
     if (checkFor(challenge.status) || locks.current.has(id)) return;
     locks.current.add(id);
-    const scope = challengeScope.current;
+    const scope = currentScope();
     let response: ConfirmBedClearResult;
     try {
       response = await confirmation.mutateAsync({
@@ -866,7 +880,7 @@ export function useAutoDispatchReadyFlow(
 
   return {
     checkFor,
-    challenge,
+    challenge: challengeAllowed ? challenge : null,
     confirmation,
     markBedClear,
     confirmReady,

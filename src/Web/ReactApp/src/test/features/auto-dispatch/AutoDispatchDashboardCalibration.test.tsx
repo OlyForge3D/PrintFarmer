@@ -9,6 +9,7 @@ import {
   acknowledgeBedClearAndStart, confirmAutoDispatchReady, getAutoDispatchStatus, getPrinterDispatchStatus,
 } from '@/services/api/autoDispatchApi';
 import type { AutoDispatchDetailedStatus, AutoDispatchReadyResult } from '@/types/api';
+import { toast } from 'sonner';
 
 vi.mock('@/services/api', () => ({ apiClient: { getQueueJob: vi.fn() } }));
 vi.mock('@/services/api/autoDispatchApi', () => ({
@@ -17,6 +18,7 @@ vi.mock('@/services/api/autoDispatchApi', () => ({
   getAutoDispatchStatus: vi.fn(),
   getPrinterDispatchStatus: vi.fn(),
 }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock('@/services/printer-signalr', () => ({
   printerSignalRService: { connect: vi.fn(), onAutoDispatchStateChanged: () => () => {} },
 }));
@@ -301,6 +303,31 @@ describe('mounted dashboard standard filament challenge across permission change
     expect(await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' })).toBeEnabled();
     expect(readyPost).toHaveBeenCalledTimes(2);
     expect(readyPost).toHaveBeenLastCalledWith('p', standard.dispatchStateETag);
+  });
+
+  it.each([false, true])('never opens consent for a Mark Ready sent while denied (answered after regrant: %s)', async (afterRegrant) => {
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    readyPost.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const { setStart } = await mountStandard();
+    setStart(false);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark Ready' }));
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
+    if (afterRegrant) setStart(true);
+    await act(async () => answer(challenge));
+    expect(consent()).toBeNull();
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+      "Cedar needs a filament override, but this request was sent without bed-clear acknowledgement and start permissions, so it can't be confirmed. With both permissions, use Mark Ready again to review it.",
+      { duration: 10000 },
+    );
+    if (!afterRegrant) setStart(true);
+    expect(consent()).toBeNull();
+    expect(readyPost).toHaveBeenCalledOnce();
+
+    readyPost.mockResolvedValueOnce(challenge);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark Ready' }));
+    expect(await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' })).toBeEnabled();
+    expect(readyPost).toHaveBeenCalledTimes(2);
+    expect(toast.warning).toHaveBeenCalledOnce();
   });
 
   it('retires an open challenge on permission loss and does not reopen it on regrant', async () => {
