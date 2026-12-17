@@ -1,0 +1,23 @@
+diff --git a/mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift b/mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift
+index 9f77f598dee68ecf7c8a11fe82d5d60dba5512c1..000cec66fcd86159a5dbd02294b39e5cd7a4e226 100644
+--- a/mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift
++++ b/mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift
+@@ -749,16 +749,14 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
+     }
+ 
+     func testAccessibilityTextKeepsReadingColumnAndLabeledEmergencyOnBothPages() {
+-        app.terminate()
+         app.launchArguments.removeAll {
+             $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL"
+         }
+-        app.launchArguments += [
++        relaunchAppForTest(additionalArguments: [
+             "--uitesting-issue3259-visual-acceptance",
+             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+             "-pf_theme_mode", "dark"
+-        ]
+-        app.launchForPrintFarmerUITest()
++        ])
+         openFirstPrinterDetail()
+         XCTAssertTrue(app.otherElements["printer.detail.readingColumn"].waitForExistence(timeout: 8))
+         let identity = app.descendants(matching: .any)["printer.detail.identity"]

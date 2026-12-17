@@ -1,0 +1,1865 @@
+diff --git a/mobile/PrintFarmer/Views/Components/PrinterRunActionBar.swift b/mobile/PrintFarmer/Views/Components/PrinterRunActionBar.swift
+index ed5dcdd3f6fe1cd4d3165194e01eb53f8bca6b1a..707c2019f5329be5bafa487f81f78732c5205992 100644
+--- a/mobile/PrintFarmer/Views/Components/PrinterRunActionBar.swift
++++ b/mobile/PrintFarmer/Views/Components/PrinterRunActionBar.swift
+@@ -88,6 +88,7 @@ public struct PrinterRunActionBar: View {
+                 if let emergency = presentation.descriptor(for: .emergencyStop),
+                    emergency.isVisible {
+                     emergencyStopButton(for: emergency)
++                        .measured4162("stop", text: true)
+                 }
+             }
+             // Modifier ORDER matters here (issue #2522, Hicks review finding
+diff --git a/mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift b/mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift
+index 4c9a736a01638f828a3899d63357bf6359852505..1f585bd89ab1bb14d7e423a17d248204632e9c46 100644
+--- a/mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift
++++ b/mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift
+@@ -655,7 +655,15 @@ struct ControlActionButton: UIViewRepresentable {
+     }
+ }
+ 
++extension UIButton {
++    var pending4162: Bool? { (self as? NativeControlButton)?.wantsAccessibilityFocus }
++    var pagerSteps4162: Int? { (self as? NativeControlButton)?.motionSteps4162 }
++    var insideStep4162: Bool { (self as? NativeControlButton)?.inMotionStep4162 == true }
++}
++
+ private final class NativeControlButton: UIButton {
++    fileprivate var motionSteps4162 = 0
++    fileprivate var inMotionStep4162 = false
+     static let segmentTitleInset: CGFloat = 8
+     let menuChevron = UIImageView()
+     let pendingIndicator = UIActivityIndicatorView(style: .medium)
+@@ -743,6 +751,9 @@ private final class NativeControlButton: UIButton {
+     }
+ 
+     fileprivate func pagerMotionStep() {
++        motionSteps4162 += 1
++        inMotionStep4162 = true
++        defer { inMotionStep4162 = false }
+         moveAccessibilityFocusIfReady()
+         let moving = sequence(first: self as UIView, next: \.superview).contains { view in
+             (view as? UIScrollView).map { Self.isMovingPager($0) } == true
+diff --git a/mobile/PrintFarmer/Views/Printers/PrinterDetailPanelsHost.swift b/mobile/PrintFarmer/Views/Printers/PrinterDetailPanelsHost.swift
+index 0071fed6c3a02fc9fad43dd100195704624bbbeb..2526ebc23cd633970b1cc2e35836dadcbe5eb40a 100644
+--- a/mobile/PrintFarmer/Views/Printers/PrinterDetailPanelsHost.swift
++++ b/mobile/PrintFarmer/Views/Printers/PrinterDetailPanelsHost.swift
+@@ -103,6 +103,10 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+                         : nil
+                 )
+             }
++            .measured4162("selection-" + selection.rawValue)
++            .onChange(of: selection, initial: true) { old, new in
++                print("DETAIL4162 binding \(old.rawValue)->\(new.rawValue) type=\(dynamicTypeSize) shell=\(geometry.size)")
++            }
+         }
+         .onChange(of: controlsAvailable) { _, newValue in
+             selection = Self.resolvedSelection(current: selection, controlsAvailable: newValue)
+@@ -127,8 +131,10 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+             VStack(alignment: .leading, spacing: 8) {
+                 if let printer {
+                     PrinterDetailIdentityHeader(printer: printer)
++                        .measured4162("identity")
+                 }
+                 PrinterDetailPanelPicker(selection: $selection)
++                .measured4162("picker")
+                 .frame(maxWidth: .infinity)
+             }
+             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+@@ -141,6 +147,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+         .frame(maxWidth: .infinity, alignment: .leading)
+         .padding(.horizontal, inset)
+         .padding(.vertical, PrinterDetailLayout.panelHeaderVerticalPadding)
++        .measured4162("header")
+         .background(Color.pfBackground)
+     }
+ 
+@@ -301,6 +308,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+                         .accessibilityAddTraits(.isHeader)
+                         .accessibilityLabel("\(printer.name), printer detail")
+                         .accessibilityIdentifier("printer.detail.destination.\(printer.id.uuidString.lowercased())")
++                        .measured4162("name", text: true)
+                 }
+                 .frame(maxWidth: .infinity, alignment: .leading)
+                 VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 6) {
+@@ -336,6 +344,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+             .accessibilityIdentifier(panel.accessibilityIdentifier)
+             .accessibilityLabel("\(panel.title) page")
+             .accessibilityHidden(selection != panel)
++            .measured4162("page-" + panel.rawValue)
+     }
+ }
+ 
+diff --git a/mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift b/mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift
+index 819756a26f783b88cbaeaf0760d189ccdbe209ee..f3a21ce58f8ac8724efbb1690464d3bb1fbda43e 100644
+--- a/mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift
++++ b/mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift
+@@ -1,6 +1,54 @@
+ import SwiftUI
+ import OSLog
+ 
++// Disposable measurement overlays. Never change the proposal, input, selection or safe area.
++final class DetailMark4162: UIView {
++    var key = ""
++    var budget: PrinterDetailHeaderBudget?
++    var completeText = false
++}
++
++private struct Measure4162: UIViewRepresentable {
++    let key: String
++    let completeText: Bool
++    var budget: PrinterDetailHeaderBudget? = nil
++
++    func makeUIView(context: Context) -> DetailMark4162 {
++        let mark = DetailMark4162()
++        mark.isUserInteractionEnabled = false
++        mark.accessibilityElementsHidden = true
++        return mark
++    }
++
++    func updateUIView(_ view: DetailMark4162, context: Context) {
++        view.key = context.environment.sizingCopy4162 ? "sizing-" + key : key
++        view.completeText = completeText
++        view.budget = budget
++    }
++
++    func sizeThatFits(_ proposal: ProposedViewSize, uiView: DetailMark4162, context: Context) -> CGSize? {
++        proposal.replacingUnspecifiedDimensions()
++    }
++}
++
++extension View {
++    @ViewBuilder func measured4162(_ key: String, text: Bool = false) -> some View {
++        if text, #available(iOS 18.0, *) {
++            overlayPreferenceValue(Text.LayoutKey.self) { texts in
++                Measure4162(key: key, completeText: !texts.isEmpty && texts.allSatisfy {
++                    !$0.layout.isTruncated && !$0.layout.isEmpty
++                }).allowsHitTesting(false)
++            }
++        } else {
++            background(Measure4162(key: key, completeText: false).allowsHitTesting(false))
++        }
++    }
++}
++
++extension EnvironmentValues {
++    @Entry var sizingCopy4162: Bool = false
++}
++
+ @MainActor
+ struct PrinterDetailSafetyRefresh: View {
+     @ObservedObject var owner: PrinterControlsViewModel
+@@ -172,6 +220,7 @@ struct PrinterDetailView: View {
+             ScrollView {
+                 PrintControlFeedbackView(feedback: feedback)
+                     .accessibilityIdentifier("printer.detail.emergencyStop.feedback")
++                    .measured4162("feedbackText", text: true)
+                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                         emergencyStopFeedbackHeight = $0
+                     }
+@@ -415,7 +464,7 @@ struct PrinterDetailView: View {
+             .toolbar(.hidden, for: .tabBar)
+             .toolbar(.hidden, for: .navigationBar)
+             .safeAreaInset(edge: .top, spacing: 0) {
+-                detailHeader
++                detailHeader.measured4162("navigation")
+             }
+             .onChange(of: headerScrollDecision, initial: true) { _, scrolls in
+                 detailHeaderScrolls = scrolls
+@@ -448,6 +497,7 @@ struct PrinterDetailView: View {
+         .buttonStyle(.plain)
+         .accessibilityIdentifier("printer.detail.web")
+         .accessibilityHint("Opens the printer's native web interface.")
++        .measured4162("web", text: true)
+         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerBudget.webLinkHeight = $0 }
+     }
+ 
+@@ -468,6 +518,7 @@ struct PrinterDetailView: View {
+             }
+             .buttonStyle(.plain)
+             .accessibilityIdentifier("printer.detail.farm")
++            .measured4162("farm", text: true)
+ 
+             #if DEBUG
+             if UITestSheetLifecycleProbe.isEnabled {
+@@ -508,12 +559,14 @@ struct PrinterDetailView: View {
+                     lastConfirmedAt: coverageViewModel.cacheLastUpdatedAt,
+                     hasCache: true
+                 )
++                .measured4162("connectionBanner")
+             }
+             if viewModel.isCachedRefreshFailed {
+                 PrinterDetailStaleRefreshBanner {
+                     let task = Task { await viewModel.loadPrinter() }
+                     activeTasks.append(task)
+                 }
++                .measured4162("refreshBanner")
+             }
+             Group {
+                 if let printer = viewModel.printer {
+@@ -949,6 +1002,7 @@ struct PrinterDetailView: View {
+         // selected and after a stop (issue #4162). Never shown.
+         .background(alignment: .bottom) {
+             emergencyStopActionBar(for: printer, fillsWidth: true, showsFeedback: false)
++                .environment(\.sizingCopy4162, true)
+                 .fixedSize(horizontal: false, vertical: true)
+                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                     headerBudget.emergencyStopHeight = $0
+@@ -977,6 +1031,7 @@ struct PrinterDetailView: View {
+         .safeAreaInset(edge: .bottom, spacing: 0) {
+             if selectedPanel == .control {
+                 emergencyStopActionBar(for: printer, fillsWidth: true)
++                    .background(Measure4162(key: "bottom", completeText: false, budget: arrangementBudget).allowsHitTesting(false))
+             }
+         }
+         // Announced once per accepted stop, without moving focus off the
+@@ -1068,6 +1123,7 @@ struct PrinterDetailView: View {
+                             showsBed: viewModel.hasHeatedBed != false
+                         )
+                         currentJobBlock(printer)
++                            .measured4162("statusEnd")
+                     }
+                     .accessibilityElement(children: .contain)
+                     .accessibilityIdentifier(
+@@ -1078,6 +1134,7 @@ struct PrinterDetailView: View {
+                 .padding()
+                 .accessibilityElement(children: .contain)
+                 .accessibilityIdentifier("printer.detail.status.content")
++                .measured4162("statusContent")
+                 .printerDetailScrollingHeader()
+             }
+             .accessibilityIdentifier("printer.detail.status.scroll")
+@@ -1120,6 +1177,7 @@ struct PrinterDetailView: View {
+                         PrinterDetailControlsUnavailable()
+                     } else if let controlsViewModel {
+                         PrinterInstrumentPanelControls(printer: printer, viewModel: controlsViewModel)
++                            .measured4162("controlEnd")
+                         if controlsViewModel.safetyReadError != nil {
+                             safetyRefresh(controlsViewModel)
+                                 .padding(12)
+@@ -1139,6 +1197,7 @@ struct PrinterDetailView: View {
+                 .padding(.top, 16)
+                 // Keeps the last control above the Emergency Stop inset.
+                 .padding(.bottom, 22 + PrinterDetailLayout.emergencyStopClearance)
++                .measured4162("controlContent")
+                 .printerDetailScrollingHeader()
+             }
+             .printerDetailPageOpensAtHeader()
+diff --git a/mobile/PrintFarmerTests/Views/JogSubgroupTests.swift b/mobile/PrintFarmerTests/Views/JogSubgroupTests.swift
+index b36a7eccdcf81c8873bd0cdf9b4851618130b66a..f728b04fb436a542e172ccc58872162d345ad380 100644
+--- a/mobile/PrintFarmerTests/Views/JogSubgroupTests.swift
++++ b/mobile/PrintFarmerTests/Views/JogSubgroupTests.swift
+@@ -530,3 +530,200 @@ final class JogSubgroupTests: XCTestCase {
+     }
+ 
+ }
++
++// MARK: - Text-only Home buttons across Dynamic Type
++
++extension JogSubgroupTests {
++    /// At accessibility sizes the Home buttons become text-only titles inside the
++    /// jog pad. Through the trait route, both at launch and live from Large and
++    /// back, every title must fit its button and no motion button may draw over
++    /// another, from the narrowest phone to an iPad column.
++    func test_textOnlyHomeButtonsFitAndClearTheJogPadAcrossDynamicType() async throws {
++        let service = MockPrinterService()
++        service.capabilitiesToReturn = Self.fullCaps
++        let model = PrinterControlsViewModel.configuredForTests(
++            printerService: service,
++            printer: try Self.idlePrinter()
++        )
++        await model.loadCapabilities()
++        defer {
++            model.deactivate()
++            XCTAssertEqual(service.setTemperaturesCallCount, 0)
++            XCTAssertEqual(service.motionCallCount, 0)
++        }
++
++        var records: [[String: Any]] = []
++        let rect = CGRect(x: 0, y: 0, width: 44, height: 44)
++        XCTAssertTrue(MotionPadHost.overlaps(rect, rect.offsetBy(dx: 42, dy: 0)))
++        XCTAssertFalse(MotionPadHost.overlaps(rect, rect.offsetBy(dx: 44, dy: 0)))
++        for width in [320.0, 390, 402, 700] {
++            for (name, launch) in [("AX3", UIContentSizeCategory.accessibilityExtraLarge), ("AX5", .accessibilityExtraExtraExtraLarge)] {
++                let panel = MotionPadHost(model: model, width: width, category: launch)
++                defer { panel.close() }
++                records.append(try await panel.check("\(Int(width)) launch \(name)", accessibility: true))
++            }
++            let panel = MotionPadHost(model: model, width: width, category: .large)
++            defer { panel.close() }
++            records.append(try await panel.check("\(Int(width)) live Large", accessibility: false))
++            panel.controller.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
++            records.append(try await panel.check("\(Int(width)) live Large to AX5", accessibility: true))
++            panel.controller.traitOverrides.preferredContentSizeCategory = .large
++            records.append(try await panel.check("\(Int(width)) live AX5 to Large", accessibility: false))
++        }
++        let geometry = XCTAttachment(
++            data: try JSONSerialization.data(withJSONObject: records, options: [.prettyPrinted, .sortedKeys]),
++            uniformTypeIdentifier: "public.json"
++        )
++        geometry.name = "motion-pad-geometry"
++        geometry.lifetime = .keepAlways
++        add(geometry)
++    }
++
++    /// The real instrument panel at one width and content size category.
++    @MainActor
++    final class MotionPadHost {
++        static let identifiers = ["home.all", "home.xy", "home.z"]
++            + ["x", "y", "z"].flatMap { ["jog.\($0).positive", "jog.\($0).negative"] }
++        let controller: UIViewController
++        let window: UIWindow
++
++        convenience init(model: PrinterControlsViewModel, width: CGFloat, category: UIContentSizeCategory) {
++            self.init(
++                controller: UIHostingController(rootView: InstrumentPanelHost(model: model)),
++                width: width,
++                category: category
++            )
++        }
++
++        init(controller: UIViewController, width: CGFloat, category: UIContentSizeCategory) {
++            self.controller = controller
++            controller.traitOverrides.preferredContentSizeCategory = category
++            let bounds = CGRect(x: 0, y: 0, width: width, height: 4000)
++            window = UIWindow(frame: bounds)
++            window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
++            window.frame = bounds
++            window.rootViewController = controller
++            window.makeKeyAndVisible()
++            XCTAssertEqual(window.bounds, bounds)
++        }
++
++        init(mounted controller: UIViewController, window: UIWindow) {
++            self.controller = controller
++            self.window = window
++        }
++
++        func close() {
++            window.isHidden = true
++            window.rootViewController = nil
++        }
++
++        static func overlaps(_ first: CGRect, _ second: CGRect) -> Bool {
++            first.insetBy(dx: 0.5, dy: 0.5).intersects(second.insetBy(dx: 0.5, dy: 0.5))
++        }
++
++        private func buttons(in view: UIView) -> [UIButton] {
++            (view as? UIButton).map { [$0] } ?? view.subviews.flatMap { buttons(in: $0) }
++        }
++
++        /// The button with its visible title and symbol, so an overflowing title counts.
++        private func drawnRect(_ button: UIButton) -> CGRect {
++            [button.titleLabel, button.imageView].compactMap { $0 }
++                .filter { !$0.isHidden && $0.alpha > 0.01 && !$0.bounds.isEmpty }
++                .reduce(button.convert(button.bounds, to: window)) { $0.union($1.convert($1.bounds, to: window)) }
++        }
++
++        /// Waits until the pad shows the expected titles and its geometry stops changing, then checks it.
++        func check(_ state: String, accessibility: Bool, render: Bool = true) async throws -> [String: Any] {
++            var pad: [String: UIButton] = [:]
++            var previous: [CGRect] = []
++            var settled = false
++            let deadline = ContinuousClock.now + .seconds(3)
++            repeat {
++                controller.view.setNeedsLayout()
++                controller.view.layoutIfNeeded()
++                let controls = buttons(in: controller.view).compactMap { button -> (String, UIButton)? in
++                    button.accessibilityIdentifier.flatMap { id in
++                        id.hasPrefix("printer.controls.") ? (String(id.dropFirst(17)), button) : nil
++                    }
++                }.filter { Self.identifiers.contains($0.0) }
++                pad = Dictionary(controls, uniquingKeysWith: { first, _ in first })
++                let titled = ["home.all": "All", "home.xy": "XY", "home.z": "Z"].allSatisfy { id, label in
++                    pad[id]?.titleLabel?.text == (accessibility ? "Home \(label)" : label)
++                }
++                let frames = Self.identifiers.compactMap { pad[$0].map(drawnRect) }
++                settled = titled && frames.count == Self.identifiers.count && controls.count == frames.count && frames == previous
++                previous = frames
++                if !settled { try await Task.sleep(for: .milliseconds(100)) }
++            } while !settled && ContinuousClock.now < deadline
++            XCTAssertTrue(settled, "\(state): the motion pad settles with its \(accessibility ? "text" : "icon") Home titles")
++
++            var record: [String: Any] = ["state": state, "width": Double(window.bounds.width)]
++            var drawn: [(String, CGRect)] = []
++            for id in Self.identifiers {
++                let button = try XCTUnwrap(pad[id], "\(state): \(id)")
++                let rect = drawnRect(button)
++                drawn.append((id, rect))
++                var item: [String: Any] = [
++                    "frame": NSCoder.string(for: button.convert(button.bounds, to: window)),
++                    "drawn": NSCoder.string(for: rect),
++                ]
++                XCTAssertGreaterThanOrEqual(min(button.bounds.height, button.bounds.width), 44, "\(state): \(id) keeps a 44 pt target")
++                XCTAssertTrue(window.bounds.insetBy(dx: -0.5, dy: -0.5).contains(rect), "\(state): \(id) stays on screen")
++                XCTAssertTrue(button.window === window && !button.isHidden && button.alpha > 0.01, id)
++                if id.hasPrefix("home.") || id.hasPrefix("jog.z.") {
++                    let label = try XCTUnwrap(button.titleLabel, id)
++                    XCTAssertFalse(label.isHidden || label.alpha <= 0.01 || label.bounds.isEmpty, id)
++                    if id.hasPrefix("home.") {
++                        let name = try XCTUnwrap(["home.all": "All", "home.xy": "XY", "home.z": "Z"][id])
++                        XCTAssertEqual(label.text, accessibility ? "Home \(name)" : name)
++                        XCTAssertEqual(button.accessibilityLabel, id == "home.all" ? "Home all axes" : "Home \(name)")
++                        XCTAssertEqual(button.configuration?.image == nil, accessibility, id)
++                    } else {
++                        XCTAssertEqual(label.text, "Z", id)
++                        XCTAssertNotNil(button.configuration?.image, id)
++                    }
++                    let needed = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
++                    let labelRect = label.convert(label.bounds, to: button)
++                    let natural = ((label.text ?? "") as NSString).size(withAttributes: [.font: try XCTUnwrap(label.font)])
++                    if id.hasPrefix("jog.z.") {
++                        XCTAssertGreaterThanOrEqual(label.bounds.width + 1, ceil(natural.width), "\(state): \(id) loses Z")
++                    }
++                    if let icon = button.imageView, icon.image != nil && !icon.isHidden && icon.alpha > 0.01 {
++                        let image = icon.convert(icon.bounds, to: button)
++                        XCTAssertFalse(Self.overlaps(labelRect, image), "\(state): \(id) icon/title collision")
++                        XCTAssertTrue(button.bounds.insetBy(dx: -0.5, dy: -0.5).contains(image), id)
++                    }
++                    item["title"] = label.text ?? ""
++                    item["label"] = NSCoder.string(for: label.convert(label.bounds, to: window))
++                    item["needed"] = NSCoder.string(for: needed)
++                    item["pointSize"] = Double(label.font.pointSize)
++                    XCTAssertLessThanOrEqual(needed.height, label.bounds.height + 1, "\(state): \(id) title is not clipped")
++                    XCTAssertLessThanOrEqual(needed.width, label.bounds.width + 1, "\(state): \(id) title is not truncated")
++                    XCTAssertTrue(button.bounds.insetBy(dx: -0.5, dy: -0.5).contains(labelRect),
++                                  "\(state): \(id) title stays inside its button")
++                }
++                record[id] = item
++            }
++            for (index, (id, rect)) in drawn.enumerated() {
++                for (other, otherRect) in drawn[(index + 1)...]
++                where Self.overlaps(rect, otherRect) {
++                    XCTFail("\(state): \(id) \(NSCoder.string(for: rect)) draws over \(other) \(NSCoder.string(for: otherRect))")
++                }
++            }
++
++            if accessibility && render {
++                let crop = drawn.map(\.1).reduce(drawn[0].1) { $0.union($1) }.insetBy(dx: -12, dy: -12)
++                    .intersection(window.bounds)
++                let format = UIGraphicsImageRendererFormat(for: UITraitCollection(displayScale: 2))
++                let image = UIGraphicsImageRenderer(bounds: crop, format: format).image { _ in
++                    _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
++                }
++                let render = XCTAttachment(image: image)
++                render.name = "motion-pad \(state)"
++                render.lifetime = .keepAlways
++                XCTContext.runActivity(named: "Render \(state)") { $0.add(render) }
++            }
++            return record
++        }
++    }
++}
+diff --git a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+index 18c4f3acc835666f4c83604d06d01801b02feacc..7aeacdf40d443749954cf28187afcc63bf888660 100644
+--- a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
++++ b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+@@ -1296,6 +1296,195 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
+         add(attachment)
+     }
+ 
++    func test4162JogRows() async throws { try await rows4162("jog") }
++    func test4162MoveRows() async throws { try await rows4162("move") }
++    func test4162TuneRows() async throws { try await rows4162("tune") }
++    func test4162HeatRows() async throws { try await rows4162("heat") }
++
++    private func rows4162(_ mode: String) async throws {
++        typealias Panel = PrinterInstrumentPanelControls
++        let printer = try makePrinter(backend: .moonraker, state: mode == "tune" ? "printing" : "idle")
++        var capabilities = Self.layoutCaps
++        capabilities.supportsSpeedFactorControl = true
++        capabilities.supportsFlowFactorControl = true
++        let service = makeService(caps: capabilities)
++        let model = PrinterControlsViewModel.configuredForTests(printerService: service, printer: printer)
++        defer {
++            model.deactivate()
++            XCTAssertEqual(service.setTemperaturesCallCount, 0)
++            XCTAssertEqual(service.motionCallCount, 0)
++        }
++        await model.loadCapabilities()
++        let content = Group {
++            if mode == "jog" {
++                PrinterMotionControls(viewModel: model)
++            } else {
++                PrinterInstrumentPanelControls(printer: printer, viewModel: model)
++            }
++        }.fixedSize(horizontal: false, vertical: true)
++            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
++            .ignoresSafeArea()
++        var lines: [String] = []
++        defer {
++            let trace = XCTAttachment(string: lines.joined(separator: "\n"))
++            trace.name = "shared-\(mode)-trace"
++            trace.lifetime = .keepAlways
++            add(trace)
++        }
++        for width: CGFloat in [288, 343, 475] {
++            let (window, controller) = install(content)
++            defer { window.isHidden = true; window.rootViewController = nil }
++            let host = CGRect(x: 0, y: 0, width: width, height: 2000)
++            window.frame = host
++            controller.view.frame = host
++            func find(_ id: String) throws -> UIButton {
++                let matches = nativeControls(in: controller.view).filter {
++                    $0.accessibilityIdentifier == "printer.controls." + id
++                }
++                XCTAssertEqual(matches.count, 1, id)
++                return try XCTUnwrap(matches.first as? UIButton, "\(mode) \(id)")
++            }
++            controller.traitOverrides.preferredContentSizeCategory = .large
++            try await settle(controller)
++            if mode == "heat" {
++                let heat = try find("segment.heat")
++                XCTAssertTrue(heat.isEnabled)
++                heat.sendActions(for: .touchUpInside)
++                try await settle(controller)
++            }
++            var initial: [String: CGRect] = [:]
++            for (type, phase) in [(DynamicTypeSize.large, "large"), (.accessibility5, "ax5"),
++                                  (.large, "restored"), (.accessibility3, "ax3")] {
++                let key = "shared-\(mode)-\(Int(width))-\(phase)"
++                controller.traitOverrides.preferredContentSizeCategory = UIContentSizeCategory(type)
++                var prior: [CGRect] = []
++                try await settle(controller, key, timeout: .seconds(3)) {
++                    let controls = self.nativeControls(in: controller.view)
++                    let current = controls.map { $0.convert($0.bounds, to: controller.view) }
++                    defer { prior = current }
++                    return !current.isEmpty && prior == current && controls.allSatisfy {
++                        $0.traitCollection.preferredContentSizeCategory == UIContentSizeCategory(type)
++                    }
++                }
++                XCTAssertEqual(window.bounds, host, key)
++                XCTAssertEqual(controller.view.bounds, host, key)
++                lines.append("\(key) fixedHost=\(window.bounds) safe=\(window.safeAreaInsets)")
++                attachPanelReview(controller, scenario: key)
++                if mode == "move" {
++                    let pad = JogSubgroupTests.MotionPadHost(mounted: controller, window: window)
++                    let measured = try await pad.check(key, accessibility: type.isAccessibilitySize, render: false)
++                    let data = try JSONSerialization.data(withJSONObject: measured, options: .sortedKeys)
++                    lines.append("\(key) motion=\(String(decoding: data, as: UTF8.self))")
++                }
++                var pairs: [(String, String, Bool)] = []
++                if mode != "jog" {
++                    for segment in Panel.Segment.allCases {
++                        pairs.append(("segment." + segment.rawValue, segment.title, mode == segment.rawValue))
++                        XCTAssertEqual(try find("segment." + segment.rawValue).isEnabled,
++                                       (mode == "tune") == (segment == .tune), key)
++                    }
++                }
++                var icons: [String] = []
++                switch mode {
++                case "move", "jog":
++                    for step in (mode == "jog" ? JogSubgroup.stepOptions : Panel.jogSteps) {
++                        pairs.append(("jog.step." + step.formatted(), step.formatted() + (mode == "jog" ? " mm" : ""), step == 1))
++                    }
++                    if mode == "move" {
++                        icons = ["jog.x.negative", "jog.x.positive", "jog.y.positive", "jog.y.negative"]
++                    } else {
++                        icons = ["home.all", "home.xy", "home.z"]
++                        for axis in ["x", "y", "z"] {
++                            for direction in ["negative", "positive"] {
++                                let id = "jog.\(axis).\(direction)"
++                                let sign = direction == "positive" ? "+" : "-"
++                                if type.isAccessibilitySize {
++                                    pairs.append((id, "\(axis.uppercased()) \(sign)", false))
++                                } else if axis == "z" {
++                                    pairs.append((id, "Z" + sign, false))
++                                } else {
++                                    icons.append(id)
++                                }
++                                XCTAssertEqual(try find(id).accessibilityLabel, "Move \(axis.uppercased()) \(direction)")
++                            }
++                        }
++                    }
++                case "tune":
++                    for step in Panel.babystepOptions {
++                        pairs.append(("runtime.z-offset.step." + step.formatted(), Panel.babystepOptionLabel(step), step == 0.005))
++                    }
++                    icons = ["runtime.speed-factor.decrease", "runtime.speed-factor.increase",
++                             "runtime.flow-factor.decrease", "runtime.flow-factor.increase"]
++                case "heat":
++                    icons = ["hotend.decrease", "hotend.increase", "bed.decrease", "bed.increase"]
++                default: XCTFail(mode)
++                }
++                var boxes: [CGRect] = []
++                var layout = ["host": controller.view.bounds, "safe": controller.view.safeAreaLayoutGuide.layoutFrame]
++                if mode == "move" {
++                    for id in ["home.all", "home.xy", "home.z", "jog.z.positive", "jog.z.negative"] {
++                        let button = try find(id)
++                        layout[id] = button.convert(button.bounds, to: controller.view)
++                        layout[id + ".label"] = try XCTUnwrap(button.titleLabel).frame
++                    }
++                }
++                for id in pairs.map({ $0.0 }) + icons {
++                    let button = try find(id)
++                    let box = button.convert(button.bounds, to: controller.view)
++                    lines.append("\(key) \(id) rect=\(box) selected=\(button.isSelected)")
++                    XCTAssertEqual(button.traitCollection.preferredContentSizeCategory, UIContentSizeCategory(type), key)
++                    XCTAssertGreaterThanOrEqual(min(button.bounds.width, button.bounds.height), 44, "\(key) \(id)")
++                    XCTAssertTrue(controller.view.bounds.insetBy(dx: -0.5, dy: -0.5).contains(box), "\(key) \(id) \(box)")
++                    XCTAssertFalse(boxes.contains { $0.intersects(box.insetBy(dx: 0.5, dy: 0.5)) }, "\(key) \(id)")
++                    XCTAssertFalse(button.isHidden || button.alpha <= 0.01 || (button.accessibilityLabel ?? "").isEmpty, key)
++                    boxes.append(box)
++                    layout[id] = box
++                    if let pair = pairs.first(where: { $0.0 == id }) {
++                        let label = try XCTUnwrap(button.titleLabel, id)
++                        let font = try XCTUnwrap(label.font)
++                        let rect = label.convert(label.bounds, to: button)
++                        let need = (pair.1 as NSString).size(withAttributes: [.font: font])
++                        let directAxis = mode == "jog" && !id.hasPrefix("jog.step.")
++                        let points: CGFloat = (directAxis || id.hasPrefix("segment.")) ? 16 : mode == "jog" ? 13 : 14
++                        let expected = UIFontMetrics(forTextStyle: .body).scaledFont(
++                            for: UIFont.systemFont(ofSize: points, weight: pair.2 ? .semibold : .regular),
++                            compatibleWith: button.traitCollection
++                        )
++                        lines.append("\(key) \(id) text=\(label.text ?? "-") frame=\(rect) font=\(font.pointSize) need=\(need)")
++                        XCTAssertEqual(font.pointSize, expected.pointSize, accuracy: 0.5, key)
++                        XCTAssertEqual(label.text, pair.1, id)
++                        XCTAssertNil(button.configuration?.image, id)
++                        XCTAssertFalse(label.isHidden || label.alpha <= 0.01, id)
++                        XCTAssertEqual(button.isSelected, pair.2, id)
++                        XCTAssertGreaterThanOrEqual(rect.height + 1, ceil(font.lineHeight), "\(key) \(id)")
++                        XCTAssertGreaterThanOrEqual(rect.width + 1, ceil(need.width), "\(key) \(id)")
++                        XCTAssertEqual(rect.midX, button.bounds.midX, accuracy: 0.5, id)
++                        XCTAssertEqual(rect.midY, button.bounds.midY, accuracy: 0.5, id)
++                        XCTAssertTrue(button.bounds.insetBy(dx: -0.5, dy: -0.5).contains(rect), id)
++                        layout[id + ".label"] = rect
++                    } else {
++                        let icon = try XCTUnwrap(button.imageView, id)
++                        let rect = icon.convert(icon.bounds, to: button)
++                        let scale = button.traitCollection.displayScale
++                        XCTAssertGreaterThanOrEqual(scale, 1, id)
++                        let dx = (rect.midX - button.bounds.midX) * scale
++                        let dy = (rect.midY - button.bounds.midY) * scale
++                        lines.append("\(key) \(id) icon=\(rect) button=\(button.bounds) scale=\(scale) offsetPixels=\(dx),\(dy)")
++                        XCTAssertNil(button.configuration?.title, id)
++                        XCTAssertTrue(icon.image != nil && !icon.isHidden && icon.alpha > 0.01 && !rect.isEmpty, id)
++                        XCTAssertTrue(button.bounds.contains(rect), id)
++                        XCTAssertEqual(dx, 0, accuracy: 0.501, id)
++                        XCTAssertEqual(dy, 0, accuracy: 0.501, id)
++                        layout[id + ".icon"] = rect
++                    }
++                }
++                if phase == "large" { initial = layout }
++                if phase == "restored" { XCTAssertEqual(layout, initial, key) }
++                lines.append("\(key) sampled")
++            }
++        }
++    }
++
+     func test_snapshot_printerDetailBorderedDestructiveControls_darkMode() {
+         let controls = HStack(spacing: 12) {
+             PrinterDetailBorderedDestructiveButton(kind: .eject, action: {})
+diff --git a/mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift b/mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift
+index d010bd6884e62b3fc5cbebab072dc35c30eaaf6d..c6b74ce94d0943edb0700f3c2dc41b0a5ee894bb 100644
+--- a/mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift
++++ b/mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift
+@@ -1258,6 +1258,1025 @@ final class PrinterDetailPanelsTests: XCTestCase {
+             owner.safetyReadError == nil && owner.safetyStatus != nil && refreshButton()?.isEnabled == true
+         }
+     }
++    private struct CalibrationPicker4162: UIViewRepresentable {
++        func makeUIView(context: Context) -> UISegmentedControl {
++            let picker = UISegmentedControl(items: PrinterDetailPanel.allCases.map(\.title))
++            picker.accessibilityIdentifier = "calibration.native"
++            picker.selectedSegmentIndex = 0
++            return picker
++        }
++        func updateUIView(_ picker: UISegmentedControl, context: Context) {}
++        func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISegmentedControl, context: Context) -> CGSize? {
++            CGSize(width: 288, height: 44)
++        }
++    }
++
++    // Query the public getter as well as conformance. A SwiftUI accessibility
++    // proxy can answer the getter without declaring the UIKit protocol.
++    private func identifier4162(_ object: NSObject) -> String? {
++        guard object.responds(to: NSSelectorFromString("accessibilityIdentifier")) else { return nil }
++        return object.value(forKey: "accessibilityIdentifier") as? String
++    }
++
++    private func audit4162(_ view: UIView, _ key: String, trace: inout [String]) -> [NSObject] {
++        let objects = VisibleText.elements(in: view)
++        let legacy = objects.compactMap { ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier }
++        let ids = objects.compactMap(identifier4162)
++        let native = views(UIControl.self, in: view).compactMap(\.accessibilityIdentifier)
++        let prefix = key.hasPrefix("calibration") ? "calibration." : "printer.detail."
++        let relevant: ([String]) -> [String] = { $0.filter { $0.hasPrefix(prefix) }.sorted() }
++        trace.append("\(key) ax objects=\(objects.count) protocol=\(relevant(legacy)) getter=\(relevant(ids)) native=\(relevant(native))")
++        for object in objects {
++            let protocolID = (object as? UIAccessibilityIdentification)?.accessibilityIdentifier
++            let getter = identifier4162(object)
++            if let protocolID { XCTAssertEqual(protocolID, getter, key) }
++            if let getter, getter.hasPrefix(prefix) {
++                trace.append("\(key) node=\(type(of: object)) id=\(getter) axFrame=\(object.accessibilityFrame)")
++            }
++        }
++        return objects
++    }
++
++    func test4162MeasurementControls() async throws {
++        _ = VisibleText.elements(in: UIView())
++        let control = UIHostingController(rootView: VStack {
++            Text("Marker").accessibilityIdentifier("calibration.swift")
++            Text("Marker").accessibilityIdentifier("calibration.measured").measured4162("calibrated", text: true)
++            CalibrationPicker4162().measured4162("native")
++        })
++        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
++            .first { $0.activationState == .foregroundActive })
++        let window = UIWindow(windowScene: scene)
++        window.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
++        window.rootViewController = control
++        window.makeKeyAndVisible()
++        defer { window.isHidden = true; window.rootViewController = nil }
++        var trace: [String] = []
++        defer {
++            let data = XCTAttachment(string: trace.joined(separator: "\n"))
++            data.name = "calibration-trace"
++            data.lifetime = .keepAlways
++            add(data)
++        }
++        try await waitForHost("Calibration view", in: control.view) {
++            self.views(DetailMark4162.self, in: control.view).contains { $0.key == "native" && !$0.bounds.isEmpty }
++        }
++        let nodes = audit4162(control.view, "calibration", trace: &trace)
++        let ids = Set(nodes.compactMap(identifier4162))
++        for id in ["calibration.swift", "calibration.measured", "calibration.native"] {
++            XCTAssertTrue(ids.contains(id), id)
++        }
++        XCTAssertFalse(ids.contains("calibration.absent"))
++        let segment = try XCTUnwrap(views(UISegmentedControl.self, in: control.view).first)
++        let marker = try XCTUnwrap(views(DetailMark4162.self, in: control.view).first { $0.key == "native" })
++        let proposal = marker.convert(marker.bounds, to: window)
++        XCTAssertEqual(proposal.width, 288, accuracy: 0.5)
++        XCTAssertEqual(proposal.height, 44, accuracy: 0.5)
++        let alignment = segment.convert(segment.alignmentRect(forFrame: segment.bounds), to: window)
++        trace.append("calibration native=\(segment.convert(segment.bounds, to: window)) alignment=\(alignment) proposal=\(proposal)")
++        XCTAssertTrue(proposal.insetBy(dx: -0.5, dy: -0.5).contains(alignment))
++        XCTAssertFalse(proposal.insetBy(dx: -0.5, dy: -0.5).contains(proposal.offsetBy(dx: 1, dy: 0)))
++    }
++
++    func test4162ShortWeb() async throws { try await measure4162(320, 568, web: true) }
++    func test4162ShortPlain() async throws { try await measure4162(320, 568, web: false) }
++    func test4162SmallWeb() async throws { try await measure4162(375, 667, web: true) }
++    func test4162SmallPlain() async throws { try await measure4162(375, 667, web: false) }
++    func test4162TallWeb() async throws { try await measure4162(390, 844, web: true) }
++    func test4162TallPlain() async throws { try await measure4162(390, 844, web: false) }
++    func test4162NarrowPadWeb() async throws { try await measure4162(507, 768, web: true) }
++    func test4162NarrowPadPlain() async throws { try await measure4162(507, 768, web: false) }
++    func test4162WideWeb() async throws { try await measure4162(1068, 1024, web: true) }
++    func test4162WidePlain() async throws { try await measure4162(1068, 1024, web: false) }
++
++    private func measure4162(_ width: CGFloat, _ height: CGFloat, web: Bool) async throws {
++        _ = VisibleText.elements(in: UIView())
++        let fixture = try detailHostFixture(webInterface: web, measureMotion: true)
++        await fixture.services.awaitActiveServerSettled()
++        let model = PrinterDetailViewModel(printerId: fixture.printer.id)
++        let detail = try host(PrinterDetailView(viewModel: model), services: fixture.services, registry: fixture.registry)
++        let controller = DetailHostingController(rootView: NavigationStack { detail })
++        controller.overrideUserInterfaceStyle = .light
++        controller.traitOverrides.preferredContentSizeCategory = .large
++        controller.traitOverrides.horizontalSizeClass = width < 600 ? .compact : .regular
++        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
++            .first { $0.activationState == .foregroundActive })
++        let window = UIWindow(windowScene: scene)
++        let sizeUnderTest = CGSize(width: width, height: height)
++        window.frame = CGRect(origin: .zero, size: sizeUnderTest)
++        window.rootViewController = controller
++        window.makeKeyAndVisible()
++        var trace: [String] = []
++        let run = "\(Int(width))x\(Int(height))-\(web ? "web" : "plain")"
++        func frame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: window) }
++        // The horizontal pager keeps neighbour copies. Do not filter vertically:
++        // in the short layout a real, reachable control may start below the fold.
++        func live(_ view: UIView) -> Bool {
++            guard view.window === window, window.bounds.minX <= frame(view).midX,
++                  frame(view).midX < window.bounds.maxX else { return false }
++            var node: UIView? = view
++            while let v = node {
++                if v.isHidden || v.alpha <= 0.01 { return false }
++                node = v.superview
++            }
++            return true
++        }
++        func unique<T: UIView>(_ type: T.Type, matching: (T) -> Bool) -> T? {
++            let matches = views(type, in: controller.view).filter { matching($0) && live($0) }
++            return matches.count == 1 ? matches[0] : nil
++        }
++        func mark(_ key: String) -> DetailMark4162? {
++            unique(DetailMark4162.self) { $0.key == key }
++        }
++        func shellTop(_ nav: CGRect, _ safe: CGRect) -> CGFloat {
++            max(nav.maxY, safe.minY, mark("connectionBanner").map(frame)?.maxY ?? safe.minY,
++                mark("refreshBanner").map(frame)?.maxY ?? safe.minY)
++        }
++        func vertical(_ view: UIView) -> UIScrollView? {
++            var node = view.superview
++            while let v = node {
++                if let scroll = v as? UIScrollView, !scroll.isPagingEnabled { return scroll }
++                node = v.superview
++            }
++            return nil
++        }
++        func capture(_ name: String) {
++            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
++                XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
++            }
++            let shot = XCTAttachment(image: image)
++            shot.name = "mounted-\(run)-\(name)"
++            shot.lifetime = .keepAlways
++            add(shot)
++        }
++        defer {
++            print(trace.joined(separator: "\n"))
++            let attachment = XCTAttachment(string: trace.joined(separator: "\n"))
++            attachment.name = "mounted-\(run)-trace"
++            attachment.lifetime = .keepAlways
++            add(attachment)
++            XCTAssertTrue(detailRequests(fixture.api).allSatisfy { $0.httpMethod == "GET" })
++            window.isHidden = true
++            window.rootViewController = nil
++        }
++        try await waitForHost("Canonical synthetic printer", in: controller.view) {
++            controller.hasAppeared && model.printer != nil && !model.isShowingCachedPrinter
++                && self.capabilityRequests(fixture.api).count >= 1 && mark("picker") != nil
++        }
++        XCTAssertEqual(window.bounds.size, sizeUnderTest)
++        XCTAssertEqual(model.nativeWebURL != nil, web)
++        let selectorID = "printer.detail.panel.selector"
++        func native() -> UISegmentedControl? {
++            unique(UISegmentedControl.self) { $0.accessibilityIdentifier == selectorID }
++        }
++        func button(_ page: PrinterDetailPanel) -> UIButton? {
++            unique(UIButton.self) {
++                $0.accessibilityIdentifier == "printer.detail.panel.select.\(page.rawValue)"
++            }
++        }
++        func selected(_ page: PrinterDetailPanel) -> Bool {
++            if let selector = native() { return selector.selectedSegmentIndex == PrinterDetailPanel.allCases.firstIndex(of: page) }
++            return button(page)?.isSelected == true
++        }
++        func select(_ page: PrinterDetailPanel) throws {
++            let selector = native()
++            let target: UIControl
++            if let selector { target = selector } else { target = try XCTUnwrap(button(page), page.rawValue) }
++            let index = try XCTUnwrap(PrinterDetailPanel.allCases.firstIndex(of: page))
++            let x = selector == nil ? frame(target).midX
++                : frame(target).minX + (CGFloat(index) + 0.5) * target.bounds.width / 4
++            let point = CGPoint(x: x, y: frame(target).midY)
++            let hit = window.hitTest(point, with: nil)
++            let reachable = target.isEnabled && clipped(target).contains(point)
++                && (hit === target || hit?.isDescendant(of: target) == true)
++            _ = try XCTUnwrap(reachable ? true : nil, "\(run) \(page.rawValue) is not reachable at \(point)")
++            if let selector {
++                selector.selectedSegmentIndex = index
++                selector.sendActions(for: .valueChanged)
++            } else {
++                target.sendActions(for: .touchUpInside)
++            }
++        }
++        func clipped(_ view: UIView) -> CGRect {
++            var rect = frame(view)
++            var node: UIView? = view
++            while let v = node {
++                if v.isHidden || v.alpha <= 0.01 { return .null }
++                if v.clipsToBounds { rect = rect.intersection(frame(v)) }
++                node = v.superview
++            }
++            return rect.intersection(window.bounds)
++        }
++        func viewport(_ scroll: UIScrollView, _ pageView: UIView, _ safe: CGRect, _ top: CGFloat, _ end: CGFloat) -> CGRect {
++            let inner = scroll.bounds.inset(by: scroll.adjustedContentInset)
++            guard inner.size.width > 0, inner.size.height > 0, end > top else { return .null }
++            let available = CGRect(x: safe.minX, y: top, width: safe.width, height: end - top)
++            return clipped(scroll).intersection(clipped(pageView))
++                .intersection(scroll.convert(inner, to: window)).intersection(available)
++        }
++        var arrangements: [String: Bool] = [:]
++        func observe(_ page: PrinterDetailPanel, _ size: DynamicTypeSize, _ phase: String) async throws -> [CGRect] {
++            let key = "\(run)-\(page.rawValue)-\(phase)"
++            controller.traitOverrides.preferredContentSizeCategory = UIContentSizeCategory(size)
++            let control = page == .control
++            let contentKey = page.rawValue + "Content"
++            let endKey = page.rawValue + "End"
++            let pageKey = "page-" + page.rawValue
++            print("DETAIL4162 begin \(key)")
++            var keys = ["navigation", "farm", "header", "identity", "name", "picker", pageKey, contentKey, endKey]
++            if web { keys.append("web") }
++            if control { keys += ["bottom", "stop"] }
++            var previous: [CGRect] = []
++            var stable = 0
++            var tookTop = false
++            defer {
++                if !tookTop { capture("\(page.rawValue)-\(phase)-incomplete") }
++                if stable < 3 {
++                    for name in keys {
++                        trace.append("\(key) unsettled \(name)=\(String(describing: mark(name).map(frame)))")
++                    }
++                }
++            }
++            var priorState = ""
++            try await waitForHost("Settle \(key)", in: controller.view) {
++                let marks = keys.compactMap(mark)
++                let frames = marks.map(frame)
++                let type = UIContentSizeCategory(size)
++                let bound = PrinterDetailPanel.allCases.filter { mark("selection-" + $0.rawValue) != nil }
++                let chosen = PrinterDetailPanel.allCases.filter(selected)
++                let state = "binding=\(bound.map(\.rawValue)) selected=\(chosen.map(\.rawValue)) status=\(String(describing: mark("page-status").map(frame))) control=\(String(describing: mark("page-control").map(frame))) bottom=\(String(describing: mark("bottom").map(frame)))"
++                if priorState != state {
++                    trace.append("\(key) transition \(state)")
++                    priorState = state
++                }
++                let ready = frames.count == keys.count && selected(page)
++                    && bound == [page] && chosen == [page]
++                    && marks.allSatisfy { $0.traitCollection.preferredContentSizeCategory == type }
++                    && (mark("bottom") != nil) == control && (mark("web") != nil) == web
++                    && (mark(pageKey).map { abs(frame($0).midX - window.bounds.midX) < 1 } ?? false)
++                    && (!control || self.views(UIButton.self, in: controller.view).contains {
++                        $0.accessibilityIdentifier == "printer.controls.jog.step.1" && $0.isSelected && live($0)
++                    })
++                stable = ready && frames == previous ? stable + 1 : 0
++                previous = frames
++                return stable >= 3
++            }
++            XCTAssertEqual(window.bounds.size, sizeUnderTest, key)
++            XCTAssertEqual(controller.view.bounds.size, sizeUnderTest, key)
++            let safe = window.safeAreaLayoutGuide.layoutFrame.intersection(
++                controller.view.convert(controller.view.safeAreaLayoutGuide.layoutFrame, to: window)
++            )
++            trace.append("\(key) safe=\(safe) insets=\(window.safeAreaInsets) window=\(window.bounds) type=\(size)")
++            let ax = audit4162(controller.view, key, trace: &trace)
++            let exposed = exposedFrames(in: controller.view)
++            func identified(_ id: String) -> [NSObject] {
++                ax.filter { identifier4162($0) == id }
++            }
++            for id in ["printer.detail.farm", "printer.detail.identity", selectorID, page.accessibilityIdentifier,
++                       "printer.detail.destination." + fixture.printer.id.uuidString.lowercased()] {
++                XCTAssertFalse(identified(id).isEmpty, "\(key) missing \(id)")
++                XCTAssertEqual(exposed[id, default: []].count, 1, "\(key) exposed \(id)")
++            }
++            XCTAssertEqual(exposed["printer.detail.web", default: []].count, web ? 1 : 0, key)
++            let stops = identified("printer.detail.control.emergencyStop")
++            XCTAssertEqual(exposed["printer.detail.control.emergencyStop", default: []].count, control ? 1 : 0, key)
++            if control { XCTAssertTrue(stops.contains { $0.accessibilityLabel == "Emergency stop printer" }, key) }
++            XCTAssertEqual(shownPage(in: controller.view), page, key)
++            for (id, frames) in exposed where id.hasPrefix("printer.detail.") {
++                trace.append("\(key) exposed=\(id) count=\(frames.count)")
++            }
++            let content = try XCTUnwrap(mark(contentKey))
++            let last = try XCTUnwrap(mark(endKey))
++            let pageView = try XCTUnwrap(mark(pageKey))
++            let scroll = try XCTUnwrap(vertical(content), "\(key) missing vertical scroll")
++            let scrolling = try XCTUnwrap(mark("picker")).isDescendant(of: scroll)
++            if let statusArrangement = arrangements[phase] {
++                XCTAssertEqual(scrolling, statusArrangement, "\(key) arrangement changed on selection")
++            } else {
++                arrangements[phase] = scrolling
++            }
++            if !size.isAccessibilitySize || width >= 390 { XCTAssertFalse(scrolling, key) }
++            if size == .accessibility5 && (width == 320 || (width == 375 && web)) {
++                XCTAssertTrue(scrolling, "\(key) did not exercise the short AX5 scrolling arrangement")
++            }
++            XCTAssertTrue(last.isDescendant(of: scroll) && !frame(last).isEmpty, key)
++            let moving: Set<String> = scrolling ? ["header", "identity", "name", "picker", "web"] : []
++            let banners = ["connectionBanner", "refreshBanner"].filter { mark($0) != nil }
++            let chrome = keys.filter { $0 != pageKey && $0 != contentKey && $0 != endKey } + banners
++            for name in chrome {
++                let view = try XCTUnwrap(mark(name), key)
++                let box = frame(view)
++                XCTAssertFalse(box.isEmpty, "\(key) \(name)")
++                trace.append("\(key) \(name)=\(box) clipped=\(clipped(view)) text=\(view.completeText)")
++                XCTAssertEqual(view.isDescendant(of: scroll), moving.contains(name), "\(key) \(name) wrong owner")
++                if moving.contains(name) {
++                    XCTAssertGreaterThanOrEqual(box.minX, safe.minX - 0.5, key)
++                    XCTAssertLessThanOrEqual(box.maxX, safe.maxX + 0.5, key)
++                } else {
++                    XCTAssertTrue(safe.insetBy(dx: -0.5, dy: -0.5).contains(box), "\(key) \(name) leaves safe area")
++                    XCTAssertTrue(clipped(view).insetBy(dx: -0.5, dy: -0.5).contains(box), "\(key) \(name) clipped")
++                }
++                if ["farm", "web", "name", "stop"].contains(name) {
++                    XCTAssertTrue(view.completeText, "\(key) \(name) missing or truncated")
++                    if name != "name" { XCTAssertGreaterThanOrEqual(min(box.width, box.height), 44, "\(key) \(name)") }
++                }
++                if size == .accessibility5 && ["farm", "stop", "name"].contains(name) {
++                    XCTAssertGreaterThan(box.height, name == "name" ? 32 : 44, "\(key) \(name)")
++                }
++            }
++            let nav = frame(try XCTUnwrap(mark("navigation")))
++            let header = frame(try XCTUnwrap(mark("header")))
++            let identity = frame(try XCTUnwrap(mark("identity")))
++            let picker = frame(try XCTUnwrap(mark("picker")))
++            let bottom = mark("bottom").map(frame)
++            let boundary = shellTop(nav, safe)
++            trace.append("\(key) fixedTop=\(boundary) banners=\(banners)")
++            let shell = min(bottom?.minY ?? safe.maxY, safe.maxY) - boundary
++            // Report the historical shell ratio separately from the name and usable-page contracts.
++            trace.append("\(key) shell=\(shell) quarter=\(shell / 4) identityHeight=\(identity.height)")
++            XCTAssertTrue(nav.insetBy(dx: -0.5, dy: -0.5).contains(frame(try XCTUnwrap(mark("farm")))), key)
++            if let bottom {
++                XCTAssertTrue(bottom.insetBy(dx: -0.5, dy: -0.5).contains(frame(try XCTUnwrap(mark("stop")))), key)
++            }
++            XCTAssertTrue(identity.insetBy(dx: -1, dy: -1).contains(frame(try XCTUnwrap(mark("name")))), key)
++            XCTAssertLessThanOrEqual(boundary, identity.minY + 0.5, key)
++            XCTAssertLessThan(identity.maxY, picker.minY, key)
++            XCTAssertEqual(identity.minX, picker.minX, accuracy: 1, key)
++            if scrolling {
++                XCTAssertLessThanOrEqual(header.maxY, frame(content).minY + 0.5, key)
++                XCTAssertTrue(header.insetBy(dx: -0.5, dy: -0.5).contains(identity), key)
++                XCTAssertTrue(header.insetBy(dx: -0.5, dy: -0.5).contains(picker), key)
++            } else {
++                XCTAssertLessThanOrEqual(picker.maxY, (bottom?.minY ?? safe.maxY) + 0.5, key)
++                XCTAssertLessThanOrEqual(picker.maxY, frame(pageView).minY + 0.5, key)
++            }
++            if let webFrame = mark("web").map(frame) {
++                if scrolling {
++                    trace.append("\(key) selectorBottom=\(picker.maxY) webTop=\(webFrame.minY) gap=\(webFrame.minY - picker.maxY)")
++                }
++                XCTAssertTrue((scrolling ? header : nav).insetBy(dx: -0.5, dy: -0.5).contains(webFrame), key)
++                if scrolling { XCTAssertGreaterThanOrEqual(webFrame.minY, picker.maxY - 0.5, key) }
++                XCTAssertFalse(webFrame.insetBy(dx: 0.5, dy: 0.5).intersects(frame(try XCTUnwrap(mark("farm")))), key)
++            }
++            let inset = scroll.adjustedContentInset
++            let top = scrolling ? boundary : max(boundary, identity.maxY, picker.maxY)
++            let end = min(bottom?.minY ?? safe.maxY, safe.maxY)
++            let visible = viewport(scroll, pageView, safe, top, end)
++            let origin = CGPoint(x: scroll.contentOffset.x, y: -inset.top)
++            let target = max(origin.y, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
++            func bodyHeight() -> CGFloat {
++                let body = clipped(content).intersection(visible)
++                return body.isNull ? 0 : body.height
++            }
++            trace.append("\(key) page=\(frame(pageView)) scroll=\(frame(scroll)) inset=\(inset) content=\(frame(content)) usable=\(visible) height=\(visible.height)")
++            trace.append("\(key) scrolling=\(scrolling) atRestBody=\(bodyHeight()) offset=\(scroll.contentOffset.y) origin=\(origin.y)")
++            XCTAssertTrue(!visible.isNull && visible.height >= 100, "\(key) usable viewport \(visible) below 100pt")
++            XCTAssertLessThanOrEqual(scroll.contentSize.width, scroll.bounds.width + 1, key)
++            guard !visible.isEmpty else {
++                capture("\(page.rawValue)-\(phase)-collapsed")
++                return [nav, identity, picker, .zero]
++            }
++            XCTAssertEqual(scroll.contentOffset.y, origin.y, accuracy: 0.5, "\(key) must start at top without a test reset")
++            if scrolling { XCTAssertEqual(header.minY, visible.minY, accuracy: 0.5, key) }
++            capture("\(page.rawValue)-\(phase)-top")
++            tookTop = true
++            let before = frame(content)
++            let lastBefore = frame(last)
++            let offset = scroll.contentOffset
++            let fixedKeys = chrome.filter { !moving.contains($0) }
++            let fixedBoxes = try fixedKeys.map { frame(try XCTUnwrap(mark($0))) }
++            let movingKeys = chrome.filter { moving.contains($0) }
++            let movingBoxes = try movingKeys.map { frame(try XCTUnwrap(mark($0))) }
++            func anchored() throws {
++                XCTAssertEqual(try fixedKeys.map { frame(try XCTUnwrap(mark($0))) }, fixedBoxes, key)
++                XCTAssertEqual(shellTop(nav, safe), boundary, key)
++                XCTAssertEqual(viewport(scroll, pageView, safe, top, end), visible, key)
++                XCTAssertTrue(selected(page) && mark("selection-" + page.rawValue) != nil, key)
++                if scrolling {
++                    let shift = offset.y - scroll.contentOffset.y
++                    for (id, initial) in zip(movingKeys, movingBoxes) {
++                        let rect = frame(try XCTUnwrap(mark(id)))
++                        XCTAssertEqual(rect.minY, initial.minY + shift, accuracy: 0.5, key)
++                        XCTAssertEqual(rect.minX, initial.minX, accuracy: 0.5, key)
++                        XCTAssertEqual(rect.size, initial.size, key)
++                    }
++                }
++            }
++            func move(_ y: CGFloat) throws {
++                scroll.setContentOffset(CGPoint(x: offset.x, y: min(target, max(origin.y, y))), animated: false)
++                scroll.layoutIfNeeded()
++                try anchored()
++            }
++            func reveal4162(_ view: UIView, _ name: String) throws {
++                XCTAssertTrue(vertical(view) === scroll, "\(key) \(name)")
++                try move(scroll.contentOffset.y + frame(view).midY - visible.midY)
++                let box = frame(view)
++                let area = visible.intersection(clipped(view))
++                XCTAssertTrue(area.insetBy(dx: -0.5, dy: -0.5).contains(box), "\(key) \(name) unreachable \(box) in \(area)")
++                trace.append("\(key) reached=\(name) frame=\(box) visible=\(area) y=\(scroll.contentOffset.y)")
++            }
++            if scrolling {
++                try reveal4162(XCTUnwrap(mark("identity")), "identity")
++                try reveal4162(XCTUnwrap(mark("name")), "name")
++                try move(offset.y)
++            }
++            var controls: [UIControl] = []
++            if let selector = native() {
++                if scrolling { try reveal4162(selector, "native") }
++                XCTAssertEqual(selector.numberOfSegments, 4, key)
++                XCTAssertGreaterThanOrEqual(selector.bounds.width / 4, 44, key)
++                for (index, option) in PrinterDetailPanel.allCases.enumerated() {
++                    XCTAssertEqual(selector.titleForSegment(at: index), option.title, key)
++                    let hit = window.hitTest(CGPoint(x: frame(selector).minX + (CGFloat(index) + 0.5) * selector.bounds.width / 4,
++                                                      y: frame(selector).midY), with: nil)
++                    XCTAssertTrue(hit === selector || hit?.isDescendant(of: selector) == true, "\(key) \(option.title)")
++                }
++                controls = [selector]
++            } else {
++                for option in PrinterDetailPanel.allCases {
++                    let choice = try XCTUnwrap(button(option), "\(key) \(option.rawValue)")
++                    XCTAssertEqual(exposed["printer.detail.panel.select." + option.rawValue, default: []].count, 1, key)
++                    XCTAssertEqual(choice.isSelected, option == page, key)
++                    XCTAssertEqual(choice.accessibilityLabel, option.title, key)
++                    controls.append(choice)
++                }
++            }
++            var titles = Set<String>()
++            var boxes: [CGRect] = []
++            if scrolling { try move(offset.y) }
++            for (index, item) in controls.enumerated() {
++                let box = frame(item)
++                let alignment = item.convert(item.alignmentRect(forFrame: item.bounds), to: window)
++                let allocated = item is UISegmentedControl ? alignment : box
++                trace.append("\(key) pickerControl=\(box) alignment=\(alignment) proposal=\(picker) header=\(header)")
++                XCTAssertTrue(picker.insetBy(dx: -0.5, dy: -0.5).contains(allocated), key)
++                XCTAssertTrue(header.insetBy(dx: -0.5, dy: -0.5).contains(box), key)
++                XCTAssertGreaterThanOrEqual(box.minY, identity.maxY - 0.5, key)
++                XCTAssertLessThanOrEqual(box.maxY, (scrolling ? before.minY : frame(pageView).minY) + 0.5, key)
++                XCTAssertGreaterThanOrEqual(min(item.bounds.width, item.bounds.height), 44, key)
++                XCTAssertFalse(boxes.contains { $0.intersects(box.insetBy(dx: 0.5, dy: 0.5)) }, key)
++                boxes.append(box)
++                if scrolling && controls.count == 4 {
++                    try reveal4162(item, PrinterDetailPanel.allCases[index].rawValue)
++                } else if scrolling {
++                    try move(offset.y + box.midY - visible.midY)
++                }
++                let shown = frame(item)
++                XCTAssertTrue(safe.insetBy(dx: -0.5, dy: -0.5).contains(shown), key)
++                XCTAssertTrue(item.isEnabled && clipped(item).insetBy(dx: -0.5, dy: -0.5).contains(shown), key)
++                let point = CGPoint(x: shown.midX, y: shown.midY)
++                let hit = window.hitTest(point, with: nil)
++                XCTAssertTrue(hit === item || hit?.isDescendant(of: item) == true, "\(key) covered \(box)")
++                for label in views(UILabel.self, in: item) where !label.isHidden && label.alpha > 0 {
++                    guard let text = label.text, !text.isEmpty else { continue }
++                    titles.insert(text)
++                    let font = try XCTUnwrap(label.font)
++                    let need = (text as NSString).size(withAttributes: [.font: font])
++                    trace.append("\(key) \(text) button=\(box) label=\(frame(label)) font=\(font.pointSize) required=\(need)")
++                    XCTAssertGreaterThanOrEqual(label.bounds.width + 1, ceil(need.width), key)
++                    XCTAssertGreaterThanOrEqual(label.bounds.height + 1, ceil(font.lineHeight), key)
++                    XCTAssertTrue(shown.insetBy(dx: -0.5, dy: -0.5).contains(frame(label)), key)
++                    XCTAssertTrue(clipped(label).insetBy(dx: -0.5, dy: -0.5).contains(frame(label)), key)
++                }
++                if scrolling { try move(offset.y) }
++            }
++            XCTAssertEqual(titles, Set(PrinterDetailPanel.allCases.map(\.title)), key)
++            if scrolling {
++                if web {
++                    let link = try XCTUnwrap(mark("web"), key)
++                    try reveal4162(link, "web")
++                    XCTAssertTrue(link.completeText, key)
++                    try move(offset.y)
++                }
++                try move(offset.y + before.minY - visible.minY)
++                trace.append("\(key) bodyRevealed=\(bodyHeight()) content=\(frame(content))")
++                XCTAssertGreaterThanOrEqual(bodyHeight(), 100, key)
++                XCTAssertLessThanOrEqual(frame(try XCTUnwrap(mark("header"))).maxY, visible.minY + 1, key)
++                capture("\(page.rawValue)-\(phase)-body")
++                try move(offset.y)
++            }
++            XCTAssertGreaterThanOrEqual(before.minY + 1, visible.minY, key)
++            if !scrolling { XCTAssertLessThan(before.minY, visible.maxY, key) }
++            XCTAssertEqual(offset.y, origin.y, accuracy: 1, key)
++            trace.append("\(key) range=\(origin.y)...\(target) last=\(lastBefore) before=\(before)")
++            if before.maxY > visible.maxY + 1 || target > offset.y + 1 {
++                XCTAssertTrue(scroll.isScrollEnabled && scroll.panGestureRecognizer.isEnabled, key)
++                let point = CGPoint(x: visible.midX, y: visible.midY)
++                let hit = window.hitTest(point, with: nil)
++                XCTAssertTrue(hit === scroll || hit?.isDescendant(of: scroll) == true, "\(key) scroll occluded")
++                XCTAssertGreaterThan(target, offset.y, key)
++                scroll.setContentOffset(CGPoint(x: offset.x, y: target), animated: false)
++                try await waitForHost("Scroll \(key)", in: controller.view) {
++                    scroll.contentOffset.y > offset.y && frame(content).minY < before.minY
++                }
++                capture("\(page.rawValue)-\(phase)-end")
++                trace.append("\(key) movement=\(offset)->\(scroll.contentOffset) content=\(before)->\(frame(content)) last=\(frame(last))")
++                XCTAssertEqual(scroll.contentOffset.y, target, accuracy: 1, key)
++                XCTAssertLessThan(frame(last).minY, lastBefore.minY, key)
++                XCTAssertEqual(frame(last).minY - lastBefore.minY, offset.y - target, accuracy: 1, key)
++                XCTAssertLessThanOrEqual(frame(content).maxY, visible.maxY + 1, key)
++                XCTAssertGreaterThan(frame(content).maxY, visible.minY, key)
++                try anchored()
++                XCTAssertLessThanOrEqual(frame(last).maxY, visible.maxY + 1, key)
++                let lastOffset = min(target, max(origin.y, offset.y + lastBefore.maxY - visible.maxY))
++                scroll.setContentOffset(CGPoint(x: offset.x, y: lastOffset), animated: false)
++                scroll.layoutIfNeeded()
++                XCTAssertTrue(frame(last).intersects(visible), "\(key) cannot reach last element")
++                XCTAssertLessThanOrEqual(frame(last).maxY, visible.maxY + 1, key)
++                scroll.setContentOffset(offset, animated: false)
++                try await waitForHost("Return \(key)", in: controller.view) {
++                    abs(frame(content).minY - before.minY) < 1 && abs(scroll.contentOffset.y - offset.y) < 1
++                }
++                try anchored()
++                trace.append("\(key) restored=\(frame(content)) offset=\(scroll.contentOffset)")
++            } else {
++                XCTAssertTrue(frame(last).intersects(visible) && frame(last).maxY <= visible.maxY + 1, key)
++                trace.append("\(key) fits=\(frame(last))")
++            }
++            return [nav, identity, picker, visible] + boxes
++        }
++        // A second, separate sequence after the complete live sizing round-trip.
++        // Switch using a revealed, hit-tested button, never an off-screen action.
++        func reentry() async throws {
++            weak var witness: UIScrollView?
++            var leftAt: CGFloat = 0
++            var farm: CGRect = .null
++            var stop: CGRect = .null
++            func settled(_ panel: PrinterDetailPanel) async throws {
++                var previous: [CGRect] = []
++                var stable = 0
++                try await waitForHost("\(run) re-entry \(panel.rawValue)", in: controller.view) {
++                    guard mark("selection-" + panel.rawValue) != nil,
++                          PrinterDetailPanel.allCases.filter(selected) == [panel],
++                          let page = mark("page-" + panel.rawValue), abs(frame(page).midX - window.bounds.midX) < 1,
++                          let body = mark(panel.rawValue + "Content"), let scroll = vertical(body),
++                          let header = mark("header"), header.isDescendant(of: scroll),
++                          let name = mark("name"), let picker = mark("picker"), let bar = mark("navigation"),
++                          (mark("bottom") != nil) == (panel == .control),
++                          (mark("stop") != nil) == (panel == .control),
++                          (mark("web") != nil) == web,
++                          picker.traitCollection.preferredContentSizeCategory == .accessibilityExtraExtraExtraLarge
++                    else { stable = 0; return false }
++                    let rects = [frame(page), frame(header), frame(body), frame(name), frame(picker), frame(bar)]
++                    stable = previous == rects ? stable + 1 : 0
++                    previous = rects
++                    return stable >= 3
++                }
++            }
++            func leave(_ panel: PrinterDetailPanel, for next: PrinterDetailPanel) throws {
++                let active = try XCTUnwrap(mark("page-" + panel.rawValue))
++                let body = try XCTUnwrap(mark(panel.rawValue + "Content"))
++                let scroll = try XCTUnwrap(vertical(body))
++                let nav = frame(try XCTUnwrap(mark("navigation")))
++                let bottom = mark("bottom").map(frame)
++                let safe = window.safeAreaLayoutGuide.layoutFrame.intersection(
++                    controller.view.convert(controller.view.safeAreaLayoutGuide.layoutFrame, to: window)
++                )
++                let visible = viewport(scroll, active, safe, shellTop(nav, safe), min(bottom?.minY ?? safe.maxY, safe.maxY))
++                XCTAssertGreaterThanOrEqual(visible.height, 100, run)
++                let choice = try XCTUnwrap(button(next))
++                XCTAssertTrue(vertical(choice) === scroll && choice.isEnabled, run)
++                let origin = -scroll.adjustedContentInset.top
++                XCTAssertEqual(scroll.contentOffset.y, origin, accuracy: 0.5, run)
++                XCTAssertEqual(frame(try XCTUnwrap(mark("header"))).minY, visible.minY, accuracy: 0.5, run)
++                if panel == .control {
++                    farm = frame(try XCTUnwrap(mark("farm")))
++                    stop = frame(try XCTUnwrap(mark("stop")))
++                    let limit = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
++                    let y = min(limit, origin + frame(choice).minY - visible.minY - 4)
++                    scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
++                    scroll.layoutIfNeeded()
++                    leftAt = scroll.contentOffset.y - origin
++                    XCTAssertGreaterThan(leftAt, 0, run)
++                    XCTAssertLessThanOrEqual(frame(try XCTUnwrap(mark("identity"))).maxY, visible.minY, run)
++                    XCTAssertEqual(frame(try XCTUnwrap(mark("stop"))), stop, run)
++                    witness = scroll
++                } else {
++                    let y = max(origin, scroll.contentOffset.y + frame(choice).maxY - visible.maxY)
++                    scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
++                    scroll.layoutIfNeeded()
++                }
++                XCTAssertEqual(frame(try XCTUnwrap(mark("farm"))), farm, run)
++                let box = frame(choice)
++                XCTAssertTrue(visible.intersection(clipped(choice)).insetBy(dx: -0.5, dy: -0.5).contains(box), run)
++                let hit = window.hitTest(CGPoint(x: box.midX, y: box.midY), with: nil)
++                let reachable = choice.isEnabled
++                    && visible.intersection(clipped(choice)).insetBy(dx: -0.5, dy: -0.5).contains(box)
++                    && (hit === choice || hit?.isDescendant(of: choice) == true)
++                _ = try XCTUnwrap(reachable ? true : nil, "Covered \(next.rawValue)")
++                capture("reentry-from-" + panel.rawValue)
++                choice.sendActions(for: .touchUpInside)
++            }
++            controller.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
++            try await settled(.control)
++            try leave(.control, for: .status)
++            try await settled(.status)
++            do {
++                let retained = try XCTUnwrap(witness, "\(run) Control was destroyed")
++                let y = retained.contentOffset.y + retained.adjustedContentInset.top
++                trace.append("\(run) retained left=\(leftAt) away=\(y) mounted=\(retained.window === window)")
++                XCTAssertTrue(retained.window === window, "\(run) Control not mounted alongside Status")
++                XCTAssertGreaterThan(y, 0, run)
++                XCTAssertEqual(y, leftAt, accuracy: 0.5, run)
++            }
++            try leave(.status, for: .control)
++            try await settled(.control)
++            let reopened = try XCTUnwrap(vertical(XCTUnwrap(mark("controlContent"))))
++            XCTAssertTrue(reopened === witness, "\(run) new scroll is not retained Control")
++            let y = reopened.contentOffset.y + reopened.adjustedContentInset.top
++            XCTAssertEqual(y, 0, accuracy: 0.5, run)
++            let name = try XCTUnwrap(mark("name"))
++            XCTAssertTrue(clipped(name).insetBy(dx: -0.5, dy: -0.5).contains(frame(name)), run)
++            XCTAssertGreaterThanOrEqual(frame(name).minY, frame(try XCTUnwrap(mark("navigation"))).maxY - 0.5, run)
++            XCTAssertEqual(frame(try XCTUnwrap(mark("farm"))), farm, run)
++            XCTAssertEqual(frame(try XCTUnwrap(mark("stop"))), stop, run)
++            trace.append("\(run) reopened same=\(reopened === witness) offset=\(y)")
++            capture("reentry-retained")
++        }
++        for page in [PrinterDetailPanel.status, .control] {
++            if page == .control {
++                try select(.control)
++                // Observe the actual AX3 action before changing traits; never reselect on resize.
++                do {
++                    try await waitForHost("Control before resize", in: controller.view) {
++                        selected(.control) && mark("selection-control") != nil && mark("stop") != nil
++                            && (mark("page-control").map { abs(frame($0).midX - window.bounds.midX) < 1 } ?? false)
++                    }
++                    trace.append("\(run) control-selected-before-resize")
++                } catch {
++                    XCTFail("\(run) could not select Control at AX3 before resize: \(error)")
++                    capture("control-before-resize-incomplete")
++                }
++            }
++            var original: [CGRect]?
++            for (type, phase) in [(DynamicTypeSize.large, "large"), (.accessibility5, "ax5"),
++                                  (.large, "restored"), (.accessibility3, "ax3")] {
++                do {
++                    let result = try await observe(page, type, phase)
++                    if phase == "large" { original = result }
++                    if phase == "restored" { XCTAssertEqual(original, result, run) }
++                    trace.append("\(run) sampled \(page.rawValue)-\(phase)")
++                } catch {
++                    XCTFail("\(run) \(page.rawValue)-\(phase) incomplete: \(error)")
++                }
++            }
++        }
++        if arrangements["ax5"] == true {
++            try await reentry()
++            let lastCategory = UIContentSizeCategory(DynamicTypeSize.accessibility3)
++            controller.traitOverrides.preferredContentSizeCategory = lastCategory
++            try await waitForHost("Return to the last sampled size", in: controller.view) {
++                selected(.control) && mark("picker")?.traitCollection.preferredContentSizeCategory == lastCategory
++            }
++        }
++        try select(.status)
++        try await waitForHost("Direct return to Status", in: controller.view) {
++            selected(.status) && mark("bottom") == nil && mark("statusContent") != nil
++        }
++        print("MOUNTED4162 \(run) end")
++    }
++
++    private func rect4162(_ box: CGRect) -> [CGFloat] {
++        [box.minX, box.minY, box.width, box.height]
++    }
++
++    private func capture4162(_ key: String, _ window: UIWindow, _ fields: [String: Any]) throws {
++        let data = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
++        let record = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
++        record.name = key + "-geometry"
++        record.lifetime = .keepAlways
++        add(record)
++        let png = UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
++            XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true), key)
++        }
++        let image = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
++        image.name = key + "-window"
++        image.lifetime = .keepAlways
++        add(image)
++    }
++
++    private static func movement4162(_ target: UIView) -> [[String: Any]] {
++        let ancestors = sequence(first: target, next: \.superview).compactMap { $0 as? UIScrollView }
++        return ancestors.map { scroll in
++            let inset = scroll.adjustedContentInset
++            let frame = scroll.convert(scroll.bounds, to: nil)
++            return ["class": String(describing: type(of: scroll)), "paging": scroll.isPagingEnabled,
++                    "insets": [inset.top, inset.left, inset.bottom, inset.right],
++                    "frame": [frame.minX, frame.minY, frame.width, frame.height],
++                    "tracking": scroll.isTracking, "dragging": scroll.isDragging,
++                    "decelerating": scroll.isDecelerating,
++                    "offset": [scroll.contentOffset.x, scroll.contentOffset.y]]
++        }
++    }
++
++    private func recordSettlement4162(
++        _ motion: String, _ button: UIButton, _ moving: [[String: Any]],
++        _ boundary: Int, _ stopped: Int, _ during: Int, _ offsets: Int, _ requests: [FocusRequest]
++    ) {
++        let fields: [String: Any] = [
++            "observation": "controlled-pager-request", "motion": motion,
++            "boundarySteps": boundary, "stopSteps": stopped, "finalSteps": button.pagerSteps4162 ?? -1,
++            "changesBeforeStop": during, "offsetChanges": offsets, "moving": moving,
++            "atRequest": requests.map(\.movement4162), "finalState": Self.movement4162(button),
++            "insideStep": requests.map(\.insideStep4162),
++            "requestSteps": requests.map { $0.steps4162 ?? -1 },
++            "sameButton": requests.allSatisfy { $0.view === button && $0.valid && $0.identifier == "focus.harness" }
++        ]
++        do {
++            let data = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
++            let record = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
++            record.name = "pager-4162-" + motion
++            record.lifetime = .keepAlways
++            add(record)
++        } catch {
++            XCTFail("Cannot record controlled pager \(motion): \(error)")
++        }
++    }
++
++    private func focusRow4162(
++        _ panel: PrinterDetailPanel, in view: UIView, _ focus: FocusRequests, _ prior: Int, _ key: String
++    ) {
++        do {
++            let window = try XCTUnwrap(view.window)
++            let live = try XCTUnwrap(liveSelectorButton(panel, in: view))
++            let page = try XCTUnwrap(pageScrollView(containing: live))
++            let frame = live.convert(live.bounds, to: nil)
++            let visible = viewport(of: page)
++            let chain = Self.movement4162(live)
++            let requests = focus.requests.dropFirst(prior)
++            let pending = try XCTUnwrap(live.pending4162)
++            try capture4162(key, window, [
++                "key": key, "panel": panel.rawValue, "shown": shownPage(in: view)?.rawValue ?? "none",
++                "host": rect4162(window.bounds), "origin": page.contentOffset.y + page.adjustedContentInset.top,
++                "selected": live.isSelected, "row": rect4162(frame), "viewport": rect4162(visible),
++                "pending": pending, "requests": requests.map(\.identifier),
++                "atRequest": requests.map(\.movement4162),
++                "requestsValid": requests.allSatisfy(\.valid), "ancestors": chain,
++                "voiceOverRunning": UIAccessibility.isVoiceOverRunning, "observation": "request-only"
++            ])
++            XCTAssertFalse(pending, key)
++            XCTAssertGreaterThanOrEqual(frame.minY, visible.minY - 0.5, key)
++            XCTAssertLessThanOrEqual(frame.minY + 44, visible.maxY + 0.5, key)
++        } catch {
++            XCTFail("\(key) missing selected row: \(error)")
++        }
++    }
++
++    private func mark4162(_ name: String, _ view: UIView) throws -> DetailMark4162 {
++        let window = try XCTUnwrap(view.window)
++        let matching = views(DetailMark4162.self, in: view).filter { marker in
++            marker.key == name && marker.window === window
++                && (window.bounds.minX..<window.bounds.maxX).contains(marker.convert(marker.bounds, to: window).midX)
++                && sequence(first: marker as UIView, next: \.superview).allSatisfy { !$0.isHidden && $0.alpha > 0.01 }
++        }
++        return try XCTUnwrap(matching.count == 1 ? matching.first : nil, "\(name) count \(matching.count)")
++    }
++
++    private func feedback4162(
++        in view: UIView, model: PrinterDetailViewModel, phase: String, announcements: Announcements
++    ) throws {
++        let window = try XCTUnwrap(view.window)
++        let category = view.traitCollection.preferredContentSizeCategory
++        let ax = category.isAccessibilityCategory
++        XCTAssertEqual(category, ax ? .accessibilityExtraExtraExtraLarge : .large)
++        let key = "stop-\(Int(window.bounds.width))-\(ax ? "ax5" : "large")-\(phase)"
++        let pending = phase == "pending"
++        let page = try XCTUnwrap(controlPage(in: view), key)
++        let outer = try mark4162("bottom", view)
++        let budget = try XCTUnwrap(outer.budget)
++        let picker = try mark4162("picker", view)
++        let moving = picker.isDescendant(of: page)
++        let elements = exposedElements(in: view)
++        let stopID = PrinterRunActionLabels.accessibilityIdentifier(for: .emergencyStop)
++        let stopElement = try XCTUnwrap(elements[stopID]?.first)
++        let stop = stopElement.accessibilityFrame
++        let stopMark = try mark4162("stop", view)
++        let point = stopElement.accessibilityActivationPoint
++        let hit = window.hitTest(point, with: nil)
++        let safe = window.safeAreaLayoutGuide.layoutFrame.intersection(view.convert(view.safeAreaLayoutGuide.layoutFrame, to: nil))
++        func frame(_ item: UIView) -> CGRect { item.convert(item.bounds, to: nil) }
++        let bar = frame(outer)
++        let farm = try XCTUnwrap(elements["printer.detail.farm"]?.first?.accessibilityFrame)
++        let chrome = try frame(mark4162("navigation", view))
++        let header = try frame(mark4162("header", view))
++        let panel = try frame(mark4162("page-control", view))
++        let native = liveSelectorViews(in: view).compactMap { $0 as? UISegmentedControl }.first
++        let selected = native.map { $0.selectedSegmentIndex == PrinterDetailPanel.allCases.firstIndex(of: .control) }
++            ?? (liveSelectorButton(.control, in: view)?.isSelected == true)
++        var low = max(safe.minY, farm.maxY, chrome.maxY, moving ? safe.minY : header.maxY)
++        for banner in ["connectionBanner", "refreshBanner"] {
++            for mark in views(DetailMark4162.self, in: view) where mark.key == banner {
++                low = max(low, frame(mark).maxY)
++            }
++        }
++        let high = min(safe.maxY, bar.minY, stop.minY)
++        let visible = viewport(of: page)
++        func clipped(_ item: UIView) -> CGRect {
++            var result = frame(item).intersection(safe)
++            for ancestor in sequence(first: item, next: \.superview) {
++                if ancestor.isHidden || ancestor.alpha <= 0.01 { return .null }
++                if ancestor.clipsToBounds { result = result.intersection(frame(ancestor)) }
++            }
++            return result
++        }
++        let visiblePage = try clipped(mark4162("page-control", view)).intersection(clipped(page)).intersection(visible)
++        let usable = visiblePage.intersection(CGRect(x: safe.minX, y: low, width: safe.width, height: max(0, high-low)))
++        let id = "printer.detail.emergencyStop.feedback"
++        let scale = view.traitCollection.displayScale
++        let cap = PrinterDetailLayout.emergencyStopFeedbackHeightLimit(budget, headerScrollsWithContent: moving, scale: scale)
++        var fields: [String: Any] = [
++            "key": key, "host": rect4162(window.bounds), "ax": ax, "moving": moving,
++            "selected": selected, "pending": model.printControls.pendingKinds.contains(.emergencyStop),
++            "activation": [point.x, point.y], "navigation": rect4162(chrome), "heading": rect4162(header),
++            "clipped": rect4162(visiblePage.isNull ? .zero : visiblePage), "web": budget.webLinkHeight,
++            "shown": shownPage(in: view)?.rawValue ?? "none", "stop": rect4162(stop),
++            "safe": rect4162(safe), "bar": rect4162(bar), "farm": rect4162(farm),
++            "low": low, "high": high, "viewport": rect4162(visible), "page": rect4162(panel),
++            "usable": rect4162(usable.isNull ? .zero : usable), "scale": scale, "cap": cap,
++            "content": budget.contentHeight, "header": budget.pinnedHeaderHeight,
++            "stopHeight": budget.emergencyStopHeight, "reserve": budget.emergencyStopFeedbackReserve,
++            "pinnedHeight": budget.pinnedPageHeight, "announcements": announcements.messages.count,
++            "hitClass": hit.map { String(describing: type(of: $0)) } ?? "",
++            "enabled": !stopElement.accessibilityTraits.contains(.notEnabled),
++            "voiceOverRunning": UIAccessibility.isVoiceOverRunning, "observation": "mock-only"
++        ]
++        XCTAssertNotNil(try mark4162("selection-control", view).window, key)
++        XCTAssertTrue(selected, key)
++        XCTAssertEqual(elements["printer.detail.web"]?.count, 1, key)
++        XCTAssertEqual(elements[stopID]?.count, 1, key)
++        XCTAssertTrue(stopMark.completeText && stop.contains(point) && clipped(stopMark).contains(point), key)
++        XCTAssertTrue(stopElement.accessibilityTraits.contains(.button), key)
++        XCTAssertTrue(clipped(stopMark).insetBy(dx: -0.5, dy: -0.5).contains(stop), key)
++        XCTAssertTrue(hit?.isDescendant(of: view) == true && hit?.isDescendant(of: page) == false, key)
++        XCTAssertEqual(stopElement.accessibilityTraits.contains(.notEnabled), pending, key)
++        XCTAssertTrue(safe.insetBy(dx: -0.5, dy: -0.5).contains(stop), key)
++        XCTAssertGreaterThanOrEqual(min(stop.width, stop.height), 44, key)
++        XCTAssertEqual(shownPage(in: view), .control, key)
++        XCTAssertEqual(model.printControls.pendingKinds.contains(.emergencyStop), pending, key)
++        if phase == "before" || pending {
++            XCTAssertNil(elements[id], key)
++            XCTAssertEqual(announcements.messages.count, pending ? 1 : 0, key)
++        } else {
++            let message = try XCTUnwrap(model.printControls.feedback.last { $0.kind == .emergencyStop && $0.accepted }?.message)
++            let element = try XCTUnwrap(elements[id]?.first)
++            let text = try mark4162("feedbackText", view)
++            let scroll = try XCTUnwrap(pageScrollView(containing: text))
++            let area = viewport(of: scroll).intersection(clipped(scroll))
++            let label = frame(text)
++            let offset = scroll.contentOffset.y + scroll.adjustedContentInset.top
++            fields["area"] = rect4162(area)
++            fields["message"] = rect4162(label)
++            fields["textHeight"] = scroll.contentSize.height
++            fields["scrollHeight"] = scroll.bounds.height
++            fields["limit"] = max(0, scroll.contentSize.height + scroll.adjustedContentInset.bottom
++                + scroll.adjustedContentInset.top - scroll.bounds.height)
++            fields["offset"] = offset
++            fields["completeText"] = text.completeText
++            XCTAssertTrue(text.completeText, key)
++            XCTAssertEqual(elements[id]?.count, 1, key)
++            XCTAssertEqual(element.accessibilityLabel, message, key)
++            XCTAssertEqual(announcements.messages, Array(repeating: message, count: phase == "repeat" ? 2 : 1), key)
++            XCTAssertTrue(safe.insetBy(dx: -0.5, dy: -0.5).contains(area), key)
++            XCTAssertTrue(bar.insetBy(dx: -0.5, dy: -0.5).contains(area), key)
++            if ax {
++                XCTAssertLessThanOrEqual(area.maxY, stop.minY + 0.5, key)
++            } else {
++                XCTAssertGreaterThanOrEqual(area.minY, stop.maxY - 0.5, key)
++            }
++            if phase == "end" {
++                XCTAssertTrue(scroll.isScrollEnabled && scroll.panGestureRecognizer.isEnabled, key)
++                let middle = CGPoint(x: area.midX, y: area.midY)
++                XCTAssertTrue(window.hitTest(middle, with: nil)?.isDescendant(of: scroll) == true, key)
++                XCTAssertGreaterThan(offset, 0, key)
++                XCTAssertGreaterThan(label.maxY, area.minY, key)
++                XCTAssertLessThanOrEqual(label.maxY, area.maxY + 0.5, key)
++            } else {
++                XCTAssertEqual(offset, 0, accuracy: 0.5, key)
++                XCTAssertGreaterThanOrEqual(label.minY, area.minY - 0.5, key)
++                if scroll.contentSize.height <= scroll.bounds.height + 0.5 {
++                    XCTAssertTrue(area.insetBy(dx: -0.5, dy: -0.5).contains(label), key)
++                }
++            }
++        }
++        try capture4162(key, window, fields)
++        XCTAssertTrue(!usable.isNull && usable.height >= 100, "\(key) usable=\(usable) raw=\(visible) budget=\(budget) cap=\(cap)")
++    }
++
++    private func waitForMessage4162(in view: UIView) async throws {
++        try await waitForHost("Canned feedback layout", in: view) {
++            self.exposedFrames(in: view)["printer.detail.emergencyStop.feedback"]?.count == 1
++        }
++        _ = try await settled(in: view) {
++            self.views(DetailMark4162.self, in: view).filter { ["bottom", "feedbackText", "stop"].contains($0.key) }
++                .map { "\($0.convert($0.bounds, to: nil))" }.joined(separator: ";")
++        }
++    }
++
++    private func returned4162(
++        _ view: UIView, _ model: PrinterDetailViewModel, _ announcements: Announcements, _ api: MockAPIClient, _ printer: UUID
++    ) async throws {
++        try await waitForMessage4162(in: view)
++        try feedback4162(in: view, model: model, phase: "returned", announcements: announcements)
++        let writes = { self.detailRequests(api).filter { $0.httpMethod != "GET" } }
++        let first = writes()
++        _ = try XCTUnwrap(first.count == 1 && first.first?.httpMethod == "POST"
++            && first.first?.url?.host == "detail-a.example.com"
++            && first.first?.url?.path == "/api/printers/\(printer)/emergency-stop" ? true : nil)
++        // Hold only the second mock reply until the transient cleared state has been measured.
++        let canned = try XCTUnwrap(api.asyncRequestHandler)
++        let pause = AsyncBarrier()
++        defer { pause.close(); api.asyncRequestHandler = canned }
++        api.asyncRequestHandler = { request in
++            if request.httpMethod == "POST", request.url == first[0].url { await pause.arriveAndWait() }
++            return try await canned(request)
++        }
++        model.pendingAction = .emergencyStop
++        let reply = Task { @MainActor in await model.confirmAction() }
++        do {
++            try await waitForHost("Second mock request pending; message cleared", in: view) {
++                writes().count == 2 && model.printControls.pendingKinds.contains(.emergencyStop)
++                    && self.exposedFrames(in: view)["printer.detail.emergencyStop.feedback"] == nil
++            }
++            try feedback4162(in: view, model: model, phase: "pending", announcements: announcements)
++        } catch {
++            pause.close()
++            await reply.value
++            throw error
++        }
++        pause.release()
++        await reply.value
++        try await waitForMessage4162(in: view)
++        try feedback4162(in: view, model: model, phase: "repeat", announcements: announcements)
++        XCTAssertEqual(writes().map(\.url), [first[0].url, first[0].url])
++        XCTAssertEqual(writes().map(\.httpMethod), ["POST", "POST"])
++    }
++
++    func test4162ShortLargeFeedback() async throws { try await largeFeedback4162(320, 568, 62, 0) }
++    func test4162TallLargeFeedback() async throws { try await largeFeedback4162(393, 852, 59, 34) }
++
++    private func largeFeedback4162(_ width: CGFloat, _ height: CGFloat, _ top: CGFloat, _ bottom: CGFloat) async throws {
++        let fixture = try detailHostFixture(webInterface: true)
++        await fixture.services.awaitActiveServerSettled()
++        let model = PrinterDetailViewModel(printerId: fixture.printer.id)
++        let controller = DetailHostingController(rootView: try host(
++            PrinterDetailView(viewModel: model), services: fixture.services, registry: fixture.registry
++        ))
++        let announcements = Announcements()
++        defer { announcements.stop() }
++        prewarmAccessibilityTree()
++        let window = show(controller, size: CGSize(width: width, height: height),
++                          safeArea: UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0), contentSizeCategory: .large)
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let view: UIView = controller.view
++        try await waitForHost("Large pinned selector", in: view, timeout: .seconds(10)) {
++            controller.hasAppeared && self.shownPage(in: view) == .status && !self.liveSelectorViews(in: view).isEmpty
++        }
++        let native = liveSelectorViews(in: view).compactMap { $0 as? UISegmentedControl }.first
++        let choice: UIControl
++        if let native { choice = native } else { choice = try XCTUnwrap(liveSelectorButton(.control, in: view)) }
++        let frame = choice.convert(choice.bounds, to: window)
++        let index = try XCTUnwrap(PrinterDetailPanel.allCases.firstIndex(of: .control))
++        let x = native == nil ? frame.midX : frame.minX + (CGFloat(index) + 0.5) * frame.width / 4
++        let hit = window.hitTest(CGPoint(x: x, y: frame.midY), with: nil)
++        _ = try XCTUnwrap(choice.isEnabled && (hit === choice || hit?.isDescendant(of: choice) == true) ? true : nil)
++        if let native {
++            native.selectedSegmentIndex = index
++            native.sendActions(for: .valueChanged)
++        } else {
++            choice.sendActions(for: .touchUpInside)
++        }
++        try await waitForHost("Large Control selected with web", in: view) {
++            self.shownPage(in: view) == .control && self.controlPage(in: view) != nil
++                && self.exposedFrames(in: view)[PrinterRunActionLabels.accessibilityIdentifier(for: .emergencyStop)]?.count == 1
++        }
++        XCTAssertEqual(view.traitCollection.preferredContentSizeCategory, .large)
++        XCTAssertNil(pageScrollView(containing: choice))
++        let original = try XCTUnwrap(controlPage(in: view))
++        try feedback4162(in: view, model: model, phase: "before", announcements: announcements)
++        model.pendingAction = .emergencyStop
++        await model.confirmAction()
++        try await waitForMessage4162(in: view)
++        XCTAssertTrue(controlPage(in: view) === original)
++        try feedback4162(in: view, model: model, phase: "accepted", announcements: announcements)
++        let text = try mark4162("feedbackText", view)
++        let scroll = try XCTUnwrap(pageScrollView(containing: text))
++        if scroll.contentSize.height > scroll.bounds.height + 0.5 {
++            let start = scroll.contentOffset
++            let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
++            scroll.setContentOffset(CGPoint(x: start.x, y: end), animated: false)
++            view.layoutIfNeeded()
++            try feedback4162(in: view, model: model, phase: "end", announcements: announcements)
++            scroll.setContentOffset(start, animated: false)
++            view.layoutIfNeeded()
++            XCTAssertEqual(scroll.contentOffset.y, start.y, accuracy: 0.5)
++        }
++        let writes = detailRequests(fixture.api).filter { $0.httpMethod != "GET" }
++        XCTAssertEqual(writes.map(\.httpMethod), ["POST"])
++        XCTAssertEqual(writes.first?.url?.host, fixture.first.baseURL.host)
++        XCTAssertEqual(writes.first?.url?.path, "/api/printers/\(fixture.printer.id)/emergency-stop")
++        XCTAssertTrue(native?.selectedSegmentIndex == index || liveSelectorButton(.control, in: view)?.isSelected == true)
++    }
++
+     private func detailHostFixture(
+         verifiedMaterial: Bool = false,
+         capabilityBarrier: AsyncBarrier? = nil,
+@@ -1270,7 +2289,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         printerFailure: OSAllocatedUnfairLock<Bool>? = nil,
+         heatDuringPrint: Bool = false,
+         isOnline: Bool = true,
+-        webInterface: Bool = true
++        webInterface: Bool = true,
++        measureMotion: Bool = false
+     ) throws -> (
+         services: ServiceContainer, registry: ServerRegistry, printer: Printer,
+         first: RegisteredServer, second: RegisteredServer, api: MockAPIClient,
+@@ -1287,9 +2307,17 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         let registry = ServerRegistry(userDefaults: defaults, migrateLegacyServerURL: false)
+         let first = try registry.add(displayName: "A", baseURL: URL(string: "https://detail-a.example.com")!)
+         let second = try registry.add(displayName: "B", baseURL: URL(string: "https://detail-b.example.com")!)
+-        var printer = try TestData.decodePrinter(
+-            from: webInterface ? TestJSON.printer : Self.printerJSONWithoutWebInterface()
+-        )
++        let fixtureJSON = try webInterface ? TestJSON.printer : Self.printerJSONWithoutWebInterface()
++        var printer = try TestData.decodePrinter(from: fixtureJSON)
++        if measureMotion {
++            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(fixtureJSON.utf8)) as? [String: Any])
++            if webInterface { json["frontendUrl"] = "https://printer.example.invalid" }
++            for field in ["apiKey", "originalServerUrl", "backendUrl", "cameraStreamUrl", "cameraSnapshotUrl",
++                          "currentJobThumbnailUrl", "thumbnailUrl"] {
++                json.removeValue(forKey: field)
++            }
++            printer = try TestData.decodePrinter(from: String(decoding: JSONSerialization.data(withJSONObject: json), as: UTF8.self))
++        }
+         printer.state = printerState
+         printer.isOnline = isOnline
+         printer.fanSpeedPercent = 25
+@@ -1333,8 +2361,12 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         let details = try encoder.encode(PrinterDetails.controlsLimitsFixture(for: printer))
+         let printerPath = "/api/printers/\(printer.id)"
+         let printerID = printer.id
++        let motionFields = !measureMotion ? "" : """
++         "supportsRelativeMovement":true,"supportsMovement":true,"supportsHoming":true,"supportedAxes":["X","Y","Z"],
++        """
+         let capabilities = Data("""
+         {"printerId":"\(printerID)","backend":"Moonraker",
++         \(motionFields)
+          "supportsHotendTemperature":true,"supportsBedTemperature":true,
+          "supportsFanControl":true,"supportsFanSpeedReadback":true,
+          "supportsZOffsetAdjustment":true,"supportsZOffsetReadback":true,
+@@ -1796,6 +2828,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         record.name = "4162-emergency-stop-feedback"
+         record.lifetime = .keepAlways
+         add(record)
++        try await returned4162(view, viewModel, announcements, fixture.api, fixture.printer.id)
+     }
+ 
+     /// With the header scrolling in short windows, an accepted stop leaves
+@@ -1837,6 +2870,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
+             record.name = "4162-emergency-stop-feedback-scrolling"
+             record.lifetime = .keepAlways
+             add(record)
++            try await returned4162(view, viewModel, announcements, fixture.api, fixture.printer.id)
+         }
+     }
+ 
+@@ -1856,6 +2890,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         let pageBefore = viewport(of: page).height
+         XCTAssertEqual(inPage(), scrolls, "\(context): header arrangement before the stop")
+         XCTAssertNil(before[feedbackID], "\(context): no feedback before the stop")
++        try feedback4162(in: view, model: viewModel, phase: "before", announcements: announcements)
+ 
+         viewModel.pendingAction = .emergencyStop
+         await viewModel.confirmAction()
+@@ -1894,6 +2929,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         XCTAssertEqual(element.accessibilityLabel, message, "\(context): VoiceOver reads the whole message")
+         let scroll = try XCTUnwrap(feedbackScrollView(around: element.accessibilityFrame, in: view))
+         let area = scroll.convert(scroll.bounds, to: nil)
++        try feedback4162(in: view, model: viewModel, phase: "accepted", announcements: announcements)
+         XCTAssertLessThanOrEqual(area.maxY, stopAfter.minY + 0.5, "\(context): the message sits above Emergency Stop")
+         let visible = viewport(of: page)
+         XCTAssertLessThanOrEqual(visible.maxY, area.minY + 0.5, "\(context): nothing covers the page")
+@@ -1912,6 +2948,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
+             scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: end), animated: false)
+             view.layoutIfNeeded()
+             let last = try XCTUnwrap(exposedElements(in: view)[feedbackID]?.first).accessibilityFrame
++            try feedback4162(in: view, model: viewModel, phase: "end", announcements: announcements)
+             XCTAssertLessThanOrEqual(last.maxY, area.maxY + 0.5, "\(context): scrolling reaches the message's last line")
+             scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: top), animated: false)
+             view.layoutIfNeeded()
+@@ -2062,6 +3099,11 @@ final class PrinterDetailPanelsTests: XCTestCase {
+             XCTAssertTrue(window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)?.isDescendant(of: button) == true,
+                           "\(context): \(panel) must receive its tap")
+             let requested = focus.views.count
++            let key = "focus-\(Int(size.width))-\(webInterface ? "web" : "plain")-\(panel.rawValue)"
++            var sampled = false
++            defer {
++                if !sampled { focusRow4162(panel, in: view, focus, requested, key + "-incomplete") }
++            }
+             button.sendActions(for: .touchUpInside)
+             try await waitForHost("\(context): selecting \(panel) must centre its page and move focus there", in: view) {
+                 self.shownPage(in: view) == panel
+@@ -2083,6 +3125,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
+             XCTAssertEqual(page.contentOffset.y, -page.adjustedContentInset.top, accuracy: 0.5,
+                            "\(context): \(panel) must open at its header")
+             try assertUsablePage(page, for: panel, frames: frames, in: window, context)
++            focusRow4162(panel, in: view, focus, requested, key)
++            sampled = true
+             try assertHeaderReachable(on: page, for: panel, webInterface: webInterface, in: view, context)
+         }
+         XCTAssertTrue(focus.requests.allSatisfy(\.valid),
+@@ -2163,6 +3207,11 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         let record = XCTAttachment(string: "\(context): \(focus.requests.count) focus requests; "
+             + focus.requests.map(\.summary).joined(separator: ", "))
+         record.name = "4162-rapid-focus-requests"
++        let movements = try JSONSerialization.data(withJSONObject: focus.requests.map(\.movement4162))
++        let receipt = XCTAttachment(data: movements, uniformTypeIdentifier: "public.json")
++        receipt.name = "rapid-4162-motion"
++        receipt.lifetime = .keepAlways
++        add(receipt)
+         record.lifetime = .keepAlways
+         add(record)
+     }
+@@ -2294,6 +3343,10 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         window.isHidden = false
+         defer { window.isHidden = true; window.rootViewController = nil }
+         let pager = MovingPager(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
++        var lastOffsetSteps4162 = -1
++        var changesBeforeStop4162 = -1
++        weak var measured4162: UIButton?
++        var movingChain4162: [[String: Any]] = []
+         pager.isPagingEnabled = true
+         pager.contentSize = CGSize(width: 400, height: 100)
+         root.view.addSubview(pager)
+@@ -2320,9 +3373,20 @@ final class PrinterDetailPanelsTests: XCTestCase {
+             let before = focus.requests.count
+             pager.motion = motion
+             pager.setContentOffset(CGPoint(x: 200, y: 0), animated: false)
++            let measured = try XCTUnwrap(button())
++            measured4162 = measured
++            lastOffsetSteps4162 = try XCTUnwrap(measured.pagerSteps4162)
++            let during = OffsetChanges()
++            let boundary = pager.observe(\.contentOffset) { _, _ in
++                MainActor.assumeIsolated { during.count += 1 }
++            }
+             // Frames pass with the pager still in motion on the boundary.
+             try await Task.sleep(for: .milliseconds(100))
+             layoutTree(view)
++            boundary.invalidate()
++            changesBeforeStop4162 = during.count
++            XCTAssertEqual(during.count, 0, "No stable boundary for the display-link count")
++            movingChain4162 = Self.movement4162(measured)
+             XCTAssertEqual(focus.requests.count, before, "\(motion): a pager on its boundary but still in motion must not give focus")
+             return before
+         }
+@@ -2333,6 +3397,13 @@ final class PrinterDetailPanelsTests: XCTestCase {
+             let watch = pager.observe(\.contentOffset) { _, _ in
+                 MainActor.assumeIsolated { offsets.count += 1 }
+             }
++            let measured = try XCTUnwrap(measured4162)
++            let stopped = try XCTUnwrap(measured.pagerSteps4162)
++            defer {
++                recordSettlement4162(String(describing: motion), measured, movingChain4162,
++                                     lastOffsetSteps4162, stopped, changesBeforeStop4162,
++                                     offsets.count, Array(focus.requests.dropFirst(before)))
++            }
+             pager.motion = nil
+             try await waitForHost("\(motion): the button must take focus once the pager stops", in: view) {
+                 focus.requests.count > before
+@@ -2498,6 +3569,9 @@ final class PrinterDetailPanelsTests: XCTestCase {
+     /// target's state at that moment. A focus request is not VoiceOver
+     /// moving; only a native run with VoiceOver shows that.
+     private struct FocusRequest {
++        let steps4162: Int?
++        let insideStep4162: Bool
++        let movement4162: [[String: Any]]
+         let view: UIView
+         let identifier: String
+         let label: String
+@@ -2548,6 +3622,9 @@ final class PrinterDetailPanelsTests: XCTestCase {
+             ControlActionButton.moveAccessibilityFocus = { [weak self] view in
+                 let chain = Array(sequence(first: view, next: \.superview))
+                 self?.requests.append(FocusRequest(
++                    steps4162: (view as? UIButton)?.pagerSteps4162,
++                    insideStep4162: (view as? UIButton)?.insideStep4162 == true,
++                    movement4162: PrinterDetailPanelsTests.movement4162(view),
+                     view: view,
+                     identifier: view.accessibilityIdentifier ?? "",
+                     label: view.accessibilityLabel ?? "",
