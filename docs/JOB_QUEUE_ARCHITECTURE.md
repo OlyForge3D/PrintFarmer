@@ -868,7 +868,10 @@ confirming account's user ID as the JSON body of
 `POST /api/job-queue/{id}/rerun-from-history`, for example
 `{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>","intentId":"1ad6970d-0370-4b6a-9b41-4f7097199cd2","actorId":"6f1c1f4e-3a52-4c1e-9a43-0d6c3bb0e8a1"}`.
 Persist the intent and original selection until the outcome is known. A retry
-with the same actor, source job, intent and selection returns the existing copy.
+with the same actor, source job, intent and selection returns the existing copy
+with `replayedExistingCopy: true`; the web client then tells the operator that no
+new copy was added, so an intent that could not be cleared never passes silently
+for a new rerun.
 Each intent has exactly one outcome: a `400` or `412` is recorded under the intent,
 so a retry replays it and an earlier attempt still in flight cannot queue a copy
 afterwards. Clear the intent only after `200`, `400` or `412`; any other result may

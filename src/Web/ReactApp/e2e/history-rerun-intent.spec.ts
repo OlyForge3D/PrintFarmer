@@ -29,11 +29,12 @@ test('History reuses an ambiguous intent after reload, then allows a separately 
       expect(route.request().method()).toBe('POST');
       const request = route.request().postDataJSON();
       payloads.push(request);
-      if (!copies.has(request.intentId)) copies.set(request.intentId, `copy-${copies.size + 1}`);
+      const replayed = copies.has(request.intentId);
+      if (!replayed) copies.set(request.intentId, `copy-${copies.size + 1}`);
       if (payloads.length === 1) {
         await route.abort();
       } else {
-        await route.fulfill({ json: { id: copies.get(request.intentId) } });
+        await route.fulfill({ json: { id: copies.get(request.intentId), ...(replayed ? { replayedExistingCopy: true } : {}) } });
       }
     });
   });
@@ -63,6 +64,8 @@ test('History reuses an ambiguous intent after reload, then allows a separately 
     payloads[0],
   ]);
   expect(copies.size).toBe(1);
+  await expect(page.getByText('This rerun was already queued by an earlier attempt. No new copy was added.')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('history-rerun-recovered.png'), animations: 'disabled' });
 
   await confirmAndWaitForRefresh();
   expect(payloads[2]).toEqual({

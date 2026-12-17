@@ -16,17 +16,12 @@ export const rerunStorageUnavailable =
   'This browser cannot save the rerun safely. Allow site storage for PrintFarmer and try again.';
 
 const indexedDbStore: PendingRerunStore = async (key, update) => {
-  let db: IDBDatabase;
-  try {
-    db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('printfarmer-history-reruns', 1);
-      request.onupgradeneeded = () => request.result.createObjectStore(storeName);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-  } catch (error) {
-    throw new Error(rerunStorageUnavailable, { cause: error });
-  }
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('printfarmer-history-reruns', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(storeName);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
   try {
     // A readwrite transaction serializes the read and write across tabs.
     return await new Promise((resolve, reject) => {
@@ -61,18 +56,24 @@ export function createHistoryRerunSubmitter(store: PendingRerunStore) {
     const epoch = getAuthEpoch();
     const key = JSON.stringify([actorId, jobId]);
     // The read and possible insert must serialize across tabs before either sends its POST.
-    const pending = await store(key, current => {
-      if (current) return { result: current };
-      const request = { ...reviewed, intentId: generateUUID(), actorId };
-      return { result: request, write: request };
-    });
+    let pending: HistoryRerunRequest;
+    try {
+      pending = await store(key, current => {
+        if (current) return { result: current };
+        const request = { ...reviewed, intentId: generateUUID(), actorId };
+        return { result: request, write: request };
+      });
+    } catch (error) {
+      throw new Error(rerunStorageUnavailable, { cause: error });
+    }
     // The server also refuses another account's token, which this tab may not have noticed yet.
     if (getAuthEpoch() !== epoch) throw new Error('The active account changed before the History rerun was sent.');
     const clear = async () => {
       try {
         await store(key, current => ({ result: undefined, write: current?.intentId === pending.intentId ? null : undefined }));
       } catch (error) {
-        // The server's answer is final; a stale intent only replays that answer once.
+        // The server's answer is final. If the intent survives, the next confirmation recovers this
+        // result, and the server marks it so the page can say no new copy was added.
         console.warn('Could not clear the settled History rerun intent.', error);
       }
     };

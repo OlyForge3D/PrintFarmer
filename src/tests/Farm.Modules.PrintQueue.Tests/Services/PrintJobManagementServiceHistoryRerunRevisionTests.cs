@@ -179,6 +179,8 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         PrintJobManagementService retryService = CreateService(retryDb);
         QueuedPrintJobDto replay = await retryService.RerunFromHistoryAsync(original.Id, Operator, reviewed);
         Assert.Equal(first.Id, replay.Id);
+        Assert.False(first.ReplayedExistingCopy);
+        Assert.True(replay.ReplayedExistingCopy);
         Assert.Equal(2, await retryDb.PrintJobs.CountAsync());
         Assert.Single(await retryDb.QueueDispatchOutbox.ToListAsync());
         await Assert.ThrowsAsync<ValidationException>(() => retryService.RerunFromHistoryAsync(

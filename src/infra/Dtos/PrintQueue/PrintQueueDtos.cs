@@ -33,6 +33,10 @@ public class QueuedPrintJobDto
 {
     public string Id { get; set; } = string.Empty;
 
+    /// <summary>True when a History rerun retry returned the copy an earlier attempt already queued.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReplayedExistingCopy { get; set; }
+
     /// <summary>Base-64 job revision used as the public ETag.</summary>
     public string? RowVersion { get; set; }
 

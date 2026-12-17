@@ -3147,7 +3147,7 @@ public class PrintJobManagementService(
             replayed = true;
             if (receipt.RequestHash != requestHash)
             {
-                throw new ValidationException("This History rerun intent was already used with a different selection. Confirm again to queue a new copy.");
+                throw new ValidationException("This rerun request was already used with a different selection. Confirm again to queue a new copy.");
             }
 
             if (receipt.ResponseStatusCode != 200)
@@ -3166,7 +3166,9 @@ public class PrintJobManagementService(
                 .SingleOrDefaultAsync(job => job.Id == copyId, cancellationToken)
                 ?? throw new ValidationException("The copy from this History rerun was removed. Confirm again to queue a new copy.");
             await EnsureActorCanAccessJobAsync(userId, copyId, cancellationToken);
-            return MapToQueuedPrintJobDto(existing);
+            QueuedPrintJobDto recovered = MapToQueuedPrintJobDto(existing);
+            recovered.ReplayedExistingCopy = true;
+            return recovered;
         }
 
         FileStream OpenCurrentFile(GcodeFile currentFile)

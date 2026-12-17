@@ -118,6 +118,36 @@ describe('submitHistoryRerun intent lifecycle', () => {
     await expect(submit('actor-a', 'job-2', selection, () => Promise.reject(rejection))).rejects.toBe(rejection);
   });
 
+  it('recovers, rather than repeats, a settled rerun whose intent could not be retired', async () => {
+    const { entries, store } = memoryStore();
+    let failClear = true;
+    const flaky: PendingRerunStore = (key, update) => (failClear && entries.has(key)
+      ? Promise.reject(new Error('AbortError'))
+      : store(key, update));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const send = vi.fn<(request: HistoryRerunRequest) => Promise<{ intentId: string; replayedExistingCopy?: boolean }>>()
+      .mockImplementationOnce(async request => ({ intentId: request.intentId }))
+      .mockImplementationOnce(async request => ({ intentId: request.intentId, replayedExistingCopy: true }));
+
+    const first = await createHistoryRerunSubmitter(flaky)('actor-a', 'job-1', selection, send);
+    failClear = false;
+    // A reload starts a fresh submitter over the same storage.
+    const later = await createHistoryRerunSubmitter(flaky)('actor-a', 'job-1', refreshed, send);
+
+    expect(later.intentId).toBe(first.intentId);
+    expect(later.replayedExistingCopy).toBe(true);
+    expect(entries.size).toBe(0);
+  });
+
+  it('explains, without sending, when saving the confirmation fails after storage opens', async () => {
+    const send = vi.fn();
+    const failing: PendingRerunStore = () => Promise.reject(new DOMException('full', 'QuotaExceededError'));
+
+    await expect(createHistoryRerunSubmitter(failing)('actor-a', 'job-1', selection, send))
+      .rejects.toThrow(rerunStorageUnavailable);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('explains, without sending, when browser storage is unavailable', async () => {
     const send = vi.fn();
     await expect(submitHistoryRerun('actor-a', 'job-1', selection, send)).rejects.toThrow(rerunStorageUnavailable);

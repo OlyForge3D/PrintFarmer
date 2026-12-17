@@ -924,7 +924,11 @@ export function PrintQueueDashboardPage() {
         throw new Error("Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.");
       }
       if (!user?.id) throw new Error("An authenticated operator is required to rerun a History job.");
-      await submitHistoryRerun(user.id, jobId, reviewed, request => apiClient.rerunFromHistory(jobId, request));
+      const copy = await submitHistoryRerun(user.id, jobId, reviewed, request => apiClient.rerunFromHistory(jobId, request));
+      if (copy?.replayedExistingCopy) {
+        // A retry or an unretired confirmation recovered an earlier result; say so instead of implying a new copy.
+        toast.info("This rerun was already queued by an earlier attempt. No new copy was added.");
+      }
       // Only clear the alert visible at selection, never a warning that arrived
       // behind the dialog or while the request was in flight.
       setPageError(current => current?.revision === reviewedErrorRevision ? null : current);
