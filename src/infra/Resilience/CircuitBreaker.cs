@@ -64,8 +64,9 @@ public class CircuitBreaker(int failureThreshold = 5, TimeSpan? timeout = null, 
 
     /// <summary>
     /// Runs <paramref name="run"/> under the breaker deadline. It must pass the operation's own task to
-    /// <see cref="OrderedDeadline.Observe"/>, so a deadline firing after that task finished is not a timeout, however
-    /// late the outcome is observed.
+    /// <see cref="OrderedDeadline.Observe"/> as soon as it has one, so a deadline that fires after that task finished
+    /// does not make its outcome a breaker-deadline failure, however late the outcome is observed. A deadline that fires
+    /// before the task is observed still counts. Transient failures count on their own, whenever they finished.
     /// </summary>
     private async Task<TResult> ExecuteCoreAsync<TResult>(Func<OrderedDeadline, Task<TResult>> run, CancellationToken ct)
     {

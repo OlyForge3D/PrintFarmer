@@ -86,9 +86,10 @@ public sealed class OrderedDeadline : IDisposable
         Live.Values.Count(deadline => deadline._incoming.Equals(incoming));
 
     /// <summary>
-    /// Gives the deadline the task of the operation it guards. A deadline that fires after that task has finished
-    /// is not a timeout, however late the outcome is observed, because completion is read from the task itself
-    /// rather than from any continuation.
+    /// Gives the deadline the task of the operation it guards. A deadline that fires once that task has been observed
+    /// and has finished is not <see cref="TimedOut"/>, however late the outcome is observed, because completion is read
+    /// from the task itself rather than from any continuation. A deadline that fires before this call decides as if no
+    /// task were observed.
     /// </summary>
     internal void Observe(Task? operation) => Volatile.Write(ref _operation, operation);
 

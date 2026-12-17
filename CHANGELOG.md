@@ -7,11 +7,12 @@
   outcome, while status checks that timed out before the caller cancelled
   still count as printer failures (#4158). The shared printer circuit breaker
   now counts its own timeout for every backend, including OctoPrint and
-  PrusaLink, even when the caller cancels before the error is handled, but no
-  longer counts a cancellation the operation finished with before its timeout
-  fired, however late that result is processed. An
-  SDCP status read that exceeds its own deadline while waiting for a reply now
-  always counts as a failure.
+  PrusaLink, even when the caller cancels before the error is handled. A plain
+  cancellation that the operation had already finished with when the breaker's
+  timeout fired is no longer reported as that timeout, however late it is
+  processed; failures the breaker already counted, such as task cancellations
+  and marked timeouts, still count. An SDCP status read that exceeds its own
+  deadline while waiting for a reply now always counts as a failure.
 
 - Keep cancelled OctoPrint status checks from making a healthy printer appear
   offline and changing an accepted ad-hoc print to an unknown outcome (#4156).
