@@ -628,7 +628,12 @@ public class QueueHistoryStatsDto
 /// Opaque preconditions for one History selection. Neither value authorizes access
 /// or supplies the checksum used to verify the stored file.
 /// </summary>
-public sealed record HistoryRerunIdentity(string FileVersion, string PrinterVersion);
+public sealed record HistoryRerunIdentity(string FileVersion, string PrinterVersion)
+{
+    /// <summary>Client-generated identifier for one confirmed rerun, reused for retries.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid IntentId { get; init; }
+}
 
 /// <summary>
 /// Single entry in print queue history

@@ -48,7 +48,15 @@ vi.mock('@/common/components/HelpButton', () => ({ HelpButton: () => null }));
 vi.mock('@/common/hooks/useKeyboardNavigation', () => ({ useKeyboardNavigation: () => ({ selectedIndex: -1 }) }));
 vi.mock('@/common/hooks/useKeyboardShortcuts', () => ({ useKeyboardShortcuts: () => undefined }));
 vi.mock('@/common/hooks/usePageTour', () => ({ usePageTour: () => ({ startTour: () => undefined }) }));
-vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: () => true }) }));
+vi.mock('@/features/auth/hooks/useAuth', () => ({
+  useAuth: () => ({ hasPermission: () => true, user: { id: 'operator' } }),
+}));
+vi.mock('@/services/api/history-rerun-intent', () => ({
+  submitHistoryRerun: (
+    _actorId: string, _jobId: string, reviewed: HistoryRerunIdentity,
+    send: (reviewed: HistoryRerunIdentity) => Promise<unknown>,
+  ) => send(reviewed),
+}));
 vi.mock('@/features/harvest/components/HarvestJobAction', () => ({ HarvestJobAction: () => null }));
 vi.mock('@/features/queue/components/QueueFiltersBar', () => ({ TableFiltersBar: () => null }));
 vi.mock('@/features/queue/components/QueueJobsTable', () => ({

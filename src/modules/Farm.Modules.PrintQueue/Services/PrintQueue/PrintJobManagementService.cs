@@ -13,6 +13,7 @@ using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Cost;
 using Farm.Infrastructure.Services.FileManagement;
+using Farm.Infrastructure.Services.Idempotency;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Notifications;
 using Farm.Infrastructure.Services.PartsInventory;
@@ -2977,6 +2978,21 @@ public class PrintJobManagementService(
             throw new InvalidOperationException("History rerun verification is unavailable.");
         }
 
+        if (reviewed.IntentId == Guid.Empty)
+        {
+            throw new ValidationException("A History rerun intent ID is required.");
+        }
+
+        string route = $"{IdempotencyStore.HistoryRerunRoutePrefix}{jobId:N}";
+        string key = reviewed.IntentId.ToString("N");
+        string requestHash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new { reviewed.FileVersion, reviewed.PrinterVersion })));
+        await EnsureActorCanAccessJobAsync(userId, jobId, cancellationToken);
+        if (await FindCommittedCopyAsync() is { } replay)
+        {
+            return replay;
+        }
+
         // Reject missing or changed files before taking queue write locks.
         var (_, file, digest) = await ReadReviewedSourceAsync();
         await VerifyBytesAsync();
@@ -2985,6 +3001,10 @@ public class PrintJobManagementService(
         try
         {
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            if (await FindCommittedCopyAsync() is { } concurrentReplay)
+            {
+                return concurrentReplay;
+            }
 
             // Recheck against the same selection, not a new job revision, after file I/O.
             var (current, currentFile, _) = await ReadReviewedSourceAsync();
@@ -2995,7 +3015,22 @@ public class PrintJobManagementService(
                 throw new ValidationException(OriginalGcodeUnavailable);
             }
 
-            copy = await QueueRerunCopyAsync(current, currentFile, (userId, digest, file.FileSizeBytes), cancellationToken);
+            // Store the receipt with the copy before taking the shared outbox sequence.
+            Guid copyId = Guid.NewGuid();
+            DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+            db.IdempotencyRecords.Add(new IdempotencyRecord
+            {
+                UserId = userId,
+                RouteKey = route,
+                IdempotencyKey = key,
+                RequestHash = requestHash,
+                Status = IdempotencyRecordStatus.Completed,
+                ResponseStatusCode = 200,
+                ResponseBody = JsonSerializer.SerializeToUtf8Bytes(copyId),
+                CreatedAt = now,
+                UpdatedAt = now,
+            });
+            copy = await QueueRerunCopyAsync(current, currentFile, (copyId, userId, digest, file.FileSizeBytes), cancellationToken);
 
             // A same-size replacement need not touch the library row. Reopen the path
             // after insertion and retain the verified handle through the outer commit.
@@ -3008,18 +3043,53 @@ public class PrintJobManagementService(
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
-        catch (Exception ex) when (IsHistoryWriteConflict(ex))
+        catch (Exception ex) when (IsHistoryWriteConflict(ex) ||
+                                   (ex is DbUpdateException update &&
+                                    update.Entries.Any(entry => entry.Entity is IdempotencyRecord) &&
+                                    IdempotencyStore.IsUniqueViolation(update)))
         {
-            throw new QueueRevisionConflictException("The queue changed during the rerun.", ex);
+            if (await FindCommittedCopyAsync() is { } winner)
+            {
+                return winner;
+            }
+
+            throw new QueueSemanticConflictException(
+                "The queue changed during the rerun. Confirm again to retry the same request.", ex);
         }
 
         return await ReportRerunAsync(jobId, copy, userId, cancellationToken);
 
-        // Only confirmed transaction aborts can safely ask the operator to review again.
+        // A concurrent retry may still commit after this transaction rolls back.
         static bool IsHistoryWriteConflict(Exception exception) =>
+            exception is DbUpdateConcurrencyException ||
             (exception is DbUpdateException ? exception.InnerException : exception) is
                 Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.SerializationFailure or Npgsql.PostgresErrorCodes.DeadlockDetected }
                 or Microsoft.Data.SqlClient.SqlException { Number: 1205 or 3960 };
+
+        async Task<QueuedPrintJobDto?> FindCommittedCopyAsync()
+        {
+            IdempotencyRecord? receipt = await db.IdempotencyRecords.AsNoTracking()
+                .SingleOrDefaultAsync(
+                    record => record.UserId == userId && record.RouteKey == route && record.IdempotencyKey == key,
+                    cancellationToken);
+            if (receipt is null)
+            {
+                return null;
+            }
+
+            if (receipt.RequestHash != requestHash)
+            {
+                throw new QueueSemanticConflictException("This History rerun intent was already used with a different selection.");
+            }
+
+            Guid copyId = JsonSerializer.Deserialize<Guid>(receipt.ResponseBody
+                ?? throw new InvalidOperationException("The History rerun receipt has no job ID."));
+            PrintJob existing = await db.PrintJobs.AsNoTracking()
+                .SingleOrDefaultAsync(job => job.Id == copyId, cancellationToken)
+                ?? throw new ValidationException("The copy from this History rerun was removed. Confirm again to queue a new copy.");
+            await EnsureActorCanAccessJobAsync(userId, copyId, cancellationToken);
+            return MapToQueuedPrintJobDto(existing);
+        }
 
         FileStream OpenCurrentFile(GcodeFile currentFile)
         {
@@ -3127,7 +3197,7 @@ public class PrintJobManagementService(
     private async Task<PrintJob> QueueRerunCopyAsync(
         PrintJob originalJob,
         GcodeFile? rerunGcodeFile,
-        (string Actor, string Digest, long Size)? verifiedHistory,
+        (Guid CopyId, string Actor, string Digest, long Size)? verifiedHistory,
         CancellationToken cancellationToken)
     {
         try
@@ -3136,7 +3206,7 @@ public class PrintJobManagementService(
             // A rerun produces a normal print job; calibration jobs must be recreated by a new calibration workflow.
             var newJob = new PrintJob
             {
-                Id = Guid.NewGuid(),
+                Id = verifiedHistory?.CopyId ?? Guid.NewGuid(),
                 Name = rerunGcodeFile?.Name ?? originalJob.Name,
                 GcodeFileId = originalJob.GcodeFileId,
                 CreatorSubject = verifiedHistory?.Actor,

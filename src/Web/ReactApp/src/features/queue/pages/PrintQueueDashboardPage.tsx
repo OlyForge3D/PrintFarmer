@@ -32,6 +32,7 @@ import {
 import type { DispatchUploadFence } from "../utils/dispatchUploadFence";
 import { ScheduleModal } from "@/features/scheduling/components/ScheduleModal";
 import { apiClient, type QueueJobRevisions } from "@/services/api";
+import { submitHistoryRerun } from "@/services/api/history-rerun-intent";
 import { printerSignalRService } from "@/services/printer-signalr";
 import { usePageTour } from "@/common/hooks/usePageTour";
 import { useAuth } from "@/features/auth/hooks/useAuth";
@@ -113,7 +114,7 @@ export function PrintQueueDashboardPage() {
   const [searchParams] = useSearchParams();
   const { tabId } = useParams<{ tabId?: string }>();
   const navigate = useNavigate();
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
   const { startTour } = usePageTour({ tourId: 'print-queue', steps: printQueueTour });
   const [pageError, setPageError] = useState<{ value: QueueError; revision: number } | null>(null);
   const error = pageError?.value;
@@ -922,7 +923,8 @@ export function PrintQueueDashboardPage() {
       if (!reviewed?.fileVersion || !reviewed.printerVersion) {
         throw new Error("Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.");
       }
-      await apiClient.rerunFromHistory(jobId, reviewed);
+      if (!user?.id) throw new Error("An authenticated operator is required to rerun a History job.");
+      await submitHistoryRerun(user.id, jobId, reviewed, request => apiClient.rerunFromHistory(jobId, request));
       // Only clear the alert visible at selection, never a warning that arrived
       // behind the dialog or while the request was in flight.
       setPageError(current => current?.revision === reviewedErrorRevision ? null : current);

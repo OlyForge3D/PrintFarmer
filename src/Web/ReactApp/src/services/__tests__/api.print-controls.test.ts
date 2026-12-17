@@ -72,7 +72,7 @@ describe('direct print control transport', () => {
 
   it('posts a History selection once without changing ordinary rerun preconditions', async () => {
     const post = vi.spyOn(client, 'post').mockResolvedValue({ status: 200, data: { id: 'copy' } });
-    const reviewed = { fileVersion: 'file', printerVersion: 'printer' };
+    const reviewed = { fileVersion: 'file', printerVersion: 'printer', intentId: '4bfcecc6-8a15-4f91-bdb4-3c024d3c2498' };
     await apiClient.rerunFromHistory('job', reviewed);
     expect(post).toHaveBeenCalledExactlyOnceWith('/job-queue/job/rerun-from-history', reviewed, {
       timeout: 0,

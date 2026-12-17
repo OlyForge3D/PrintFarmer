@@ -165,6 +165,80 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     }
 
     [Fact]
+    public async Task RerunFromHistory_LostResponse_ReplaysSameCopyAndNewIntentQueuesAnotherAsync()
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        PrintJob original = await SeedJobAsync(db);
+        PrintJobManagementService service = CreateService(db);
+        HistoryRerunIdentity reviewed = await ReviewAsync(service);
+        QueuedPrintJobDto first = await service.RerunFromHistoryAsync(original.Id, "operator", reviewed);
+
+        await using AppDbContext retryDb = await CreateContextAsync(connection);
+        PrintJobManagementService retryService = CreateService(retryDb);
+        QueuedPrintJobDto replay = await retryService.RerunFromHistoryAsync(original.Id, "operator", reviewed);
+        Assert.Equal(first.Id, replay.Id);
+        Assert.Equal(2, await retryDb.PrintJobs.CountAsync());
+        Assert.Single(await retryDb.QueueDispatchOutbox.ToListAsync());
+        await Assert.ThrowsAsync<QueueSemanticConflictException>(() => retryService.RerunFromHistoryAsync(
+            original.Id, "operator", reviewed with { FileVersion = "another selection" }));
+
+        QueuedPrintJobDto second = await retryService.RerunFromHistoryAsync(
+            original.Id, "operator", await ReviewAsync(retryService));
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.Equal(2, await retryDb.PrintJobs.CountAsync(job => job.Status == PrintJobStatus.Queued));
+        Assert.Equal(2, await retryDb.QueueDispatchOutbox.CountAsync());
+
+        PrintJob deleted = await retryDb.PrintJobs.SingleAsync(job => job.Id == Guid.Parse(first.Id));
+        retryDb.PrintJobs.Remove(deleted);
+        await retryDb.SaveChangesAsync();
+        await Assert.ThrowsAsync<ValidationException>(() => retryService.RerunFromHistoryAsync(
+            original.Id, "operator", reviewed));
+        Assert.Equal(1, await retryDb.PrintJobs.CountAsync(job => job.Status == PrintJobStatus.Queued));
+        Assert.Equal(2, await retryDb.IdempotencyRecords.CountAsync());
+        Assert.Equal(2, await retryDb.QueueDispatchOutbox.CountAsync());
+    }
+
+    [Fact]
+    public async Task RerunFromHistory_ConcurrentSameIntent_CommitsOneCopyAsync()
+    {
+        string connectionString = $"Data Source={Path.Join(_library.FullName, "concurrent.db")};Pooling=False";
+        await using SqliteConnection firstConnection = new(connectionString);
+        await using SqliteConnection secondConnection = new(connectionString);
+        await firstConnection.OpenAsync();
+        await secondConnection.OpenAsync();
+        await using AppDbContext firstDb = await CreateContextAsync(firstConnection);
+        PrintJob original = await SeedJobAsync(firstDb);
+        await using AppDbContext secondDb = await CreateContextAsync(secondConnection);
+        HistoryRerunIdentity reviewed = await ReviewAsync(CreateService(firstDb));
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(15));
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int verifications = 0;
+        var verifier = new Mock<IStoredGcodeIntegrityVerifier>();
+        verifier.Setup(value => value.VerifyAsync(
+                It.IsAny<GcodeFile>(), original.GcodeContentSha256!, _bytes.LongLength, It.IsAny<CancellationToken>()))
+            .Returns(async (GcodeFile file, string digest, long? size, CancellationToken ct) =>
+            {
+                if (Interlocked.Increment(ref verifications) == 2)
+                {
+                    ready.SetResult();
+                }
+
+                await ready.Task.WaitAsync(ct);
+                return await CreateVerifier().VerifyAsync(file, digest, size, ct);
+            });
+
+        QueuedPrintJobDto[] results = await Task.WhenAll(RerunAsync(firstDb), RerunAsync(secondDb));
+        Assert.Equal(results[0].Id, results[1].Id);
+        Assert.Equal(2, await firstDb.PrintJobs.CountAsync(deadline.Token));
+        Assert.Single(await firstDb.QueueDispatchOutbox.ToListAsync(deadline.Token));
+
+        async Task<QueuedPrintJobDto> RerunAsync(AppDbContext context) => await Task.Run(
+            () => CreateService(context, verifier: verifier.Object)
+                .RerunFromHistoryAsync(original.Id, "operator", reviewed, deadline.Token), deadline.Token);
+    }
+
+    [Fact]
     public async Task RerunFromHistory_CompletedCopy_RequiresTheSameOriginalBytesAsync()
     {
         await using SqliteConnection connection = await OpenAsync();
@@ -177,7 +251,8 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         copy.Status = PrintJobStatus.Completed;
         await db.SaveChangesAsync();
         HistoryRerunIdentity reviewed = Assert.IsType<HistoryRerunIdentity>(
-            (await service.GetQueueHistoryAsync()).Entries.Single(row => row.Id == copy.Id.ToString()).RerunIdentity);
+            (await service.GetQueueHistoryAsync()).Entries.Single(row => row.Id == copy.Id.ToString()).RerunIdentity)
+            with { IntentId = Guid.NewGuid() };
 
         await Assert.ThrowsAsync<ValidationException>(
             () => service.RerunFromHistoryAsync(copy.Id, "operator", first));
@@ -348,6 +423,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         Assert.Equal(original.Id, (await persisted.PrintJobs.SingleAsync()).Id);
         Assert.Equal(12, (await persisted.PrinterDispatchStates.SingleAsync()).QueueRevision);
         Assert.Empty(await persisted.QueueDispatchOutbox.ToListAsync());
+        Assert.Empty(await persisted.IdempotencyRecords.ToListAsync());
     }
 
     [Theory]
@@ -387,7 +463,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         }
         else
         {
-            Assert.Same(failure, Assert.IsType<QueueRevisionConflictException>(observed).InnerException);
+            Assert.Same(failure, Assert.IsType<QueueSemanticConflictException>(observed).InnerException);
         }
 
         await using AppDbContext persisted = await CreateContextAsync(connection);
@@ -395,6 +471,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         Assert.Equal(12, (await persisted.PrinterDispatchStates.SingleAsync()).QueueRevision);
         Assert.Equal(initialSequence, (await persisted.OutboxSequenceStates.SingleAsync()).NextSequence);
         Assert.Empty(await persisted.QueueDispatchOutbox.ToListAsync());
+        Assert.Empty(await persisted.IdempotencyRecords.ToListAsync());
     }
 
     [Theory]
@@ -613,7 +690,8 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     }
 
     private static async Task<HistoryRerunIdentity> ReviewAsync(PrintJobManagementService service) =>
-        Assert.IsType<HistoryRerunIdentity>((await service.GetQueueHistoryAsync()).Entries.Single().RerunIdentity);
+        Assert.IsType<HistoryRerunIdentity>((await service.GetQueueHistoryAsync()).Entries.Single().RerunIdentity)
+            with { IntentId = Guid.NewGuid() };
 
     private string FilePath => Path.Join(_library.FullName, "prints", "stored.gcode");
 

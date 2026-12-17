@@ -863,9 +863,16 @@ source. With no applicable alerts, that source still skips idle evaluation.
 
 #### History rerun
 
-Send the selected terminal entry's `rerunIdentity` unchanged as the JSON body
+Send the selected terminal entry's `rerunIdentity` plus a client-generated UUID as the JSON body
 of `POST /api/job-queue/{id}/rerun-from-history`, for example
-`{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>"}`.
+`{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>","intentId":"1ad6970d-0370-4b6a-9b41-4f7097199cd2"}`.
+Persist the intent and original selection until the outcome is known. A retry
+with the same actor, source job, intent and selection returns the existing copy.
+If the copy was removed, replay returns `400` instead of re-creating it. A separate
+confirmation uses a new UUID. Reusing an intent with different selection data
+returns `409`. The web client stores unresolved confirmations in IndexedDB so a
+reload or another tab can resend the same intent. History's compact receipts are
+retained independently of the seven-day generic response cache.
 These values bind the selection to the job, not to its editable notes or harvest
 state. They are not credentials or a client-supplied checksum. The printer
 selection uses ASP.NET Core Data Protection so History does not expose a
@@ -878,15 +885,17 @@ printer. It rejects calibration jobs and artifacts. It verifies the stored bytes
 against the original job's `GcodeContentSha256`, rechecks the selection before
 insertion, then reopens and hashes the file before allocating the shared outbox
 sequence. Like accepted printer controls, History acquires the sequence before
-accessing printer dispatch state. The copy, event and any dispatch revision
-advance commit together. The library and database are not one atomic store.
+accessing printer dispatch state. The copy, receipt, event and any dispatch
+revision advance commit together. The library and database are not one atomic store.
 Dispatch still checks the pinned digest and byte count to catch later replacements.
 Success returns `200` with the queued copy.
 An unverifiable file or a missing, unassigned or out-of-service printer returns
 `400` without a stale-selection prompt. An unresolved actor returns `403`; a
-missing job or inaccessible resource returns `404`. A changed in-service printer,
-a job that is no longer terminal, or a serialization conflict that aborts the write
-returns `412` and requires fresh review. Unexpected server failures return `500`.
+missing job or inaccessible resource returns `404`. A changed in-service printer or
+a job that is no longer terminal returns `412` and requires fresh review. If a
+transaction conflict aborts the write and a concurrent result is not yet available,
+the server returns `409`; retry with the same intent. Unexpected server failures
+return `500`.
 
 #### Authoritative Job Read
 
