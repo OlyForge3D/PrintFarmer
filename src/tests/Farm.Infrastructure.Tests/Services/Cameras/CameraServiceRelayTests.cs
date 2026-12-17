@@ -4,6 +4,7 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Cameras;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Cameras;
+using Farm.Infrastructure.Services.FailureDetection;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Settings;
@@ -711,8 +712,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         saved!.PrinterId.Should().Be(current[0]);
         current.Add(added.Id);
         saved.PrinterIds.Should().Equal(current);
-        (await _db.Set<CameraPrinter>().AsNoTracking().OrderBy(l => l.SortOrder).Select(l => l.PrinterId).ToListAsync())
-            .Should().Equal(current);
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(current);
     }
 
     [Fact]
@@ -731,8 +731,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             new UpdateCameraDto { PrinterIds = [prepended.Id, first.Id, second.Id] }, CancellationToken.None);
 
         saved!.PrinterIds.Should().Equal(prepended.Id, first.Id, concurrent.Id, second.Id);
-        (await _db.Set<CameraPrinter>().AsNoTracking().OrderBy(l => l.SortOrder).Select(l => l.PrinterId).ToListAsync())
-            .Should().Equal(prepended.Id, first.Id, concurrent.Id, second.Id);
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(prepended.Id, first.Id, concurrent.Id, second.Id);
     }
 
     [Fact]
@@ -761,8 +760,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         saved!.PrinterId.Should().Be(restricted.Id);
         (await _db.Set<CameraPrinter>().AsNoTracking().SingleAsync(link => link.PrinterId == restricted.Id))
             .SortOrder.Should().Be(0);
-        (await _db.Set<CameraPrinter>().AsNoTracking().OrderBy(link => link.SortOrder)
-            .Select(link => link.PrinterId).ToListAsync()).Should().Equal(restricted.Id, second.Id, first.Id);
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(restricted.Id, second.Id, first.Id);
     }
 
     [Fact]
@@ -1130,6 +1128,185 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             .OrderBy(l => l.SortOrder).Select(l => l.CameraId).ToListAsync()).Should().Equal(other.Id, camera.Id);
         (await _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == camera.Id)
             .OrderBy(l => l.SortOrder).Select(l => l.SortOrder).ToListAsync()).Should().Equal(2, 3);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_AppendingPrinter_PreservesFallbackAndNextPrimary(bool hasRestrictedNeighbor)
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer b = await AddPrinterAsync("voron");
+        Printer hidden = await AddPrinterAsync("bambu");
+        Printer added = await AddPrinterAsync("snapmaker");
+        Camera primary = await AddCameraAsync(RtspUrl, a);
+        primary.IsEnabled = false;
+        Camera peer = await AddCameraAsync(RtspUrl);
+        peer.SnapshotUrl = "http://peer.example/snapshot.jpg";
+        peer.LinkToPrinter(a.Id, isPrimary: false, sortOrder: 1);
+        Camera shared = await AddCameraAsync(RtspUrl);
+        shared.SnapshotUrl = "http://shared.example/snapshot.jpg";
+        shared.LinkToPrinter(a.Id, isPrimary: false, sortOrder: 2);
+        shared.LinkToPrinter(b.Id, isPrimary: true, sortOrder: 8);
+        if (hasRestrictedNeighbor)
+        {
+            shared.LinkToPrinter(hidden.Id, isPrimary: false, sortOrder: 4);
+        }
+
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(shared.Id);
+        await AssertFallbackAsync();
+
+        CameraDto? saved = await pending.UpdateAsync(shared.Id,
+            new UpdateCameraDto { OriginalPrinterIds = [a.Id, b.Id], PrinterIds = [a.Id, b.Id, added.Id] },
+            hasRestrictedNeighbor ? [hidden.Id] : [], CancellationToken.None);
+
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        Guid[] expected = hasRestrictedNeighbor ? [a.Id, hidden.Id, b.Id, added.Id] : [a.Id, b.Id, added.Id];
+        saved!.PrinterIds.Should().Equal(expected);
+        (await OrderedPrinterIdsAsync(shared.Id)).Should().Equal(expected);
+        await AssertFallbackAsync();
+        await pending.UnlinkFromPrinterAsync(primary.Id, a.Id, CancellationToken.None);
+        (await _db.Set<CameraPrinter>().AsNoTracking().SingleAsync(l => l.PrinterId == a.Id && l.IsPrimary))
+            .CameraId.Should().Be(peer.Id);
+
+        async Task AssertFallbackAsync()
+        {
+            await using var reader = new AppDbContext(_options);
+            List<Camera> cameras = await new EfCameraRepository(reader).GetByPrinterIdAsync(a.Id, CancellationToken.None);
+            IReadOnlyList<Camera> ordered = PrinterCameraSelector.OrderCamerasForPrinter(cameras, a.Id);
+            ordered.Select(c => c.Id).Should().Equal(primary.Id, peer.Id, shared.Id);
+            ordered.First(c => c.IsEnabled).Id.Should().Be(peer.Id);
+            Printer printer = await reader.Printers.Include(p => p.CameraLinks).ThenInclude(l => l.Camera)
+                .SingleAsync(p => p.Id == a.Id);
+            PrintFailureMonitorService.SelectDetectionCamera(printer).Camera!.Id.Should().Be(peer.Id);
+            Camera persisted = cameras.Single(c => c.Id == shared.Id);
+            persisted.PrinterLinks.Single(l => l.PrinterId == a.Id).SortOrder.Should().Be(2);
+            persisted.PrinterLinks.Single(l => l.PrinterId == b.Id).SortOrder.Should().Be(8);
+            if (hasRestrictedNeighbor)
+            {
+                CameraPrinter fixedLink = persisted.PrinterLinks.Single(l => l.PrinterId == hidden.Id);
+                fixedLink.SortOrder.Should().Be(4);
+                fixedLink.IsPrimary.Should().BeFalse();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateAsync_RemovingAndAppendingAfterConcurrentInsertion_KeepsUnmovedRanks(bool reselect)
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer b = await AddPrinterAsync("voron");
+        Printer concurrent = await AddPrinterAsync("bambu");
+        Printer hidden = await AddPrinterAsync("creality");
+        Printer added = await AddPrinterAsync("snapmaker");
+        Camera camera = await AddCameraAsync(RtspUrl);
+        camera.LinkToPrinter(concurrent.Id, isPrimary: false, sortOrder: -2);
+        camera.LinkToPrinter(a.Id, isPrimary: true, sortOrder: 2);
+        camera.LinkToPrinter(hidden.Id, isPrimary: false, sortOrder: 4);
+        camera.LinkToPrinter(b.Id, isPrimary: true, sortOrder: 8);
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            OriginalPrinterIds = [a.Id, b.Id],
+            PrinterIds = [a.Id, added.Id],
+            RepresentativePrinterId = reselect ? a.Id : null
+        }, [hidden.Id], CancellationToken.None);
+
+        Guid[] expected = reselect ? [a.Id, concurrent.Id, hidden.Id, added.Id] : [concurrent.Id, a.Id, hidden.Id, added.Id];
+        saved!.PrinterIds.Should().Equal(expected);
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(expected);
+        var links = await _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == camera.Id)
+            .ToDictionaryAsync(l => l.PrinterId);
+        links[concurrent.Id].SortOrder.Should().Be(-2);
+        links[concurrent.Id].IsPrimary.Should().BeFalse();
+        links[hidden.Id].SortOrder.Should().Be(4);
+        if (!reselect)
+        {
+            links[a.Id].SortOrder.Should().Be(2);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateAsync_MovingOneLinkPastSeveralSparseRanks_OnlyChangesMovedLink()
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer b = await AddPrinterAsync("voron");
+        Printer c = await AddPrinterAsync("bambu");
+        Printer d = await AddPrinterAsync("snapmaker");
+        Camera camera = await AddCameraAsync(RtspUrl);
+        camera.LinkToPrinter(a.Id, isPrimary: true, sortOrder: 2);
+        camera.LinkToPrinter(b.Id, isPrimary: true, sortOrder: 6);
+        camera.LinkToPrinter(c.Id, isPrimary: true, sortOrder: 8);
+        camera.LinkToPrinter(d.Id, isPrimary: true, sortOrder: 12);
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+
+        await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [b.Id, c.Id, a.Id, d.Id] }, CancellationToken.None);
+
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(b.Id, c.Id, a.Id, d.Id);
+        var ranks = await _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == camera.Id)
+            .ToDictionaryAsync(l => l.PrinterId, l => l.SortOrder);
+        ranks[b.Id].Should().Be(6);
+        ranks[c.Id].Should().Be(8);
+        ranks[d.Id].Should().Be(12);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_InsertingIntoTightGap_KeepsGuidCompatibleTiesAndRestrictedRanks()
+    {
+        Printer[] printers = [await AddPrinterAsync("prusa"), await AddPrinterAsync("voron"),
+            await AddPrinterAsync("bambu"), await AddPrinterAsync("snapmaker")];
+        Printer[] sorted = printers.OrderBy(p => p.Id).ToArray();
+        Printer a = sorted[0];
+        Printer hidden = sorted[1];
+        Printer b = sorted[2];
+        Printer added = sorted[3];
+        Camera camera = await AddCameraAsync(RtspUrl);
+        camera.LinkToPrinter(a.Id, isPrimary: true, sortOrder: 0);
+        camera.LinkToPrinter(hidden.Id, isPrimary: false, sortOrder: 0);
+        camera.LinkToPrinter(b.Id, isPrimary: true, sortOrder: 1);
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+
+        CameraDto? saved = await pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [a.Id, added.Id, b.Id] }, [hidden.Id], CancellationToken.None);
+
+        saved!.PrinterIds.Should().Equal(a.Id, hidden.Id, added.Id, b.Id);
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(a.Id, hidden.Id, added.Id, b.Id);
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == camera.Id)
+            .OrderBy(l => l.SortOrder).Select(l => l.SortOrder).ToListAsync()).Should().Equal(0, 0, 0, 1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_AppendAtMaximumVisibleRank_ShiftsOnlyWhenTieCannotFit(bool legalTie)
+    {
+        Printer a = await AddPrinterAsync("prusa");
+        Printer first = await AddPrinterAsync("voron");
+        Printer second = await AddPrinterAsync("bambu");
+        Printer b = (first.Id.CompareTo(second.Id) < 0) == legalTie ? first : second;
+        Printer added = b == first ? second : first;
+        Camera camera = await AddCameraAsync(RtspUrl);
+        camera.LinkToPrinter(a.Id, isPrimary: true, sortOrder: 7);
+        camera.LinkToPrinter(b.Id, isPrimary: true, sortOrder: int.MaxValue);
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+
+        await pending.UpdateAsync(camera.Id, new UpdateCameraDto { PrinterIds = [a.Id, b.Id, added.Id] }, CancellationToken.None);
+
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(a.Id, b.Id, added.Id);
+        var ranks = await _db.Set<CameraPrinter>().AsNoTracking().Where(l => l.CameraId == camera.Id)
+            .ToDictionaryAsync(l => l.PrinterId, l => l.SortOrder);
+        ranks[a.Id].Should().Be(7);
+        ranks[b.Id].Should().Be(legalTie ? int.MaxValue : int.MaxValue - 1);
+        ranks[added.Id].Should().Be(int.MaxValue);
     }
 
     [Theory]

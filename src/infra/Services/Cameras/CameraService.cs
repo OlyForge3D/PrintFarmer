@@ -974,12 +974,15 @@ public class CameraService : ICameraService
             return current.Where(l => !fixedRanks.ContainsKey(l.PrinterId)).Select(l => (l.PrinterId, l.SortOrder)).ToList();
         }
 
-        if (fixedRanks.Count == 0)
+        if (current.Count == 0)
         {
             return printerIds.Select((id, index) => (id, index)).ToList();
         }
 
-        // Reserve a distinct rank for each slot before the next fixed link, even when its rank is negative.
+        Dictionary<Guid, int> storedRanks = current.ToDictionary(l => l.PrinterId, l => l.SortOrder);
+        KeepCompatibleRanks(printerIds, storedRanks, fixedRanks);
+
+        // Prefer distinct ranks in each gap. At a tight boundary, allow ties only in printer ID order.
         int[] ranks = new int[printerIds.Count];
         long next = (long)int.MaxValue + 1;
         for (int i = printerIds.Count - 1; i >= 0; i--)
@@ -988,7 +991,6 @@ public class CameraService : ICameraService
             ranks[i] = (int)next;
         }
 
-        // Prefer consecutive ranks. A tight interval can share ranks only in OrderedPrinterLinks' GUID order.
         List<(Guid PrinterId, int SortOrder)> order = [];
         long previous = -1;
         for (int i = 0; i < printerIds.Count; i++)
@@ -996,13 +998,14 @@ public class CameraService : ICameraService
             Guid id = printerIds[i];
             long minimum = i == 0 ? int.MinValue : previous + (printerIds[i - 1].CompareTo(id) < 0 ? 0 : 1);
             bool isFixed = fixedRanks.ContainsKey(id);
-            long rank = isFixed ? ranks[i] : Math.Clamp(ranks[i], minimum, previous + 1);
+            long preferred = storedRanks.TryGetValue(id, out int stored) ? Math.Max(stored, previous + 1) : previous + 1;
+            long rank = isFixed ? ranks[i] : Math.Clamp(ranks[i], minimum, preferred);
             if (rank < minimum || rank > int.MaxValue)
             {
                 throw new CameraPrinterOrderConflictException();
             }
 
-            if (!isFixed)
+            if (!restricted.Contains(id))
             {
                 order.Add((id, (int)rank));
             }
@@ -1011,6 +1014,65 @@ public class CameraService : ICameraService
         }
 
         return order;
+    }
+
+    private static void KeepCompatibleRanks(
+        List<Guid> printerIds, Dictionary<Guid, int> storedRanks, Dictionary<Guid, int> fixedRanks)
+    {
+        // A descending GUID pair needs a rank increase. Subtracting those required steps
+        // makes two stored ranks compatible exactly when their adjusted ranks don't decrease.
+        long steps = 0;
+        long lower = int.MinValue;
+        int[] predecessor = new int[printerIds.Count];
+        List<(long Rank, int Index)> tails = [];
+        for (int i = 0; i <= printerIds.Count; i++)
+        {
+            bool end = i == printerIds.Count;
+            if (!end && i > 0 && printerIds[i - 1].CompareTo(printerIds[i]) > 0)
+            {
+                steps++;
+            }
+
+            int rank = int.MaxValue;
+            if (!end && !storedRanks.TryGetValue(printerIds[i], out rank))
+            {
+                continue;
+            }
+
+            // Keep the longest compatible subsequence between restricted links. Each tail is
+            // the smallest possible last rank for that length; the unique index allows equal ranks.
+            long adjusted = rank - steps;
+            int length = ~tails.BinarySearch((adjusted, i));
+            int previous = length == 0 ? -1 : tails[length - 1].Index;
+            if (end || fixedRanks.ContainsKey(printerIds[i]))
+            {
+                if (adjusted < lower)
+                {
+                    throw new CameraPrinterOrderConflictException();
+                }
+
+                for (int kept = previous; kept >= 0; kept = predecessor[kept])
+                {
+                    Guid id = printerIds[kept];
+                    fixedRanks.Add(id, storedRanks[id]);
+                }
+
+                tails.Clear();
+                lower = adjusted;
+            }
+            else if (adjusted >= lower)
+            {
+                predecessor[i] = previous;
+                if (length == tails.Count)
+                {
+                    tails.Add((adjusted, i));
+                }
+                else
+                {
+                    tails[length] = (adjusted, i);
+                }
+            }
+        }
     }
 
     /// <summary>

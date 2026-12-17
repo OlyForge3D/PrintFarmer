@@ -69,10 +69,13 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   and the representative printer unless you explicitly change the order.
   Hidden printers keep their place among surviving links and their sort
   rank, including negative or nonconsecutive ranks. Prepending a new printer
-  doesn't consume an existing printer's position. Reselecting the same
-  representative without changing the final order preserves camera ranks
-  on each printer. If the requested order cannot fit around those
-  ranks, the API rejects the edit before saving with HTTP 400 and code
+  doesn't consume an existing printer's position. Adding or removing a
+  printer preserves the other links' ranks whenever the order allows it,
+  so an unrelated edit doesn't switch a printer's fallback camera.
+  Reselecting the same representative without changing the final order
+  keeps all ranks. If a move or a tight gap requires a change, the API
+  changes as few visible ranks as possible. If the requested order cannot
+  fit around hidden links, the API rejects it before saving with HTTP 400 and code
   `camera_printer_order_conflict` rather than silently reordering the links.
   Change the linked printers or ask a farm admin for help.
   Echoing the old `printerId` won't restore a removed link.
