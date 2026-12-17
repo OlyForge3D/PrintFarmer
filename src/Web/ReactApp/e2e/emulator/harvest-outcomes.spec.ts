@@ -1,9 +1,14 @@
+import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
+import { build } from 'vite';
 
 const operationKeyPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const fixturePath = '/__e2e/harvest';
+const harvestPath = '/api/job-queue/synthetic-job-1/harvest';
 type HarvestRequestBody = Record<string, unknown>;
 type ApiRequestEvidence = { method: string; path: string };
+type HarvestResponse = { status?: number; json: unknown };
 
 const successResponse = (operationKey: string, alreadyHarvested = false) => ({
   printJobId: 'synthetic-job-1',
@@ -14,100 +19,119 @@ const successResponse = (operationKey: string, alreadyHarvested = false) => ({
   operationKey,
 });
 
-async function openSyntheticHarvest(page: Page) {
+async function buildHarvestHarness() {
+  const appRoot = new URL('../../', import.meta.url);
+  const result = await build({
+    root: fileURLToPath(appRoot),
+    configFile: false,
+    envDir: false,
+    envPrefix: [],
+    publicDir: false,
+    resolve: { alias: { '@': fileURLToPath(new URL('src', appRoot)) } },
+    define: {
+      'process.env.NODE_ENV': JSON.stringify('production'),
+      'import.meta.env.VITE_API_BASE_URL': JSON.stringify('/api'),
+    },
+    oxc: { jsx: { runtime: 'automatic' } },
+    build: {
+      write: false,
+      // The fixture only runs in a browser; dependency "use client" directives have no effect here.
+      rolldownOptions: { checks: { moduleLevelDirective: false } },
+      lib: {
+        entry: fileURLToPath(new URL('src/test/fixtures/harvest-dialog-harness.tsx', appRoot)),
+        name: 'SyntheticHarvest',
+        formats: ['iife'],
+        fileName: () => 'harvest.js',
+        cssFileName: 'harvest',
+      },
+    },
+  });
+  const bundles = Array.isArray(result) ? result : [result];
+  const outputs = bundles.flatMap(bundle => {
+    if (!('output' in bundle)) throw new Error('Expected a one-shot synthetic harvest build.');
+    return bundle.output;
+  });
+  const script = outputs.find(file => file.fileName === 'harvest.js');
+  const stylesheet = outputs.find(file => file.fileName === 'harvest.css');
+  if (script?.type !== 'chunk' || stylesheet?.type !== 'asset' || typeof stylesheet.source !== 'string') {
+    throw new Error('The synthetic harvest build must produce browser JavaScript and CSS.');
+  }
+  return { script: script.code, stylesheet: stylesheet.source };
+}
+
+async function openSyntheticHarvest(
+  page: Page,
+  baseURL: string | undefined,
+  harness: Awaited<ReturnType<typeof buildHarvestHarness>>,
+  responses: readonly [HarvestResponse, ...HarvestResponse[]],
+) {
+  if (!baseURL) throw new Error('Synthetic harvest tests require a Playwright baseURL.');
+  const origin = new URL(baseURL).origin;
+  const bodies: HarvestRequestBody[] = [];
   const mutationRequests: ApiRequestEvidence[] = [];
   const unexpectedMutations: ApiRequestEvidence[] = [];
 
-  page.on('request', (request) => {
-    if (request.url().includes('/api/') && request.method() !== 'GET') {
-      mutationRequests.push({
-        method: request.method(),
-        path: new URL(request.url()).pathname,
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const { origin: requestOrigin, pathname: path } = new URL(request.url());
+    const method = request.method();
+    if (path.startsWith('/api/') && method !== 'GET') {
+      const evidence = { method, path };
+      mutationRequests.push(evidence);
+      if (requestOrigin !== origin || path !== harvestPath || method !== 'POST') {
+        unexpectedMutations.push(evidence);
+        await route.abort('blockedbyclient');
+        return;
+      }
+      const response = responses[Math.min(bodies.length, responses.length - 1)];
+      bodies.push(request.postDataJSON() as HarvestRequestBody);
+      await route.fulfill({
+        status: response.status ?? 200,
+        contentType: response.status && response.status >= 400
+          ? 'application/problem+json'
+          : 'application/json',
+        json: response.json,
       });
+      return;
     }
-  });
-  await page.route('**/*', async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname === '/') {
+    if (requestOrigin !== origin || method !== 'GET') {
+      await route.abort('blockedbyclient');
+    } else if (path === fixturePath) {
       await route.fulfill({
         contentType: 'text/html',
         body: `<!doctype html>
-          <html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-          <body><div id="harvest-dialog-root"></div><script type="module">
-            import RefreshRuntime from '/@react-refresh';
-            RefreshRuntime.injectIntoGlobalHook(window);
-            window.$RefreshReg$ = () => {};
-            window.$RefreshSig$ = () => type => type;
-            window.__vite_plugin_react_preamble_installed__ = true;
-            await import('/src/index.css');
-            const { mountHarvestDialog } =
-              await import('/src/test/fixtures/harvest-dialog-harness.tsx');
-            mountHarvestDialog(document.getElementById('harvest-dialog-root'));
-          </script></body></html>`,
+          <html lang="en"><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <link rel="stylesheet" href="${fixturePath}/harvest.css">
+          </head><body><div id="harvest-dialog-root"></div>
+            <script src="${fixturePath}/harvest.js"></script>
+          </body></html>`,
       });
-      return;
-    }
-    if (url.origin !== new URL(process.env.BASE_URL ?? 'http://localhost:3000').origin) {
-      await route.abort();
-      return;
-    }
-    await route.continue();
-  });
-  await page.route('**/api/**', async (route) => {
-    const request = route.request();
-    const evidence = {
-      method: request.method(),
-      path: new URL(request.url()).pathname,
-    };
-    if (request.method() !== 'GET') {
-      unexpectedMutations.push(evidence);
+    } else if (path === `${fixturePath}/harvest.js`) {
+      await route.fulfill({ contentType: 'text/javascript', body: harness.script });
+    } else if (path === `${fixturePath}/harvest.css`) {
+      await route.fulfill({ contentType: 'text/css', body: harness.stylesheet });
+    } else if (path === '/api/parts-inventory') {
+      await route.fulfill({ json: [] });
+    } else {
       await route.abort('blockedbyclient');
-      return;
     }
-    await route.continue();
-  });
-  await page.route('**/api/parts-inventory*', async (route) => {
-    if (route.request().method() !== 'GET') {
-      const request = route.request();
-      unexpectedMutations.push({
-        method: request.method(),
-        path: new URL(request.url()).pathname,
-      });
-      await route.abort('blockedbyclient');
-      return;
-    }
-    await route.fulfill({ json: [] });
   });
 
-  await page.goto('/');
+  await page.goto(fixturePath);
   await expect(page.getByRole('dialog')).toBeVisible();
-  return { mutationRequests, unexpectedMutations };
-}
-
-async function interceptHarvest(
-  page: Page,
-  responses: Array<{ status?: number; json: unknown }>,
-) {
-  const requests: HarvestRequestBody[] = [];
-  await page.route('**/api/job-queue/*/harvest', async (route) => {
-    const body = route.request().postDataJSON() as HarvestRequestBody;
-    requests.push(body);
-    const response = responses[Math.min(requests.length - 1, responses.length - 1)];
-    await route.fulfill({
-      status: response.status ?? 200,
-      contentType: response.status && response.status >= 400
-        ? 'application/problem+json'
-        : 'application/json',
-      json: response.json,
-    });
-  });
-  return requests;
+  return { bodies, mutationRequests, unexpectedMutations };
 }
 
 test.describe('Synthetic harvest outcomes', () => {
-  test('wrong-bin override sends only the exact override request', async ({ page }) => {
-    const { mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page);
-    const bodies = await interceptHarvest(page, [
+  test.use({ serviceWorkers: 'block' });
+  let harness: Awaited<ReturnType<typeof buildHarvestHarness>>;
+  test.beforeAll(async () => {
+    harness = await buildHarvestHarness();
+  });
+
+  test('wrong-bin override sends only the exact override request', async ({ page, baseURL }) => {
+    const { bodies, mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page, baseURL, harness, [
       {
         status: 409,
         json: {
@@ -139,9 +163,8 @@ test.describe('Synthetic harvest outcomes', () => {
     expect(unexpectedMutations).toEqual([]);
   });
 
-  test('manual mapping sends explicit outputs with one idempotency key', async ({ page }) => {
-    const { mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page);
-    const bodies = await interceptHarvest(page, [
+  test('manual mapping sends explicit outputs with one idempotency key', async ({ page, baseURL }) => {
+    const { bodies, mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page, baseURL, harness, [
       {
         status: 409,
         json: {
@@ -175,9 +198,8 @@ test.describe('Synthetic harvest outcomes', () => {
     expect(unexpectedMutations).toEqual([]);
   });
 
-  test('feature-disabled response performs no retry or ledger mutation', async ({ page }) => {
-    const { mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page);
-    const bodies = await interceptHarvest(page, [{
+  test('feature-disabled response performs no retry or ledger mutation', async ({ page, baseURL }) => {
+    const { bodies, mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page, baseURL, harness, [{
       status: 404,
       json: { code: 'featureDisabled', detail: 'Printed-parts inventory is not enabled.' },
     }]);
@@ -192,9 +214,8 @@ test.describe('Synthetic harvest outcomes', () => {
     expect(unexpectedMutations).toEqual([]);
   });
 
-  test('transient failure retries the exact same request', async ({ page }) => {
-    const { mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page);
-    const bodies = await interceptHarvest(page, [
+  test('transient failure retries the exact same request', async ({ page, baseURL }) => {
+    const { bodies, mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page, baseURL, harness, [
       { status: 503, json: { message: 'Synthetic transient failure.' } },
       { json: successResponse('synthetic-operation-key') },
     ]);
@@ -212,9 +233,8 @@ test.describe('Synthetic harvest outcomes', () => {
     expect(unexpectedMutations).toEqual([]);
   });
 
-  test('idempotent replay returns already-harvested without duplicate adjustments', async ({ page }) => {
-    const { mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page);
-    const bodies = await interceptHarvest(page, [
+  test('idempotent replay returns already-harvested without duplicate adjustments', async ({ page, baseURL }) => {
+    const { bodies, mutationRequests, unexpectedMutations } = await openSyntheticHarvest(page, baseURL, harness, [
       { status: 503, json: { message: 'Synthetic response lost after commit.' } },
       { json: successResponse('synthetic-operation-key', true) },
     ]);

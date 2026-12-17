@@ -12,8 +12,34 @@ public sealed class AbortHistoryProtection
     private string? _linkedId;
     private string? _jobName;
     private readonly HashSet<(string Id, long Start, bool Completed)> _earlyReports = [];
+    private readonly Dictionary<string, string> _providerIds = new(StringComparer.Ordinal);
 
     public bool HasEarlyReports => _earlyReports.Count > 0;
+
+    internal bool UsesFileOccurrences { get; init; }
+
+    // Keep the original provider identity for the locked recheck. A printer
+    // filename may itself contain '@'; never parse it back out of a local key.
+    public void RecordImportKey(string providerId, string importId)
+    {
+        if (providerId != importId)
+        {
+            _providerIds[importId] = providerId;
+        }
+    }
+
+    internal string ProviderId(string importId) => _providerIds.GetValueOrDefault(importId, importId);
+
+    public static string QualifiedId(string providerId, long second) => $"{providerId}@{second}";
+
+    internal IEnumerable<string> LookupIds(string providerId, long second)
+    {
+        yield return providerId;
+        if (UsesFileOccurrences && second > 0)
+        {
+            yield return QualifiedId(providerId, second);
+        }
+    }
 
     internal static void RetireOccurrence(
         JobStateHistory transition, PrintJob job, QueueDispatchAttempt attempt, DateTime? originalStart,
@@ -26,7 +52,9 @@ public sealed class AbortHistoryProtection
         {
             // Import can link a dispatched job even when Start returned no UID. This is
             // an import key only, never a provider lookup ID or evidence for sending.
-            if (string.IsNullOrWhiteSpace(id) && (!job.IsExternalPrint || job.WasSeededFromHistory))
+            if ((!job.IsExternalPrint || job.WasSeededFromHistory) &&
+                (string.IsNullOrWhiteSpace(id) || (originalStart > DateTime.UnixEpoch &&
+                    job.ExternalJobId == QualifiedId(id, UnixSecond(originalStart.Value)))))
             {
                 id = job.ExternalJobId;
             }
@@ -86,7 +114,7 @@ public sealed class AbortHistoryProtection
         _jobName = jobName;
     }
 
-    public bool DeferHistory(string id, string filename, long startSecond, PrintJobStatus status)
+    public bool DeferHistory(string id, string importId, string filename, long startSecond, PrintJobStatus status)
     {
         if (_redispatch is not { } owner)
         {
@@ -94,7 +122,7 @@ public sealed class AbortHistoryProtection
         }
 
         bool active = status is PrintJobStatus.Printing or PrintJobStatus.Paused;
-        if (!active && _linkedId == id)
+        if (!active && (_linkedId == importId || (_linkedId is not null && LookupIds(id, startSecond).Contains(_linkedId))))
         {
             return true;
         }
@@ -127,6 +155,8 @@ public sealed class AbortHistoryProtection
     }
 
     internal IReadOnlyCollection<(string Id, long Start, bool Completed)> EarlyReports => _earlyReports;
+
+    internal QueueDispatchAttempt? DeferredOwner => HasEarlyReports ? _redispatch : null;
 
     internal QueueDispatchAttempt? ConfirmImportOwner(AbortHistoryProtection current)
     {
@@ -162,24 +192,29 @@ public sealed class AbortHistoryProtection
         runs.Add((min, max));
     }
 
-    public bool IsPending(string id, long startSecond) =>
+    public bool IsPending(string providerId, long startSecond) =>
+        LookupIds(providerId, startSecond).Any(id => IsPendingKey(id, startSecond));
+
+    private bool IsPendingKey(string id, long startSecond) =>
         _pending.TryGetValue(id, out var pending) &&
         (!pending.Competing || startSecond <= 0 || startSecond >= pending.Claim);
 
     internal bool HasPendingKey(IReadOnlySet<string> ids) => _pending.Keys.Any(ids.Contains);
 
-    public bool Protects(string id, long startSecond) =>
-        IsPending(id, startSecond) || (_applied.TryGetValue(id, out var runs) &&
-            (startSecond <= 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max)));
+    public bool Protects(string providerId, long startSecond) =>
+        LookupIds(providerId, startSecond).Any(id =>
+            IsPendingKey(id, startSecond) || (_applied.TryGetValue(id, out var runs) &&
+                (startSecond <= 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max))));
 
-    internal bool Protects(PrintJob staged, bool deleted) =>
-        _pendingOwner == staged.Id ||
-        DeferHistory(
-            staged.ExternalJobId!, staged.Name, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch),
-            staged.Status) ||
-        (_redispatch?.PrintJobId == staged.Id && (deleted ||
-            !CanLink(staged.Id, staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch), staged.Status))) ||
-        (!deleted && Protects(staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch)));
+    internal bool Protects(PrintJob staged, string providerId, bool deleted)
+    {
+        long second = UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch);
+        string importId = staged.ExternalJobId!;
+        return _pendingOwner == staged.Id ||
+            DeferHistory(providerId, importId, staged.Name, second, staged.Status) ||
+            (_redispatch?.PrintJobId == staged.Id && (deleted || !CanLink(staged.Id, providerId, second, staged.Status))) ||
+            (!deleted && Protects(providerId, second));
+    }
 
     internal static long UnixSecond(DateTime utc) =>
         new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();

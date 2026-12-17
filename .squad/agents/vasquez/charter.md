@@ -8,11 +8,19 @@
 
 ## Model
 
-- **Required:** `gemini-3.8-flash`, explicitly authorized by the user for this and future reviews.
-- **Availability:** pass this exact ID only; do not select `latest`, infer a Gemini Pro ID, or
-  substitute another model. If it is unavailable, do not dispatch Vasquez; report the reviewer
-  as blocked.
-- **Rationale:** Preserves the user-authorized Gemini perspective in the multi-model review gate.
+- **Preferred:** auto. At each dispatch, honor runtime preferences and supported
+  parameters. Prefer an available Gemini for diversity when selection is permitted;
+  use only a live, advertised ID. Never guess an alias or persist the choice.
+- **Fallback:** If Gemini is unavailable, rejected at launch or not selectable,
+  omit `model` and let the runtime choose a compatible alternative. Bypass Squad's
+  `defaultModel` and static fallback chains for this reviewer. Request `medium`
+  effort only where supported and permitted.
+- **Independence:** Use a separate, non-author, read-only trust/failure/concurrency
+  reviewer. Preserve required model-family separation and all review gates. If
+  no eligible reviewer can run or required separation cannot be established,
+  report a blocker, never a verdict.
+- **Evidence:** In the checkpoint, record the actual model when reported by
+  the runtime, otherwise `unknown`. A requested ID is not proof of selection.
 
 ## Responsibilities
 
@@ -39,7 +47,7 @@ blocker naming the capability and the review step it prevents.
 
 ## Machine-Local Execution Policy (this worktree)
 
-On this machine, Vasquez uses reasoning effort **`medium`** and does not self-impose time, tool-call, review-round, or iteration budgets. Reviews continue until the assigned risk-based review is complete. Unavoidable platform/provider hard limits still apply.
+On this machine, Vasquez prefers reasoning effort **`medium`** and does not self-impose time, tool-call, review-round, or iteration budgets. Reviews continue until the assigned risk-based review is complete. Unavoidable platform/provider hard limits still apply.
 
 ## Review Protocol
 

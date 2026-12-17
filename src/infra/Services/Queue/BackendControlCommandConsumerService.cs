@@ -77,7 +77,7 @@ public sealed class BackendControlCommandConsumerService(
         Guid printerId = printer.Id;
         string endpoint = ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl);
         string[] ids = historyIds.Distinct(StringComparer.Ordinal).ToArray();
-        var protection = new AbortHistoryProtection();
+        var protection = new AbortHistoryProtection { UsesFileOccurrences = printer.Backend == (int)PrinterBackend.OctoPrint };
         var pending = db.QueueDispatchOutbox.Where(c => c.PrinterId == printerId &&
             (c.EventType == ObservationEventType || c.EventType == EventType) &&
             (c.Status == QueueOutboxEventStatus.Processing ||
@@ -167,8 +167,11 @@ public sealed class BackendControlCommandConsumerService(
         var changes = db.ChangeTracker.Entries<PrintJob>()
             .Where(e => e.State != EntityState.Unchanged && e.Entity.SourcePrinterId == printerId &&
                 !string.IsNullOrWhiteSpace(e.Entity.ExternalJobId)).ToList();
-        var protection = await GetAbortHistoryProtectionAsync(db, printer, changes.Select(e => e.Entity.ExternalJobId!), ct);
-        var protectedIds = changes.Where(e => protection.Protects(e.Entity, e.State == EntityState.Deleted))
+        var checkIds = changes.SelectMany(e => page.LookupIds(
+            page.ProviderId(e.Entity.ExternalJobId!), AbortHistoryProtection.UnixSecond(e.Entity.ActualStartTime ?? DateTime.UnixEpoch)));
+        var protection = await GetAbortHistoryProtectionAsync(db, printer, checkIds, ct);
+        var protectedIds = changes.Where(e =>
+                protection.Protects(e.Entity, page.ProviderId(e.Entity.ExternalJobId!), e.State == EntityState.Deleted))
             .Select(e => e.Entity.ExternalJobId!).ToHashSet(StringComparer.Ordinal);
         int added = 0;
         int updated = 0;
@@ -224,8 +227,30 @@ public sealed class BackendControlCommandConsumerService(
                 observed = true;
             }
         }
+        else if (page.DeferredOwner is { } deferred && page.EarlyReports.Any(r => r.Completed))
+        {
+            // The callback won the printer lock between reading the page and
+            // writing its witness. Only enrich that attempt's committed credit.
+            var credit = await (
+                from h in db.JobStateHistories
+                join a in db.QueueDispatchAttempts on h.Id equals a.Id
+                where a.Id == deferred.Id && a.PrinterId == printerId && a.PrintJobId == deferred.PrintJobId &&
+                    h.JobId == a.PrintJobId && h.RetiredPrinterId == null &&
+                    h.RetiredEndpointHash == current.EndpointHash && h.RetiredBackendJobId == null &&
+                    (h.ToState == nameof(PrintJobStatus.Queued) || h.ToState == nameof(PrintJobStatus.Completed))
+                select new { Transition = h, Attempt = a }).SingleOrDefaultAsync(ct);
+            if (credit is not null && await ConfirmEarlyReportAsync(
+                    db, credit.Attempt, true, credit.Transition.TransitionedAtUtc.AddSeconds(2), ct, page) is { } report)
+            {
+                credit.Transition.RetiredPrinterId = printerId;
+                report.Retire(credit.Transition);
+                observed = true;
+            }
+        }
 
-        return (added, updated, protection.HasPendingKey(skippedKnownIds), false, observed);
+        bool pending = protection.HasPendingKey(skippedKnownIds) ||
+            skippedKnownIds.Any(id => protection.IsPending(page.ProviderId(id), 0));
+        return (added, updated, pending, false, observed);
     }
 
     internal sealed record EarlyHistoryReport(string Id, long Start, string EndpointHash, bool Completed)
@@ -253,7 +278,8 @@ public sealed class BackendControlCommandConsumerService(
     // Caller holds the printer lock and has already confirmed the physical
     // outcome. A history witness can supply an import key, never credit or intent.
     internal static async Task<EarlyHistoryReport?> ConfirmEarlyReportAsync(
-        AppDbContext db, QueueDispatchAttempt owner, bool completed, DateTime latestStart, CancellationToken ct)
+        AppDbContext db, QueueDispatchAttempt owner, bool completed, DateTime latestStart, CancellationToken ct,
+        AbortHistoryProtection? deferred = null)
     {
         if (owner.Outcome != DispatchAttemptOutcome.Accepted || owner.PrinterEndpointHashAtClaim is null)
         {
@@ -261,7 +287,13 @@ public sealed class BackendControlCommandConsumerService(
         }
 
         var reports = await ReadEarlyReportsAsync(db, owner, ct);
-        var candidates = reports.Where(r => r.Completed == completed).ToList();
+        if (deferred is not null)
+        {
+            reports.AddRange(deferred.EarlyReports.Select(r =>
+                new EarlyHistoryReport(r.Id, r.Start, owner.PrinterEndpointHashAtClaim, r.Completed)));
+        }
+
+        var candidates = reports.Where(r => r.Completed == completed).Distinct().ToList();
         if (candidates.Count != 1)
         {
             return null;
@@ -271,9 +303,24 @@ public sealed class BackendControlCommandConsumerService(
         if (report.EndpointHash != owner.PrinterEndpointHashAtClaim ||
             (!string.IsNullOrWhiteSpace(owner.BackendJobId) && owner.BackendJobId != report.Id) ||
             report.Start < AbortHistoryProtection.UnixSecond(owner.ClaimedAtUtc) ||
-            report.Start > AbortHistoryProtection.UnixSecond(latestStart) ||
-            await db.PrintJobs.AsNoTracking().AnyAsync(
-                j => j.SourcePrinterId == owner.PrinterId && j.ExternalJobId == report.Id && j.Id != owner.PrintJobId, ct))
+            report.Start > AbortHistoryProtection.UnixSecond(latestStart))
+        {
+            return null;
+        }
+
+        // OctoPrint's bare filename can belong to an older, independently
+        // stored run. Only a distinct positive second disambiguates it.
+        bool fileOccurrences = await db.Printers.AsNoTracking().AnyAsync(
+            p => p.Id == owner.PrinterId && p.Backend == (int)PrinterBackend.OctoPrint, ct);
+        string qualifiedId = AbortHistoryProtection.QualifiedId(report.Id, report.Start);
+        var competing = await db.PrintJobs.AsNoTracking()
+            .Where(j => j.SourcePrinterId == owner.PrinterId && j.Id != owner.PrintJobId &&
+                (j.ExternalJobId == report.Id || (fileOccurrences && j.ExternalJobId == qualifiedId)))
+            .Select(j => new { j.ExternalJobId, j.ActualStartTime })
+            .ToListAsync(ct);
+        if (competing.Any(row => !fileOccurrences || row.ExternalJobId == qualifiedId ||
+            row.ActualStartTime is not DateTime start || start <= DateTime.UnixEpoch ||
+            AbortHistoryProtection.UnixSecond(start) == report.Start))
         {
             return null;
         }

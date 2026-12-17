@@ -510,10 +510,10 @@ also proves a sensor-only temperature delta reaches both cache and lowercase
 
 The printing and paused Benchy fixtures expose `benchy_hull` and
 `benchy_cabin` with centres and outlines in `exclude_object.objects` and
-file metadata. The `printer-details.spec.ts` object-exclusion cases check
-that **Skip object…** sends the confirmed name and does not mark a rejected
-skip as successful. The seeded print has no active PrintFarmer queue job,
-so the existing control guard returns HTTP 409. A separate case simulates
+file metadata. The PrintFarmer seed links the printing fixture to an active
+job. `printer-details.spec.ts` verifies that a stale run ID returns HTTP 409
+without changing the emulator, then that **Skip object…** sends the confirmed
+name and current run ID and excludes only that part. A separate case simulates
 another operator skipping the selected hull on the emulator and checks
 that the open dialog drops the selection live. Run only against the isolated
 validation stack. This does not establish physical print-head behaviour.
@@ -537,7 +537,7 @@ The validation-only control API is available only when
 | Route | Purpose |
 |---|---|
 | `GET /__emulator/printers` | Read the current instance state as a one-element array |
-| `POST /__emulator/reset` | Restore the complete configured fixture baseline: scenario, virtual time, files, history/totals, Spoolman, MMU, and faults |
+| `POST /__emulator/reset` | Restore the complete configured fixture baseline: scenario, virtual time, files, history/totals, Spoolman, MMU, and faults. Existing subscribers receive a fresh snapshot of their requested fields even when unchanged. Subsequent updates remain change-only. |
 | `POST /__emulator/printer/scenario` | Switch to `Ready`, `Printing`, `Paused`, or `Shutdown` |
 | `GET/POST /__emulator/printer/mmu` | Read or select `None`, `HappyHare`, `Afc`, `Qidibox`, or `SnapmakerU1` |
 | `POST /__emulator/printer/sensor` | Inject validated standard Klipper readings and broadcast changed subscribed fields |

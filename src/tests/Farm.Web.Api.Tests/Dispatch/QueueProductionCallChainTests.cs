@@ -2452,6 +2452,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("settle-during-incremental")]
     [InlineData("grant-initial")]
     [InlineData("grant-incremental")]
+    [InlineData("qualified-octo-id")]
     [Trait("Category", "DbHeavy")]
     public async Task OperatorAbort_SeededExternalPrint_OnlyExactHistorySettlesDespiteCompetingSync(string order)
     {
@@ -2460,7 +2461,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         bool durable = order.StartsWith("durable-", StringComparison.Ordinal);
         bool currentLegacy = order.StartsWith("durable-current", StringComparison.Ordinal);
         bool unseeded = currentLegacy || order.StartsWith("durable-unseeded", StringComparison.Ordinal);
-        bool octo = durable || repoint || order is "reused-id" or "upgrade-hash" || order.StartsWith("pending-", StringComparison.Ordinal);
+        bool octo = durable || repoint || order is "reused-id" or "upgrade-hash" or "qualified-octo-id" || order.StartsWith("pending-", StringComparison.Ordinal);
         bool epoch = order is "epoch" or "upgrade-epoch";
         Guid printerId = (await SeedCalibrationArtifactOnlyAsync(db, octo ? PrinterBackend.OctoPrint : null)).PrinterId;
         const string file = "external.gcode";
@@ -2480,7 +2481,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         if (!unseeded)
         {
             job.WasSeededFromHistory = true;
-            job.ExternalJobId = uid;
+            job.ExternalJobId = order == "qualified-octo-id" ? $"{uid}@{new DateTimeOffset(started).ToUnixTimeSeconds()}" : uid;
         }
 
         await db.SaveChangesAsync();
@@ -2516,6 +2517,17 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             race: order == "orphan-first" ? new OrphanRaceInterceptor(race) : null);
         JobQueueController controller = CreateJobQueueController(
             CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db, controls: controls);
+        if (order == "qualified-octo-id")
+        {
+            (await controller.AbortPrintAsync(job.Id)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(503);
+            (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync()).BackendJobId.Should().BeNull();
+            await ReconcileControlCommandsAsync(printers.Object);
+            printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+            printers.Verify(p => p.GetHistoryJobAsync(printerId, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+            (await db.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
+            return;
+        }
+
         if (order == "orphan-first")
         {
             race.BeforeOrphanCommit = async () =>
@@ -13269,9 +13281,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     private sealed record Fixture(Guid PrinterId, Guid JobId, Guid GcodeId, string AckKey);
 
-    private async Task<(Fixture Fixture, Guid AttemptId)> SeedTerminalRaceAsync(AppDbContext db, string? uid = "race-uid", int copies = 1)
+    private async Task<(Fixture Fixture, Guid AttemptId)> SeedTerminalRaceAsync(
+        AppDbContext db, string? uid = "race-uid", int copies = 1, PrinterBackend? backend = null)
     {
-        Fixture fixture = await SeedCalibrationAsync(db, withAck: true, copies: copies);
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: true, backend: backend, copies: copies);
         DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
         DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
             fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
@@ -13306,9 +13319,15 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("oldest-first")]
     [InlineData("intermediate")]
     [InlineData("linked-intermediate")]
+    [InlineData("linked-final")]
+    [InlineData("callback-wins")]
+    [InlineData("final-callback-wins")]
+    [InlineData("octo-terminal")]
+    [InlineData("octo-linked")]
+    [InlineData("octo-callback-wins")]
     [Trait("Category", "DbHeavy")]
     public Task OperatorAbort_ExactCompletedCopy_DeferredPagePreservesBothOccurrences(string order) =>
-        CheckSecondDispatchAsync(null, order);
+        CheckSecondDispatchAsync(order == "octo-linked" ? "calibration" : null, order);
 
     [Theory]
     [InlineData("ready")]
@@ -13346,7 +13365,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     {
         await using AppDbContext db = CreateContext();
         (Fixture fixture, Guid first) = await SeedTerminalRaceAsync(db, "first-copy",
-            copies: scenario is "intermediate" or "linked-intermediate" ? 3 : 2);
+            copies: scenario is "intermediate" or "linked-intermediate" or "callback-wins" ? 3 : 2,
+            backend: scenario?.StartsWith("octo-", StringComparison.Ordinal) == true ? PrinterBackend.OctoPrint : null);
         Guid id = fixture.PrinterId;
         var printers = new Mock<IPrintersService>(MockBehavior.Strict);
         var history = new HistoryJob
@@ -14191,7 +14211,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         bool idleOnly = scenario is "ready" or "standby";
         bool mixedIdle = scenario is "mixed-ready" or "mixed-standby";
         bool earlySync = idleOnly || mixedIdle || scenario is "early-sync" or "different-key" or "different-source" or "ambiguous";
-        bool terminalFirst = scenario is "terminal-first" or "shortened" or "oldest-first" or "newest-first" or "intermediate";
+        bool octo = scenario?.StartsWith("octo-", StringComparison.Ordinal) == true;
+        bool callbackWins = scenario is "callback-wins" or "final-callback-wins" or "octo-callback-wins";
+        bool terminalFirst = callbackWins || scenario is "terminal-first" or "shortened" or "oldest-first" or "newest-first" or "intermediate" or "octo-terminal";
         string uploaded = scenario == "shortened" ? second.Attempt.BackendFileName! : "race.gcode";
         if (scenario == "shortened")
         {
@@ -14203,7 +14225,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             JobId = scenario switch
             {
                 "shortened" => uploaded,
-                "linked-intermediate" => "second-copy",
+                "octo-linked" or "octo-terminal" or "octo-callback-wins" => remaining.Name!,
+                "linked-intermediate" or "linked-final" => "second-copy",
                 _ => secondUid ?? "unlinked-second-copy",
             },
             Filename = scenario == "shortened" ? uploaded : remaining.Name!,
@@ -14224,12 +14247,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             page = idleOnly ? [idle] : [idle, early];
         }
 
-        async Task SyncEarlyAsync()
+        async Task SyncEarlyAsync(params IInterceptor[] interceptors)
         {
             var provider = new Mock<IPrintersService>(MockBehavior.Strict);
             provider.Setup(p => p.GetHistoryListAsync(id, It.IsAny<int?>(), 0, It.IsAny<DateTime?>(), null,
                 It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(new HistoryListResponse { Count = page.Length, Jobs = page });
-            await using var sync = CreateContext();
+            await using var sync = CreateContext(interceptors);
             var worker = CreateManagementService(sync, provider.Object);
             await worker.SyncActiveExternalJobsFromPrintersAsync();
             await worker.SeedHistoryFromPrintersAsync();
@@ -14340,7 +14363,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         // a new occurrence nor duplicate repair may claim its unlinked native row.
         var unrelated = replacement ?? new HistoryJob
         {
-            JobId = "other-print",
+            JobId = octo ? early.JobId : "other-print",
             Filename = remaining.Name!,
             Status = "failed",
             StartTime = secondStart - 60,
@@ -14362,7 +14385,19 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         PrintJob other = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == unrelated.JobId);
         other.Id.Should().NotBe(fixture.JobId);
         other.Status.Should().Be(PrintJobStatus.Failed);
-        if (terminalFirst)
+        var completion = CreateCompletionService(db);
+        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded, first))).Should().BeFalse();
+        if (callbackWins)
+        {
+            var race = new AbortRaceInterceptor
+            {
+                BeforeOrphanCommit = async () =>
+                    (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeTrue(),
+            };
+            await SyncEarlyAsync(new OrphanRaceInterceptor(race));
+            race.BeforeOrphanCommit.Should().BeNull();
+        }
+        else if (terminalFirst)
         {
             if (scenario is "newest-first" or "oldest-first")
             {
@@ -14373,25 +14408,31 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             (await db.PrintJobs.AsNoTracking().CountAsync(j => j.Status == PrintJobStatus.Completed)).Should().Be(0);
             (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Printing);
         }
+        else if (scenario == "octo-linked")
+        {
+            await SyncDispatchedCopyAsync(db, fixture, early.JobId, second.Attempt.Id, terminalBeforeCallback: true,
+                importKey: $"{early.JobId}@{secondStart + 2}");
+        }
         else
         {
             await SyncDispatchedCopyAsync(db, fixture, "second-copy", second.Attempt.Id, terminalBeforeCallback: true);
         }
 
-        var completion = CreateCompletionService(db);
-        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded, first))).Should().BeFalse();
         // The subscription and polling callbacks carry the previous filename alone.
-        Guid? callbackAttempt = scenario is "intermediate" or "linked-intermediate" or "shortened" ? null : second.Attempt.Id;
-        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded, callbackAttempt))).Should().BeTrue();
-        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded, callbackAttempt))).Should().BeFalse();
-        if (terminalFirst || scenario == "linked-intermediate")
+        if (!callbackWins)
+        {
+            (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeTrue();
+        }
+
+        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeFalse();
+        if (terminalFirst || scenario is "linked-intermediate" or "linked-final" or "octo-linked")
         {
             await SyncEarlyAsync();
             await SyncEarlyAsync();
             PrintJob independent = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == unrelated.JobId);
             independent.Id.Should().Be(other.Id);
             independent.Status.Should().Be(PrintJobStatus.Failed);
-            if (scenario is "intermediate" or "linked-intermediate")
+            if (scenario is "intermediate" or "linked-intermediate" or "callback-wins")
             {
                 (await db.PrintJobs.CountAsync()).Should().Be(2);
                 var next = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
@@ -14400,7 +14441,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 next.ActualStartTime.Should().BeNull();
                 next.SourcePrinterId.Should().BeNull();
                 next.ExternalJobId.Should().BeNull();
-                var retired = await db.JobStateHistories.SingleAsync(h => h.RetiredBackendJobId == early.JobId);
+                var retired = await db.JobStateHistories.AsNoTracking().SingleAsync(h => h.RetiredBackendJobId == early.JobId);
                 retired.JobId.Should().Be(fixture.JobId);
                 retired.RetiredStartMin.Should().Be(secondStart + 2);
                 retired.RetiredStartMax.Should().Be(secondStart + 2);
@@ -14410,8 +14451,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 return;
             }
 
-            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Status == PrintJobStatus.Completed)).Id.Should().Be(fixture.JobId);
-            var marker = await db.JobStateHistories.AsNoTracking().SingleAsync(h => h.RetiredBackendJobId == early.JobId);
+            var credited = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Status == PrintJobStatus.Completed);
+            credited.Id.Should().Be(fixture.JobId);
+            credited.SourcePrinterId.Should().BeNull();
+            credited.ExternalJobId.Should().BeNull();
+            var marker = await db.JobStateHistories.AsNoTracking().SingleAsync(h =>
+                h.RetiredBackendJobId != null && h.JobId == fixture.JobId && h.ToState == nameof(PrintJobStatus.Completed));
+            marker.RetiredBackendJobId.Should().BeOneOf(early.JobId, $"{early.JobId}@{secondStart + 2}");
             marker.JobId.Should().Be(fixture.JobId);
             marker.RetiredPrinterId.Should().Be(id);
             marker.RetiredStartMin.Should().Be(secondStart + 2);
@@ -14421,7 +14467,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             early.EndTime = secondStart + 90;
             early.Status = "failed";
             await SyncEarlyAsync();
-            var later = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == early.JobId);
+            string laterId = octo ? $"{early.JobId}@{secondStart + 60}" : early.JobId;
+            var later = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == laterId);
             later.Id.Should().NotBe(fixture.JobId);
             later.Status.Should().Be(PrintJobStatus.Failed);
         }
@@ -14435,7 +14482,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     }
 
     private async Task<long> SyncDispatchedCopyAsync(
-        AppDbContext db, Fixture fixture, string uid, Guid attemptId, bool terminalBeforeCallback = false)
+        AppDbContext db, Fixture fixture, string uid, Guid attemptId, bool terminalBeforeCallback = false, string? importKey = null)
     {
         Guid id = fixture.PrinterId;
         PrintJob active = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
@@ -14468,9 +14515,147 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         PrintJob owner = await db.PrintJobs.AsNoTracking().WhereOccupiesPrinter().SingleAsync();
         owner.Id.Should().Be(fixture.JobId);
-        owner.ExternalJobId.Should().Be(uid);
+        owner.ExternalJobId.Should().Be(importKey ?? uid);
         (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
         return (long)history.StartTime;
+    }
+
+    [Theory]
+    [InlineData("linked")]
+    [InlineData("linked-pruned")]
+    [InlineData("pending")]
+    [InlineData("staged")]
+    [InlineData("recovery")]
+    [Trait("Category", "DbHeavy")]
+    public async Task OperatorAbort_OctoPrintReusedName_ProtectsProviderAndQualifiedOccurrence(string order)
+    {
+        await using AppDbContext db = CreateContext();
+        const string file = "race.gcode";
+        bool pruned = order == "linked-pruned";
+        bool linked = order == "linked" || pruned;
+        var (fixture, attemptId) = await SeedTerminalRaceAsync(db, linked ? null : file, backend: PrinterBackend.OctoPrint);
+        Guid id = fixture.PrinterId;
+        db.ChangeTracker.Clear();
+        PrintJob owner = await db.PrintJobs.SingleAsync();
+        if (linked)
+        {
+            owner.Name = file;
+        }
+
+        DateTime start = owner.ActualStartTime!.Value.AddMinutes(-1);
+        owner.ActualStartTime = start;
+        (await db.QueueDispatchAttempts.SingleAsync(a => a.Id == attemptId)).ClaimedAtUtc = start;
+        long second = new DateTimeOffset(DateTime.SpecifyKind(start, DateTimeKind.Utc)).ToUnixTimeSeconds();
+        var older = new PrintJob
+        {
+            Id = Guid.NewGuid(),
+            Name = file,
+            ExternalJobId = file,
+            SourcePrinterId = id,
+            AssignedPrinterId = id,
+            WasSeededFromHistory = true,
+            ActualStartTime = start.AddHours(-1),
+            Status = PrintJobStatus.Failed,
+        };
+        db.PrintJobs.Add(older);
+        var state = await db.PrinterServiceStates.SingleOrDefaultAsync();
+        if (state is null)
+        {
+            state = new PrinterServiceState { PrinterId = id };
+            db.PrinterServiceStates.Add(state);
+        }
+
+        bool recovery = order == "recovery";
+        if (recovery)
+        {
+            state.LastHistorySeedUtc = start.AddDays(1);
+        }
+
+        await db.SaveChangesAsync();
+        var printers = new Mock<IPrintersService>(MockBehavior.Strict);
+        var history = new HistoryJob { JobId = file, Filename = file, Status = "in_progress", StartTime = linked ? second : second + 1 };
+        var malformed = new HistoryJob
+        {
+            JobId = "bad.gcode",
+            Filename = "bad.gcode",
+            Status = "completed",
+            StartTime = second + 5,
+            EndTime = double.PositiveInfinity,
+        };
+        HistoryJob[] page = recovery ? [history, malformed] : [history];
+        printers.Setup(p => p.GetHistoryListAsync(id, It.IsAny<int?>(), 0, It.IsAny<DateTime?>(), null,
+            It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(new HistoryListResponse { Count = page.Length, Jobs = page });
+        string key = $"{file}@{second}";
+        if (linked)
+        {
+            await using var link = CreateContext();
+            await CreateManagementService(link, printers.Object).SyncActiveExternalJobsFromPrintersAsync();
+            db.ChangeTracker.Clear();
+            owner = await db.PrintJobs.SingleAsync(j => j.Id == fixture.JobId);
+            owner.ExternalJobId.Should().Be(key);
+            if (pruned)
+            {
+                await db.PrintJobs.Where(j => j.Id == older.Id).ExecuteDeleteAsync();
+            }
+        }
+
+        async Task QueueAbortAsync() =>
+            await SeedLegacyControlAsync(CreateManagementService(db, printers.Object), owner, abort: true);
+        var race = new AbortRaceInterceptor();
+        if (order == "staged")
+        {
+            race.BeforeOrphanCommit = QueueAbortAsync;
+        }
+        else
+        {
+            await QueueAbortAsync();
+        }
+
+        history.Status = "cancelled";
+        await using (var import = CreateContext(new OrphanRaceInterceptor(race)))
+        {
+            await CreateManagementService(import, printers.Object).SeedHistoryFromPrintersAsync();
+        }
+
+        race.BeforeOrphanCommit.Should().BeNull();
+        (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should().Be(recovery ? DateTime.UnixEpoch : null);
+        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == owner.Id)).Status.Should().Be(PrintJobStatus.Printing);
+        (await db.PrintJobs.CountAsync()).Should().Be(pruned ? 1 : 2);
+        printers.Setup(p => p.ExecuteQueuedAbortAsync(id, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+        await ProcessControlCommandsAsync(printers.Object);
+        (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync(a => a.Id == attemptId)).BackendJobId.Should().Be(linked ? null : file);
+        async Task ReplayAsync()
+        {
+            await using var sync = CreateContext();
+            await CreateManagementService(sync, printers.Object).SeedHistoryFromPrintersAsync();
+        }
+
+        await ReplayAsync();
+        (await db.PrintJobs.CountAsync()).Should().Be(pruned ? 1 : 2);
+        if (recovery)
+        {
+            (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should().Be(DateTime.UnixEpoch);
+            malformed.EndTime = second + 10;
+            await ReplayAsync();
+            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == malformed.JobId)).Status.Should().Be(PrintJobStatus.Completed);
+        }
+
+        (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should()
+            .Be(DateTimeOffset.FromUnixTimeSeconds((long)(recovery ? malformed.StartTime : history.StartTime)).UtcDateTime);
+        history.StartTime += 3600;
+        history.Status = "completed";
+        await ReplayAsync();
+        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == owner.Id)).Status.Should().Be(PrintJobStatus.Queued);
+        if (!pruned)
+        {
+            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == older.Id)).Status.Should().Be(PrintJobStatus.Failed);
+        }
+
+        string nextKey = pruned ? file : $"{file}@{(long)history.StartTime}";
+        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == nextKey))
+            .Status.Should().Be(PrintJobStatus.Completed);
+        printers.Verify(p => p.ExecuteQueuedAbortAsync(id, It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

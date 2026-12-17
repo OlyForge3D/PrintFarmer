@@ -6,7 +6,6 @@ using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.Queue;
-using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.Gcode.PrinterFiles;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
@@ -43,6 +42,19 @@ public sealed class PrinterFileQueueServiceTests
         Assert.Equal(PrinterFileOperationState.Queued, retried!.State);
         Assert.Single(await test.Db.PrintJobs.ToArrayAsync());
         Assert.Equal(test.Bytes, await File.ReadAllBytesAsync(test.Path));
+    }
+
+    [Fact]
+    public async Task Admit_ReadsACopiedAssetFromItsVirtualFolderUnderTheStorageRootAsync()
+    {
+        await using Fixture test = await Fixture.CreateAsync(virtualFolder: "/captured/parts");
+        var service = test.CreateService();
+        await service.ConfirmAsync(test.Actor, test.OperationId, test.Confirmation(), default);
+
+        PrinterFileCopyOperation? admitted = await service.AdmitAsync(test.Actor, test.OperationId, default);
+
+        Assert.True(admitted!.State == PrinterFileOperationState.Queued, admitted.ReasonCode);
+        Assert.Equal(test.AssetId, (await test.Db.PrintJobs.SingleAsync()).GcodeFileId);
     }
 
     [Theory]
@@ -309,7 +321,8 @@ public sealed class PrinterFileQueueServiceTests
     private sealed class Fixture : IAsyncDisposable
     {
         public string Root { get; } = System.IO.Path.Join(System.IO.Path.GetTempPath(), "catalog-queue", Guid.NewGuid().ToString("N"));
-        public string Path => System.IO.Path.Join(Root, "part.gcode");
+        public string Folder { get; private set; } = "/";
+        public string Path => System.IO.Path.Join(Root, Folder.TrimStart('/'), "part.gcode");
         public Guid Actor { get; } = Guid.NewGuid();
         public Guid AssetId { get; } = Guid.NewGuid();
         public Guid DestinationId { get; } = Guid.NewGuid();
@@ -321,10 +334,10 @@ public sealed class PrinterFileQueueServiceTests
         public bool Compatible { get; set; } = true;
 
         public static async Task<Fixture> CreateAsync(
-            string content = "G28\nG1 X1 Y1 F3000\nM104 S0\nM140 S0\nM84\n", int copies = 1)
+            string content = "G28\nG1 X1 Y1 F3000\nM104 S0\nM140 S0\nM84\n", int copies = 1, string virtualFolder = "/")
         {
-            Fixture test = new();
-            Directory.CreateDirectory(test.Root);
+            Fixture test = new() { Folder = virtualFolder };
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(test.Path)!);
             test.Bytes = Encoding.UTF8.GetBytes(content);
             await File.WriteAllBytesAsync(test.Path, test.Bytes);
             test.Db = new(new DbContextOptionsBuilder<AppDbContext>()
@@ -343,14 +356,14 @@ public sealed class PrinterFileQueueServiceTests
                 MaxBuildVolumeY = 200,
                 MaxBuildVolumeZ = 200,
             };
-            FolderNode folder = new() { Id = Guid.NewGuid(), Path = "/", FolderType = "gcode" };
+            FolderNode folder = new() { Id = Guid.NewGuid(), Path = test.Folder, FolderType = "gcode" };
             GcodeFile file = new()
             {
                 Id = test.AssetId,
                 Folder = folder,
                 FileName = "part.gcode",
                 Name = "part.gcode",
-                FilePath = "/",
+                FilePath = test.Folder,
                 FileHash = test.Digest,
                 FileSizeBytes = test.Bytes.Length,
             };
@@ -410,8 +423,9 @@ public sealed class PrinterFileQueueServiceTests
                     DestinationId, It.IsAny<CancellationToken>())).ReturnsAsync(() => Allowed);
             access.Setup(x => x.CanAccessLocalAsync(Actor, AssetId,
                     PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>())).ReturnsAsync(() => Allowed);
-            var files = new Mock<IStoredFileOperationsService>();
-            files.Setup(x => x.GetFullFilePath(It.IsAny<StoredFile>())).Returns(Path);
+            // A real storage root, so admission resolves the persisted virtual folder like production.
+            var storage = new Mock<IStoragePathService>();
+            storage.Setup(x => x.GetGcodeStorageDirectory()).Returns(Root);
             var printers = new Mock<IPrintersRepository>();
             printers.Setup(x => x.FindByIdWithIncludesAsync(DestinationId, It.IsAny<CancellationToken>()))
                 .Returns((Guid id, CancellationToken ct) => db.Printers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct));
@@ -428,7 +442,7 @@ public sealed class PrinterFileQueueServiceTests
                 sequenceAllocator: new DbOutboxSequenceAllocator(), positionAllocator: new QueuePositionAllocator(db));
             IPrinterFileQueueAdmission writer = crashAfterSave || storageFailure
                 ? new CrashAfterSave(queue, storageFailure) : queue;
-            return new(db, access.Object, files.Object, printers.Object,
+            return new(db, access.Object, storage.Object, printers.Object,
                 new GcodeSafetyValidator(), targets.Object, writer);
         }
 

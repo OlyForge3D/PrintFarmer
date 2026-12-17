@@ -2,6 +2,25 @@
 
 ### Fixed
 
+- Limit Queue History pages and totals to jobs the caller can view (#4122).
+
+- Require authentication by default for OctoPrint-compatible slicer uploads
+  and queue submissions (#4004). Saved operator overrides are preserved; see
+  [slicer authentication and upgrade guidance](docs/SLICER_CONFIGURATION.md#1-choose-the-authentication-mode).
+
+- Keep cancelled Moonraker and SDCP status checks from making a healthy
+  printer appear offline and changing an accepted ad-hoc print to an unknown
+  outcome, while status checks that timed out before the caller cancelled
+  still count as printer failures (#4158). For every backend, including
+  OctoPrint and PrusaLink, the shared printer circuit breaker now counts an
+  operation that ends in a cancellation as a timeout when the breaker deadline
+  fired before the caller cancelled and before the operation finished, even if
+  the caller cancels before the error is handled. A caller that cancelled first
+  is still not counted, other outcomes keep their existing classification, and
+  task cancellations and marked timeouts still count as before. An SDCP status
+  read that exceeds its own deadline while waiting for a reply now always
+  counts as a failure.
+
 - Keep cancelled OctoPrint status checks from making a healthy printer appear
   offline and changing an accepted ad-hoc print to an unknown outcome (#4156).
 
@@ -28,6 +47,11 @@
   re-enabling a disabled camera. Concurrent camera edits no longer fail or
   undo each other's printer links, and clearing a stream that leaves no
   usable source now explains the fix on both URL fields (#4112).
+
+- Recheck printer access when queued camera edits run. The editor now sends
+  only changed fields, adding a printer preserves concurrent links in
+  order, and choosing a primary printer moves only that printer. Deleting a
+  camera still attempts relay cleanup if the client disconnects (#4132).
 
 - Pin Fido2's System.Formats.Cbor dependency to 10.0.16 instead of the
   unsupported 9.0.24 release. The API uses ASP.NET Core's copy, so keep
@@ -85,6 +109,58 @@
 - Reject release and deployment images missing a stable 10.0.16 or later
   patch of either .NET 10 shared framework before replacing services. This
   includes stale cached ASP.NET bases (#4109).
+- Check the images existing containers run before `./printfarmer.sh restart`
+  on every Compose v2 release and restart only the checked services, accept
+  the go2rtc camera relay in standalone overrides without weakening
+  application checks, build the upgraded Ubuntu, Node and nginx bases from
+  their configured tags, and publish the configured upgraded bases from
+  `push-upgraded-to-registry.sh`. The publisher refuses a base not verifiably
+  built from its tag and reports any image not published. Deployment builds,
+  registry builds of missing services and offline bundles use only the checked
+  upgraded bases. Reused bundles drop rejected archives. Debian Node bases are
+  supported; nginx bases must be Alpine. `--use-registry` stops before pulling
+  when Docker Compose keeps the registry services' build definitions, as
+  releases before 2.19.0 do. The installer and its helper check and restart
+  the Compose files Compose selects, including `COMPOSE_FILE`, and the
+  upgrade and a fresh install stop before changing anything when Compose
+  would use a base file other than the installer's `docker-compose.yml`; a
+  fresh install records the Compose file selection it checked in `.env`.
+  Generation validates overrides before replacing files, including on dry
+  runs. Service `env_file: .env` uses the proposed configuration. Alternate
+  Compose environment sources are refused. Install, upgrade and helper
+  updates resolve files before pulling and pipe the interpolated configuration
+  to the parser instead of writing a temporary copy on Bash 3.2. Offline
+  loads verify every indexed platform of an upgraded base, including Docker
+  Hub aliases, and skip uncheckable archives regardless of filename. Builds
+  use upgraded images only when Node matches the builder platform, nginx
+  matches the frontend target and Ubuntu matches the amd64 OrcaSlicer stage.
+  The relay is exempt only when its configured and container images are both
+  go2rtc, and a local build rejects a non-Alpine nginx before preparing
+  OrcaSlicer. Verified bases
+  with long tags are pinned, and `build-base-images.sh` saves the image names
+  deployment uses. Reinstalls preserve colon-delimited Compose settings and
+  refuse empty file selections or directories in place of generated files.
+  Installation no longer hides a selected `docker-compose.yaml` by creating
+  `docker-compose.yml`.
+  Snap Docker can read staged home installs. Registry preflight rejects
+  incompatible missing frontends before building other images. Offline
+  preparation honors `--env` tags and checks archived .NET SDK, Node, Ubuntu,
+  ASP.NET, PostgreSQL and nginx platforms, including standard fallbacks.
+  Bundles include the standard database and proxy names even with upgraded
+  build bases. ARM64 bundles exclude amd64-only local slicing. The SDK, Node
+  and Dockerfile frontend follow the native builder even for cross-target
+  bundles. Archive warnings distinguish missing platforms, rejected bases
+  and unreadable compressed data, with recovery advice on load. Compose
+  builds override stale upgraded SDK tags. Optional `--prepull` uses the
+  same runtime and builder platforms. Online builds can resolve a target
+  ASP.NET base when the cached standard tag is for another platform.
+  The preliminary OrcaSlicer build
+  honors the configured Ubuntu base. Equivalent ARM64 platform names now
+  select the same checked images and archives. Offline preparation rejects
+  incomplete bundles; a partial save reports
+  only current archives, and an empty save fails. Generated SDK tags keep
+  exactly one upgrade suffix. Helpers generated by earlier installers keep their
+  unchecked `restart` (#4125).
 
 ### Features
 

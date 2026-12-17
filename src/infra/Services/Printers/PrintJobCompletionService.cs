@@ -1592,7 +1592,10 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 _db, attempt, completed: true, completed.AddSeconds(2), ct)
             : null;
         bool linked = job.SourcePrinterId == attempt.PrinterId && !string.IsNullOrWhiteSpace(job.ExternalJobId);
-        if (report is null && (!intermediate || (!historyProbe && !linked)))
+        bool native = !job.IsExternalPrint && !job.WasSeededFromHistory;
+        bool pendingImport = report is null && !linked && !historyProbe && native &&
+            await _db.JobStateHistories.AnyAsync(h => h.JobId == job.Id && h.RetiredPrinterId != null, ct);
+        if (!pendingImport && report is null && !(linked && native) && !(intermediate && historyProbe))
         {
             return;
         }
@@ -1605,7 +1608,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         var original = _db.Entry(job).OriginalValues;
         var transition = new JobStateHistory
         {
-            Id = Guid.NewGuid(),
+            // At most one confirmed completion per attempt. A deferred importer
+            // can supply its exact occurrence after the lease has been released.
+            Id = attempt.Id,
             JobId = job.Id,
             FromState = original.GetValue<PrintJobStatus>(nameof(PrintJob.Status)).ToString(),
             ToState = job.Status.ToString(),
@@ -1613,9 +1618,17 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             CreatedAt = completed,
             Notes = intermediate ? "Copy completed on printer; additional copies remain" : "Print completed on printer",
         };
-        AbortHistoryProtection.RetireOccurrence(transition, job, attempt,
-            original.GetValue<DateTime?>(nameof(PrintJob.ActualStartTime)), observation.HistoryStart,
-            observation.ProbeSource?.EndpointHash ?? attempt.PrinterEndpointHashAtClaim);
+        if (pendingImport)
+        {
+            // No import exclusion until a matching report is confirmed.
+            transition.RetiredEndpointHash = attempt.PrinterEndpointHashAtClaim;
+        }
+        else
+        {
+            AbortHistoryProtection.RetireOccurrence(transition, job, attempt,
+                original.GetValue<DateTime?>(nameof(PrintJob.ActualStartTime)), observation.HistoryStart,
+                observation.ProbeSource?.EndpointHash ?? attempt.PrinterEndpointHashAtClaim);
+        }
 
         // Do not expose the completed row to future writes by external
         // ID: the printer can reuse even an apparently opaque key.

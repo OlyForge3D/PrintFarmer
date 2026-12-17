@@ -39,9 +39,13 @@ export function useAuthenticatedMjpegStream(streamUrl?: string | null, enabled =
       if (currentUrlRef.current) URL.revokeObjectURL(currentUrlRef.current);
       currentUrlRef.current = null;
     };
+    // A known failure for this route survives suspension (hidden/offscreen) until a frame arrives or the route changes.
+    const resetFor = (nextRoute: string) => setState((current) => (current.route === nextRoute
+      ? { ...current, src: null }
+      : { route: nextRoute, src: null, unsupported: false, failed: false }));
     if (!route || !enabled) {
       revoke();
-      setState({ route: route ?? '', src: null, unsupported: false, failed: false });
+      resetFor(route ?? '');
       return;
     }
     const currentRoute = route;
@@ -143,7 +147,7 @@ export function useAuthenticatedMjpegStream(streamUrl?: string | null, enabled =
       }
     };
 
-    setState({ route: currentRoute, src: null, unsupported: false, failed: false });
+    resetFor(currentRoute);
     void connect();
     return () => {
       cancelled = true;

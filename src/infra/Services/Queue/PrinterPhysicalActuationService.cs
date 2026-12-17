@@ -600,6 +600,15 @@ public sealed class PrinterPhysicalActuationService(
             throw new DbUpdateConcurrencyException("Printer changed during external control claim.");
         }
 
+        string? providerId = job.WasSeededFromHistory ? job.ExternalJobId : null;
+        if (providerId is not null && job.ActualStartTime is DateTime start && start > DateTime.UnixEpoch &&
+            providerId.EndsWith($"@{AbortHistoryProtection.UnixSecond(start)}", StringComparison.Ordinal) &&
+            await db.Printers.AnyAsync(p => p.Id == state.PrinterId && p.Backend == (int)PrinterBackend.OctoPrint, ct))
+        {
+            // A local occurrence key is not a provider UID. Don't guess a filename from the suffix.
+            providerId = null;
+        }
+
         Guid attemptId = Guid.NewGuid();
         var attempt = new QueueDispatchAttempt
         {
@@ -614,7 +623,7 @@ public sealed class PrinterPhysicalActuationService(
             ClaimedAtUtc = job.ActualStartTime ?? now,
             BackendAcceptedAtUtc = job.ActualStartTime ?? now,
             Outcome = DispatchAttemptOutcome.Accepted,
-            BackendJobId = job.WasSeededFromHistory ? job.ExternalJobId : null,
+            BackendJobId = providerId,
             BackendFileIdentity = job.Name,
             BackendCommandId = $"legacy-{attemptId:N}",
             BackendCorrelationId = $"legacy-{attemptId:N}",

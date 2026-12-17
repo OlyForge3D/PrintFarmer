@@ -6971,9 +6971,9 @@ public class PrintersService(
             }
 
             await SaveChangesAsync(ct);
-            if (existing is not null && !await _go2RtcService.RemoveStreamAsync(existing.Id, ct))
+            if (existing is not null)
             {
-                _logger.LogWarning("[BuddyCamera] go2rtc did not confirm removal of camera {CameraId}; its source may remain registered until go2rtc restarts", existing.Id);
+                await _go2RtcService.RemoveAfterDeleteAsync(existing.Id, _logger);
             }
 
             return;
