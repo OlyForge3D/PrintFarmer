@@ -158,30 +158,44 @@ test.describe('Location and queue task workflows — Emulator', () => {
     await page.goto('/locations');
     await page.getByRole('button', { name: 'Manage' }).click();
 
-    const warehouseRow = page.getByRole('row', { name: /Warehouse/ });
-    await warehouseRow.getByRole('button', { name: 'Move' }).click();
+    const warehouseRow = page.getByRole('row').filter({
+      has: page.getByRole('cell', { name: '/Warehouse', exact: true }),
+    });
+    await warehouseRow.getByRole('button', { name: 'Move', exact: true }).click();
 
-    const picker = page.getByRole('button', { name: /None \(top-level\)/ }).last();
+    const dialog = page.getByRole('dialog', { name: 'Move Warehouse', exact: true });
+    const picker = dialog.getByRole('button', { name: /^None \(top-level\)/ });
     await picker.click();
-    const search = page.getByPlaceholder('Search locations...');
+    const search = dialog.getByPlaceholder('Search locations...');
+    const tree = dialog.getByRole('tree');
+    const annex = tree.getByRole('treeitem', { name: /Annex/ });
+    await expect(annex).toBeVisible();
     await search.fill('does-not-exist');
-    await expect(page.getByText('No locations found')).toBeVisible();
+    await expect(tree.getByRole('treeitem')).toHaveCount(0);
     await search.fill('');
-    await expect(page.getByRole('treeitem', { name: /North Wing/ })).toHaveCount(0);
-    await page.getByRole('treeitem', { name: /Annex/ }).click();
-    await page.getByRole('button', { name: 'Move location' }).click();
+    await expect(tree.getByRole('treeitem', { name: /North Wing/ })).toHaveCount(0);
+    await annex.click();
+    await dialog.getByRole('button', { name: 'Move location', exact: true }).click();
 
     await expect.poll(() => moveRequests).toEqual([{ newParentId: TARGET_LOCATION_ID }]);
+    await expect(dialog).toBeHidden();
 
     await page.getByRole('tab', { name: 'Assignments' }).click();
     const syntheticPrinter = page.locator('[draggable="true"]').filter({ hasText: 'Synthetic Printer' });
-    const northWingDropZone = page.locator('div').filter({
-      has: page.getByRole('heading', { name: 'North Wing' }),
-    }).filter({ hasText: 'Drag printers here' }).first();
-    await syntheticPrinter.dragTo(northWingDropZone);
+    const northWingColumn = page.getByRole('heading', { name: 'North Wing', exact: true }).locator('..');
+    const [assignmentResponse] = await Promise.all([
+      page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/printers/${PRINTER_ID}/location`
+        && response.request().method() === 'POST'
+      ),
+      syntheticPrinter.dragTo(northWingColumn.getByText('Drag printers here', { exact: true })),
+    ]);
 
-    await expect.poll(() => assignmentRequests).toEqual([{ locationId: CHILD_LOCATION_ID }]);
-    await expect(northWingDropZone).toContainText('Synthetic Printer');
+    expect(assignmentResponse.ok()).toBe(true);
+    expect(assignmentRequests).toEqual([{ locationId: CHILD_LOCATION_ID }]);
+    const assignedPrinter = northWingColumn.locator(syntheticPrinter);
+    await expect(assignedPrinter.getByText('Saving...', { exact: true })).toBeHidden();
+    await expect(assignedPrinter).toBeVisible();
   });
 
   test('schedules a repeated queue job with deterministic recurrence payload', async ({ page }) => {
@@ -265,13 +279,29 @@ test.describe('Location and queue task workflows — Emulator', () => {
 
     await page.goto('/locations');
     await page.getByRole('button', { name: 'Manage' }).click();
-    await page.getByRole('row', { name: /Warehouse/ }).getByRole('button', { name: 'Move' }).click();
-    await page.getByRole('button', { name: /None \(top-level\)/ }).last().click();
-    await page.getByRole('treeitem', { name: /Annex/ }).click();
-    await page.getByRole('button', { name: 'Move location' }).click();
+    const warehouseRow = page.getByRole('row').filter({
+      has: page.getByRole('cell', { name: '/Warehouse', exact: true }),
+    });
+    await warehouseRow.getByRole('button', { name: 'Move', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Move Warehouse', exact: true });
+    await dialog.getByRole('button', { name: /^None \(top-level\)/ }).click();
+    await dialog.getByRole('treeitem', { name: /Annex/ }).click();
+    const submit = dialog.getByRole('button', { name: 'Move location', exact: true });
+    const [moveResponse] = await Promise.all([
+      page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/locations/${ROOT_LOCATION_ID}/move`
+        && response.request().method() === 'POST'
+      ),
+      submit.click(),
+    ]);
+    expect(moveResponse.status()).toBe(409);
 
+    await expect(submit).toBeEnabled();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: /^Annex/ })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
     await expect(page.getByRole('alert')).toContainText('Failed to move location');
-    await expect(page.getByRole('dialog', { name: /Move Warehouse/ })).toBeVisible();
   });
 
   test('completes, skips, and dismisses synthetic tasks without mutating farm state', async ({ page }) => {
