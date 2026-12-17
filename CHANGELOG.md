@@ -14,6 +14,10 @@
   refused because auto-dispatch is off now says so and shows it off instead
   of closing silently (#4163).
 
+- Require authentication by default for OctoPrint-compatible slicer uploads
+  and queue submissions (#4004). Saved operator overrides are preserved; see
+  [slicer authentication and upgrade guidance](docs/SLICER_CONFIGURATION.md#1-choose-the-authentication-mode).
+
 - Keep cancelled Moonraker and SDCP status checks from making a healthy
   printer appear offline and changing an accepted ad-hoc print to an unknown
   outcome, while status checks that timed out before the caller cancelled
