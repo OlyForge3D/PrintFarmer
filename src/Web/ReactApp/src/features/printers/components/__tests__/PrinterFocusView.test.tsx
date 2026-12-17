@@ -239,7 +239,7 @@ describe('PrinterFocusView', () => {
     } else {
       expect(job.getByRole('progressbar')).toHaveAttribute('aria-valuenow', String(percent));
     }
-    const banner = screen.getByRole('alert', { name: 'Bed clear confirmation required' });
+    const banner = screen.getByRole('group', { name: 'Bed clear confirmation required' });
     expect(banner).toHaveTextContent('Confirm bed is clear before the next print');
     expect(banner).not.toHaveTextContent(/print complete/i);
   });
@@ -507,7 +507,7 @@ describe('PrinterFocusView', () => {
     mocks.permissions.delete('cancel');
     const idle = { ...printer, state: 'Idle' };
     const { rerender } = render(page(idle), { wrapper: Wrapper });
-    const banner = within(screen.getByRole('alert', { name: 'Bed clear confirmation required' }));
+    const banner = within(screen.getByRole('group', { name: 'Bed clear confirmation required' }));
     expect(banner.getByRole('button', { name: 'Confirm bed clear for North' })).toBeEnabled();
     expect(banner.getByRole('button', { name: 'Skip next queued job' })).toBeDisabled();
     expect(banner.getByRole('button', { name: 'Cancel auto-dispatch' })).toBeDisabled();
