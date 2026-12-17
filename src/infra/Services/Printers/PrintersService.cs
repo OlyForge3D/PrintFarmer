@@ -65,6 +65,7 @@ namespace Farm.Infrastructure.Services.Printers;
 /// <param name="membershipNotifier">Optional notifier for queue subscription membership changes (issue #1731); null in contexts that don't need it</param>
 /// <param name="spoolmanStatusCache">Optional shared status-path spool cache (issue #2338) used by <see cref="GetAllCompleteDtosAsync"/>'s DB fallback to coalesce repeated spool lookups and bound their concurrency/timeout; null falls back to direct (uncached) <see cref="Farm.Infrastructure.Services.Interfaces.ISpoolmanService"/> reads</param>
 /// <param name="cameraSyncTrigger">Optional trigger that queues plugin camera discovery for newly created printers (issue #3328)</param>
+/// <param name="spoolBindingMutationGate">Optional coordination with central spool deletion.</param>
 /// <exception cref="ArgumentNullException">Thrown if any dependency is null</exception>
 public class PrintersService(
     IUnitOfWork unitOfWork,
@@ -89,7 +90,8 @@ public class PrintersService(
     IConfiguration? configuration = null,
     Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier? membershipNotifier = null,
     Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache? spoolmanStatusCache = null,
-    Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null) : IPrintersService
+    Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null,
+    SpoolBindingMutationGate? spoolBindingMutationGate = null) : IPrintersService
 {
     private readonly IUnitOfWork _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
     private readonly AppDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -4823,10 +4825,18 @@ public class PrintersService(
     /// <inheritdoc/>
     public async Task<CommandResult> SetActiveSpoolAsync(Guid id, int? spoolId, CancellationToken ct)
     {
+        using SpoolBindingMutationGate.Lease? bindingLease = spoolBindingMutationGate is not null && spoolId.HasValue
+            ? await spoolBindingMutationGate.EnterAsync(spoolId.Value, ct).ConfigureAwait(false)
+            : null;
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
         if (p is null)
         {
             return new CommandResult(false, $"Printer {id} not found");
+        }
+
+        if (bindingLease?.DeletedWhileWaiting == true && p.Backend != (int)PrinterBackend.Moonraker)
+        {
+            return new CommandResult(false, $"Spool {spoolId} was deleted while waiting to assign it");
         }
 
         // Toolheads are the single source of truth for the loaded spool; load them before any
@@ -4875,6 +4885,7 @@ public class PrintersService(
                 toolhead.CurrentMaterial = spoolInfo?.Material;
                 toolhead.CurrentFilamentColor = spoolInfo?.ColorHex;
                 toolhead.UpdatedAt = DateTime.UtcNow;
+                MarkSpoolMetadataForWrite(toolhead);
 
                 // Spool bind/clear is operational state, not hardware configuration: it must not
                 // bump ConfigurationRevision, which fences bed-clear acknowledgements.
@@ -4976,6 +4987,10 @@ public class PrintersService(
         SpoolBindPolicy policy,
         CancellationToken ct)
     {
+        using SpoolBindingMutationGate.Lease? bindingLease = spoolBindingMutationGate is not null && spoolId > 0
+            ? await spoolBindingMutationGate.EnterAsync(spoolId, ct).ConfigureAwait(false)
+            : null;
+
         // Load printer with toolheads collection
         Printer? p = await _unitOfWork.Printers
             .FindByIdWithToolheadsAsync(id, ct)
@@ -4984,6 +4999,11 @@ public class PrintersService(
         if (p is null)
         {
             return new CommandResult(false, $"Printer {id} not found");
+        }
+
+        if (bindingLease?.DeletedWhileWaiting == true && p.Backend != (int)PrinterBackend.Moonraker)
+        {
+            return new CommandResult(false, $"Spool {spoolId} was deleted while waiting to assign it");
         }
 
         // Bounds check: reject toolhead indices outside safe range
@@ -5111,6 +5131,7 @@ public class PrintersService(
             toolhead.CurrentMaterial = spool?.Material ?? null;
             toolhead.CurrentFilamentColor = spool?.ColorHex ?? null;
             toolhead.UpdatedAt = DateTime.UtcNow;
+            MarkSpoolMetadataForWrite(toolhead);
             clearedPrimary = ClearSupersededPrimarySpool(p, toolhead);
 
             // Spool binding is operational state; topology changes (staged gates) still bump
@@ -5257,6 +5278,18 @@ public class PrintersService(
         printer.Toolheads.Add(primary);
         _unitOfWork.Printers.AddToolheads([primary]);
         return primary;
+    }
+
+    private void MarkSpoolMetadataForWrite(Toolhead toolhead)
+    {
+        var entry = _db.Entry(toolhead);
+        if (entry.State is EntityState.Unchanged or EntityState.Modified)
+        {
+            // A concurrent delete of the previous spool may have cleared both fields
+            // since this row was read, even when the new spool has identical metadata.
+            entry.Property(t => t.CurrentMaterial).IsModified = true;
+            entry.Property(t => t.CurrentFilamentColor).IsModified = true;
+        }
     }
 
     private void RestoreStagedToolheadBinding(

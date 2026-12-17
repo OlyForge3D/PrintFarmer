@@ -364,6 +364,29 @@ public sealed class SpoolmanFilamentDeletionTests
     }
 
     [Fact]
+    public async Task DeleteSpoolFromSpoolmanAsync_CleanupTimesOut_RetriesWithoutRepeatingRemoteDelete()
+    {
+        using var handler = new SpoolmanHandler();
+        using var http = new HttpClient(handler);
+        var cleaner = new Mock<IDeletedSpoolReferenceCleaner>();
+        int attempts = 0;
+        cleaner.Setup(c => c.ClearDeletedCentralSpoolAsync("http://spoolman.local", 7, It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                if (++attempts == 1)
+                {
+                    throw new TimeoutException("temporary database timeout");
+                }
+            })
+            .ReturnsAsync(1);
+
+        await Service(http, cleaner.Object).DeleteSpoolFromSpoolmanAsync(7, CancellationToken.None);
+
+        Assert.Equal(["/api/v1/spool/7"], handler.Deletes);
+        cleaner.Verify(c => c.ClearDeletedCentralSpoolAsync("http://spoolman.local", 7, It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
     public async Task DeleteSpoolFromSpoolmanAsync_CallerCancelsDuringCleanup_CleanupTokenIsIndependent()
     {
         using var handler = new SpoolmanHandler();

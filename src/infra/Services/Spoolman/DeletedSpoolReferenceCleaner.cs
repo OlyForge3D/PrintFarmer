@@ -1,5 +1,6 @@
 ﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -39,63 +40,52 @@ public sealed class DeletedSpoolReferenceCleaner(
     /// <inheritdoc/>
     public async Task<int> ClearDeletedCentralSpoolAsync(string centralBaseUrl, int spoolId, CancellationToken ct)
     {
-        if (spoolId <= 0 || string.IsNullOrWhiteSpace(centralBaseUrl))
-        {
-            return 0;
-        }
-
-        CanonicalSpoolIdentity deletedIdentity;
-        try
-        {
-            deletedIdentity = new CanonicalSpoolIdentity(SpoolSourceKind.Central, centralBaseUrl, spoolId);
-        }
-        catch (ArgumentException)
-        {
-            return 0;
-        }
-
+        string deletedSource = CanonicalSpoolIdentity.NormalizeSourceIdentity(centralBaseUrl);
         await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-
-        List<Toolhead> candidates = await db.Toolheads
-            .AsNoTracking()
-            .Include(t => t.Printer)
-            .Where(t => t.CurrentSpoolId == spoolId)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
-
-        Toolhead[] matched = [.. candidates.Where(t =>
-            t.Printer is not null &&
-            CanonicalSpoolIdentity.FromPrinter(t.Printer, spoolId, centralBaseUrl) == deletedIdentity)];
-        if (matched.Length == 0)
+        SettingsSectionSnapshot settings = scope.ServiceProvider.GetRequiredService<ISettingsService>()
+            .GetSectionSnapshot(SpoolmanSettings.SectionName);
+        if (settings.Value is not SpoolmanSettings current ||
+            string.IsNullOrWhiteSpace(current.BaseUrl) ||
+            CanonicalSpoolIdentity.NormalizeSourceIdentity(current.BaseUrl) != deletedSource)
         {
+            _logger.LogWarning("Skipping cleanup for deleted spool {SpoolId} because the central Spoolman source changed", spoolId);
             return 0;
         }
 
-        Guid[] toolheadIds = [.. matched.Select(t => t.Id)];
-        DateTime nowUtc = DateTime.UtcNow;
-
-        // Re-check CurrentSpoolId in the UPDATE so a toolhead rebound to another spool
-        // between the read and the write keeps its new binding.
-        int cleared = await db.Toolheads
-            .Where(t => toolheadIds.Contains(t.Id) && t.CurrentSpoolId == spoolId)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(t => t.CurrentSpoolId, (int?)null)
-                    .SetProperty(t => t.CurrentMaterial, (string?)null)
-                    .SetProperty(t => t.CurrentFilamentColor, (string?)null)
-                    .SetProperty(t => t.UpdatedAt, nowUtc),
-                ct)
-            .ConfigureAwait(false);
-
-        _logger.LogInformation(
-            "Cleared deleted central Spoolman spool {SpoolId} from {Count} toolhead(s)",
-            spoolId,
-            cleared);
-
-        if (cleared > 0 && coverageBroadcaster is not null)
+        // Check the settings revision, backend and binding in the UPDATE itself.
+        IQueryable<AppSettingsEntity> centralSettings = db.AppSettingsEntities
+            .Where(s => s.Key == SpoolmanSettings.SectionName);
+        IQueryable<Toolhead> matching = db.Toolheads.Where(t =>
+            t.CurrentSpoolId == spoolId &&
+            t.Printer != null && t.Printer.Backend != (int)PrinterBackend.Moonraker);
+        if (settings.RowVersion == SettingsSectionSnapshot.AbsentRowVersion)
         {
-            foreach (Guid printerId in matched.Select(t => t.PrinterId).Distinct())
+            matching = matching.Where(_ => !centralSettings.Any());
+        }
+        else
+        {
+            long revision = RevisionETag.Decode(Convert.FromBase64String(settings.RowVersion));
+            matching = matching.Where(_ => centralSettings.Any(s => s.Revision == revision));
+        }
+
+        List<Guid> printerIds = await matching.Select(t => t.PrinterId).Distinct().ToListAsync(ct).ConfigureAwait(false);
+        DateTime nowUtc = DateTime.UtcNow;
+        int cleared = 0;
+        foreach (Guid printerId in printerIds)
+        {
+            int printerCleared = await matching
+                .Where(t => t.PrinterId == printerId)
+                .ExecuteUpdateAsync(
+                    setters => setters
+                        .SetProperty(t => t.CurrentSpoolId, (int?)null)
+                        .SetProperty(t => t.CurrentMaterial, (string?)null)
+                        .SetProperty(t => t.CurrentFilamentColor, (string?)null)
+                        .SetProperty(t => t.UpdatedAt, nowUtc),
+                    ct)
+                .ConfigureAwait(false);
+            cleared += printerCleared;
+            if (printerCleared > 0 && coverageBroadcaster is not null)
             {
                 try
                 {
@@ -104,7 +94,7 @@ public sealed class DeletedSpoolReferenceCleaner(
                         FilamentCoverageChangeReasons.SpoolBinding,
                         ct).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
                     _logger.LogWarning(
                         ex,

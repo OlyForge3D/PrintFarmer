@@ -147,6 +147,11 @@ made only of digits, spaces and dashes (spool IDs and malformed GTINs).
 
 All deletion and preview routes require `spoolman:admin`.
 
+Each confirmed permanent deletion of a central spool attempts to clear its
+local toolhead bindings, even if a later step in a bulk or filament deletion
+fails. A failed remote deletion does not clear a binding. Archiving preserves
+bindings because an archived spool can still be physically loaded.
+
 - `GET /api/spoolman/filaments/{id}/delete-preview` reads fresh references,
   including archived spools, and returns
   `{ "activeSpoolCount": 0, "archivedSpoolIds": [12, 14] }`. It deletes nothing.

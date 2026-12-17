@@ -1,4 +1,5 @@
-﻿using System.Text.Json;
+﻿using System.Net;
+using System.Text.Json;
 using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -7,9 +8,11 @@ using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Security;
 using Farm.Infrastructure.Services.Spoolman;
+using Farm.Infrastructure.Settings;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -51,7 +54,8 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         Mock<ISpoolmanService> spoolman,
         IFilamentCoverageBroadcaster? coverageBroadcaster = null,
         IFilamentCoverageSpoolResolver? spoolResolver = null,
-        IBackendClientFactory? backendClientFactory = null)
+        IBackendClientFactory? backendClientFactory = null,
+        SpoolBindingMutationGate? bindingGate = null)
     {
         backendClientFactory ??= Mock.Of<IBackendClientFactory>();
         spoolResolver ??= CreateResolver(spoolman);
@@ -74,7 +78,132 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
             Mock.Of<Farm.Infrastructure.Services.Cameras.IGo2RtcService>(),
             Mock.Of<Farm.Infrastructure.Services.StorageManagement.IStoragePathService>(),
             spoolResolver,
-            coverageBroadcaster);
+            coverageBroadcaster,
+            spoolBindingMutationGate: bindingGate);
+    }
+
+    [Theory]
+    [InlineData(7, false, false)]
+    [InlineData(8, false, false)]
+    [InlineData(7, true, false)]
+    [InlineData(8, true, false)]
+    [InlineData(7, false, true)]
+    [InlineData(7, true, true)]
+    public async Task RebindOverlapsDelete_DoesNotResurrectDeletedSpoolOrLoseReplacementMetadata(
+        int newSpoolId, bool legacyBind, bool deleteFirst)
+    {
+        Guid printerId = SeedPrinterWithExistingToolhead(
+            currentSpoolId: newSpoolId == 7 ? 6 : 7, currentMaterial: "PLA", backend: PrinterBackend.PrusaLink);
+        var bindingGate = new SpoolBindingMutationGate();
+        var lookupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var spoolman = new Mock<ISpoolmanService>();
+        spoolman.Setup(s => s.GetSpoolByIdAsync(newSpoolId, It.IsAny<CancellationToken>()))
+            .Returns(async (int _, CancellationToken ct) =>
+            {
+                lookupStarted.SetResult();
+                await releaseLookup.Task.WaitAsync(ct);
+                return new SpoolmanSpoolDto(newSpoolId, "Replacement spool", "PLA", 500, "#111111", true);
+            });
+        var settings = new Mock<ISettingsService>();
+        var spoolmanSettings = new SpoolmanSettings { BaseUrl = "http://spoolman.local" };
+        settings.Setup(s => s.Get<SpoolmanSettings>()).Returns(spoolmanSettings);
+        settings.Setup(s => s.GetSectionSnapshot(SpoolmanSettings.SectionName)).Returns(
+            new SettingsSectionSnapshot(spoolmanSettings, SettingsSectionSnapshot.AbsentRowVersion));
+        using ServiceProvider provider = new ServiceCollection()
+            .AddDbContext<AppDbContext>(options => options.UseSqlite(_connection))
+            .AddSingleton(settings.Object)
+            .BuildServiceProvider();
+        var cleaner = new DeletedSpoolReferenceCleaner(provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<DeletedSpoolReferenceCleaner>.Instance);
+        var releaseDelete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new ConfirmedDeleteHandler(deleteFirst ? releaseDelete.Task : Task.CompletedTask);
+        using var http = new HttpClient(handler);
+        var remote = new SpoolmanService(http, settings.Object, NullLogger<SpoolmanService>.Instance,
+            AppDbTestHelpers.PermissiveEgressGuard(), cleaner, bindingGate);
+        using var testTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        CancellationToken ct = testTimeout.Token;
+        await using AppDbContext db = NewDb();
+        long configurationRevision = await db.Printers.AsNoTracking().Where(p => p.Id == printerId)
+            .Select(p => p.ConfigurationRevision).SingleAsync(ct);
+        PrintersService service = CreateService(db, spoolman, bindingGate: bindingGate);
+
+        Task? delete = deleteFirst ? remote.DeleteSpoolFromSpoolmanAsync(7, ct) : null;
+        Task<CommandResult> bind = legacyBind
+            ? service.SetActiveSpoolAsync(printerId, newSpoolId, ct)
+            : service.SetToolheadSpoolAsync(printerId, 0, newSpoolId, ct);
+
+        if (deleteFirst)
+        {
+            try
+            {
+                Assert.True(handler.Requested);
+                Assert.False(lookupStarted.Task.IsCompleted);
+            }
+            finally
+            {
+                releaseLookup.TrySetResult();
+                releaseDelete.TrySetResult();
+            }
+        }
+        else
+        {
+            try
+            {
+                await lookupStarted.Task.WaitAsync(ct);
+                delete = remote.DeleteSpoolFromSpoolmanAsync(7, ct);
+                if (newSpoolId == 7)
+                {
+                    Assert.False(handler.Requested);
+                }
+                else
+                {
+                    await delete;
+                }
+            }
+            finally
+            {
+                releaseLookup.TrySetResult();
+            }
+        }
+
+        Assert.Equal(!deleteFirst, (await bind).Success);
+        await (delete ?? throw new InvalidOperationException("The delete operation was not started"));
+        await using AppDbContext verify = NewDb();
+        Printer persisted = await verify.Printers.Include(p => p.Toolheads).SingleAsync(p => p.Id == printerId, ct);
+        Toolhead toolhead = Assert.Single(persisted.Toolheads);
+        if (deleteFirst)
+        {
+            Assert.Equal(6, toolhead.CurrentSpoolId);
+            Assert.Equal("PLA", toolhead.CurrentMaterial);
+            Assert.Equal("#111111", toolhead.CurrentFilamentColor);
+        }
+        else if (newSpoolId == 7)
+        {
+            Assert.Null(toolhead.CurrentSpoolId);
+            Assert.Null(toolhead.CurrentMaterial);
+            Assert.Null(toolhead.CurrentFilamentColor);
+        }
+        else
+        {
+            Assert.Equal(8, toolhead.CurrentSpoolId);
+            Assert.Equal("PLA", toolhead.CurrentMaterial);
+            Assert.Equal("#111111", toolhead.CurrentFilamentColor);
+        }
+
+        Assert.Equal(configurationRevision, persisted.ConfigurationRevision);
+    }
+
+    private sealed class ConfirmedDeleteHandler(Task release) : HttpMessageHandler
+    {
+        public bool Requested { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requested = true;
+            await release.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
     }
 
     private static IFilamentCoverageSpoolResolver CreateResolver(Mock<ISpoolmanService> spoolman)

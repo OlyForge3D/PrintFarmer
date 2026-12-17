@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.Data.Common;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
@@ -20,9 +21,10 @@ public class SpoolmanService(
     ISettingsService settingsService,
     ILogger<SpoolmanService> logger,
     IEgressGuard egressGuard,
-    IDeletedSpoolReferenceCleaner? deletedSpoolReferenceCleaner = null) : ISpoolmanService
+    IDeletedSpoolReferenceCleaner? deletedSpoolReferenceCleaner = null,
+    SpoolBindingMutationGate? spoolBindingMutationGate = null) : ISpoolmanService
 {
-    private static readonly TimeSpan DeletedSpoolCleanupTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan DeletedSpoolCleanupAttemptTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly JsonSerializerOptions TagScanJsonOptions = new()
     {
@@ -2137,6 +2139,9 @@ public class SpoolmanService(
     /// <inheritdoc/>
     public async Task DeleteSpoolFromSpoolmanAsync(int spoolId, CancellationToken ct)
     {
+        using SpoolBindingMutationGate.Lease? bindingLease = spoolBindingMutationGate is null
+            ? null
+            : await spoolBindingMutationGate.EnterAsync(spoolId, ct).ConfigureAwait(false);
         SpoolmanConfigDto? cfg = GetConfig();
         if (cfg is null || string.IsNullOrWhiteSpace(cfg.BaseUrl))
         {
@@ -2152,6 +2157,7 @@ public class SpoolmanService(
         using HttpResponseMessage response = await http.SendAsync(httpRequest, cts.Token);
         await EnsureSpoolmanSuccessAsync(response, $"delete spool {spoolId}", cts.Token);
 
+        bindingLease?.MarkDeleted();
         await ClearDeletedSpoolReferencesAsync(cfg.BaseUrl, spoolId);
     }
 
@@ -2165,17 +2171,23 @@ public class SpoolmanService(
             return;
         }
 
-        using var cleanupCts = new CancellationTokenSource(DeletedSpoolCleanupTimeout);
-        try
+        for (int attempt = 1; attempt <= 2; attempt++)
         {
-            _ = await deletedSpoolReferenceCleaner.ClearDeletedCentralSpoolAsync(centralBaseUrl, spoolId, cleanupCts.Token);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            logger.LogError(
-                ex,
-                "Spoolman spool {SpoolId} was deleted but clearing local toolhead references failed",
-                spoolId);
+            using var cleanupCts = new CancellationTokenSource(DeletedSpoolCleanupAttemptTimeout);
+            try
+            {
+                _ = await deletedSpoolReferenceCleaner.ClearDeletedCentralSpoolAsync(centralBaseUrl, spoolId, cleanupCts.Token);
+                return;
+            }
+            catch (Exception ex) when (attempt == 1 && ex is DbException or TimeoutException or OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Retrying local cleanup for deleted Spoolman spool {SpoolId}", spoolId);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                logger.LogError(ex, "Spoolman spool {SpoolId} was deleted but clearing local toolhead references failed", spoolId);
+                return;
+            }
         }
     }
 
