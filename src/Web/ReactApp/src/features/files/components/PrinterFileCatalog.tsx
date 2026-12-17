@@ -14,7 +14,7 @@ import { useViewModePreference } from '@/common/hooks/useViewModePreference';
 import { isApiError } from '@/common/utils/apiErrors';
 import { apiClient } from '@/services/api';
 import { generateUUID } from '@/utils/uuid';
-import type { PrinterFileCatalogEntry, PrinterFileOperation } from '@/types/api';
+import type { ApiError, PrinterFileCatalogEntry, PrinterFileOperation } from '@/types/api';
 import { PrinterFileDeleteControl, type PrinterFileDeleteIntent } from '@/features/files/components/PrinterFileDeleteControl';
 import { PrinterFileBulkActions } from '@/features/files/components/PrinterFileBulkActions';
 import { CompactFileCard } from '@/features/files/components/CompactFileCard';
@@ -88,8 +88,21 @@ function isOperationRunning(operation: PrinterFileOperation) {
   return ACTIVE_STATES.has(operation.state) && (operation.state !== 'LocalReady' || operation.action === 'Queue');
 }
 
-function operationReadDenied(error: unknown) {
-  return isApiError(error) && (error.statusCode === 401 || error.statusCode === 403 || error.statusCode === 404);
+type OperationRead<T> = { started: number; deniedAt: number } &
+  ({ value: T; denial?: never } | { value?: never; denial: ApiError });
+let operationReadSequence = 0;
+
+async function readOperation<T>(read: () => Promise<T>, deniedAt = 0): Promise<OperationRead<T>> {
+  const started = ++operationReadSequence;
+  try {
+    return { value: await read(), started, deniedAt };
+  } catch (error) {
+    if (isApiError(error) && (error.statusCode === 401 || error.statusCode === 403 || error.statusCode === 404)) {
+      // Replace cached data on a definitive denial. A later transient error must not restore it.
+      return { denial: error, started, deniedAt: ++operationReadSequence };
+    }
+    throw error;
+  }
 }
 
 export function PrinterFileCatalog() {
@@ -114,7 +127,8 @@ export function PrinterFileCatalog() {
   const canRead = hasPermission('printer_files', 'read');
   const operationScope = JSON.stringify([user?.id, getAuthEpoch(), canRead]);
   const historyKey = [...OPERATION_HISTORY_KEY, operationScope] as const;
-  const detailKey = [...OPERATION_DETAIL_KEY, operationScope, operationId] as const;
+  const operationKey = (id: string) => [...OPERATION_DETAIL_KEY, operationScope, id] as const;
+  const detailKey = operationKey(operationId);
   const [observed, setObserved] = useState({ scope: operationScope, byId: NO_OPERATIONS });
   const known = observed.scope === operationScope ? observed.byId : NO_OPERATIONS;
   const { data: destinations = [] } = usePrinters({ enabled: canRead });
@@ -147,35 +161,52 @@ export function PrinterFileCatalog() {
   });
   const progress = useQuery({
     queryKey: detailKey,
-    queryFn: ({ signal }) => apiClient.getPrinterFileOperation(operationId, signal),
+    queryFn: ({ signal }) => readOperation(() => apiClient.getPrinterFileOperation(operationId, signal)),
     enabled: canRead && !!operationId,
     refetchInterval: query => {
-      const { data, error } = query.state;
-      return data && !operationReadDenied(error) && isOperationRunning(compareOperationRevision(data, known.get(data.id)))
+      const data = query.state.data?.value;
+      return data && isOperationRunning(compareOperationRevision(data, known.get(data.id)))
         ? OPERATION_POLL_MS : false;
     },
   });
-  const detailDenied = operationReadDenied(progress.error);
-  const detail = canRead && !detailDenied && progress.data
-    ? compareOperationRevision(progress.data, known.get(operationId)) : undefined;
+  const detailDenied = progress.data?.denial;
+  const detailRead = progress.data?.value;
+  const detail = canRead && detailRead ? compareOperationRevision(detailRead, known.get(operationId)) : undefined;
+  const canShowHistoryRow = (id: string, started: number) => {
+    const read = id === operationId ? progress.data
+      : queryClient.getQueryData<OperationRead<PrinterFileOperation>>(operationKey(id));
+    // A list request already in flight when access was denied cannot reauthorize that row.
+    return !read?.denial || started > read.deniedAt;
+  };
   const history = useQuery({
     queryKey: historyKey,
-    queryFn: ({ signal }) => apiClient.getPrinterFileOperations(signal),
+    queryFn: ({ signal }) => readOperation(
+      () => apiClient.getPrinterFileOperations(signal),
+      queryClient.getQueryData<OperationRead<PrinterFileOperation[]>>(historyKey)?.deniedAt,
+    ),
     enabled: canRead,
     refetchInterval: query => {
-      if (operationReadDenied(query.state.error)) return false;
+      const read = query.state.data;
+      if (read?.denial) return false;
       return (detail && isOperationRunning(detail))
-        || query.state.data?.some(item => isOperationRunning(compareOperationRevision(item, known.get(item.id))))
+        || read?.value?.some(item => canShowHistoryRow(item.id, read.started)
+          && isOperationRunning(compareOperationRevision(item, known.get(item.id))))
         ? OPERATION_POLL_MS : CATALOG_POLL_MS;
     },
   });
-  const recentOperations = canRead && !operationReadDenied(history.error)
-    ? history.data?.map(item => compareOperationRevision(item,
-      detailDenied && item.id === operationId ? undefined : known.get(item.id))) : undefined;
+  const historyRead = history.data;
+  const historyDenied = historyRead?.denial;
+  const historyError = history.error ?? historyDenied;
+  const detailError = progress.error ?? detailDenied;
+  const recentOperations = canRead ? historyRead?.value
+    ?.filter(item => canShowHistoryRow(item.id, historyRead.started))
+    .map(item => compareOperationRevision(item, known.get(item.id))) : undefined;
   const selectedInHistory = recentOperations?.find(item => item.id === operationId);
-  const operation = detail && compareOperationRevision(detail, selectedInHistory);
+  const detailAuthorized = !historyDenied && (selectedInHistory
+    || (progress.data && progress.data.started > (historyRead?.deniedAt ?? 0)));
+  const operation = detailAuthorized && detail ? compareOperationRevision(detail, selectedInHistory) : undefined;
   const retained = new Map(recentOperations?.map(item => [item.id, item]));
-  const selectedRevision = !detailDenied && (operation ?? selectedInHistory ?? known.get(operationId));
+  const selectedRevision = !historyDenied && !detailDenied && (operation ?? selectedInHistory ?? known.get(operationId));
   if (selectedRevision) retained.set(operationId, selectedRevision);
   // Keep the newest visible revisions, including an evicted selection, without touching query errors or timers.
   if (observed.scope !== operationScope || retained.size !== known.size
@@ -544,7 +575,7 @@ export function PrinterFileCatalog() {
           </div>
         </>
       )}
-      {history.error && <Alert variant="error">Failed to load recent operations: {history.error.message}</Alert>}
+      {historyError && <Alert variant="error">Failed to load recent operations: {historyError.message}</Alert>}
       {!!recentOperations?.length && (
         <FormField label="Resume a recent Copy or Queue operation" htmlFor="catalog-operation">
           <Select id="catalog-operation" value={operationId} onChange={event => {
@@ -559,7 +590,7 @@ export function PrinterFileCatalog() {
           </Select>
         </FormField>
       )}
-      {progress.error && <Alert variant="error">Failed to load operation: {progress.error.message}</Alert>}
+      {detailError && <Alert variant="error">Failed to load operation: {detailError.message}</Alert>}
       <PrinterFileDeleteControl intent={deleteIntent} onClose={() => setDeleteIntent(null)}
         canDelete={hasPermission('printer_files', 'delete')} printers={catalog.data?.printers ?? []} />
       {operation && (
