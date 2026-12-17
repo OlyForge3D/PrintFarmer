@@ -134,6 +134,17 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
 
     const printerName = MOONRAKER_PRINTERS.ready;
     const sensorId = 'temperature_sensor endstop';
+    const readyEmulatorUrl = getMoonrakerEmulatorUrl('ready');
+    const control = createMoonrakerControl(request);
+    async function updateReadySensor(objectName: string, fields: Record<string, number | boolean>): Promise<void> {
+      // Ready is not printing, so advancing its frozen clock does not emit a progress delta.
+      // Every sensor write needs a newer eventtime than the subscription snapshot or preceding delta.
+      const advance = await request.post(`${readyEmulatorUrl}/__emulator/time/advance`, { data: { seconds: 1 } });
+      expect(advance.ok(), `Failed to advance Ready's virtual clock before updating "${objectName}" (HTTP ${advance.status()})`)
+        .toBe(true);
+      await control.updateSensor('ready', objectName, fields);
+    }
+
     const printer = moonrakerSeedReady.get(printerName);
     if (!printer) throw new Error(`Missing seeded printer "${printerName}"`);
     const printerId = printer.id;
@@ -142,7 +153,7 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
 
     // Set only for a single-spec run against a disposable native API DB. Compose must keep service-DNS URLs.
     if (process.env.E2E_NATIVE_LOOPBACK_MOONRAKER === '1' && !process.env.CI) {
-      const emulatorUrl = new URL(getMoonrakerEmulatorUrl('ready'));
+      const emulatorUrl = new URL(readyEmulatorUrl);
       expect(['127.0.0.1', 'localhost', '::1']).toContain(emulatorUrl.hostname);
       expect(emulatorUrl.port, 'Native emulator URL must include its dedicated loopback port').not.toBe('');
       const printerUrl = `${emulatorUrl.protocol}//${emulatorUrl.hostname}`;
@@ -257,7 +268,7 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
       });
     });
 
-    await createMoonrakerControl(request).reset('ready');
+    await control.reset('ready');
     await page.goto('/printers');
 
     const hasUnavailableSensorSnapshot = (status: unknown, expectedHumidity = 53.1): boolean =>
@@ -286,9 +297,8 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
     await expect.poll(() => pendingPrinterApiRequests.size).toBe(0);
     const printerApiResponsesBeforeLiveChange = printerApiResponses.length;
     const printerStatusInvocationsBeforeLiveChange = printerStatusInvocations.length;
-    const control = createMoonrakerControl(request);
-    await control.updateSensor('ready', sensorId, { temperature: 31.5, humidity: 45.6 });
-    await control.updateSensor('ready', 'fan_generic auxiliary', { speed: 0.42 });
+    await updateReadySensor(sensorId, { temperature: 31.5, humidity: 45.6 });
+    await updateReadySensor('fan_generic auxiliary', { speed: 0.42 });
 
     await expect.poll(() => signalRStatuses.some(({ target, status }) =>
       target === 'printerupdated' &&
@@ -355,8 +365,8 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
       expect(printerApiResponses).toHaveLength(printerApiResponsesBeforeLiveChange);
       expect(printerStatusInvocations).toHaveLength(printerStatusInvocationsBeforeLiveChange);
 
-      await control.updateSensor('ready', sensorId, { temperature: 42.6, humidity: 53.1 });
-      await control.updateSensor('ready', 'fan_generic auxiliary', { speed: 0.68 });
+      await updateReadySensor(sensorId, { temperature: 42.6, humidity: 53.1 });
+      await updateReadySensor('fan_generic auxiliary', { speed: 0.68 });
       await expect.poll(() => observerStatuses.some(({ target, status }) =>
         target === 'printerupdated' &&
         hasSensorReading(status, printerId, sensorId, 'Temperature', 42.6) &&
@@ -368,7 +378,7 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
       ), { timeout: 10_000 }).toBe(true);
       // M112 changes Klippy state without resetting the emulator sensor fixture.
       const shutdownResponse = await request.post(
-        `${getMoonrakerEmulatorUrl('ready')}/printer/gcode/script`,
+        `${readyEmulatorUrl}/printer/gcode/script`,
         { data: { script: 'M112' } },
       );
       expect(shutdownResponse.ok(), 'Moonraker must accept M112 without resetting sensor readings').toBe(true);
@@ -379,7 +389,7 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
         return latest !== undefined && hasUnavailableSensorSnapshot(latest.status);
       }, { timeout: 10_000 }).toBe(true);
       // This control emits a humidity-only, webhook-free delta while Klippy remains shut down.
-      await control.updateSensor('ready', sensorId, { humidity: 54.2 });
+      await updateReadySensor(sensorId, { humidity: 54.2 });
       await expect.poll(() => {
         const latest = latestObserverStatus();
         return latest !== undefined &&
@@ -471,8 +481,8 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
     ), { timeout: 15_000 }).toBe(true);
     await expect(sensorRow.getByText('Unavailable', { exact: true })).toHaveCount(0);
     await expect(sensorRow.getByText('23.4°C', { exact: true })).toBeVisible();
-    await control.updateSensor('ready', sensorId, { temperature: 42.6, humidity: 53.1 });
-    await control.updateSensor('ready', 'fan_generic auxiliary', { speed: 0.68 });
+    await updateReadySensor(sensorId, { temperature: 42.6, humidity: 53.1 });
+    await updateReadySensor('fan_generic auxiliary', { speed: 0.68 });
     await expect.poll(() => signalRStatuses.slice(restoredStatusCount).some(({ target, status }) =>
       target === 'printerupdated' &&
       hasSensorReading(status, printerId, sensorId, 'Temperature', 42.6) &&
@@ -495,7 +505,7 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
     expect(printerStatusInvocations).toHaveLength(printerStatusInvocationsBeforeReconnect);
 
     const emulatorResponse = await request.get(
-      `${getMoonrakerEmulatorUrl('ready')}/printer/objects/query?temperature_sensor%20endstop&fan_generic%20auxiliary`
+      `${readyEmulatorUrl}/printer/objects/query?temperature_sensor%20endstop&fan_generic%20auxiliary`
     );
     expect(emulatorResponse.ok(), 'Moonraker must retain explicit sensor writes after the reset').toBe(true);
     expect(await emulatorResponse.json()).toMatchObject({
