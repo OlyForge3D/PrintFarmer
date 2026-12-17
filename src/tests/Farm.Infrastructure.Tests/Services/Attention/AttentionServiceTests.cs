@@ -511,7 +511,7 @@ public class AttentionServiceTests
         Mock<Farm.Infrastructure.Services.FailureDetection.IFailureDetectionIncidentHistoryService> history = new(MockBehavior.Strict);
 
         AttentionService svc = await CreateIncidentServiceAsync(item, BackendControlOperation.Resume,
-            () => Task.FromResult(BackendControlOutcome.Unknown("refused")), broadcaster.Object, history.Object);
+            () => Task.FromResult(BackendControlOutcome.Rejected("control_unsupported", "refused")), broadcaster.Object, history.Object);
 
         AttentionActionResult result = await svc.ExecuteActionAsync(userId, "user", isFarmAdmin: true, itemId, AttentionActionKind.Resume, CancellationToken.None);
 
@@ -519,6 +519,26 @@ public class AttentionServiceTests
         VerifyIncidentControl(printer, BackendControlOperation.Resume);
         history.Verify(h => h.MarkResolvedAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
         broadcaster.Verify(b => b.NotifyChangedAsync(It.IsAny<AttentionChangedPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ExecuteActionAsync_IncidentResponseLost_WarnsBeforeRetryWithoutResolving()
+    {
+        Guid printer = Guid.NewGuid();
+        var item = BuildItem($"failure:{Guid.NewGuid()}", AttentionKind.Failure, AttentionSeverity.Critical, printer, Now,
+            actions: [new AttentionActionDto(AttentionActionKind.Cancel, "Cancel", true)], jobId: Guid.NewGuid());
+        var broadcaster = new Mock<IAttentionBroadcaster>();
+        var history = new Mock<Farm.Infrastructure.Services.FailureDetection.IFailureDetectionIncidentHistoryService>();
+        var service = await CreateIncidentServiceAsync(item, BackendControlOperation.Cancel,
+            () => Task.FromResult(BackendControlOutcome.Unknown("response lost")), broadcaster.Object, history.Object);
+
+        var result = await service.ExecuteActionAsync(Guid.NewGuid(), "user", true, item.Id, AttentionActionKind.Cancel);
+
+        result.Outcome.Should().Be(AttentionActionOutcome.Conflict);
+        result.Reason.Should().Contain("may have been delivered").And.Contain("check the printer before retrying");
+        VerifyIncidentControl(printer, BackendControlOperation.Cancel);
+        history.VerifyNoOtherCalls();
+        broadcaster.VerifyNoOtherCalls();
     }
 
     [Fact]

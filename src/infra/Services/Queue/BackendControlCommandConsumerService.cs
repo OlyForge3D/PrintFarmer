@@ -192,20 +192,20 @@ public sealed class BackendControlCommandConsumerService(
         bool observed = false;
         if (page.ConfirmImportOwner(protection) is { PrintJobId: Guid jobId } owner && allocator is not null)
         {
-            var prior = await db.QueueDispatchOutbox.AsNoTracking()
-                .Where(e => e.AttemptId == owner.Id && e.EventType == HistoryObservationEventType)
-                .Select(e => e.PayloadJson).Take(2).ToListAsync(ct);
+            var prior = await ReadEarlyReportsAsync(db, owner, ct);
 
-            // Two distinct observations are ambiguous. No further entries are needed.
+            // Bound active and completed witnesses independently. An idle report
+            // is neither, and a completion cannot become evidence for Abort.
             foreach (var report in page.EarlyReports)
             {
-                string json = JsonSerializer.Serialize(new EarlyHistoryReport(report.Id, report.Start, current.EndpointHash), PayloadOptions);
-                if (prior.Count >= 2 || prior.Contains(json))
+                var witness = new EarlyHistoryReport(report.Id, report.Start, current.EndpointHash, report.Completed);
+                if (prior.Count(r => r.Completed == report.Completed) >= 2 || prior.Contains(witness) ||
+                    (!string.IsNullOrWhiteSpace(owner.BackendJobId) && owner.BackendJobId != report.Id))
                 {
                     continue;
                 }
 
-                prior.Add(json);
+                prior.Add(witness);
                 db.QueueDispatchOutbox.Add(new QueueDispatchOutbox
                 {
                     Id = Guid.NewGuid(),
@@ -217,7 +217,7 @@ public sealed class BackendControlCommandConsumerService(
                     EventType = HistoryObservationEventType,
                     Status = QueueOutboxEventStatus.Published,
                     SchemaVersion = QueueEventSchemaVersions.Current,
-                    PayloadJson = json,
+                    PayloadJson = JsonSerializer.Serialize(witness, PayloadOptions),
                     CreatedAtUtc = now,
                     CompletedAtUtc = now,
                 });
@@ -228,7 +228,58 @@ public sealed class BackendControlCommandConsumerService(
         return (added, updated, protection.HasPendingKey(skippedKnownIds), false, observed);
     }
 
-    private sealed record EarlyHistoryReport(string Id, long Start, string EndpointHash);
+    internal sealed record EarlyHistoryReport(string Id, long Start, string EndpointHash, bool Completed)
+    {
+        internal void Retire(JobStateHistory transition)
+        {
+            transition.RetiredBackendJobId = Id;
+            transition.RetiredEndpointHash = EndpointHash;
+            transition.RetiredStartMin = Start;
+            transition.RetiredStartMax = Start;
+        }
+    }
+
+    private static async Task<List<EarlyHistoryReport>> ReadEarlyReportsAsync(
+        AppDbContext db, QueueDispatchAttempt owner, CancellationToken ct)
+    {
+        var payloads = await db.QueueDispatchOutbox.AsNoTracking()
+            .Where(e => e.AttemptId == owner.Id && e.EventType == HistoryObservationEventType &&
+                e.PrinterId == owner.PrinterId && e.AggregateId == owner.PrintJobId)
+            .Select(e => e.PayloadJson).Take(4).ToListAsync(ct);
+        return payloads.Select(json => JsonSerializer.Deserialize<EarlyHistoryReport>(json, PayloadOptions)
+            ?? throw new JsonException("Missing history observation.")).ToList();
+    }
+
+    // Caller holds the printer lock and has already confirmed the physical
+    // outcome. A history witness can supply an import key, never credit or intent.
+    internal static async Task<EarlyHistoryReport?> ConfirmEarlyReportAsync(
+        AppDbContext db, QueueDispatchAttempt owner, bool completed, DateTime latestStart, CancellationToken ct)
+    {
+        if (owner.Outcome != DispatchAttemptOutcome.Accepted || owner.PrinterEndpointHashAtClaim is null)
+        {
+            return null;
+        }
+
+        var reports = await ReadEarlyReportsAsync(db, owner, ct);
+        var candidates = reports.Where(r => r.Completed == completed).ToList();
+        if (candidates.Count != 1)
+        {
+            return null;
+        }
+
+        var report = candidates[0];
+        if (report.EndpointHash != owner.PrinterEndpointHashAtClaim ||
+            (!string.IsNullOrWhiteSpace(owner.BackendJobId) && owner.BackendJobId != report.Id) ||
+            report.Start < AbortHistoryProtection.UnixSecond(owner.ClaimedAtUtc) ||
+            report.Start > AbortHistoryProtection.UnixSecond(latestStart) ||
+            await db.PrintJobs.AsNoTracking().AnyAsync(
+                j => j.SourcePrinterId == owner.PrinterId && j.ExternalJobId == report.Id && j.Id != owner.PrintJobId, ct))
+        {
+            return null;
+        }
+
+        return report;
+    }
 
     internal static BackendControlPayload? ReadAbort(string json, QueueDispatchAttempt attempt)
     {
@@ -896,25 +947,10 @@ public sealed class BackendControlCommandConsumerService(
         {
             AbortHistoryProtection.RetireOccurrence(
                 transition, job, attempt, originalStart, historyStart, attempt.PrinterEndpointHashAtClaim);
-            if (transition.RetiredBackendJobId is null && attempt.Outcome == DispatchAttemptOutcome.Accepted &&
-                !job.IsExternalPrint && !job.WasSeededFromHistory && attempt.PrinterEndpointHashAtClaim is not null)
+            if (transition.RetiredBackendJobId is null && !job.IsExternalPrint && !job.WasSeededFromHistory &&
+                await ConfirmEarlyReportAsync(db, attempt, completed: false, now, ct) is { } report)
             {
-                var reports = await db.QueueDispatchOutbox.AsNoTracking().Where(e => e.AttemptId == attempt.Id &&
-                    e.EventType == HistoryObservationEventType && e.PrinterId == attempt.PrinterId && e.AggregateId == job.Id)
-                    .Select(e => e.PayloadJson).Take(2).ToListAsync(ct);
-                if (reports.Count == 1 && JsonSerializer.Deserialize<EarlyHistoryReport>(reports[0], PayloadOptions) is { } report &&
-                    report.EndpointHash == attempt.PrinterEndpointHashAtClaim &&
-                    report.Start >= AbortHistoryProtection.UnixSecond(attempt.ClaimedAtUtc) &&
-                    report.Start <= AbortHistoryProtection.UnixSecond(now) &&
-                    !await db.PrintJobs.AsNoTracking().AnyAsync(
-                        j => j.SourcePrinterId == attempt.PrinterId &&
-                        j.ExternalJobId == report.Id && j.Id != job.Id, ct))
-                {
-                    transition.RetiredBackendJobId = report.Id;
-                    transition.RetiredEndpointHash = report.EndpointHash;
-                    transition.RetiredStartMin = report.Start;
-                    transition.RetiredStartMax = report.Start;
-                }
+                report.Retire(transition);
             }
         }
 

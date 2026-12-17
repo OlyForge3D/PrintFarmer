@@ -427,7 +427,7 @@ public sealed class AttentionService(
             {
                 return new AttentionActionResult(
                     AttentionActionOutcome.Conflict,
-                    "The incident's active print changed. The command may have been delivered; check the printer before retrying.");
+                    "Could not confirm the action on this print. The command may have been delivered; check the printer before retrying.");
             }
 
             if (!ok.Value)

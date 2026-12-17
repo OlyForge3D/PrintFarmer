@@ -374,7 +374,7 @@ public sealed class OperatorPrintControlService(
             ct.ThrowIfCancellationRequested();
             var outcome = await PrinterDirectControl.TrackSenderAsync(
                 printerId, () => printers.ExecuteIncidentControlAsync(printerId, operation, IsCurrentAsync, ct));
-            if (outcome.ErrorCode is "incident_changed" or "printer_not_found")
+            if (outcome.Status == BackendControlStatus.Unknown || outcome.ErrorCode is "incident_changed" or "printer_not_found")
             {
                 return null;
             }

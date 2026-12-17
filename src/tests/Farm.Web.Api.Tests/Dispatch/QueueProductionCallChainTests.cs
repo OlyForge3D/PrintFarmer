@@ -23,6 +23,7 @@ using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.Attention;
+using Farm.Infrastructure.Services.Attention.Sources;
 using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.AutoTagging;
 using Farm.Infrastructure.Services.Cost;
@@ -13297,6 +13298,29 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
+    public Task OperatorAbort_ExactCompletedCopy_NoUidShortenedUploadTerminalFirstCountsOnlyOnce() =>
+        CheckSecondDispatchAsync(null, "shortened");
+
+    [Theory]
+    [InlineData("newest-first")]
+    [InlineData("oldest-first")]
+    [InlineData("intermediate")]
+    [InlineData("linked-intermediate")]
+    [Trait("Category", "DbHeavy")]
+    public Task OperatorAbort_ExactCompletedCopy_DeferredPagePreservesBothOccurrences(string order) =>
+        CheckSecondDispatchAsync(null, order);
+
+    [Theory]
+    [InlineData("ready")]
+    [InlineData("standby")]
+    [InlineData("mixed-ready")]
+    [InlineData("mixed-standby")]
+    [Trait("Category", "DbHeavy")]
+    public Task OperatorAbort_ExactCompletedCopy_IdleReportIsNotAnActiveWitness(string scenario) =>
+        CheckSecondDispatchAsync(null, scenario);
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
     public Task OperatorAbort_ExactCompletedCopy_EarlySyncThenAcceptedAbortLeavesNoOccupant() =>
         CheckSecondDispatchAsync("second-copy", "early-sync");
 
@@ -13321,7 +13345,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     private async Task CheckSecondDispatchAsync(string? secondUid, string? scenario = null)
     {
         await using AppDbContext db = CreateContext();
-        (Fixture fixture, Guid first) = await SeedTerminalRaceAsync(db, "first-copy", copies: 2);
+        (Fixture fixture, Guid first) = await SeedTerminalRaceAsync(db, "first-copy",
+            copies: scenario is "intermediate" or "linked-intermediate" ? 3 : 2);
         Guid id = fixture.PrinterId;
         var printers = new Mock<IPrintersService>(MockBehavior.Strict);
         var history = new HistoryJob
@@ -13572,6 +13597,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         var attention = scope.ServiceProvider.GetRequiredService<AttentionService>();
         if (scenario is "incident" or "unleased")
         {
+            var feedHistory = new Mock<IFailureDetectionIncidentHistoryService>(MockBehavior.Strict);
+            feedHistory.Setup(h => h.GetRecentAsync(null, It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(
+                [
+                    new FailureDetectionDto { Id = Guid.NewGuid(), JobId = fixture.JobId, PrinterId = id, DetectedAt = occurrence.AddSeconds(-1) },
+                    new FailureDetectionDto { Id = incidentId, JobId = fixture.JobId, PrinterId = id, DetectedAt = item.OccurredAt },
+                ]);
+            var feedContexts = new Mock<IDbContextFactory<AppDbContext>>();
+            feedContexts.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => CreateContext());
+            var feed = new FailureAttentionSource(feedHistory.Object, feedContexts.Object, TimeProvider.System);
+            var cards = await feed.GetItemsAsync(default);
+            cards.Should().ContainSingle().Which.Id.Should().Be(item.Id);
+            (await feed.GetItemsWithOriginAsync(default)).Items.Should().ContainSingle().Which.Id.Should().Be(item.Id);
             reply.SetResult(true);
             if (redispatched is not null)
             {
@@ -14130,6 +14167,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     {
         Guid id = fixture.PrinterId;
         PrintJob remaining = await db.PrintJobs.SingleAsync(j => j.Id == fixture.JobId);
+        if (scenario == "shortened")
+        {
+            (await db.GcodeFiles.SingleAsync(g => g.Id == fixture.GcodeId)).Name = new string('x', 242) + ".gcode";
+            await db.SaveChangesAsync();
+        }
+
         PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
         state.LastBedClearInvalidationAtUtc.Should().NotBeNull();
         var reader = DispatchTestDoubles.OnlineIdleReader(id);
@@ -14145,20 +14188,47 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         second.Success.Should().BeTrue(second.ErrorDetail);
         second.Attempt!.Id.Should().NotBe(first);
         long secondStart = new DateTimeOffset(DateTime.SpecifyKind(second.Attempt.ClaimedAtUtc, DateTimeKind.Utc)).ToUnixTimeSeconds();
-        bool earlySync = scenario is "early-sync" or "different-key" or "different-source" or "ambiguous";
+        bool idleOnly = scenario is "ready" or "standby";
+        bool mixedIdle = scenario is "mixed-ready" or "mixed-standby";
+        bool earlySync = idleOnly || mixedIdle || scenario is "early-sync" or "different-key" or "different-source" or "ambiguous";
+        bool terminalFirst = scenario is "terminal-first" or "shortened" or "oldest-first" or "newest-first" or "intermediate";
+        string uploaded = scenario == "shortened" ? second.Attempt.BackendFileName! : "race.gcode";
+        if (scenario == "shortened")
+        {
+            uploaded.Should().HaveLength(240);
+        }
+
         var early = new HistoryJob
         {
-            JobId = secondUid ?? "unlinked-second-copy",
-            Filename = remaining.Name!,
+            JobId = scenario switch
+            {
+                "shortened" => uploaded,
+                "linked-intermediate" => "second-copy",
+                _ => secondUid ?? "unlinked-second-copy",
+            },
+            Filename = scenario == "shortened" ? uploaded : remaining.Name!,
             Status = earlySync ? "in_progress" : "completed",
             StartTime = secondStart + 2,
             EndTime = earlySync ? null : secondStart + 22,
         };
+        HistoryJob[] page = [early];
+        if (idleOnly || mixedIdle)
+        {
+            var idle = new HistoryJob
+            {
+                JobId = "idle",
+                Filename = early.Filename,
+                Status = scenario!.Replace("mixed-", string.Empty, StringComparison.Ordinal),
+                StartTime = secondStart + 1,
+            };
+            page = idleOnly ? [idle] : [idle, early];
+        }
+
         async Task SyncEarlyAsync()
         {
             var provider = new Mock<IPrintersService>(MockBehavior.Strict);
             provider.Setup(p => p.GetHistoryListAsync(id, It.IsAny<int?>(), 0, It.IsAny<DateTime?>(), null,
-                It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(new HistoryListResponse { Count = 1, Jobs = [early] });
+                It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(new HistoryListResponse { Count = page.Length, Jobs = page });
             await using var sync = CreateContext();
             var worker = CreateManagementService(sync, provider.Object);
             await worker.SyncActiveExternalJobsFromPrintersAsync();
@@ -14179,8 +14249,17 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             (await db.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Starting);
             (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should().Be(previousWatermark);
             (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync(a => a.Id == second.Attempt.Id)).BackendJobId.Should().BeNull();
-            (await db.QueueDispatchOutbox.AsNoTracking().SingleAsync(e =>
-                e.EventType == BackendControlCommandConsumerService.HistoryObservationEventType)).Status.Should().Be(QueueOutboxEventStatus.Published);
+            var receipts = await db.QueueDispatchOutbox.AsNoTracking().Where(e =>
+                e.EventType == BackendControlCommandConsumerService.HistoryObservationEventType).ToListAsync();
+            if (idleOnly)
+            {
+                receipts.Should().BeEmpty();
+            }
+            else
+            {
+                receipts.Should().ContainSingle().Which.Status.Should().Be(QueueOutboxEventStatus.Published);
+            }
+
             if (scenario == "ambiguous")
             {
                 early.JobId = "competing-key";
@@ -14189,7 +14268,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             }
         }
 
-        (await claims.RecordBackendAcceptedAsync(second.Attempt.Id, secondUid, "race.gcode")).Should().BeTrue();
+        (await claims.RecordBackendAcceptedAsync(second.Attempt.Id, secondUid, uploaded)).Should().BeTrue();
         db.ChangeTracker.Clear();
         if (earlySync)
         {
@@ -14208,7 +14287,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 Options.Create(new QueueRetentionSettings()), NullLogger<QueueRetentionPruneService>.Instance, retentionClock);
             await pruner.RunOnceAsync(default);
             (await db.QueueDispatchOutbox.CountAsync(e => e.EventType == BackendControlCommandConsumerService.HistoryObservationEventType))
-                .Should().Be(scenario == "ambiguous" ? 2 : 1);
+                .Should().Be(idleOnly ? 0 : scenario == "ambiguous" ? 2 : 1);
             (await CreateOperatorControls(id, controls.Object, clock)
                 .ExecuteAsync(actor, id, BackendControlOperation.Abort, default)).Accepted.Should().BeTrue();
             controls.Invocations.Should().ContainSingle();
@@ -14217,7 +14296,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 .Should().Be(0);
             (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync(a => a.Id == second.Attempt.Id)).BackendJobId.Should().Be(secondUid);
             (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().BeNull();
-            if (scenario == "early-sync")
+            page = [early];
+            if (idleOnly)
+            {
+                (await db.JobStateHistories.OrderByDescending(h => h.TransitionedAtUtc).FirstAsync(h => h.RetiredPrinterId == id))
+                    .RetiredBackendJobId.Should().BeNull();
+            }
+            else if (scenario == "early-sync" || mixedIdle)
             {
                 await SyncEarlyAsync();
                 (await db.PrintJobs.AsNoTracking().WhereOccupiesPrinter().CountAsync()).Should().Be(0);
@@ -14277,8 +14362,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         PrintJob other = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == unrelated.JobId);
         other.Id.Should().NotBe(fixture.JobId);
         other.Status.Should().Be(PrintJobStatus.Failed);
-        if (scenario == "terminal-first")
+        if (terminalFirst)
         {
+            if (scenario is "newest-first" or "oldest-first")
+            {
+                page = scenario == "newest-first" ? [early, unrelated] : [unrelated, early];
+            }
+
             await SyncEarlyAsync();
             (await db.PrintJobs.AsNoTracking().CountAsync(j => j.Status == PrintJobStatus.Completed)).Should().Be(0);
             (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Printing);
@@ -14289,15 +14379,51 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         var completion = CreateCompletionService(db);
-        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new("race.gcode", first))).Should().BeFalse();
-        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new("race.gcode", second.Attempt.Id))).Should().BeTrue();
-        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new("race.gcode", second.Attempt.Id))).Should().BeFalse();
-        if (scenario == "terminal-first")
+        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded, first))).Should().BeFalse();
+        // The subscription and polling callbacks carry the previous filename alone.
+        Guid? callbackAttempt = scenario is "intermediate" or "linked-intermediate" or "shortened" ? null : second.Attempt.Id;
+        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded, callbackAttempt))).Should().BeTrue();
+        (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded, callbackAttempt))).Should().BeFalse();
+        if (terminalFirst || scenario == "linked-intermediate")
         {
             await SyncEarlyAsync();
             await SyncEarlyAsync();
+            PrintJob independent = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == unrelated.JobId);
+            independent.Id.Should().Be(other.Id);
+            independent.Status.Should().Be(PrintJobStatus.Failed);
+            if (scenario is "intermediate" or "linked-intermediate")
+            {
+                (await db.PrintJobs.CountAsync()).Should().Be(2);
+                var next = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
+                next.Status.Should().Be(PrintJobStatus.Queued);
+                next.CompletedCopies.Should().Be(2);
+                next.ActualStartTime.Should().BeNull();
+                next.SourcePrinterId.Should().BeNull();
+                next.ExternalJobId.Should().BeNull();
+                var retired = await db.JobStateHistories.SingleAsync(h => h.RetiredBackendJobId == early.JobId);
+                retired.JobId.Should().Be(fixture.JobId);
+                retired.RetiredStartMin.Should().Be(secondStart + 2);
+                retired.RetiredStartMax.Should().Be(secondStart + 2);
+                (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().BeNull();
+                (await db.QueueDispatchOutbox.CountAsync(c => c.EventType == DispatchClaimService.EventTypeJobCopyCompleted)).Should().Be(2);
+                (await db.QueueDispatchOutbox.AnyAsync(c => c.EventType == DispatchClaimService.EventTypeJobCompleted)).Should().BeFalse();
+                return;
+            }
+
             (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Status == PrintJobStatus.Completed)).Id.Should().Be(fixture.JobId);
-            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == early.JobId)).Id.Should().Be(fixture.JobId);
+            var marker = await db.JobStateHistories.AsNoTracking().SingleAsync(h => h.RetiredBackendJobId == early.JobId);
+            marker.JobId.Should().Be(fixture.JobId);
+            marker.RetiredPrinterId.Should().Be(id);
+            marker.RetiredStartMin.Should().Be(secondStart + 2);
+            marker.RetiredStartMax.Should().Be(secondStart + 2);
+            (await db.PrintJobs.CountAsync()).Should().Be(2);
+            early.StartTime = secondStart + 60;
+            early.EndTime = secondStart + 90;
+            early.Status = "failed";
+            await SyncEarlyAsync();
+            var later = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == early.JobId);
+            later.Id.Should().NotBe(fixture.JobId);
+            later.Status.Should().Be(PrintJobStatus.Failed);
         }
 
         PrintJob finished = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);

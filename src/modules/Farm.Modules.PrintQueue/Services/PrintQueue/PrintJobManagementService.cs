@@ -3484,7 +3484,7 @@ public class PrintJobManagementService(
                 }
 
                 bool isTerminalHistoryStatus = IsTerminalStatus(mappedStatus.Value);
-                if (protection?.DeferHistory(historyJob.JobId, historyJob.Filename, startSecond, isTerminalHistoryStatus) == true)
+                if (protection?.DeferHistory(historyJob.JobId, historyJob.Filename, startSecond, mappedStatus.Value) == true)
                 {
                     revisitPage = true;
                     skipped++;
@@ -3547,7 +3547,7 @@ public class PrintJobManagementService(
                             cancellationToken);
 
                         PrintJob? seededJob = null;
-                        if (matchingExisting != null &&
+                        if (matchingExisting is { ExternalJobId: null, SourcePrinterId: null } &&
                             protection?.CanLink(matchingExisting.Id, historyJob.JobId, startSecond, mappedStatus.Value) != false)
                         {
                             seededJob = await _repository.GetByExternalIdAsync(
@@ -3632,7 +3632,7 @@ public class PrintJobManagementService(
                             endTimeUtc,
                             cancellationToken);
 
-                        if (matchingExisting != null &&
+                        if (matchingExisting is { ExternalJobId: null, SourcePrinterId: null } &&
                             protection?.CanLink(matchingExisting.Id, historyJob.JobId, startSecond, mappedStatus.Value) != false)
                         {
                             matchingExisting.ExternalJobId = historyJob.JobId;

@@ -720,11 +720,14 @@ resolves the open points of the contract above as follows:
   the sender checks, but recheck the original incident job and printer after
   lookup and before resolving the incident. They require the incident
   coordinator and a detection time at or after the current claim (the
-  actual start for an unleased print). A history sync can move the
+  actual start for an unleased print). The feed hides older incidents
+  without marking them resolved. A history sync can move the
   displayed start without moving the claim. If a callback records `Failed`
   before a Cancel reply, only explicit cancellation evidence for that
   job revision, printer and attempt can resolve the card. An ordinary
-  error cannot. Check the printer before retrying a disputed delivery.
+  error cannot. An uncertain response is not a refusal. The incident
+  stays unresolved and HTTP 409 includes the same guidance in `error`
+  and `detail`: check the printer before retrying a disputed delivery.
   Emergency stop starts without waiting for registration. A missing,
   failed or expired registration is not proof of cessation: explicit sender
   isolation is required even if the original Start sender settled. A neutral
@@ -1002,18 +1005,27 @@ including when repairing duplicates. If Start returned no provider ID,
 only an active report can link by filename and time. Matching reports
 before acceptance and terminal reports before that first link keep the
 page eligible for another sync instead of creating a second job.
-An active report during Start can supply an import key and positive
-start second. The hidden observation is not a command or a Start UID.
+Only printing or paused reports during Start can supply active import
+evidence. Ready and standby reports neither supply nor invalidate it.
+The hidden observation is not a command or a Start UID.
 If Start returns no UID and Abort succeeds before linking, only a
 single unambiguous observation from that attempt and endpoint, within
 the claim-to-Abort interval, can retire the exact import occurrence.
-A later print can reuse its ID. A positive provider start before the
+A completed report deferred before the first link is recorded separately.
+After a genuine completion callback, a single matching report can identify
+the credited copy by printer, endpoint, key and start second, even when
+the uploaded filename was shortened. Completion allows up to two seconds
+of forward clock skew; Abort does not. The retired key is not a writable
+external link. Replaying that page after requeue or final credit cannot
+count the copy again. Duplicate repair cannot reassign an already linked
+job within a page. A later print can reuse its ID.
+A positive provider start before the
 claim's UTC second is treated as an
 earlier occurrence, even if the printer clock runs slow. Even with the exact
 ID, history import leaves terminal settlement to the completion path so
 copy credit and lease release stay atomic. External jobs retain their source printer.
 If another waiting job now occupies the old queue position, Abort,
-disconnected recovery and intermediate exact-history completion reserve
+disconnected recovery and intermediate completion with history evidence reserve
 a free position in the same transaction without moving the waiting job.
 The `PreserveAbortedPrintIdentity` migration backfills older transitions
 when the matching attempt, terminal timestamp and success audit remain.

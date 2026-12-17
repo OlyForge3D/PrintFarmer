@@ -1470,24 +1470,10 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     return new([], null);
                 }
 
-                if (confirmed.Job.Status == PrintJobStatus.Queued &&
-                    observation is { IsHistoryJobId: true, ProbeSource: { } historySource })
+                var job = confirmed.Job;
+                if (job.Status is PrintJobStatus.Queued or PrintJobStatus.Completed)
                 {
-                    await QueuePositionAllocator.EnsureAvailableAsync(_db, confirmed.Job, printerId, ct);
-                    var originalJob = _db.Entry(confirmed.Job).OriginalValues;
-                    var transition = new JobStateHistory
-                    {
-                        Id = Guid.NewGuid(),
-                        JobId = confirmed.Job.Id,
-                        FromState = originalJob.GetValue<PrintJobStatus>(nameof(PrintJob.Status)).ToString(),
-                        ToState = nameof(PrintJobStatus.Queued),
-                        TransitionedAtUtc = confirmed.Job.UpdatedAt,
-                        CreatedAt = confirmed.Job.UpdatedAt,
-                        Notes = "Copy completed on printer; additional copies remain",
-                    };
-                    AbortHistoryProtection.RetireOccurrence(transition, confirmed.Job, attempt,
-                        originalJob.GetValue<DateTime?>(nameof(PrintJob.ActualStartTime)), observation.HistoryStart, historySource.EndpointHash);
-                    _db.JobStateHistories.Add(transition);
+                    await PreserveCompletedOccurrenceAsync(job, attempt, observation, ct);
                 }
 
                 return new([confirmed.Job], activeAttemptId);
@@ -1585,6 +1571,56 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     Path.GetFileName(value),
                     observedFileName,
                     StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task PreserveCompletedOccurrenceAsync(
+        PrintJob job, QueueDispatchAttempt attempt, PrinterTerminalObservation observation, CancellationToken ct)
+    {
+        bool intermediate = job.Status == PrintJobStatus.Queued;
+        bool historyProbe = observation is { IsHistoryJobId: true, ProbeSource: not null };
+        if (!historyProbe && (job.IsExternalPrint || job.WasSeededFromHistory))
+        {
+            return;
+        }
+
+        // The callback, not the history page, credited this copy. Preserve a
+        // deferred occurrence before clearing the lease. Allow two seconds of
+        // forward printer skew on a short print, never on Abort.
+        DateTime completed = intermediate ? job.UpdatedAt : job.ActualEndTime ?? job.UpdatedAt;
+        var report = job.ExternalJobId is null && !historyProbe
+            ? await BackendControlCommandConsumerService.ConfirmEarlyReportAsync(
+                _db, attempt, completed: true, completed.AddSeconds(2), ct)
+            : null;
+        bool linked = job.SourcePrinterId == attempt.PrinterId && !string.IsNullOrWhiteSpace(job.ExternalJobId);
+        if (report is null && (!intermediate || (!historyProbe && !linked)))
+        {
+            return;
+        }
+
+        if (intermediate)
+        {
+            await QueuePositionAllocator.EnsureAvailableAsync(_db, job, attempt.PrinterId, ct);
+        }
+
+        var original = _db.Entry(job).OriginalValues;
+        var transition = new JobStateHistory
+        {
+            Id = Guid.NewGuid(),
+            JobId = job.Id,
+            FromState = original.GetValue<PrintJobStatus>(nameof(PrintJob.Status)).ToString(),
+            ToState = job.Status.ToString(),
+            TransitionedAtUtc = completed,
+            CreatedAt = completed,
+            Notes = intermediate ? "Copy completed on printer; additional copies remain" : "Print completed on printer",
+        };
+        AbortHistoryProtection.RetireOccurrence(transition, job, attempt,
+            original.GetValue<DateTime?>(nameof(PrintJob.ActualStartTime)), observation.HistoryStart,
+            observation.ProbeSource?.EndpointHash ?? attempt.PrinterEndpointHashAtClaim);
+
+        // Do not expose the completed row to future writes by external
+        // ID: the printer can reuse even an apparently opaque key.
+        report?.Retire(transition);
+        _db.JobStateHistories.Add(transition);
     }
 
     private static string NormalizeIdentity(string value) =>

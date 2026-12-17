@@ -11,7 +11,7 @@ public sealed class AbortHistoryProtection
     private QueueDispatchAttempt? _redispatch;
     private string? _linkedId;
     private string? _jobName;
-    private readonly HashSet<(string Id, long Start)> _earlyReports = [];
+    private readonly HashSet<(string Id, long Start, bool Completed)> _earlyReports = [];
 
     public bool HasEarlyReports => _earlyReports.Count > 0;
 
@@ -86,14 +86,15 @@ public sealed class AbortHistoryProtection
         _jobName = jobName;
     }
 
-    public bool DeferHistory(string id, string filename, long startSecond, bool terminal)
+    public bool DeferHistory(string id, string filename, long startSecond, PrintJobStatus status)
     {
         if (_redispatch is not { } owner)
         {
             return false;
         }
 
-        if (terminal && _linkedId == id)
+        bool active = status is PrintJobStatus.Printing or PrintJobStatus.Paused;
+        if (!active && _linkedId == id)
         {
             return true;
         }
@@ -103,35 +104,34 @@ public sealed class AbortHistoryProtection
             return false;
         }
 
-        if (!terminal && owner.Outcome == DispatchAttemptOutcome.Accepted)
+        if (active && owner.Outcome == DispatchAttemptOutcome.Accepted)
         {
             return false;
         }
 
-        if (!string.IsNullOrWhiteSpace(owner.BackendJobId))
-        {
-            return owner.BackendJobId == id;
-        }
-
         // Start can be observed before acceptance, or a short print can finish
         // before the first active link. Revisit rather than create a second job.
-        bool defer = string.IsNullOrWhiteSpace(_linkedId) &&
-            (_jobName == Path.GetFileName(filename) || _jobName == Path.GetFileNameWithoutExtension(filename) ||
-                QueueReconciliationService.MatchesPersistedIdentity(owner, filename));
-        if (defer && !terminal && startSecond > 0 && id.Length <= 512 && _earlyReports.Count < 2)
+        bool defer = !string.IsNullOrWhiteSpace(owner.BackendJobId)
+            ? owner.BackendJobId == id
+            : string.IsNullOrWhiteSpace(_linkedId) && !string.IsNullOrWhiteSpace(filename) &&
+                (_jobName == Path.GetFileName(filename) || _jobName == Path.GetFileNameWithoutExtension(filename) ||
+                    QueueReconciliationService.MatchesPersistedIdentity(owner, filename));
+        bool completed = status == PrintJobStatus.Completed;
+        if (defer && (active || completed) && startSecond > 0 && id.Length <= 512 &&
+            _earlyReports.Count(r => r.Completed == completed) < 2)
         {
-            _earlyReports.Add((id, startSecond));
+            _earlyReports.Add((id, startSecond, completed));
         }
 
         return defer;
     }
 
-    internal IReadOnlyCollection<(string Id, long Start)> EarlyReports => _earlyReports;
+    internal IReadOnlyCollection<(string Id, long Start, bool Completed)> EarlyReports => _earlyReports;
 
     internal QueueDispatchAttempt? ConfirmImportOwner(AbortHistoryProtection current)
     {
         return HasEarlyReports && current._redispatch is { } owner && owner.Id == _redispatch?.Id &&
-            string.IsNullOrWhiteSpace(current._linkedId) && string.IsNullOrWhiteSpace(owner.BackendJobId)
+            string.IsNullOrWhiteSpace(current._linkedId)
             ? owner : null;
     }
 
@@ -176,7 +176,7 @@ public sealed class AbortHistoryProtection
         _pendingOwner == staged.Id ||
         DeferHistory(
             staged.ExternalJobId!, staged.Name, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch),
-            !staged.Status.OccupiesPrinter()) ||
+            staged.Status) ||
         (_redispatch?.PrintJobId == staged.Id && (deleted ||
             !CanLink(staged.Id, staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch), staged.Status))) ||
         (!deleted && Protects(staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch)));
