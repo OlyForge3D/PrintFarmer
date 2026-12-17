@@ -96,8 +96,11 @@ commands use them. `COMPOSE_FILE` is read from the environment or the
 installation's `.env` and split by `COMPOSE_PATH_SEPARATOR` (default `:`).
 Both `KEY=value` and `KEY: value` are accepted for literal selectors. To use
 default discovery, **unset** `COMPOSE_FILE` rather than setting it to an empty
-value. A directory at `.env` or `docker-compose.yml` stops the installer before
-it replaces files.
+value. Put a UTF-8 BOM only at the beginning of `.env` if your Compose
+version supports it. A directory at `.env` or `docker-compose.yml` stops the
+installer before it replaces files. Install and reinstall also check
+`printfarmer.sh` and, on ARM, `appsettings.Platform.json`. Upgrade does not
+rewrite those two files.
 Use the installation's `.env` for these commands. Unset `COMPOSE_ENV_FILES`
 and do not enable `COMPOSE_DISABLE_ENV_FILE`: the installer and checked helper
 commands refuse alternate environment sources rather than validate a different
@@ -140,8 +143,10 @@ or the combined configuration is invalid, correct the selection or override
 and rerun the installer. A successful dry run still writes the generated files.
 Repeated entries for the managed base use the proposed file at each position.
 Use direct overrides: references inside another file (such as `extends.file`)
-still read files on disk. The installer replaces the two files individually,
-not as one transaction. Reinstall replaces a symlink at `docker-compose.yml`
+still read files on disk. Do not edit or replace paths during installation:
+the installer rechecks destinations after validation, but does not lock them
+and replaces files individually, not as one transaction.
+Reinstall replaces a symlink at `docker-compose.yml`
 with a regular file; both generated files are owner-only.
 
 `./printfarmer.sh restart` keeps the existing containers, so it checks the image
@@ -246,12 +251,15 @@ Consumers use the checked image, not a tag that could move afterwards:
 - `--prepare-offline` requires a fresh archive for every configured base
   (upgraded or standard), the BuildKit frontend and the attested OrcaSlicer
   binaries. The separate AppImage download is optional. If preparation fails,
-  refresh missing images and retry before transferring anything.
+  partial TARs and a manifest can remain; neither proves completion. Refresh
+  missing images and retry before transferring anything. For a rejected
+  upgraded base, remove and rebuild it or pull its standard fallback first.
 - `--save-images` can save a **partial cache**, not a complete deployment.
   Check `manifest.txt` for the images actually saved. An empty export fails.
-  An export removes this platform's skipped or failed archives, including
-  unused standard fallbacks, because loading scans TARs rather than the
-  manifest. If a stale archive cannot be removed the export fails.
+  An export removes skipped or failed archives for the current tags and
+  platform, including unused standard fallbacks. If removal fails, so does
+  the export. Use a fresh directory when changing tags or platforms: the
+  loader scans TARs, not the manifest, and older archives can still be loaded.
 - `--load-images` and automatic loading skip any archive that fails inspection,
   regardless of filename. This includes bundles containing a rejected base and
   compression formats the host Python cannot read. Use uncompressed `docker save`

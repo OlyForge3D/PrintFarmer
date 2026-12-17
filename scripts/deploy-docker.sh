@@ -225,15 +225,6 @@ upgraded_source_tag() {
     printf '%s' "$tag"
 }
 
-declare -a DOCKER_IMAGES_CONFIG=(
-    "mcr.microsoft.com/dotnet/sdk:${SDK_TAG%-upgraded}|Dockerfile.base-sdk|mcr.microsoft.com/dotnet/sdk:${SDK_TAG%-upgraded}-upgraded"
-    "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
-    "ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")|Dockerfile.base-ubuntu|ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")-upgraded"
-    "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")|Dockerfile.base-node|node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")-upgraded"
-    "postgres:16-alpine|Dockerfile.base-postgres|postgres:16-alpine-upgraded"
-    "nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")|Dockerfile.base-nginx|nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")-upgraded"
-)
-
 # BuildKit Dockerfile frontend parser (required for # syntax=docker/dockerfile:1)
 # This image doesn't need upgrading
 DOCKER_BUILDKIT_IMAGE="docker/dockerfile:1"
@@ -243,13 +234,22 @@ DOCKER_LOCAL_IMAGES=(
     "orcaslicer-binaries:${ORCASLICER_VERSION}"
 )
 
-# Derived arrays from DOCKER_IMAGES_CONFIG (for backward compatibility with existing code)
-# These are automatically populated from DOCKER_IMAGES_CONFIG
+DOCKER_IMAGES_CONFIG=()
 DOCKER_BASE_IMAGES=()
 DOCKER_UPGRADED_IMAGES=()
 
 # Initialize derived arrays from consolidated config
 _init_image_arrays() {
+    # Only the offline inventory needs the upstream SDK tag; keep Compose's selection.
+    local SDK_TAG="${SDK_TAG%-upgraded}"
+    DOCKER_IMAGES_CONFIG=(
+        "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}|Dockerfile.base-sdk|mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
+        "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
+        "ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")|Dockerfile.base-ubuntu|ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")-upgraded"
+        "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")|Dockerfile.base-node|node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")-upgraded"
+        "postgres:16-alpine|Dockerfile.base-postgres|postgres:16-alpine-upgraded"
+        "nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")|Dockerfile.base-nginx|nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")-upgraded"
+    )
     DOCKER_BASE_IMAGES=()
     DOCKER_UPGRADED_IMAGES=()
 

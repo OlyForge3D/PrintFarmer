@@ -15,6 +15,7 @@ echo ""
 # Change to repo root
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/docker/container-versions.conf
+SDK_TAG="${SDK_TAG%-upgraded}"
 
 # Array of images: (name:tag | dockerfile_path)
 declare -a IMAGES=(

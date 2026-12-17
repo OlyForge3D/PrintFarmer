@@ -659,6 +659,11 @@ installer_dotenv_value() {
 # COMPOSE_PATH_SEPARATOR (default :) in the environment, else the project .env.
 installer_compose_setting() {
     local alternate disabled
+    # Generating a new .env would otherwise hide a misplaced BOM from Compose.
+    if [[ -f .env ]] && ! LC_ALL=C awk 'NR > 1 && /^\357\273\277/ { exit 1 }' .env; then
+        printf 'Cannot read .env as a Compose file. A UTF-8 BOM is allowed only at the start.\n' >&2
+        return 1
+    fi
     alternate=$(installer_dotenv_value COMPOSE_ENV_FILES) || alternate=''
     disabled=$(installer_dotenv_value COMPOSE_DISABLE_ENV_FILE) || disabled=''
     if [[ -n "${COMPOSE_ENV_FILES:-$alternate}" ]]; then
@@ -766,20 +771,30 @@ installer_service_images() {
     '
 }
 
+# Staging hides existing destinations, and mv to a directory would succeed inside it.
+require_installer_outputs() {
+    local target
+    local targets=(.env docker-compose.yml)
+    if [[ "$DO_UPGRADE" != true ]]; then
+        targets+=(printfarmer.sh)
+        if [[ "$IS_ARM" == true ]]; then targets+=(appsettings.Platform.json); fi
+    fi
+    for target in "${targets[@]}"; do
+        if [[ -e "$target" && ! -f "$target" ]]; then
+            printf '%s must be a regular file in the installation directory.\n' "$target" >&2
+            return 1
+        fi
+    done
+}
+
 # install.sh generates and migrates docker-compose.yml in this directory, so
 # it must be the first Compose file the installation selects; overrides may
 # follow it. Checked by name rather than file identity, because the upgrade
 # migrations replace the file, and without Compose so it can run before
 # install.sh writes anything.
 require_installer_base() {
-    local files separator base target
-    # Staging hides these entries, and mv to a directory would succeed inside it.
-    for target in .env docker-compose.yml; do
-        if [[ -e "$target" && ! -f "$target" ]]; then
-            printf '%s must be a regular file in the installation directory.\n' "$target" >&2
-            return 1
-        fi
-    done
+    local files separator base
+    require_installer_outputs || return 1
     installer_compose_setting || return 1
     if [[ -n "$files" ]]; then
         base=${files%%"$separator"*}
@@ -1935,6 +1950,7 @@ if ! (
 ); then
     die "Cannot validate the generated Compose project. Check the selected overrides. No files were replaced."
 fi
+(cd "$INSTALL_DIR" && require_installer_outputs) || die "Installation outputs changed. No files were replaced."
 mv "$ENV_TEMP_FILE" "$INSTALL_DIR/.env"
 mv "$COMPOSE_TEMP_FILE" "$INSTALL_DIR/docker-compose.yml"
 [[ -f "$INSTALL_DIR/.env" && -f "$INSTALL_DIR/docker-compose.yml" ]] ||

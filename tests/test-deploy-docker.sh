@@ -1924,9 +1924,12 @@ image_id() {
 # .env (split by COMPOSE_PATH_SEPARATOR; Compose 2.7+ expands .env references from
 # the environment), else the first default file and override. Sets selected.
 dotenv_value() {
-    local line key value result='' found=1
+    local line key value result='' found=1 bom=$'\357\273\277'
     [[ -f .env ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line#"$bom"}
+        bom=''
+        line=${line%$'\r'}
         line=${line#export }
         [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[:=][[:space:]]*(.*)$ ]] || continue
         key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
@@ -2063,6 +2066,7 @@ case "${1:-}" in
             if [[ -n "${FAIL_DEFAULT_CONFIG:-}" && "$#" == 2 ]]; then exit 1; fi
             if [[ "${2:-}" == --env-file ]]; then
                 [[ -f "$3" && -f "$5" ]] || exit 1
+                if [[ "${LATE_COMPOSE_DIR:-}" == 1 ]]; then mkdir docker-compose.yml; fi
                 grep -q '^WebAuthn__Origin=' "$3" || exit 1
                 grep -q '^# PrintFarmer .*generated' "$5" || exit 1
                 # Service env_file paths resolve against the first file's project
@@ -2852,6 +2856,11 @@ test_installer_compose_file_selection() {
     cp "$work/.env" "$work/.env.generated"
     printf 'services:\n  extra-worker:\n    image: example/extra-worker:1\n' > "$work/extra.yml"
     printf 'services:\n  camera-bridge:\n    image: example/camera-relay:1\n' > "$work/bridge.yml"
+    printf '\357\273\277COMPOSE_FILE: docker-compose.yml:extra.yml\r\n' > "$work/.env"
+    : > "$log"
+    capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$work/printfarmer.sh' restart"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_equals "compose -f docker-compose.yml -f extra.yml restart printfarmer extra-worker" "$(grep ' restart' "$log")" || return 0
     # environment|.env lines|files Compose uses|restarted services
     for scenario in "|COMPOSE_FILE=docker-compose.yml:extra.yml|-f docker-compose.yml -f extra.yml|printfarmer extra-worker" \
                     "|COMPOSE_FILE: docker-compose.yml:extra.yml|-f docker-compose.yml -f extra.yml|printfarmer extra-worker" \
@@ -2967,7 +2976,7 @@ test_installer_compose_file_selection() {
     # from the environment, an existing .env or a preferred default file, or one the
     # regenerated .env could not keep literally.
     for scenario in "COMPOSE_FILE=custom.yml|||" "|COMPOSE_FILE=custom.yml|.env|" "||compose.yaml|" "||compose.yml|" \
-                    "||bom|" \
+                    "||bom|" "||late-bom|UTF-8 BOM" \
                     "|COMPOSE_FILE: custom.yml|.env|" "|COMPOSE_FILE=|.env|COMPOSE_FILE is empty" \
                     "COMPOSE_FILE=|||COMPOSE_FILE is empty" "|COMPOSE_FILE: ''|.env|COMPOSE_FILE is empty" \
                     "|COMPOSE_FILE=docker-compose.yml:\$EXTRA|.env|Cannot keep COMPOSE_FILE=docker-compose.yml:\$EXTRA" \
@@ -2979,6 +2988,7 @@ test_installer_compose_file_selection() {
         cp "$work/custom.yml" "$work-fresh/custom.yml"
         case "$file" in
             bom) printf '\357\273\277COMPOSE_FILE: custom.yml\r\n' > "$work-fresh/.env" ;;
+            late-bom) printf 'KEEP=original\n\357\273\277COMPOSE_FILE: docker-compose.yml\n' > "$work-fresh/.env" ;;
             .env) printf 'JWT_SECRET=keep\n%s\n' "$dotenv" > "$work-fresh/.env" ;;
             ?*) cp "$work/custom.yml" "$work-fresh/$file" ;;
         esac
@@ -2994,20 +3004,32 @@ test_installer_compose_file_selection() {
             assert_not_contains "$calls" " up " "$scenario" || return 0
         done
     done
-    for file in .env docker-compose.yml; do
+    mkdir -p "$bin/arm"
+    printf '%s\n' '#!/bin/sh' 'if [ "$1" = -m ]; then echo aarch64; else exec /usr/bin/uname "$@"; fi' > "$bin/arm/uname"
+    chmod +x "$bin/arm/uname"
+    for file in .env docker-compose.yml printfarmer.sh appsettings.Platform.json; do
         rm -rf "$work-fresh"
         mkdir -p "$work-fresh/$file"
         printf 'keep\n' > "$work-fresh/$file/sentinel"
         before=$(installer_tree "$work-fresh")
         for mode in "" --dry-run; do
             : > "$log"
-            capture_output "PATH='$bin:$PATH' RUNTIME_LOG='$log' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' $mode"
+            capture_output "PATH='$bin/arm:$bin:$PATH' RUNTIME_LOG='$log' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' $mode"
             assert_not_equals "0" "$(get_output_exit_code)" "Accepted directory $file $mode" || return 0
             assert_contains "$(get_output)" "$file must be a regular file" || return 0
             assert_equals "$before" "$(installer_tree "$work-fresh")" "Modified tree for $file $mode" || return 0
             assert_not_contains "$(cat "$log")" " pull" || return 0
         done
     done
+    # A path can change while Compose validates the staged project.
+    rm -rf "$work-fresh"
+    mkdir -p "$work-fresh"
+    printf 'KEEP=original\n' > "$work-fresh/.env"
+    capture_output "PATH='$bin:$PATH' LATE_COMPOSE_DIR=1 '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18922 --dir '$work-fresh' --dry-run"
+    assert_not_equals "0" "$(get_output_exit_code)" "Accepted a late directory" || return 0
+    assert_contains "$(get_output)" "docker-compose.yml must be a regular file" || return 0
+    assert_equals "KEEP=original" "$(cat "$work-fresh/.env")" "Replaced .env after a late directory appeared" || return 0
+    assert_equals "" "$(installer_tree "$work-fresh/docker-compose.yml")" "Moved candidate inside the directory" || return 0
     # An explicit --env-file during validation would suppress alternative
     # Compose environment sources. Refuse these before generating files.
     for setting in "COMPOSE_ENV_FILES=alternate.env" "COMPOSE_DISABLE_ENV_FILE=1"; do
