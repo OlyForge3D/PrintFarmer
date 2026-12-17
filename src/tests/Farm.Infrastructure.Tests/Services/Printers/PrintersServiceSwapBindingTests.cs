@@ -358,7 +358,7 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
     [Fact]
     public async Task Rebind_SameCentralNumericIdWithNewMetadata_RefreshesBindingAndDoesNotDuplicateAudit()
     {
-        Guid printerId = SeedPrinterWithExistingToolhead(7, "PLA", PrinterBackend.PrusaLink);
+        Guid printerId = SeedPrinterWithExistingToolhead(6, "PLA", PrinterBackend.PrusaLink);
         using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = "http://replacement.local" };
         Mock<ISpoolmanService> spoolman = Spoolman(7, "PETG");
         spoolman.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://replacement.local"));
@@ -367,11 +367,13 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         var audit = new FilamentSwapOverrideContext("operator-id", "Operator", "Use PETG", "PLA", "PETG", []);
 
         Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
+        spoolman.Setup(s => s.GetSpoolByIdAsync(7, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(7, "spool-7", "PETG", 500, "#123456", true));
         Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
 
         await using AppDbContext verify = NewDb();
         Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId);
-        Assert.Equal((7, "PETG", "#ABCDEF"), (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
+        Assert.Equal((7, "PETG", "#123456"), (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
         Assert.Single(await verify.Set<FilamentSwapOverride>().ToListAsync());
     }
 

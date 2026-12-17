@@ -5146,12 +5146,15 @@ public class PrintersService(
 
             // Spool binding is operational state; topology changes (staged gates) still bump
             // ConfigurationRevision via AppDbContext, but a bind must not fence bed-clear acks.
-            stagedOverride = StageOverrideAudit(
-                overrideAudit,
-                id,
-                toolheadIndex,
-                spoolId,
-                spool?.Material);
+            // A same-ID central bind only refreshes metadata; it is not a new override decision.
+            stagedOverride = alreadyBoundToRequestedSpool
+                ? null
+                : StageOverrideAudit(
+                    overrideAudit,
+                    id,
+                    toolheadIndex,
+                    spoolId,
+                    spool?.Material);
             if (!await SaveSpoolBindingAsync(p, bindingLease, ct).ConfigureAwait(false))
             {
                 return new CommandResult(false, "The printer or Spoolman source changed while assigning the spool");
