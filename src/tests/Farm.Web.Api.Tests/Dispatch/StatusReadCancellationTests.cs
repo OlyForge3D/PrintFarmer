@@ -9,6 +9,8 @@ using System.Text.Json;
 using Farm.Backend.Plugin.Moonraker;
 using Farm.Backend.Plugin.Sdcp;
 using Farm.Infrastructure;
+using Farm.Infrastructure.Contracts.Printers.Moonraker;
+using Farm.Infrastructure.Contracts.Printers.Sdcp;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
@@ -62,8 +64,8 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     [Trait("Category", "DbHeavy")]
     public async Task Reconcile_RepeatedMoonrakerPrinterInfoDeadlines_KeepAcceptedLeaseAndBreakerHealthy()
     {
-        (Printer printer, Guid attemptId, ManualTimeProvider clock) =
-            await SeedAcceptedAdHocAsync(PrinterBackend.Moonraker, "http://moonraker.test");
+        (Printer printer, ManualTimeProvider clock) =
+            await SeedPrinterAsync(PrinterBackend.Moonraker, "http://moonraker.test");
         var reads = new List<string>();
         bool stall = true;
         using var handler = new MoonrakerHandler(async (path, token) =>
@@ -87,8 +89,9 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         var status = new MoonrakerStatusClient(client, breakers, CreateSpoolHelper(),
             NullLogger<MoonrakerStatusClient>.Instance);
 
+        var starts = new StartPrintSpy();
         await AssertSixCancelledScansKeepAcceptedAsync(
-            printer, attemptId, clock, status, breaker, () => Snapshot(reads), ["/printer/info"]);
+            printer, clock, status, starts, breaker, () => Snapshot(reads), ["/printer/info"]);
 
         stall = false;
         Clear(reads);
@@ -96,6 +99,7 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             .WaitAsync(TestWait);
         healthy.IsOnline.Should().BeTrue();
         Snapshot(reads).Should().Contain("/printer/info");
+        starts.Calls.Should().ContainSingle("only the direct start may reach the printer");
         breaker.State.Should().Be(CircuitState.Closed);
         breaker.FailureCount.Should().Be(0);
     }
@@ -129,8 +133,8 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
 
             await SendIdleStatusAsync(socket, aborted);
         });
-        (Printer printer, Guid attemptId, ManualTimeProvider seededClock) =
-            await SeedAcceptedAdHocAsync(PrinterBackend.SDCP, server.BaseUrl);
+        (Printer printer, ManualTimeProvider seededClock) =
+            await SeedPrinterAsync(PrinterBackend.SDCP, server.BaseUrl);
         clock = seededClock;
         using var http = new HttpClient();
         var client = new SdcpClient(http, NullLogger<SdcpClient>.Instance, Timeouts);
@@ -139,8 +143,9 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         var status = new SdcpStatusClient(client, breakers, CreateSpoolHelper(),
             NullLogger<SdcpStatusClient>.Instance);
 
+        var starts = new StartPrintSpy();
         await AssertSixCancelledScansKeepAcceptedAsync(
-            printer, attemptId, clock, status, breaker, () => server.Calls(), ["/websocket"]);
+            printer, clock, status, starts, breaker, () => server.Calls(), ["/websocket"]);
 
         stall = false;
         server.Reset();
@@ -148,6 +153,7 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             .WaitAsync(TestWait);
         healthy.IsOnline.Should().BeTrue();
         healthy.State.Should().Be("idle");
+        starts.Calls.Should().ContainSingle("only the direct start may reach the printer");
         server.Calls().Should().Contain("/websocket");
         breaker.State.Should().Be(CircuitState.Closed);
         breaker.FailureCount.Should().Be(0);
@@ -235,6 +241,62 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             cancelled.Token);
     }
 
+    [Theory]
+    [InlineData(PrinterBackend.Moonraker, false)]
+    [InlineData(PrinterBackend.Moonraker, true)]
+    [InlineData(PrinterBackend.SDCP, false)]
+    [InlineData(PrinterBackend.SDCP, true)]
+    public async Task CallerCancellationOverlappingMarkedTransportTimeout_CountsExactlyOnce(PrinterBackend backend, bool dtoRead)
+    {
+        Printer printer = BuildPrinter(backend, "http://printer.test");
+        using var caller = new CancellationTokenSource();
+        int transportCalls = 0;
+
+        // The transport reports its own marked timeout while the caller has already given up.
+        async Task<PrinterCompositeStatus> TimedOutAsync()
+        {
+            transportCalls++;
+            await caller.CancelAsync();
+            throw new TaskCanceledException("transport timeout", new TimeoutException("transport timeout"));
+        }
+
+        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
+        IPrinterStatusClient status;
+        CircuitBreaker breaker;
+        if (backend == PrinterBackend.Moonraker)
+        {
+            var client = new Mock<IMoonrakerClient>(MockBehavior.Strict);
+            client.Setup(c => c.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
+                .Returns(TimedOutAsync);
+            breaker = breakers.GetCircuitBreaker($"moonraker-{printer.Id}");
+            status = new MoonrakerStatusClient(client.Object, breakers, CreateSpoolHelper(), NullLogger<MoonrakerStatusClient>.Instance);
+        }
+        else
+        {
+            var client = new Mock<ISdcpClient>(MockBehavior.Strict);
+            client.Setup(c => c.GetCompositeStatusAsync(printer.BackendUrl, It.IsAny<CancellationToken>()))
+                .Returns(TimedOutAsync);
+            breaker = breakers.GetCircuitBreaker($"sdcp-{printer.Id}");
+            status = new SdcpStatusClient(client.Object, breakers, CreateSpoolHelper(), NullLogger<SdcpStatusClient>.Instance);
+        }
+
+        if (dtoRead)
+        {
+            Func<Task> read = async () => await status.GetPrinterDtoAsync(printer, caller.Token);
+            (await read.Should().ThrowExactlyAsync<TaskCanceledException>())
+                .WithInnerExceptionExactly<TimeoutException>();
+        }
+        else
+        {
+            (await status.GetPrinterStatusAsync(printer, caller.Token)).IsOnline.Should().BeFalse();
+        }
+
+        caller.IsCancellationRequested.Should().BeTrue();
+        transportCalls.Should().Be(1);
+        breaker.FailureCount.Should().Be(1, "a marked transport timeout is a printer fault even when the caller also cancelled");
+        breaker.State.Should().Be(CircuitState.Closed);
+    }
+
     public enum SdcpStall
     {
         Connect,
@@ -282,15 +344,20 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
 
     private async Task AssertSixCancelledScansKeepAcceptedAsync(
         Printer printer,
-        Guid attemptId,
         ManualTimeProvider clock,
         IPrinterStatusClient status,
+        StartPrintSpy starts,
         CircuitBreaker breaker,
         Func<IReadOnlyList<string>> transportCalls,
         string[] expectedCalls)
     {
         await using AppDbContext db = CreateContext();
-        PrintersService service = CreatePrintersService(db, printer, status);
+        PrintersService service = CreatePrintersService(db, printer, status, starts);
+        Guid attemptId = await StartDirectPrinterFileAsync(db, service, printer);
+
+        // The spy observes the production direct path, so a replayed start would be recorded.
+        starts.Calls.Should().Equal($"{printer.BackendUrl}|{AcceptedFile}");
+        transportCalls().Should().BeEmpty();
         int outboxBefore = await db.QueueDispatchOutbox.CountAsync();
 
         // The sixth scan proves five consecutive cancellations did not open the circuit.
@@ -311,11 +378,12 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             attempt.BackendCallPhase.Should().Be(DispatchBackendCallPhase.Accepted);
             attempt.RequiresReconciliation.Should().BeFalse();
             (await verify.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
-            (await verify.QueueDispatchOutbox.CountAsync()).Should().Be(outboxBefore, "no start may be replayed");
+            (await verify.QueueDispatchOutbox.CountAsync()).Should().Be(outboxBefore, "no start may be queued");
+            starts.Calls.Should().ContainSingle("scan {0} must not replay the direct start", scan);
         }
     }
 
-    private async Task<(Printer Printer, Guid AttemptId, ManualTimeProvider Clock)> SeedAcceptedAdHocAsync(
+    private async Task<(Printer Printer, ManualTimeProvider Clock)> SeedPrinterAsync(
         PrinterBackend backend,
         string serverUrl)
     {
@@ -332,6 +400,16 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         db.PrinterDispatchStates.Add(new PrinterDispatchState { PrinterId = printer.Id });
         await db.SaveChangesAsync();
 
+        // The accepted lease becomes eligible for the periodic scan once it is stale.
+        return (printer, new ManualTimeProvider(DateTimeOffset.UtcNow.AddMinutes(11)));
+    }
+
+    /// <summary>
+    /// Mirrors the PrinterFile start endpoint: claim, mark the call started, start through
+    /// <see cref="PrintersService.StartPrintFromFileAsync"/>, then record acceptance.
+    /// </summary>
+    private static async Task<Guid> StartDirectPrinterFileAsync(AppDbContext db, PrintersService service, Printer printer)
+    {
         var claims = new DispatchClaimService(
             db,
             DispatchTestDoubles.OnlineIdleReader(printer.Id),
@@ -340,13 +418,14 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             DispatchTestDoubles.TelemetryFreshnessPolicy(),
             DispatchTestDoubles.ValidByteIntegrityVerifier());
         DispatchClaimResult claim = await claims.AcquireAdHocClaimAsync(
-            new AdHocDispatchClaimRequest(printer.Id, "op", "PrinterFile", AcceptedFile));
+            new AdHocDispatchClaimRequest(printer.Id, "op", "PrinterFile", AcceptedFile, UseDeterministicFileName: false));
         claim.Success.Should().BeTrue(claim.ErrorDetail);
         Guid attemptId = claim.Attempt!.Id;
-        (await claims.RecordBackendAcceptedAsync(attemptId, "accepted")).Should().BeTrue();
-
-        // The accepted lease becomes eligible for the periodic scan once it is stale.
-        return (printer, attemptId, new ManualTimeProvider(DateTimeOffset.UtcNow.AddMinutes(11)));
+        string backendFileName = claim.Attempt.BackendFileName ?? AcceptedFile;
+        (await claims.RecordBackendCallStartedAsync(attemptId)).Should().BeTrue();
+        (await service.StartPrintFromFileAsync(printer.Id, backendFileName, CancellationToken.None)).Should().BeTrue();
+        (await claims.RecordBackendAcceptedAsync(attemptId, backendJobId: null, backendFileIdentity: backendFileName)).Should().BeTrue();
+        return attemptId;
     }
 
     private async Task RunReconciliationAsync(IPrintersService printers, TimeProvider clock)
@@ -380,7 +459,8 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     private static PrintersService CreatePrintersService(
         AppDbContext db,
         Printer printer,
-        IPrinterStatusClient status)
+        IPrinterStatusClient status,
+        ISupportsStartPrint startPrint)
     {
         var printersRepository = new Mock<IPrintersRepository>();
         printersRepository.Setup(repository => repository.FindByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
@@ -391,6 +471,9 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         ISupportsHistory? unsupported = null;
         capabilityFactory.Setup(factory => factory.TryGetHistoryClientTyped((PrinterBackend)printer.Backend, out unsupported))
             .Returns(false);
+        ISupportsStartPrint? start = startPrint;
+        capabilityFactory.Setup(factory => factory.TryGetStartPrintClientTyped((PrinterBackend)printer.Backend, out start))
+            .Returns(true);
         var statusFactory = new Mock<IPrinterStatusClientFactory>();
         statusFactory.Setup(factory => factory.GetStatusClient(printer.Backend)).Returns(status);
 
@@ -497,6 +580,32 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         });
         await socket.SendAsync(Encoding.UTF8.GetBytes(payload), WebSocketMessageType.Text, endOfMessage: true, aborted);
         await DrainUntilClosedAsync(socket, aborted);
+    }
+
+    private sealed class StartPrintSpy : ISupportsStartPrint
+    {
+        private readonly List<string> _calls = [];
+
+        public IReadOnlyList<string> Calls
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return [.. _calls];
+                }
+            }
+        }
+
+        public Task<bool> StartPrintAsync(string baseUrl, string fileName, PrinterCredential? credential = null, CancellationToken ct = default)
+        {
+            lock (_calls)
+            {
+                _calls.Add($"{baseUrl}|{fileName}");
+            }
+
+            return Task.FromResult(true);
+        }
     }
 
     private sealed class MoonrakerHandler(Func<string, CancellationToken, Task> onRequest) : HttpMessageHandler
