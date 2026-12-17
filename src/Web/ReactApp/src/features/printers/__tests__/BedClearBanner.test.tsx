@@ -82,7 +82,7 @@ import {
   acknowledgeBedClearAndStart,
 } from '@/services/api/autoDispatchApi';
 import { toast } from 'sonner';
-import { usePreClearBed } from '@/features/printers/hooks/useAutoDispatch';
+import { useConfirmBedClear, usePreClearBed } from '@/features/printers/hooks/useAutoDispatch';
 
 function createWrapper() {
   const queryClient = new QueryClient({
@@ -493,6 +493,25 @@ describe('BedClearBanner', () => {
       expect(toast.success).not.toHaveBeenCalled();
     }
     expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a newer per-printer status when the shared status is not loaded', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const key = ['auto-dispatch', 'status', 'printer-1'];
+    const newer = { ...baseStatus, enabled: false, state: 'None' as const, dispatchStateETag: 'dispatch-v3' };
+    client.setQueryData(key, baseStatus);
+    let finish!: (result: AutoDispatchReadyResult) => void;
+    vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => useConfirmBedClear(), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    let sent!: ReturnType<typeof result.current.mutateAsync>;
+    act(() => { sent = result.current.mutateAsync(baseStatus); });
+    await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
+    client.setQueryData(key, newer);
+    await act(async () => { finish(readyResultWithJob); await sent; });
+    expect(client.getQueryData(key)).toEqual(newer);
+    await expect(sent).resolves.toMatchObject({ kind: 'standard', superseded: true });
   });
 
   it('does not optimistically update cache when no next job', async () => {

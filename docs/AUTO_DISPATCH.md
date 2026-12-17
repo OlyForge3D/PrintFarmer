@@ -273,8 +273,12 @@ unavailable, and the dashboard card says why.
 
 For standard jobs, printer cards show **Starting...** after dispatch only if
 the printer's list, detail and auto-dispatch records have not changed since
-confirmation. A late response reports the earlier request without resetting
-newer job progress.
+confirmation, and its live reports show no other job, progress or run in
+between. Temperature-only reports and the server's own status for the
+dispatch don't count as changes. Without the shared auto-dispatch status, the
+printer's own auto-dispatch record is protected the same way. A late response
+reports the earlier request, including any confirmed filament override,
+without resetting newer job progress.
 
 If the queue is empty when you confirm, a job added later (including a
 History rerun) waits for **Start**. The card keeps showing **Complete**

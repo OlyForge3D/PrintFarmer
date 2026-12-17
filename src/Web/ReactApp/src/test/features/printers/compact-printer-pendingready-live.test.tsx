@@ -8,13 +8,14 @@ import { CompactPrinterCard } from '@/features/printers/components/CompactPrinte
 import { __resetAutoDispatchGlobalStatusSingleFlightForTests } from '@/features/printers/hooks/useAutoDispatch';
 import { dispatchReconciliationQueryKey } from '@/features/queue/hooks/useDispatchReconciliation';
 import { apiClient } from '@/services/api';
+import { recordPrinterJobFrame } from '@/services/printerJobSnapshots';
 import {
   acknowledgeBedClearAndStart, confirmAutoDispatchReady, getAutoDispatchStatus, getPrinterDispatchStatus, markPrinterBedClear,
   setAutoDispatchEnabled,
 } from '@/services/api/autoDispatchApi';
 import type {
   AutoDispatchDetailedStatus, AutoDispatchGlobalStatus, AutoDispatchReadyResult, AutoDispatchStatus,
-  DispatchReconciliationSnapshot, Printer,
+  DispatchReconciliationSnapshot, Printer, PrinterStatusUpdate,
 } from '@/types/api';
 import { toast } from 'sonner';
 
@@ -26,10 +27,11 @@ const mocks = vi.hoisted(() => ({
     mocks.listeners.add(cb);
     return () => mocks.listeners.delete(cb);
   }),
+  lastStatus: vi.fn<(printerId: string) => PrinterStatusUpdate | undefined>(),
 }));
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: mocks.hasPermission }) }));
 vi.mock('@/services/printer-signalr', () => ({ printerSignalRService: {
-  connect: mocks.connect, onAutoDispatchStateChanged: mocks.subscribe,
+  connect: mocks.connect, onAutoDispatchStateChanged: mocks.subscribe, getLastStatus: mocks.lastStatus,
 } }));
 vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({ useFailureDetectionAlert: () => ({ recentEvents: [] }) }));
 vi.mock('@/features/printers/hooks/usePrinterFailureDetectionStatus', () => ({ usePrinterFailureDetectionStatus: () => ({}) }));
@@ -95,6 +97,7 @@ beforeEach(() => {
   // A refresh a test leaves unanswered must not satisfy the next test's first read.
   __resetAutoDispatchGlobalStatusSingleFlightForTests();
   mocks.hasPermission.mockReturnValue(true);
+  mocks.lastStatus.mockReturnValue(undefined);
   bulk();
 });
 
@@ -309,12 +312,62 @@ describe('compact dispatch safety', () => {
     if (changed) {
       expect(client.getQueryData(['printers', p.id])).toEqual(current);
       expect(client.getQueryData(['printers'])).toEqual([refreshed]);
-      expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('Test Printer has a newer status.'));
+      expect(toast.info).toHaveBeenCalledWith(
+        'Dispatch was requested for "gear.gcode" (filament override confirmed). Test Printer has a newer status.');
       expect(toast.success).not.toHaveBeenCalled();
       return;
     }
     await waitFor(() => expect(client.getQueryData(['printers', p.id])).toMatchObject({ state: 'Starting...', jobName: 'gear.gcode' }));
     expect(client.getQueryData(['printers'])).toEqual([expect.objectContaining({ id: p.id, state: 'Starting...' })]);
+  });
+
+  // The server pushes the answer's own status before replying, and live reports replace each other
+  // with every temperature reading. Neither is newer than the request; another job, revision or run is,
+  // even one sharing the answer's revision tags or a run that has already returned to idle.
+  it.each(['own push', 'temperature', 'live job', 'live run ended', 'other job push', 'later push'] as const)('judges a held reply against same-printer updates: %s', async change => {
+    const reviewed = status();
+    const nextJob = { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' as const };
+    const answered = status({ state: 'Printing', queueDepth: 1, dispatchStateETag: 'dispatch-2', currentJobName: 'gear.gcode' });
+    const otherJob = { ...answered, nextJobId: 'job-2', nextJobName: 'other.gcode', queueDepth: 2 };
+    const later = { ...answered, enabled: false, dispatchStateETag: 'dispatch-3' };
+    const idle: PrinterStatusUpdate = { id: p.id, isOnline: true, state: 'Idle', hotendTemp: 24 };
+    const report = (next: PrinterStatusUpdate) => {
+      recordPrinterJobFrame(next, mocks.lastStatus(p.id));
+      mocks.lastStatus.mockReturnValue(next);
+    };
+    bulk(reviewed);
+    report(idle);
+    let finish!: (result: AutoDispatchReadyResult) => void;
+    vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { client } = renderCard();
+    client.setQueryData(['printers'], [p]);
+    client.setQueryData(['printers', p.id], p);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
+    if (change === 'own push' || change === 'later push') { bulk(answered); emit(answered); }
+    if (change === 'later push') { bulk(later); emit(later); }
+    if (change === 'other job push') { bulk(otherJob); emit(otherJob); }
+    if (change === 'temperature') report({ ...idle, hotendTemp: 60 });
+    if (change === 'live job') report({ ...idle, state: 'Printing', jobName: 'newer.gcode', progress: 43 });
+    if (change === 'live run ended') {
+      report({ ...idle, state: 'Printing', jobName: 'newer.gcode', progress: 43 });
+      report({ ...idle });
+    }
+    await act(async () => finish({ status: answered, nextJob, dispatchInitiated: true }));
+    if (change === 'own push' || change === 'temperature') {
+      expect(toast.success).toHaveBeenCalledWith('Dispatching "gear.gcode" to Test Printer');
+      expect(client.getQueryData(['printers', p.id])).toMatchObject({ state: 'Starting...', jobName: 'gear.gcode', progress: 0 });
+      expect(client.getQueryData(['printers'])).toEqual([expect.objectContaining({ state: 'Starting...', progress: 0 })]);
+    } else {
+      expect(toast.info).toHaveBeenCalledWith('Dispatch was requested for "gear.gcode". Test Printer has a newer status.');
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(client.getQueryData(['printers', p.id])).toEqual(p);
+      expect(client.getQueryData(['printers'])).toEqual([p]);
+    }
+    const shared = () => client.getQueryData<AutoDispatchGlobalStatus>(['auto-dispatch', 'global-status'])?.printers[0];
+    if (change === 'later push') expect(shared()).toMatchObject({ enabled: false, dispatchStateETag: 'dispatch-3' });
+    if (change === 'other job push') expect(shared()).toMatchObject({ nextJobId: 'job-2', queueDepth: 2 });
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
   });
 
   it('retires a filament challenge when confirm permission is lost and does not reopen it on regrant', async () => {

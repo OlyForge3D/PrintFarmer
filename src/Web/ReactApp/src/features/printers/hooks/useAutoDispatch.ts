@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { QueryClient, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, replaceEqualDeep, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { stableBedClearIdempotencyKey } from '@/features/printers/utils/bedClearIdempotencyKey';
 import {
@@ -163,6 +163,14 @@ function syncAutoDispatchCaches(queryClient: QueryClient, nextStatus: AutoDispat
 function cachedRow(queryClient: QueryClient, printerId: string) {
   return queryClient.getQueryData<AutoDispatchGlobalStatus>(KEYS.globalStatus)?.printers
     .find(status => status.printerId === printerId);
+}
+
+/**
+ * The server pushes a dispatch's own status before replying. A row already showing exactly that answer
+ * is not newer; revision tags alone can't tell, because another job or queue can share them.
+ */
+function carriesAnswer(row: AutoDispatchStatus | undefined, answer: AutoDispatchStatus) {
+  return !!row && replaceEqualDeep(row, mergeStatusSnapshot(row, answer)) === row;
 }
 
 function requireStatusEtag(
@@ -720,7 +728,10 @@ export function useConfirmBedClear(
         'Dispatch-state ETag'
       );
       if (status.nextJobKind !== 'FilamentCalibration') {
-        const sent = cachedRow(qc, status.printerId);
+        // Without the shared status, the printer's own record is the newest status to protect.
+        const row = () => cachedRow(qc, status.printerId) ??
+          qc.getQueryData<AutoDispatchStatus>(KEYS.status(status.printerId));
+        const sent = row();
         const showStarting = prepareFeedback?.();
         const result = await wait(() => confirmFilamentOverride
           ? confirmAutoDispatchReady(
@@ -732,7 +743,8 @@ export function useConfirmBedClear(
             )
           : confirmAutoDispatchReady(status.printerId, dispatchStateETag));
         // Apply the answer only over the status it answers, before the post-request refresh.
-        let superseded = cachedRow(qc, status.printerId) !== sent;
+        const current = row();
+        let superseded = current !== sent && !carriesAnswer(current, result.status);
         if (!superseded) {
           syncAutoDispatchCaches(qc, result.status);
           if (showStarting && result.dispatchInitiated === true && result.nextJob &&
@@ -931,7 +943,8 @@ export function useAutoDispatchReadyFlow(
     }
 
     if (superseded) {
-      toast.info(`Dispatch was requested for "${result.nextJob.name}". ${printerName} has a newer status.`);
+      const override = result.filamentOverrideApplied ? ' (filament override confirmed)' : '';
+      toast.info(`Dispatch was requested for "${result.nextJob.name}"${override}. ${printerName} has a newer status.`);
       return;
     }
     toast.success(

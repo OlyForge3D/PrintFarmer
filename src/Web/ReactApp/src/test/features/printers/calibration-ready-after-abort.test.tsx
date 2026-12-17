@@ -23,7 +23,7 @@ vi.mock('@/services/api/autoDispatchApi', () => ({
   getPrinterDispatchStatus: vi.fn(), markPrinterBedClear: vi.fn(),
 }));
 vi.mock('@/services/printer-signalr', () => ({
-  printerSignalRService: { connect: vi.fn(), onAutoDispatchStateChanged: () => () => {} },
+  printerSignalRService: { connect: vi.fn(), onAutoDispatchStateChanged: () => () => {}, getLastStatus: () => undefined },
 }));
 vi.mock('@/features/printers/hooks/usePrinterMenuActions', () => ({ usePrinterMenuActions: () => ({ items: [] }) }));
 vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({ useFailureDetectionAlert: () => ({ recentEvents: [] }) }));
