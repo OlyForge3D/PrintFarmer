@@ -905,7 +905,7 @@ finish the same intent later. The web client stores unresolved confirmations in
 IndexedDB so a reload or another tab can resend the same intent, and refuses to send
 if that storage is unavailable. Once settled, the stored intent keeps the time its
 answer arrived: a confirmation that began before then overlapped the earlier request
-and reuses its intent (up to one minute, so a clock moved backwards cannot block new reruns), while a later one creates a new intent. History's compact receipts are
+and reuses its intent however long it waited, while a later one creates a new intent. A settled time later than the current clock (the clock moved backwards) never blocks a new rerun. History's compact receipts are
 retained independently of the seven-day generic response cache.
 These values bind the selection to the job, not to its editable notes or harvest
 state. They are not credentials or a client-supplied checksum. The printer
@@ -922,7 +922,9 @@ sequence. Like accepted printer controls, History acquires the sequence before
 accessing printer dispatch state. The copy, receipt, event and any dispatch
 revision advance commit together under read-committed isolation. Serializable range
 locks from the queue-position scan would deadlock with an accepted control on SQL
-Server; the receipt's unique key, not isolation, gives each intent one outcome. The library and database are not one atomic store.
+Server; the receipt's unique key, not isolation, gives each intent one outcome. After
+taking the sequence, History locks the source job and printer rows until commit and
+rechecks the selection, so an edit committed after the earlier check returns `412`. The library and database are not one atomic store.
 Dispatch still checks the pinned digest and byte count to catch later replacements.
 Success returns `200` with the queued copy.
 An unverifiable file or a missing, unassigned or out-of-service printer returns

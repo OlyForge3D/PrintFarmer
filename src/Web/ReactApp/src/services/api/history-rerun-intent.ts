@@ -49,12 +49,12 @@ const indexedDbStore: PendingRerunStore = async (key, update) => {
 const isAuthoritative = (status: number | undefined) => status === 400 || status === 412;
 
 /**
- * A confirmation overlapped a settled request when it began no later than the answer arrived.
- * The bound keeps a wall clock that moved backwards from blocking new reruns indefinitely.
+ * A confirmation overlapped a settled request when the answer arrived after it began and before
+ * it read storage, however long it waited. An answer stamped later than that read can only come
+ * from a wall clock that has since moved backwards, so it must not block a new rerun.
  */
-const overlapWindowMs = 60_000;
-const overlapped = (settledAt: number, startedAt: number) =>
-  settledAt >= startedAt && settledAt - startedAt <= overlapWindowMs;
+const overlapped = (settledAt: number, startedAt: number, readAt: number) =>
+  settledAt >= startedAt && settledAt <= readAt;
 
 export function createHistoryRerunSubmitter(store: PendingRerunStore) {
   /** Reuse the outstanding confirmation across reloads and tabs, including its original selection. */
@@ -73,7 +73,7 @@ export function createHistoryRerunSubmitter(store: PendingRerunStore) {
       pending = await store(key, current => {
         // A confirmation that began before another tab's answer settled overlapped that request,
         // so it reuses the intent and the server replays the same copy. Later ones are new reruns.
-        if (current && (current.settledAt === undefined || overlapped(current.settledAt, startedAt))) {
+        if (current && (current.settledAt === undefined || overlapped(current.settledAt, startedAt, Date.now()))) {
           const request: StoredRerunIntent = { ...current };
           delete request.settledAt;
           return { result: request };

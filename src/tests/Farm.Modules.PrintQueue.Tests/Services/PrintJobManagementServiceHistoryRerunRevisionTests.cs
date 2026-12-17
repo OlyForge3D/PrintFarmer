@@ -1223,6 +1223,46 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     }
 
     [Theory]
+    [InlineData("printer")]
+    [InlineData("job")]
+    public async Task RerunFromHistory_SelectionChangedAfterRecheck_RejectsAtCommitLockAsync(string change)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        PrintJob original = await SeedJobAsync(db);
+        Guid printerId = original.AssignedPrinterId!.Value;
+        db.PrinterDispatchStates.Add(new PrinterDispatchState { PrinterId = printerId, QueueRevision = 12 });
+        await db.SaveChangesAsync();
+        long sequence = await db.OutboxSequenceStates.Select(state => state.NextSequence).SingleAsync();
+        var allocator = new DbOutboxSequenceAllocator();
+        var outbox = new Mock<IDbOutboxSequenceAllocator>(MockBehavior.Strict);
+        outbox.Setup(value => value.AllocateAsync(db, It.IsAny<CancellationToken>()))
+            .Returns(async (AppDbContext context, CancellationToken ct) =>
+            {
+                long allocated = await allocator.AllocateAsync(context, ct);
+                // Another writer commits after the in-transaction recheck, before the commit lock.
+                _ = change == "printer"
+                    ? await context.Printers.Where(printer => printer.Id == printerId)
+                        .ExecuteUpdateAsync(printer => printer.SetProperty(row => row.ServerUrl, "http://moved.invalid"), ct)
+                    : await context.PrintJobs.Where(job => job.Id == original.Id)
+                        .ExecuteUpdateAsync(job => job.SetProperty(row => row.Status, PrintJobStatus.Queued), ct);
+                return allocated;
+            });
+        PrintJobManagementService service = CreateService(db, outbox: outbox.Object);
+        HistoryRerunIdentity reviewed = await ReviewAsync(service);
+
+        await Assert.ThrowsAsync<QueueRevisionConflictException>(
+            () => service.RerunFromHistoryAsync(original.Id, Operator, reviewed));
+
+        await using AppDbContext persisted = await CreateContextAsync(connection);
+        Assert.Equal(original.Id, (await persisted.PrintJobs.SingleAsync()).Id);
+        Assert.Empty(await persisted.QueueDispatchOutbox.ToListAsync());
+        Assert.Equal(sequence, await persisted.OutboxSequenceStates.Select(state => state.NextSequence).SingleAsync());
+        Assert.Equal(12, (await persisted.PrinterDispatchStates.SingleAsync()).QueueRevision);
+        Assert.Equal(412, (await persisted.IdempotencyRecords.SingleAsync()).ResponseStatusCode);
+    }
+
+    [Theory]
     [InlineData("40001", true)]
     [InlineData("40P01", false)]
     [InlineData("23503", true)]

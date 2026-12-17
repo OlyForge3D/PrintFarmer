@@ -3075,7 +3075,18 @@ public class PrintJobManagementService(
 
                 // Allocate after hashing, but before accessing dispatch state, to match accepted controls.
                 await AddRerunOutboxEventAsync(copy, cancellationToken);
-                await AdvanceQueueRevisionAsync(current.AssignedPrinterId!.Value, "job rerun", cancellationToken);
+
+                // Read committed does not hold the reviewed rows. After the shared sequence, in the
+                // same order as accepted controls, lock the source job and printer until commit and
+                // recheck them so an edit committed since the earlier read cannot be queued.
+                Guid printerId = current.AssignedPrinterId!.Value;
+                await db.PrintJobs.Where(job => job.Id == jobId)
+                    .ExecuteUpdateAsync(job => job.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
+                await db.Printers.Where(printer => printer.Id == printerId)
+                    .ExecuteUpdateAsync(printer => printer.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
+                _ = await ReadReviewedSourceAsync();
+
+                await AdvanceQueueRevisionAsync(printerId, "job rerun", cancellationToken);
                 await db.SaveChangesAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
             }

@@ -24,18 +24,7 @@ public sealed class HistoryRerunLockOrderProviderTests
         IsolationLevel rerunIsolation,
         bool expectDeadlock)
     {
-        string? configured = Environment.GetEnvironmentVariable(SqlServerConnectionVariable);
-        Assert.False(
-            string.IsNullOrWhiteSpace(configured),
-            $"SQL Server lock-order verification did not run: set {SqlServerConnectionVariable}.");
-        string connection = new SqlConnectionStringBuilder(configured)
-        {
-            InitialCatalog = $"pfarm_rerun_locks_{Guid.NewGuid():N}",
-        }.ConnectionString;
-        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseSqlServer(connection, provider => provider.MigrationsAssembly("Farm.Migrations.SqlServer"))
-            .Options;
-
+        DbContextOptions<AppDbContext> options = CreateIsolatedOptions();
         await using var setup = new AppDbContext(options);
         try
         {
@@ -104,5 +93,57 @@ public sealed class HistoryRerunLockOrderProviderTests
         {
             _ = await setup.Database.EnsureDeletedAsync();
         }
+    }
+
+    [Fact]
+    [Trait("Category", "Docker")]
+    public async Task HistoryRerunCommitGuard_OnSqlServer_HoldsReviewedJobUntilCommit()
+    {
+        DbContextOptions<AppDbContext> options = CreateIsolatedOptions();
+        await using var setup = new AppDbContext(options);
+        try
+        {
+            await setup.Database.MigrateAsync();
+            Guid sourceJobId = Guid.NewGuid();
+            setup.PrintJobs.Add(new PrintJob { Id = sourceJobId, Name = "History job", Status = PrintJobStatus.Completed });
+            _ = await setup.SaveChangesAsync();
+
+            await using var rerun = new AppDbContext(options);
+            await using var editor = new AppDbContext(options);
+            await using var rerunTransaction = await rerun.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            _ = await new DbOutboxSequenceAllocator().AllocateAsync(rerun);
+            _ = await rerun.PrintJobs.Where(job => job.Id == sourceJobId)
+                .ExecuteUpdateAsync(job => job.SetProperty(row => row.Revision, row => row.Revision));
+
+            // An edit that arrives after the guard waits, so the rerun's final recheck stays valid.
+            Task<int> edit = editor.PrintJobs.Where(job => job.Id == sourceJobId)
+                .ExecuteUpdateAsync(job => job.SetProperty(row => row.Status, PrintJobStatus.Queued));
+            Assert.NotSame(edit, await Task.WhenAny(edit, Task.Delay(TimeSpan.FromSeconds(2))));
+            Assert.Equal(
+                PrintJobStatus.Completed,
+                await rerun.PrintJobs.Where(job => job.Id == sourceJobId).Select(job => job.Status).SingleAsync());
+            await rerunTransaction.CommitAsync();
+
+            Assert.Equal(1, await edit.WaitAsync(TimeSpan.FromSeconds(30)));
+        }
+        finally
+        {
+            _ = await setup.Database.EnsureDeletedAsync();
+        }
+    }
+
+    private static DbContextOptions<AppDbContext> CreateIsolatedOptions()
+    {
+        string? configured = Environment.GetEnvironmentVariable(SqlServerConnectionVariable);
+        Assert.False(
+            string.IsNullOrWhiteSpace(configured),
+            $"SQL Server lock-order verification did not run: set {SqlServerConnectionVariable}.");
+        string connection = new SqlConnectionStringBuilder(configured)
+        {
+            InitialCatalog = $"pfarm_rerun_locks_{Guid.NewGuid():N}",
+        }.ConnectionString;
+        return new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlServer(connection, provider => provider.MigrationsAssembly("Farm.Migrations.SqlServer"))
+            .Options;
     }
 }

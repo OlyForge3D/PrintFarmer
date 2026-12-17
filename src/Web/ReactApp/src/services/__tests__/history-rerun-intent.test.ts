@@ -131,10 +131,13 @@ describe('submitHistoryRerun intent lifecycle', () => {
 
     const first = submit('actor-a', 'job-1', selection, send);
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-    // The overlapping confirmation reaches storage only after the first answer settles the intent.
+    // The overlapping confirmation reaches storage only after the first answer settles the intent,
+    // here several minutes later, so elapsed time alone must not make it a new rerun.
     let releaseOverlap!: () => void;
     holdNext = new Promise<void>(resolve => { releaseOverlap = resolve; });
     const overlapping = submit('actor-a', 'job-1', refreshed, send);
+    const now = Date.now();
+    vi.mocked(Date.now).mockImplementation(() => now + 5 * 60_000);
     releaseFirst();
     const firstId = await first;
     expect(allSettled(entries)).toBe(true);
@@ -142,6 +145,7 @@ describe('submitHistoryRerun intent lifecycle', () => {
 
     expect(await overlapping).toBe(firstId);
     expect(send.mock.calls[1][0]).toEqual(send.mock.calls[0][0]);
+    vi.mocked(Date.now).mockImplementation(() => now + 6 * 60_000);
     const later = await submit('actor-a', 'job-1', refreshed, send);
     expect(later).not.toBe(firstId);
     expect(send.mock.calls[2][0]).toMatchObject(refreshed);
