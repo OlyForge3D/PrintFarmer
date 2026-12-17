@@ -941,6 +941,7 @@ public sealed class MoonrakerSensorSubscriptionTests : IAsyncDisposable
     public async Task TriggerHttpPollingFallbackAsync_AfterKlippyShutdown_SensorDeltaUpdatesReadingWithoutRestoringAvailability()
     {
         await ProcessStatusAsync(InitialStatus);
+        PrinterSensorDto beforeShutdown = ById(_cached[^1].Sensors)["temperature_sensor chamber"];
         await ProcessMessageAsync("""{"jsonrpc":"2.0","method":"notify_klippy_shutdown"}""");
         _client
             .Setup(client => client.GetCompositeStatusAsync(
@@ -953,10 +954,13 @@ public sealed class MoonrakerSensorSubscriptionTests : IAsyncDisposable
 
         PrinterStatusUpdate update = _broadcasts.OfType<PrinterStatusUpdate>().Should().ContainSingle().Subject;
         update.IsOnline.Should().BeTrue();
-        Dictionary<string, PrinterSensorDto> sensors = ById(update.Sensors);
-        sensors["temperature_sensor chamber"].Available.Should().BeFalse();
-        sensors["temperature_sensor chamber"].Readings
-            .Single(reading => reading.Quantity == PrinterSensorQuantity.Humidity).Value.Number.Should().Be(45);
+        PrinterSensorDto sensor = ById(update.Sensors)["temperature_sensor chamber"];
+        sensor.Available.Should().BeFalse();
+        sensor.LastUpdated.Should().Be(beforeShutdown.LastUpdated);
+        sensor.Readings.Select(reading => (reading.Quantity, reading.Value.Number)).Should().Equal(
+            (PrinterSensorQuantity.Temperature, 30d),
+            (PrinterSensorQuantity.Humidity, 45d),
+            (PrinterSensorQuantity.Pressure, 1010d));
     }
 
     [Fact]

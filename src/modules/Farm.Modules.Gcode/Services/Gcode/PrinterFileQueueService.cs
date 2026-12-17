@@ -7,10 +7,10 @@ using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
-using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.Gcode.PrinterFiles;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
+using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Web.Api.Services.Gcode.Safety;
 using Microsoft.EntityFrameworkCore;
 
@@ -20,7 +20,7 @@ namespace Farm.Modules.Gcode.Services.Gcode;
 public sealed class PrinterFileQueueService(
     AppDbContext db,
     IPrinterFileAccessService access,
-    IStoredFileOperationsService files,
+    IStoragePathService storage,
     IPrintersRepository printers,
     IGcodeSafetyValidator safety,
     IPrinterFileTargetValidator targets,
@@ -271,8 +271,10 @@ public sealed class PrinterFileQueueService(
         FileStream stream;
         try
         {
+            // Copied assets store a virtual folder; resolve it under the storage root like downloads and dedup.
             stream = new(
-                files.GetFullFilePath(file), FileMode.Open, FileAccess.Read, FileShare.Read,
+                StoredGcodePath.Resolve(storage, file) ?? throw new PrinterFileCommandException("local_bytes_unavailable"),
+                FileMode.Open, FileAccess.Read, FileShare.Read,
                 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
         }
         catch (IOException)

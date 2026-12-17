@@ -224,6 +224,96 @@ public sealed class KlipperSensorTests : IClassFixture<ReadyPrinterFactory>
         { "filament_motion_sensor encoder", """{"enabled":true,"filament_detected":true}""", """{"filament_detected":false}""" },
     };
 
+    [Fact]
+    public void EventTime_TracksIdleElapsedTimeAfterAVirtualAdvance()
+    {
+        var elapsedTime = new ManualEventTimeProvider();
+        var clock = new VirtualClock(elapsedTime);
+        double initialTime = clock.NextEventTime();
+        clock.Advance(TimeSpan.FromMinutes(2));
+        DateTimeOffset simulationTime = clock.UtcNow;
+        double advancedTime = clock.NextEventTime();
+        advancedTime.Should().Be(initialTime + 120);
+
+        elapsedTime.Timestamp = TimeSpan.FromSeconds(20).Ticks;
+        double delayedTime = clock.NextEventTime();
+        delayedTime.Should().Be(advancedTime + 20);
+        clock.UtcNow.Should().Be(simulationTime);
+
+        clock.Reset();
+        clock.NextEventTime().Should().BeGreaterThan(delayedTime);
+        clock.UtcNow.Should().Be(simulationTime.AddMinutes(-2));
+    }
+
+    private sealed class ManualEventTimeProvider : TimeProvider
+    {
+        public long Timestamp { get; set; }
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Timestamp;
+    }
+
+    [Fact]
+    public async Task ObjectsSubscribe_SensorOnlyDeltasAndReset_KeepEventTimeIncreasingWithoutAdvancingVirtualTime()
+    {
+        const string sensor = "temperature_sensor endstop";
+        const string fan = "fan_generic auxiliary";
+        using HttpClient client = factory.CreateClient();
+        await ResetAsync(client);
+        string frozenTime = await client.GetStringAsync("/__emulator/time");
+        using WebSocket socket = await ConnectAsync();
+        await SendAsync(socket, JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            method = "printer.objects.subscribe",
+            id = 1,
+            @params = new { objects = new Dictionary<string, string[]?> { [sensor] = null, [fan] = null } },
+        }));
+        using JsonDocument subscribed = await ReceiveAsync(socket);
+        double initialTime = subscribed.RootElement.GetProperty("result").GetProperty("eventtime").GetDouble();
+
+        using HttpResponseMessage changed = await InjectAsync(client, sensor, """{"temperature":31.5,"humidity":45.6}""");
+        changed.EnsureSuccessStatusCode();
+        using JsonDocument sensorNotification = await ReceiveAsync(socket);
+        JsonElement sensorParams = sensorNotification.RootElement.GetProperty("params");
+        sensorParams[0].EnumerateObject().Select(property => property.Name).Should().Equal(sensor);
+        AssertJson("""{"temperature":31.5,"humidity":45.6,"measured_max_temp":31.5}""", sensorParams[0].GetProperty(sensor));
+        sensorParams[1].GetDouble().Should().BeGreaterThan(initialTime);
+
+        using HttpResponseMessage fanChange = await InjectAsync(client, fan, """{"speed":0.42}""");
+        fanChange.EnsureSuccessStatusCode();
+        using JsonDocument fanNotification = await ReceiveAsync(socket);
+        JsonElement fanParams = fanNotification.RootElement.GetProperty("params");
+        AssertJson("""{"fan_generic auxiliary":{"speed":0.42}}""", fanParams[0]);
+        fanParams[1].GetDouble().Should().BeGreaterThan(sensorParams[1].GetDouble());
+        using JsonDocument currentVirtualTime = JsonDocument.Parse(await client.GetStringAsync("/__emulator/time"));
+        AssertJson(frozenTime, currentVirtualTime.RootElement);
+
+        using HttpResponseMessage advance = await client.PostAsync("/__emulator/time/advance", TestRequests.Json("""{"seconds":10}"""));
+        advance.EnsureSuccessStatusCode();
+        await SendAsync(socket, Request("printer.objects.query", sensor));
+        using JsonDocument query = await ReceiveAsync(socket);
+        double advancedTime = query.RootElement.GetProperty("result").GetProperty("eventtime").GetDouble();
+
+        await ResetAsync(client);
+        using JsonDocument resetNotification = await ReceiveAsync(socket);
+        JsonElement resetParams = resetNotification.RootElement.GetProperty("params");
+        resetParams[1].GetDouble().Should().BeGreaterThan(advancedTime);
+        resetParams[0].GetProperty(sensor).GetProperty("humidity").GetDouble().Should().Be(42);
+
+        await SendAsync(socket, Request("printer.objects.subscribe", sensor));
+        using JsonDocument resubscribed = await ReceiveAsync(socket);
+        double replacementTime = resubscribed.RootElement.GetProperty("result").GetProperty("eventtime").GetDouble();
+        replacementTime.Should().BeGreaterThan(resetParams[1].GetDouble());
+        using HttpResponseMessage resumed = await InjectAsync(client, sensor, """{"humidity":53.1}""");
+        resumed.EnsureSuccessStatusCode();
+        using JsonDocument resumedNotification = await ReceiveAsync(socket);
+        JsonElement resumedParams = resumedNotification.RootElement.GetProperty("params");
+        resumedParams[1].GetDouble().Should().BeGreaterThan(replacementTime);
+        AssertJson("""{"temperature_sensor endstop":{"humidity":53.1}}""", resumedParams[0]);
+    }
+
     [Theory]
     [MemberData(nameof(SensorCases))]
     public async Task ObjectsQuery_StandardObject_ReportsExactInitialFieldsAndTypes(string name, string expected, string unusedUpdate)
@@ -247,7 +337,7 @@ public sealed class KlipperSensorTests : IClassFixture<ReadyPrinterFactory>
 
     [Theory]
     [MemberData(nameof(SensorCases))]
-    public async Task ObjectsSubscribe_InjectedReading_EmitsChangedFieldsOnceAtVirtualTime(string name, string initial, string update)
+    public async Task ObjectsSubscribe_InjectedReading_EmitsChangedFieldsOnceAfterVirtualAdvance(string name, string initial, string update)
     {
         using HttpClient client = factory.CreateClient();
         await ResetAsync(client);
@@ -264,7 +354,7 @@ public sealed class KlipperSensorTests : IClassFixture<ReadyPrinterFactory>
         using JsonDocument notification = await ReceiveAsync(socket);
         notification.RootElement.GetProperty("method").GetString().Should().Be("notify_status_update");
         JsonElement parameters = notification.RootElement.GetProperty("params");
-        parameters[1].GetDouble().Should().Be(initialTime + 5);
+        parameters[1].GetDouble().Should().BeGreaterThanOrEqualTo(initialTime + 5);
         JsonElement delta = parameters[0];
         delta.EnumerateObject().Select(property => property.Name).Should().Equal(name);
         string expectedDelta = update == """{"temperature":32.5}"""
@@ -338,11 +428,15 @@ public sealed class KlipperSensorTests : IClassFixture<ReadyPrinterFactory>
     {
         using HttpClient client = factory.CreateClient();
         await ResetAsync(client);
-        string before = await client.GetStringAsync($"/printer/objects/query?{Uri.EscapeDataString(name)}");
+        string query = $"/printer/objects/query?{Uri.EscapeDataString(name)}";
+        using JsonDocument before = JsonDocument.Parse(await client.GetStringAsync(query));
         using HttpResponseMessage result = await InjectAsync(client, name, fields);
         result.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await result.Content.ReadAsStringAsync()).Should().Contain("message");
-        (await client.GetStringAsync($"/printer/objects/query?{Uri.EscapeDataString(name)}")).Should().Be(before);
+        using JsonDocument after = JsonDocument.Parse(await client.GetStringAsync(query));
+        AssertJson(
+            before.RootElement.GetProperty("result").GetProperty("status").GetRawText(),
+            after.RootElement.GetProperty("result").GetProperty("status"));
     }
 
     [Theory]
@@ -375,13 +469,16 @@ public sealed class KlipperSensorTests : IClassFixture<ReadyPrinterFactory>
         using HttpClient client = factory.CreateClient();
         await ResetAsync(client);
         const string query = "/printer/objects/query?extruder&heater_bed&heater_generic%20chamber";
-        string before = await client.GetStringAsync(query);
+        using JsonDocument before = JsonDocument.Parse(await client.GetStringAsync(query));
         using HttpResponseMessage response = await client.PostAsync(
             "/printer/gcode/script",
             TestRequests.Json(JsonSerializer.Serialize(new { script = $"SET_HEATER_TEMPERATURE {parameters}" })));
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await response.Content.ReadAsStringAsync()).Should().Contain("message");
-        (await client.GetStringAsync(query)).Should().Be(before);
+        using JsonDocument after = JsonDocument.Parse(await client.GetStringAsync(query));
+        AssertJson(
+            before.RootElement.GetProperty("result").GetProperty("status").GetRawText(),
+            after.RootElement.GetProperty("result").GetProperty("status"));
     }
 
     [Fact]
