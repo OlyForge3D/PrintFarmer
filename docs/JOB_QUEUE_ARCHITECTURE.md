@@ -264,7 +264,11 @@ has no terminal print) and post-dates that print's end. Going offline, a
 state/file change, or a newer terminal print invalidates it. Accepted dispatch
 recovery, an applied Abort and a completed intermediate copy also require
 fresh clearance, even if the job returns to the queue between two `Complete`
-polls. Ready rechecks the dispatch revision after preflight. Dispatch compares
+polls. Abort and intermediate copies also clear pre-confirmation and reset
+`Ready` to `None` so idle auto-dispatch cannot reuse an earlier approval.
+Even an unleased copy creates the printer's clearance cutoff if needed,
+without releasing another job's lease. Ready rechecks the dispatch revision
+after preflight. Dispatch compares
 the original acknowledgement time, not the time the camera sample was saved,
 to the printer's last clearance invalidation. Removing the requeued job does
 not restore clearance.
@@ -878,7 +882,9 @@ they bound the start in UTC seconds. A seeded Unix epoch means unknown,
 not an exact start; both new markers and migration backfills cover
 the interval through Abort. A skewed earlier provider timestamp
 is not proof. An absent start cannot establish a separate run of the same
-UID. A known applied exclusion with a valid start counts toward the
+UID. While Abort is pending, both initial import and the locked write
+check defer a startless report rather than overwrite an older print
+with that UID. A known applied exclusion with a valid start counts toward the
 history watermark even on an otherwise empty page. Pending exclusions,
 including unresolved manual reviews, and
 concurrently released import keys keep the page eligible for another
@@ -892,7 +898,9 @@ The `PreserveAbortedPrintIdentity` migration backfills older transitions
 when the matching attempt, terminal timestamp and success audit remain.
 `RetainAppliedAbortForBedClearance` seeds the dispatch state's clearance
 cutoff from each printer's latest recorded Abort, independently of job
-retention. New intermediate-copy completions also advance the cutoff.
+retention. It retires unversioned pre-clear and Ready permissions on
+those printers without resetting pending or dismissed prompts.
+New intermediate-copy completions also advance the cutoff.
 Already-pruned evidence and prior copy boundaries are not reconstructed.
 
 Provider history UIDs and provider file identities are stored separately; file

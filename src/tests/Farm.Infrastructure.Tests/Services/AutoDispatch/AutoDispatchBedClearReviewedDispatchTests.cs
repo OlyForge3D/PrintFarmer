@@ -174,18 +174,20 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
     {
         (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 900);
         _db.PrintJobs.Remove(job);
-        printer.DispatchState!.BedPreConfirmed = true;
-        printer.DispatchState.InvalidateBedClearance(DateTime.UtcNow.AddMinutes(1));
+        printer.DispatchState!.InvalidateBedClearance(DateTime.UtcNow.AddMinutes(1));
+        printer.DispatchState.BedPreConfirmed = true;
         await _db.SaveChangesAsync();
-        long revision = printer.DispatchState.Revision;
+        PrinterDispatchState before = await _db.PrinterDispatchStates.AsNoTracking().SingleAsync();
+        before.BedPreConfirmed.Should().BeTrue();
+        before.AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
 
-        Func<Task> ready = () => CreateService().MarkReadyAsync(printer.Id, printer.DispatchState.RowVersion!);
+        Func<Task> ready = () => CreateService().MarkReadyAsync(printer.Id, before.RowVersion!);
         await ready.Should().ThrowAsync<QueueRevisionConflictException>();
 
         PrinterDispatchState saved = await _db.PrinterDispatchStates.AsNoTracking().SingleAsync();
         saved.AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
         saved.BedPreConfirmed.Should().BeTrue();
-        saved.Revision.Should().Be(revision);
+        saved.Revision.Should().Be(before.Revision);
         (await _db.BedClearEvaluations.AnyAsync()).Should().BeFalse();
         _proxy.VerifyNoOtherCalls();
     }

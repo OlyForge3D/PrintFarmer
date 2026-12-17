@@ -1567,18 +1567,25 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         job.ActiveExternalPrinterId == printerId;
 
     /// <summary>
-    /// Releases the dispatch lease when the active job on the printer matches one of the
-    /// terminal jobs. Runs within the same <see cref="AppDbContext"/> transaction as the
+    /// Invalidates clearance for requeued copies and releases the dispatch lease only when
+    /// its owner is among the terminal jobs. Runs in the same transaction as the
     /// job-status update so the lease is never left dangling after a completion or failure.
     /// </summary>
     private async Task ReleaseLeaseForTerminalJobsAsync(
         Guid printerId,
-        IEnumerable<PrintJob> terminalJobs,
+        IReadOnlyList<PrintJob> terminalJobs,
         DispatchAttemptOutcome terminalOutcome,
         CancellationToken ct)
     {
         PrinterDispatchState? dispatchState = await _db.PrinterDispatchStates
             .FirstOrDefaultAsync(s => s.PrinterId == printerId, ct);
+
+        // External prints can leave a copy on the bed without owning a dispatch lease.
+        foreach (PrintJob copy in terminalJobs.Where(job => job.Status == PrintJobStatus.Queued))
+        {
+            dispatchState ??= _db.PrinterDispatchStates.Add(new PrinterDispatchState { PrinterId = printerId }).Entity;
+            dispatchState.InvalidateBedClearance(copy.UpdatedAt);
+        }
 
         if (dispatchState is null || !dispatchState.ActiveDispatchAttemptId.HasValue)
         {
@@ -1587,15 +1594,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         // Only release when the active job is one of the jobs going terminal.
         Guid? activeJobId = dispatchState.ActiveJobId;
-        PrintJob? owner = terminalJobs.FirstOrDefault(j => j.Id == activeJobId);
-        if (owner is null)
+        if (!terminalJobs.Any(j => j.Id == activeJobId))
         {
             return;
-        }
-
-        if (owner.Status == PrintJobStatus.Queued && terminalOutcome == DispatchAttemptOutcome.Accepted)
-        {
-            dispatchState.InvalidateBedClearance(owner.UpdatedAt);
         }
 
         Guid attemptId = dispatchState.ActiveDispatchAttemptId.Value;

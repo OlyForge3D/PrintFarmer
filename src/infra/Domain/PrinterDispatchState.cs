@@ -39,6 +39,13 @@ public class PrinterDispatchState : IRevisionedEntity
 
     internal void InvalidateBedClearance(DateTime atUtc)
     {
+        // Idle dispatch consumes these permissions independently of Complete telemetry.
+        BedPreConfirmed = false;
+        if (AutoDispatchState == AutoDispatchState.Ready)
+        {
+            AutoDispatchState = AutoDispatchState.None;
+        }
+
         if (LastBedClearInvalidationAtUtc is null || LastBedClearInvalidationAtUtc < atUtc)
         {
             LastBedClearInvalidationAtUtc = atUtc;

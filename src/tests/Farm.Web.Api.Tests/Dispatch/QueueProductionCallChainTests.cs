@@ -2502,9 +2502,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 await upgrade.Database.ExecuteSqlInterpolatedAsync($"UPDATE PrintJobs SET ExternalJobId = {uid} WHERE Id = {job.Id}");
             }
 
+            AutoDispatchState gate = order == "upgrade-epoch" ? AutoDispatchState.Dismissed : AutoDispatchState.Ready;
+            await upgrade.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE PrinterDispatchStates SET BedPreConfirmed = 1, AutoDispatchState = {(int)gate} WHERE PrinterId = {printerId}");
             await migrator.MigrateAsync();
-            (await upgrade.PrinterDispatchStates.Where(s => s.PrinterId == printerId)
-                .Select(s => s.LastBedClearInvalidationAtUtc).SingleAsync()).Should().Be(appliedAbort);
+            PrinterDispatchState upgraded = await upgrade.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == printerId);
+            upgraded.LastBedClearInvalidationAtUtc.Should().Be(appliedAbort);
+            upgraded.BedPreConfirmed.Should().Be(!appliedAbort.HasValue);
+            upgraded.AutoDispatchState.Should().Be(appliedAbort.HasValue && gate == AutoDispatchState.Ready ? AutoDispatchState.None : gate);
         }
 
         if (order is "applied-only" or "applied-newest")
@@ -2947,10 +2952,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, "duplicate")]
+    [InlineData(true, "duplicate")]
+    [InlineData(false, "unknown")]
+    [InlineData(true, "unknown")]
+    [InlineData(false, "older")]
+    [InlineData(true, "older")]
     [Trait("Category", "DbHeavy")]
-    public async Task OperatorAbort_DuplicateHistoryRepair_RetainsOriginalAndDuplicateWhilePending(bool race)
+    public async Task OperatorAbort_DuplicateHistoryRepair_RetainsOriginalAndDuplicateWhilePending(bool race, string occurrence)
     {
         await using AppDbContext db = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(db, withAck: true);
@@ -2963,6 +2972,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         db.ChangeTracker.Clear();
         PrintJob original = await db.PrintJobs.SingleAsync();
         original.Name = file;
+        DateTime priorStart = DateTimeOffset.FromUnixTimeSeconds(
+            new DateTimeOffset(DateTime.SpecifyKind(original.ActualStartTime!.Value, DateTimeKind.Utc)).ToUnixTimeSeconds() - 3600).UtcDateTime;
         var duplicate = new PrintJob
         {
             Id = Guid.NewGuid(),
@@ -2972,7 +2983,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             SourcePrinterId = fixture.PrinterId,
             AssignedPrinterId = fixture.PrinterId,
             Status = PrintJobStatus.Cancelled,
-            ActualStartTime = original.ActualStartTime,
+            ActualStartTime = occurrence == "duplicate" ? original.ActualStartTime : priorStart,
         };
         db.PrintJobs.Add(duplicate);
         await db.SaveChangesAsync();
@@ -2983,8 +2994,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             .ReturnsAsync(new HistoryListResponse
             {
                 Count = 1,
-                Jobs = [new HistoryJob { JobId = "duplicate", Filename = file, Status = "cancelled",
-                    StartTime = new DateTimeOffset(DateTime.SpecifyKind(original.ActualStartTime!.Value, DateTimeKind.Utc)).ToUnixTimeSeconds() }],
+                Jobs = [new HistoryJob { JobId = "duplicate", Filename = file, Status = occurrence == "duplicate" ? "cancelled" : "completed",
+                    StartTime = occurrence == "unknown" ? 0 :
+                        new DateTimeOffset(DateTime.SpecifyKind(duplicate.ActualStartTime!.Value, DateTimeKind.Utc)).ToUnixTimeSeconds() }],
             });
         var controller = CreateJobQueueController(CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
             controls: CreateOperatorControls(fixture.PrinterId, printers.Object, new ManualTimeProvider()));
@@ -3001,11 +3013,22 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         await using AppDbContext import = CreateContext(interceptor);
-        await CreateManagementService(import, printers.Object).SeedHistoryFromPrintersAsync();
+        PrintJobManagementService management = CreateManagementService(import, printers.Object);
+        if (occurrence == "duplicate")
+        {
+            await management.SeedHistoryFromPrintersAsync();
+        }
+        else
+        {
+            await management.SyncActiveExternalJobsFromPrintersAsync();
+        }
+
         interceptor.BeforeHistoryLoad.Should().BeNull();
         printers.VerifyAll();
         (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == original.Id)).Status.Should().Be(PrintJobStatus.Printing);
-        (await db.PrintJobs.AnyAsync(j => j.Id == duplicate.Id)).Should().BeTrue();
+        PrintJob retained = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == duplicate.Id);
+        retained.Status.Should().Be(occurrence == "older" ? PrintJobStatus.Completed : PrintJobStatus.Cancelled);
+        retained.ActualStartTime.Should().Be(duplicate.ActualStartTime);
         (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
     }
 
@@ -10036,6 +10059,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         Fixture fixture = await SeedCalibrationAsync(db, withAck: false, copies: 2);
         Guid id = fixture.PrinterId;
         (await db.Printers.SingleAsync()).AutoDispatchEnabled = true;
+        PrinterDispatchState before = await db.PrinterDispatchStates.SingleAsync();
+        before.AutoDispatchState = AutoDispatchState.Ready;
+        before.BedPreConfirmed = true;
         IPrinterStatusSnapshotReader reader = CompleteReader(id, DateTime.UtcNow.AddMinutes(-5));
         await SeedBedClearEvaluationAsync(db, fixture, "operator-1", DateTime.UtcNow.AddMinutes(-1), null);
         DispatchClaimService claims = CreateClaim(db, reader);
@@ -10093,7 +10119,132 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         requeued.CompletedCopies.Should().Be(1);
         (await db.JobStateHistories.AnyAsync(h => h.AbortedPrinterId == id)).Should().BeFalse();
         (await db.QueueDispatchOutbox.AnyAsync(e => e.EventType == QueueLifecycleEventWriter.EventTypeJobAborted)).Should().BeFalse();
+        await AssertStartupIntentAsync(db, id, expected: false);
+        var sender = new Mock<IJobDispatchService>(MockBehavior.Strict);
+        var gate = new AutoDispatchService(db, CreateHubContext(), NullLogger<AutoDispatchService>.Instance,
+            jobDispatchService: sender.Object, statusReader: DispatchTestDoubles.OnlineIdleReader(id));
+        await gate.TransitionToPendingReadyAsync(id);
+        sender.VerifyNoOtherCalls();
+        (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
         await AssertNeedsFreshClearanceAsync(db, fixture, reader);
+    }
+
+    [Theory]
+    [InlineData("callback", "missing")]
+    [InlineData("callback", "unleased")]
+    [InlineData("orphan", "missing")]
+    [InlineData("orphan", "unleased")]
+    [InlineData("orphan", "other-owner")]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_UnleasedIntermediateCopy_InvalidatesClearanceWithoutReleasingAnotherOwner(
+        string completion, string ownership)
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: false, copies: 2);
+        Guid id = fixture.PrinterId;
+        PrintJob job;
+        if (ownership == "other-owner")
+        {
+            var claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(id));
+            DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, id, "operator-1", "Manual", null, null, null));
+            claim.Success.Should().BeTrue(claim.ErrorDetail);
+            (await claims.RecordBackendAcceptedAsync(claim.Attempt!.Id, "other-print")).Should().BeTrue();
+            db.ChangeTracker.Clear();
+            job = new PrintJob { Id = Guid.NewGuid(), AssignedPrinterId = id, Name = "legacy.gcode", Copies = 2 };
+            db.PrintJobs.Add(job);
+        }
+        else
+        {
+            job = await db.PrintJobs.SingleAsync();
+        }
+
+        PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
+        job.IsExternalPrint = true;
+        job.ActualStartTime = DateTime.UtcNow.AddMinutes(-10);
+        job.Status = PrintJobStatus.Printing;
+        if (ownership == "missing")
+        {
+            db.PrinterDispatchStates.Remove(state);
+        }
+        else
+        {
+            state.AutoDispatchState = AutoDispatchState.Dismissed;
+            state.BedPreConfirmed = true;
+            if (ownership == "other-owner")
+            {
+                state.PhysicalControlCommandId = Guid.NewGuid();
+            }
+        }
+
+        await SeedBedClearEvaluationAsync(db, fixture, "operator-1", DateTime.UtcNow.AddMinutes(-15), null);
+        db.ChangeTracker.Clear();
+        PrintJobCompletionService service = CreateCompletionService(db);
+        if (completion == "callback")
+        {
+            (await service.MarkCurrentJobAsCompletedAsync(id, "finished", new PrinterTerminalObservation(job.Name!))).Should().BeTrue();
+        }
+        else
+        {
+            (await service.SyncOrphanedPrintingJobsAsync(_ => null, QueueActorIdentity.Scheduler)).Should().Be(0);
+            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == job.Id)).Status.Should().Be(PrintJobStatus.Printing);
+            (await service.SyncOrphanedPrintingJobsAsync(
+                printerId => FreshPrinterSnapshot(printerId, "Complete"), QueueActorIdentity.Scheduler)).Should().Be(1);
+        }
+
+        db.ChangeTracker.Clear();
+        PrintJob requeued = await db.PrintJobs.SingleAsync(j => j.Id == job.Id);
+        requeued.Status.Should().Be(PrintJobStatus.Queued);
+        requeued.CompletedCopies.Should().Be(1);
+        var dispatch = new AutoDispatchService(db, CreateHubContext(), NullLogger<AutoDispatchService>.Instance,
+            statusReader: CompleteReader(id, DateTime.UtcNow.AddMinutes(-20)));
+        (await dispatch.GetPrinterBedClearStatusAsync(id)).Confirmed.Should().BeFalse();
+        PrinterDispatchState persisted = await db.PrinterDispatchStates.SingleAsync();
+        persisted.LastBedClearInvalidationAtUtc.Should().NotBeNull();
+        persisted.BedPreConfirmed.Should().BeFalse();
+        persisted.AutoDispatchState.Should().Be(ownership == "missing" ? AutoDispatchState.None : AutoDispatchState.Dismissed);
+        persisted.ActiveJobId.Should().Be(state.ActiveJobId);
+        persisted.ActiveDispatchAttemptId.Should().Be(state.ActiveDispatchAttemptId);
+        persisted.PhysicalControlCommandId.Should().Be(state.PhysicalControlCommandId);
+        if (ownership == "other-owner")
+        {
+            (await db.PrintJobs.SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Printing);
+            (await db.QueueDispatchAttempts.SingleAsync()).Outcome.Should().Be(DispatchAttemptOutcome.Accepted);
+        }
+        else
+        {
+            await SeedBedClearEvaluationAsync(db, fixture, "operator-2", DateTime.UtcNow, null);
+            (await dispatch.GetPrinterBedClearStatusAsync(id)).Confirmed.Should().BeTrue();
+        }
+    }
+
+    private async Task AssertStartupIntentAsync(AppDbContext db, Guid id, bool expected)
+    {
+        DispatchSettings? settings = await db.DispatchSettings.SingleOrDefaultAsync();
+        settings ??= db.DispatchSettings.Add(new DispatchSettings()).Entity;
+        settings.AutoDispatchEnabled = true;
+        settings.AutoDispatchMode = AutoDispatchMode.Auto;
+        await db.SaveChangesAsync();
+        await using ServiceProvider services = new ServiceCollection()
+            .AddDbContext<AppDbContext>(o => o.UseSqlite(_connectionString))
+            .BuildServiceProvider();
+        var trigger = new AutoDispatchTrigger();
+        using var concurrency = new DispatchConcurrencyCoordinator();
+        using var worker = new AutoDispatchBackgroundService(trigger, services.GetRequiredService<IServiceScopeFactory>(),
+            concurrency, CreateHubContext(), NullLogger<AutoDispatchBackgroundService>.Instance);
+        await worker.ReconcileStartupEligiblePrintersAsync(default);
+        trigger.IntentStateCount.Should().Be(expected ? 1 : 0);
+        if (expected)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            (await trigger.ReadAsync(timeout.Token)).PrinterId.Should().Be(id);
+        }
+        else
+        {
+            PrinterDispatchState state = await db.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == id);
+            state.BedPreConfirmed.Should().BeFalse();
+            state.AutoDispatchState.Should().NotBe(AutoDispatchState.Ready);
+        }
     }
 
     private static async Task AssertNeedsFreshClearanceAsync(AppDbContext db, Fixture fixture, IPrinterStatusSnapshotReader reader)
@@ -10129,9 +10280,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         Printer unaffected = BuildPrinter(printer.ManufacturerId, printer.ModelId);
         unaffected.Name = "Other printer";
         db.Printers.Add(unaffected);
+        (await db.PrintJobs.SingleAsync()).Status = PrintJobStatus.Queued;
         IPrinterStatusSnapshotReader reader = CompleteReader(id, DateTime.UtcNow.AddMinutes(-5));
         await SeedBedClearEvaluationAsync(db, fixture, "operator-1", DateTime.UtcNow.AddMinutes(-1), null);
         await SeedBedClearEvaluationAsync(db, fixture with { PrinterId = unaffected.Id }, "operator-1", DateTime.UtcNow.AddMinutes(-1), null);
+        var ready = new AutoDispatchService(db, CreateHubContext(), NullLogger<AutoDispatchService>.Instance);
+        (await ready.MarkPreClearAsync(id, "operator-1")).BedPreConfirmed.Should().BeTrue();
+        await AssertStartupIntentAsync(db, id, expected: true);
         var request = new DispatchClaimRequest(fixture.JobId, id, "operator-1", "Manual", null, null, null);
         DispatchClaimService claims = CreateClaim(db, reader);
         DispatchClaimResult claim = await claims.AcquireClaimAsync(request);
@@ -10147,6 +10302,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         (await controller.AbortPrintAsync(fixture.JobId)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
         db.ChangeTracker.Clear();
         await AssertAbortedOnceAsync(db, fixture.JobId, claim.Attempt.Id);
+        await AssertStartupIntentAsync(db, id, expected: false);
         var otherDispatch = new AutoDispatchService(db, CreateHubContext(), NullLogger<AutoDispatchService>.Instance,
             statusReader: CompleteReader(unaffected.Id, DateTime.UtcNow.AddMinutes(-5)));
         (await otherDispatch.GetPrinterBedClearStatusAsync(unaffected.Id)).Confirmed.Should().BeTrue();

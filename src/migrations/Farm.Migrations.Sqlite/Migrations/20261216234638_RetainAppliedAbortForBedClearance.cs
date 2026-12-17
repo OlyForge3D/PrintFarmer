@@ -18,7 +18,10 @@ namespace Farm.Migrations.Sqlite.Migrations
 
             migrationBuilder.Sql("""
                 UPDATE PrinterDispatchStates AS s
-                SET LastBedClearInvalidationAtUtc = a.LastAbort
+                SET LastBedClearInvalidationAtUtc = a.LastAbort,
+                    BedPreConfirmed = 0,
+                    AutoDispatchState = CASE WHEN s.AutoDispatchState = 2 THEN 0 ELSE s.AutoDispatchState END,
+                    Revision = s.Revision + 1
                 FROM (SELECT AbortedPrinterId, MAX(TransitionedAtUtc) AS LastAbort
                       FROM JobStateHistories WHERE AbortedPrinterId IS NOT NULL GROUP BY AbortedPrinterId) AS a
                 WHERE a.AbortedPrinterId = s.PrinterId;
