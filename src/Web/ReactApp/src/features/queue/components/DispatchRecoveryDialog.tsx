@@ -149,6 +149,11 @@ export function DispatchRecoveryDialog({
   const reviewedJob = heldQueued ? `${openNonce}:${saved.rowVersion}` : null;
   const confirming = !!reviewedJob && confirmCancel === reviewedJob;
 
+  useEffect(() => {
+    // The held read proves this attempt's release, even when the release reply was lost.
+    if (heldQueued) setReleaseConfirmed(true);
+  }, [heldQueued]);
+
   useLayoutEffect(() => {
     const target = focusAfterConfirm.current;
     focusAfterConfirm.current = null;
@@ -291,6 +296,7 @@ export function DispatchRecoveryDialog({
     body = (
       <div className="space-y-3 [&_button]:min-h-11">
         <p role="status" className="text-sm text-pf-text-primary">{name} released. Job still queued and on hold.</p>
+        {cancelError && <Alert variant="error">{cancelError}</Alert>}
         {confirming ? (
           <div role="group" aria-labelledby={confirmQuestionId} className="space-y-2">
             <p id={confirmQuestionId} className="text-sm text-pf-text-primary">
@@ -330,7 +336,6 @@ export function DispatchRecoveryDialog({
             )}
           </div>
         )}
-        {cancelError && <Alert variant="error">{cancelError}</Alert>}
       </div>
     );
   } else if (releaseConfirmed) {

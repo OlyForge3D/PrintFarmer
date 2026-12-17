@@ -306,9 +306,9 @@ describe('DispatchRecoveryDialog', () => {
       await releaseWithoutResponse();
       await user.click(await screen.findByRole('button', { name: 'Cancel queued job' }));
       await user.click(screen.getByRole('button', { name: 'Cancel queued job' }));
-      expect(await screen.findByText('The job changed after you reviewed it. Review it again before cancelling.'))
+      expect(await screen.findByText(HELD)).toBeInTheDocument();
+      expect(screen.getByText('The job changed after you reviewed it. Review it again before cancelling.'))
         .toBeInTheDocument();
-      expect(screen.getByText(HELD)).toBeInTheDocument();
       expect(apiMock.cancelPrintQueueJob).toHaveBeenCalledOnce();
       expect(apiMock.getQueueJob).toHaveBeenCalledTimes(2);
     });
@@ -368,11 +368,11 @@ describe('DispatchRecoveryDialog', () => {
     });
 
     it.each([
-      [412, 'The job changed after you reviewed it. Review it again before cancelling.', 'changed', true],
-      [409, 'Job is locked', 'changed', true],
-      [412, 'The job changed after you reviewed it. Review it again before cancelling.', 'unreadable', false],
-      [409, 'Job is locked', 'unreadable', false],
-    ])('keeps the release and a %s refusal visible when the job is then %s', async (status, message, _, readable) => {
+      [412, 'changed', 'The job changed after you reviewed it. Review it again before cancelling.', true],
+      [409, 'changed', 'Job is locked', true],
+      [412, 'unreadable', 'The job changed after you reviewed it. Review it again before cancelling.', false],
+      [409, 'unreadable', 'Job is locked', false],
+    ])('keeps the release and a %s refusal visible when the job is then %s', async (status, _, message, readable) => {
       apiMock.cancelPrintQueueJob.mockRejectedValueOnce({ statusCode: status, message: 'Job is locked' });
       apiMock.getQueueJob.mockResolvedValueOnce(heldJob());
       if (readable) apiMock.getQueueJob.mockResolvedValueOnce({ ...heldJob('row-2'), status: 'Printing' });
@@ -405,6 +405,36 @@ describe('DispatchRecoveryDialog', () => {
       expect(toastMock.success).not.toHaveBeenCalled();
       expect(onClose).not.toHaveBeenCalled();
     });
+
+    it.each([
+      [412, 'printing', 'The job changed after you reviewed it. Review it again before cancelling.', true],
+      [409, 'printing', 'Job is locked', true],
+      [412, 'unreadable', 'The job changed after you reviewed it. Review it again before cancelling.', false],
+      [409, 'unreadable', 'Job is locked', false],
+    ])('keeps a confirmed %s refusal visible after a lost release reply when the job is then %s',
+      async (status, _, message, readable) => {
+        apiMock.cancelPrintQueueJob.mockRejectedValueOnce({ statusCode: status, message: 'Job is locked' });
+        apiMock.getQueueJob.mockResolvedValueOnce(heldJob());
+        if (readable) apiMock.getQueueJob.mockResolvedValueOnce({ ...heldJob('row-2'), status: 'Printing' });
+        else apiMock.getQueueJob.mockRejectedValueOnce(new Error('offline'));
+        const user = userEvent.setup();
+        const { onClose } = await releaseWithoutResponse();
+        await user.click(await screen.findByRole('button', { name: 'Cancel queued job' }));
+        await user.click(within(screen.getByRole('group', CONFIRM)).getByRole('button', { name: 'Cancel queued job' }));
+        expect(await screen.findByText('Can’t confirm the job.')).toBeInTheDocument();
+        expect(screen.getByRole('dialog', { name: 'Released Voron 2.4' })).toBeInTheDocument();
+        expect(screen.getByText('Voron 2.4 released. The job wasn’t cancelled. Review it in the queue.'))
+          .toBeInTheDocument();
+        expect(screen.getByText(message)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Keep waiting' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Cancel queued job' })).toBeNull();
+        expect(apiMock.cancelPrintQueueJob).toHaveBeenCalledOnce();
+        expect(apiMock.recoverDispatchClaim).toHaveBeenCalledOnce();
+        expect(toastMock.error).not.toHaveBeenCalled();
+        expect(toastMock.success).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+      });
   });
 
   it('ignores a fresh cached snapshot and reads the current claim when opened', async () => {
