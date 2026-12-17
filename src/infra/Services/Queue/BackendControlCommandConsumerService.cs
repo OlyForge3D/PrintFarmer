@@ -48,7 +48,14 @@ public sealed class BackendControlCommandConsumerService(
     // Take this before any outbox allocation, never during a provider call.
     internal static async Task LockPrinterAsync(AppDbContext db, Guid printerId, CancellationToken ct)
     {
-        if (db.Database.IsRelational())
+        if (db.Database.ProviderName == "Microsoft.EntityFrameworkCore.SqlServer")
+        {
+            // Keep a transaction-duration update lock on the clustered row. Unlike an
+            // exclusive lock it allows a sequence-owning assignment to read IsEnabled.
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT [Id] FROM [Printers] WITH (UPDLOCK, ROWLOCK, INDEX(1)) WHERE [Id] = {printerId}", ct);
+        }
+        else if (db.Database.IsRelational())
         {
             await db.Printers.Where(p => p.Id == printerId)
                 .ExecuteUpdateAsync(set => set.SetProperty(p => p.Revision, p => p.Revision), ct);
@@ -575,7 +582,8 @@ public sealed class BackendControlCommandConsumerService(
         Guid commandId,
         BackendControlPayload payload,
         CancellationToken ct,
-        double? historyStart = null)
+        double? historyStart = null,
+        ControlPrinterSnapshot? probeSource = null)
     {
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -648,8 +656,9 @@ public sealed class BackendControlCommandConsumerService(
         {
             await LockPrinterAsync(db, payload.PrinterId, ct);
             if (command.EventType == ObservationEventType &&
-                (await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct) is not { } owner ||
-                 !await ControlPrinterSnapshot.MatchesClaimAsync(db, owner, ct)))
+                (probeSource is null || probeSource != await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct) ||
+                 await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct) is not { } owner ||
+                 !probeSource.MatchesClaim(owner)))
             {
                 RequireEndpointReview(command);
                 await db.SaveChangesAsync(ct);
@@ -903,7 +912,7 @@ public sealed class BackendControlCommandConsumerService(
         Guid commandId,
         string errorDetail,
         CancellationToken ct,
-        bool allowCancellationFallback = false)
+        ControlPrinterSnapshot? fallbackSource = null)
     {
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -936,7 +945,7 @@ public sealed class BackendControlCommandConsumerService(
 
         if (abandoned || command.CreatedAtUtc <= now - ManualReviewAge)
         {
-            if (allowCancellationFallback && command.EventType == ObservationEventType &&
+            if (fallbackSource is not null && command.EventType == ObservationEventType &&
                 JsonSerializer.Deserialize<BackendControlPayload>(command.PayloadJson, PayloadOptions) is
                 { Operation: "abort", CancellationObserved: true } deferred)
             {
@@ -948,7 +957,7 @@ public sealed class BackendControlCommandConsumerService(
                     return;
                 }
 
-                if (await RecordTerminalAsync(deferred, completed: false, "Printer reported cancellation; Abort unconfirmed.", ct, retiring) ||
+                if (await RecordTerminalAsync(deferred, completed: false, "Printer reported cancellation; Abort unconfirmed.", fallbackSource, ct, retiring) ||
                     !await db.QueueDispatchOutbox.AnyAsync(c => c.Id == commandId && c.Revision == retiring.Revision, ct))
                 {
                     // Either the terminal transaction retired this receipt or another writer owns its next revision.
@@ -1152,16 +1161,6 @@ public sealed class BackendControlCommandConsumerService(
             }
         }
 
-        if (rejectedWithCancellation is not null)
-        {
-            if (!await RecordTerminalAsync(payload, completed: false, "Printer reported cancellation; Abort rejected.", ct, rejectedWithCancellation))
-            {
-                await ApplyUnknownAsync(commandId, "Cancellation still blocked by another control.", ct);
-            }
-
-            return;
-        }
-
         if (!TryParseOperation(payload.Operation, out BackendControlOperation operation))
         {
             await ApplyRejectedAsync(
@@ -1212,18 +1211,27 @@ public sealed class BackendControlCommandConsumerService(
             return;
         }
 
-        if (abandoned)
+        if (abandoned || rejectedWithCancellation is not null)
         {
-            // Registration is not delivery. Restore an absorbed callback only when
-            // the printer is quiescent; never use later history to infer this Abort.
-            await ApplyUnknownAsync(commandId, "Abort delivery was never recorded.", ct,
-                allowCancellationFallback: !status.IsOnline || QueueReconciliationService.IsExplicitlyIdleOrTerminalState(status.State));
+            // Neither registration nor rejection proves delivery. An active printer
+            // contradicts the retained callback; never infer this Abort from history.
+            bool quiescent = !status.IsOnline || QueueReconciliationService.IsExplicitlyIdleOrTerminalState(status.State);
+            if (abandoned)
+            {
+                await ApplyUnknownAsync(commandId, "Abort delivery was never recorded.", ct, quiescent ? probeEndpoint : null);
+            }
+            else if (!quiescent || probeEndpoint is null || !await RecordTerminalAsync(
+                payload, completed: false, "Printer reported cancellation; Abort rejected.", probeEndpoint, ct, rejectedWithCancellation))
+            {
+                await ApplyUnknownAsync(commandId, "Retained cancellation could not be confirmed.", ct);
+            }
+
             return;
         }
 
-        if (abortAttempt is not null)
+        if (abortAttempt is not null && probeEndpoint is not null)
         {
-            await ReconcileAbortAsync(commandId, payload, abortAttempt, printers, status, ProbeChangedAsync, ct);
+            await ReconcileAbortAsync(commandId, payload, abortAttempt, printers, status, probeEndpoint, ProbeChangedAsync, ct);
             return;
         }
 
@@ -1294,7 +1302,8 @@ public sealed class BackendControlCommandConsumerService(
 
     private async Task ReconcileAbortAsync(
         Guid commandId, BackendControlPayload payload, QueueDispatchAttempt attempt,
-        IPrintersService printers, PrinterStatusDto status, Func<Task<bool>> probeChangedAsync, CancellationToken ct)
+        IPrintersService printers, PrinterStatusDto status, ControlPrinterSnapshot probeSource,
+        Func<Task<bool>> probeChangedAsync, CancellationToken ct)
     {
         bool idle = status.IsOnline && QueueReconciliationService.IsExplicitlyIdleOrTerminalState(status.State);
 
@@ -1312,7 +1321,7 @@ public sealed class BackendControlCommandConsumerService(
             {
                 if (!await probeChangedAsync())
                 {
-                    await ApplyUnknownAsync(commandId, ex.Message, ct, allowCancellationFallback: idle);
+                    await ApplyUnknownAsync(commandId, ex.Message, ct, idle ? probeSource : null);
                 }
 
                 return;
@@ -1332,12 +1341,12 @@ public sealed class BackendControlCommandConsumerService(
                     attempt, history, allowMissingStartTime: true);
                 if (outcome == BackendReconciliationOutcome.CancelledOnBackend)
                 {
-                    await ApplyAcceptedAsync(commandId, payload, ct, history.StartTime);
+                    await ApplyAcceptedAsync(commandId, payload, ct, history.StartTime, probeSource);
                     return;
                 }
 
                 if (outcome is BackendReconciliationOutcome.CompletedOnBackend or BackendReconciliationOutcome.FailedOnBackend &&
-                    await RecordTerminalAsync(payload, outcome == BackendReconciliationOutcome.CompletedOnBackend, history.Status, ct))
+                    await RecordTerminalAsync(payload, outcome == BackendReconciliationOutcome.CompletedOnBackend, history.Status, probeSource, ct))
                 {
                     await ApplyRejectedAsync(commandId, payload, "control_not_applied",
                         "Exact history shows a terminal result other than cancellation.", ct);
@@ -1349,7 +1358,7 @@ public sealed class BackendControlCommandConsumerService(
         // A live print contradicts a filename callback. Expire the observation for manual
         // review without disturbing that lease, even after the usual cancellation deadline.
         await ApplyUnknownAsync(commandId, "Exact history has not confirmed the Abort outcome.", ct,
-            allowCancellationFallback: idle || !status.IsOnline);
+            idle || !status.IsOnline ? probeSource : null);
     }
 
     private static bool MatchesAbortOccurrence(QueueDispatchAttempt attempt, HistoryJob history)
@@ -1367,13 +1376,15 @@ public sealed class BackendControlCommandConsumerService(
     }
 
     private async Task<bool> RecordTerminalAsync(
-        BackendControlPayload payload, bool completed, string reason, CancellationToken ct, RetiringAbort? retiring = null)
+        BackendControlPayload payload, bool completed, string reason, ControlPrinterSnapshot probeSource,
+        CancellationToken ct, RetiringAbort? retiring = null)
     {
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         IPrintJobCompletionService completion = scope.ServiceProvider.GetRequiredService<IPrintJobCompletionService>();
         var observation = new PrinterTerminalObservation(payload.BackendJobId, payload.AttemptId)
         {
             IsHistoryJobId = true,
+            ProbeSource = probeSource,
             CancellationFallback = retiring,
         };
         return completed

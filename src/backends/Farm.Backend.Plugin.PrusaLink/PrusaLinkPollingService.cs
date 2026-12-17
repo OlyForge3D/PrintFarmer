@@ -363,12 +363,15 @@ public sealed class PrusaLinkPollingService(
 
                 object gate = _cacheGates.GetOrAdd(printerId, static _ => new object());
                 var source = (printer.ServerUrl, printer.BackendPort, printer.Revision);
+                bool OwnsCache() =>
+                    _invalidationGenerations[printerId] == capturedGeneration &&
+                    _printerStates.TryGetValue(printerId, out var active) && active == state;
+
                 bool IsCurrentPoll()
                 {
                     lock (gate)
                     {
-                        return _invalidationGenerations[printerId] == capturedGeneration &&
-                            _printerStates.TryGetValue(printerId, out var active) && active == state &&
+                        return OwnsCache() &&
                             state.CachedPrinter is { Backend: (int)PrinterBackend.PrusaLink } current &&
                             (current.ServerUrl, current.BackendPort, current.Revision) == source;
                     }
@@ -433,12 +436,12 @@ public sealed class PrusaLinkPollingService(
                     using var optionalReads = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     optionalReads.CancelAfter(_statusPollTimeout);
 
-                    async Task<(PrusaCompositeStatus Status, bool Synced)> ReadStatusAndSyncInfoAsync()
+                    async Task<(PrusaCompositeStatus Status, Printer? Synced)> ReadStatusAndSyncInfoAsync()
                     {
                         PrusaCompositeStatus current = await prusaLinkClient.GetCompositeStatusAsync(
                             printer.BackendUrl, printer.Credential, ct);
-                        bool infoSynced = state.LastPollSource == source && state.HasSyncedPrinterInfo;
-                        if (current.IsOnline && !infoSynced && !optionalReads.IsCancellationRequested && IsCurrentPoll())
+                        Printer? infoSynced = state.LastPollSource == source && state.HasSyncedPrinterInfo ? printer : null;
+                        if (current.IsOnline && infoSynced is null && !optionalReads.IsCancellationRequested && IsCurrentPoll())
                         {
                             infoSynced = await SyncPrinterInfoAsync(printer, optionalReads.Token, ct);
                         }
@@ -451,8 +454,43 @@ public sealed class PrusaLinkPollingService(
                     var statusTask = ReadStatusAndSyncInfoAsync();
                     var spoolTask = spoolProvider.GetManagedSpoolInfoAsync(printer, optionalReads.Token);
                     await Task.WhenAll(statusTask, spoolTask);
-                    (PrusaCompositeStatus status, bool synced) = await statusTask;
+                    (PrusaCompositeStatus status, Printer? synced) = await statusTask;
                     PrinterSpoolInfoDto? spoolInfo = await spoolTask;
+
+                    if (synced is not null && synced.Revision != source.Revision)
+                    {
+                        lock (gate)
+                        {
+                            // Only our own successful metadata write can bridge two revisions.
+                            // A bulk refresh may already have published that exact new row.
+                            if (!OwnsCache() || synced.Revision != source.Revision + 1 ||
+                                state.CachedPrinter is not { Backend: (int)PrinterBackend.PrusaLink } cached ||
+                                cached.ServerUrl != source.ServerUrl || cached.BackendPort != source.BackendPort ||
+                                (cached.Revision != source.Revision && cached.Revision != synced.Revision))
+                            {
+                                continue;
+                            }
+
+                            var previous = source;
+                            source.Revision = synced.Revision;
+                            cached.NozzleDiameter = synced.NozzleDiameter;
+                            cached.HasMmu = synced.HasMmu;
+                            cached.Revision = synced.Revision;
+                            printer = cached;
+
+                            // Reject bulk reads started before the commit, not this poll.
+                            _invalidationGenerations[printerId] = ++capturedGeneration;
+                            if (state.LastPollSource == previous)
+                            {
+                                state.LastPollSource = source;
+                            }
+
+                            if (state.PendingStop is { } pending && pending.Source == previous)
+                            {
+                                state.PendingStop = pending with { Source = source };
+                            }
+                        }
+                    }
 
                     if (!IsCurrentPoll())
                     {
@@ -628,7 +666,7 @@ public sealed class PrusaLinkPollingService(
                             state.LastKnownState = status.State;
                             state.LastKnownProgress = status.Progress;
                             state.LastKnownJobName = status.JobName;
-                            state.HasSyncedPrinterInfo = synced;
+                            state.HasSyncedPrinterInfo = synced is not null;
                             state.ConsecutiveFailures = 0;
                         });
                     Task coverage;
@@ -814,7 +852,7 @@ public sealed class PrusaLinkPollingService(
     /// <summary>
     /// Fetches PrusaLink printer info and syncs NozzleDiameter and HasMmu to the Printer entity.
     /// </summary>
-    private async Task<bool> SyncPrinterInfoAsync(Printer printer, CancellationToken readToken, CancellationToken ct)
+    private async Task<Printer?> SyncPrinterInfoAsync(Printer printer, CancellationToken readToken, CancellationToken ct)
     {
         try
         {
@@ -825,7 +863,7 @@ public sealed class PrusaLinkPollingService(
             readToken.ThrowIfCancellationRequested();
             if (info is null)
             {
-                return false;
+                return null;
             }
 
             if (printer.NozzleDiameter is null || Math.Abs(printer.NozzleDiameter.Value - info.NozzleDiameter) > 0.0001 ||
@@ -835,10 +873,11 @@ public sealed class PrusaLinkPollingService(
 
                 // Re-load the entity in this scope's context so EF tracks changes
                 Printer? tracked = await unitOfWork.Printers.FindByIdAsync(printer.Id, ct);
-                if (tracked is null || tracked.Revision != printer.Revision || tracked.Backend != printer.Backend ||
+                if (tracked is null || tracked.Revision != printer.Revision || tracked.ConfigurationRevision != printer.ConfigurationRevision ||
+                    tracked.Backend != printer.Backend ||
                     tracked.ServerUrl != printer.ServerUrl || tracked.BackendPort != printer.BackendPort)
                 {
-                    return false;
+                    return null;
                 }
 
                 tracked.NozzleDiameter = info.NozzleDiameter;
@@ -847,9 +886,10 @@ public sealed class PrusaLinkPollingService(
                 _logger.LogInformation(
                     "[PrusaLinkPollingService] Synced printer info for {PrinterId}: NozzleDiameter={NozzleDiameter}, HasMmu={HasMmu}",
                     printer.Id, info.NozzleDiameter, info.HasMmu);
+                return tracked;
             }
 
-            return true;
+            return printer;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -858,12 +898,12 @@ public sealed class PrusaLinkPollingService(
         catch (OperationCanceledException) when (readToken.IsCancellationRequested)
         {
             _logger.LogWarning("PrusaLink printer info exceeded the poll budget for {PrinterId}; retrying on the next poll", printer.Id);
-            return false;
+            return null;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[PrusaLinkPollingService] Failed to sync printer info for {PrinterId}", printer.Id);
-            return false;
+            return null;
         }
     }
 }

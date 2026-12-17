@@ -1347,6 +1347,11 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             return new([], null);
         }
 
+        if (observation.ProbeSource is { } probe && probe != await ControlPrinterSnapshot.ReadAsync(_db, printerId, ct))
+        {
+            return new([], null);
+        }
+
         // Capture identity, not a concurrency token that can change during external I/O.
         // Only the final locked read should supply the tracked state used for lease release.
         PrinterDispatchState? state = await (original is null ? _db.PrinterDispatchStates.AsNoTracking() : _db.PrinterDispatchStates)

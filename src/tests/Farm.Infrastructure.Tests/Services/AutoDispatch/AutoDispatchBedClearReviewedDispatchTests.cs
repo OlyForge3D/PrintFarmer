@@ -6,6 +6,7 @@ using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.PartsInventory;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.Spoolman;
@@ -33,6 +34,7 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
     private readonly AppDbContext _db;
     private readonly Mock<IPrintJobManagementService> _management = new(MockBehavior.Strict);
     private readonly Mock<ISpoolmanService> _spoolman = new();
+    private readonly Mock<IClientProxy> _proxy = new();
 
     public AutoDispatchBedClearReviewedDispatchTests()
     {
@@ -162,7 +164,30 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
         state.AutoDispatchState.Should().Be(AutoDispatchState.None);
         state.BedPreConfirmed.Should().BeFalse();
         (await _db.BedClearEvaluations.CountAsync()).Should().Be(failEvidence ? 0 : 1);
+        _proxy.Verify(p => p.SendCoreAsync(AutoDispatchService.AutoDispatchStateChangedEventName,
+            It.IsAny<object?[]>(), It.IsAny<CancellationToken>()), Times.Once);
         _management.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task MarkReady_EmptyQueue_StaleClearanceLeavesDispatchStateUntouched()
+    {
+        (Printer printer, PrintJob job) = await SeedPendingReadyAsync(remainingGrams: 900);
+        _db.PrintJobs.Remove(job);
+        printer.DispatchState!.BedPreConfirmed = true;
+        printer.DispatchState.InvalidateBedClearance(DateTime.UtcNow.AddMinutes(1));
+        await _db.SaveChangesAsync();
+        long revision = printer.DispatchState.Revision;
+
+        Func<Task> ready = () => CreateService().MarkReadyAsync(printer.Id, printer.DispatchState.RowVersion!);
+        await ready.Should().ThrowAsync<QueueRevisionConflictException>();
+
+        PrinterDispatchState saved = await _db.PrinterDispatchStates.AsNoTracking().SingleAsync();
+        saved.AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
+        saved.BedPreConfirmed.Should().BeTrue();
+        saved.Revision.Should().Be(revision);
+        (await _db.BedClearEvaluations.AnyAsync()).Should().BeFalse();
+        _proxy.VerifyNoOtherCalls();
     }
 
     private Task<int> FailEvidenceInsertsAsync() => _db.Database.ExecuteSqlRawAsync(
@@ -480,14 +505,13 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
         IDispatchScorer? candidateScorer = null)
     {
         DispatchScorer scorer = new(_db, NullLogger<DispatchScorer>.Instance);
-        Mock<IClientProxy> proxy = new();
-        proxy.Setup(value => value.SendCoreAsync(
+        _proxy.Setup(value => value.SendCoreAsync(
                 It.IsAny<string>(),
                 It.IsAny<object?[]>(),
                 It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
         Mock<IHubClients> clients = new();
-        clients.Setup(value => value.Group(It.IsAny<string>())).Returns(proxy.Object);
+        clients.Setup(value => value.Group(It.IsAny<string>())).Returns(_proxy.Object);
         Mock<IHubContext<PrinterHub>> hub = new();
         hub.Setup(value => value.Clients).Returns(clients.Object);
         return new AutoDispatchService(

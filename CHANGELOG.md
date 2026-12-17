@@ -15,7 +15,9 @@
   PrusaLink cancellation arrives before exact Abort history. Preserve that
   outcome across history sync without hiding later prints. Don't count an
   offline PrusaLink stop as success or reuse bed clearance after an Abort
-  or a completed copy (#4100).
+  or a completed copy. Keep active prints leased after a rejected Abort,
+  discard stale history after endpoint edits and retain PrusaLink stop
+  and completion reports through nozzle or MMU updates (#4100).
 
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without

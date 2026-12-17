@@ -241,6 +241,10 @@ A confirmation workflow that ensures operators clear the print bed before the ne
 6. A `412` or `428` refreshes client state and requires a new confirmation
 7. The reviewed job is dispatched
 
+With an empty queue, a stale confirmation leaves the dispatch state
+unchanged. A valid confirmation resets readiness and notifies clients
+even if optional camera evidence cannot be saved.
+
 If the queue is empty when you confirm, a job added later (including a
 History rerun) waits for **Start**. The card keeps showing **Complete**
 without asking again while fresh, online telemetry still identifies the

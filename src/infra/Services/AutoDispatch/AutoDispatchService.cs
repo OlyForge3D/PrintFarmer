@@ -718,11 +718,12 @@ public class AutoDispatchService(
         if (nextJob is null)
         {
             // No more queued jobs — return to None
+            BedClearEvaluation evaluation = await PrepareBedClearEvaluationAsync(printer, null, actorSubject, acknowledgedAtUtc, ct);
             PrinterDispatchState dsEmpty = EnsureDispatchState(printer);
             dsEmpty.AutoDispatchState = AutoDispatchState.None;
             dsEmpty.BedPreConfirmed = false;
             await db.SaveChangesAsync(ct);
-            await TryRecordBedClearEvaluationAsync(printer, null, actorSubject, acknowledgedAtUtc, ct);
+            await TryRecordBedClearEvaluationAsync(evaluation, ct);
 
             var emptyStatus = await BuildStatusDtoAsync(printer, ct);
             await hub.Clients.Group(AuthorizedHubGroups.Printer(printerId)).SendAsync(AutoDispatchStateChangedEventName, emptyStatus, ct);
@@ -788,7 +789,8 @@ public class AutoDispatchService(
                 filamentCheck.Message);
         }
 
-        await TryRecordBedClearEvaluationAsync(printer, nextJob.Id, actorSubject, acknowledgedAtUtc, ct);
+        BedClearEvaluation sample = await PrepareBedClearEvaluationAsync(printer, nextJob.Id, actorSubject, acknowledgedAtUtc, ct);
+        await TryRecordBedClearEvaluationAsync(sample, ct);
 
         byte[] reviewedPrinterVersion =
             printer.RowVersion?.ToArray() ??
@@ -1061,7 +1063,7 @@ public class AutoDispatchService(
         return status;
     }
 
-    private async Task TryRecordBedClearEvaluationAsync(
+    private async Task<BedClearEvaluation> PrepareBedClearEvaluationAsync(
         Printer printer,
         Guid? printJobId,
         string actorSubject,
@@ -1070,7 +1072,7 @@ public class AutoDispatchService(
     {
         bool hasCamera = await HasCameraLinkAsync(printer.Id, ct);
         await EnsureCurrentClearanceReviewAsync(printer, acknowledgedAtUtc, ct);
-        var sample = new BedClearEvaluation
+        return new BedClearEvaluation
         {
             Id = Guid.NewGuid(),
             PrinterId = printer.Id,
@@ -1083,6 +1085,10 @@ public class AutoDispatchService(
             State = hasCamera ? BedClearEvaluationState.Pending : BedClearEvaluationState.Complete,
             ReasonCode = hasCamera ? null : BedClearEvaluationReasons.NoCameraAttached,
         };
+    }
+
+    private async Task TryRecordBedClearEvaluationAsync(BedClearEvaluation sample, CancellationToken ct)
+    {
         db.BedClearEvaluations.Add(sample);
         try
         {
@@ -1094,7 +1100,7 @@ public class AutoDispatchService(
             logger.LogError(
                 exception,
                 "Could not persist shadow bed-clear evaluation for printer {PrinterId}; readiness and dispatch will continue.",
-                printer.Id);
+                sample.PrinterId);
             db.Entry(sample).State = EntityState.Detached;
         }
     }

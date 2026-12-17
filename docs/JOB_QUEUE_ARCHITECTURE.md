@@ -774,7 +774,8 @@ pre-upgrade attempt to the endpoint verified for that request. Recovery
 alone never pins an endpoint; a missing or changed Abort endpoint
 requires manual review. Endpoint continuity before upgrade is unknown.
 Direct Abort settlement and recovery discard evidence if the printer row
-revision changes during delivery or the Abort provider probe, even
+revision changes during delivery or between the start of the Abort
+provider probe and the final check under the printer lock, even
 when a temporary URL or port edit was reverted. An unrelated printer
 edit can also prevent automatic attribution.
 If an orphan check
@@ -785,6 +786,9 @@ a non-sendable observation so it can retain a matching Moonraker cancellation
 or PrusaLink `STOPPED` notification
 even before the reply. Registration failure does not veto delivery. Neither
 the observation nor its recovery acquires a physical control barrier.
+On SQL Server the transaction holds an update lock on the printer row.
+This serializes competing receipts and edits while allowing a queue
+assignment that holds the outbox sequence to check printer availability.
 Registration alone never authorizes requeue, including after a disconnect
 before delivery. An interrupted printer lookup ends the request without
 invoking the provider, even if the lookup later finishes. Only a lost
@@ -807,10 +811,11 @@ a supplied start must match its original UTC second. A filename-based
 ID such as OctoPrint's requires that positive match, not just a name.
 Cached idle states and background history imports must not decide the
 pending Abort. Explicit completion and failure still use normal terminal
-processing. A retained cancellation falls back to ordinary failure on
-rejection or after 24 hours of inconclusive history when the printer is
-idle or offline. An online printer still reporting an active print keeps
-its lease. Time alone never requeues or fails a print; the receipt expires
+processing. A retained cancellation falls back to ordinary failure after
+rejection or 24 hours of inconclusive history only if the printer is idle,
+terminal or offline. A rejected Abort while printing or paused keeps the
+lease and retries the status check, not the command. Time alone never
+requeues or fails a print; the receipt expires
 for manual review. While it still identifies the active attempt, cached
 orphan checks and history imports cannot override that decision. Retention
 keeps the manual receipt and its dispatch attempt until ownership ends,
@@ -822,7 +827,9 @@ of case) cannot credit a copy while Abort is unresolved. Moonraker and PrusaLink
 report failure or cancellation from paused, but paused to idle is not
 completion. PrusaLink uses the configured backend port for status and
 printer information. Both observations must share the endpoint and row
-revision, even after an edit is reverted. The terminal writer rechecks
+revision, even after an edit is reverted. Only the poller's own committed
+nozzle or MMU update carries the active state or a pending `STOPPED`
+retry to the new revision. The terminal writer rechecks
 that source and the poll generation under the printer lock. A rolled-back
 STOPPED receipt can retry only on another matching STOPPED poll from
 that revision. The poller does not interpret a subsequent READY or IDLE
