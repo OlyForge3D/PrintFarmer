@@ -735,7 +735,7 @@ public sealed class AutoDispatchBackgroundService(
                         plan.DispatchStateRevision,
                         ct);
                 }
-                catch (QueueRevisionConflictException ex)
+                catch (StaleAutoDispatchSelectionException ex)
                 {
                     logger.LogInformation(
                         ex,

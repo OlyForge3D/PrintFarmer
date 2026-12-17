@@ -196,22 +196,49 @@ public class JobDispatchService(
             filamentOverride,
             ct);
 
-    public Task<QueuedPrintJobDto> DispatchAutoJobAsync(
+    public async Task<QueuedPrintJobDto> DispatchAutoJobAsync(
         Guid jobId,
         Guid printerId,
         DispatchScore score,
         long jobRevision,
         long dispatchStateRevision,
-        CancellationToken ct = default) =>
-        DispatchJobCoreAsync(
-            jobId,
-            printerId,
-            QueueActorIdentity.AutoDispatch,
-            score,
-            RevisionETag.Encode(jobRevision),
-            RevisionETag.EncodeBytes(dispatchStateRevision),
-            filamentOverride: null,
-            ct);
+        CancellationToken ct = default)
+    {
+        var expected = new AutoDispatchRevisions(jobRevision, dispatchStateRevision);
+        try
+        {
+            return await DispatchJobCoreAsync(
+                jobId,
+                printerId,
+                QueueActorIdentity.AutoDispatch,
+                score,
+                RevisionETag.Encode(jobRevision),
+                RevisionETag.EncodeBytes(dispatchStateRevision),
+                filamentOverride: null,
+                ct,
+                expected);
+        }
+        catch (QueueRevisionConflictException ex) when (expected.HasChanged(ex))
+        {
+            throw new StaleAutoDispatchSelectionException("The selected job or Ready approval changed before dispatch.", ex);
+        }
+    }
+
+    private sealed class AutoDispatchRevisions(long job, long dispatchState)
+    {
+        public long Job { get; set; } = job;
+
+        public long DispatchState { get; set; } = dispatchState;
+
+        public bool HasChanged(QueueRevisionConflictException conflict)
+        {
+            // Claim persistence errors can also map to a precondition failure.
+            long currentJob = RevisionETag.Decode(conflict.CurrentJobRowVersion);
+            long currentState = RevisionETag.Decode(conflict.CurrentDispatchStateRowVersion);
+            return Job > 0 && DispatchState > 0 && currentJob > 0 && currentState > 0 &&
+                (currentJob != Job || currentState != DispatchState);
+        }
+    }
 
     public Task<QueuedPrintJobDto> DispatchJobAsync(Guid jobId, Guid printerId, string userId, DispatchScore preComputedScore, CancellationToken ct = default)
     {
@@ -235,7 +262,8 @@ public class JobDispatchService(
         string? ifMatchJobRowVersion,
         byte[]? expectedDispatchStateRowVersion,
         FilamentOverrideAuthorization? filamentOverride,
-        CancellationToken ct)
+        CancellationToken ct,
+        AutoDispatchRevisions? autoRevisions = null)
     {
         PrintJob? job = await db.PrintJobs.FirstOrDefaultAsync(j => j.Id == jobId, ct)
             ?? throw new InvalidOperationException($"Print job {jobId} not found");
@@ -447,6 +475,13 @@ public class JobDispatchService(
                 "The print job or printer dispatch revision changed during scored dispatch.",
                 currentJobRowVersion,
                 currentDispatchStateRowVersion);
+        }
+
+        // Our own assignment advanced the versions. Claim must be compared with that commit.
+        if (autoRevisions is not null)
+        {
+            autoRevisions.Job = job.Revision;
+            autoRevisions.DispatchState = reviewedDispatchState?.Revision ?? 0;
         }
 
         await coverageBroadcaster.BroadcastPrinterChangedAsync(

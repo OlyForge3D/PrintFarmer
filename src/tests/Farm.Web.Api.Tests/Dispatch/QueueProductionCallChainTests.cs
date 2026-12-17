@@ -10264,6 +10264,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("dismissed")]
     [InlineData("job-edited")]
     [InlineData("dismissed-after-assignment")]
+    [InlineData("claim-write-failure")]
     [Trait("Category", "DbHeavy")]
     public async Task AutoDispatch_SelectedReadyPlan_WaitingForCapacityRequiresOriginalApproval(string change)
     {
@@ -10297,12 +10298,27 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             var idle = DispatchTestDoubles.OnlineIdleReader(id);
             var selected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var coverage = new Mock<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageBroadcaster>();
-            if (change == "dismissed-after-assignment")
+            bool claimFailure = change == "claim-write-failure";
+            (long Job, long State)? assignedRevisions = null;
+            if (change == "dismissed-after-assignment" || claimFailure)
             {
                 coverage.Setup(c => c.BroadcastPrinterChangedAsync(id, It.IsAny<string>(), It.IsAny<CancellationToken>()))
                     .Returns(async () =>
                     {
                         await using AppDbContext other = CreateContext();
+                        if (claimFailure)
+                        {
+                            assignedRevisions = (
+                                await other.PrintJobs.Select(j => j.Revision).SingleAsync(),
+                                await other.PrinterDispatchStates.Select(s => s.Revision).SingleAsync());
+                            await other.Database.ExecuteSqlRawAsync("""
+                                CREATE TRIGGER fail_claim BEFORE INSERT ON QueueDispatchOutbox
+                                WHEN NEW.EventType = 'PrintFarmer.Queue.JobDispatchStarted.v1'
+                                BEGIN SELECT RAISE(FAIL, 'Injected claim write failure'); END;
+                                """);
+                            return;
+                        }
+
                         (await other.PrinterDispatchStates.SingleAsync()).AutoDispatchState = AutoDispatchState.Dismissed;
                         await other.SaveChangesAsync();
                     });
@@ -10323,8 +10339,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 })
                 .BuildServiceProvider();
             using var concurrency = new DispatchConcurrencyCoordinator();
+            IHubContext<PrinterHub> hub = CreateHubContext();
             using var worker = new AutoDispatchBackgroundService(new AutoDispatchTrigger(),
-                services.GetRequiredService<IServiceScopeFactory>(), concurrency, CreateHubContext(),
+                services.GetRequiredService<IServiceScopeFactory>(), concurrency, hub,
                 NullLogger<AutoDispatchBackgroundService>.Instance);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             Task pending;
@@ -10376,8 +10393,21 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             (await db.QueueDispatchAttempts.CountAsync()).Should().Be(change is "unchanged" or "abort" or "copy" ? 1 : 0);
             (await db.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(unchanged ? PrintJobStatus.Printing : PrintJobStatus.Queued);
             (await db.DispatchLogs.CountAsync(l => l.Action == DispatchAction.Dispatched))
-                .Should().Be(change is "unchanged" or "dismissed-after-assignment" ? 1 : 0);
-            (await db.DispatchLogs.AnyAsync(l => l.Action == DispatchAction.Failed)).Should().BeFalse();
+                .Should().Be(change is "unchanged" or "dismissed-after-assignment" or "claim-write-failure" ? 1 : 0);
+            if (claimFailure)
+            {
+                assignedRevisions.Should().NotBeNull();
+                (await db.PrintJobs.Select(j => j.Revision).SingleAsync()).Should().Be(assignedRevisions!.Value.Job);
+                PrinterDispatchState state = await db.PrinterDispatchStates.AsNoTracking().SingleAsync();
+                state.Revision.Should().Be(assignedRevisions.Value.State);
+                state.ActiveDispatchAttemptId.Should().BeNull();
+                state.AutoDispatchState.Should().Be(AutoDispatchState.Ready);
+                (await db.QueueDispatchOutbox.AnyAsync()).Should().BeFalse();
+            }
+
+            (await db.DispatchLogs.CountAsync(l => l.Action == DispatchAction.Failed)).Should().Be(claimFailure ? 1 : 0);
+            Mock.Get(hub.Clients.Group("test")).Verify(c => c.SendCoreAsync(
+                "dispatchfailed", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()), claimFailure ? Times.Once : Times.Never);
             if (unchanged)
             {
                 (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync()).ActorSubject.Should().Be("system:auto-dispatch");

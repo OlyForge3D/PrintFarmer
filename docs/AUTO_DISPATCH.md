@@ -470,7 +470,10 @@ flowchart TD
     NotifySuggest --> ReleaseLock
     
     CheckMode2 -->|Auto| DispatchJob[Dispatch Job via<br/>JobDispatchService]
-    DispatchJob --> Success{Success?}
+    DispatchJob --> Stale{Selection superseded?}
+    Stale -->|Yes| Skip[Log and skip]
+    Skip --> ReleaseLock
+    Stale -->|No| Success{Success?}
     Success -->|Yes| LogSuccess[Log Auto Dispatch]
     LogSuccess --> NotifySuccess[SignalR: jobautodispatched]
     NotifySuccess --> ReleaseLock
@@ -685,8 +688,9 @@ Job "Benchy-v2.gcode" suggested for Printer MK4-02 (Score: 92.4)
 The automatic claim records `ReadyConfirmation` with actor `system:auto-dispatch`
 and consumes the approval before upload. An upload failure, rejected Start
 or unknown outcome does not restore Ready. Resolve any uncertain outcome
-before confirming the bed again. A stale selection cannot start a print;
-an assignment already saved before the claim may remain.
+before confirming the bed again. A stale selection cannot start a print.
+An existing `Dispatched` log records the assignment, not proof that a
+print started. A skipped claim does not add a `Failed` row.
 
 ---
 
@@ -1143,6 +1147,11 @@ Fired when a job is suggested in Suggest mode (operator must manually dispatch).
 
 ### `dispatchfailed`
 Fired when auto-dispatch attempts fail (no compatible printers, assignment error, etc.).
+The worker skips a superseded selection without this event only when both
+current revisions are known and at least one differs from the expected
+job and Ready revisions. After assignment, it uses the revisions saved
+by that assignment. A claim write failure with unchanged or missing
+revision evidence still produces a failure record and notification.
 
 **Payload:**
 ```json

@@ -889,11 +889,12 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData("unproven")]
+    [InlineData("stale")]
+    [InlineData("connection")]
     [Trait("Category", "Dispatch")]
     [Trait("Phase", "2")]
-    public async Task OnPrinterIdle_DispatchThrowsException_ReportsOnlyActualFailure(bool stalePlan)
+    public async Task OnPrinterIdle_DispatchThrowsException_ReportsOnlyActualFailure(string failure)
     {
         DateTimeOffset now = new(2031, 4, 5, 6, 7, 8, TimeSpan.Zero);
         // Arrange: dispatch service throws an exception
@@ -920,12 +921,16 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
 
         _dispatchServiceMock
             .Setup(d => d.DispatchAutoJobAsync(job.Id, printerId, It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(stalePlan
-                ? new QueueRevisionConflictException("Ready changed")
-                : new InvalidOperationException("Printer connection failed"));
+            .ThrowsAsync(failure switch
+            {
+                "stale" => new StaleAutoDispatchSelectionException("Ready changed"),
+                "unproven" => new QueueRevisionConflictException("Claim failed"),
+                _ => new InvalidOperationException("Printer connection failed"),
+            });
 
         await svc.ProcessPrinterIdleAsync(printerId, skipIdleThreshold: true, cts.Token);
 
+        bool stalePlan = failure == "stale";
         _dispatchServiceMock.VerifyAll();
         _clientProxyMock.Verify(
             c => c.SendCoreAsync("dispatchfailed", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()),
