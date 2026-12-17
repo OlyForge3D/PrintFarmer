@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { QueryClient, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { stableBedClearIdempotencyKey } from '@/features/printers/utils/bedClearIdempotencyKey';
@@ -726,7 +726,8 @@ export function useAutoDispatchReadyFlow(
   const [challenge, setChallenge] = useState<FilamentOverrideChallenge | null>(null);
   // Only a request sent while the operator may answer a challenge can install one. Each allowed
   // period has its own identity and denial has none, so neither an answer to a request sent while
-  // denied nor one sent before a revoke can open consent, even after a regrant.
+  // denied nor one sent before a revoke can open consent, even after a regrant. Retiring at commit
+  // keeps an earlier period's consent out of every later render and handler.
   const challengeScope = useRef<object | null>(challengeAllowed ? {} : null);
   const currentScope = () => (challengeAllowed ? (challengeScope.current ??= {}) : null);
   const syncChallengeScope = useEffectEvent((allowed: boolean) => {
@@ -737,7 +738,13 @@ export function useAutoDispatchReadyFlow(
     challengeScope.current = null;
     setChallenge(null);
   });
-  useEffect(() => { syncChallengeScope(challengeAllowed); }, [challengeAllowed]);
+  useLayoutEffect(() => { syncChallengeScope(challengeAllowed); }, [challengeAllowed]);
+  // Signing out or switching account unmounts this page; a late answer must not warn the next session.
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const handleStandardResult = (
     result: AutoDispatchReadyResult,
@@ -753,10 +760,10 @@ export function useAutoDispatchReadyFlow(
     if (result.requiresFilamentOverride && !dispatchInitiated) {
       if (scope && scope === challengeScope.current) {
         setChallenge({ status: result.status, printerName, result });
-      } else if (!scope) {
+      } else if (!scope && mounted.current) {
         // Accurate before or after a regrant: this request was sent while denied and can't be confirmed.
         toast.warning(
-          `${printerName} needs a filament override, but this request was sent without bed-clear acknowledgement and start permissions, so it can't be confirmed. With both permissions, use Mark Ready again to review it.`,
+          `${printerName} needs a filament override, but this request was sent without both bed-clear acknowledgement and start permissions, so it can't be confirmed. With both permissions, use Mark Ready again to review it.`,
           { duration: 10000 }
         );
       }

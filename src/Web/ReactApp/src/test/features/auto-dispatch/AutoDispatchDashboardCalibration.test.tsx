@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutoDispatchDashboardPage } from '@/features/auto-dispatch/pages/AutoDispatchDashboardPage';
@@ -278,7 +280,7 @@ describe('mounted dashboard standard filament challenge across permission change
       hasPermission.mockImplementation((resource, action) => granted || !(resource === 'queue' && action === 'start'));
       mounted.rerender(tree());
     };
-    return { button: await screen.findByRole('button', { name: 'Mark Ready' }), setStart };
+    return { button: await screen.findByRole('button', { name: 'Mark Ready' }), setStart, unmount: mounted.unmount };
   }
 
   beforeEach(() => {
@@ -316,7 +318,7 @@ describe('mounted dashboard standard filament challenge across permission change
     await act(async () => answer(challenge));
     expect(consent()).toBeNull();
     expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
-      "Cedar needs a filament override, but this request was sent without bed-clear acknowledgement and start permissions, so it can't be confirmed. With both permissions, use Mark Ready again to review it.",
+      "Cedar needs a filament override, but this request was sent without both bed-clear acknowledgement and start permissions, so it can't be confirmed. With both permissions, use Mark Ready again to review it.",
       { duration: 10000 },
     );
     if (!afterRegrant) setStart(true);
@@ -330,6 +332,19 @@ describe('mounted dashboard standard filament challenge across permission change
     expect(toast.warning).toHaveBeenCalledOnce();
   });
 
+  it('does not warn about a request sent while denied once the dashboard has closed, such as on sign-out', async () => {
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    readyPost.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const { setStart, unmount } = await mountStandard();
+    setStart(false);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark Ready' }));
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
+    unmount();
+    await act(async () => answer(challenge));
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(readyPost).toHaveBeenCalledOnce();
+  });
+
   it('retires an open challenge on permission loss and does not reopen it on regrant', async () => {
     readyPost.mockResolvedValueOnce(challenge);
     const { button, setStart } = await mountStandard();
@@ -341,5 +356,42 @@ describe('mounted dashboard standard filament challenge across permission change
     expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
     expect(consent()).toBeNull();
     expect(readyPost).toHaveBeenCalledOnce();
+  });
+
+  it('retires an open challenge at commit, before a synchronous regrant can show or submit it', async () => {
+    readyPost.mockResolvedValue(challenge);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getAutoDispatchStatus).mockResolvedValue({ globalEnabled: true, printers: [standard] });
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(standard);
+    let refresh!: () => void;
+    function Page() {
+      const [, setTick] = useState(0);
+      useEffect(() => { refresh = () => setTick(tick => tick + 1); }, []);
+      return <QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>;
+    }
+    const setStart = (granted: boolean) => {
+      hasPermission.mockImplementation((resource, action) => granted || !(resource === 'queue' && action === 'start'));
+      flushSync(refresh);
+    };
+    render(<Page />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark Ready' }));
+    expect(await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' })).toBeEnabled();
+
+    let exposed: HTMLElement | null = null;
+    act(() => {
+      setStart(false);
+      setStart(true);
+      exposed = consent();
+      if (exposed) fireEvent.click(exposed);
+    });
+    await act(async () => {});
+    expect(exposed).toBeNull();
+    expect(consent()).toBeNull();
+    expect(readyPost).toHaveBeenCalledOnce();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark Ready' }));
+    expect(await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' })).toBeEnabled();
+    expect(readyPost).toHaveBeenCalledTimes(2);
+    expect(readyPost).toHaveBeenLastCalledWith('p', standard.dispatchStateETag);
   });
 });
