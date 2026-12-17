@@ -474,8 +474,9 @@ aspnet_platform_conflicts() {
     local actual target
     target=$(canonical_base_platform "${DOCKER_BUILD_PLATFORM:-}") || return 1
     actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$1" 2>/dev/null) || return 1
-    [[ "$actual" == linux/?* || "$actual" == windows/?* ]] || return 1
-    [[ "$(canonical_base_platform "$actual")" != "$target" ]]
+    [[ "$actual" == windows/?* ]] && return 0
+    actual=$(canonical_base_platform "$actual") || return 1
+    [[ "$actual" != "$target" ]]
 }
 
 check_aspnet_base() {

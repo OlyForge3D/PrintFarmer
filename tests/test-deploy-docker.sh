@@ -2037,8 +2037,8 @@ case "${1:-}" in
     image)
         if [[ "${!#}" == "${MISSING_ASPNET:-}" ]]; then exit 1; fi
         if [[ "${4:-}" == '{{.Os}}/{{.Architecture}}'*'.Variant'* ]]; then
-            if [[ "${!#}" == "${FOREIGN_ASPNET:-}" ]]; then
-                echo linux/arm64
+            if [[ "${!#}" == mcr.microsoft.com/dotnet/aspnet:* && -n "${ASPNET_PLATFORM:-}" ]]; then
+                echo "$ASPNET_PLATFORM"
             elif [[ "${!#}" == "${NODE_ID:-}" ]]; then
                 echo "${NODE_PLATFORM-linux/amd64}"
             else
@@ -2195,7 +2195,8 @@ case "${1:-}" in
     run)
         [[ "$*" == "run --rm --network none --pull never "*"--entrypoint dotnet "*' --list-runtimes' ]] || exit 2
         if [[ "${@: -2:1}" == "${MISSING_ASPNET:-}" ]]; then exit 125; fi
-        if [[ "${@: -2:1}" == "${FOREIGN_ASPNET:-}" && "$*" == *" --platform linux/amd64 "* ]]; then exit 125; fi
+        if [[ "${@: -2:1}" == mcr.microsoft.com/dotnet/aspnet:* && "${ASPNET_PLATFORM:-}" == linux/arm64 &&
+              "$*" == *" --platform linux/amd64 "* ]]; then exit 125; fi
         if [[ "${@: -2:1}" == "$(image_id alexxit/go2rtc)" ]]; then
             echo 'exec: "dotnet": executable file not found in $PATH' >&2
             exit 127
@@ -2227,7 +2228,7 @@ test_deployment_runtime_preflight() {
     create_installer_docker_stub "$work/bin"
     touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
     for stale in "$base" 'custom-api:current' 'worker:current' 'example/printfarmer-api:latest' 'none' 'standard-only' \
-        foreign-online foreign-load foreign-offline; do
+        foreign-online foreign-load foreign-offline unknown-platform; do
         : > "$log"
         rm -f "$log.retag"
         rc=0
@@ -2243,9 +2244,11 @@ test_deployment_runtime_preflight() {
             if [[ "$stale" == standard-only ]]; then
                 export MISSING_ASPNET="$base" ASPNET_TAG=10.0-noble-upgraded STALE_IMAGE=none
             elif [[ "$stale" == foreign-* ]]; then
-                export MISSING_ASPNET="$base" FOREIGN_ASPNET="${base%-upgraded}" STALE_IMAGE=none
+                export MISSING_ASPNET="$base" ASPNET_PLATFORM=linux/arm64 STALE_IMAGE=none
                 if [[ "$stale" == foreign-load ]]; then export LOAD_IMAGES=true; fi
                 if [[ "$stale" == foreign-offline ]]; then export DEPLOY_OFFLINE=true; fi
+            elif [[ "$stale" == unknown-platform ]]; then
+                export MISSING_ASPNET="$base" ASPNET_PLATFORM=linux/unknown STALE_IMAGE="${base%-upgraded}"
             fi
             export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
             export RUNTIME_CONFIG='{"services":{"api":{"image":"custom-api:current"},"frontend":{"image":"nginx"},"database":{"image":"postgres"},"orcaslicer-worker-2":{"image":"worker:current"}}}'
@@ -2278,6 +2281,10 @@ test_deployment_runtime_preflight() {
             assert_contains "$output" "cannot list .NET runtimes in ${base%-upgraded} (exit 125)" || return 0
             assert_not_contains "$calls" " build " || return 0
             assert_not_contains "$calls" "prepare mounts" || return 0
+        elif [[ "$stale" == unknown-platform ]]; then
+            assert_not_equals "0" "$rc" "Skipped a stale cache with unknown platform: $output" || return 0
+            assert_contains "$output" "${base%-upgraded} requires Microsoft.AspNetCore.App 10.0.16" || return 0
+            assert_not_contains "$calls" " build " || return 0
         elif [[ "$stale" == standard-only ]]; then
             assert_equals "0" "$rc" "$output" || return 0
             assert_contains "$calls" "--entrypoint dotnet ${base%-upgraded} --list-runtimes" || return 0
