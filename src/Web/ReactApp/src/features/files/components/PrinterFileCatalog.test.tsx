@@ -1395,6 +1395,52 @@ describe('Printer file catalog', () => {
     expect(mocks.operation).not.toHaveBeenCalled();
   });
 
+  it.each(['LocalReady', 'Blocked'] as const)('updates the selected copy to %s without waiting for history or reloading', async state => {
+    const pending = { ...captured, action: 'Copy', revision: 1, state: 'Pending' } satisfies PrinterFileOperation;
+    const updated = { ...pending, revision: 2, state };
+    const other = { ...pending, id: 'other-operation', state: 'Cancelled' } satisfies PrinterFileOperation;
+    mocks.operations.mockResolvedValue([pending, other]);
+    mocks.operation.mockResolvedValue(pending);
+    const { queryClient } = renderCatalog('/files?source=printers&operation=operation');
+    const selector = await screen.findByRole('combobox', { name: 'Resume a recent Copy or Queue operation' });
+    expect(within(selector).getByRole('option', { name: 'Copy · Pending · operation' })).toBeVisible();
+    const panel = await screen.findByRole('region', { name: 'Copy operation' });
+    expect(within(panel).getByRole('status')).toHaveTextContent('Pending');
+
+    mocks.operation.mockResolvedValue(updated);
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
+    expect(await within(selector).findByRole('option', { name: `Copy · ${state} · operation` })).toBeVisible();
+    expect(within(panel).getByRole('status')).toHaveTextContent(state);
+    expect(selector).toHaveValue('operation');
+
+    mocks.operation.mockResolvedValue(pending);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] });
+      await queryClient.invalidateQueries({ queryKey: ['printer-file-operations'] });
+    });
+    expect(within(selector).getAllByRole('option').map(option => option.textContent))
+      .toEqual(['Select an operation', `Copy · ${state} · operation`, 'Copy · Cancelled · other-operation']);
+    expect(within(panel).getByRole('status')).toHaveTextContent(state);
+  });
+
+  it('polls another active operation quickly and stops fast history polling after completion', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const pending = { ...captured, action: 'Copy', revision: 1, state: 'Pending' } satisfies PrinterFileOperation;
+    mocks.operations.mockResolvedValue([pending]);
+    renderCatalog();
+    const selector = await screen.findByRole('combobox', { name: 'Resume a recent Copy or Queue operation' });
+    expect(within(selector).getByRole('option', { name: 'Copy · Pending · operation' })).toBeVisible();
+    expect(selector).toHaveValue('');
+
+    mocks.operations.mockResolvedValue([{ ...pending, revision: 2, state: 'LocalReady' }]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(await within(selector).findByRole('option', { name: 'Copy · LocalReady · operation' })).toBeVisible();
+    const fetches = mocks.operations.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(mocks.operations).toHaveBeenCalledTimes(fetches);
+    expect(mocks.operation).not.toHaveBeenCalled();
+  });
+
   it('polls only while mounted and never auto-confirms after reconnect/refetch', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const view = renderCatalog('/files?source=printers&operation=operation');

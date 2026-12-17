@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -12,7 +12,7 @@ import { usePrinters } from '@/common/hooks/useApi';
 import { useViewModePreference } from '@/common/hooks/useViewModePreference';
 import { apiClient } from '@/services/api';
 import { generateUUID } from '@/utils/uuid';
-import type { PrinterFileCatalogEntry } from '@/types/api';
+import type { PrinterFileCatalogEntry, PrinterFileOperation } from '@/types/api';
 import { PrinterFileDeleteControl, type PrinterFileDeleteIntent } from '@/features/files/components/PrinterFileDeleteControl';
 import { PrinterFileBulkActions } from '@/features/files/components/PrinterFileBulkActions';
 import { CompactFileCard } from '@/features/files/components/CompactFileCard';
@@ -45,6 +45,7 @@ const CATALOG_POLL_MS = 30_000;
 const OPERATION_POLL_MS = 2_000;
 const PAGE_SIZE = 25;
 const ACTIVE_STATES = new Set(['Pending', 'Copying', 'Validating', 'LocalReady', 'Enqueueing']);
+const OPERATION_HISTORY_KEY = ['printer-file-operations'] as const;
 const VIEW_MODE_STORAGE_KEY = 'printfarmer-printer-files-viewmode';
 const ACTION_ICON_CLASS = 'h-4 w-4';
 
@@ -73,6 +74,14 @@ interface RefreshTarget {
 
 function byteCount(value?: number | null) {
   return value == null ? 'Unknown size' : `${value.toLocaleString()} bytes`;
+}
+
+function compareOperationRevision(operation: PrinterFileOperation, known?: PrinterFileOperation) {
+  return known?.id === operation.id && known.revision > operation.revision ? known : operation;
+}
+
+function isOperationRunning(operation: PrinterFileOperation) {
+  return ACTIVE_STATES.has(operation.state) && (operation.state !== 'LocalReady' || operation.action === 'Queue');
 }
 
 export function PrinterFileCatalog() {
@@ -124,24 +133,45 @@ export function PrinterFileCatalog() {
       ? OPERATION_POLL_MS : CATALOG_POLL_MS,
   });
   const history = useQuery({
-    queryKey: ['printer-file-operations'],
-    queryFn: ({ signal }) => apiClient.getPrinterFileOperations(signal),
+    queryKey: OPERATION_HISTORY_KEY,
+    queryFn: async ({ signal }) => {
+      const recent = await apiClient.getPrinterFileOperations(signal);
+      const known = new Map(queryClient.getQueryData<PrinterFileOperation[]>(OPERATION_HISTORY_KEY)
+        ?.map(item => [item.id, item]));
+      return recent.map(item => compareOperationRevision(
+        compareOperationRevision(item, known.get(item.id)),
+        queryClient.getQueryData<PrinterFileOperation>(['printer-file-operation', item.id]),
+      ));
+    },
     enabled: canRead,
-    refetchInterval: CATALOG_POLL_MS,
+    refetchInterval: query => query.state.data?.some(isOperationRunning) ? OPERATION_POLL_MS : CATALOG_POLL_MS,
   });
   const progress = useQuery({
     queryKey: ['printer-file-operation', operationId],
-    queryFn: ({ signal }) => apiClient.getPrinterFileOperation(operationId, signal),
+    queryFn: async ({ signal, queryKey }) => {
+      const detail = await apiClient.getPrinterFileOperation(operationId, signal);
+      return compareOperationRevision(detail, queryClient.getQueryData<PrinterFileOperation>(queryKey));
+    },
     enabled: canRead && !!operationId,
-    refetchInterval: query => query.state.data && ACTIVE_STATES.has(query.state.data.state)
+    refetchInterval: query => query.state.data && isOperationRunning(query.state.data)
       ? OPERATION_POLL_MS : false,
   });
-  const operation = progress.data;
+  const detail = progress.data;
+  const operation = detail && compareOperationRevision(detail, history.data?.find(item => item.id === detail.id));
+
+  useEffect(() => {
+    if (!detail) return;
+    // Keep an observed detail revision after selection changes, without adding rows absent from history.
+    queryClient.setQueryData<PrinterFileOperation[]>(OPERATION_HISTORY_KEY, recent => {
+      if (!recent?.some(item => item.id === detail.id && item.revision < detail.revision)) return recent;
+      return recent.map(item => item.id === detail.id ? compareOperationRevision(item, detail) : item);
+    });
+  }, [detail, queryClient]);
 
   const invalidate = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['printer-file-catalog'] }),
-      queryClient.invalidateQueries({ queryKey: ['printer-file-operations'] }),
+      queryClient.invalidateQueries({ queryKey: OPERATION_HISTORY_KEY }),
       queryClient.invalidateQueries({ queryKey: ['printer-file-operation', operationId] }),
       queryClient.invalidateQueries({ queryKey: ['gcode-files'] }),
     ]);
@@ -499,7 +529,10 @@ export function PrinterFileCatalog() {
             changeFilter('operation', event.target.value);
           }}>
             <option value="">Select an operation</option>
-            {history.data.map(item => <option key={item.id} value={item.id}>{item.action} · {item.state} · {item.id}</option>)}
+            {history.data.map(item => {
+              const { state } = compareOperationRevision(item, operation);
+              return <option key={item.id} value={item.id}>{item.action} · {state} · {item.id}</option>;
+            })}
           </Select>
         </FormField>
       )}
