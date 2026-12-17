@@ -192,13 +192,19 @@ export function Modal({
           }
           const activeModal = getActiveModalRoot();
           // Browsers silently refuse focus on some elements that look focusable (e.g. `display: contents`),
-          // so confirm focus landed before settling on a candidate.
+          // so confirm focus landed (or a focus handler forwarded it inward) before settling on a candidate.
           for (const [index, element] of returnFocusCandidates.entries()) {
             if (!canReceiveFocus(element, index === 0) || (activeModal && !activeModal.contains(element))) {
               continue;
             }
-            element.focus(index === 0 ? undefined : { preventScroll: true });
-            if (document.activeElement === element) {
+            if (index === 0) {
+              element.focus();
+            } else {
+              element.focus({ preventScroll: true });
+            }
+            if (element.contains(document.activeElement)) {
+              // Containers can be large; only scroll if the page reflowed the holder out of view.
+              if (index > 0) element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
               return;
             }
           }

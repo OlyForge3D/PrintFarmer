@@ -593,6 +593,19 @@ describe('Modal', () => {
         expect(holder).toHaveFocus();
       });
 
+      it('keeps focus that a holder forwards inward and scrolls the holder only as needed', async () => {
+        render(<div role="region" aria-label="Outer" tabIndex={-1}><ConfirmHarness outcome="removed" /></div>);
+        const holder = screen.getByRole('group', { name: 'Done holder' });
+        const forwarded = document.createElement('button');
+        holder.append(forwarded);
+        vi.spyOn(holder, 'focus').mockImplementation(() => forwarded.focus());
+        const scrollIntoView = vi.fn();
+        holder.scrollIntoView = scrollIntoView;
+        await confirmWithKeyboard();
+        expect(forwarded).toHaveFocus();
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+      });
+
       it('falls back within the parent dialog when a nested confirmation disables its trigger', async () => {
         function NestedHarness() {
           const [open, setOpen] = useState(false);
