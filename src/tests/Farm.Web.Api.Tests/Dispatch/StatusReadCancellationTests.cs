@@ -158,7 +158,8 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     [InlineData(true)]
     public async Task Moonraker_CallerCancellation_DoesNotCount_ButBreakerTimeoutDoes(bool dtoRead)
     {
-        Printer printer = BuildPrinter(PrinterBackend.Moonraker, "http://moonraker.test");
+        Printer callerPrinter = BuildPrinter(PrinterBackend.Moonraker, "http://moonraker.test");
+        Printer timeoutPrinter = BuildPrinter(PrinterBackend.Moonraker, "http://moonraker.test");
         using var cancelled = new CancellationTokenSource();
         int infoReads = 0;
         using var handler = new MoonrakerHandler(async (path, token) =>
@@ -174,16 +175,18 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         using var http = new HttpClient(handler);
         var client = new MoonrakerClient(http, NullLogger<MoonrakerClient>.Instance, Timeouts);
         var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
-        CircuitBreaker breaker = breakers.GetCircuitBreaker($"moonraker-{printer.Id}", timeout: TimeSpan.FromMilliseconds(200));
+        CircuitBreaker callerBreaker = breakers.GetCircuitBreaker($"moonraker-{callerPrinter.Id}");
+        CircuitBreaker timeoutBreaker = breakers.GetCircuitBreaker($"moonraker-{timeoutPrinter.Id}", timeout: TimeSpan.FromMilliseconds(200));
         var status = new MoonrakerStatusClient(client, breakers, CreateSpoolHelper(),
             NullLogger<MoonrakerStatusClient>.Instance);
 
         await AssertCallerCancellationThenTimeoutAsync(
             dtoRead
-                ? token => status.GetPrinterDtoAsync(printer, token)
-                : async token => (await status.GetPrinterStatusAsync(printer, token)).IsOnline.Should().BeFalse(),
+                ? (printer, token) => status.GetPrinterDtoAsync(printer, token)
+                : async (printer, token) => (await status.GetPrinterStatusAsync(printer, token)).IsOnline.Should().BeFalse(),
             dtoRead,
-            breaker,
+            (callerPrinter, callerBreaker),
+            (timeoutPrinter, timeoutBreaker),
             () => infoReads,
             cancelled.Token);
     }
@@ -211,20 +214,23 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             await cancelled.CancelAsync();
             await DrainUntilClosedAsync(socket, aborted);
         });
-        Printer printer = BuildPrinter(PrinterBackend.SDCP, server.BaseUrl);
+        Printer callerPrinter = BuildPrinter(PrinterBackend.SDCP, server.BaseUrl);
+        Printer timeoutPrinter = BuildPrinter(PrinterBackend.SDCP, server.BaseUrl);
         using var http = new HttpClient();
         var client = new SdcpClient(http, NullLogger<SdcpClient>.Instance, Timeouts);
         var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
-        CircuitBreaker breaker = breakers.GetCircuitBreaker($"sdcp-{printer.Id}", timeout: TimeSpan.FromMilliseconds(200));
+        CircuitBreaker callerBreaker = breakers.GetCircuitBreaker($"sdcp-{callerPrinter.Id}");
+        CircuitBreaker timeoutBreaker = breakers.GetCircuitBreaker($"sdcp-{timeoutPrinter.Id}", timeout: TimeSpan.FromMilliseconds(200));
         var status = new SdcpStatusClient(client, breakers, CreateSpoolHelper(),
             NullLogger<SdcpStatusClient>.Instance);
 
         await AssertCallerCancellationThenTimeoutAsync(
             dtoRead
-                ? token => status.GetPrinterDtoAsync(printer, token)
-                : async token => (await status.GetPrinterStatusAsync(printer, token)).IsOnline.Should().BeFalse(),
+                ? (printer, token) => status.GetPrinterDtoAsync(printer, token)
+                : async (printer, token) => (await status.GetPrinterStatusAsync(printer, token)).IsOnline.Should().BeFalse(),
             dtoRead,
-            breaker,
+            (callerPrinter, callerBreaker),
+            (timeoutPrinter, timeoutBreaker),
             () => server.Calls().Count,
             cancelled.Token);
     }
@@ -236,13 +242,15 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     }
 
     private static async Task AssertCallerCancellationThenTimeoutAsync(
-        Func<CancellationToken, Task> read,
+        Func<Printer, CancellationToken, Task> read,
         bool throwsOnFailure,
-        CircuitBreaker breaker,
+        (Printer Printer, CircuitBreaker Breaker) caller,
+        (Printer Printer, CircuitBreaker Breaker) timeout,
         Func<int> transportCalls,
         CancellationToken cancelledToken)
     {
-        Func<Task> cancelled = () => read(cancelledToken).WaitAsync(TestWait);
+        // The caller half uses the default one-minute breaker so only the caller can cancel it.
+        Func<Task> cancelled = () => read(caller.Printer, cancelledToken).WaitAsync(TestWait);
         if (throwsOnFailure)
         {
             await cancelled.Should().ThrowAsync<OperationCanceledException>();
@@ -253,11 +261,11 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         }
 
         transportCalls().Should().Be(1);
-        breaker.FailureCount.Should().Be(0, "a caller abort is not a printer fault");
-        breaker.State.Should().Be(CircuitState.Closed);
+        caller.Breaker.FailureCount.Should().Be(0, "a caller abort is not a printer fault");
+        caller.Breaker.State.Should().Be(CircuitState.Closed);
 
-        // Without a caller abort, the breaker-owned timeout must still count.
-        Func<Task> timedOut = () => read(CancellationToken.None).WaitAsync(TestWait);
+        // Without a caller abort, a breaker-owned timeout on its own key must still count.
+        Func<Task> timedOut = () => read(timeout.Printer, CancellationToken.None).WaitAsync(TestWait);
         if (throwsOnFailure)
         {
             await timedOut.Should().ThrowAsync<OperationCanceledException>();
@@ -268,7 +276,8 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         }
 
         transportCalls().Should().Be(2);
-        breaker.FailureCount.Should().Be(1, "a breaker timeout is a printer fault");
+        timeout.Breaker.FailureCount.Should().Be(1, "a breaker timeout is a printer fault");
+        caller.Breaker.FailureCount.Should().Be(0);
     }
 
     private async Task AssertSixCancelledScansKeepAcceptedAsync(
