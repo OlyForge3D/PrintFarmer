@@ -224,9 +224,9 @@ test.describe('Admin Webhooks — deterministic emulator fixtures', () => {
     await expect(card).toBeVisible();
 
     await card.getByRole('button', { name: 'Delete webhook', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Delete Webhook', exact: true })
-      .getByRole('button', { name: 'Delete', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
 
+    await expect(dialog).toBeHidden();
     await expect(card).toBeHidden();
     await expect(page.getByText('Webhook deleted', { exact: true })).toBeVisible();
     expect(fixture.requests).toContainEqual({ method: 'DELETE', path: '/api/webhooks/fixture-webhook-1' });
@@ -243,6 +243,8 @@ test.describe('Admin Webhooks — deterministic emulator fixtures', () => {
 
     await expect(page.getByText('Failed to delete webhook', { exact: true })).toBeVisible();
     await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
     await expect(card).toBeVisible();
     expect(fixture.requests.filter(({ method, path }) => method === 'DELETE' && path.endsWith('fixture-webhook-1'))).toHaveLength(1);
   });

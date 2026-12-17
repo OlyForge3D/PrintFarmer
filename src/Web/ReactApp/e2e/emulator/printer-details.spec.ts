@@ -1,4 +1,6 @@
-import { dismissTourIfVisible } from '../fixtures/emulator-setup';
+import { randomUUID } from 'node:crypto';
+import type { PrintJobObjectListDto } from '../../src/types/api';
+import { API_BASE_URL, dismissTourIfVisible, getStoredAuthToken } from '../fixtures/emulator-setup';
 import {
   test,
   expect,
@@ -120,7 +122,39 @@ test.describe('Printer Details — Moonraker', () => {
     await expect(details.getByRole('button', { name: 'Emergency Stop' })).toBeEnabled();
   });
 
-  test('object exclusion sends the chosen name without marking a rejected skip as complete', async ({ page }) => {
+  test('object exclusion rejects a stale run and skips only the confirmed object on the active run', async ({
+    page, request, moonrakerSeedReady,
+  }) => {
+    const printer = moonrakerSeedReady.get(MOONRAKER_PRINTERS.printing)!;
+    const objectsUrl = `${API_BASE_URL}/api/printers/${printer.id}/printjob/objects`;
+    const token = await getStoredAuthToken(page);
+    expect(token).toBeTruthy();
+    const headers = { Authorization: `Bearer ${token}` };
+    const snapshotResponse = await request.get(objectsUrl, { headers });
+    expect(snapshotResponse.status()).toBe(200);
+    const { jobName, jobStartTime, runId } = await snapshotResponse.json() as PrintJobObjectListDto;
+    expect(jobName).toBe('benchy.gcode');
+    expect(runId, 'The printing fixture must have an active PrintFarmer job').toBeTruthy();
+
+    const name = 'benchy_hull';
+    const readEmulatorExclusions = async (): Promise<string[]> => {
+      const state = await request.get(`${getMoonrakerEmulatorUrl('printing')}/printer/objects/query?exclude_object`);
+      expect(state.status()).toBe(200);
+      const payload = await state.json() as {
+        result: { status: { exclude_object: { excluded_objects: string[] } } };
+      };
+      return payload.result.status.exclude_object.excluded_objects;
+    };
+
+    expect(await readEmulatorExclusions()).toEqual([]);
+    const staleResponse = await request.post(`${objectsUrl}/exclude`, {
+      headers,
+      data: { name, jobName, jobStartTime, runId: randomUUID() },
+    });
+    expect(staleResponse.status()).toBe(409);
+    expect(await staleResponse.json()).toMatchObject({ success: false, message: 'The print changed. Nothing was skipped.' });
+    expect(await readEmulatorExclusions()).toEqual([]);
+
     const details = await getInlinePrinterDetails(page, MOONRAKER_PRINTERS.printing);
     const skipObject = details.getByRole('button', { name: 'Skip object…', exact: true });
     await expect(skipObject).toBeEnabled();
@@ -135,20 +169,21 @@ test.describe('Printer Details — Moonraker', () => {
     await expect(hull).toHaveAttribute('aria-selected', 'true');
     await expect(dialog.getByTestId('skip-object-confirmation')).toContainText('Skip “benchy_hull”?');
     const exclusion = page.waitForResponse(response =>
-      response.request().method() === 'POST' && response.url().endsWith('/printjob/objects/exclude')
+      response.request().method() === 'POST' && response.url().endsWith(`/api/printers/${printer.id}/printjob/objects/exclude`)
     );
     await confirm.click();
     await expect(dialog).toBeHidden();
     const response = await exclusion;
-    expect(response.request().postDataJSON()).toMatchObject({ name: 'benchy_hull', jobName: 'benchy.gcode' });
-    // The fixture is already printing on Moonraker, not dispatched by the PrintFarmer queue.
-    expect(response.status()).toBe(409);
-    expect(await response.json()).toMatchObject({ success: false, message: 'The operation requires an active print.' });
+    expect(response.request().postDataJSON()).toMatchObject({ name, jobName, runId });
+    expect(response.status()).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true });
+    expect(await readEmulatorExclusions()).toEqual([name]);
+    await expect(details.getByTestId('skip-object-counts')).toHaveText('2 objects · 1 skipped');
     await skipObject.click();
-    await expect(hull).toBeEnabled();
+    await expect(hull).toHaveAttribute('aria-disabled', 'true');
+    await expect(dialog.getByRole('option', { name: /benchy_cabin/ })).toBeEnabled();
     await expect(confirm).toBeDisabled();
     await page.keyboard.press('Escape');
-    await expect(details.getByTestId('skip-object-counts')).toHaveText('2 objects');
   });
 
   test('object exclusion by another operator clears the open selection through the real backend', async ({ page, request }) => {

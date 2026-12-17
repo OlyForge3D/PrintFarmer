@@ -1,4 +1,4 @@
-import { test as emulatorTest, expect, API_BASE_URL, getStoredAuthToken, dismissTourIfVisible } from '../fixtures/emulator-setup';
+import { test as emulatorTest, expect, API_BASE_URL, getStoredAuthToken } from '../fixtures/emulator-setup';
 import type { Page } from '@playwright/test';
 
 type SignalRFrame = Record<string, unknown> & {
@@ -333,6 +333,11 @@ async function probeDeniedQueueSubscription(
 }
 
 test.describe('Queue realtime authentication — Emulator', () => {
+  test.beforeEach(async ({ page }) => {
+    // These tests exercise queue transport, not first-visit onboarding.
+    await page.addInitScript(() => localStorage.setItem('pf-tour-seen-print-queue', 'true'));
+  });
+
   test('uses the local-storage JWT for WebSocket auth and REST reconciliation', async ({
     page,
   }) => {
@@ -482,7 +487,6 @@ test.describe('Queue realtime authentication — Emulator', () => {
     );
 
     await page.goto('/printQueue');
-    await dismissTourIfVisible(page);
     await page.getByRole('button', { name: 'List view', exact: true }).click();
     await page.waitForLoadState('networkidle');
     await expect.poll(() => hubSockets.length).toBeGreaterThan(0);
@@ -686,7 +690,6 @@ test.describe('Queue realtime authentication — Emulator', () => {
     );
 
     await page.goto('/printQueue');
-    await dismissTourIfVisible(page);
     await page.getByRole('button', { name: 'List view', exact: true }).click();
     await page.waitForLoadState('networkidle');
     await expect.poll(() => hubSockets.length).toBeGreaterThan(0);
