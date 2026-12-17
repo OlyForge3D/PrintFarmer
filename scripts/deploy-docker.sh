@@ -9078,7 +9078,7 @@ if canonical_target=$(canonical_base_platform "$DOCKER_BUILD_PLATFORM"); then
     DOCKER_BUILD_PLATFORM=$canonical_target
 elif [[ "$PREPARE_OFFLINE" == true || "$DEPLOY_OFFLINE" == true || "$PULL_IMAGES" == true ||
         "$SAVE_IMAGES" == true || "$LOAD_IMAGES" == true ]]; then
-    print_error "Unsupported offline platform '$DOCKER_BUILD_PLATFORM'. Use linux/amd64 or linux/arm64."
+    print_error "Unsupported offline platform '${DOCKER_BUILD_PLATFORM:-not detected}'. Pass --platform linux/amd64 or --platform linux/arm64."
     exit 2
 fi
 

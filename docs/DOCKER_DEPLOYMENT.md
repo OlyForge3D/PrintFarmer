@@ -254,7 +254,9 @@ Consumers use the checked image, not a tag that could move afterwards:
   standard tag instead. Make sure that fallback is cached before going offline.
 - Offline image commands accept `linux/amd64` and `linux/arm64`. Equivalent
   spellings such as `linux/aarch64` and `linux/arm64/v8` select the same
-  `-linux-arm64.tar` files. A different variant such as `linux/arm64/v9`
+  `-linux-arm64.tar` files. If the script cannot detect the host platform,
+  pass `--platform linux/amd64` or `--platform linux/arm64` for the intended
+  deployment target. A different variant such as `linux/arm64/v9`
   is not equivalent: offline commands reject it before changing the bundle.
 - The registry `--build-missing` preflight, used by
   `deploy-docker.sh --use-registry`, `pfdev deploy` and `pfdev redeploy`, and
