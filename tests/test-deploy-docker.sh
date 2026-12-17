@@ -2345,7 +2345,9 @@ test_registry_deployment_requires_build_reset() {
 test_deployment_builds_from_verified_bases() {
     start_test "deployment builds from verified upgraded Ubuntu, Node and nginx bases despite literal Compose tags"
     local work="$TEST_TEMP_DIR/base-deploy" log="$TEST_TEMP_DIR/base-deploy.log" scenario setting expected output rc calls
-    local pin arg image tagged built removed checked long wanted repo from inspected node_id id
+    local pin arg image tagged built removed checked long wanted repo from inspected node_id id sdk
+    sdk=$(env -u SDK_TAG bash -c 'source "$1" >/dev/null && printf %s "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") ||
+        { fail_test "Could not resolve SDK_TAG"; return 0; }
     local -x PATH="$work/bin:$PATH"
     checked="sha256:$(printf '%064d' 3)"
     node_id="sha256:$(printf '%064d' 4)"
@@ -2431,6 +2433,13 @@ test_deployment_builds_from_verified_bases() {
         ) || rc=$?
         assert_equals "0" "$rc" "$setting: $output" || return 0
         calls=$(grep -- '--progress=plain build ' "$log" || true)
+        if [[ "$setting" == *"BUILDER_PLATFORM=linux/aarch64"* && "$setting" != *CACHE_PLATFORM=* ]]; then
+            assert_contains "$calls" "--build-arg SDK_TAG=$sdk " "An amd64 upgrade must not override the native SDK" || return 0
+            assert_not_contains "$(cat "$log")" " mcr.microsoft.com/dotnet/sdk:upgraded-pinned-" || return 0
+        elif [[ "$setting" == "NODE_TAG=22-alpine-upgraded" ]]; then
+            assert_contains "$calls" "--build-arg SDK_TAG=$pin " || return 0
+            assert_file_has_exact_line "$log" "image rm mcr.microsoft.com/dotnet/sdk:$pin" || return 0
+        fi
         wanted=''
         for arg in $expected; do
             if [[ "$arg" == NODE_TAG=*+ && "$setting" == *NODE_ID=* ]]; then
@@ -3524,11 +3533,15 @@ cached() {
 }
 case "${1:-}" in
     info) echo "${BUILDER_PLATFORM-linux/x86_64}" ;;
+    pull) exit "${PULL_RC:-0}" ;;
+    buildx) echo 'Driver: docker' ;;
     build) python3 "${0%/*}/resolve-build.py" "$@" >> "$BUILD_LOG" ;;
     image)
         if [[ "${2:-}" == rm ]]; then printf '%s\n' "$3" >> "$BUILD_LOG.rm"; exit 0; fi
         [[ "${2:-}" == inspect ]] || exit 1
-        if [[ "$*" == *'{{.Id}}|'*printfarmer-base-image* ]]; then
+        if [[ "${4:-}" == '{{.Os}}/{{.Architecture}}'*'.Variant'* ]]; then
+            printf '%s\n' "${CACHE_PLATFORM-linux/amd64}"
+        elif [[ "$*" == *'{{.Id}}|'*printfarmer-base-image* ]]; then
             label=$(cached "${!#}") || exit 1
             printf 'sha256:%064d|%s\n' 1 "$label"
         elif [[ "$*" == *printfarmer-base-image* ]]; then
@@ -3554,6 +3567,16 @@ case "${1:-}" in
     load)
         [[ "${2:-}" == -i ]] || exit 1
         printf '%s\n' "${3##*/}" >> "$BUILD_LOG.loaded"
+        if [[ -n "${RECEIVER:-}" ]]; then
+            python3 - "$3" >> "$RECEIVER" <<'PY'
+import json, sys, tarfile
+with tarfile.open(sys.argv[1]) as archive:
+    for entry in json.load(archive.extractfile("manifest.json")):
+        config = json.load(archive.extractfile(entry["Config"]))
+        for tag in entry["RepoTags"]:
+            print(tag, config["architecture"])
+PY
+        fi
         ;;
 esac
 EOF
@@ -3705,6 +3728,9 @@ EOF
             assert_contains "$(get_output)" "Ignoring $image:$expected-upgraded: it is not verifiably built from $image:$expected" || return 0
         fi
     done
+    capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILDER_PLATFORM=linux/aarch64 CACHED_IMAGES='mcr.microsoft.com/dotnet/sdk:10.0-noble-upgraded=' '$helper' mcr.microsoft.com/dotnet/sdk 10.0-noble-upgraded 2>&1"
+    assert_contains "$(get_output)" "RESOLVED=10.0-noble" || return 0
+    assert_not_contains "$(get_output)" "RESOLVED=10.0-noble-upgraded" || return 0
     # Offline export falls back to the standard base instead of a stale upgraded one.
     cat > "$helper" <<EOF
 #!/bin/bash
@@ -3755,6 +3781,15 @@ test_offline_export_completeness() {
     assert_contains "$(get_output)" "linux/arm64/v9" || return 0
     assert_equals "" "$(sed '/^info$/d' "$log.calls")" "Invalid target must stop before image operations" || return 0
     assert_equals "nginx:alpine" "$(cat "$dir/manifest.txt")" "Invalid target replaced prior manifest" || return 0
+    : > "$log.calls"
+    local operation
+    for operation in --save-images --prepare-offline --load-images --deploy-offline; do
+        capture_output "$run ENABLE_DISTRIBUTED_SLICING=true ENABLE_ORCA_WORKER=yes bash '$DEPLOY_SCRIPT' $operation --images-dir '$dir' --platform linux/arm64"
+        assert_not_equals "0" "$(get_output_exit_code)" || return 0
+        assert_contains "$(get_output)" "Offline slicing needs linux/amd64" || return 0
+    done
+    assert_equals "" "$(sed '/^info$/d' "$log.calls")" "Mixed ASP.NET targets must stop before image operations" || return 0
+    assert_equals "nginx:alpine" "$(cat "$dir/manifest.txt")" "Mixed targets replaced the prior manifest" || return 0
     printf 'stale\n' > "$dir/manifest.txt"
     capture_output "$run CACHED_IMAGES='node:22-alpine-upgraded=node:24-alpine' bash '$DEPLOY_SCRIPT' --save-images --images-dir '$dir'"
     assert_equals "1" "$(get_output_exit_code)" "Empty direct save: $(get_output)" || return 0
@@ -3823,7 +3858,8 @@ EOF
     # The receiving builder is arm64; Ubuntu is still fixed to amd64.
     local sdk_image="mcr.microsoft.com/dotnet/sdk:$sdk"
     local native="\"node:22-alpine-upgraded\":\"arm64\",\"$sdk_image-upgraded\":\"arm64\""
-    local arches="{$native,\"nginx:alpine\":\"arm64\"}"
+    local target='"postgres:16-alpine":"arm64","mcr.microsoft.com/dotnet/aspnet:10.0-noble":"arm64"'
+    local arches="{$native,$target,\"nginx:alpine\":\"arm64\"}"
     run+=" BUILD_RC=1 BUILDER_PLATFORM=linux/aarch64"
     cache+="${nl}nginx:alpine-upgraded=nginx:alpine"
     : > "$log.calls"
@@ -3835,10 +3871,12 @@ EOF
     assert_file_has_exact_line "$dir/manifest.txt" node:22-alpine-upgraded || return 0
     assert_file_has_exact_line "$dir/manifest.txt" ubuntu:24.04 || return 0
     assert_file_has_exact_line "$log.calls" "pull --platform linux/arm64 nginx:alpine" || return 0
+    assert_file_has_exact_line "$log.calls" "pull --platform linux/arm64 postgres:16-alpine" || return 0
+    assert_file_has_exact_line "$log.calls" "pull --platform linux/arm64 mcr.microsoft.com/dotnet/aspnet:10.0-noble" || return 0
     for scenario in absent amd64 unknown; do
         cache_entries="$cache"
         if [[ "$scenario" == absent ]]; then cache_entries=${cache_entries/nginx:alpine=/}; fi
-        arches="{$native,\"nginx:alpine\":\"$scenario\"}"
+        arches="{$native,$target,\"nginx:alpine\":\"$scenario\"}"
         capture_output "$run BUILD_TARGET=linux/arm64 CACHED_IMAGES='$cache_entries' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
         assert_equals "1" "$(get_output_exit_code)" "$scenario: $(get_output)" || return 0
         assert_contains "$(get_output)" "Incomplete offline bundle" || return 0
@@ -3872,6 +3910,67 @@ EOF
     assert_not_contains "$(cat "$dir/manifest.txt")" "$sdk_image" || return 0
     assert_file_not_exists "$sdk_tar-upgraded-linux-amd64.tar" || return 0
     assert_file_not_exists "$sdk_tar-linux-amd64.tar" || return 0
+    pass_test
+}
+
+test_offline_runtime_images() {
+    start_test "offline bundles restore target database and proxy names independently of upgraded build bases"
+    local bin="$TEST_TEMP_DIR/runtime-bin" log="$TEST_TEMP_DIR/runtime-export" dir="$TEST_TEMP_DIR/runtime-images"
+    local helper="$TEST_TEMP_DIR/runtime-export.sh" run selection image
+    create_base_build_stubs "$bin"
+    mkdir -p "$dir"
+    cat > "$helper" <<EOF
+set -euo pipefail
+source "$DEPLOY_SCRIPT" --platform linux/amd64
+build_base_images() { return 0; }
+validate_orcaslicer_binary_image() { return 0; }
+cache_orcaslicer() { return 0; }
+export CACHED_IMAGES
+CACHED_IMAGES=\$(printf '%s=\n' "\${DOCKER_UPGRADED_IMAGES[@]}" "\${DOCKER_BASE_IMAGES[@]}" "\${DOCKER_LOCAL_IMAGES[@]}" nginx:alpine)
+CACHED_IMAGES=\${CACHED_IMAGES/nginx:1.27-alpine-upgraded=/nginx:1.27-alpine-upgraded=nginx:1.27-alpine}
+if [[ -n "\${MISSING:-}" ]]; then CACHED_IMAGES=\${CACHED_IMAGES//"\$MISSING="/}; fi
+prepare_offline_deployment "$dir" || exit \$?
+CACHED_IMAGES=''
+_load_tar_images "$dir"
+EOF
+    run="HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' RECEIVER='$log.receiver' ASPNET_TAG=10.0-noble NODE_TAG=24-alpine UBUNTU_TAG=24.04"
+    for selection in alpine 1.27-alpine; do
+        : > "$log.receiver"
+        : > "$log.calls"
+        capture_output "$run NGINX_TAG=$selection bash '$helper'"
+        assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+        assert_file_has_exact_line "$log.receiver" "nginx:$selection-upgraded amd64" || return 0
+        for image in postgres:16-alpine nginx:alpine; do
+            assert_file_has_exact_line "$dir/manifest.txt" "$image" || return 0
+            assert_file_has_exact_line "$log.receiver" "$image amd64" || return 0
+            assert_file_has_exact_line "$log.calls" "pull --platform linux/amd64 $image" || return 0
+        done
+    done
+    capture_output "$run NGINX_TAG=alpine PULL_RC=1 bash '$helper'"
+    assert_equals "0" "$(get_output_exit_code)" "Compatible runtime caches should survive a pull failure: $(get_output)" || return 0
+    assert_contains "$(get_output)" "Runtime pull failed" || return 0
+    for image in postgres:16-alpine nginx:alpine; do
+        capture_output "$run NGINX_TAG=1.27-alpine PULL_RC=1 MISSING=$image bash '$helper'"
+        assert_equals "1" "$(get_output_exit_code)" "$image: $(get_output)" || return 0
+        assert_contains "$(get_output)" "Incomplete offline bundle" || return 0
+        assert_file_not_exists "$dir/${image/:/-}-linux-amd64.tar" || return 0
+        capture_output "$run NGINX_TAG=alpine SAVE_FAIL=$image bash '$helper'"
+        assert_equals "1" "$(get_output_exit_code)" "$image: $(get_output)" || return 0
+        assert_file_not_exists "$dir/${image/:/-}-linux-amd64.tar" || return 0
+    done
+    local aspnet=mcr.microsoft.com/dotnet/aspnet:10.0-noble
+    for image in postgres:16-alpine "$aspnet"; do
+        local arches="{\"$image-upgraded\":\"arm64\"}"
+        capture_output "$run SAVED_ARCHES='$arches' bash '$helper'"
+        assert_equals "0" "$(get_output_exit_code)" "$image: $(get_output)" || return 0
+        assert_file_has_exact_line "$dir/manifest.txt" "$image" || return 0
+        assert_not_contains "$(cat "$dir/manifest.txt")" "$image-upgraded" || return 0
+        arches="{\"$image-upgraded\":\"arm64\",\"$image\":\"arm64\"}"
+        capture_output "$run SAVED_ARCHES='$arches' bash '$helper'"
+        assert_equals "1" "$(get_output_exit_code)" "$image: $(get_output)" || return 0
+        assert_contains "$(get_output)" "Incomplete offline bundle" || return 0
+        assert_not_contains "$(cat "$dir/manifest.txt")" "$image" || return 0
+    done
     pass_test
 }
 
@@ -4604,6 +4703,7 @@ run_all_tests() {
     test_upgraded_base_consumers_require_matching_base
     test_offline_bundle_uses_only_checked_bases
     test_offline_export_completeness
+    test_offline_runtime_images
     test_base_dockerfiles_match_package_managers
     test_redeploy_cleanup_prunes_only_unused_images_and_build_cache
     test_verification_uses_anonymous_api_endpoint

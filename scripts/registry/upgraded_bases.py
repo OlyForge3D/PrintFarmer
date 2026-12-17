@@ -29,7 +29,8 @@ import tarfile
 LABEL = "printfarmer-base-image"
 IMAGE_NAME_ANNOTATION = "io.containerd.image.name"
 LEGACY_DEFAULTS = {"ubuntu:24.04", "node:24-alpine", "nginx:alpine"}
-BASE_ARGS = (("UBUNTU_TAG", "ubuntu"), ("NODE_TAG", "node"), ("NGINX_TAG", "nginx"))
+SDK_REPO = "mcr.microsoft.com/dotnet/sdk"
+BASE_ARGS = (("UBUNTU_TAG", "ubuntu"), ("NODE_TAG", "node"), ("NGINX_TAG", "nginx"), ("SDK_TAG", SDK_REPO))
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 BASE_TAG_RE = re.compile(r"^(ubuntu|node|nginx):(.+?)-upgraded(-pinned-[0-9a-f]{64})?$")
 PIN_TAG_RE = re.compile(r"^(ubuntu|node|nginx):upgraded-pinned-[0-9a-f]{64}$")
@@ -318,10 +319,10 @@ def matches_build_platform(runner, repo, identity, compose, services, requested=
                 needs_native = True
         if not needs_native:
             return True
-    elif repo != "node":
+    elif repo not in ("node", SDK_REPO):
         return False
 
-    # Node always compiles on BUILDPLATFORM, independent of the requested target.
+    # Node and the SDK compile on BUILDPLATFORM, independent of the requested target.
     code, host = runner.run(["docker", "info", "--format", "{{.OSType}}/{{.Architecture}}"], check=False)
     return not code and image == _canonical_platform(host.strip())
 
@@ -342,7 +343,8 @@ def pin_build_base(runner, repo, value, compose, service):
     if label == "<no value>":
         label = ""
     tag = pinned_tag(identity) if DIGEST_RE.fullmatch(identity) else None
-    if tag is None or not label_matches(repo, source, label):
+    # SDK images have no companion source label. They still need a checked native ID.
+    if tag is None or (repo != SDK_REPO and not label_matches(repo, source, label)):
         print("Ignoring %s: it is not verifiably built from %s:%s. Remove it and rebuild with --prepare-offline."
               % (upgraded, repo, source), file=sys.stderr)
         return source, None

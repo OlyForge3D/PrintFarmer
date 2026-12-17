@@ -329,9 +329,19 @@ case "${1:-}" in
             if [[ -n "${MOCK_SAVE_LOG:-}" ]]; then
                 printf '%s -> %s\n' "$target_ref" "$out_path" >> "$MOCK_SAVE_LOG"
             fi
-            # Create a tiny placeholder so `stat -c%s "$out_path"` succeeds and
-            # save_images_to_tar's success accounting is realistic.
-            if [[ -n "$out_path" ]]; then
+            # The non-Orca partial-save control must include a real platform config.
+            if [[ "$target_ref" == postgres:16-alpine ]]; then
+                python3 - "$out_path" "$target_ref" <<'PY'
+import io, json, sys, tarfile
+with tarfile.open(sys.argv[1], "w") as archive:
+    for name, data in (("manifest.json", [{"Config": "config.json", "RepoTags": [sys.argv[2]], "Layers": []}]),
+                       ("config.json", {"os": "linux", "architecture": "amd64"})):
+        content = json.dumps(data).encode()
+        member = tarfile.TarInfo(name)
+        member.size = len(content)
+        archive.addfile(member, io.BytesIO(content))
+PY
+            elif [[ -n "$out_path" ]]; then
                 printf 'mock-tar\n' > "$out_path"
             fi
             exit 0
@@ -1822,7 +1832,7 @@ test_save_images_returns_zero_when_no_orca_image_present() {
         : > "$MOCK_SAVE_LOG"
 
         # shellcheck disable=SC1091
-        source "$REPO_ROOT/scripts/deploy-docker.sh" >/dev/null 2>&1
+        source "$REPO_ROOT/scripts/deploy-docker.sh" --platform linux/amd64 >/dev/null 2>&1
         set +e
 
         DOCKER_UPGRADED_IMAGES=("postgres:16-alpine-upgraded")

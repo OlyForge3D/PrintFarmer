@@ -1646,6 +1646,20 @@ class UpgradedBaseTests(unittest.TestCase):
         build, _ = self.build({"NODE_TAG": "22-alpine-upgraded"}, cached, driver="docker-container")
         self.assertIn("NODE_TAG=22-alpine", build)
 
+    def test_build_missing_checks_sdk_against_native_builder_not_deployment_target(self):
+        checked = "sha256:" + "c" * 64
+        repo = "mcr.microsoft.com/dotnet/sdk"
+        pin = self.PINNED.split(":")[1]
+        cache = {repo + ":approved-upgraded": checked + "|"}
+        for platform, expected in (("linux/arm64/v8", pin), ("linux/amd64", "approved"),
+                                   ("linux/arm64/v9", "approved")):
+            with self.subTest(platform=platform):
+                build, calls = self.build({"SDK_TAG": "approved-upgraded"}, cache,
+                                          builder="linux/aarch64", platform=platform)
+                self.assertIn("SDK_TAG=" + expected, build)
+                self.assertEqual(["docker", "tag", checked, repo + ":" + pin] in calls, expected == pin)
+                self.assertEqual(["docker", "image", "rm", repo + ":" + pin] in calls, expected == pin)
+
     def test_build_missing_removes_pins_when_the_build_fails(self):
         identity = "sha256:" + "c" * 64
         _, calls = self.build({"NODE_TAG": "22-alpine-upgraded"},

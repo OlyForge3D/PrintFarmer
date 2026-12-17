@@ -97,9 +97,12 @@
   refuse empty file selections or directories in place of generated files.
   Snap Docker can read staged home installs. Registry preflight rejects
   incompatible missing frontends before building other images. Offline
-  preparation honors `--env` tags and checks archived .NET SDK, Node, Ubuntu
-  and nginx platforms, including standard fallbacks. The SDK and Node follow
-  the native builder even for cross-target bundles. The preliminary OrcaSlicer build
+  preparation honors `--env` tags and checks archived .NET SDK, Node, Ubuntu,
+  ASP.NET, PostgreSQL and nginx platforms, including standard fallbacks.
+  Bundles include the standard database and proxy names even with upgraded
+  build bases. ARM64 bundles exclude amd64-only local slicing. The SDK and
+  Node follow the native builder even for cross-target bundles, and Compose
+  builds override stale upgraded SDK tags. The preliminary OrcaSlicer build
   honors the configured Ubuntu base. Equivalent ARM64 platform names now
   select the same checked images and archives. Offline preparation rejects
   incomplete bundles; a partial save reports

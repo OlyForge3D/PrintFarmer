@@ -226,6 +226,10 @@ upgraded_source_tag() {
 # This image doesn't need upgrading
 DOCKER_BUILDKIT_IMAGE="docker/dockerfile:1"
 
+# These are Compose runtime references, independent of upgraded build tags.
+POSTGRES_RUNTIME_IMAGE=postgres:16-alpine
+NGINX_RUNTIME_IMAGE=nginx:alpine
+
 # Locally-built images for offline deployment (built during --prepare-offline, not pulled from registry)
 DOCKER_LOCAL_IMAGES=(
     "orcaslicer-binaries:${ORCASLICER_VERSION}"
@@ -244,7 +248,7 @@ _init_image_arrays() {
         "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
         "ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")|Dockerfile.base-ubuntu|ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")-upgraded"
         "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")|Dockerfile.base-node|node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")-upgraded"
-        "postgres:16-alpine|Dockerfile.base-postgres|postgres:16-alpine-upgraded"
+        "$POSTGRES_RUNTIME_IMAGE|Dockerfile.base-postgres|$POSTGRES_RUNTIME_IMAGE-upgraded"
         "nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")|Dockerfile.base-nginx|nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")-upgraded"
     )
     DOCKER_BASE_IMAGES=()
@@ -256,9 +260,11 @@ _init_image_arrays() {
         DOCKER_UPGRADED_IMAGES+=("$upgraded_image")
     done
 
-    # Add BuildKit image to base images (it doesn't need upgrading)
+    # The remaining names have no corresponding upgrade.
     DOCKER_BASE_IMAGES+=("$DOCKER_BUILDKIT_IMAGE")
-    DOCKER_UPGRADED_IMAGES+=("$DOCKER_BUILDKIT_IMAGE")
+    if [[ "nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")" != "$NGINX_RUNTIME_IMAGE" ]]; then
+        DOCKER_BASE_IMAGES+=("$NGINX_RUNTIME_IMAGE")
+    fi
 }
 
 # ============================================================================
@@ -288,7 +294,12 @@ upgraded_base_label_matches() {
 }
 
 upgraded_base_verified() {
-    local image="$1" base
+    local image="$1" base id
+    if [[ "${image%%:*}" == mcr.microsoft.com/dotnet/sdk ]]; then
+        id=$(verified_upgraded_base_id "$image") || return 1
+        build_base_matches_platform "${image%%:*}" "$id" docker compose
+        return
+    fi
     case "$image" in
         ubuntu:*-upgraded|node:*-upgraded|nginx:*-upgraded) ;;
         *) return 0 ;;
@@ -297,16 +308,25 @@ upgraded_base_verified() {
     upgraded_base_label_matches "$image" "$base"
 }
 
-# Prints the ID of an upgraded base, read in the same inspect as its label,
-# when it is verifiably built from its tag's base.
+# SDK images have no source label; their checked ID must match BUILDPLATFORM.
 verified_upgraded_base_id() {
     local image="$1" record id label
     record=$(docker image inspect --format '{{.Id}}|{{index .Config.Labels "printfarmer-base-image"}}' "$image" 2>/dev/null) || return 1
     id=${record%%|*}
     label=${record#*|}
     [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
-    upgraded_base_label_matches "$image" "$label" || return 1
+    if [[ "${image%%:*}" != mcr.microsoft.com/dotnet/sdk ]]; then
+        upgraded_base_label_matches "$image" "$label" || return 1
+    fi
     printf '%s' "$id"
+}
+
+build_base_matches_platform() {
+    local python_cmd repo=$1 id=$2
+    shift 2
+    python_cmd=$(resolve_python_cmd) || return 1
+    "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" \
+        --check-build-base "$repo" "$id" --platform="${DOCKER_BUILD_PLATFORM:-}" "$@"
 }
 
 # Tags a checked image ID as <repo>:upgraded-pinned-<id>, so consumers use that
@@ -320,18 +340,16 @@ pin_checked_base() {
     PINNED_BASE_IMAGES+=("$repo:$PINNED_BASE_TAG")
 }
 
-# Sets PINNED_BASE_TAG to the tag a build should use for a configured Ubuntu,
-# Node or nginx base: a pinned verified upgraded base, otherwise the standard one.
+# Use the pinned verified upgrade or explicitly override Compose with the standard tag.
 pin_base_build_tag() {
-    local repo="$1" source upgraded id python_cmd
+    local repo="$1" source upgraded id
     source=$(upgraded_source_tag "$2")
     shift 2
     upgraded="$repo:$source-upgraded"
     if test_image_exists "$upgraded"; then
         if ! id=$(verified_upgraded_base_id "$upgraded"); then
             print_warning "Ignoring $upgraded: it is not verifiably built from $repo:$source. Remove it and rebuild with --prepare-offline." >&2
-        elif ! python_cmd=$(resolve_python_cmd) || ! "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" \
-                --check-build-base "$repo" "$id" --platform="${DOCKER_BUILD_PLATFORM:-}" "$@"; then
+        elif ! build_base_matches_platform "$repo" "$id" "$@"; then
             print_warning "Ignoring $upgraded: no matching build stage and platform confirmed. Passing the standard tag $source for $repo." >&2
         elif pin_checked_base "$repo" "$id"; then
             return 0
@@ -371,7 +389,7 @@ canonical_base_platform() {
 
 requires_stage_platform() {
     case "${1%%:*}" in
-        ubuntu|node|nginx|mcr.microsoft.com/dotnet/sdk) return 0 ;;
+        ubuntu|node|nginx|postgres|mcr.microsoft.com/dotnet/sdk|mcr.microsoft.com/dotnet/aspnet) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -384,11 +402,26 @@ offline_base_platform() {
         ubuntu) platform=linux/amd64 ;;
         node|mcr.microsoft.com/dotnet/sdk)
             platform=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null) || return 1 ;;
-        nginx) platform="${DOCKER_BUILD_PLATFORM:-}" ;;
+        nginx|postgres|mcr.microsoft.com/dotnet/aspnet) platform="${DOCKER_BUILD_PLATFORM:-}" ;;
         *) printf '%s' "${DOCKER_BUILD_PLATFORM:-}"; return 0 ;;
     esac
     canonical_base_platform "$platform"
 }
+
+# Our single-platform ASPNET_TAG cannot cover both an arm64 API and amd64 slicer stages.
+validate_offline_platforms() (
+    [[ "$DOCKER_BUILD_PLATFORM" == linux/arm64 ]] || return 0
+    normalize_boolean_value ENABLE_SLICING "${ENABLE_SLICING:-true}" true false || return 1
+    [[ "$NORMALIZED_BOOLEAN_VALUE" == true ]] || return 0
+    if [[ -n "${ENABLE_ORCA_WORKER:-}${ORCA_WORKER_COUNT:-}" ]]; then
+        ENABLE_DISTRIBUTED_SLICING=${ENABLE_DISTRIBUTED_SLICING:-true}
+    fi
+    normalize_worker_configuration || return 1
+    if [[ "$ENABLE_ORCA_WORKER" == yes ]]; then
+        print_error "Offline slicing needs linux/amd64 ASP.NET for slicer-host and workers. Use --platform linux/amd64 or disable slicing for an ARM64 bundle."
+        return 1
+    fi
+)
 
 # Load checks all upgraded labels. Export also checks the saved stage
 # platform and, for upgraded images, that both names still refer to one image.
@@ -420,9 +453,23 @@ resolve_image_tag() {
             echo "$upgraded_tag"
             return 0
         fi
-        print_warning "Ignoring ${image_prefix}:${upgraded_tag}: it is not verifiably built from ${image_prefix}:${base_tag}. Remove it and rebuild with --prepare-offline." >&2
+        if [[ "$image_prefix" == mcr.microsoft.com/dotnet/sdk ]]; then
+            print_warning "Ignoring ${image_prefix}:${upgraded_tag}: cannot confirm the native SDK platform. Using $base_tag." >&2
+        else
+            print_warning "Ignoring ${image_prefix}:${upgraded_tag}: it is not verifiably built from ${image_prefix}:${base_tag}. Remove it and rebuild with --prepare-offline." >&2
+        fi
     fi
     echo "$base_tag"
+}
+
+# A foreign upgrade may not even start for the runtime probe. Only skip it
+# on positive platform evidence; unknown metadata must not bypass the probe.
+aspnet_platform_conflicts() {
+    local actual target
+    target=$(canonical_base_platform "${DOCKER_BUILD_PLATFORM:-}") || return 1
+    actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$1" 2>/dev/null) || return 1
+    [[ "$actual" == linux/?* || "$actual" == windows/?* ]] || return 1
+    [[ "$(canonical_base_platform "$actual")" != "$target" ]]
 }
 
 check_aspnet_base() {
@@ -1762,23 +1809,16 @@ cleanup_redeploy_docker_artifacts() {
 
 # Pull all base images from registry
 pull_base_images() {
-    print_header "📥 Pulling Base Container Images"
-
-    print_info "Pulling essential images for PrintFarmer core services:"
-    print_info "  - .NET SDK $DOTNET_SDK_VERSION (multi-stage builds during deployment)"
-    print_info "  - .NET ASP.NET $DOTNET_MAJOR_VERSION (API runtime)"
-    print_info "  - Node.js 24 Alpine (React frontend)"
-    print_info "  - PostgreSQL 16 Alpine (database)"
-    print_info "  - Nginx Alpine (reverse proxy/load balancer for microservices)"
-    print_info ""
-    print_info "Download size: approximately 450-700MB"
+    local images=("${DOCKER_BASE_IMAGES[@]}") image
+    if [[ "$#" -gt 0 ]]; then images=("$@"); fi
+    print_header "📥 Pulling Container Images"
     print_info "Note: Images already present locally will be checked for updates"
     echo
 
     local success_count=0
     local fail_count=0
 
-    for image in "${DOCKER_BASE_IMAGES[@]}"; do
+    for image in "${images[@]}"; do
         # Check if image already exists locally
         if docker images --quiet "$image" >/dev/null 2>&1; then
             print_info "Image already present locally: $image"
@@ -1807,7 +1847,7 @@ pull_base_images() {
 
     echo
     print_header "Pull Summary"
-    print_success "Successfully processed: $success_count/${#DOCKER_BASE_IMAGES[@]}"
+    print_success "Successfully processed: $success_count/${#images[@]}"
 
     if [ $fail_count -gt 0 ]; then
         print_warning "Failed to pull: $fail_count images"
@@ -1873,7 +1913,15 @@ save_images_to_tar() {
             continue
         fi
         if [[ "$image" == mcr.microsoft.com/dotnet/aspnet:* ]]; then
-            check_aspnet_base "$image" || return 1
+            if aspnet_platform_conflicts "$image"; then
+                print_warning "Skipping $image: not built for $DOCKER_BUILD_PLATFORM. Checking the standard fallback."
+                remove_export_archive "$tar_file" || return 1
+                continue
+            fi
+            if ! check_aspnet_base "$image"; then
+                remove_export_archive "$tar_file" || return 1
+                return 1
+            fi
         fi
         # A stale image left by an earlier build or a failed rebuild falls back
         # to the standard base below. A verified base is saved together with a
@@ -1926,21 +1974,19 @@ save_images_to_tar() {
         fi
     done
 
-    # Export standard base images only if upgraded version wasn't exported
-    print_info "Checking for fallback base images..."
+    print_info "Checking runtime images and fallback bases..."
     for i in "${!DOCKER_BASE_IMAGES[@]}"; do
         local base_image="${DOCKER_BASE_IMAGES[$i]}"
-        local upgraded_image="${DOCKER_UPGRADED_IMAGES[$i]}"
+        local upgraded_image="${DOCKER_UPGRADED_IMAGES[$i]:-}"
         local safe_name
         safe_name=$(echo "$base_image" | sed 's|[:/ ]|-|g')
         local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
 
-        # The loader scans TARs, not the manifest. BuildKit has only one name.
-        if [[ " ${exported_images[*]+${exported_images[*]}} " == *" $upgraded_image "* ]]; then
+        # Compose starts these two standard names even when the build uses an upgrade.
+        if [[ "$base_image" != "$POSTGRES_RUNTIME_IMAGE" && "$base_image" != "$NGINX_RUNTIME_IMAGE" &&
+              -n "$upgraded_image" && " ${exported_images[*]+${exported_images[*]}} " == *" $upgraded_image "* ]]; then
             print_info "  Skipping $base_image (using upgraded version)"
-            if [[ "$base_image" != "$upgraded_image" ]]; then
-                remove_export_archive "$tar_file" || return 1
-            fi
+            remove_export_archive "$tar_file" || return 1
             continue
         fi
 
@@ -1951,8 +1997,9 @@ save_images_to_tar() {
             incomplete=true
             continue
         fi
-        if [[ "$base_image" == mcr.microsoft.com/dotnet/aspnet:* ]]; then
-            check_aspnet_base "$base_image" || return 1
+        if [[ "$base_image" == mcr.microsoft.com/dotnet/aspnet:* ]] && ! check_aspnet_base "$base_image"; then
+            remove_export_archive "$tar_file" || return 1
+            return 1
         fi
 
         print_info "Exporting $base_image to $tar_file..."
@@ -2535,12 +2582,13 @@ prepare_offline_deployment() {
         print_warning "Some base images failed to build, will use standard images as fallback"
     fi
 
-    # Step 2: Only pull standard base images if upgraded versions weren't built
+    # BuildKit does not necessarily put FROM images into the local image store.
     if [ "$upgraded_built" = true ]; then
         echo
-        print_header "STEP 2/4: Skipping Base Image Pull (Using Pre-Upgraded Images)"
-        print_info "Pre-upgraded base images are available, no need to pull standard images"
-        print_success "✓ Using pre-upgraded images with tools pre-installed"
+        print_header "STEP 2/4: Pulling Compose Runtime Images"
+        if ! pull_base_images "$POSTGRES_RUNTIME_IMAGE" "$NGINX_RUNTIME_IMAGE"; then
+            print_warning "Runtime pull failed; export requires compatible cached copies of both runtime images."
+        fi
     else
         echo
         print_header "STEP 2/4: Pulling Base Container Images (Fallback)"
@@ -2581,9 +2629,10 @@ prepare_offline_deployment() {
                 print_success "✓ Removed $dangling_count dangling image(s)"
             fi
 
-            # Remove original base images (we have upgraded versions exported)
+            # Keep required runtime names and standard fallbacks on the preparing host.
             local removed_count=0
             for image in "${DOCKER_BASE_IMAGES[@]}"; do
+                if grep -Fxq "$image" "$target_dir/manifest.txt"; then continue; fi
                 if docker images --quiet "$image" 2>/dev/null | grep -q .; then
                     if docker rmi "$image" > /dev/null 2>&1; then
                         print_info "  Removed: $image"
@@ -2596,7 +2645,7 @@ prepare_offline_deployment() {
                 print_success "✓ Removed $removed_count original base image(s)"
             fi
 
-            print_success "✓ Cleanup complete - only upgraded images remain"
+            print_success "✓ Cleanup complete"
         fi
     fi
 
@@ -2610,6 +2659,9 @@ prepare_offline_deployment() {
 
     if [ "$succeeded" = true ]; then
         print_success "✓ Offline deployment materials prepared successfully!"
+        if [[ "$DOCKER_BUILD_PLATFORM" == linux/arm64 ]]; then
+            print_info "This ARM64 bundle does not include the linux/amd64 ASP.NET base for slicer-host and workers."
+        fi
         print_info "Location: $target_dir"
         print_info "Contents:"
         print_info "  - Pre-upgraded base images with apt/apk updates (TAR files)"
@@ -3171,7 +3223,7 @@ SIMPLIFIED OFFLINE DEPLOYMENT (RECOMMENDED):
           - Proceed with normal deployment
 
 MANUAL IMAGE MANAGEMENT OPTIONS (Advanced):
-    --prepare-offline            Comprehensive prep: builds pre-upgraded base images + OrcaSlicer binaries, pulls images, exports TAR, caches OrcaSlicer AppImage
+    --prepare-offline            Build and export base, runtime and OrcaSlicer images; cache AppImage. Offline slicing requires --platform linux/amd64.
     --deploy-offline             Load cached images + OrcaSlicer binaries and proceed with deployment
     --pull-images                Download all base container images from registry
     --save-images                Save cached images to TAR (partial saves allowed; empty saves fail)
@@ -5678,8 +5730,8 @@ NGINX_TAG=$(resolve_image_tag "nginx" "${NGINX_TAG:-alpine}")
 UBUNTU_TAG=$(resolve_image_tag "ubuntu" "${UBUNTU_TAG:-24.04}")
 
 # Standalone Service Image Tags (override compose template defaults for normal deployments)
-NGINX_IMAGE=nginx:alpine
-POSTGRES_IMAGE=postgres:16-alpine
+NGINX_IMAGE=$NGINX_RUNTIME_IMAGE
+POSTGRES_IMAGE=$POSTGRES_RUNTIME_IMAGE
 SQLSERVER_IMAGE=mcr.microsoft.com/mssql/server:2022-latest
 
 # Spoolman
@@ -6249,6 +6301,12 @@ EOF
         if [[ "$ASPNET_TAG" != *-upgraded ]]; then
             ASPNET_TAG=$(resolve_image_tag "mcr.microsoft.com/dotnet/aspnet" "$ASPNET_TAG")
         fi
+        if [[ "$ASPNET_TAG" == *-upgraded ]] && aspnet_platform_conflicts "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG" &&
+           test_image_exists "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}"; then
+            print_warning "Ignoring $ASPNET_TAG for $DOCKER_BUILD_PLATFORM. Using the standard ASP.NET base."
+            ASPNET_TAG=${ASPNET_TAG%-upgraded}
+            check_aspnet_base "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG" || return 1
+        fi
         if [[ "$ASPNET_TAG" == *-upgraded ]]; then
             check_aspnet_base "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG" || return 1
         fi
@@ -6542,6 +6600,8 @@ EOF
         compose_build_args+=(--build-arg "NODE_TAG=$PINNED_BASE_TAG")
         pin_base_build_tag "nginx" "${NGINX_TAG:-alpine}" "${build_compose_cmd[@]}"
         compose_build_args+=(--build-arg "NGINX_TAG=$PINNED_BASE_TAG")
+        pin_base_build_tag "mcr.microsoft.com/dotnet/sdk" "$SDK_TAG" "${build_compose_cmd[@]}"
+        compose_build_args+=(--build-arg "SDK_TAG=$PINNED_BASE_TAG")
 
         if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
             print_info "Attempting docker compose build with platform ${DOCKER_BUILD_PLATFORM}"
@@ -8573,6 +8633,10 @@ main() {
     configure_networking
     adjust_connection_strings_for_network_mode
     configure_slicing
+    # Saved settings and interactive choices are only known after configure_slicing.
+    if [[ "$DEPLOY_OFFLINE" == true || "$LOAD_IMAGES" == true ]]; then
+        validate_offline_platforms || exit 1
+    fi
     enforce_supported_orcaslicer_release
     configure_external_storage
     configure_additional
@@ -9064,7 +9128,6 @@ done
 set -- "${_ARGS_KEEP[@]:-}"
 
 # Build, pull and export must see the same tags, including both --env forms.
-DOTNET_MAJOR_VERSION="${ASPNET_TAG%%-*}"
 _init_image_arrays
 
 # Apply --native-arch override after argument parsing
@@ -9080,6 +9143,10 @@ fi
 # Use the same suffix for saving and selecting archives across equivalent CLI spellings.
 if canonical_target=$(canonical_base_platform "$DOCKER_BUILD_PLATFORM"); then
     DOCKER_BUILD_PLATFORM=$canonical_target
+    if [[ "$PREPARE_OFFLINE" == true || "$SAVE_IMAGES" == true || "$PULL_IMAGES" == true ||
+          "$DEPLOY_OFFLINE" == true || "$LOAD_IMAGES" == true ]]; then
+        validate_offline_platforms || exit 2
+    fi
 elif [[ "$PREPARE_OFFLINE" == true || "$DEPLOY_OFFLINE" == true || "$PULL_IMAGES" == true ||
         "$SAVE_IMAGES" == true || "$LOAD_IMAGES" == true ]]; then
     print_error "Unsupported offline platform '${DOCKER_BUILD_PLATFORM:-not detected}'. Pass --platform linux/amd64 or --platform linux/arm64."

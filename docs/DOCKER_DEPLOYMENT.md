@@ -239,7 +239,7 @@ Consumers use the checked image, not a tag that could move afterwards:
   Ubuntu pin or the configured standard `UBUNTU_TAG`, not a hardcoded default.
   A verified binary cache skips that build. Each build releases its own pins.
   Each pin must match its Dockerfile stage: Ubuntu always
-  needs `linux/amd64` for OrcaSlicer, Node uses the builder's native platform,
+  needs `linux/amd64` for OrcaSlicer, Node and the .NET SDK use the builder's native platform,
   and nginx uses the frontend target. Without an explicit target, nginx
   follows the Compose project's `DOCKER_DEFAULT_PLATFORM` or the native
   platform. When neither the build request nor the service sets a platform
@@ -251,7 +251,10 @@ Consumers use the checked image, not a tag that could move afterwards:
   amd64 Ubuntu if the build needs the `orcaslicer-binaries` stage.
   Pins require the integrated Docker builder. For other builders, mismatched
   or unknown platforms, or a multi-platform nginx build, the build uses the
-  standard tag instead. Make sure that fallback is cached before going offline.
+  standard tag instead. This includes an incompatible upgraded SDK left on
+  the receiving host. The build passes `SDK_TAG` explicitly, even if an
+  older Compose file names that upgrade. Make sure the standard fallback
+  is cached before going offline.
 - Offline image commands accept `linux/amd64` and `linux/arm64`. Equivalent
   spellings such as `linux/aarch64` and `linux/arm64/v8` select the same
   `-linux-arm64.tar` files. If the script cannot detect the host platform,
@@ -280,7 +283,13 @@ Consumers use the checked image, not a tag that could move afterwards:
 - Prepare the bundle on a Docker daemon with the **same native architecture
   as the receiving builder**. `--platform` selects the deployment target,
   not the builder. Preparation builds and pulls the .NET SDK and Node for the
-  native builder, Ubuntu for amd64 and nginx for the deployment target.
+  native builder, Ubuntu for amd64 and ASP.NET, PostgreSQL and nginx for
+  the deployment target. An ARM64 bundle supports the core services, not
+  local slicing: slicer-host and the worker require amd64 ASP.NET in
+  addition to the API's ARM64 base. For those services use
+  `--platform linux/amd64` on both hosts. Offline preparation rejects
+  an ARM64 target with local slicing enabled rather than exporting an
+  incomplete set of ASP.NET variants.
   The TAR filename suffix identifies the deployment target, not necessarily
   the image inside. Export checks each of these archives against the platform
   of the stage that uses it. An incompatible upgraded archive
@@ -293,7 +302,11 @@ Consumers use the checked image, not a tag that could move afterwards:
   use a clean image store so other projects keep their cached images.
 - `--prepare-offline` requires a fresh archive for every configured base
   (upgraded or standard), the BuildKit frontend and the attested OrcaSlicer
-  binaries. The separate AppImage download is optional. If preparation fails,
+  binaries. It also pulls and exports `postgres:16-alpine` and `nginx:alpine`
+  for Compose. Neither upgraded images nor a custom frontend `NGINX_TAG`
+  replace these runtime names. If a runtime pull fails after a successful
+  build, both compatible images must already be cached.
+  The separate AppImage download is optional. If preparation fails,
   partial TARs and a manifest can remain; neither proves completion. Refresh
   missing images and retry before transferring anything. For a rejected
   upgraded base, remove and rebuild it or pull its standard fallback first.
