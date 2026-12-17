@@ -23,6 +23,7 @@ interface UsePageTourOptions {
 
 interface UsePageTourReturn {
   startTour: () => void;
+  /** End the running tour without changing first-visit claim or replay behavior. */
   stopTour: () => void;
 }
 
