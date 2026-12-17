@@ -5,6 +5,13 @@ const modelId = 'fixture-model';
 const importPath = `/api/slicer/profiles/import-selected-for-model/${modelId}`;
 const seeds = {
   '/api/printers': [],
+  '/api/printers/summary': [],
+  '/api/maintenance/alerts': [],
+  '/api/maintenance/components': [],
+  '/api/services/summary': {
+    totalServices: 0, runningServices: 0, enabledServices: 0, disabledServices: 0,
+    servicesWithErrors: 0, byCategory: {},
+  },
   [`/api/catalog/printer-models/${modelId}`]: { id: modelId, name: 'Fixture CoreXY', manufacturerId: 'fixture-maker' },
   '/api/catalog/manufacturers/fixture-maker': { id: 'fixture-maker', name: 'Fixture Maker' },
   [`/api/slicer/profiles/machine/for-model/${modelId}`]: [{ name: 'Fixture Machine', manufacturer: 'Fixture Maker' }],
@@ -76,12 +83,14 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
         }
       }
 
-      expect(requests.unhandled).toEqual([]);
-      expect(requests.external).toEqual([]);
-      expect(requests.errors).toEqual([]);
+      const noFixtureErrors = { unhandled: [], external: [], errors: [] };
+      expect(requests).toMatchObject(noFixtureErrors);
 
       releaseImport();
       await expect(dialog).toBeHidden();
+      await expect(page).toHaveURL(url => url.pathname === '/');
+      await expect(page.getByRole('heading', { name: 'No Printers Found' })).toBeVisible();
+      expect(requests).toMatchObject(noFixtureErrors);
     } finally {
       releaseImport();
     }
