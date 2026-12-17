@@ -202,7 +202,9 @@ on a connected host. Transfer the refreshed bundle, then run
 load it and continue deployment. `--prepare-offline` builds the upgraded Ubuntu,
 Node and nginx bases from the configured `UBUNTU_TAG`, `NODE_TAG` and
 `NGINX_TAG` and records each base in the image's `printfarmer-base-image` label.
-The inventory uses the effective tags after `--env` overrides. For example,
+The inventory uses the effective tags after `--env` overrides. Conflicting
+`SDK_TAG` or `DOTNET_SDK_VERSION` values are refused because `global.json`
+pins the compiler. Runtime tags remain configurable. For example,
 `--env ASPNET_TAG=10.0-bookworm-slim` builds and exports the Bookworm tag,
 not the default Noble tag. Set the same variables when running the publisher.
 A tag that already ends in `-upgraded`, as a generated `.env` records it, names
@@ -266,7 +268,12 @@ Consumers use the checked image, not a tag that could move afterwards:
   Ubuntu for amd64 and nginx for the deployment target. Export checks the
   actual archives for these platforms. An incompatible upgraded archive
   falls back to the standard tag; an incompatible or missing fallback
-  leaves the bundle incomplete.
+  leaves the bundle incomplete. If Docker reports the wrong platform in
+  `manifest.json` even after a platform-specific pull, the containerd image
+  store may also hold a native copy of the same tag. On a disposable
+  preparation host, remove the affected standard tag, pull it again with
+  `--platform` set to the stage's platform and retry preparation. Alternatively,
+  use a clean image store so other projects keep their cached images.
 - `--prepare-offline` requires a fresh archive for every configured base
   (upgraded or standard), the BuildKit frontend and the attested OrcaSlicer
   binaries. The separate AppImage download is optional. If preparation fails,

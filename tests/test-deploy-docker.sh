@@ -3561,16 +3561,26 @@ EOF
             assert_equals "$from" "$label" "$tag records its base" || return 0
         done
     done
-    local runtime=mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim
+    local runtime=mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim sdk="mcr.microsoft.com/dotnet/sdk:${versions#* }"
+    for setting in '--env SDK_TAG=other-noble' '--env=SDK_TAG=other-noble-upgraded' \
+                   '--env DOTNET_SDK_VERSION=other' '--env=SDK_TAG+=-other'; do
+        : > "$log.calls"
+        capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' '$helper' --prepare-offline --images-dir '$work/out' $setting"
+        assert_equals "2" "$(get_output_exit_code)" "Accepted conflicting SDK override: $setting" || return 0
+        assert_contains "$(get_output)" "global.json" || return 0
+        assert_equals "" "$(sed '/^info$/d' "$log.calls")" "Expected only the startup probe for $setting" || return 0
+    done
     for setting in '--env ASPNET_TAG=10.0-bookworm-slim' '--env=ASPNET_TAG=10.0-bookworm-slim-upgraded'; do
         : > "$log"
         rm -f "$log.saved"
-        capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' ASPNET_TAG=10.0-noble CACHED_IMAGES='$runtime-upgraded=${nl}mcr.microsoft.com/dotnet/aspnet:10.0-noble-upgraded=' '$helper' --prepare-offline --images-dir '$work/out' --platform linux/amd64 $setting --env=NODE_TAG=22-alpine"
+        capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' ASPNET_TAG=10.0-noble CACHED_IMAGES='$sdk-upgraded=${nl}$runtime-upgraded=${nl}mcr.microsoft.com/dotnet/aspnet:10.0-noble-upgraded=' '$helper' --prepare-offline --images-dir '$work/out' --platform linux/amd64 $setting --env=NODE_TAG=22-alpine --env SDK_TAG=${versions#* }-upgraded"
+        assert_contains "$(cat "$log")" "$sdk-upgraded|$sdk|" || return 0
         assert_contains "$(cat "$log")" "$runtime-upgraded|$runtime|" "$setting: $(cat "$log")" || return 0
         assert_contains "$(cat "$log")" "node:22-alpine-upgraded|node:22-alpine|" || return 0
         assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
-        assert_equals "$runtime-upgraded" "$(cat "$log.saved")" || return 0
-        assert_equals "$runtime-upgraded" "$(cat "$work/out/manifest.txt")" || return 0
+        assert_equals "$sdk-upgraded${nl}$runtime-upgraded" "$(cat "$log.saved")" || return 0
+        assert_equals "$sdk-upgraded${nl}$runtime-upgraded" "$(cat "$work/out/manifest.txt")" || return 0
+        assert_file_exists "$work/out/mcr.microsoft.com-dotnet-sdk-${versions#* }-upgraded-linux-amd64.tar" || return 0
         assert_file_exists "$work/out/mcr.microsoft.com-dotnet-aspnet-10.0-bookworm-slim-upgraded-linux-amd64.tar" || return 0
     done
     : > "$log"

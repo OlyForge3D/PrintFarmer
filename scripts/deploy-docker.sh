@@ -8688,6 +8688,18 @@ main() {
     fi
 }
 
+apply_cli_env() {
+    # container-versions.conf has already selected the SDK from global.json.
+    # Allow that tag with or without its cache suffix, not a different SDK.
+    case "$1" in
+        "SDK_TAG=${SDK_TAG%-upgraded}"|"SDK_TAG=${SDK_TAG%-upgraded}-upgraded"|"DOTNET_SDK_VERSION=$DOTNET_SDK_VERSION") ;;
+        SDK_TAG=*|SDK_TAG+=*|DOTNET_SDK_VERSION=*|DOTNET_SDK_VERSION+=*)
+            print_error "The SDK is pinned by global.json. Remove the conflicting --env override."
+            exit 2 ;;
+    esac
+    export -- "${1?}"
+}
+
 # Support a verify-only CLI mode so callers can run only the verification
 # steps against an existing deployment (without generating files or starting
 # containers). This parses a single long flag '--verify-deployment' and
@@ -9009,14 +9021,14 @@ while [ $# -gt 0 ]; do
             ;;
         --env)
             if [ -n "${2:-}" ]; then
-                export "${2}"
+                apply_cli_env "$2"
                 shift 2
             else
                 echo "Missing value for --env" >&2; exit 2
             fi
             ;;
         --env=*)
-            export "${1#--env=}"
+            apply_cli_env "${1#--env=}"
             shift
             ;;
         --)
