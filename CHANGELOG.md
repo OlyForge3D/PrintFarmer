@@ -44,9 +44,22 @@
 - Keep steady Moonraker heaters current in printer gauges and Focus history
   while the live subscription advances. Replayed readings still age out (#4063).
 
+- PrusaLink no longer sends a delayed print after storage discovery times
+  out. A stalled upload-and-start now uses the configured upload timeout
+  and retains the claim for reconciliation (#4143).
+
 - Let signed-in users operate visible printers without print-start or Submit
   privileges. Read-only API keys, saved settings and print dispatch keep their
   existing restrictions (#4068).
+
+- Web bed-clear, Start and Resolve actions return control after ten seconds.
+  Check again reads saved state without sending another print. The queue
+  restores Resolve after reload for an indeterminate start. G-code Queue &
+  Start Now finds its own queued job after a lost reply and never starts it
+  automatically. If Resolve releases the printer but its cancel doesn't land,
+  the dialog says the job is still queued and on hold and offers a confirmed,
+  queue-only cancel. Upgrade all AppDbContext providers with
+  `AddPrintJobRequestIdIndex` (#4144).
 
 - Correct the Prusa CORE One L catalog build volume to Prusa's published
   300 × 300 × 330 mm (previously 300 mm in Z). Existing printers that

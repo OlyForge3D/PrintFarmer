@@ -9,6 +9,7 @@ import { useAuth } from '@/features/auth/hooks/useAuth';
 import { useStuckDispatchClaim } from '@/features/queue/hooks/useDispatchReconciliation';
 import { useAutoDispatchStatus, useSetAutoDispatchEnabled } from '../hooks/useAutoDispatch';
 import { useBedClearReadyFlow } from '../hooks/useBedClearReadyFlow';
+import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 import { useClock } from '../hooks/useClock';
 import { useFailureDetectionAlert } from '../hooks/useFailureDetectionAlert';
 import { useFailureDetectionPollingEnabled } from '../hooks/useFailureDetectionPolling';
@@ -41,6 +42,7 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const { data: dispatch } = useAutoDispatchStatus(printer.id);
   const setDispatch = useSetAutoDispatchEnabled();
   const ready = useBedClearReadyFlow(printer.id);
+  const check = dispatch && ready.checkFor?.(dispatch);
   const claim = useStuckDispatchClaim(printer.id, dispatch?.state);
   const { data: queue } = useQueueSummaryFromFleet(printer.id);
   const { event, recentEvents } = useFailureDetectionAlert(printer.id);
@@ -168,10 +170,12 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
         </div>
       )}
       <footer className="flex min-w-0 items-center gap-1 border-t border-pf-border px-2">
-        <div className="min-w-0 flex-1" onPointerEnter={() => hold('pointer', true)} onPointerLeave={() => hold('pointer', false)}
+        <div className="min-w-0 flex-1" role="group" tabIndex={-1} data-start-check-focus aria-label={`${printer.name} next action`}
+          onPointerEnter={() => hold('pointer', true)} onPointerLeave={() => hold('pointer', false)}
           onFocusCapture={() => hold('focus', true)} onBlurCapture={e => { if (!e.currentTarget.contains(e.relatedTarget)) hold('focus', false); }}>
           <DispatchRecoveryControl printerId={printer.id} printerName={printer.name} claim={claim} variant="slot" showAction={shown === 'resolve'} frozenReason={shown === 'resolve' ? frozen : undefined} />
-          {shown === 'filament' ? <PrinterFilamentSummary printer={printer} /> : shown !== 'resolve' && (
+          {shown === 'bed' && check ? <StartCheckStatus printerName={printer.name} compact {...check} />
+            : shown === 'filament' ? <PrinterFilamentSummary printer={printer} /> : shown !== 'resolve' && (
             <Button size="sm" variant={shown === 'bed' ? 'success' : 'secondary'} className="min-h-11 max-w-full" explainedDisabled
               disabled={!!frozen || (shown === 'service' && (!menu.toggleService || menu.servicePending)) ||
                 (shown === 'bed' && (!canConfirmBed || !dispatch || ready.confirmation.isPending || ready.markBedClear.isPending))}

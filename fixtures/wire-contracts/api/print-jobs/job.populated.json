@@ -14,6 +14,7 @@
     "jobRevision": "AQAAAAAAAAAB",
     "dispatchStateRevision": "AQAAAAAAAAAB"
   },
+  "hasPendingBedClear": false,
   "jobKind": "Standard",
   "pinnedPrinterConfigRevision": 23,
   "isIdempotentReplay": false,

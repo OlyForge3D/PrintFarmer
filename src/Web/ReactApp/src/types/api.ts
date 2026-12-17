@@ -3165,6 +3165,7 @@ export interface QueuePrinterMetaDto {
 
 export interface QueuedPrintJobWithFileMetaDto {
   job: QueuedPrintJobDto;
+  hasPendingBedClear?: boolean;
   gcodeFile?: QueueGcodeFileMetaDto;
   assignedPrinter?: QueuePrinterMetaDto;
   dispatchStateRowVersion?: string | null;
