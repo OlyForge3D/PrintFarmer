@@ -8,6 +8,8 @@ public sealed class AbortHistoryProtection
     private readonly Dictionary<string, List<(long Min, long Max)>> _applied = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (bool Competing, long Claim)> _pending = new(StringComparer.Ordinal);
     private Guid? _pendingOwner;
+    private (string Id, long Start)? _pendingLink;
+    private readonly HashSet<string> _startlessAliases = new(StringComparer.Ordinal);
     private QueueDispatchAttempt? _redispatch;
     private string? _linkedId;
     private string? _jobName;
@@ -19,7 +21,7 @@ public sealed class AbortHistoryProtection
     internal bool UsesFileOccurrences { get; init; }
 
     // Keep the original provider identity for the locked recheck. A printer
-    // filename may itself contain '@'; never parse it back out of a local key.
+    // filename may itself contain '@'; never infer a provider ID from a local key.
     public void RecordImportKey(string providerId, string importId)
     {
         if (providerId != importId)
@@ -90,12 +92,16 @@ public sealed class AbortHistoryProtection
         }
     }
 
-    internal void ProtectOwner(Guid jobId, string? linkedId)
+    internal void ProtectOwner(Guid jobId, string? linkedId, DateTime? linkedStart)
     {
         _pendingOwner = jobId;
         if (!string.IsNullOrWhiteSpace(linkedId))
         {
             _pending[linkedId] = (false, 0);
+            if (UsesFileOccurrences && linkedStart > DateTime.UnixEpoch)
+            {
+                _pendingLink = (linkedId, UnixSecond(linkedStart.Value));
+            }
         }
     }
 
@@ -192,7 +198,25 @@ public sealed class AbortHistoryProtection
         runs.Add((min, max));
     }
 
+    internal void ProtectStartlessAlias(string key, long start, IReadOnlySet<string> names)
+    {
+        // Recheck ordinally after the database collation match. Only protect
+        // a name on this page, never use a suffix as authority for a control.
+        string suffix = $"@{start}";
+        if (!key.EndsWith(suffix, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        string name = key[..^suffix.Length];
+        if (names.Contains(name))
+        {
+            _startlessAliases.Add(name);
+        }
+    }
+
     public bool IsPending(string providerId, long startSecond) =>
+        (startSecond <= 0 && _pendingLink is { } link && link.Id == QualifiedId(providerId, link.Start)) ||
         LookupIds(providerId, startSecond).Any(id => IsPendingKey(id, startSecond));
 
     private bool IsPendingKey(string id, long startSecond) =>
@@ -202,9 +226,10 @@ public sealed class AbortHistoryProtection
     internal bool HasPendingKey(IReadOnlySet<string> ids) => _pending.Keys.Any(ids.Contains);
 
     public bool Protects(string providerId, long startSecond) =>
+        IsPending(providerId, startSecond) || (startSecond <= 0 && _startlessAliases.Contains(providerId)) ||
         LookupIds(providerId, startSecond).Any(id =>
-            IsPendingKey(id, startSecond) || (_applied.TryGetValue(id, out var runs) &&
-                (startSecond <= 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max))));
+            _applied.TryGetValue(id, out var runs) &&
+                (startSecond <= 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max)));
 
     internal bool Protects(PrintJob staged, string providerId, bool deleted)
     {

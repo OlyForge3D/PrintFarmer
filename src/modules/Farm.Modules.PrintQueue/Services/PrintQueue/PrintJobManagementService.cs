@@ -3517,16 +3517,9 @@ public class PrintJobManagementService(
                     printer.Id, cancellationToken);
             }
 
-            IEnumerable<string> historyIds = validHistory.Select(entry => entry.Job.JobId);
-            if (backend == PrinterBackend.OctoPrint)
-            {
-                historyIds = historyIds.Concat(validHistory.Where(entry => entry.StartUtc > DateTime.UnixEpoch)
-                    .Select(entry => AbortHistoryProtection.QualifiedId(entry.Job.JobId, (long)entry.Job.StartTime)));
-            }
-
             AbortHistoryProtection? protection = _appDbContext is null ? null :
                 await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(
-                    _appDbContext, printer, historyIds, cancellationToken);
+                    _appDbContext, printer, validHistory.Select(entry => (entry.Job.JobId, (long)entry.Job.StartTime)), cancellationToken);
 
             // Even a malformed time cannot establish a separate run of a pending ID.
             bool revisitPage = protection is not null && history.Jobs.Any(job =>

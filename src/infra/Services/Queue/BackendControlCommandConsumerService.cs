@@ -72,12 +72,22 @@ public sealed class BackendControlCommandConsumerService(
 
     /// <summary>Keep imports from overwriting disconnected owners and pending or applied Aborts.</summary>
     public static async Task<AbortHistoryProtection> GetAbortHistoryProtectionAsync(
-        AppDbContext db, Printer printer, IEnumerable<string> historyIds, CancellationToken ct)
+        AppDbContext db, Printer printer, IEnumerable<(string Id, long Start)> history, CancellationToken ct)
     {
         Guid printerId = printer.Id;
         string endpoint = ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl);
-        string[] ids = historyIds.Distinct(StringComparer.Ordinal).ToArray();
         var protection = new AbortHistoryProtection { UsesFileOccurrences = printer.Backend == (int)PrinterBackend.OctoPrint };
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var startless = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (id, start) in history)
+        {
+            ids.UnionWith(protection.LookupIds(id, start));
+            if (protection.UsesFileOccurrences && start <= 0)
+            {
+                startless.Add(id);
+            }
+        }
+
         var pending = db.QueueDispatchOutbox.Where(c => c.PrinterId == printerId &&
             (c.EventType == ObservationEventType || c.EventType == EventType) &&
             (c.Status == QueueOutboxEventStatus.Processing ||
@@ -97,6 +107,7 @@ public sealed class BackendControlCommandConsumerService(
                 Attempt = attempt,
                 job.Id,
                 job.Name,
+                job.ActualStartTime,
                 Redispatched = !job.IsExternalPrint && !job.WasSeededFromHistory &&
                     db.JobStateHistories.Any(h => h.JobId == job.Id && h.RetiredPrinterId != null),
                 LinkedId = job.SourcePrinterId == printerId ? job.ExternalJobId : null,
@@ -112,7 +123,7 @@ public sealed class BackendControlCommandConsumerService(
             // import key, not an unlinked provider UID on a different printer.
             if (!source.MatchesTerminalSource(owner.Attempt))
             {
-                protection.ProtectOwner(owner.Id, owner.LinkedId);
+                protection.ProtectOwner(owner.Id, owner.LinkedId, owner.ActualStartTime);
                 break;
             }
 
@@ -126,24 +137,41 @@ public sealed class BackendControlCommandConsumerService(
                 ReadAbort(owner.PayloadJson, owner.Attempt) is not null)
             {
                 // The importer may have linked a native job even when Start returned no UID.
-                protection.ProtectOwner(owner.Id, owner.LinkedId);
+                protection.ProtectOwner(owner.Id, owner.LinkedId, owner.ActualStartTime);
                 protection.ProtectPending(owner.Attempt, owner.Competing);
                 break;
             }
         }
 
+        var retired = db.JobStateHistories.AsNoTracking()
+            .Where(h => h.RetiredPrinterId == printerId && h.RetiredBackendJobId != null)
+            .Where(h => h.RetiredEndpointHash == endpoint ||
+                (h.RetiredEndpointHash == null && h.RetiredLegacyPrinterRevision == printer.Revision));
+
         // Limit the number of SQL parameters even on a 10,000-entry initial backfill.
         foreach (string[] batch in ids.Chunk(1000))
         {
-            var applied = await db.JobStateHistories.AsNoTracking()
-                .Where(h => h.RetiredPrinterId == printerId && batch.Contains(h.RetiredBackendJobId!))
-                .Where(h => h.RetiredEndpointHash == endpoint ||
-                    (h.RetiredEndpointHash == null && h.RetiredLegacyPrinterRevision == printer.Revision))
+            var applied = await retired.Where(h => batch.Contains(h.RetiredBackendJobId!))
                 .Select(h => new { h.RetiredBackendJobId, h.RetiredStartMin, h.RetiredStartMax })
                 .ToListAsync(ct);
             foreach (var row in applied.Where(r => r.RetiredStartMin.HasValue && r.RetiredStartMax.HasValue))
             {
                 protection.ProtectApplied(row.RetiredBackendJobId!, row.RetiredStartMin!.Value, row.RetiredStartMax!.Value);
+            }
+        }
+
+        // A startless OctoPrint replay cannot build its own qualified key.
+        // Compare the incoming names against the stored occurrence second.
+        foreach (string[] batch in startless.Chunk(1000))
+        {
+            var aliases = await retired
+                .Where(h => h.RetiredStartMin > 0 && h.RetiredStartMin == h.RetiredStartMax &&
+                    batch.Any(name => h.RetiredBackendJobId == name + "@" + h.RetiredStartMin.Value.ToString()))
+                .Select(h => new { Key = h.RetiredBackendJobId!, Start = h.RetiredStartMin!.Value })
+                .ToListAsync(ct);
+            foreach (var alias in aliases)
+            {
+                protection.ProtectStartlessAlias(alias.Key, alias.Start, startless);
             }
         }
 
@@ -167,7 +195,7 @@ public sealed class BackendControlCommandConsumerService(
         var changes = db.ChangeTracker.Entries<PrintJob>()
             .Where(e => e.State != EntityState.Unchanged && e.Entity.SourcePrinterId == printerId &&
                 !string.IsNullOrWhiteSpace(e.Entity.ExternalJobId)).ToList();
-        var checkIds = changes.SelectMany(e => page.LookupIds(
+        var checkIds = changes.Select(e => (
             page.ProviderId(e.Entity.ExternalJobId!), AbortHistoryProtection.UnixSecond(e.Entity.ActualStartTime ?? DateTime.UnixEpoch)));
         var protection = await GetAbortHistoryProtectionAsync(db, printer, checkIds, ct);
         var protectedIds = changes.Where(e =>
@@ -235,14 +263,13 @@ public sealed class BackendControlCommandConsumerService(
                 from h in db.JobStateHistories
                 join a in db.QueueDispatchAttempts on h.Id equals a.Id
                 where a.Id == deferred.Id && a.PrinterId == printerId && a.PrintJobId == deferred.PrintJobId &&
-                    h.JobId == a.PrintJobId && h.RetiredPrinterId == null &&
+                    h.JobId == a.PrintJobId && h.RetiredPrinterId == printerId &&
                     h.RetiredEndpointHash == current.EndpointHash && h.RetiredBackendJobId == null &&
                     (h.ToState == nameof(PrintJobStatus.Queued) || h.ToState == nameof(PrintJobStatus.Completed))
                 select new { Transition = h, Attempt = a }).SingleOrDefaultAsync(ct);
             if (credit is not null && await ConfirmEarlyReportAsync(
                     db, credit.Attempt, true, credit.Transition.TransitionedAtUtc.AddSeconds(2), ct, page) is { } report)
             {
-                credit.Transition.RetiredPrinterId = printerId;
                 report.Retire(credit.Transition);
                 observed = true;
             }

@@ -1620,7 +1620,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         };
         if (pendingImport)
         {
-            // No import exclusion until a matching report is confirmed.
+            // Protect the credited job from relinking immediately. Without an
+            // occurrence key this does not exclude any incoming history row.
+            transition.RetiredPrinterId = attempt.PrinterId;
             transition.RetiredEndpointHash = attempt.PrinterEndpointHashAtClaim;
         }
         else

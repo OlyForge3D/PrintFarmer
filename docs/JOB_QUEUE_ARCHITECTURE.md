@@ -1022,7 +1022,10 @@ OctoPrint can report the same filename for multiple runs. Both import
 checks consider the provider ID and the local `providerId@startSecond`
 key, even if the earlier row using the bare name was removed. A distinct
 positive start can distinguish an older OctoPrint run; an unknown start
-cannot. The qualified key is never decoded into a provider lookup ID.
+cannot. For a missing or nonpositive start, both checks compare the
+incoming name against the qualified link using its stored start second.
+This protects only that name, not neighboring rows or a later dated run.
+The qualified key is never decoded into a provider lookup ID.
 An uncertain control on a seeded row with only that key still needs
 independent evidence or operator review.
 Retirement clears both import fields for a native job so a later dispatch
@@ -1048,8 +1051,10 @@ count the copy again. A native final copy linked while active also releases
 its writable link when credited. If the callback commits before the importer
 can save a deferred report, the importer can attach the exact occurrence
 only to that attempt's confirmed completion transition on the same endpoint.
-The transition alone does not exclude a history row, and adding the report
-does not change the job, its credit or the current lease.
+The transition immediately protects the credited final job from being
+relinked to another same-name print. It does not itself exclude a history
+row, and adding the report does not change the job, its credit or the
+current lease.
 Duplicate repair cannot reassign an already linked
 job within a page. A later print can reuse its ID.
 A positive provider start before the

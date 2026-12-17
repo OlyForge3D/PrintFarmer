@@ -2357,7 +2357,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 await manager.SyncActiveExternalJobsFromPrintersAsync();
                 await manager.SeedHistoryFromPrintersAsync();
                 (await sync.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
-                (await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(sync, await sync.Printers.SingleAsync(), ["uid-7"], default))
+                (await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(sync, await sync.Printers.SingleAsync(), [("uid-7", 0)], default))
                     .Protects("uid-7", (long)claim.Attempt.ClaimedAtUtc.Subtract(DateTime.UnixEpoch).TotalSeconds).Should().BeTrue();
                 (await CreateCompletionService(check).SyncOrphanedPrintingJobsAsync(
                     id => FreshPrinterSnapshot(id, "idle"), "test")).Should().Be(0);
@@ -13322,6 +13322,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("linked-final")]
     [InlineData("callback-wins")]
     [InlineData("final-callback-wins")]
+    [InlineData("competing-callback-wins")]
     [InlineData("octo-terminal")]
     [InlineData("octo-linked")]
     [InlineData("octo-callback-wins")]
@@ -14212,7 +14213,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         bool mixedIdle = scenario is "mixed-ready" or "mixed-standby";
         bool earlySync = idleOnly || mixedIdle || scenario is "early-sync" or "different-key" or "different-source" or "ambiguous";
         bool octo = scenario?.StartsWith("octo-", StringComparison.Ordinal) == true;
-        bool callbackWins = scenario is "callback-wins" or "final-callback-wins" or "octo-callback-wins";
+        bool competing = scenario == "competing-callback-wins";
+        bool callbackWins = competing || scenario is "callback-wins" or "final-callback-wins" or "octo-callback-wins";
         bool terminalFirst = callbackWins || scenario is "terminal-first" or "shortened" or "oldest-first" or "newest-first" or "intermediate" or "octo-terminal";
         string uploaded = scenario == "shortened" ? second.Attempt.BackendFileName! : "race.gcode";
         if (scenario == "shortened")
@@ -14387,7 +14389,38 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         other.Status.Should().Be(PrintJobStatus.Failed);
         var completion = CreateCompletionService(db);
         (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded, first))).Should().BeFalse();
-        if (callbackWins)
+        if (competing)
+        {
+            // Another host can run a full import while this host holds a deferred
+            // page. The in-process history semaphore is not shared between hosts.
+            await using var deferred = CreateContext();
+            var printer = await deferred.Printers.AsNoTracking().SingleAsync();
+            var protection = await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(
+                deferred, printer, [(early.JobId, (long)early.StartTime)], default);
+            protection.DeferHistory(early.JobId, early.JobId, early.Filename, (long)early.StartTime, PrintJobStatus.Completed)
+                .Should().BeTrue();
+            (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeTrue();
+            page = [new HistoryJob
+            {
+                JobId = "later-print",
+                Filename = early.Filename,
+                Status = "failed",
+                StartTime = secondStart + 30,
+                EndTime = secondStart + 45,
+            }];
+            await SyncEarlyAsync();
+            var confirmed = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
+            confirmed.Status.Should().Be(PrintJobStatus.Completed);
+            confirmed.ExternalJobId.Should().BeNull();
+            await using var transaction = await QueueOutboxTransactionScope.BeginAsync(deferred);
+            var result = await BackendControlCommandConsumerService.ExcludeConcurrentAbortsAsync(
+                deferred, printer, new HashSet<string>(), protection, new DbOutboxSequenceAllocator(), DateTime.UtcNow, default);
+            result.Observed.Should().BeTrue();
+            await deferred.SaveChangesAsync();
+            await transaction.CommitAsync();
+            page = [early];
+        }
+        else if (callbackWins)
         {
             var race = new AbortRaceInterceptor
             {
@@ -14462,7 +14495,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             marker.RetiredPrinterId.Should().Be(id);
             marker.RetiredStartMin.Should().Be(secondStart + 2);
             marker.RetiredStartMax.Should().Be(secondStart + 2);
-            (await db.PrintJobs.CountAsync()).Should().Be(2);
+            if (competing)
+            {
+                (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == "later-print"))
+                    .Status.Should().Be(PrintJobStatus.Failed);
+            }
+
+            (await db.PrintJobs.CountAsync()).Should().Be(competing ? 3 : 2);
             early.StartTime = secondStart + 60;
             early.EndTime = secondStart + 90;
             early.Status = "failed";
@@ -14527,11 +14566,25 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("staged")]
     [InlineData("recovery")]
     [Trait("Category", "DbHeavy")]
-    public async Task OperatorAbort_OctoPrintReusedName_ProtectsProviderAndQualifiedOccurrence(string order)
+    public Task OperatorAbort_OctoPrintReusedName_ProtectsProviderAndQualifiedOccurrence(string order) =>
+        CheckOctoPrintOccurrenceAsync(order);
+
+    [Theory]
+    [InlineData("pending", 0)]
+    [InlineData("pending", -1)]
+    [InlineData("staged", 0)]
+    [InlineData("applied", -1)]
+    [InlineData("applied", 0)]
+    [InlineData("staged-applied", -1)]
+    [Trait("Category", "DbHeavy")]
+    public Task OperatorAbort_PrunedOctoPrintName_UnknownStartCannotBypassQualifiedLink(string order, int start) =>
+        CheckOctoPrintOccurrenceAsync(order, start);
+
+    private async Task CheckOctoPrintOccurrenceAsync(string order, int? missingStart = null)
     {
         await using AppDbContext db = CreateContext();
-        const string file = "race.gcode";
-        bool pruned = order == "linked-pruned";
+        string file = missingStart.HasValue ? "race@2.gcode" : "race.gcode";
+        bool pruned = order == "linked-pruned" || missingStart.HasValue;
         bool linked = order == "linked" || pruned;
         var (fixture, attemptId) = await SeedTerminalRaceAsync(db, linked ? null : file, backend: PrinterBackend.OctoPrint);
         Guid id = fixture.PrinterId;
@@ -14584,7 +14637,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         };
         HistoryJob[] page = recovery ? [history, malformed] : [history];
         printers.Setup(p => p.GetHistoryListAsync(id, It.IsAny<int?>(), 0, It.IsAny<DateTime?>(), null,
-            It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(new HistoryListResponse { Count = page.Length, Jobs = page });
+            It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => new HistoryListResponse { Count = page.Length, Jobs = page });
         string key = $"{file}@{second}";
         if (linked)
         {
@@ -14601,8 +14654,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         async Task QueueAbortAsync() =>
             await SeedLegacyControlAsync(CreateManagementService(db, printers.Object), owner, abort: true);
+        printers.Setup(p => p.ExecuteQueuedAbortAsync(id, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted());
         var race = new AbortRaceInterceptor();
-        if (order == "staged")
+        if (order == "staged-applied")
+        {
+            race.BeforeOrphanCommit = async () =>
+            {
+                await QueueAbortAsync();
+                await ProcessControlCommandsAsync(printers.Object);
+            };
+        }
+        else if (order == "staged")
         {
             race.BeforeOrphanCommit = QueueAbortAsync;
         }
@@ -14612,6 +14675,15 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         history.Status = "cancelled";
+        int expectedCount = pruned ? 1 : 2;
+        var neighbor = new HistoryJob { JobId = "race", Filename = "race", Status = "completed", StartTime = 0 };
+        if (missingStart.HasValue && order != "applied")
+        {
+            history.StartTime = missingStart.Value;
+            page = [history, neighbor];
+            expectedCount++;
+        }
+
         await using (var import = CreateContext(new OrphanRaceInterceptor(race)))
         {
             await CreateManagementService(import, printers.Object).SeedHistoryFromPrintersAsync();
@@ -14619,11 +14691,20 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         race.BeforeOrphanCommit.Should().BeNull();
         (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should().Be(recovery ? DateTime.UnixEpoch : null);
-        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == owner.Id)).Status.Should().Be(PrintJobStatus.Printing);
-        (await db.PrintJobs.CountAsync()).Should().Be(pruned ? 1 : 2);
-        printers.Setup(p => p.ExecuteQueuedAbortAsync(id, It.IsAny<long>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(BackendControlOutcome.Accepted());
-        await ProcessControlCommandsAsync(printers.Object);
+        (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == owner.Id)).Status.Should()
+            .Be(order == "staged-applied" ? PrintJobStatus.Queued : PrintJobStatus.Printing);
+        (await db.PrintJobs.CountAsync()).Should().Be(expectedCount);
+        if (missingStart.HasValue && order != "applied")
+        {
+            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == neighbor.JobId))
+                .Status.Should().Be(PrintJobStatus.Completed);
+        }
+
+        if (order != "staged-applied")
+        {
+            await ProcessControlCommandsAsync(printers.Object);
+        }
+
         (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync(a => a.Id == attemptId)).BackendJobId.Should().Be(linked ? null : file);
         async Task ReplayAsync()
         {
@@ -14631,8 +14712,24 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             await CreateManagementService(sync, printers.Object).SeedHistoryFromPrintersAsync();
         }
 
+        if (missingStart.HasValue)
+        {
+            history.StartTime = missingStart.Value;
+            neighbor.JobId = "race@2.gcode@other";
+            neighbor.Filename = neighbor.JobId;
+            page = [history, neighbor];
+            expectedCount++;
+            await ReplayAsync();
+            (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == neighbor.JobId))
+                .Status.Should().Be(PrintJobStatus.Completed);
+            (await db.PrintJobs.AnyAsync(j => j.ExternalJobId == file)).Should().BeFalse();
+            (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should().BeNull();
+            history.StartTime = second;
+            page = [history];
+        }
+
         await ReplayAsync();
-        (await db.PrintJobs.CountAsync()).Should().Be(pruned ? 1 : 2);
+        (await db.PrintJobs.CountAsync()).Should().Be(expectedCount);
         if (recovery)
         {
             (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should().Be(DateTime.UnixEpoch);
