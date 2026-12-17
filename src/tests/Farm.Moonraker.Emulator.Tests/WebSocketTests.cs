@@ -430,6 +430,85 @@ public sealed class WebSocketTests : IClassFixture<ReadyPrinterFactory>
         await ResetPrinterAsync();
     }
 
+    [Theory]
+    [InlineData("/__emulator/reset", true)]
+    [InlineData("/__emulator/printer/reset", true)]
+    [InlineData("/__emulator/reset", false)]
+    [InlineData("/__emulator/printer/reset", false)]
+    public async Task Reset_WithDifferentMmuTopologyReconnectsDespiteAStalledInactivePeer(string route, bool gateHeld)
+    {
+        await ResetPrinterAsync();
+        using HttpClient client = _factory.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using HttpResponseMessage mode = await client.PostAsync(
+            "/__emulator/printer/mmu", TestRequests.Json("""{"mode":"HappyHare"}"""), timeout.Token);
+        mode.EnsureSuccessStatusCode();
+
+        using WebSocket live = await ConnectAsync();
+        const string subscribe = """{"jsonrpc":"2.0","method":"printer.objects.subscribe","params":{"objects":{"mmu":null,"temperature_sensor endstop":["humidity"]}},"id":1}""";
+        await SendAsync(live, subscribe);
+        using JsonDocument initial = await ReceiveAsync(live, timeout.Token);
+        initial.RootElement.GetProperty("result").GetProperty("status").TryGetProperty("mmu", out _).Should().BeTrue();
+
+        var stalled = new Mock<WebSocket>(MockBehavior.Strict);
+        stalled.SetupGet(peer => peer.State).Returns(WebSocketState.Open);
+        stalled.Setup(peer => peer.Abort()).Verifiable();
+        if (!gateHeld)
+        {
+            stalled.Setup(peer => peer.CloseOutputAsync(
+                    WebSocketCloseStatus.EndpointUnavailable, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns((WebSocketCloseStatus _, string _, CancellationToken ct) => Task.Delay(Timeout.InfiniteTimeSpan, ct))
+                .Verifiable();
+        }
+
+        var inactive = new WsSubscription { Socket = stalled.Object };
+        PrinterAggregate printer = _factory.Services.GetRequiredService<PrinterRegistry>().Printer;
+        Guid id = Guid.NewGuid();
+        if (gateHeld)
+        {
+            await inactive.SendGate.WaitAsync(timeout.Token);
+        }
+
+        printer.Connections[id] = inactive;
+        try
+        {
+            using HttpResponseMessage reset = await client.PostAsync(route, null, timeout.Token);
+            reset.EnsureSuccessStatusCode();
+            stalled.Verify();
+            using JsonDocument refreshed = await ReceiveAsync(live, timeout.Token);
+            refreshed.RootElement.GetProperty("method").GetString().Should().Be("notify_status_update");
+            WebSocketReceiveResult close = await live.ReceiveAsync(new byte[256], timeout.Token);
+            close.MessageType.Should().Be(WebSocketMessageType.Close);
+            close.CloseStatus.Should().Be(WebSocketCloseStatus.EndpointUnavailable);
+
+            using WebSocket reconnected = await ConnectAsync();
+            await SendAsync(reconnected, """{"jsonrpc":"2.0","method":"printer.objects.list","id":2}""");
+            using JsonDocument discovered = await ReceiveAsync(reconnected, timeout.Token);
+            discovered.RootElement.GetProperty("result").GetProperty("objects").EnumerateArray()
+                .Select(element => element.GetString()).Should().Contain("temperature_sensor endstop").And.NotContain("mmu");
+
+            await SendAsync(reconnected, subscribe);
+            using JsonDocument baseline = await ReceiveAsync(reconnected, timeout.Token);
+            baseline.RootElement.GetProperty("result").GetProperty("status").TryGetProperty("mmu", out _).Should().BeFalse();
+            using HttpResponseMessage update = await client.PostAsync(
+                "/__emulator/printer/sensor",
+                TestRequests.Json("""{"objectName":"temperature_sensor endstop","fields":{"humidity":54.2}}"""),
+                timeout.Token);
+            update.EnsureSuccessStatusCode();
+            using JsonDocument delta = await ReceiveAsync(reconnected, timeout.Token);
+            delta.RootElement.GetProperty("params")[0].GetProperty("temperature_sensor endstop")
+                .GetProperty("humidity").GetDouble().Should().Be(54.2);
+        }
+        finally
+        {
+            printer.Connections.TryRemove(id, out _);
+            if (gateHeld)
+            {
+                inactive.SendGate.Release();
+            }
+        }
+    }
+
     [Fact]
     public async Task UploadWithPrint_BroadcastsPrintingStatusToSubscribers()
     {
