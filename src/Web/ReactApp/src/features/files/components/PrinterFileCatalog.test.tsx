@@ -1596,9 +1596,9 @@ describe('Printer file catalog', () => {
     expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
     await act(async () => { await vi.advanceTimersByTimeAsync(6 * 60_000); });
     act(() => view.rerenderCatalog());
-    const cachedDetail = (id: string) => queryClient.getQueryCache()
-      .find({ predicate: query => query.queryKey[0] === 'printer-file-operation' && query.queryKey[2] === id });
-    expect(cachedDetail('operation')).toBeUndefined();
+    const cachedDetails = (id: string) => queryClient.getQueryCache()
+      .findAll({ queryKey: ['printer-file-operation'], predicate: query => query.queryKey[2] === id });
+    expect(cachedDetails('operation')).toHaveLength(0);
     expect(screen.getByText('Failed to load recent operations: History unavailable')).toBeVisible();
     expect(within(selector).queryByRole('option', deniedOption)).not.toBeInTheDocument();
     expect(within(selector).getByRole('option', { name: 'Queue · AwaitingSourceConfirmation · other-operation' })).toBeVisible();
