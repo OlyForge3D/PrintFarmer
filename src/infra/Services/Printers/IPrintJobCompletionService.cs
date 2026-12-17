@@ -43,9 +43,14 @@ public sealed record PrinterTerminalObservation(
 
     // Restoring a retained callback is not authoritative history, even when matched by exact UID.
     internal RetiringAbort? CancellationFallback { get; init; }
+
+    // Exact terminal history can disprove a durable Abort while that command still owns the barrier.
+    internal DurableAbortRejection? DurableAbort { get; init; }
 }
 
 internal sealed record RetiringAbort(Guid Id, long Revision, DateTime NowUtc);
+
+internal sealed record DurableAbortRejection(Guid Id, long Revision, TimeProvider Clock);
 
 /// <summary>
 /// Service for synchronizing print job completion status when printers finish printing.

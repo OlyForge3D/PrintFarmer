@@ -951,15 +951,29 @@ The `PreserveAbortedPrintIdentity` migration backfills older transitions
 when the matching attempt, terminal timestamp and success audit remain.
 `ScopeAbortedHistoryToEndpoint` copies the matching claim fingerprint.
 For older claims without one, a matching configuration at upgrade protects
-only that printer row revision. Pending and processing durable Abort
-commands without a fingerprint use the upgrade or legacy claim revision even without a provider
+only that printer row revision. For outstanding durable controls without a
+fingerprint, the migration pins the active printer/job/attempt owner unless
+its backend phase is terminal. A dispatch acceptance timestamp does not
+end the physical print. A durable Abort requires matching configuration
+and the pinned upgrade or legacy claim revision, even without a provider
 ID. A fresh direct action cannot renew a queued command's revision.
 The sender checks the resolved printer against preflight before delivery.
 A changed or unverifiable revision prevents a pending send; after
 possible delivery it requires manual review instead of replay. With a
 known ID, settlement copies the revision to the history exclusion.
-Even an unrelated printer edit retires this protection. Endpoint changes before upgrade cannot be
-reconstructed from a legacy claim without a fingerprint.
+Any printer row save, including a background firmware refresh, can retire
+a legacy pin. Clearing an unsent command does not let a replacement
+printer's callbacks, cached status or history close the retained job.
+Endpoint changes before upgrade cannot be reconstructed from a legacy
+claim without a fingerprint.
+
+Pending, processing and manual-review Aborts protect the active owner
+during both history reads and the final import write. Online `error`
+permits an exact history lookup but does not prove cancellation. After a
+lost response, only matching cancellation history requeues the job.
+Exact failure or completion instead rejects the durable Abort and records
+the actual outcome in one transaction. Retrying after a failed write
+rechecks the evidence without sending another command.
 `RetainAppliedAbortForBedClearance` seeds the dispatch state's clearance
 cutoff from each printer's latest recorded Abort, independently of job
 retention. It retires unversioned pre-clear and Ready permissions on

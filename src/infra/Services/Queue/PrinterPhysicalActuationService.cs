@@ -30,8 +30,32 @@ internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRev
     internal bool MatchesClaim(QueueDispatchAttempt attempt) =>
         ConfigurationRevision == attempt.PrinterConfigRevision && EndpointHash == attempt.PrinterEndpointHashAtClaim;
 
-    internal static async Task<bool> MatchesClaimAsync(AppDbContext db, QueueDispatchAttempt attempt, CancellationToken ct) =>
-        (await ReadAsync(db, attempt.PrinterId, ct))?.MatchesClaim(attempt) == true;
+    // A fresh action can bind a hash, but cannot renew an older queued command.
+    internal bool MatchesDurableClaim(QueueDispatchAttempt attempt) =>
+        Revision > 0 && ConfigurationRevision == attempt.PrinterConfigRevision &&
+        (attempt.LegacyControlPrinterRevision is { } revision
+            ? revision == Revision && (attempt.PrinterEndpointHashAtClaim is null || EndpointHash == attempt.PrinterEndpointHashAtClaim)
+            : EndpointHash == attempt.PrinterEndpointHashAtClaim);
+
+    internal bool MatchesTerminalSource(QueueDispatchAttempt attempt) =>
+        attempt.LegacyControlPrinterRevision is not null
+            ? MatchesDurableClaim(attempt)
+            : attempt.PrinterEndpointHashAtClaim is null || EndpointHash == attempt.PrinterEndpointHashAtClaim;
+
+    internal static async Task<bool> MatchesTerminalSourceAsync(
+        AppDbContext db, QueueDispatchAttempt attempt, bool exactHistory, CancellationToken ct)
+    {
+        // Unpinned pre-upgrade owners can still receive ordinary callbacks, not history credit.
+        if (attempt.LegacyControlPrinterRevision is null && attempt.PrinterEndpointHashAtClaim is null)
+        {
+            return !exactHistory;
+        }
+
+        var source = await ReadAsync(db, attempt.PrinterId, ct);
+        return source is not null && (exactHistory
+            ? source.MatchesDurableClaim(attempt)
+            : source.MatchesTerminalSource(attempt));
+    }
 }
 
 /// <summary>Result codes shared by all safety-sensitive printer actuation routes.</summary>

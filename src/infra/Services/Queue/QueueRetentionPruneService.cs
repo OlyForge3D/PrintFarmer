@@ -107,8 +107,11 @@ public sealed class QueueRetentionPruneService(
                      where e.CompletedAtUtc != null && e.CompletedAtUtc < cutoff
                      let protectsStart = e.FailureCode == BackendControlCommandConsumerService.SupersededObservation &&
                          e.JobStatus == nameof(PrintJobStatus.Starting)
-                     let protectsOwner = e.EventType == BackendControlCommandConsumerService.ObservationEventType &&
-                         e.AttemptId != null && (protectsStart || e.FailureCode == "manual_control_reconciliation_required")
+                     let protectsOwner = e.AttemptId != null &&
+                         ((e.EventType == BackendControlCommandConsumerService.ObservationEventType && protectsStart) ||
+                          ((e.EventType == BackendControlCommandConsumerService.ObservationEventType ||
+                            e.EventType == BackendControlCommandConsumerService.EventType) &&
+                           e.FailureCode == "manual_control_reconciliation_required"))
                      where !protectsOwner || !db.PrinterDispatchStates.Any(s =>
                          s.PrinterId == e.PrinterId && s.ActiveJobId == e.AggregateId && s.ActiveDispatchAttemptId == e.AttemptId)
                      orderby e.Id

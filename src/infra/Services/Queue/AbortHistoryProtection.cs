@@ -9,6 +9,15 @@ public sealed class AbortHistoryProtection
     private readonly Dictionary<string, (bool Competing, long Claim)> _pending = new(StringComparer.Ordinal);
     private Guid? _pendingOwner;
 
+    internal void ProtectDisconnectedOwner(Guid jobId, string? linkedId)
+    {
+        _pendingOwner = jobId;
+        if (!string.IsNullOrWhiteSpace(linkedId))
+        {
+            _pending[linkedId] = (false, 0);
+        }
+    }
+
     internal void ProtectPending(QueueDispatchAttempt attempt, bool competing)
     {
         // Even without a UID, the importer's file/time match can target the active Starting job.

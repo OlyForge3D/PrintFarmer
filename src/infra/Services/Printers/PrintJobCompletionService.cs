@@ -1006,14 +1006,27 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         }
 
         await using QueueOutboxTransactionScope transaction = await QueueOutboxTransactionScope.BeginAsync(_db, ct);
+
+        // As with a terminal callback, freeze the source before taking the sequence lock.
+        foreach (Guid id in candidates.Select(c => c.PrinterId).Distinct().Order())
+        {
+            await BackendControlCommandConsumerService.LockPrinterAsync(_db, id, ct);
+        }
+
         await BackendControlCommandConsumerService.LockObservationWritesAsync(_db, ct);
         foreach (var (job, printerId, activeAttempt, isExternallyObservedJob, currentPrinterState) in candidates)
         {
             // An external row may have acquired synthetic ownership without a job revision change.
-            Guid? owner = await _db.PrinterDispatchStates.AsNoTracking()
+            var owner = await _db.PrinterDispatchStates.AsNoTracking()
                 .Where(s => s.PrinterId == printerId && s.ActiveJobId == job.Id)
-                .Select(s => s.ActiveDispatchAttemptId).SingleOrDefaultAsync(ct);
-            if (!Nullable.Equals(owner, activeAttempt?.Id))
+                .Select(s => new { s.ActiveDispatchAttemptId, s.PhysicalControlCommandId })
+                .SingleOrDefaultAsync(ct);
+            if (owner?.PhysicalControlCommandId is not null || owner?.ActiveDispatchAttemptId != activeAttempt?.Id ||
+                (activeAttempt is null && job.AssignedPrinter is { } original &&
+                 !await _db.Printers.AnyAsync(p => p.Id == printerId && p.Revision == original.Revision, ct)) ||
+                (activeAttempt is not null &&
+                 (!await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, activeAttempt, false, ct) ||
+                  await HasUnresolvedControlAsync(job.Id, activeAttempt.Id, null, ct))))
             {
                 continue;
             }
@@ -1322,6 +1335,16 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
     private readonly record struct TerminalTarget(List<PrintJob> Jobs, Guid? AttemptId, bool RetainedCancellation = false);
 
+    private Task<bool> HasUnresolvedControlAsync(Guid? jobId, Guid attemptId, Guid? except, CancellationToken ct) =>
+        _db.QueueDispatchOutbox.AnyAsync(
+            command => command.AggregateId == jobId && command.AttemptId == attemptId && command.Id != except &&
+                command.EventType == BackendControlCommandConsumerService.EventType &&
+                (command.Status == QueueOutboxEventStatus.Pending ||
+                 command.Status == QueueOutboxEventStatus.Processing ||
+                 (command.Status == QueueOutboxEventStatus.DeadLettered &&
+                  command.FailureCode == "manual_control_reconciliation_required")),
+            ct);
+
     private async Task<TerminalTarget> LoadFencedTerminalJobsAsync(
         Guid printerId,
         PrinterTerminalObservation observation,
@@ -1367,20 +1390,11 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         if (state?.ActiveDispatchAttemptId is Guid activeAttemptId)
         {
-            bool hasUnresolvedControl = await _db.QueueDispatchOutbox
-                .AsNoTracking()
-                .AnyAsync(
-                    command =>
-                        command.AggregateId == state.ActiveJobId &&
-                        command.AttemptId == activeAttemptId &&
-                        command.EventType == BackendControlCommandConsumerService.EventType &&
-                        (command.Status == QueueOutboxEventStatus.Pending ||
-                         command.Status == QueueOutboxEventStatus.Processing ||
-                         (command.Status == QueueOutboxEventStatus.DeadLettered &&
-                          command.FailureCode == "manual_control_reconciliation_required")),
-                    ct);
-            if (hasUnresolvedControl ||
-                state.PhysicalControlCommandId.HasValue)
+            var rejection = observation.DurableAbort;
+            if (state.PhysicalControlCommandId != rejection?.Id ||
+                (rejection is not null && (!observation.IsHistoryJobId || observation.ProbeSource is null ||
+                 state.PhysicalControlAttemptId != activeAttemptId)) ||
+                await HasUnresolvedControlAsync(state.ActiveJobId, activeAttemptId, rejection?.Id, ct))
             {
                 _logger.LogInformation(
                     "Deferred terminal callback for printer {PrinterId}; control command for " +
@@ -1402,8 +1416,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             if (attempt?.PrintJobId is null || attempt.PrinterId != printerId ||
                 state.ActiveJobId != attempt.PrintJobId ||
                 (original is { } captured && captured.Job.Id != attempt.PrintJobId) ||
-                (observation.IsHistoryJobId && !await ControlPrinterSnapshot.MatchesClaimAsync(_db, attempt, ct)) ||
-                (observation.PollSource is { } poll && attempt.PrinterEndpointHashAtClaim is { } endpoint && poll.EndpointHash != endpoint) ||
+                !await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, attempt, observation.IsHistoryJobId, ct) ||
                 !MatchesAttemptIdentity(attempt, observation))
             {
                 _logger.LogWarning(
@@ -1450,6 +1463,13 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
             if (original is { } confirmed)
             {
+                if (rejection is not null && (_sequenceAllocator is null ||
+                    !await BackendControlCommandConsumerService.TryStageTerminalRejectionAsync(
+                        _db, _sequenceAllocator, state, attempt, rejection, ct)))
+                {
+                    return new([], null);
+                }
+
                 return new([confirmed.Job], activeAttemptId);
             }
 

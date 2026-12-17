@@ -39,8 +39,11 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                 UPDATE "QueueDispatchAttempts" AS a
                 SET "LegacyControlPrinterRevision" = p."Revision"
                 FROM "Printers" AS p
-                WHERE p."Id" = a."PrinterId" AND p."ConfigurationRevision" = a."PrinterConfigRevision"
-                    AND a."PrinterEndpointHashAtClaim" IS NULL AND a."TerminalAtUtc" IS NULL
+                WHERE p."Id" = a."PrinterId"
+                    AND a."PrinterEndpointHashAtClaim" IS NULL AND a."BackendCallPhase" <> 5
+                    AND EXISTS (SELECT 1 FROM "PrinterDispatchStates" AS s
+                        WHERE s."PrinterId" = a."PrinterId" AND s."ActiveJobId" = a."PrintJobId"
+                            AND s."ActiveDispatchAttemptId" = a."Id")
                     AND EXISTS (SELECT 1 FROM "QueueDispatchOutbox" AS c
                         WHERE c."AttemptId" = a."Id" AND c."PrinterId" = a."PrinterId" AND c."AggregateId" = a."PrintJobId"
                             AND c."EventType" = 'PrintFarmer.Queue.BackendControlCommand.v1' AND c."Status" IN (0, 1));
