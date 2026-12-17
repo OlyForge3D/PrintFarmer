@@ -279,6 +279,7 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
     expectFanState(initialFrame?.status, 0);
     const humidityRow = details.getByTestId(`sensor-${sensorId}-Humidity`);
     const fanRow = details.getByTestId('sensor-fan_generic auxiliary');
+    const dashboardHeading = page.getByRole('heading', { name: 'Printer Dashboard', exact: true });
     await expect(humidityRow.getByText('42%', { exact: true })).toBeVisible();
     await expect(fanRow.getByRole('spinbutton', { name: 'Set Auxiliary Speed' })).toHaveValue('0');
 
@@ -346,6 +347,7 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
       // readings cannot come from a fresh status replay or API response.
       await page.locator('a[href="/dashboard"]:visible').first().click();
       await expect(page).toHaveURL(/\/dashboard/);
+      await expect(dashboardHeading).toBeVisible();
       await page.locator('a[href="/printers"]:visible').first().click();
       await expect(page).toHaveURL(/\/printers/);
       await expect(sensorRow.getByText('31.5°C', { exact: true })).toBeVisible();
@@ -443,6 +445,7 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
     const unavailableInvocationCount = printerStatusInvocations.length;
     await page.locator('a[href="/dashboard"]:visible').first().click();
     await expect(page).toHaveURL(/\/dashboard/);
+    await expect(dashboardHeading).toBeVisible();
     await page.locator('a[href="/printers"]:visible').first().click();
     await expect(page).toHaveURL(/\/printers/);
     await expect(sensorRow.getByText('42.6°C', { exact: true })).toBeVisible();

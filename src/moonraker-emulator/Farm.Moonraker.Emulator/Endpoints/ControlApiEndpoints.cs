@@ -36,6 +36,8 @@ public sealed record FaultRuleRequest(
 /// </summary>
 public static class ControlApiEndpoints
 {
+    private static readonly TimeSpan TopologyCloseTimeout = TimeSpan.FromSeconds(1);
+
     public static IEndpointRouteBuilder MapEmulatorControlApi(this IEndpointRouteBuilder app)
     {
         RouteGroupBuilder group = app.MapGroup("/__emulator");
@@ -62,7 +64,7 @@ public static class ControlApiEndpoints
                     string previousKlippyState = printer.KlippyState;
                     MmuMode previousMmuMode = printer.Mmu.Mode;
                     registry.ResetToInitial();
-                    await NotifyScenarioTransitionAsync(printer, previousKlippyState);
+                    await BroadcastService.NotifyKlippyTransitionIfChangedAsync(printer, previousKlippyState, resetSubscriptions: true);
                     await ReconnectIfObjectTopologyChangedAsync(printer, previousMmuMode);
                     return Results.Ok(PrinterSummary(printer));
                 },
@@ -104,7 +106,7 @@ public static class ControlApiEndpoints
                     string previousKlippyState = printer.KlippyState;
                     MmuMode previousMmuMode = printer.Mmu.Mode;
                     registry.ResetToInitial();
-                    await NotifyScenarioTransitionAsync(printer, previousKlippyState);
+                    await BroadcastService.NotifyKlippyTransitionIfChangedAsync(printer, previousKlippyState, resetSubscriptions: true);
                     await ReconnectIfObjectTopologyChangedAsync(printer, previousMmuMode);
                     return Results.Ok(PrinterSummary(printer));
                 },
@@ -265,19 +267,53 @@ public static class ControlApiEndpoints
             ? Task.CompletedTask
             : ReconnectSubscribersForObjectDiscoveryAsync(printer);
 
-    private static async Task ReconnectSubscribersForObjectDiscoveryAsync(PrinterAggregate printer)
+    private static Task ReconnectSubscribersForObjectDiscoveryAsync(PrinterAggregate printer) =>
+        Task.WhenAll(printer.Connections.Values.Select(CloseForObjectDiscoveryAsync));
+
+    private static async Task CloseForObjectDiscoveryAsync(WsSubscription subscription)
     {
-        foreach (WsSubscription subscription in printer.Connections.Values.ToArray())
+        WebSocket socket = subscription.Socket;
+        if (socket.State is not WebSocketState.Open)
         {
-            if (subscription.Socket.State is not WebSocketState.Open)
+            return;
+        }
+
+        if (!await subscription.SendGate.WaitAsync(0))
+        {
+            // The peer must rediscover the object set, but a stalled send cannot hold the reset open.
+            socket.Abort();
+            return;
+        }
+
+        using var deadline = new CancellationTokenSource(TopologyCloseTimeout);
+        try
+        {
+            if (socket.State is not WebSocketState.Open)
             {
-                continue;
+                return;
             }
 
-            await subscription.Socket.CloseOutputAsync(
+            await socket.CloseOutputAsync(
                 WebSocketCloseStatus.EndpointUnavailable,
                 "Emulator fixture topology changed; reconnect to rediscover objects.",
-                CancellationToken.None);
+                deadline.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested ||
+            socket.State is WebSocketState.Aborted or WebSocketState.Closed)
+        {
+            socket.Abort();
+        }
+        catch (WebSocketException)
+        {
+            socket.Abort();
+        }
+        catch (IOException ex) when (ex.InnerException is ObjectDisposedException)
+        {
+            socket.Abort();
+        }
+        finally
+        {
+            subscription.SendGate.Release();
         }
     }
 
