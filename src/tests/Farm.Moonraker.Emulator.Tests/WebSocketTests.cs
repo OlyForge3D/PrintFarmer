@@ -460,15 +460,15 @@ public sealed class WebSocketTests : IClassFixture<ReadyPrinterFactory>
         {
             stalled.Setup(peer => peer.CloseOutputAsync(
                     WebSocketCloseStatus.EndpointUnavailable, It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Returns((WebSocketCloseStatus _, string _, CancellationToken ct) =>
+                .Returns(async (WebSocketCloseStatus _, string _, CancellationToken ct) =>
                 {
-                    if (!peerCanceledClose)
+                    if (peerCanceledClose)
                     {
-                        return Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                        peerState = WebSocketState.Aborted;
+                        throw new OperationCanceledException();
                     }
 
-                    peerState = WebSocketState.Aborted;
-                    return Task.FromCanceled(new CancellationToken(canceled: true));
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
                 })
                 .Verifiable();
         }
