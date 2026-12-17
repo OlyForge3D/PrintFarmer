@@ -33,6 +33,10 @@ export interface ModalProps {
   onClose: () => void;
   /** Modal title (optional - header hidden if no title and showCloseButton is false) */
   title?: string;
+  /** ID of a title rendered in the modal content instead of the header */
+  'aria-labelledby'?: string;
+  /** ID of descriptive text within the modal */
+  'aria-describedby'?: string;
   /** Modal content */
   children: React.ReactNode;
   /** Optional footer content (buttons, etc.) */
@@ -97,6 +101,8 @@ export function Modal({
   isOpen,
   onClose,
   title,
+  'aria-labelledby': labelledBy,
+  'aria-describedby': describedBy,
   children,
   footer,
   size,
@@ -226,7 +232,8 @@ export function Modal({
       onClick={handleBackdropClick}
       role="dialog"
       aria-modal="true"
-      aria-labelledby={title ? titleId : undefined}
+      aria-labelledby={title ? titleId : labelledBy}
+      aria-describedby={describedBy}
       tabIndex={-1}
     >
       <div 
