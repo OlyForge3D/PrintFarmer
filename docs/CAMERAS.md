@@ -97,7 +97,9 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   An update may include `representativePrinterId` alongside `printerIds` to
   explicitly select the representative printer; it must be in that submitted
   link set, or the edit is rejected with a validation error keyed
-  `RepresentativePrinterId`. Switching **Primary Printer** and then choosing
+  `RepresentativePrinterId`. Unchecking and rechecking a non-primary
+  printer alone keeps the original order and leaves **Save Camera**
+  disabled. Switching **Primary Printer** and then choosing
   the original printer again counts as an explicit selection and enables
   **Save Camera**. Unchecking the printer chosen as **Primary Printer**,
   including the original printer chosen again, clears that choice and any

@@ -665,18 +665,53 @@ describe('EditCameraModal printer links and location', () => {
     }));
   });
 
-  it.each([
-    { edit: 'choosing a second primary', relink: null, expected: { printerIds: ['p1', 'p2', 'p3'], representativePrinterId: 'p1' } },
-    { edit: 'unlinking and relinking a printer', relink: 'Voron', expected: { printerIds: ['p2', 'p1', 'p3'] } },
-    // A relinked printer is listed last, so relinking the primary shows and saves the next printer as primary.
-    { edit: 'unlinking and relinking the primary printer', relink: 'Bambu', expected: { printerIds: ['p1', 'p2', 'p3'] } },
-  ])('keeps the opening order of links the user did not move after $edit', async ({ relink, expected }) => {
+  function loadThreePrinterCamera() {
     printersState.data = [...printers, { id: 'p3', name: 'Prusa' }];
-    await loadModal({
+    return loadModal({
       ...multiPrinterCamera,
       printerIds: ['p2', 'p1', 'p3'],
       printers: [...multiPrinterCamera.printers!, { id: 'p3', name: 'Prusa', isPrimary: false }],
     });
+  }
+
+  it.each([
+    { edit: 'rename', expected: { name: 'Renamed' } },
+    { edit: 'reselect primary', expected: {
+      originalPrinterIds: ['p2', 'p1', 'p3'],
+      printerIds: ['p2', 'p1', 'p3'],
+      representativePrinterId: 'p2',
+    } },
+  ])('treats a non-primary relink as unchanged until a real edit: $edit', async ({ edit, expected }) => {
+    await loadThreePrinterCamera();
+    const save = screen.getByRole('button', { name: 'Save Camera' });
+    const primary = screen.getByLabelText('Primary Printer');
+    const voron = screen.getByLabelText('Voron');
+    expect(save).toBeDisabled();
+    fireEvent.click(voron);
+    expect(save).toBeEnabled();
+    fireEvent.click(voron);
+    expect(primary).toHaveValue('p2');
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(service.updateCamera).not.toHaveBeenCalled();
+
+    if (edit === 'rename') {
+      fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: 'Renamed' } });
+    } else {
+      fireEvent.change(primary, { target: { value: 'p1' } });
+      fireEvent.change(primary, { target: { value: 'p2' } });
+    }
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, expected));
+  });
+
+  it.each([
+    { edit: 'choosing a second primary', relink: null, expected: { printerIds: ['p1', 'p2', 'p3'], representativePrinterId: 'p1' } },
+    // A relinked printer is listed last, so relinking the primary shows and saves the next printer as primary.
+    { edit: 'unlinking and relinking the primary printer', relink: 'Bambu', expected: { printerIds: ['p1', 'p2', 'p3'] } },
+  ])('keeps the opening order of links the user did not move after $edit', async ({ relink, expected }) => {
+    await loadThreePrinterCamera();
     if (relink) {
       fireEvent.click(screen.getByLabelText(relink));
       fireEvent.click(screen.getByLabelText(relink));

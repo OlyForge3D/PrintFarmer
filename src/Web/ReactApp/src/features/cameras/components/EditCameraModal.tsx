@@ -240,8 +240,12 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     return () => { cancelled = true; };
   }, [camera, isOpen]);
 
+  const submittedPrinterIds = useMemo(
+    () => submittedPrinterOrder(formData.printerIds, formData.originalPrinterIds, formData.checkedPrinterIds),
+    [formData.printerIds, formData.originalPrinterIds, formData.checkedPrinterIds],
+  );
   const hasPrinterChanges = !!camera && (
-    formData.representativePrinterId !== null || !sameIds(formData.printerIds, formData.originalPrinterIds)
+    formData.representativePrinterId !== null || !sameIds(submittedPrinterIds, formData.originalPrinterIds)
   );
 
   const hasChanges = useMemo(() => {
@@ -354,8 +358,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     if (formData.sortOrder !== camera.sortOrder) request.sortOrder = formData.sortOrder;
     if (formData.isEnabled !== camera.isEnabled) request.isEnabled = formData.isEnabled;
     if (hasPrinterChanges) {
-      request.printerIds = submittedPrinterOrder(
-        formData.printerIds, formData.originalPrinterIds, formData.checkedPrinterIds);
+      request.printerIds = submittedPrinterIds;
       request.originalPrinterIds = formData.originalPrinterIds;
     }
     if (formData.representativePrinterId !== null) {
