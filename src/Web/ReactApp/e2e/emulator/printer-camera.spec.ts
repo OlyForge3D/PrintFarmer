@@ -4,12 +4,8 @@ import { test, expect, MOONRAKER_PRINTERS, getPrinterCardByName } from '../fixtu
 /**
  * Printer Camera E2E Tests — Moonraker emulator-backed.
  *
- * The seed contract guarantees a local (non-network) camera snapshot is
- * available. The exact printer(s) exposing it are not specified by the
- * contract wording, so this suite requires — hard fail, not skip — that at
- * least one seeded printer exposes a real, working local preview, and
- * verifies every printer that claims to have one actually renders real
- * image content rather than the "no camera" / "unavailable" placeholder.
+ * Every reachable seeded printer must render a decoded local camera preview;
+ * the intentionally unreachable printer must disable its preview control.
  */
 
 test.describe('Printer Camera — Moonraker', () => {
@@ -36,7 +32,10 @@ test.describe('Printer Camera — Moonraker', () => {
 
       await toggle.click();
       const preview = card.locator('.pf-detailed-printer-camera-preview');
-      await expect(preview).toBeVisible();
+      // The toggle can be onscreen while the newly expanded frame is below the fold.
+      // Camera requests start only once the preview intersects the viewport.
+      await preview.scrollIntoViewIfNeeded();
+      await expect(preview, `${name} camera preview must be in the viewport`).toBeInViewport();
 
       // A real local preview must not fall back to the "no camera" placeholder.
       await expect(preview.getByText('No linked camera configured')).toHaveCount(0);
