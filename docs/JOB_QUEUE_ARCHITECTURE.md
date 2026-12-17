@@ -119,6 +119,26 @@ confirmation. A temporarily offline printer can still receive a queued job.
 Rerun never picks a replacement printer automatically. Calibration jobs require
 a new calibration attempt, even if the printer is also unavailable.
 
+Printer history can link a record to an existing local job only when the job has
+a recorded start and is the sole plausible match. Queue time is not evidence
+that a rerun printed, and a matching clock second cannot break a tie between
+competing runs. Replaying a record does not move an established link between
+local jobs or apply an old completion to a requeued job. OctoPrint reuses
+filename-based IDs, so a later run of the same file is stored under an ID
+qualified with its start second instead of overwriting or discarding the stored
+occurrence. When competing local runs make a record ambiguous, sync keeps the
+provider record as its own history row instead of linking or dropping it.
+
+History sync logs and skips records with unrepresentable timestamps without
+dropping valid neighbors. When the start is valid but the end is not, full sync
+keeps its watermark before that start so a corrected record can be picked up;
+during recovery it keeps the recovery checkpoint until the record imports.
+Future starts do not advance the watermark. Full sync conditionally replaces a
+future watermark with a recovery checkpoint before fetching, so an empty page
+does not end recovery. Linking during recovery or replacing a seeded record
+requires a matching start second as well as a unique candidate. An unverified
+delayed completion can remain separate from the local dispatch row.
+
 When the original printer is missing or unassigned, nothing is queued. The alert
 reads: “Original printer unavailable. Choose a file in the G-code library to queue a new print.”
 For an accessible printer marked **Out of Service**, the alert names the printer:
@@ -973,7 +993,7 @@ revalidates every fence authoritatively.
 | GET | `/printer/{printerId}` | Jobs for specific printer with full details |
 | GET | `/stats` | Overall queue statistics (pending, printing, completed counts) |
 | GET | `/stats/models` | Stats grouped by printer model |
-| GET | `/history` | Historical jobs with pagination and sorting; `rerunIdentity` identifies the reviewed file and printer for terminal jobs (Completed, Failed, Cancelled), `null` otherwise |
+| GET | `/history` | Jobs the caller can view, with visibility applied before pagination and statistics. `rerunIdentity` identifies the reviewed file and printer for terminal jobs (Completed, Failed, Cancelled), `null` otherwise. |
 | GET | `/jobs/{jobId}` | Full job details with metadata, notes, tags |
 | GET | `/timeline` | Timeline events for visualization |
 | GET | `/jobs/{jobId}/state-history` | Complete state transition history |

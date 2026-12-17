@@ -3,7 +3,6 @@ using System.Diagnostics.CodeAnalysis;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
-using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.FolderManagement;
 using Farm.Infrastructure.Services.Gcode.PrinterFiles;
 using Farm.Infrastructure.Services.Printers;
@@ -27,7 +26,6 @@ public sealed class PrinterFileCopyProcessor(
     IBackendClientFactory backends,
     IPrinterFileLibraryIngest ingest,
     IStoragePathService storage,
-    IStoredFileOperationsService files,
     IPrintersRepository printers,
     PrinterFileCopyService commands,
     IServiceScopeFactory scopes,
@@ -180,7 +178,7 @@ public sealed class PrinterFileCopyProcessor(
                 {
                     try
                     {
-                        Guid? validatedWinner;
+                        (Guid Id, string Path)? validatedWinner;
                         using (CancellationTokenSource validationStop = new())
                         {
                             Task validationMonitor = MonitorAsync(operation.Id, workerId, workerFence, deadline, validationStop.Token);
@@ -334,7 +332,7 @@ public sealed class PrinterFileCopyProcessor(
     private async Task<bool> PublishAsync(
         Guid operationId, Guid workerId, long workerFence, IPrinterFileLease lease,
         PrinterFileCopyService.CopySnapshot snapshot, GcodeFile candidate,
-        PrinterFileCopyBytes received, Guid? validatedWinner, CancellationToken ct)
+        PrinterFileCopyBytes received, (Guid Id, string Path)? validatedWinner, CancellationToken ct)
     {
         await using AsyncServiceScope publication = scopes.CreateAsyncScope();
         AppDbContext publicationDb = publication.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -363,7 +361,7 @@ public sealed class PrinterFileCopyProcessor(
 
         await ValidateAuthorityAsync(operation, lease, ct, publicationFenced: true, publicationDb, publicationAccess);
         GcodeFile? existing = await publicationDb.GcodeFiles.SingleOrDefaultAsync(x => x.FileHash == received.Sha256, ct);
-        if (existing?.Id != validatedWinner)
+        if (existing?.Id != validatedWinner?.Id)
         {
             throw new DbUpdateConcurrencyException("dedup_winner_changed");
         }
@@ -374,9 +372,18 @@ public sealed class PrinterFileCopyProcessor(
             throw new PrinterFileCommandException("local_asset_access_denied", 403);
         }
 
-        if (existing is not null && !File.Exists(files.GetFullFilePath(existing)))
+        if (existing is not null)
         {
-            throw new PrinterFileCommandException("dedup_asset_missing");
+            string? path = StoredGcodePath.Resolve(storage, existing);
+            if (!string.Equals(path, validatedWinner?.Path, StringComparison.Ordinal))
+            {
+                throw new DbUpdateConcurrencyException("dedup_winner_changed");
+            }
+
+            if (!File.Exists(path))
+            {
+                throw new PrinterFileCommandException("dedup_asset_missing");
+            }
         }
 
         await publicationCommands.ValidateExtensionAsync(snapshot.RelativePath, ct);
@@ -439,7 +446,7 @@ public sealed class PrinterFileCopyProcessor(
         return existing is null;
     }
 
-    private async Task<Guid?> ValidateDedupWinnerAsync(
+    private async Task<(Guid Id, string Path)?> ValidateDedupWinnerAsync(
         PrinterFileOperation operation, PrinterFileCopyBytes received, CancellationToken ct)
     {
         GcodeFile? existing = await db.GcodeFiles.AsNoTracking()
@@ -455,8 +462,8 @@ public sealed class PrinterFileCopyProcessor(
             throw new PrinterFileCommandException("local_asset_access_denied", 403);
         }
 
-        string path = files.GetFullFilePath(existing);
-        if (!File.Exists(path))
+        string? path = StoredGcodePath.Resolve(storage, existing);
+        if (path is null || !File.Exists(path))
         {
             throw new PrinterFileCommandException("dedup_asset_missing");
         }
@@ -471,7 +478,7 @@ public sealed class PrinterFileCopyProcessor(
             throw new PrinterFileCommandException("dedup_asset_integrity_failed");
         }
 
-        return existing.Id;
+        return (existing.Id, path);
     }
 
     private static PrinterGroupAccessLevel LocalAccessRequired(PrinterFileAction action) =>

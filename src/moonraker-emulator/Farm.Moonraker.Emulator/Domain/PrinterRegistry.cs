@@ -38,6 +38,17 @@ public sealed class PrinterRegistry
     {
         Rules.Clear();
         ResetToScenario(Printer.InitialScenario);
+
+        // A complete fixture reset starts a new observation, even if the values
+        // match the previous test. Ordinary updates remain change-only.
+        foreach (WsSubscription subscription in Printer.Connections.Values)
+        {
+            subscription.SuppressNotificationsUntil = null;
+            lock (subscription.LastFieldValues)
+            {
+                subscription.LastFieldValues.Clear();
+            }
+        }
     }
 
     public void ResetToScenario(PrinterScenario scenario)

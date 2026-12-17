@@ -328,6 +328,12 @@ Files pinned by unfinished operations retain their action revision; enrichment
 does not change that revision. Automatic discovery must be enabled for the
 background enrichment pass.
 
+The recent Copy or Queue selector updates the selected operation when its
+progress panel receives a newer state. Other recent operations refresh every two
+seconds while a listed or selected operation has background work, and every
+30 seconds otherwise. If the selected operation leaves the recent list, its
+progress panel keeps the latest state it has received.
+
 The printer-file dialog links to the printer-scoped catalog. The React G-code harvest
 wizard, management page, progress UI, and harvest-filtered library view are
 retired, and the legacy harvest backend, its history tables, and the

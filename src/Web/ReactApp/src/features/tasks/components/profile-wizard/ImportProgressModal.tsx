@@ -1,6 +1,9 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { Modal } from '@/common/components/modals/Modal';
 import { Download, Package, Printer, Palette, Settings, Loader2 } from 'lucide-react';
+
+// impeccable-disable-next-line bounce-easing -- Retain the existing dot animation only when normal motion is preferred.
+const progressDotClassName = 'w-2 h-2 rounded-full bg-pf-accent motion-safe:animate-bounce';
 
 interface ImportProgressModalProps {
   /** Whether the modal is open */
@@ -24,6 +27,8 @@ export const ImportProgressModal: React.FC<ImportProgressModalProps> = ({
   filamentCount,
 }) => {
   const totalCount = machineCount + processCount + filamentCount;
+  const titleId = useId();
+  const descriptionId = useId();
 
   return (
     <Modal
@@ -33,6 +38,8 @@ export const ImportProgressModal: React.FC<ImportProgressModalProps> = ({
       showCloseButton={false}
       closeOnBackdrop={false}
       closeOnEscape={false}
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
     >
       <div className="p-6 text-center">
         {/* Animated import icon */}
@@ -40,19 +47,19 @@ export const ImportProgressModal: React.FC<ImportProgressModalProps> = ({
           <div className="relative">
             {/* Spinning outer ring, sized to match the arc it sits behind */}
             <div className="absolute inset-0 size-20 rounded-full border-4 border-pf-accent/20" />
-            <div className="w-20 h-20 rounded-full border-4 border-transparent border-t-pf-accent animate-spin" />
+            <div data-testid="import-progress-ring" className="w-20 h-20 rounded-full border-4 border-transparent border-t-pf-accent motion-safe:animate-spin" />
             {/* Center icon */}
             <div className="absolute inset-0 flex items-center justify-center">
-              <Download className="h-8 w-8 text-pf-accent animate-pulse" />
+              <Download data-testid="import-progress-icon" className="h-8 w-8 text-pf-accent motion-safe:animate-pulse" />
             </div>
           </div>
         </div>
 
         {/* Title */}
-        <h3 className="text-xl font-semibold text-pf-text-primary mb-2">
+        <h3 id={titleId} className="text-xl font-semibold text-pf-text-primary mb-2">
           Importing Profiles
         </h3>
-        <p className="text-pf-text-secondary mb-6">
+        <p id={descriptionId} className="text-pf-text-secondary mb-6">
           Please wait while we import your slicer profiles...
         </p>
 
@@ -83,9 +90,9 @@ export const ImportProgressModal: React.FC<ImportProgressModalProps> = ({
 
         {/* Progress indicator dots */}
         <div className="flex justify-center gap-1.5 mt-6">
-          <div className="w-2 h-2 rounded-full bg-pf-accent animate-bounce" />
-          <div className="w-2 h-2 rounded-full bg-pf-accent animate-bounce [animation-delay:150ms]" />
-          <div className="w-2 h-2 rounded-full bg-pf-accent animate-bounce [animation-delay:300ms]" />
+          <div data-testid="import-progress-dot" className={progressDotClassName} />
+          <div data-testid="import-progress-dot" className={`${progressDotClassName} motion-safe:[animation-delay:150ms]`} />
+          <div data-testid="import-progress-dot" className={`${progressDotClassName} motion-safe:[animation-delay:300ms]`} />
         </div>
       </div>
     </Modal>
@@ -102,7 +109,7 @@ const ImportingCard: React.FC<ImportingCardProps> = ({ icon, label, count }) => 
   <div className="bg-pf-bg-2 rounded-lg p-3 border border-pf-border">
     <div className="flex items-center justify-center gap-2 text-pf-accent mb-1">
       {icon}
-      <Loader2 className="h-3 w-3 animate-spin" />
+      <Loader2 data-testid="import-progress-card-loader" className="h-3 w-3 motion-safe:animate-spin" />
     </div>
     <div className="text-lg font-semibold text-pf-text-primary">{count}</div>
     <div className="text-xs text-pf-text-tertiary">{label}</div>

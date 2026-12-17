@@ -4,13 +4,21 @@ using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PrintQueue;
+using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Cost;
+using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.Interfaces;
+using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
+using Farm.Infrastructure.Services.SignalR;
+using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Modules.PrintQueue.Controllers;
+using Farm.Modules.PrintQueue.Services.PrintQueue;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -186,6 +194,108 @@ public class JobQueueAnalyticsControllerBatchedAuthorizationTests
                 It.IsAny<PrinterGroupAccessLevel>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [Theory]
+    [InlineData("completedAt", null, false)]
+    [InlineData("cost_desc", "Completed, Failed, Cancelled, Queued", false)]
+    [InlineData("completedAt", null, true)]
+    public async Task GetQueueHistoryAsync_JobVisibility_DeterminesPageAndFullResultStatistics(
+        string sortBy, string? statuses, bool isFarmAdmin)
+    {
+        await using SqliteConnection connection = new("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+        await using var db = new AppDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        Guid viewerId = Guid.NewGuid();
+        DateTime now = DateTime.UtcNow;
+        var manufacturer = new Manufacturer { Name = "History fixture manufacturer" };
+        var model = new PrinterModel { Name = "History fixture model", Manufacturer = manufacturer };
+        var visiblePrinter = new Printer
+        {
+            Name = "Open printer",
+            ServerUrl = "https://open.example.test",
+            Manufacturer = manufacturer,
+            Model = model,
+            PrinterGroup = new PrinterGroup { Name = "Open group" },
+        };
+        var restrictedGroup = new PrinterGroup { Name = "Restricted group" };
+        var restrictedPrinter = new Printer
+        {
+            Name = "Restricted printer",
+            ServerUrl = "https://restricted.example.test",
+            Manufacturer = manufacturer,
+            Model = model,
+            PrinterGroup = restrictedGroup,
+        };
+        db.PrinterGroupAccesses.Add(new PrinterGroupAccess
+        {
+            PrinterGroup = restrictedGroup,
+            Role = new Role { Name = "history-fixture-role", DisplayName = "History fixture role" },
+            AccessLevel = PrinterGroupAccessLevel.View,
+        });
+
+        PrintJob completed = MakeHistoryJob(visiblePrinter, PrintJobStatus.Completed, minutes: 20);
+        PrintJob failed = MakeHistoryJob(visiblePrinter, PrintJobStatus.Failed, minutes: 10);
+        db.PrintJobs.AddRange(completed, failed,
+            MakeHistoryJob(restrictedPrinter, PrintJobStatus.Cancelled, minutes: 90),
+            MakeHistoryJob(restrictedPrinter, PrintJobStatus.Queued, minutes: 0));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var unusedAuthorization = new Mock<IQueueResourceAuthorizationService>(MockBehavior.Strict);
+        IQueueResourceAuthorizationService authorization = isFarmAdmin
+            ? unusedAuthorization.Object
+            : new QueueResourceAuthorizationService(db);
+        var service = new PrintJobManagementService(
+            new EfPrintJobManagementRepository(db),
+            NullLogger<PrintJobManagementService>.Instance,
+            Mock.Of<IPrintersService>(),
+            Mock.Of<IStoragePathService>(),
+            Mock.Of<IHubContext<PrinterHub>>(),
+            Mock.Of<IStoredFileOperationsService>(),
+            Mock.Of<IPrinterStatusCacheReader>(),
+            resourceAuthorization: authorization,
+            dataProtectionProvider: new EphemeralDataProtectionProvider());
+        var controller = new JobQueueAnalyticsController(
+            service, _jobCostCalculationServiceMock.Object, NullLogger<JobQueueAnalyticsController>.Instance)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = CreatePrincipal(viewerId, isFarmAdmin) },
+            },
+        };
+
+        IActionResult result = await controller.GetQueueHistoryAsync(limit: 1, offset: 1, sortBy: sortBy, statuses: statuses);
+
+        QueueHistoryPageDto page = Assert.IsType<QueueHistoryPageDto>(Assert.IsType<OkObjectResult>(result).Value);
+        Assert.Equal((isFarmAdmin ? completed : failed).Id.ToString(), Assert.Single(page.Entries).Id);
+        Assert.Equal(isFarmAdmin ? 3 : 2, page.TotalCount);
+        Assert.Equal(1, page.CurrentPage);
+        Assert.Equal(1, page.Stats.TotalCompleted);
+        Assert.Equal(1, page.Stats.TotalFailed);
+        Assert.Equal(isFarmAdmin ? 1 : 0, page.Stats.TotalCancelled);
+        Assert.Equal(isFarmAdmin ? 33 : 50, page.Stats.SuccessRate);
+        Assert.Equal(isFarmAdmin ? 40 : 15, page.Stats.AverageDurationMinutes);
+        Assert.Equal(isFarmAdmin ? 120L : 30L, page.Stats.TotalPrintTimeMinutes);
+        unusedAuthorization.VerifyNoOtherCalls();
+
+        PrintJob MakeHistoryJob(Printer printer, PrintJobStatus status, int minutes) => new()
+        {
+            Id = Guid.NewGuid(),
+            Name = $"{status}.gcode",
+            Status = status,
+            CreatorSubject = viewerId.ToString(),
+            AssignedPrinter = printer,
+            CreatedAt = now,
+            UpdatedAt = now,
+            QueuedAt = now,
+            ActualEndTime = status == PrintJobStatus.Queued ? null : now.AddMinutes(minutes),
+            ActualPrintTime = status == PrintJobStatus.Queued ? null : TimeSpan.FromMinutes(minutes),
+            MaterialCostUsd = minutes,
+        };
     }
 
     /// <summary>
