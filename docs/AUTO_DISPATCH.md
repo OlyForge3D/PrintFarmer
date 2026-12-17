@@ -244,7 +244,10 @@ A confirmation workflow that ensures operators clear the print bed before the ne
 If **Abort** returns the same calibration job to the queue, the dashboard
 and printer cards check the printer and job again before restoring bed-clear
 confirmation. Both revisions must have changed, and no acknowledgement can be
-pending. If the reads fail or disagree, **Check again** only refreshes status.
+pending. If the app saw **Printing** or **Paused**, the job must also identify
+a settled dispatch attempt matching both revisions, with no reconciliation
+pending. A missing result is not proof that the attempt ended. If the reads
+fail or disagree, **Check again** only refreshes status.
 These calibration checks read only while the operator has bed-clear and start
 permissions. Losing either one ignores any check already in flight, including
 the first one after a confirmation, and stops polling and **Check again**; the
@@ -267,6 +270,11 @@ needs; the dashboard hides calibration **Mark Ready** instead and says it needs
 both permissions. **Skip** and
 **Cancel** need queue cancel permission; without it they stay focusable but
 unavailable, and the dashboard card says why.
+
+For standard jobs, printer cards show **Starting...** after dispatch only if
+the printer's list, detail and auto-dispatch records have not changed since
+confirmation. A late response reports the earlier request without resetting
+newer job progress.
 
 If the queue is empty when you confirm, a job added later (including a
 History rerun) waits for **Start**. The card keeps showing **Complete**

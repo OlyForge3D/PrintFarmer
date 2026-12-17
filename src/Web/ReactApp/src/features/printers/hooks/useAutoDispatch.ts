@@ -174,7 +174,7 @@ function requireStatusEtag(
 }
 
 export type ConfirmBedClearResult =
-  | { kind: 'standard'; result: AutoDispatchReadyResult }
+  | { kind: 'standard'; result: AutoDispatchReadyResult; superseded: boolean }
   | {
       kind: 'calibration';
       result: Extract<
@@ -437,17 +437,20 @@ function requeueCandidate(status: AutoDispatchStatus, reviewed: AutoDispatchStat
     status.dispatchStateETag !== active.dispatchStateETag && status.dispatchStateETag !== active.jobDispatchETag;
 }
 
-function confirmedQueuedCalibration(job: QueueJobRevisions, status: AutoDispatchStatus) {
+function confirmedQueuedCalibration(job: QueueJobRevisions, status: AutoDispatchStatus, afterActivity: boolean) {
   if (job.status !== 'Queued' || job.hasPendingBedClear !== false || !pendingCalibration(status) ||
       job.id !== status.nextJobId || job.rowVersion !== status.nextJobETag ||
       job.dispatchStateRowVersion !== status.dispatchStateETag ||
       !('jobKind' in job) || job.jobKind !== 'FilamentCalibration') return false;
-  // Abort terminalizes external ownership without changing the historical Accepted outcome.
   const result = job.dispatchResult;
-  return !result || (result.requiresReconciliation === false &&
+  // Once a print was observed, an omitted result can't prove the attempt ended.
+  if (!result) return !afterActivity;
+  if (afterActivity && (!result.attemptId?.trim() || !result.jobRevision || !result.dispatchStateRevision)) return false;
+  // Abort terminalizes external ownership without changing the historical Accepted outcome.
+  return result.requiresReconciliation === false &&
     ['Accepted', 'Rejected', 'FailedBeforeStart', 'OperatorRecovered'].includes(result.outcome) &&
     (result.jobRevision == null || result.jobRevision === job.rowVersion) &&
-    (result.dispatchStateRevision == null || result.dispatchStateRevision === job.dispatchStateRowVersion));
+    (result.dispatchStateRevision == null || result.dispatchStateRevision === job.dispatchStateRowVersion);
 }
 
 function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatchStatus[], permitted = true) {
@@ -565,7 +568,7 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
           }
           const global = qc.getQueryData<AutoDispatchGlobalStatus>(KEYS.globalStatus);
           const currentRow = global?.printers.find(row => row.printerId === printerId);
-          if (!pendingText && (!confirmedQueuedCalibration(job, status) ||
+          if (!pendingText && (!confirmedQueuedCalibration(job, status, !!activeCalibration) ||
               (global !== previousGlobal && (!currentRow || !pendingCalibration(currentRow) || !sameOccurrence(currentRow, status))))) {
             throw new Error('Calibration requeue unconfirmed');
           }
@@ -697,7 +700,11 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
   return { checks, check, handOff, recordClear, settleCheck };
 }
 
-export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[], permitted = true) {
+type PrepareDispatchFeedback = () => (jobName: string) => boolean;
+
+export function useConfirmBedClear(
+  visible?: readonly AutoDispatchStatus[], permitted = true, prepareFeedback?: PrepareDispatchFeedback,
+) {
   const qc = useQueryClient();
   const { checks, handOff } = useBedClearChecks(false, visible, permitted);
   const mutation = useMutation({
@@ -713,21 +720,27 @@ export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[], perm
         'Dispatch-state ETag'
       );
       if (status.nextJobKind !== 'FilamentCalibration') {
-        return {
-          kind: 'standard',
-          result: await wait(() => confirmFilamentOverride
-            ? confirmAutoDispatchReady(
-                status.printerId,
-                dispatchStateETag,
-                true,
-                variables.overrideJobETag,
-                variables.filamentCheckETag
-              )
-            : confirmAutoDispatchReady(
-                status.printerId,
-                dispatchStateETag
-              )),
-        };
+        const sent = cachedRow(qc, status.printerId);
+        const showStarting = prepareFeedback?.();
+        const result = await wait(() => confirmFilamentOverride
+          ? confirmAutoDispatchReady(
+              status.printerId,
+              dispatchStateETag,
+              true,
+              variables.overrideJobETag,
+              variables.filamentCheckETag
+            )
+          : confirmAutoDispatchReady(status.printerId, dispatchStateETag));
+        // Apply the answer only over the status it answers, before the post-request refresh.
+        let superseded = cachedRow(qc, status.printerId) !== sent;
+        if (!superseded) {
+          syncAutoDispatchCaches(qc, result.status);
+          if (showStarting && result.dispatchInitiated === true && result.nextJob &&
+              !result.dispatchReconciliationPending && !result.filamentCheckChanged) {
+            superseded = !showStarting(result.nextJob.name);
+          }
+        }
+        return { kind: 'standard', result, superseded };
       }
       const jobId = status.nextJobId;
       const jobETag = requireStatusEtag(status.nextJobETag, 'Job ETag');
@@ -753,15 +766,8 @@ export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[], perm
         result,
       };
     },
-    // What the shared status showed for this printer when the request was sent.
-    onMutate: variables => cachedRow(qc, getReviewedStatus(variables).printerId),
-    onSuccess: (data, variables, sent) => {
+    onSuccess: (_, variables) => {
       const status = getReviewedStatus(variables);
-      // Apply the answer only over the status it answers. A newer one, such as auto-dispatch switched
-      // off or reset meanwhile, stays; the refresh below brings both up to date.
-      if (data.kind === 'standard' && cachedRow(qc, status.printerId) === sent) {
-        syncAutoDispatchCaches(qc, data.result.status);
-      }
       resetAutoDispatchGlobalStatusInFlight();
       qc.invalidateQueries({ queryKey: KEYS.status(status.printerId) });
       qc.invalidateQueries({ queryKey: KEYS.globalStatus });
@@ -810,11 +816,11 @@ interface FilamentOverrideChallenge {
  * @param permitted Whether the operator holds bed-clear acknowledgement and start permissions.
  */
 export function useAutoDispatchReadyFlow(
-  onDispatchInitiated: ((result: AutoDispatchReadyResult) => void) | undefined,
+  prepareFeedback: PrepareDispatchFeedback | undefined,
   visible: readonly AutoDispatchStatus[] | undefined,
   permitted: boolean,
 ) {
-  const confirmation = useConfirmBedClear(visible, permitted);
+  const confirmation = useConfirmBedClear(visible, permitted, prepareFeedback);
   const markBedClear = useMarkPrinterBedClear();
   const locks = useRef(new Set<string>());
   const checkFor = (status: AutoDispatchStatus): StartCheckState | undefined => {
@@ -870,7 +876,7 @@ export function useAutoDispatchReadyFlow(
   }, []);
 
   const handleStandardResult = (
-    result: AutoDispatchReadyResult,
+    { result, superseded }: Extract<ConfirmBedClearResult, { kind: 'standard' }>,
     printerName: string,
     printerId: string,
     scope: object | null,
@@ -921,16 +927,18 @@ export function useAutoDispatchReadyFlow(
           : 'Print sent; waiting for the printer to confirm it started.',
         { duration: 8000 }
       );
-      onDispatchInitiated?.(result);
       return;
     }
 
+    if (superseded) {
+      toast.info(`Dispatch was requested for "${result.nextJob.name}". ${printerName} has a newer status.`);
+      return;
+    }
     toast.success(
       result.filamentOverrideApplied
         ? `Dispatching "${result.nextJob.name}" to ${printerName} (filament override confirmed)`
         : `Dispatching "${result.nextJob.name}" to ${printerName}`
     );
-    onDispatchInitiated?.(result);
   };
 
   const submit = async (
@@ -961,7 +969,7 @@ export function useAutoDispatchReadyFlow(
       return;
     }
 
-    handleStandardResult(response.result, printerName, status.printerId, scope);
+    handleStandardResult(response, printerName, status.printerId, scope);
   };
 
   const confirmReady = async (status: AutoDispatchStatus, printerName: string) => {
@@ -1003,7 +1011,7 @@ export function useAutoDispatchReadyFlow(
     }
     if (response.kind === 'standard') {
       handleStandardResult(
-        response.result,
+        response,
         reviewed.printerName,
         id,
         scope

@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import React from 'react';
 import { act, render, renderHook, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AutoDispatchReadyResult, AutoDispatchStatus } from '@/types/api';
@@ -30,21 +31,6 @@ vi.mock('sonner', () => ({
     error: vi.fn(),
     warning: vi.fn(),
   },
-}));
-
-vi.mock('@/common/components/ui', () => ({
-  Button: ({ children, onClick, disabled, loading, 'aria-label': ariaLabel, ref }: {
-    children: React.ReactNode;
-    onClick?: () => void;
-    disabled?: boolean;
-    loading?: boolean;
-    'aria-label'?: string;
-    ref?: React.Ref<HTMLButtonElement>;
-  }) => (
-    <button ref={ref} onClick={onClick} disabled={disabled || loading} aria-label={ariaLabel} data-loading={loading}>
-      {children}
-    </button>
-  ),
 }));
 
 vi.mock('@/common/components/icons/MdiIcons', () => ({
@@ -468,6 +454,45 @@ describe('BedClearBanner', () => {
     });
     expect(queryClient.getQueryData<Array<{ state: string }>>(['printers'])?.[0]?.state).toBe('Idle');
     expect(queryClient.getQueryData<{ state: string }>(['printers', 'printer-1'])?.state).toBe('Idle');
+  });
+
+  it.each(['list', 'detail', 'both', 'status', 'other printer'])('guards a late dispatch after a newer update to %s', async changed => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const original = { id: 'printer-1', name: 'MK4', state: 'Idle' };
+    const newer = { ...original, state: 'Printing', jobName: 'current.gcode', progress: 43 };
+    const other = { ...original, id: 'printer-2', name: 'Mini' };
+    const list = ['printers'];
+    const detail = ['printers', original.id];
+    const global = ['auto-dispatch', 'global-status'];
+    client.setQueryData(list, [original, other]);
+    client.setQueryData(detail, original);
+    client.setQueryData(global, { printers: [baseStatus] });
+    let finish!: (result: AutoDispatchReadyResult) => void;
+    vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<QueryClientProvider client={client}>
+      <BedClearBanner printerId={original.id} printerName={original.name} autoDispatchStatus={baseStatus} />
+    </QueryClientProvider>);
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
+    const nextList = changed === 'list' || changed === 'both' ? newer : original;
+    const nextDetail = changed === 'detail' || changed === 'both' ? newer : original;
+    const nextOther = changed === 'other printer' ? { ...other, state: 'Paused' } : other;
+    const disabled = { ...baseStatus, enabled: false, state: 'None', dispatchStateETag: 'new' };
+    client.setQueryData(list, [nextList, nextOther]);
+    client.setQueryData(detail, nextDetail);
+    if (changed === 'status' || changed === 'both') client.setQueryData(global, { printers: [disabled] });
+    await act(async () => finish(readyResultWithJob));
+    const starting = { ...original, state: 'Starting...', jobName: 'benchy.gcode', progress: 0 };
+    expect(client.getQueryData(list)).toEqual([changed === 'other printer' ? starting : nextList, nextOther]);
+    expect(client.getQueryData(detail)).toEqual(changed === 'other printer' ? starting : nextDetail);
+    if (changed === 'status' || changed === 'both') expect(client.getQueryData(global)).toEqual({ printers: [disabled] });
+    if (changed === 'other printer') {
+      expect(toast.success).toHaveBeenCalledWith('Dispatching "benchy.gcode" to MK4');
+    } else {
+      expect(toast.info).toHaveBeenCalledWith('Dispatch was requested for "benchy.gcode". MK4 has a newer status.');
+      expect(toast.success).not.toHaveBeenCalled();
+    }
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
   });
 
   it('does not optimistically update cache when no next job', async () => {
@@ -932,7 +957,9 @@ describe('BedClearBanner', () => {
     vi.mocked(getPrinterDispatchStatus).mockResolvedValueOnce(first).mockResolvedValueOnce(next);
     vi.mocked(apiClient.getQueueJob)
       .mockResolvedValueOnce({ ...job, status: 'Printing', rowVersion: 'j2' })
-      .mockResolvedValueOnce({ ...job, status: 'Queued', rowVersion: 'j3', dispatchStateRowVersion: 'd3' });
+      .mockResolvedValueOnce({ ...job, status: 'Queued', rowVersion: 'j3', dispatchStateRowVersion: 'd3',
+        dispatchResult: { attemptId: 'a', outcome: 'Accepted', isRetryable: false, requiresReconciliation: false,
+          jobRevision: 'j3', dispatchStateRevision: 'd3' } });
     const banner = (state: AutoDispatchStatus) =>
       <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={state} />;
     const { rerender } = render(banner(first), { wrapper: createWrapper() });
@@ -1218,7 +1245,8 @@ describe('BedClearBanner', () => {
       );
 
       const confirm = screen.getByLabelText('Confirm bed clear for col1');
-      fireEvent.click(confirm);
+      const user = userEvent.setup();
+      await user.click(confirm);
       await waitFor(() => expect(markPrinterBedClear).toHaveBeenCalledWith('printer-1'));
       expect(acknowledgeBedClearAndStart).toHaveBeenCalledWith(expect.objectContaining({
         jobId: 'job-1',
@@ -1226,10 +1254,13 @@ describe('BedClearBanner', () => {
         expectedPrinterConfigRevision: 7,
         requireAutoDispatchEnabled: true,
       }));
-      expect(confirm).toBeDisabled();
-      expect(confirm).not.toHaveAttribute('aria-disabled');
+      expect(confirm).toHaveFocus();
+      expect(confirm).not.toBeDisabled();
+      expect(confirm).toHaveAttribute('aria-disabled', 'true');
       expect(screen.queryByText(/needs bed-clear acknowledgement/)).toBeNull();
-      fireEvent.click(confirm);
+      await user.keyboard('{Enter} ');
+      await user.click(confirm);
+      expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
       expect(markPrinterBedClear).toHaveBeenCalledTimes(1);
       expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
 

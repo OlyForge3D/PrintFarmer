@@ -275,7 +275,7 @@ describe('compact dispatch safety', () => {
     expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
   });
 
-  it('requires explicit consent to a versioned filament override before reporting a start', async () => {
+  it.each([false, true])('requires explicit consent and guards override feedback (newer printer: %s)', async changed => {
     const reviewed = status();
     const nextJob = { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' as const, jobETag: 'job-revision' };
     const challenge = {
@@ -285,8 +285,9 @@ describe('compact dispatch safety', () => {
       },
     };
     bulk(reviewed);
+    let finish!: (result: AutoDispatchReadyResult) => void;
     vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge)
-      .mockResolvedValueOnce({ status: reviewed, nextJob, dispatchInitiated: true, filamentOverrideApplied: true });
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     const { client } = renderCard();
     client.setQueryData(['printers'], [p]);
     client.setQueryData(['printers', p.id], p);
@@ -295,8 +296,23 @@ describe('compact dispatch safety', () => {
     expect(within(dialog).getByText('PETG')).toBeInTheDocument();
     expect(confirmAutoDispatchReady).toHaveBeenCalledExactlyOnceWith(p.id, 'dispatch-1');
     expect(client.getQueryData<Printer>(['printers', p.id])?.state).toBe('Idle');
+    // This update predates the second POST. Only updates after that POST invalidate its feedback.
+    const refreshed = { ...p, progress: 0 };
+    client.setQueryData(['printers'], [refreshed]);
+    client.setQueryData(['printers', p.id], refreshed);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
     expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(2, p.id, 'challenge-revision', true, 'job-revision', 'material-revision');
+    const current = { ...p, state: 'Paused', jobName: 'newer.gcode', progress: 45 };
+    if (changed) client.setQueryData(['printers', p.id], current);
+    await act(async () => finish({ status: reviewed, nextJob, dispatchInitiated: true, filamentOverrideApplied: true }));
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(2);
+    if (changed) {
+      expect(client.getQueryData(['printers', p.id])).toEqual(current);
+      expect(client.getQueryData(['printers'])).toEqual([refreshed]);
+      expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('Test Printer has a newer status.'));
+      expect(toast.success).not.toHaveBeenCalled();
+      return;
+    }
     await waitFor(() => expect(client.getQueryData(['printers', p.id])).toMatchObject({ state: 'Starting...', jobName: 'gear.gcode' }));
     expect(client.getQueryData(['printers'])).toEqual([expect.objectContaining({ id: p.id, state: 'Starting...' })]);
   });

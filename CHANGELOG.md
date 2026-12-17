@@ -12,7 +12,9 @@
   Printer cards show that action instead of a stale calibration status; a
   late answer no longer shows auto-dispatch back on, and a filament override
   refused because auto-dispatch is off now says so and shows it off instead
-  of closing silently (#4163).
+  of closing silently. After an observed print, missing dispatch evidence
+  keeps the calibration read-only. Late dispatch replies no longer reset
+  newer printer progress to zero (#4163).
 
 - Require authentication by default for OctoPrint-compatible slicer uploads
   and queue submissions (#4004). Saved operator overrides are preserved; see

@@ -43,6 +43,14 @@ const queued = {
   id: 'j', assignedPrinterId: 'p', jobKind: 'FilamentCalibration', status: 'Queued',
   hasPendingBedClear: false, rowVersion: requeued.nextJobETag, dispatchStateRowVersion: requeued.dispatchStateETag,
 };
+// Abort terminalizes external control ownership but leaves the historical outcome Accepted.
+const terminal = {
+  attemptId: 'e51536a0-f513-4b84-93e0-94a849254c83', attemptNumber: 1,
+  outcome: 'Accepted' as const, requiresReconciliation: false, isRetryable: false,
+  backendAcceptedAtUtc: '2026-12-16T21:00:00Z',
+  jobRevision: queued.rowVersion, dispatchStateRevision: queued.dispatchStateRowVersion,
+};
+const afterAbort = { ...queued, dispatchResult: terminal };
 const post = vi.mocked(acknowledgeBedClearAndStart);
 const readJob = vi.mocked(apiClient.getQueueJob);
 const ready = () => screen.queryByRole('button', { name: 'Mark Ready' });
@@ -57,16 +65,7 @@ async function observeActive(state: 'Printing' | 'Paused' = 'Printing') {
   vi.mocked(getPrinterDispatchStatus).mockImplementation(async () => row);
   post.mockRejectedValue({ statusCode: 408 });
   readJob.mockResolvedValueOnce({ ...queued, status: state, rowVersion: 'AQAAAAAAAAAC', dispatchStateRowVersion: initial.dispatchStateETag })
-    .mockResolvedValue({
-      ...queued,
-      // ExternalControlOwnership is terminal after Abort but retains its Accepted outcome.
-      dispatchResult: {
-        attemptId: 'e51536a0-f513-4b84-93e0-94a849254c83', attemptNumber: 1,
-        outcome: 'Accepted', requiresReconciliation: false, isRetryable: false,
-        backendAcceptedAtUtc: '2026-12-16T21:00:00Z',
-        jobRevision: queued.rowVersion, dispatchStateRevision: queued.dispatchStateRowVersion,
-      },
-    });
+    .mockResolvedValue(afterAbort);
   render(<QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>);
   const button = await screen.findByRole('button', { name: 'Mark Ready' });
   const heading = screen.getByRole('heading', { name: 'Cedar' });
@@ -106,7 +105,7 @@ describe('mounted dashboard calibration after Abort', () => {
     await screen.findByText('Checking Cedar…');
     await waitFor(() => expect(readJob).toHaveBeenCalledTimes(2));
     expect(ready()).toBeNull();
-    await act(async () => finish(queued));
+    await act(async () => finish(afterAbort));
     expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
     expect(getPrinterDispatchStatus).toHaveBeenCalledTimes(2);
     expect(post).toHaveBeenCalledTimes(1);
@@ -146,7 +145,7 @@ describe('mounted dashboard calibration after Abort', () => {
     await show({ ...requeued, nextJobETag: 'AQAAAAAAAAAC' });
     expect(ready()).toBeNull();
     expect(readJob).toHaveBeenCalledTimes(1);
-    readJob.mockRejectedValueOnce({ statusCode: 403 }).mockResolvedValueOnce({ ...queued, dispatchStateRowVersion: 'd1' });
+    readJob.mockRejectedValueOnce({ statusCode: 403 }).mockResolvedValueOnce({ ...afterAbort, dispatchStateRowVersion: 'd1' });
     await show(requeued);
     const retry = () => screen.findByRole('button', { name: 'Check again for Cedar' });
     fireEvent.click(await retry());
@@ -164,14 +163,52 @@ describe('mounted dashboard calibration after Abort', () => {
     { rowVersion: 'j1' },
     { hasPendingBedClear: undefined },
     { status: 'Unknown' },
-    { dispatchResult: { outcome: 'Unknown' as const, requiresReconciliation: true, isRetryable: false } },
+    { dispatchResult: { ...terminal, outcome: 'Unknown' as const, requiresReconciliation: true } },
+    { dispatchResult: { ...terminal, outcome: 'InProgress' as const } },
+    { dispatchResult: { ...terminal, requiresReconciliation: true } },
+    { dispatchResult: { ...terminal, attemptId: null } },
+    { dispatchResult: { ...terminal, jobRevision: null } },
+    { dispatchResult: { ...terminal, dispatchStateRevision: undefined } },
+    { dispatchResult: { ...terminal, jobRevision: 'old' } },
+    { dispatchResult: { ...terminal, dispatchStateRevision: 'old' } },
   ])('keeps uncertain evidence read-only: %j', async change => {
     const show = await observeActive();
-    readJob.mockResolvedValueOnce({ ...queued, ...change });
+    readJob.mockResolvedValueOnce({ ...afterAbort, ...change });
     await show(requeued);
     expect(await screen.findByRole('button', { name: 'Check again for Cedar' })).toBeEnabled();
     expect(ready()).toBeNull();
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['Printing', 'Paused'] as const)('keeps missing and null attempt evidence read-only after %s until a verified retry', async state => {
+    const show = await observeActive(state);
+    readJob.mockResolvedValueOnce(queued).mockResolvedValueOnce({ ...queued, dispatchResult: null });
+    await show(requeued);
+    for (const count of [2, 3]) {
+      await waitFor(() => expect(readJob).toHaveBeenCalledTimes(count));
+      const retry = await screen.findByRole('button', { name: 'Check again for Cedar' });
+      expect(ready()).toBeNull();
+      fireEvent.click(retry);
+    }
+    expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
+    expect(readJob).toHaveBeenCalledTimes(4);
+    expect(post).toHaveBeenCalledOnce();
+  });
+
+  it.each([queued, { ...queued, dispatchResult: null }])('allows an ordinary queued check before any active observation: %j', async job => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getAutoDispatchStatus).mockResolvedValue({ globalEnabled: true, printers: [requeued] });
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(requeued);
+    post.mockRejectedValueOnce({ statusCode: 408 });
+    let finish!: (job: QueueJobRevisions) => void;
+    readJob.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark Ready' }));
+    await screen.findByText('Checking Cedar…');
+    await act(async () => finish(job));
+    expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
+    expect(readJob).toHaveBeenCalledExactlyOnceWith('j');
+    expect(post).toHaveBeenCalledOnce();
   });
 
   it('requires agreement from the printer even if the exact job is queued', async () => {
@@ -187,7 +224,7 @@ describe('mounted dashboard calibration after Abort', () => {
 
   it.each(['Starting', 'Paused'])('does not treat a fresh %s read as queued', async status => {
     const show = await observeActive();
-    readJob.mockResolvedValueOnce({ ...queued, status });
+    readJob.mockResolvedValueOnce({ ...afterAbort, status });
     await show(requeued);
     expect(await screen.findByText(status)).toBeVisible();
     expect(ready()).toBeNull();
@@ -204,7 +241,7 @@ describe('mounted dashboard calibration after Abort', () => {
     expect(ready()).toBeNull();
     await show({ ...requeued, nextJobETag: 'j4', dispatchStateETag: 'd4' });
     expect(await screen.findByText('Waiting in queue')).toBeVisible();
-    await act(async () => finish(queued));
+    await act(async () => finish(afterAbort));
     expect(screen.getByText('Waiting in queue')).toBeVisible();
     expect(ready()).toBeNull();
     expect(post).toHaveBeenCalledTimes(1);
@@ -274,7 +311,7 @@ describe('mounted dashboard calibration after Abort', () => {
     hasPermission.mockReturnValue(false);
     await show({ ...requeued, lastActivity: 'hidden' });
     await waitFor(() => expect(screen.queryByText('Checking Cedar…')).toBeNull());
-    await act(async () => finish(queued));
+    await act(async () => finish(afterAbort));
     hasPermission.mockReturnValue(true);
     await show(requeued);
     expect(await screen.findByRole('button', { name: 'Check again for Cedar' })).toBeEnabled();

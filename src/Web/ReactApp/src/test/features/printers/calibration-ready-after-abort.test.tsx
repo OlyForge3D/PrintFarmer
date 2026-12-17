@@ -49,6 +49,8 @@ const initial: AutoDispatchDetailedStatus = {
 const requeued = { ...initial, nextJobETag: 'j3', dispatchStateETag: 'd3' };
 const queued = { id: 'j', assignedPrinterId: printer.id, jobKind: 'FilamentCalibration', status: 'Queued',
   hasPendingBedClear: false, rowVersion: 'j3', dispatchStateRowVersion: 'd3' };
+const afterAbort = { ...queued, dispatchResult: { attemptId: 'a', outcome: 'Accepted' as const,
+  isRetryable: false, requiresReconciliation: false, jobRevision: 'j3', dispatchStateRevision: 'd3' } };
 const readJob = vi.mocked(apiClient.getQueueJob);
 const post = vi.mocked(acknowledgeBedClearAndStart);
 const readyPost = vi.mocked(confirmAutoDispatchReady);
@@ -66,7 +68,7 @@ describe.each(['detailed', 'focus'])('%s calibration banner', view => {
     vi.clearAllMocks();
     hasPermission.mockReturnValue(true);
     post.mockRejectedValue({ statusCode: 408 });
-    readJob.mockReset().mockResolvedValue(queued);
+    readJob.mockReset().mockResolvedValue(afterAbort);
   });
 
   async function mount() {
@@ -144,7 +146,7 @@ describe.each(['detailed', 'focus'])('%s calibration banner', view => {
     hasPermission.mockReturnValue(false);
     await show({ ...requeued, lastActivity: 'revoked' });
     await waitFor(() => expect(screen.queryByText('Checking Cedar…')).toBeNull());
-    await act(async () => finish(queued));
+    await act(async () => finish(afterAbort));
     hasPermission.mockReturnValue(true);
     await show(requeued);
     expect(await screen.findByRole('button', { name: 'Check again for Cedar' })).toBeEnabled();
@@ -238,7 +240,7 @@ describe.each(['detailed', 'focus'])('%s calibration banner', view => {
       await show(requeued);
       expect(await screen.findByText('Checking Cedar…')).toBeVisible();
       expect(screen.queryByRole('button', confirm)).toBeNull();
-      await act(async () => finish(queued));
+      await act(async () => finish(afterAbort));
       expect(await screen.findByRole('button', confirm)).toBeEnabled();
       expect(readJob.mock.calls).toEqual([['j'], ['j']]);
       expect(post).toHaveBeenCalledOnce();
@@ -375,6 +377,8 @@ describe.each(['detailed', 'focus'])('%s filament consent when auto-dispatch is 
     // Confirm keeps focus while its request is pending, so the consent it opens can return focus to it.
     await waitFor(() => expect(button).toHaveTextContent('Loading...'));
     fixUpFocus();
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
     expect(button).toHaveFocus();
     expect(screen.queryByText(/needs bed-clear acknowledgement/)).toBeNull();
     fireEvent.click(button);
