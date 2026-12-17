@@ -5368,16 +5368,17 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Theory]
     [Trait("Category", "DbHeavy")]
-    [InlineData("STOPPED", null, 1)]
-    [InlineData("STOPPED", "READY", 1)]
-    [InlineData("STOPPED", "IDLE", 1)]
-    [InlineData("STOPPED", null, 2)]
-    [InlineData("STOPPED", "READY", 2)]
-    [InlineData("Canceled", "IDLE", 1)]
+    [InlineData("STOPPED", null, 1, true)]
+    [InlineData("STOPPED", "READY", 1, true)]
+    [InlineData("STOPPED", "IDLE", 1, true)]
+    [InlineData("STOPPED", null, 2, true)]
+    [InlineData("STOPPED", "READY", 2, true)]
+    [InlineData("Canceled", "IDLE", 1, false)]
     public async Task OrphanSync_PrusaLinkStopWriteRolledBack_FailsJobInsteadOfCreditingCopy(
         string stopState,
         string? laterState,
-        int copies)
+        int copies,
+        bool pollerAttemptsFailureWrite)
     {
         // #4140: PrusaLink STOPPED normalizes to Complete and later READY/IDLE to Idle. When
         // the poller's STOPPED failure write is lost, orphan recovery must not credit a copy.
@@ -5394,7 +5395,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             await poller.TickAsync(laterState, jobName: null);
         }
 
-        rollback.Attempts.Should().BeGreaterThan(0, "the poller must attempt and lose its STOPPED write");
+        // The poller only writes a failure for states it classifies as failures; either way
+        // the terminal outcome must not be persisted before orphan recovery runs.
+        (rollback.Attempts > 0).Should().Be(
+            pollerAttemptsFailureWrite,
+            "the poller attempts a failure write only for states it classifies as failures");
         await using (AppDbContext beforeSync = CreateContext())
         {
             (await beforeSync.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
@@ -5678,7 +5683,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 // Expected: the loop exits at its inter-poll delay.
             }
 
-            Cache.GetSnapshot(_printerId)?.Status.RawActivityState.Should().Be(state);
+            PrinterStatusCacheSnapshot? after = Cache.GetSnapshot(_printerId);
+            after.Should().NotBeNull("the tick must publish an observation");
+            after.Should().NotBeSameAs(before, "the tick must publish a new observation");
+            after!.Status.RawActivityState.Should().Be(state);
         }
 
         public async ValueTask DisposeAsync()

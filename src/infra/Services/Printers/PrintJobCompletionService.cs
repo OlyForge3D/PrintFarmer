@@ -76,7 +76,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     [
 
         // Moonraker
-        "error", "cancelled", "canceled",
+        "error", "cancelled",
 
         // PrusaLink
         "stopped",
@@ -163,12 +163,15 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             || snapshot.TerminalFailureObservedAtUtc is not DateTime observedAtUtc
             || observedAtUtc < jobActiveTimeUtc
             || !IsCompletionState(currentPrinterState)
-            || !IsFailureState(failureState))
+            || !PrinterStateClassifier.IsPrintTerminatedState(failureState))
         {
             return null;
         }
 
+        // PrusaLink can report the 8.3 short name (for example CABLE~1.GCO) of a long upload
+        // name. Such an alias cannot be compared, so the evidence stays bound by time only.
         if (!string.IsNullOrWhiteSpace(snapshot.TerminalFailureJobName)
+            && !IsShortFileNameAlias(snapshot.TerminalFailureJobName)
             && jobIdentities.Any(identity => !string.IsNullOrWhiteSpace(identity))
             && !MatchesIdentity(snapshot.TerminalFailureJobName, jobIdentities))
         {
@@ -177,6 +180,13 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         return failureState;
     }
+
+    private static bool IsShortFileNameAlias(string jobName) =>
+        System.Text.RegularExpressions.Regex.IsMatch(
+            Path.GetFileName(jobName.Replace('\\', '/')),
+            @"^[^.~]{1,6}~[0-9]{1,6}(\.[^.]{0,3})?$",
+            System.Text.RegularExpressions.RegexOptions.None,
+            TimeSpan.FromMilliseconds(100));
 
     /// <inheritdoc />
     public async Task<bool> MarkCurrentJobAsCompletedAsync(
@@ -1061,7 +1071,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     completedEntry.jobs.Add(job);
                 }
             }
-            else if (IsFailureState(currentPrinterState))
+            else if (terminalFailureState is not null || IsFailureState(currentPrinterState))
             {
                 _logger.LogWarning(
                     "[PrintJobCompletionService] Syncing orphaned job {JobId} ({JobName}) as FAILED - printer {PrinterId} is in state '{State}'",

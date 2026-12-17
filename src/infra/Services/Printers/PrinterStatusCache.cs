@@ -414,7 +414,7 @@ public class PrinterStatusCache :
         PrinterStatusCacheSnapshot? previous,
         DateTime observedAtUtc)
     {
-        if (status.IsOnline && PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState ?? status.State))
+        if (status.IsOnline && IsActivePrint(status))
         {
             return (null, null, null);
         }
@@ -427,18 +427,25 @@ public class PrinterStatusCache :
 
         bool previousWasPrinting = previous is not null
             && (previous.HasActivePrintAtDisconnect
-                || (previous.Status.IsOnline
-                    && PrinterStateClassifier.IsActivePrintingJob(previous.Status.RawActivityState ?? previous.Status.State)));
+                || (previous.Status.IsOnline && IsActivePrint(previous.Status)));
         if (status.IsOnline
             && previousWasPrinting
             && PrinterStateClassifier.IsPrintTerminatedState(status.RawActivityState))
         {
-            string? jobName = string.IsNullOrWhiteSpace(status.JobName) ? previous!.Status.JobName : status.JobName;
+            // Prefer the print that was observed active: PrusaLink reads status and job
+            // separately, so a stop observation can already carry the next print's name.
+            string? jobName = string.IsNullOrWhiteSpace(previous!.Status.JobName) ? status.JobName : previous.Status.JobName;
             return (status.RawActivityState!.Trim(), observedAtUtc, jobName);
         }
 
         return (null, null, null);
     }
+
+    // Raw states such as PrusaLink BUSY/PREPARING normalize to Printing without being listed as
+    // active raw states, so either representation marks an active print.
+    private static bool IsActivePrint(PrinterStatusDto status) =>
+        PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState)
+        || PrinterStateClassifier.IsActivePrintingJob(status.State);
 
     private static DateTime? SensorsObservedAt(
         PrinterStatusDto status,
