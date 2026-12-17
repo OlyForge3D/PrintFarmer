@@ -3021,7 +3021,11 @@ public class PrintJobManagementService(
             PrintJob copy;
             try
             {
-                await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+                // Read committed: serializable would hold range locks from the queue-position scan of
+                // the printer's jobs until commit. Accepted controls take the outbox sequence before
+                // updating a job, so those locks plus our wait for the sequence could deadlock on
+                // SQL Server. The unique receipt key, not isolation, serializes attempts of one intent.
+                await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
                 if (await FindCommittedCopyAsync() is { } concurrentReplay)
                 {
                     return concurrentReplay;
@@ -3162,10 +3166,26 @@ public class PrintJobManagementService(
 
             Guid copyId = JsonSerializer.Deserialize<Guid>(receipt.ResponseBody
                 ?? throw new InvalidOperationException("The History rerun receipt has no job ID."));
+            const string CopyUnavailable =
+                "The copy from this History rerun is no longer available. Confirm again to queue a new copy.";
             PrintJob existing = await db.PrintJobs.AsNoTracking()
+                .Include(job => job.GcodeFile)
+                .Include(job => job.AssignedPrinter)
+                    .ThenInclude(printer => printer!.Model)
+                .Include(job => job.ToolheadUsages)
+                .AsSplitQuery()
                 .SingleOrDefaultAsync(job => job.Id == copyId, cancellationToken)
-                ?? throw new ValidationException("The copy from this History rerun was removed. Confirm again to queue a new copy.");
-            await EnsureActorCanAccessJobAsync(userId, copyId, cancellationToken);
+                ?? throw new ValidationException(CopyUnavailable);
+            try
+            {
+                await EnsureActorCanAccessJobAsync(userId, copyId, cancellationToken);
+            }
+            catch (Exception ex) when (ex is KeyNotFoundException or UnauthorizedAccessException)
+            {
+                // Settle the intent without revealing a copy the actor can no longer see.
+                throw new ValidationException(CopyUnavailable, ex);
+            }
+
             QueuedPrintJobDto recovered = MapToQueuedPrintJobDto(existing);
             recovered.ReplayedExistingCopy = true;
             return recovered;

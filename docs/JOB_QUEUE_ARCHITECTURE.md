@@ -875,14 +875,17 @@ for a new rerun.
 Each intent has exactly one outcome: a `400` or `412` is recorded under the intent,
 so a retry replays it and an earlier attempt still in flight cannot queue a copy
 afterwards. Clear the intent only after `200`, `400` or `412`; any other result may
-still have queued a copy. If the copy was removed, replay returns `400` instead of
-re-creating it. Reusing an intent with different selection data also returns `400`.
+still have queued a copy. If the copy was removed or the operator can no longer
+access it, replay returns `400` without the copy's details instead of re-creating
+it. Reusing an intent with different selection data also returns `400`.
 A separate confirmation uses a new UUID. If `actorId` does not match the
 authenticated account (for example, after another tab switched accounts), the server
 returns `409` before doing any work and records nothing; the confirming operator can
 finish the same intent later. The web client stores unresolved confirmations in
 IndexedDB so a reload or another tab can resend the same intent, and refuses to send
-if that storage is unavailable. History's compact receipts are
+if that storage is unavailable. Once settled, the stored intent keeps the time its
+answer arrived: a confirmation that began before then overlapped the earlier request
+and reuses its intent (up to one minute, so a clock moved backwards cannot block new reruns), while a later one creates a new intent. History's compact receipts are
 retained independently of the seven-day generic response cache.
 These values bind the selection to the job, not to its editable notes or harvest
 state. They are not credentials or a client-supplied checksum. The printer
@@ -897,7 +900,9 @@ against the original job's `GcodeContentSha256`, rechecks the selection before
 insertion, then reopens and hashes the file before allocating the shared outbox
 sequence. Like accepted printer controls, History acquires the sequence before
 accessing printer dispatch state. The copy, receipt, event and any dispatch
-revision advance commit together. The library and database are not one atomic store.
+revision advance commit together under read-committed isolation. Serializable range
+locks from the queue-position scan would deadlock with an accepted control on SQL
+Server; the receipt's unique key, not isolation, gives each intent one outcome. The library and database are not one atomic store.
 Dispatch still checks the pinned digest and byte count to catch later replacements.
 Success returns `200` with the queued copy.
 An unverifiable file or a missing, unassigned or out-of-service printer returns

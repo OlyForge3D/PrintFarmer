@@ -67,6 +67,8 @@ test('History reuses an ambiguous intent after reload, then allows a separately 
   await expect(page.getByText('This rerun was already queued by an earlier attempt. No new copy was added.')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('history-rerun-recovered.png'), animations: 'disabled' });
 
+  // The fixture freezes time; a later confirmation begins after the earlier answer settled.
+  await page.clock.setFixedTime(new Date('2026-10-30T14:01:00Z'));
   await confirmAndWaitForRefresh();
   expect(payloads[2]).toEqual({
     ...selection,

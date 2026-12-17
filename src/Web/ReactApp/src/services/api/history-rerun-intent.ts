@@ -5,10 +5,13 @@ import { generateUUID } from '@/utils/uuid';
 
 export type HistoryRerunRequest = HistoryRerunIdentity & { intentId: string; actorId: string };
 
-/** Atomically reads one pending intent and optionally replaces (value) or removes (null) it. */
+/** A stored intent; `settledAt` records when the server's final answer arrived. */
+export type StoredRerunIntent = HistoryRerunRequest & { settledAt?: number };
+
+/** Atomically reads one stored intent and optionally replaces (value) or removes (null) it. */
 export type PendingRerunStore = <T>(
   key: string,
-  update: (current: HistoryRerunRequest | undefined) => { result: T; write?: HistoryRerunRequest | null },
+  update: (current: StoredRerunIntent | undefined) => { result: T; write?: StoredRerunIntent | null },
 ) => Promise<T>;
 
 const storeName = 'pending';
@@ -45,6 +48,14 @@ const indexedDbStore: PendingRerunStore = async (key, update) => {
 /** Only these responses settle the intent itself; anything else may still have queued a copy. */
 const isAuthoritative = (status: number | undefined) => status === 400 || status === 412;
 
+/**
+ * A confirmation overlapped a settled request when it began no later than the answer arrived.
+ * The bound keeps a wall clock that moved backwards from blocking new reruns indefinitely.
+ */
+const overlapWindowMs = 60_000;
+const overlapped = (settledAt: number, startedAt: number) =>
+  settledAt >= startedAt && settledAt - startedAt <= overlapWindowMs;
+
 export function createHistoryRerunSubmitter(store: PendingRerunStore) {
   /** Reuse the outstanding confirmation across reloads and tabs, including its original selection. */
   return async function submitHistoryRerun<T>(
@@ -54,12 +65,19 @@ export function createHistoryRerunSubmitter(store: PendingRerunStore) {
     send: (request: HistoryRerunRequest) => Promise<T>,
   ): Promise<T> {
     const epoch = getAuthEpoch();
+    const startedAt = Date.now();
     const key = JSON.stringify([actorId, jobId]);
     // The read and possible insert must serialize across tabs before either sends its POST.
     let pending: HistoryRerunRequest;
     try {
       pending = await store(key, current => {
-        if (current) return { result: current };
+        // A confirmation that began before another tab's answer settled overlapped that request,
+        // so it reuses the intent and the server replays the same copy. Later ones are new reruns.
+        if (current && (current.settledAt === undefined || overlapped(current.settledAt, startedAt))) {
+          const request: StoredRerunIntent = { ...current };
+          delete request.settledAt;
+          return { result: request };
+        }
         const request = { ...reviewed, intentId: generateUUID(), actorId };
         return { result: request, write: request };
       });
@@ -70,7 +88,12 @@ export function createHistoryRerunSubmitter(store: PendingRerunStore) {
     if (getAuthEpoch() !== epoch) throw new Error('The active account changed before the History rerun was sent.');
     const clear = async () => {
       try {
-        await store(key, current => ({ result: undefined, write: current?.intentId === pending.intentId ? null : undefined }));
+        await store(key, current => ({
+          result: undefined,
+          write: current?.intentId === pending.intentId
+            ? { ...current, settledAt: current.settledAt ?? Date.now() }
+            : undefined,
+        }));
       } catch (error) {
         // The server's answer is final. If the intent survives, the next confirmation recovers this
         // result, and the server marks it so the page can say no new copy was added.
