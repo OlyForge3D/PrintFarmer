@@ -185,14 +185,14 @@ test.describe('Location and queue task workflows — Emulator', () => {
   });
 
   test('schedules a repeated queue job with deterministic recurrence payload', async ({ page }) => {
-    const scheduleRequests: Array<Record<string, unknown>> = [];
+    const scheduleRequests: Array<{ method: string; body: unknown }> = [];
     const scheduledJobs: Array<Record<string, unknown>> = [];
 
     await page.route('**/api/job-scheduling/scheduled*', (route) => fulfillJson(route, scheduledJobs));
     await page.route('**/api/job-scheduling/timezones', (route) =>
       fulfillJson(route, [{ id: 'UTC', displayName: 'Coordinated Universal Time', offset: '+00:00' }])
     );
-    await page.route('**/api/job-queue-analytics**', (route) =>
+    await page.route(/\/api\/job-queue-analytics(?:\?|$)/, (route) =>
       fulfillJson(route, [{
         job: { id: JOB_ID, name: 'Synthetic queue job', status: 'Queued' },
         assignedPrinter: { id: PRINTER_ID, name: 'Synthetic Printer' },
@@ -200,7 +200,8 @@ test.describe('Location and queue task workflows — Emulator', () => {
       }])
     );
     await page.route(`**/api/job-scheduling/${JOB_ID}/schedule`, async (route) => {
-      scheduleRequests.push(JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>);
+      const request = route.request();
+      scheduleRequests.push({ method: request.method(), body: request.postDataJSON() });
       const scheduledJob = {
         id: 'schedule-synthetic',
         jobId: JOB_ID,
@@ -222,23 +223,30 @@ test.describe('Location and queue task workflows — Emulator', () => {
       await fulfillJson(route, scheduledJob);
     });
 
+    await page.clock.setFixedTime(new Date('2026-11-30T12:00:00Z'));
     await page.goto('/scheduling');
     await page.getByRole('button', { name: 'Schedule Job' }).click();
-    await page.getByLabel('Print Job').selectOption(JOB_ID);
-    await page.getByLabel('Scheduled Date').fill('2026-12-01');
-    await page.getByLabel('Scheduled Time').fill('10:00');
-    await page.getByLabel('Timezone').selectOption('UTC');
-    await page.getByLabel('Recurrence').selectOption('daily');
-    await page.getByLabel('Recurrence Interval').fill('2');
-    await page.getByRole('button', { name: 'Schedule Job' }).last().click();
+    const dialog = page.getByRole('dialog', { name: 'Schedule Print Job' });
+    await dialog.getByRole('combobox', { name: 'Print Job', exact: true })
+      .selectOption({ label: 'Synthetic queue job — Synthetic Printer' });
+    await dialog.getByLabel('Scheduled Date').fill('2026-12-01');
+    await dialog.getByLabel('Scheduled Time').fill('10:00');
+    await dialog.getByRole('combobox', { name: 'Timezone', exact: true }).selectOption('UTC');
+    await dialog.getByRole('combobox', { name: 'Recurrence', exact: true })
+      .selectOption({ label: 'Daily' });
+    await dialog.getByRole('spinbutton', { name: 'Recurrence Interval', exact: true }).fill('2');
+    await dialog.getByRole('button', { name: 'Schedule Job', exact: true }).click();
 
     await expect.poll(() => scheduleRequests).toEqual([{
-      scheduledLocalTime: '2026-12-01T10:00:00',
-      timeZone: 'UTC',
-      recurrencePattern: 'Daily',
-      recurrenceInterval: 2,
+      method: 'POST',
+      body: {
+        scheduledLocalTime: '2026-12-01T10:00:00',
+        timeZone: 'UTC',
+        recurrencePattern: 'Daily',
+        recurrenceInterval: 2,
+      },
     }]);
-    await expect(page.getByText('Daily × 2')).toBeVisible();
+    await expect(page.getByRole('row', { name: /Synthetic queue job/ })).toContainText('Daily × 2');
   });
 
   test('keeps location move state and reports an intercepted mutation failure', async ({ page }) => {
