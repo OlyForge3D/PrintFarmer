@@ -893,9 +893,10 @@ public class CameraService : ICameraService
 
         // Links someone else added while the caller edited keep their current place even if the caller also
         // submitted them, so the caller's other additions can't take their lead without an explicit choice.
+        // Only additions the caller listed before every link it kept or resubmitted may lead.
         HashSet<Guid> concurrentlyLinked = [.. requested.Where(p => p != leader && visible.Contains(p) && !shown.Contains(p))];
         int nextSlot = movedFirst ? 1
-            : anchored ? submitted.TakeWhile(p => !retained.Contains(p)).Count(p => !concurrentlyLinked.Contains(p))
+            : anchored ? submitted.TakeWhile(p => !retained.Contains(p) && !concurrentlyLinked.Contains(p)).Count()
             : 0;
         int leadingSlot = nextSlot;
 
