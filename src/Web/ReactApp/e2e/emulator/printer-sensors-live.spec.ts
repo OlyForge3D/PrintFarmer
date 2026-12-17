@@ -97,6 +97,21 @@ function hasSensorReading(
     );
 }
 
+function hasReadySubscriptionSnapshot(status: JsonRecord, printerId: string): boolean {
+  // The HTTP refresh has no safetyTelemetry. The unchanged chamber heater becomes
+  // available and writable on the WebSocket only after rediscovery reloads config
+  // and a full subscription snapshot restores its readings.
+  return isRecord(status.safetyTelemetry) &&
+    hasSensorReading(status, printerId, 'heater_generic chamber', 'Temperature', 24) &&
+    sensorsFromStatus(status).some(sensor =>
+      sensor.id === 'heater_generic chamber' &&
+      Array.isArray(sensor.writable) &&
+      sensor.writable.some(capability =>
+        isRecord(capability) && capability.quantity === 'TargetTemperature' && capability.max === 100
+      )
+    );
+}
+
 function expectFanState(
   status: unknown,
   speedPercent: number,
@@ -281,10 +296,12 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
     await expect(sensorRow.getByText('23.4°C', { exact: true })).toBeVisible();
     await expect(sensorRow.getByText('Unavailable')).toHaveCount(0);
     await expect.poll(() => signalRStatuses.some(({ status }) =>
+      hasReadySubscriptionSnapshot(status, printerId) &&
       hasSensorReading(status, printerId, sensorId, 'Temperature', 23.4) &&
       hasSensorReading(status, printerId, sensorId, 'Humidity', 42)
     )).toBe(true);
     const initialFrame = [...signalRStatuses].reverse().find(({ status }) =>
+      hasReadySubscriptionSnapshot(status, printerId) &&
       hasSensorReading(status, printerId, sensorId, 'Temperature', 23.4) &&
       hasSensorReading(status, printerId, sensorId, 'Humidity', 42));
     expectFanState(initialFrame?.status, 0);
@@ -474,7 +491,9 @@ test.describe('Printer Sensor Delivery — Moonraker', () => {
 
     const restoredStatusCount = signalRStatuses.length;
     await control.reset('ready');
-    await expect.poll(() => signalRStatuses.slice(restoredStatusCount).some(({ status }) =>
+    await expect.poll(() => signalRStatuses.slice(restoredStatusCount).some(({ target, status }) =>
+      target === 'printerupdated' &&
+      hasReadySubscriptionSnapshot(status, printerId) &&
       hasSensorReading(status, printerId, sensorId, 'Temperature', 23.4) &&
       hasSensorReading(status, printerId, sensorId, 'Humidity', 42) &&
       hasSensorReading(status, printerId, 'fan_generic auxiliary', 'FanSpeed', 0)
