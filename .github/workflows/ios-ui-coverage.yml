@@ -1,207 +1,1003 @@
-name: iOS visual and accessibility candidates
+# Disposable #4160 audit-mode diagnostic only. Never merge. Attempt 1 only; reruns are rejected.
+# It builds the unchanged #4160 after candidate (3e141bd8 + the frozen v3 after.patch) plus a
+# probe-only UI test extension, then runs the unchanged reference catalog selectors and the four
+# probe tests once on one fresh iOS 27.2 simulator per family. Red tests are expected and recorded;
+# only missing, unattributed or inconsistent evidence fails the checker.
+name: Toolbar audit-mode diagnostic (4160)
+run-name: "#4160 audit-mode probe on iOS 27.2 iPhone and iPad (diagnostic, expected red, not PR CI)"
 
 on:
-  pull_request:
-    paths:
-      - 'mobile/**'
-      - '.github/workflows/ios-ui-coverage.yml'
-      - 'scripts/ci/resolve-ios-simulator.sh'
-      - 'scripts/ci/boot-ios-simulator.sh'
   workflow_dispatch:
+    inputs:
+      after_patch:
+        description: Frozen #4160 v3 after candidate against 3e141bd8 (UTF-8 LF)
+        required: true
+        type: string
+      probe_patch:
+        description: Frozen #4160 audit-mode probe extension on the after candidate (UTF-8 LF)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-ui-coverage-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: probe-4160-audit-modes-3e141bd8
+  cancel-in-progress: false
 
 jobs:
-  contract:
-    name: iOS catalog reporting contract
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Validate honest coverage reporting
-        working-directory: mobile
-        run: python3 -m unittest discover -s scripts/tests -p 'test_ui_coverage.py' -v
-
-  candidates:
-    name: iOS capture and accessibility (${{ matrix.family }})
-    needs: contract
-    runs-on: macos-26
-    timeout-minutes: 141
+  probe:
+    name: "#4160 audit modes on a fresh ${{ matrix.device }}"
+    if: >-
+      github.repository == 'OlyForge3D/PrintFarmer' &&
+      github.ref == 'refs/heads/jpapiez-probe-4160-audit-modes' &&
+      github.run_attempt == '1'
+    runs-on: xcode-27
+    # Steps total at most 123 minutes; the rest covers job setup and teardown.
+    timeout-minutes: 130
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         include:
           - family: iPhone
-            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
+            device: iPhone 15
           - family: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
+            device: iPad Pro 13-inch (M5)
     env:
-      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
-      IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
-      IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 26.5
+      DEVICE_FAMILY: ${{ matrix.family }}
+      DEVICE_TYPE_NAME: ${{ matrix.device }}
     defaults:
       run:
-        working-directory: mobile
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        timeout-minutes: 3
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: 3e141bd859b88caae5bbdc74a5c98c880b83d684
+          path: src
           persist-credentials: false
-      - name: Initialize all-row blocked report
+
+      - name: Authenticate both inputs and verify the probe source tree
+        timeout-minutes: 3
+        shell: python3 {0}
+        env:
+          HOST_KIND: ${{ runner.environment }}
         run: |
-          mkdir -p build/ui-coverage
-          git rev-parse HEAD > build/ui-coverage/source-sha.txt
-          python3 scripts/report-ui-coverage.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-            --blocked-reason "No native receipts produced yet; inspect retained runner logs." \
-            --output build/ui-coverage/report.json
-      - name: Verify pinned host and Xcode
-        id: xcode
-        run: |
-          set -euo pipefail
-          sw_vers | tee build/ui-coverage/host.txt
-          if [ ! -d /Applications/Xcode_26.6.app ]; then
-            echo "::error::Pinned Xcode 26.6 is unavailable on this hosted macos-26 image."
-            python3 scripts/report-ui-coverage.py \
-              --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-              --blocked-reason "Hosted macos-26 image lacks /Applications/Xcode_26.6.app; native execution blocked." \
-              --output build/ui-coverage/report.json
-            exit 1
-          fi
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
-          xcodebuild -version | tee build/ui-coverage/xcode.txt
-          test "$(head -n 1 build/ui-coverage/xcode.txt)" = "Xcode 26.6"
-          test "$(sed -n '2s/^Build version //p' build/ui-coverage/xcode.txt)" = "17F113"
-      - name: Prepare approved simulator
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          env = os.environ
+          if (env["HOST_KIND"] != "github-hosted" or env["GITHUB_EVENT_NAME"] != "workflow_dispatch"
+                  or env["GITHUB_REPOSITORY"] != "OlyForge3D/PrintFarmer"
+                  or env["GITHUB_REF"] != "refs/heads/jpapiez-probe-4160-audit-modes"
+                  or env["GITHUB_RUN_ATTEMPT"] != "1" or env["GITHUB_WORKFLOW_SHA"] != env["GITHUB_SHA"]):
+              raise SystemExit("Not the hosted probe ref's first attempt")
+          if (env["DEVICE_FAMILY"], env["DEVICE_TYPE_NAME"]) not in (("iPhone", "iPhone 15"),
+                                                                    ("iPad", "iPad Pro 13-inch (M5)")):
+              raise SystemExit("Unexpected device")
+
+          base = "3e141bd859b88caae5bbdc74a5c98c880b83d684"
+          pins = {"after_patch": [19465, "f4754a00af18950b80dba97e60657b12d010d6961264fd700d7541587583be49"],
+                  "probe_patch": [13365, "a50ca923f9ed5efa64c72e31443c93994aa7111c2add8b19d8128ef69433326d"]}
+          paths = {"after_patch": ["mobile/PrintFarmer/Views/Scan/ScanFlowView.swift",
+                                   "mobile/PrintFarmer/Views/Settings/ServerManagementViews.swift",
+                                   "mobile/PrintFarmerTests/ThemeColorsTests.swift"],
+                   "probe_patch": ["mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift"]}
+          plan = [["after_patch", "02de48eb3c5a29230426cb896d1c93c26bf4af8c"],
+                  ["probe_patch", "f280c6eb79fdca68b2d59e9d0ffb57930527f233"]]
+          manifest_sha = "a18df4d6d8ba5708a3daf57e9286ac99f98f8b29fa052ef8b5a12dc85dece197"
+          inputs = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())["inputs"]
+          if inputs.keys() != pins.keys():
+              raise SystemExit("Unexpected input set")
+          patches = {key: value.encode("utf-8") for key, value in inputs.items()}
+          for key, data in patches.items():
+              if (len(data), hashlib.sha256(data).hexdigest()) != tuple(pins[key]):
+                  raise SystemExit("Unrecognized patch bytes")
+
+          def git(*args, data=None):
+              # Keep git apply diagnostics (including source lines) out of the logs.
+              return subprocess.check_output(["git", "-C", "src", *args], input=data, stderr=subprocess.PIPE)
+
+          out = Path("evidence")
+          out.mkdir()
+          if git("rev-parse", "HEAD").decode().strip() != base or git("status", "--porcelain"):
+              raise SystemExit("Wrong or dirty source")
+          steps = []
+          for key, tree in plan:
+              data = patches[key]
+              stats = git("apply", "--numstat", "-z", data=data)
+              if sorted(row.split(b"\t", 2)[2].decode() for row in stats.split(b"\0") if row) != sorted(paths[key]):
+                  raise SystemExit("Unexpected input paths")
+              git("apply", "--check", "--index", data=data)
+              git("apply", "--index", data=data)
+              if git("write-tree").decode().strip() != tree:
+                  raise SystemExit("Unexpected source tree")
+              steps.append({"applied": key, "tree": tree})
+          changed = sorted(git("diff", "--cached", "--name-only", "HEAD").decode().splitlines())
+          hashes = {p: hashlib.sha256((Path("src") / p).read_bytes()).hexdigest() for p in changed}
+          manifest = "".join(f"{hashes[p]}  {p}\n" for p in changed).encode()
+          if hashlib.sha256(manifest).hexdigest() != manifest_sha:
+              raise SystemExit("Unrecognized source manifest")
+          (out / "source.sha256").write_bytes(manifest)
+          (out / "source.json").write_text(json.dumps({
+              "checkout": base, "family": env["DEVICE_FAMILY"], "device": env["DEVICE_TYPE_NAME"],
+              "steps": steps, "pinsBytesSha256": pins, "filesSha256": hashes,
+              "repository": env["GITHUB_REPOSITORY"], "ref": env["GITHUB_REF"],
+              "workflowSha": env["GITHUB_WORKFLOW_SHA"], "runId": env["GITHUB_RUN_ID"],
+              "attempt": env["GITHUB_RUN_ATTEMPT"],
+          }, indent=2) + "\n")
+
+          packages = [
+              ("evgenyneu/keychain-swift.git", "24.0.0", "5e1b02b6a9dac2a759a1d5dbc175c86bd192a608"),
+              ("pointfreeco/swift-custom-dump", "1.7.3", "4fb9e7cbb4b8f5a7354005db39447f570d6b3e19"),
+              ("pointfreeco/swift-issue-reporting", "2.1.2", "b23bb4493c439d3e05152bc167014235ba3d47fc"),
+              ("pointfreeco/swift-snapshot-testing.git", "1.19.7", "1488390b0735e726564b948bf08b384398bdab5c"),
+              ("swiftlang/swift-syntax", "604.0.0", "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf"),
+          ]
+          packages = [{"identity": Path(repo).stem, "kind": "remoteSourceControl",
+                       "location": "https://github.com/" + repo, "state": {"revision": revision, "version": version}}
+                      for repo, version, revision in packages]
+          lock = json.dumps({"version": 2, "pins": packages}, indent=2)
+          (out / "Package.resolved").write_text(lock)
+          path = Path("src/mobile/PrintFarmer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+          path.parent.mkdir(parents=True, exist_ok=True)
+          with path.open("x") as f:
+              f.write(lock)
+
+      - name: Select Xcode 27.2, record its audit types and create one fresh iOS 27.2 simulator
         id: simulator
-        timeout-minutes: 30
+        timeout-minutes: 6
         run: |
           set -euo pipefail
-          exec > >(tee build/ui-coverage/simulator-preparation.log) 2>&1
-          runtime=com.apple.CoreSimulator.SimRuntime.iOS-26-5
-          if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" \
-            '.runtimes[] | select(.identifier == $id and .buildversion == "23F77" and .isAvailable)' >/dev/null; then
-            sudo xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64
-          fi
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devicetypes -j > build/ui-coverage/device-types.json
-          selected="$(python3 scripts/select-ui-coverage-device.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" < build/ui-coverage/device-types.json)"
-          device="$(printf '%s\n' "$selected" | jq -er '.identifier')"
-          name="$(printf '%s\n' "$selected" | jq -er '.name')"
-          created_udid="$(xcrun simctl create "$name" "$device" "$runtime")"
-          export IOS_SIMULATOR_DEVICE_PREFERENCE="$name"
-          # The resolver still enforces the approved runtime, but the UUID returned
-          # by create is authoritative: a preinstalled device can share the name.
-          ../scripts/ci/resolve-ios-simulator.sh --udid > /dev/null
-          printf '%s\n' "$created_udid" > build/ui-coverage/simulator-udid.txt
-          echo "SIMULATOR_UDID=$created_udid" >> "$GITHUB_ENV"
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devices available -j > build/ui-coverage/devices.json
-          jq -e --arg id "$runtime" --arg udid "$created_udid" \
-            '.devices[$id] // [] | any(.udid == $udid and .isAvailable)' \
-            build/ui-coverage/devices.json > /dev/null
-      - name: Boot isolated hosted simulator and stabilize system chrome
+          trap 'echo "$?" > evidence/setup.exit' EXIT
+          exec > evidence/setup.log 2>&1
+          sw_vers | tee evidence/host.txt
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 27
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version | tee evidence/xcode.txt
+          test "$(head -n 1 evidence/xcode.txt)" = "Xcode 27.2"
+          test "$(sed -n '2p' evidence/xcode.txt)" = "Build version 27B52"
+          # The checker requires Contrast, DynamicType and All to have the values the probe requests.
+          header="$(xcrun --sdk iphonesimulator --show-sdk-platform-path)/Developer/Library/Frameworks/XCUIAutomation.framework/Headers/XCUIAccessibilityAuditTypes.h"
+          cp "$header" evidence/XCUIAccessibilityAuditTypes.h
+          shasum -a 256 "$header"
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
+          xcrun simctl list runtimes -j > evidence/runtimes.json
+          jq -e --arg id "$runtime" \
+            '[.runtimes[] | select(.identifier == $id)] | length == 1 and (.[0] | .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            evidence/runtimes.json
+          xcrun simctl list devicetypes -j > evidence/devicetypes.json
+          type="$(jq -er --arg name "$DEVICE_TYPE_NAME" --arg family "$DEVICE_FAMILY" \
+            '[.devicetypes[] | select(.name == $name)] | if length == 1 and .[0].productFamily == $family then .[0].identifier else error("device type") end' \
+            evidence/devicetypes.json)"
+          jq -e --arg id "$runtime" --arg type "$type" \
+            '.runtimes[] | select(.identifier == $id) | any(.supportedDeviceTypes[]; .identifier == $type)' \
+            evidence/runtimes.json
+          # Approved geometry for each family: the receipts and native screenshots must match it.
+          # Simulator device profiles carry no screen dimensions, only the model identifier checked here.
+          case "$DEVICE_FAMILY" in
+            iPhone) approved='{"family":"iPhone","device":"iPhone 15","model":"iPhone15,4","idiom":"phone","scale":3.0,"points":[393.0,852.0],"statusBarPoints":54.0}' ;;
+            iPad) approved='{"family":"iPad","device":"iPad Pro 13-inch (M5)","model":"iPad17,4","idiom":"pad","scale":2.0,"points":[1032.0,1376.0],"statusBarPoints":24.0}' ;;
+          esac
+          model="$(jq -er --arg type "$type" '.devicetypes[] | select(.identifier == $type) | .modelIdentifier' evidence/devicetypes.json)"
+          printf '%s\n' "$approved" | jq -e --arg model "$model" --arg device "$DEVICE_TYPE_NAME" \
+            'if .model == $model and .device == $device then . else error("unapproved device model") end' \
+            > evidence/profile.json
+          created="$(xcrun simctl create "4160 probe $DEVICE_TYPE_NAME" "$type" "$runtime")"
+          printf '%s\n' "$created" > evidence/udid.txt
+          xcrun simctl list devices available -j > evidence/devices.json
+          jq -e --arg id "$runtime" --arg udid "$created" --arg type "$type" \
+            '[.devices[$id][] | select(.udid == $udid)] | length == 1 and (.[0] | .deviceTypeIdentifier == $type and .isAvailable and .state == "Shutdown")' \
+            evidence/devices.json
+
+      - name: Build the catalog test plan and check its package graph
+        timeout-minutes: 25
+        shell: python3 {0}
         run: |
-          ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
-          xcrun simctl status_bar "$SIMULATOR_UDID" override \
+          import json
+          from pathlib import Path
+          import subprocess
+
+          out = Path("evidence").resolve()
+          expected = {pin["identity"]: pin["state"]["revision"]
+                      for pin in json.loads((out / "Package.resolved").read_bytes())["pins"]}
+          mobile = Path("src/mobile")
+          udid = (out / "udid.txt").read_text().strip()
+          with (out / "build.log").open("wb") as log:
+              result = subprocess.run([
+                  "xcodebuild", "-project", "PrintFarmer.xcodeproj", "-scheme", "PrintFarmer",
+                  "-testPlan", "CatalogVisualAccessibility", "-configuration", "Debug", "-destination",
+                  "platform=iOS Simulator,id=" + udid, "-destination-timeout", "90",
+                  "-onlyUsePackageVersionsFromResolvedFile", "-derivedDataPath", "build",
+                  "-clonedSourcePackagesDirPath", "build/SourcePackages",
+                  "CODE_SIGN_IDENTITY=-", "CODE_SIGNING_REQUIRED=NO", "-resultBundlePath",
+                  out / "Build.xcresult", "build-for-testing",
+              ], cwd=mobile, stdout=log, stderr=subprocess.STDOUT)
+          (out / "build.exit").write_text(str(result.returncode) + "\n")
+          result.check_returncode()
+          actual = {
+              path.name: subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+              for path in (mobile / "build/SourcePackages/checkouts").iterdir() if path.is_dir()
+          }
+          (out / "package-revisions.json").write_text(json.dumps(actual, indent=2) + "\n")
+          if actual != expected:
+              raise SystemExit("Unexpected Swift package graph")
+
+      # A first boot (5-7 min observed on 27.2), then run 49972484451's exact three catalog selectors
+      # within 1080 s plus 120 s finalization (they took 427-801 s there), then the probe tests within
+      # 1800 s plus 120 s (iPad overhead reached ~165 s per test there). Worst case 7 + 20 + 32 = 59 of
+      # 65 min. Per-test allowances stay at the plan's 600 s. Both invocations start with the unchanged
+      # barcode test, whose evidence is unused: on iPad the runner restarted after every test and the
+      # first test's stream record was replaced by a runner exit in both v3 legs.
+      # Test failures are diagnostic data: this step fails only when the simulator or runner fails.
+      - name: Run the reference selectors, then the probe tests, once on the fresh simulator
+        id: capture
+        timeout-minutes: 65
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/evidence"
+          udid="$(cat "$out/udid.txt")"
+          cd "$GITHUB_WORKSPACE/src/mobile"
+          ../scripts/ci/boot-ios-simulator.sh "$udid" > "$out/boot.log" 2>&1
+          xcrun simctl status_bar "$udid" override \
             --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --batteryState charged --batteryLevel 100
-      - name: Build test targets
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
-            build-for-testing 2>&1 | tee build/ui-coverage/build.log
-      - name: Capture isolated native candidates and audit accessibility
-        id: capture
-        timeout-minutes: 46
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py --invocation-timeout 2700 -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests \
-            -only-testing:PrintFarmerTests/UITestBootstrapTests \
-            -resultBundlePath build/ui-coverage/Candidates.xcresult \
-            2>&1 | tee build/ui-coverage/test.log
-      - name: Capture isolated root states and audit accessibility
-        id: capture_root
-        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
-        timeout-minutes: 25
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogRootVisualAccessibilityUITests \
-            -resultBundlePath build/ui-coverage/RootCandidates.xcresult \
-            2>&1 | tee build/ui-coverage/root-test.log
-      - name: Export native receipts and images
+          flags=(-project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan CatalogVisualAccessibility
+            -testLanguage en -testRegion US -configuration Debug -onlyUsePackageVersionsFromResolvedFile
+            -destination "platform=iOS Simulator,id=$udid" -destination-timeout 90
+            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages
+            -parallel-testing-enabled NO -disable-concurrent-destination-testing
+            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO)
+          suite=PrintFarmerUITests/CatalogVisualAccessibilityUITests
+          code=0
+          python3 scripts/run-tests.py --invocation-timeout 1080 -- test-without-building "${flags[@]}" \
+            -only-testing:$suite/testCaptureBarcodeIntake \
+            -only-testing:$suite/testCaptureCatalogWithAccessibilityAudits \
+            -only-testing:$suite/testCaptureServersAndEditor \
+            -resultBundlePath "$out/Reference.xcresult" > "$out/reference.log" 2>&1 || code=$?
+          echo "$code" > "$out/Reference.exit"
+          echo "reference exit: $code (judged against its receipts)"
+          code=0
+          python3 scripts/run-tests.py --invocation-timeout 1800 -- test-without-building "${flags[@]}" \
+            -only-testing:$suite/testCaptureBarcodeIntake \
+            -only-testing:$suite/testProbe4160AllScan \
+            -only-testing:$suite/testProbe4160AllServerEditor \
+            -only-testing:$suite/testProbe4160FilteredScan \
+            -only-testing:$suite/testProbe4160FilteredServerEditor \
+            -resultBundlePath "$out/Probe.xcresult" > "$out/probe.log" 2>&1 || code=$?
+          echo "$code" > "$out/Probe.exit"
+          echo "probe exit: $code (judged against its receipts)"
+
+      - name: Export available attachments independently of assertion failures
         id: export
         if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        timeout-minutes: 6
         run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/Candidates.xcresult \
-            --output-path build/ui-coverage/attachments
-      - name: Export root-state native receipts and images
-        id: export_root
-        if: ${{ !cancelled() && (steps.capture_root.outcome == 'success' || steps.capture_root.outcome == 'failure') }}
+          set -euo pipefail
+          failed=0
+          for kind in Reference Probe; do
+            lower="$(printf '%s' "$kind" | tr '[:upper:]' '[:lower:]')"
+            code=0
+            if [[ -d "evidence/$kind.xcresult" ]]; then
+              xcrun xcresulttool export attachments --path "evidence/$kind.xcresult" \
+                --output-path "evidence/$lower-attachments" > "evidence/$lower-export.log" 2>&1 || code=$?
+            else
+              code=missing
+            fi
+            echo "$code" > "evidence/$lower-export.exit"
+            if [[ "$code" != 0 ]]; then failed=1; fi
+          done
+          exit "$failed"
+
+      - name: Require attributed receipts and classify each audit mode
+        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export.outcome == 'failure') }}
+        timeout-minutes: 6
+        shell: python3 {0}
         run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/RootCandidates.xcresult \
-            --output-path build/ui-coverage/root-attachments
-      - name: Report temporary candidates and accessibility findings
-        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export_root.outcome == 'success') }}
-        env:
-          OPERATOR_EXPORT: ${{ steps.export.outcome }}
-          ROOT_EXPORT: ${{ steps.export_root.outcome }}
+          """#4160 audit-mode probe receipts. Integrity problems fail closed; audit outcomes are reported, not judged."""
+          import hashlib
+          import json
+          import math
+          import os
+          from pathlib import Path
+          import re
+          import runpy
+          import struct
+          import zlib
+
+          CATALOG = "CatalogVisualAccessibilityUITests/"
+          TARGETS = {"05-scan": "Done", "12-server-editor": "Cancel"}
+          REFERENCE = {CATALOG + "testCaptureCatalogWithAccessibilityAudits()": "05-scan",
+                       CATALOG + "testCaptureServersAndEditor()": "12-server-editor"}
+          DIRECT = {CATALOG + "testProbe4160AllScan()": "05-scan", CATALOG + "testProbe4160AllServerEditor()": "12-server-editor"}
+          # Sorts first in both invocations: on iPad 27.2 the runner restarts after every test and the first
+          # test's stream record was replaced by a runner exit in both v3 legs. Its evidence is never used.
+          SACRIFICIAL = CATALOG + "testCaptureBarcodeIntake()"
+          FILTERED = {CATALOG + "testProbe4160FilteredScan()": "05-scan", CATALOG + "testProbe4160FilteredServerEditor()": "12-server-editor"}
+          RAW = {"contrast": "1", "dynamicType": "65536", "all": "18446744073709551615"}
+          AUDITS = {"contrast-pre": RAW["contrast"], "dynamicType": RAW["dynamicType"],
+                    "contrast-post-inplace": RAW["contrast"], "contrast-post-restored": RAW["contrast"]}
+          ORDER = ["contrast-pre", "dynamicType", "contrast-post-inplace", "restoration", "contrast-post-restored"]
+          STATE_KEYS = {"pngSha256", "targetCount", "targetFrame", "targetLabel", "targetHittable", "treeSha256"}
+          SOURCE = "mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift"
+          TEARDOWN = ("AppStoreScreenshotUITests.swift", 870, '            XCTFail(failures.joined(separator: "\\n"))')
+          PROBE_FAIL = '            XCTFail("Probe 4160 \\(name): \\(problems.joined(separator: "; "))")'
+          INTERRUPT = re.compile(r"XCTUnwrap failed|caught error|threw error|exceeded execution time allowance|crashed"
+                                 r"|test runner exited|before finishing running tests|lost connection|test runner hung", re.I)
+          NAME = re.compile(r"(?P<name>[A-Za-z0-9-]+)_\d+_[0-9A-Fa-f-]{36}\.(?P<ext>png|json|txt)")
+          SYSTEM = re.compile(r"Complete Issue Description\.txt|(UI Snapshot|Synthesized Event|Screen Recording|App UI hierarchy for"
+                              r"|Debug description for) .*")
+          UNSETTLED = re.compile(r"catalog-unsettled-(?P<sid>.+)-(?P<part>audited|previous|last|accessibility-tree)")
+          NUMBER = r"-?\d+(?:\.\d+)?"
+          FRAME = re.compile(rf"\{{\{{({NUMBER}), ({NUMBER})\}}, \{{({NUMBER}), ({NUMBER})\}}\}}")
+          HEADER = {"contrast": r"XCUIAccessibilityAuditTypeContrast\s*=\s*\(1UL\s*<<\s*0\)\s*,",
+                    "dynamicType": r"XCUIAccessibilityAuditTypeDynamicType\s*=\s*\(1UL\s*<<\s*16\)\s*,",
+                    "all": r"XCUIAccessibilityAuditTypeAll\s*=\s*~0UL\s*,"}
+
+
+          def png_rows(path, last_row=None):
+              """Decodes an 8-bit, non-interlaced, sRGB-tagged RGB(A) PNG (optionally its first rows) without third-party code."""
+              data = path.read_bytes()
+              if data[:8] != b"\x89PNG\r\n\x1a\n":
+                  raise ValueError("not a PNG")
+              pos, idat, header, colour_chunks = 8, [], None, []
+              while pos < len(data):
+                  size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+                  body = data[pos + 8:pos + 8 + size]
+                  if zlib.crc32(kind + body) != struct.unpack(">I", data[pos + 8 + size:pos + 12 + size])[0]:
+                      raise ValueError("corrupt PNG chunk")
+                  pos += 12 + size
+                  if kind == b"IHDR":
+                      header = struct.unpack(">IIBBBBB", body)
+                  elif kind == b"IDAT":
+                      idat.append(body)
+                  elif kind in (b"sRGB", b"iCCP", b"cICP", b"cHRM", b"gAMA"):
+                      colour_chunks.append(kind)
+                  elif kind == b"IEND":
+                      break
+              width, height, depth, colour, _, _, interlace = header
+              last_row = height - 1 if last_row is None else last_row
+              if depth != 8 or colour not in (2, 6) or interlace or not 0 <= last_row < height:
+                  raise ValueError(f"unsupported PNG encoding {header}")
+              if colour_chunks != [b"sRGB"]:
+                  raise ValueError(f"PNG is not tagged only as sRGB: {colour_chunks}")
+              step = 3 if colour == 2 else 4
+              stride = width * step
+              raw = zlib.decompress(b"".join(idat))
+              if len(raw) != height * (stride + 1):
+                  raise ValueError("truncated PNG data")
+              rows, prior = [], bytes(stride)
+              for y in range(last_row + 1):
+                  kind = raw[y * (stride + 1)]
+                  line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+                  if kind == 2:
+                      line = bytearray(map(lambda a, b: (a + b) & 255, line, prior))
+                  elif kind in (1, 3, 4):
+                      for i in range(stride):
+                          a = line[i - step] if i >= step else 0
+                          b = prior[i]
+                          if kind == 1:
+                              line[i] = (line[i] + a) & 255
+                          elif kind == 3:
+                              line[i] = (line[i] + ((a + b) >> 1)) & 255
+                          else:
+                              c = prior[i - step] if i >= step else 0
+                              p = a + b - c
+                              pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                              line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+                  elif kind != 0:
+                      raise ValueError("bad PNG filter")
+                  rows.append(bytes(line))
+                  prior = rows[-1]
+              return (width, height), step, rows
+
+
+          def attachments(folder, udid, errors, where):
+              found = {}
+              try:
+                  groups = json.loads((folder / "manifest.json").read_text())
+              except Exception as error:
+                  errors.append(f"{where}: unreadable attachment manifest ({type(error).__name__})")
+                  return found
+              for group in groups:
+                  test = group["testIdentifier"].removeprefix("PrintFarmerTests/").removeprefix("PrintFarmerUITests/")
+                  for item in group["attachments"]:
+                      label, path = item["suggestedHumanReadableName"], folder / item["exportedFileName"]
+                      match = NAME.fullmatch(label)
+                      if not match:
+                          if not SYSTEM.fullmatch(label):
+                              errors.append(f"{where}: unexpected attachment {label!r}")
+                          continue
+                      key = (test, match["name"], match["ext"])
+                      if (key in found or item["deviceId"] != udid or path.parent != folder or path.is_symlink()
+                              or not path.is_file() or path.suffix != "." + match["ext"]):
+                          errors.append(f"{where}: duplicate, misattributed or missing {match['name']}.{match['ext']}")
+                          continue
+                      found[key] = path
+              return found
+
+
+          def invocation(root, folder, stem, wanted, errors, where):
+              """W01's first-attempt receipt: one attempt, exact inventory, every issue attributed to its own test."""
+              events = runpy.run_path(str(root / "mobile/scripts/run-tests.py"))["TestEvents"]()
+              stream = folder / f"{stem}.events.jsonl"
+              with stream.open() as f:
+                  events.read(f, 0)
+              timing = json.loads((folder / f"{stem}.timing.json").read_text())
+              code = int((folder / f"{stem}.exit").read_text())
+              tests = [{**t, "attempt": 1} for t in events.tests]
+              attempt, = timing["attempt_results"]
+              if (timing["exit_code"] != code or timing["xcodebuild_exit_codes"] != [code]
+                      or timing["termination_reason"] is not None or timing["stream_error"] is not None
+                      or timing["max_attempts_per_test"] != 1 or attempt["attempt"] != 1 or attempt["exit_code"] != code
+                      or attempt["xcodebuild_exit_code"] != code or attempt["termination_reason"] is not None
+                      or attempt["stream_error"] is not None or attempt["tests"] != events.tests
+                      or timing["retry_selectors"] or timing["flaky_tests"] or timing["repetition_errors"]
+                      or events.partial_line or events.active or events.unclassified_issues
+                      or (events.invocation_started, events.invocation_finished,
+                          events.action_started, events.action_finished) != (1, 1, 1, 1)
+                      or timing["tests"] != tests):
+                  errors.append(f"{where}: unexpected exit, stream or timing")
+              statuses = {t["identifier"]: t["status"] for t in tests}
+              if len(statuses) != len(tests) or sorted(statuses) != sorted(wanted):
+                  errors.append(f"{where}: unexpected test inventory")
+              if any(s not in ("Success", "Failure", "Failed") for s in statuses.values()):
+                  errors.append(f"{where}: skipped or unknown test status")
+              failed = sorted(t for t, s in statuses.items() if s in ("Failure", "Failed"))
+              if sorted(timing["failed_tests"]) != failed or sorted(set(events.failure_issues)) != failed:
+                  errors.append(f"{where}: failures not attributed to their tests")
+              if bool(failed) != bool(code) or code not in (0, 65):
+                  errors.append(f"{where}: exit {code} disagrees with failures")
+              issues = []
+              for line in stream.read_text().splitlines():
+                  event = json.loads(line)
+                  if event["name"]["_value"] != "issueEmitted":
+                      continue
+                  issue = event["structuredPayload"]["issue"]
+                  url = issue.get("documentLocationInCreatingWorkspace", {}).get("url", {}).get("_value", "")
+                  location = re.search(r"/(\w+\.swift)#.*\bStartingLineNumber=(\d+)\b", url)
+                  issues.append({
+                      "test": "/".join(issue["testCaseName"]["_value"].rsplit(".", 2)[-2:]),
+                      "file": location[1] if location else None, "line": int(location[2]) + 1 if location else None,
+                      "message": issue["message"]["_value"],
+                  })
+              # An interruption (thrown error, crash, time allowance) is a run outcome when it is attributed to
+              # its own failed test; each consumer then treats that test's evidence as unfinished.
+              interrupted = sorted({i["test"] for i in issues if INTERRUPT.search(i["message"])})
+              if len(issues) != len(events.failure_issues) or any(t not in failed for t in interrupted):
+                  errors.append(f"{where}: unattributed issue or interruption outside a failed test")
+              return {"exit": code, "tests": statuses, "failed": failed, "issues": issues, "interrupted": interrupted}
+
+
+          def findings(text):
+              """Splits a joined audit text into its issues, each keyed by its kind and its element without pointers."""
+              lines = text.split("\n") if text else []
+              starts = [i - 1 for i, line in enumerate(lines)
+                        if i > 0 and (line.startswith("Attributes: ") or line == "Element unavailable")]
+              blocks, keys = [], []
+              for n, start in enumerate(starts):
+                  block = lines[start:starts[n + 1] if n + 1 < len(starts) else len(lines)]
+                  blocks.append("\n".join(block))
+                  keys.append((block[0], re.sub(r"0x[0-9a-f]+", "0x", block[1])))
+              if text and (not starts or starts[0] != 0 or "\n".join(blocks) != text):
+                  raise ValueError("unparsed audit text")
+              return blocks, keys
+
+
+          def names_target(key, label):
+              """A finding whose element names `label`, whatever its element type, frame or other attributes."""
+              return f"label: '{label}'" in key[1]
+
+
+          def is_contrast_target(key, label):
+              """A finding of either known contrast kind naming `label`; a finding that cannot be placed is ambiguous, not
+              ignored."""
+              return key[0].startswith(("Contrast failed: ", "Contrast nearly passed: ")) and names_target(key, label)
+
+
+          def sha(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+          def frame_of(key, label):
+              """The frame of a plainly described `label` button; None when the description has any other shape."""
+              match = re.fullmatch(rf"Attributes: Button, 0x, {FRAME.pattern}, label: '{re.escape(label)}'", key[1])
+              return [float(v) for v in match.groups()] if match else None
+
+
+          def same_frame(described, measured):
+              """An audit description prints its frame to one decimal; the state holds the unrounded frame."""
+              return (described is not None and len(measured or []) == 4
+                      and all(abs(d - m) <= 0.05 + 1e-9 for d, m in zip(described, measured)))
+
+
+          def catalog_part(run, found, tests, profile, errors, where):
+              """v3's catalog receipts for `tests`: each test's only failure is the teardown listing its receipted findings."""
+              scenarios, texts = {}, {}
+              for (test, name, ext), path in sorted(found.items()):
+                  if test in tests and name.startswith("catalog-audit-issues-") and ext == "txt":
+                      texts[(test, name.removeprefix("catalog-audit-issues-"))] = path.read_text()
+              for (test, name, ext), path in sorted(found.items()):
+                  if test not in tests:
+                      continue
+                  unsettled = UNSETTLED.fullmatch(name)
+                  if name.startswith("catalog-receipt-") and ext == "json":
+                      receipt = json.loads(path.read_text())
+                      sid = receipt["scenarioId"]
+                      image = found.get((test, "catalog-image-" + sid, "png"))
+                      if (name != "catalog-receipt-" + sid or (test, sid) in scenarios or image is None
+                              or sha(image) != receipt["sha256"]
+                              or (receipt["appearance"], receipt["themeMode"], receipt["runtime"], receipt["locale"],
+                                  receipt["orientation"], receipt["device"]) != ("dark", "dark", "27.2", "en_US", "portrait",
+                                                                                  profile["model"])
+                              or receipt["audit"] != ("failed" if receipt["auditIssues"] else "passed")
+                              or texts.get((test, sid), "") != receipt["auditIssues"]):
+                          errors.append(f"{where}: unverifiable receipt {sid}")
+                          continue
+                      size, _, _ = png_rows(image, 0)
+                      if any(abs(size[i] - profile["points"][i] * profile["scale"]) > 1 for i in (0, 1)):
+                          errors.append(f"{where}: {sid} screenshot {size} is not the approved {profile['device']}")
+                      scenarios[(test, sid)] = {"settled": "settled", "text": receipt["auditIssues"], "sha256": receipt["sha256"]}
+                  elif unsettled and unsettled["part"] == "accessibility-tree":
+                      sid = unsettled["sid"]
+                      stage = ("restoration of the audited rendering" if (test, f"catalog-unsettled-{sid}-audited", "png")
+                               in found else "initial rendering")
+                      if (test, sid) in scenarios:
+                          errors.append(f"{where}: {sid} both settled and unsettled")
+                          continue
+                      scenarios[(test, sid)] = {"settled": stage, "text": texts.get((test, sid), ""), "sha256": None}
+              for scenario in scenarios.values():
+                  try:
+                      scenario["blocks"], scenario["keys"] = findings(scenario["text"])
+                  except ValueError as error:
+                      errors.append(f"{where}: {error}")
+                      scenario["blocks"], scenario["keys"] = [], []
+              for test, required in tests.items():
+                  mine = [s for t, s in scenarios if t == test]
+                  if test in run["interrupted"]:
+                      continue
+                  if required not in mine:
+                      errors.append(f"{where}: {test} did not receipt {required}")
+                  pieces = [f"{s}: {b}" for s in mine for b in scenarios[(test, s)]["blocks"]]
+                  pieces += [f"{s} did not settle within 20 seconds for {scenarios[(test, s)]['settled']}."
+                             for s in mine if scenarios[(test, s)]["settled"] != "settled"]
+                  issues = [i for i in run["issues"] if i["test"] == test]
+                  if (test in run["failed"]) != bool(pieces) or len(issues) != (1 if pieces else 0):
+                      errors.append(f"{where}: {test} failure is not exactly its audit and settle receipts")
+                  elif pieces:
+                      message = issues[0]["message"].removeprefix("failed - ")
+                      if ((issues[0]["file"], issues[0]["line"]) != TEARDOWN[:2] or not issues[0]["message"].startswith(
+                              "failed - ") or len(message) != len("\n".join(pieces)) or any(p not in message for p in pieces)):
+                          errors.append(f"{where}: {test} failure message is not its receipted findings")
+              report = {}
+              for test, sid in tests.items():
+                  scenario = scenarios.get((test, sid))
+                  interrupted = test in run["interrupted"]
+                  if scenario is None and not interrupted:
+                      continue
+                  scenario = scenario or {"settled": None, "keys": [], "sha256": None}
+                  label = TARGETS[sid]
+                  targets = [k for k in scenario["keys"] if is_contrast_target(k, label)]
+                  contrast = [k[1] for k in scenario["keys"] if k[0].startswith("Contrast")]
+                  report[sid] = {"test": test, "interrupted": interrupted, "settled": scenario["settled"],
+                                 "findings": len(scenario["keys"]), "targetFlagged": bool(targets),
+                                 "targetFrames": [frame_of(k, label) for k in targets], "contrastFindings": contrast,
+                                 "unavailableContrast": contrast.count("Element unavailable"),
+                                 "imageSha256": scenario["sha256"]}
+              return report
+
+
+          def expected_flow(receipts, initial):
+              """Recomputes the Swift sequence's stages and problems from its receipts."""
+              if initial is None:
+                  return [], ["the initial rendering did not settle within 20 seconds"]
+              stages = ["contrast-pre"]
+              pre = receipts.get("contrast-pre")
+              if pre is None:
+                  return stages, None
+              if pre["auditError"] is not None or pre["after"] != initial:
+                  return stages, ["contrast-pre did not complete on, and leave unchanged, the initial rendering"]
+              stages.append("dynamicType")
+              sweep = receipts.get("dynamicType")
+              if sweep is None:
+                  return stages, None
+              if sweep["auditError"] is not None or sweep["after"] is None:
+                  return stages, ["dynamicType did not complete and settle"]
+              stages.append("contrast-post-inplace")
+              post = receipts.get("contrast-post-inplace")
+              if post is None:
+                  return stages, None
+              if post["auditError"] is not None or post["after"] != sweep["after"]:
+                  return stages, ["contrast-post-inplace did not complete on, and leave unchanged, the swept rendering"]
+              if sweep["after"] == initial:
+                  return stages, []
+              stages.append("restoration")
+              restoration = receipts.get("restoration")
+              if restoration is None:
+                  return stages, None
+              if restoration["after"] != initial:
+                  return stages, ["restoration did not reproduce the initial rendering and accessibility identity"]
+              stages.append("contrast-post-restored")
+              again = receipts.get("contrast-post-restored")
+              if again is None:
+                  return stages, None
+              if again["auditError"] is not None or again["after"] != initial:
+                  return stages, ["contrast-post-restored did not complete on, and leave unchanged, the initial rendering"]
+              return stages, []
+
+
+          def filtered_scenario(run, found, profile, fail_line, errors, test, sid):
+              """One filtered sequence: authenticated states, honored audit types, ordered timings and attributed findings."""
+              where, label, prefix = f"probe {sid}", TARGETS[sid], f"probe4160-{sid}-"
+              mine = {(name, ext): path for (t, name, ext), path in found.items() if t == test}
+              stem = "|".join(re.escape(s) for s in ORDER)
+              known = re.compile(rf"{re.escape(prefix)}(summary|{stem}|(initial|restored|after-({stem}))-(screen|tree|unsettled))")
+              for name, ext in sorted(mine):
+                  if not known.fullmatch(name) or ext != ("json" if not name.endswith(("screen", "tree", "unsettled"))
+                                                          else "png" if name.endswith(("screen", "unsettled")) else "txt"):
+                      errors.append(f"{where}: unexpected attachment {name}.{ext}")
+
+              for (name, ext), path in mine.items():
+                  if name.endswith("-unsettled"):
+                      size, _, _ = png_rows(path, 0)
+                      if any(abs(size[i] - profile["points"][i] * profile["scale"]) > 1 for i in (0, 1)):
+                          errors.append(f"{where}: {name} {size} is not the approved {profile['device']}")
+
+              def load(name):
+                  path = mine.get((prefix + name, "json"))
+                  return json.loads(path.read_text()) if path else None
+
+              def state(tag, value):
+                  if value is None:
+                      return
+                  screen, tree = mine.get((f"{prefix}{tag}-screen", "png")), mine.get((f"{prefix}{tag}-tree", "txt"))
+                  if (set(value) != STATE_KEYS or screen is None or tree is None or sha(screen) != value["pngSha256"]
+                          or hashlib.sha256(tree.read_bytes()).hexdigest() != value["treeSha256"]):
+                      errors.append(f"{where}: {tag} state is not its attached screen and tree")
+                      return
+                  size, _, _ = png_rows(screen, 0)
+                  if any(abs(size[i] - profile["points"][i] * profile["scale"]) > 1 for i in (0, 1)):
+                      errors.append(f"{where}: {tag} screen {size} is not the approved {profile['device']}")
+
+              receipts = {s: load(s) for s in ORDER}
+              receipts = {s: r for s, r in receipts.items() if r is not None}
+              summary = load("summary")
+              initial = summary.get("initial") if summary else (receipts.get("contrast-pre") or {}).get("from")
+              state("initial", initial)
+
+              # The exact inventory the Swift sequence attaches: every state's screen and tree, or the
+              # unsettled frame when it did not settle. Only an interrupted sequence's in-progress stage
+              # may hold a partial set.
+              def files(tag, value):
+                  return ({(f"{prefix}{tag}-screen", "png"), (f"{prefix}{tag}-tree", "txt")} if value is not None
+                          else {(f"{prefix}{tag}-unsettled", "png")})
+
+              def tag_of(stage):
+                  return "restored" if stage == "restoration" else "after-" + stage
+
+              required, optional = set(), set()
+              for stage, receipt in receipts.items():
+                  required |= {(prefix + stage, "json")} | files(tag_of(stage), receipt.get("after"))
+              if summary is not None:
+                  required |= {(prefix + "summary", "json")} | files("initial", initial)
+              else:
+                  if receipts:
+                      required |= files("initial", initial)
+                  else:
+                      optional |= files("initial", None) | files("initial", {})
+                  pending = next((s for s in ORDER if s not in receipts), None)
+                  if pending:
+                      optional |= files(tag_of(pending), None) | files(tag_of(pending), {})
+              missing, orphan = sorted(required - set(mine)), sorted(set(mine) - required - optional)
+              if missing or orphan:
+                  errors.append(f"{where}: attachment inventory missing {missing}, unexpected {orphan}")
+              status, issues = run["tests"].get(test), [i for i in run["issues"] if i["test"] == test]
+              entry = {"test": test, "status": status, "stages": {}, "interruptions": []}
+              stages, problems = expected_flow(receipts, initial)
+              if summary is None:
+                  entry["interruptions"] = [i["message"] for i in issues]
+                  # Only an unfinished sequence lacks a summary: one stopped mid-audit, or before its
+                  # initial state without the unsettled frame that a settle timeout would have attached.
+                  unfinished = problems is None or (initial is None and not receipts
+                                                    and (prefix + "initial-unsettled", "png") not in mine)
+                  stopped = any(INTERRUPT.search(i["message"]) for i in issues)
+                  if set(receipts) - set(stages):
+                      errors.append(f"{where}: receipts beyond the interrupted stage {sorted(set(receipts) - set(stages))}")
+                  if status not in ("Failure", "Failed") or not stopped or not unfinished:
+                      errors.append(f"{where}: no summary without an attributed interruption")
+                  entry["problems"] = ["interrupted after " + (list(receipts)[-1] if receipts else "navigation")]
+              else:
+                  interrupted = test in run["interrupted"]
+                  identity = (summary["scenarioId"], summary["target"], summary["rawTypes"], summary["themeMode"],
+                              summary["contentSize"], summary["device"], summary["runtime"], summary["idiom"], summary["window"])
+                  wanted = (sid, label, RAW, "dark", "UICTContentSizeCategoryL", profile["model"], "27.2", profile["idiom"],
+                            [0.0, 0.0, *profile["points"]])
+                  if identity != wanted:
+                      errors.append(f"{where}: summary identity {identity} is not {wanted}")
+                  follows = (summary["stages"], summary["problems"]) == (stages, problems)
+                  if not follows:
+                      errors.append(f"{where}: summary does not follow from its receipts")
+                  # Problems come from the recomputed flow, never from an unverified summary.
+                  entry["problems"] = list(problems) if follows else ["the summary does not follow from its receipts"]
+                  if interrupted:
+                      entry["interruptions"] = [i["message"] for i in issues]
+                      entry["problems"].append("its test record is an interruption, not the summarized result")
+                  elif summary["problems"]:
+                      message = "failed - Probe 4160 " + sid + ": " + "; ".join(summary["problems"])
+                      if (status not in ("Failure", "Failed") or len(issues) != 1 or issues[0]["message"] != message
+                              or (issues[0]["file"], issues[0]["line"]) != ("AppStoreScreenshotUITests.swift", fail_line)):
+                          errors.append(f"{where}: failure is not exactly its summarized problems")
+                  elif status != "Success" or issues:
+                      errors.append(f"{where}: completed sequence did not pass cleanly")
+                  extra = set(receipts) - set(summary["stages"])
+                  if extra:
+                      errors.append(f"{where}: receipts beyond the summarized stages {sorted(extra)}")
+              previous_end, swept = None, None
+              for stage in ORDER:
+                  receipt = receipts.get(stage)
+                  if receipt is None:
+                      continue
+                  if stage == "restoration":
+                      if set(receipt) != {"stage", "seconds", "after", "identical"} or receipt["stage"] != stage or (
+                              receipt["identical"] != (receipt["after"] == initial)) or receipt["seconds"] < 0:
+                          errors.append(f"{where}: restoration receipt is inconsistent")
+                      state("restored", receipt["after"])
+                      entry["stages"][stage] = {"identical": receipt["identical"], "seconds": receipt["seconds"]}
+                      continue
+                  origin = swept if stage == "contrast-post-inplace" else initial
+                  keys = {"stage", "requested", "wallClockStart", "startUptime", "endUptime", "auditSeconds", "settledSeconds",
+                          "issues", "auditError", "from", "after", "unchanged"}
+                  if (set(receipt) != keys or receipt["stage"] != stage or receipt["requested"] != AUDITS[stage]
+                          or receipt["from"] != origin or receipt["unchanged"] != (receipt["after"] == receipt["from"])):
+                      errors.append(f"{where}: {stage} receipt is inconsistent")
+                      continue
+                  start, end = receipt["startUptime"], receipt["endUptime"]
+                  if (not start < end or abs(receipt["auditSeconds"] - (end - start)) > 1e-6 or receipt["settledSeconds"] < 0
+                          or previous_end is not None and start < previous_end
+                          or any(not 0 <= i["afterSeconds"] <= end - start for i in receipt["issues"])):
+                      errors.append(f"{where}: {stage} timing is out of order")
+                  previous_end = end + receipt["settledSeconds"]
+                  state(f"after-{stage}", receipt["after"])
+                  if stage == "dynamicType":
+                      swept = receipt["after"]
+                  frame = (origin or {}).get("targetFrame")
+                  flagged, elsewhere, unavailable, contrast, kinds = [], [], 0, [], {}
+                  for issue in receipt["issues"]:
+                      if set(issue) != {"afterSeconds", "auditType", "text"} or issue["auditType"] != receipt["requested"]:
+                          errors.append(f"{where}: {stage} reported an issue outside its requested audit type")
+                          continue
+                      try:
+                          blocks, found_keys = findings(issue["text"])
+                      except ValueError as error:
+                          errors.append(f"{where}: {stage} {error}")
+                          continue
+                      if len(found_keys) != 1:
+                          errors.append(f"{where}: {stage} issue is not exactly one finding")
+                          continue
+                      key = found_keys[0]
+                      kinds[key[0].split(":")[0]] = kinds.get(key[0].split(":")[0], 0) + 1
+                      # A contrast-only audit's every issue is a contrast issue, whatever its short description; only a known
+                      # contrast kind at the target's frame flags it, and any other issue naming the target is unattributed.
+                      if issue["auditType"] == RAW["contrast"]:
+                          contrast.append(key[1])
+                          if key[1] == "Element unavailable":
+                              unavailable += 1
+                          elif names_target(key, label):
+                              exact = is_contrast_target(key, label) and same_frame(frame_of(key, label), frame)
+                              (flagged if exact else elsewhere).append(issue["afterSeconds"])
+                  entry["stages"][stage] = {
+                      "auditSeconds": receipt["auditSeconds"], "settledSeconds": receipt["settledSeconds"],
+                      "wallClockStart": receipt["wallClockStart"], "issues": len(receipt["issues"]), "kinds": kinds,
+                      "targetFlagged": bool(flagged), "targetAtAnotherFrame": len(elsewhere), "unavailableContrast": unavailable,
+                      "contrastFindings": contrast, "auditError": receipt["auditError"], "unchanged": receipt["unchanged"],
+                      "fromInitial": receipt["from"] == initial,
+                      "targetPresentBefore": is_one((origin or {}).get("targetCount")),
+                      "targetPresentAfter": is_one((receipt["after"] or {}).get("targetCount")),
+                  }
+              entry["sweptIdentical"] = None if swept is None else swept == initial
+              entry["initial"] = initial
+              states = [("initial", initial)] + [(tag_of(s), receipts[s].get("after")) for s in ORDER if s in receipts]
+              entry["targetProblems"] = [f"{tag}: {problem}" for tag, value in states if value is not None
+                                         for problem in target_problems(value, label, profile)]
+              return entry
+
+
+          def filtered_part(run, found, profile, fail_line, errors):
+              """Each filtered sequence separately, so one unreadable scenario cannot discard the other's report."""
+              report = {}
+              for test, sid in FILTERED.items():
+                  try:
+                      report[sid] = filtered_scenario(run, found, profile, fail_line, errors, test, sid)
+                  except Exception as error:
+                      errors.append(f"probe {sid}: unreadable receipts ({type(error).__name__}: {error})")
+              return report
+
+
+          def is_one(value):
+              """Exactly the JSON integer 1: not 1.0, and not true, which Python treats as 1."""
+              return type(value) is int and value == 1
+
+
+          def is_number(value):
+              """A finite JSON number; Booleans are not numbers here."""
+              return type(value) in (int, float) and math.isfinite(value)
+
+
+          def target_problems(value, label, profile):
+              """One hittable `label` button with a finite, non-empty frame inside the approved window."""
+              problems = []
+              frame = value.get("targetFrame")
+              if not is_one(value.get("targetCount")):
+                  problems.append(f"{value.get('targetCount')!r} targets")
+              if type(value.get("targetLabel")) is not str or value.get("targetLabel") != label:
+                  problems.append(f"label {value.get('targetLabel')!r}")
+              if value.get("targetHittable") is not True:
+                  problems.append("not hittable")
+              if not (isinstance(frame, list) and len(frame) == 4
+                      and all(is_number(v) for v in frame)
+                      and frame[0] >= 0 and frame[1] >= 0 and frame[2] > 0 and frame[3] > 0
+                      and frame[0] + frame[2] <= profile["points"][0] and frame[1] + frame[3] <= profile["points"][1]):
+                  problems.append(f"frame {frame} is not inside the window")
+              return problems
+
+
+          def association(part, frame):
+              """Whether an .all receipt flags the target at the filtered sequence's frame, does not, or is ambiguous."""
+              if part["targetFrames"] and all(same_frame(f, frame) for f in part["targetFrames"]):
+                  return "flagged"
+              if part["targetFrames"] or part["unavailableContrast"]:
+                  return "ambiguous"
+              return "not flagged"
+
+
+          def outcome(reference, direct, filtered):
+              """Behaviour under audit modes only; never a sampling instant or a label cause."""
+              label = TARGETS[filtered["sid"]]
+              contrast = {s: v for s, v in filtered["stages"].items() if s.startswith("contrast")}
+              if filtered["problems"]:
+                  return "INCONCLUSIVE: " + "; ".join(filtered["problems"])
+              if filtered["targetProblems"]:
+                  return "INCONCLUSIVE: target identity " + "; ".join(filtered["targetProblems"])
+              frame = filtered["initial"]["targetFrame"]
+              for name, part in (("original selector", reference), ("probe path", direct)):
+                  if not part or part["interrupted"] or part["settled"] != "settled":
+                      return f"INCONCLUSIVE: the {name} did not receipt a settled, uninterrupted .all audit"
+              found = association(reference, frame)
+              if found == "ambiguous":
+                  return f"INCONCLUSIVE: the original .all contrast findings are not attributable to {label} at {frame}"
+              if found == "not flagged":
+                  return f"NOT REPRODUCED: the original .all did not flag {label}"
+              found = association(direct, frame)
+              if found != "flagged":
+                  return f"INCONCLUSIVE: the probe path's .all {'is ambiguous for' if found == 'ambiguous' else 'did not flag'} {label}"
+              reproduced = [s for s, v in contrast.items() if v["targetFlagged"]]
+              if reproduced:
+                  return f"CONTRAST-ONLY FLAGS {label}: " + ", ".join(reproduced)
+              unclear = [s for s, v in contrast.items() if v["unavailableContrast"] or v["targetAtAnotherFrame"]]
+              if unclear:
+                  return "INCONCLUSIVE: unattributed contrast findings in " + ", ".join(unclear)
+              return f"ONLY UNDER .all: contrast-only did not flag {label} before or after the Dynamic Type-only audit"
+
+
+          def header_constants(path, errors):
+              text = path.read_text() if path.is_file() else ""
+              found = {k: bool(re.search(pattern, text)) for k, pattern in HEADER.items()}
+              if not all(found.values()):
+                  errors.append(f"SDK audit type header does not define {sorted(k for k, v in found.items() if not v)} as expected")
+              return {"sha256": hashlib.sha256(text.encode()).hexdigest(), "constants": found}
+
+
+          def main():
+              out, root = Path("evidence"), Path("src")
+              errors = []
+              profile = json.loads((out / "profile.json").read_text())
+              udid = (out / "udid.txt").read_text().strip()
+              lines = (root / SOURCE).read_text().split("\n")
+              fail_lines = [n + 1 for n, line in enumerate(lines) if line == PROBE_FAIL]
+              if lines[TEARDOWN[1] - 1] != TEARDOWN[2] or len(fail_lines) != 1:
+                  errors.append("unexpected test sources")
+              report = {"profile": profile, "header": header_constants(out / "XCUIAccessibilityAuditTypes.h", errors)}
+              parts = {}
+              for stem, tests in (("Reference", REFERENCE), ("Probe", {**DIRECT, **FILTERED})):
+                  where = stem.lower()
+                  try:
+                      run = invocation(root, out, stem, [SACRIFICIAL, *tests], errors, where)
+                      found = attachments(out / f"{where}-attachments", udid, errors, where)
+                  except Exception as error:
+                      errors.append(f"{where}: unreadable evidence ({type(error).__name__}: {error})")
+                      continue
+                  report[where] = {"exit": run["exit"], "tests": run["tests"], "interrupted": run["interrupted"]}
+                  steps = ([("reference", lambda: catalog_part(run, found, REFERENCE, profile, errors, where))]
+                           if stem == "Reference" else
+                           [("direct", lambda: catalog_part(run, found, DIRECT, profile, errors, where + " direct")),
+                            ("filtered", lambda: filtered_part(run, found, profile, fail_lines[0] if fail_lines else None, errors))])
+                  for key, step in steps:
+                      try:
+                          parts[key] = step()
+                      except Exception as error:
+                          errors.append(f"{where} {key}: unreadable receipts ({type(error).__name__}: {error})")
+              report["scenarios"] = {}
+              for sid in TARGETS:
+                  filtered = (parts.get("filtered") or {}).get(sid)
+                  entry = {"reference": (parts.get("reference") or {}).get(sid), "direct": (parts.get("direct") or {}).get(sid),
+                           "filtered": filtered}
+                  try:
+                      entry["outcome"] = (outcome(entry["reference"], entry["direct"], {**filtered, "sid": sid}) if filtered
+                                          else "UNVERIFIED: no filtered receipts")
+                  except Exception as error:
+                      errors.append(f"{sid}: unclassifiable ({type(error).__name__}: {error})")
+                      entry["outcome"] = "UNVERIFIED: unclassifiable receipts"
+                  report["scenarios"][sid] = entry
+              if errors:
+                  for entry in report["scenarios"].values():
+                      entry["outcome"] = "UNVERIFIED (evidence errors): " + entry["outcome"]
+              (out / "receipts.json").write_text(json.dumps({"errors": errors, **report}, indent=2, default=str) + "\n")
+              with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a") as summary:
+                  summary.write(f"### {profile['device']} #4160 audit-mode probe\n\n")
+                  for sid, entry in report["scenarios"].items():
+                      summary.write(f"- {sid}: {entry['outcome']}\n")
+                  summary.writelines(f"- ERROR {e}\n" for e in errors)
+              if errors:
+                  raise SystemExit("; ".join(errors))
+              print("Probe receipts verified")
+
+
+          if __name__ == "__main__":
+              main()
+
+      # evidence/ is created exclusively by this job, so a UDID recorded in it after the creation
+      # step ran can only be the simulator this job created. Delete works whether XCTest left it
+      # Booted or already Shutdown; nothing else is shut down, erased or rebooted.
+      - name: Delete only the simulator this job created
+        if: ${{ always() && steps.simulator.outcome != 'skipped' }}
+        timeout-minutes: 3
         run: |
-          attachments=()
-          if [ "$OPERATOR_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/attachments)
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/evidence"
+          if [[ ! -s "$out/udid.txt" ]]; then
+            echo "No simulator was recorded, so none was created; nothing to delete."
+            exit 0
           fi
-          if [ "$ROOT_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/root-attachments)
+          udid="$(cat "$out/udid.txt")"
+          if [[ ! "$udid" =~ ^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$ ]]; then
+            echo "::error::udid.txt does not hold exactly one simulator UDID; deleting nothing."
+            exit 1
           fi
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" "${attachments[@]}" \
-            --metadata-directory build/ui-coverage \
-            --output build/ui-coverage/report.json
-          echo "::warning::This is partial candidate evidence, not full 37-row coverage. Screenshots are temporary artifacts, not visual-regression baselines."
-      - name: Preserve specific native setup blockers
-        if: ${{ failure() && steps.capture.outcome == 'skipped' }}
-        env:
-          BLOCKER: ${{ steps.xcode.outcome == 'failure' && 'Pinned host/Xcode verification failed; inspect host.txt and Xcode step logs.' || steps.simulator.outcome == 'failure' && 'Approved simulator preparation failed; inspect simulator-preparation.log.' || 'Native boot or test-target build failed before capture; inspect build and boot logs.' }}
-        run: |
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" --blocked-reason "$BLOCKER" \
-            --output build/ui-coverage/report.json
-      - name: Retain evidence and blockers
+          xcrun simctl list devices -j > "$out/cleanup-before.json" 2> "$out/cleanup-before.log" || true
+          code=0
+          xcrun simctl delete "$udid" > "$out/cleanup.log" 2>&1 || code=$?
+          echo "$code" > "$out/cleanup.exit"
+          cat "$out/cleanup.log"
+          listed=0
+          xcrun simctl list devices -j > "$out/cleanup-after.json" 2> "$out/cleanup-after.log" || listed=$?
+          cat "$out/cleanup-after.log" >&2
+          if [[ "$listed" != 0 ]]; then
+            echo "::error::Could not list simulators after delete (exit $listed)."
+            exit 1
+          fi
+          if ! jq -e --arg udid "$udid" '[.devices[][] | select(.udid == $udid)] | length == 0' \
+              "$out/cleanup-after.json" > /dev/null; then
+            echo "::error::Simulator $udid still exists after delete (exit $code)."
+            exit 1
+          fi
+          if [[ "$code" != 0 ]]; then
+            echo "::error::simctl delete exited $code although $udid is gone."
+            exit 1
+          fi
+          echo "Deleted $udid and confirmed it is no longer listed."
+
+      - name: Preserve original results, provenance and partial failures
         if: always()
+        timeout-minutes: 6
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: ios-ui-coverage-${{ matrix.family }}
-          path: mobile/build/ui-coverage
-          retention-days: 3
+          name: probe-4160-audit-modes-${{ github.run_id }}-${{ matrix.family }}
+          path: evidence
+          include-hidden-files: true
+          retention-days: 7
           if-no-files-found: error
