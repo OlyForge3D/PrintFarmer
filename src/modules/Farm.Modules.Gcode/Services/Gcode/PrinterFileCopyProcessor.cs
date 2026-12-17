@@ -3,7 +3,6 @@ using System.Diagnostics.CodeAnalysis;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
-using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.FolderManagement;
 using Farm.Infrastructure.Services.Gcode.PrinterFiles;
 using Farm.Infrastructure.Services.Printers;
@@ -27,7 +26,6 @@ public sealed class PrinterFileCopyProcessor(
     IBackendClientFactory backends,
     IPrinterFileLibraryIngest ingest,
     IStoragePathService storage,
-    IStoredFileOperationsService files,
     IPrintersRepository printers,
     PrinterFileCopyService commands,
     IServiceScopeFactory scopes,
@@ -374,7 +372,7 @@ public sealed class PrinterFileCopyProcessor(
             throw new PrinterFileCommandException("local_asset_access_denied", 403);
         }
 
-        if (existing is not null && !File.Exists(files.GetFullFilePath(existing)))
+        if (existing is not null && !File.Exists(StoredGcodePath.Resolve(storage, existing)))
         {
             throw new PrinterFileCommandException("dedup_asset_missing");
         }
@@ -455,8 +453,8 @@ public sealed class PrinterFileCopyProcessor(
             throw new PrinterFileCommandException("local_asset_access_denied", 403);
         }
 
-        string path = files.GetFullFilePath(existing);
-        if (!File.Exists(path))
+        string? path = StoredGcodePath.Resolve(storage, existing);
+        if (path is null || !File.Exists(path))
         {
             throw new PrinterFileCommandException("dedup_asset_missing");
         }

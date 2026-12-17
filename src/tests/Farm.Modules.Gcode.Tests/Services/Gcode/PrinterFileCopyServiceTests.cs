@@ -4,7 +4,6 @@ using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
-using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.FolderManagement;
 using Farm.Infrastructure.Services.Gcode.PrinterFiles;
 using Farm.Infrastructure.Services.Printers;
@@ -140,16 +139,20 @@ public sealed class PrinterFileCopyServiceTests
         Assert.Equal(0, test.Backend.Copies);
     }
 
-    [Fact]
-    public async Task Dedup_ChargesZeroAndPreservesWinnerMetadataAndPromotionLineageAsync()
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/captured/parts")]
+    public async Task Dedup_ChargesZeroAndPreservesWinnerMetadataAndPromotionLineageAsync(string directory)
     {
         await using Fixture test = await Fixture.CreateAsync();
-        await test.CreateCommandAsync("first");
+        PrinterFileCopyOperation first = await test.CreateCommandAsync("first", directory: directory);
         await test.ProcessAsync();
         Guid assetId;
         await using (AsyncServiceScope scope = test.Services.CreateAsyncScope())
         {
             AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            PrinterFileOperation copied = await db.PrinterFileOperations.SingleAsync(x => x.Id == first.Id);
+            Assert.Equal(PrinterFileOperationState.LocalReady, copied.State);
             GcodeFile winner = await db.GcodeFiles.SingleAsync();
             assetId = winner.Id;
             winner.Name = "Existing name";
@@ -165,6 +168,7 @@ public sealed class PrinterFileCopyServiceTests
         AppDbContext current = verify.ServiceProvider.GetRequiredService<AppDbContext>();
         GcodeFile existing = await current.GcodeFiles.SingleAsync();
         PrinterFileOperation saved = await current.PrinterFileOperations.SingleAsync(x => x.Id == second.Id);
+        Assert.Equal(PrinterFileOperationState.LocalReady, saved.State);
         Assert.Equal(assetId, saved.GcodeFileId);
         Assert.Equal(0, saved.ReservedBytes);
         Assert.Equal("Existing name", existing.Name);
@@ -172,7 +176,9 @@ public sealed class PrinterFileCopyServiceTests
         Assert.NotNull(existing.SourceArtifactId);
         Assert.True(existing.IsImmutable);
         Assert.Equal(2, await current.PrinterFileOrigins.CountAsync());
-        Assert.Single(Directory.EnumerateFiles(test.Root, "*.gcode"));
+        string physicalPath = Assert.Single(Directory.EnumerateFiles(test.Root, "*.gcode", SearchOption.AllDirectories));
+        Assert.Equal(Path.GetFullPath(test.FullPath(existing)), Path.GetFullPath(physicalPath));
+        Assert.Equal(test.Content, await File.ReadAllBytesAsync(physicalPath));
     }
 
     [Theory]
@@ -227,7 +233,8 @@ public sealed class PrinterFileCopyServiceTests
         Guid groupId = await test.RestrictAssetAsync(first.Id);
         test.Access.LocalAssetGrants[first.Id] = null;
         test.Access.LocalChecks.Clear();
-        int pathReads = test.LocalPathResolutions;
+        string winnerPath = Assert.Single(Directory.EnumerateFiles(test.Root, "*.gcode"));
+        File.Delete(winnerPath);
 
         PrinterFileCopyOperation second = await test.CreateCommandAsync("restricted", action);
         await test.ProcessAsync();
@@ -239,12 +246,11 @@ public sealed class PrinterFileCopyServiceTests
         Assert.Null(blocked.GcodeFileId);
         Assert.Null(blocked.ContentSha256);
         Assert.Equal(0, blocked.ReservedBytes);
-        Assert.Equal(pathReads, test.LocalPathResolutions);
         Assert.Single(await db.PrinterFileOrigins.ToArrayAsync());
         GcodeFile winner = await db.GcodeFiles.SingleAsync();
         Assert.Equal(groupId, winner.PrinterGroupId);
         Assert.Equal(first.Id, winner.Id);
-        Assert.Single(Directory.EnumerateFiles(test.Root, "*.gcode"));
+        Assert.Empty(Directory.EnumerateFiles(test.Root, "*.gcode"));
         Assert.Contains(test.Access.LocalChecks,
             check => check.AssetId == first.Id && check.MinimumAccess == minimumAccess);
     }
@@ -630,7 +636,6 @@ public sealed class PrinterFileCopyServiceTests
         public Access Access { get; private set; } = null!;
         public Lease Lease { get; private set; } = null!;
         public GcodeUploadSettings UploadPolicy { get; } = new() { DailyUploadLimitBytes = 500_000_000 };
-        public int LocalPathResolutions { get; private set; }
 
         public static async Task<Fixture> CreateAsync(bool unknownSize = false, IInterceptor? interceptor = null)
         {
@@ -669,10 +674,9 @@ public sealed class PrinterFileCopyServiceTests
             var folders = new Mock<IFolderManagementService>();
             folders.Setup(x => x.GetOrCreateFolderAsync("/", "gcode", It.IsAny<CancellationToken>()))
                 .ReturnsAsync(folder);
-            var files = new Mock<IStoredFileOperationsService>();
-            files.Setup(x => x.GetFullFilePath(It.IsAny<StoredFile>()))
-                .Callback<StoredFile>(_ => test.LocalPathResolutions++)
-                .Returns<StoredFile>(test.FullPath);
+            FolderNode nestedFolder = new() { Id = Guid.NewGuid(), Path = "/captured/parts", FolderType = "gcode" };
+            folders.Setup(x => x.GetOrCreateFolderAsync(nestedFolder.Path, "gcode", It.IsAny<CancellationToken>()))
+                .ReturnsAsync(nestedFolder);
             var ingest = new Mock<IPrinterFileLibraryIngest>();
             ingest.Setup(x => x.PrepareAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(),
                     It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
@@ -703,7 +707,6 @@ public sealed class PrinterFileCopyServiceTests
             services.AddSingleton(leases.Object);
             services.AddSingleton(printers.Object);
             services.AddSingleton(folders.Object);
-            services.AddSingleton(files.Object);
             services.AddSingleton(ingest.Object);
             services.AddOptions<BackendTimeoutSettings>();
             services.AddScoped<PrinterFileCopyService>();
@@ -713,7 +716,7 @@ public sealed class PrinterFileCopyServiceTests
             await using AsyncServiceScope scope = test.Services.CreateAsyncScope();
             AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             await db.Database.EnsureCreatedAsync();
-            db.AddRange(printer, folder);
+            db.AddRange(printer, folder, nestedFolder);
             db.PrinterFileLocations.Add(new()
             {
                 Id = test.LocationId,
@@ -736,11 +739,12 @@ public sealed class PrinterFileCopyServiceTests
             return test;
         }
 
-        public async Task<PrinterFileCopyOperation> CreateCommandAsync(string key, PrinterFileAction action = PrinterFileAction.Copy)
+        public async Task<PrinterFileCopyOperation> CreateCommandAsync(
+            string key, PrinterFileAction action = PrinterFileAction.Copy, string directory = "/")
         {
             await using AsyncServiceScope scope = Services.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<IPrinterFileCopyService>()
-                .CreateAsync(Actor, key, new(LocationId, 1, "/", action,
+                .CreateAsync(Actor, key, new(LocationId, 1, directory, action,
                     action == PrinterFileAction.Queue ? Guid.NewGuid() : null));
         }
 
