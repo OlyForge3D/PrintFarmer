@@ -1,10 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-
-namespace Farm.Infrastructure.Services.Queue;
+﻿namespace Farm.Infrastructure.Services.Queue;
 
 /// <summary>
 /// Service for managing print job queues and job operations.
@@ -50,6 +44,14 @@ public interface IJobQueueService
 
     /// <summary>Gets a print job by ID.</summary>
     Task<JobQueuePrintJobDto?> GetJobAsync(Guid id, CancellationToken ct);
+
+    /// <summary>
+    /// Gets the standard job this caller created with <paramref name="requestId"/> (the
+    /// <c>Idempotency-Key</c> sent on create), or <see langword="null"/>. Read-only: never
+    /// creates, replays, or dispatches anything.
+    /// </summary>
+    Task<JobQueuePrintJobDto?> GetJobByRequestIdAsync(Guid userId, string requestId, CancellationToken ct) =>
+        Task.FromResult<JobQueuePrintJobDto?>(null);
 
     /// <summary>Removes a job from the queue.</summary>
     /// <param name="id">Job identifier.</param>

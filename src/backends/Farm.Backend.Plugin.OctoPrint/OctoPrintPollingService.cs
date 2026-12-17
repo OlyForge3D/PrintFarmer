@@ -802,6 +802,8 @@ public sealed class OctoPrintPollingService(
                             Y: statusData.Y,
                             Z: statusData.Z,
                             HotendTemp: statusData.HotendTemp,
+                            HotendObservedAtUtc: PrinterSensorNormalizer.MeasurementTime(statusData.Sensors, "tool0", statusData.HotendTemp),
+                            BedObservedAtUtc: PrinterSensorNormalizer.MeasurementTime(statusData.Sensors, "bed", statusData.BedTemp),
                             BedTemp: statusData.BedTemp,
                             HotendTarget: statusData.HotendTarget,
                             BedTarget: statusData.BedTarget,
@@ -830,6 +832,8 @@ public sealed class OctoPrintPollingService(
                             Y: statusData.Y,
                             Z: statusData.Z,
                             HotendTemp: statusData.HotendTemp,
+                            HotendObservedAtUtc: cacheUpdate.HotendObservedAtUtc,
+                            BedObservedAtUtc: cacheUpdate.BedObservedAtUtc,
                             BedTemp: statusData.BedTemp,
                             HotendTarget: statusData.HotendTarget,
                             BedTarget: statusData.BedTarget,
@@ -963,7 +967,7 @@ public sealed class OctoPrintPollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IPrintersRepository repo = scope.ServiceProvider.GetRequiredService<IPrintersRepository>();
-        return await repo.GetByBackendAsync(PrinterBackend.OctoPrint, ct);
+        return await repo.GetByBackendWithToolheadsAsync(PrinterBackend.OctoPrint, ct);
     }
 
     /// <summary>
@@ -973,7 +977,7 @@ public sealed class OctoPrintPollingService(
     {
         using IServiceScope scope = _scopeFactory.CreateScope();
         IPrintersRepository repo = scope.ServiceProvider.GetRequiredService<IPrintersRepository>();
-        return await repo.FindByIdAsync(printerId, ct);
+        return await repo.FindByIdWithToolheadsReadOnlyAsync(printerId, ct);
     }
 
     /// <summary>

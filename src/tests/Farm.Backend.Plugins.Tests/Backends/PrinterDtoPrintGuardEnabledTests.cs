@@ -18,7 +18,6 @@ using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 
@@ -162,9 +161,9 @@ public sealed class PrinterDtoPrintGuardEnabledTests
     private static OctoPrintStatusClient CreateOctoPrintStatusClient(Printer printer, bool online)
     {
         var client = new Mock<IOctoPrintClient>();
-        client.Setup(value => value.GetPrinterStateAsync(printer.BackendUrl, printer.Credential))
+        client.Setup(value => value.GetPrinterStateAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OctoPrintPrinterState { Operational = online, State = online ? "Operational" : "Offline" });
-        client.Setup(value => value.GetJobStatusAsync(printer.BackendUrl, printer.Credential))
+        client.Setup(value => value.GetJobStatusAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OctoPrintJobStatus());
         return new OctoPrintStatusClient(
             client.Object,

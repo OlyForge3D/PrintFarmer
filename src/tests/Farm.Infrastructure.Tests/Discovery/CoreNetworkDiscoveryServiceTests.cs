@@ -1,12 +1,5 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Discovery;
+﻿using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
-using FluentAssertions;
 
 namespace Farm.Infrastructure.Tests.Discovery;
 

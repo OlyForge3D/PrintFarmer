@@ -215,7 +215,8 @@ Git/vendor/scanner failure and output-write failure exit nonzero. A report is
 replaced only after a complete successful scan; a previous report left behind
 after failure is **stale**, not the result of that failed run.
 
-This report is Layer 2; the separate count ratchet below is Layer 4.
+This report is Layer 2; the separate count ratchet below is Layer 4, which is
+currently dormant and not enforced (see its dormant notice).
 Changed-file CI remains unchanged. There is no remediation,
 human-approved visual/a11y baseline or weekly automation here.
 Missing source roots/files, unexpected exclusions or a detector missing a
@@ -227,6 +228,11 @@ report is reversible; shipping inaccessible or misleading operational UI can
 have downstream effects that replacing JSON does not undo.
 
 ### Total-count non-regression ceiling (Layer 4)
+
+> **Not enforced while dormant.** The ratchet workflow currently never runs on
+> PRs (see the dormant notice below and issue #4046), so no PR is checked
+> against this ceiling. The policy below describes how a run behaves once a
+> working trigger is restored.
 
 [`ui-count-ceiling.json`](../.impeccable/ui-count-ceiling.json) pins the
 observational snapshot above by SHA-256 and explicitly allows **51 supported,
@@ -287,9 +293,20 @@ The changed-file non-HTML detector uses these same authorized bug fixes;
 its static-HTML engine and other gate behavior remain unchanged.
 
 The new [`ui-count-ratchet.yml`](../.github/workflows/ui-count-ratchet.yml)
-follows the repository's trusted-default-branch execution pattern:
+follows the repository's trusted-default-branch execution pattern.
 
-- `pull_request_target` loads trusted workflow logic; the checkout explicitly
+> **Dormant (issue #4039; restoration tracked in #4046).** Every
+> `pull_request_target` run of this workflow
+> ended in `startup_failure`, so that trigger was removed. Nothing starts the
+> workflow automatically and `ui/full-source-count` is not posted on PRs. It is
+> not a required status, so merges are unaffected. The only remaining trigger is
+> a manual `workflow_dispatch`, which the job-level
+> `if: github.event.pull_request != null` guard skips. The design below
+> describes how a PR-payload run behaves if a working trigger is restored
+> through its own security review.
+
+- The workflow was designed for `pull_request_target`, which loads trusted
+  workflow logic; the checkout explicitly
   selects the default branch, never the PR head, with no persisted credentials.
 - The workflow fetches `refs/pull/<number>/head` as Git objects and verifies the
   fetched SHA matches the event head. It never checks out, imports or installs
@@ -328,16 +345,20 @@ the total is within the ceiling; an increase exits `1` **with full evidence**.
 Missing/incompatible policy or baseline, incorrect counts/hashes, unavailable
 source objects, broken scanning, lost platform capability and invalid
 provenance fail explicitly, without manufacturing a passing report.
-`ui/full-source-count` is posted on the PR head, with pending/failure states
+`ui/full-source-count` is posted on the PR head when a PR-payload run occurs
+(none do while the workflow is dormant), with pending/failure states
 and a 14-day artifact for completed scans. Infrastructure/provenance errors
 fail even though they are not increases in observed debt.
 
-This becomes operational only after the workflow, tooling, baseline and
-allowance land together on the trusted default branch. It cannot securely
-judge its own first deployment from PR-head tooling. Repository administrators
-must select `ui/full-source-count` as a required status if they want it to be a
-merge requirement; this implementation does not modify repository rulesets.
-The existing changed-file design checks are neither removed nor relaxed.
+The workflow, tooling, baseline and allowance have landed on the trusted
+default branch, but the ratchet is **not operational while dormant**: no
+trigger starts it on PRs. It cannot securely judge its own first deployment
+from PR-head tooling. **Do not make `ui/full-source-count` a required status
+while the workflow is dormant**: the status is never posted, so requiring it
+would block every PR. Only after a working trigger is restored through its own
+security review (#4046) may repository administrators choose to require it;
+this implementation does not modify repository rulesets. The existing
+changed-file design checks are neither removed nor relaxed.
 
 ### Deliberately refreshing or lowering the ceiling
 
@@ -411,7 +432,7 @@ may not be. These checks reduce omissions, not guarantee good design.
 
 ## iOS toolchain
 
-All iOS build, test, and release jobs use GitHub's explicit `macos-26` arm64
+The simulator and visual-evidence jobs use GitHub's explicit `macos-26` arm64
 runner label and select `/Applications/Xcode_26.6.app`, failing if it is missing
 or does not report Xcode 26.6 build 17F113. This is the owner-directed containment
 rollback of #3285/#3286, not a universal fix for XCUI failures. GitHub's
@@ -429,7 +450,8 @@ simulator discovery in its default mode on macOS 27+, but directly invoking
 `run-tests.py` with a UDID bypasses that preflight. A separate
 [local-only Xcode 27.2 workflow](../mobile/README.md#local-exploration-on-macos-27)
 is available for development; it is not qualified as a replacement for pinned
-CI, release, or snapshot-acceptance evidence.
+simulator CI or snapshot-acceptance evidence. Device distribution archives use
+the separate qualified toolchain below; this does not approve simulator drift.
 
 The simulator jobs use the shared resolver's approved iOS 26.5 (23F77) runtime.
 CI downloads iOS 26.5 with `xcodebuild` when build 23F77 is absent and creates the preferred
@@ -444,17 +466,42 @@ decision.
 
 ### Release eligibility
 
-Checked on 2026-10-09, Apple's
-[supported Xcode upload table](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/#supported-xcode-versions)
-allows iOS builds made with Xcode 26 or later for customer distribution and
-TestFlight. Apple's
-[submission requirements](https://developer.apple.com/app-store/submitting/)
-announce the iOS/iPadOS 27 SDK minimum for App Store Connect uploads starting
-April 2027. Xcode 26.6's iOS 26.5 SDK is not excluded by that future requirement
-today; App Store Connect uploads include TestFlight. Requalify the release
-toolchain before that announced deadline. Apple's month-only announcement does
-not establish a precise effective day; do not infer one. This rollback adds no
-new release policy or submission automation.
+Apple's ITMS-90725 notice after TestFlight build 466 announces an iOS/iPadOS
+SDK 27 minimum for uploads starting April 2027, including TestFlight. The
+month-only notice does not establish a precise effective day.
+
+`testflight-beta.yml`, the PR device archive in `ios-pr-ci.yml`, and the
+secret-free `canonical-ios-build` job in `ci.yml`
+select `/Applications/Xcode_27.2.app` on the hosted `xcode-27` arm64 image.
+They require exactly Xcode 27.2 build 27B52, without fallback, and reject a
+missing, malformed or pre-27 selected `iphoneos` SDK. The archive guard checks
+the actual `PrintFarmer.app`, required bundled `PrintFarmerScanWidgets.appex`
+and any additional bundled extensions: `DTSDKName`/`DTPlatformName` must name
+a device SDK >=27, and every binary architecture's `LC_BUILD_VERSION` must
+report platform IOS with SDK >=27. Missing bundles, plists, executables or
+build metadata fail closed before export/upload. iOS 17.0 deployment targets
+and `SDKROOT=iphoneos` remain unchanged; building with SDK 27 does not require
+users to run iOS 27.
+
+For nonpublishing qualification of a pushed branch, run
+`gh workflow run ios-pr-ci.yml --ref <branch>`.
+This manual dispatch runs only selection and the unsigned Release device archive,
+under distinct qualification-only job names; simulator jobs are skipped under
+noncanonical names. It does not replace
+the full canonical release matrix or PR checks. The ordinary `ci.yml` release
+qualification still runs the same guarded archive alongside the other gates.
+The `ios-distribution-qualification` artifact retains source SHA, host/Xcode/
+selected SDK, archive log, bundle plists and binary SDK verification output.
+In canonical CI, the verifier and its tests come from the immutable workflow
+revision (also recorded), not the selected application revision, so eligible
+historical release sources that predate the guard remain qualifiable. Manual
+PR-workflow qualification uses the guard and application from the same checkout;
+its recorded source SHA identifies both. Manual archive concurrency is
+isolated from PR CI; qualifying a branch does not cancel its PR matrix. Main CI
+selection, tooling/design enforcement and protected check names are unchanged.
+It uses no signing secrets, creates no release tags, exports no IPA and never
+uploads to Apple. Signed packaging and App Store acceptance remain separate
+release evidence; distribution triggers, signing and versioning are unchanged.
 
 The rollback retains current snapshot PNGs and strict comparisons. Six iPad
 Controls references were changed by #3286; validation under the selected

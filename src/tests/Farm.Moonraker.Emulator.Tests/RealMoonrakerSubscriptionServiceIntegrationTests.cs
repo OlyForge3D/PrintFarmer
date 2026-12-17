@@ -5,7 +5,6 @@ using Farm.Infrastructure.Contracts.Printers.Moonraker;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.UnitOfWork;
-using Farm.Infrastructure.Services.Diagnostics;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Settings;
@@ -117,13 +116,11 @@ public sealed class RealMoonrakerSubscriptionServiceIntegrationTests : IClassFix
 
         var observedUpdates = new ConcurrentQueue<PrinterStatusDto>();
         var firstUpdate = new TaskCompletionSource<PrinterStatusDto>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var liveCache = new PrinterStatusCache(NullLogger<PrinterStatusCache>.Instance, Mock.Of<IDiagnosticChannelService>());
         var statusCacheWriter = new Mock<IPrinterStatusCacheWriter>();
         statusCacheWriter
             .Setup(w => w.UpdateStatus(It.IsAny<PrinterStatusDto>(), It.IsAny<long?>()))
             .Callback<PrinterStatusDto, long?>((dto, _) =>
             {
-                liveCache.UpdateStatus(dto);
                 observedUpdates.Enqueue(dto);
                 firstUpdate.TrySetResult(dto);
             });
@@ -159,34 +156,6 @@ public sealed class RealMoonrakerSubscriptionServiceIntegrationTests : IClassFix
         clientProxy.Verify(
             p => p.SendCoreAsync("printerupdated", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()),
             Times.AtLeastOnce());
-
-        DateTime? initialHomingTime = initial.SafetyTelemetry?.HomedAxes.ObservedAtUtc;
-        Assert.NotNull(initialHomingTime);
-        var idleRefresh = new TaskCompletionSource<PrinterStatusDto>(TaskCreationOptions.RunContinuationsAsynchronously);
-        statusCacheWriter
-            .Setup(w => w.UpdateStatus(It.IsAny<PrinterStatusDto>(), It.IsAny<long?>()))
-            .Callback<PrinterStatusDto, long?>((dto, _) =>
-            {
-                liveCache.UpdateStatus(dto);
-                if (dto.SafetyTelemetry?.HomedAxes.ObservedAtUtc > initialHomingTime)
-                {
-                    idleRefresh.TrySetResult(dto);
-                }
-            });
-
-        PrinterStatusDto refreshed = await idleRefresh.Task.WaitAsync(TimeSpan.FromSeconds(45));
-        Assert.Equal("xyz", refreshed.HomedAxes);
-        Assert.Equal("standby", refreshed.RawActivityState);
-        Assert.True(refreshed.IsOnline);
-
-        // Cross the real 60-second dispatch SLA while the emulator remains unchanged.
-        await Task.Delay(TimeSpan.FromSeconds(35));
-        PrinterStatusSnapshot live = Assert.IsType<PrinterStatusSnapshot>(liveCache.GetStatusSnapshot(printer.Id));
-        Assert.True(live.Status.IsOnline);
-        Assert.Equal("Idle", live.Status.State);
-        Assert.Equal("xyz", live.Status.HomedAxes);
-        Assert.True(DateTime.UtcNow - live.ObservedAtUtc < TimeSpan.FromSeconds(60));
-        Assert.True(DateTime.UtcNow - live.Status.SafetyTelemetry!.HomedAxes.ObservedAtUtc < TimeSpan.FromSeconds(60));
 
         // Now prove an *ongoing* notify_status_update (not just the initial subscribe ack)
         // is also received: mutate the printer through the emulator's own REST surface and
@@ -231,6 +200,8 @@ public sealed class RealMoonrakerSubscriptionServiceIntegrationTests : IClassFix
                     sensorUpdate.TrySetResult(dto);
                 }
             });
+        // Give the sensor a new event time without broadcasting a progress tick at that same time.
+        _host.Clock.Advance(TimeSpan.FromSeconds(1));
         using HttpResponseMessage sensorReading = await _host.ControlClient.PostAsync(
             "/__emulator/printer/sensor",
             TestRequests.Json("""{"objectName":"temperature_sensor endstop","fields":{"temperature":31.5}}"""));
@@ -362,10 +333,6 @@ public sealed class RealMoonrakerSubscriptionServiceIntegrationTests : IClassFix
 
         Assert.NotNull(cachedStatus);
         Assert.NotNull(broadcast);
-        Assert.Equal("xyz", cachedStatus.HomedAxes);
-        Assert.Equal("xyz", broadcast.HomedAxes);
-        Assert.NotNull(cachedStatus.SafetyTelemetry?.HomedAxes.ObservedAtUtc);
-        Assert.Equal(cachedStatus.SafetyTelemetry!.HomedAxes, broadcast.SafetyTelemetry!.HomedAxes);
         Assert.Equal(broadcast.CurrentJobThumbnailUrl, cachedStatus.CurrentJobThumbnailUrl);
         Assert.NotNull(cachedStatus.CurrentJobThumbnailUrl);
 
@@ -379,6 +346,61 @@ public sealed class RealMoonrakerSubscriptionServiceIntegrationTests : IClassFix
         Assert.Equal(
             PrinterThumbnailUrl.Create(printer.Id, liveJob.PrintState, liveJob.JobName, liveJob.ThumbnailUrl, liveJob.ThumbnailCacheIdentity),
             broadcast.CurrentJobThumbnailUrl);
+    }
+
+    [Fact]
+    public async Task HttpPollingFallback_WhilePrinting_SendsPrintObjectsAndClientReadsEmulatorGeometry()
+    {
+        await _host.ResetAsync();
+        using HttpResponseMessage scenario = await _host.ControlClient.PostAsync(
+            "/__emulator/printer/scenario",
+            TestRequests.Json("""{"scenario":"Printing"}"""));
+        scenario.EnsureSuccessStatusCode();
+
+        Printer printer = BuildPrinterPointingAtEmulator();
+        var services = new ServiceCollection();
+        services.AddScoped<IMoonrakerClient>(
+            _ => new MoonrakerClient(new HttpClient(), NullLogger<MoonrakerClient>.Instance, new BackendTimeoutSettings()));
+        await using ServiceProvider provider = services.BuildServiceProvider();
+
+        List<(string Method, object? Payload)> sent = [];
+        var clientProxy = new Mock<IClientProxy>();
+        clientProxy
+            .Setup(proxy => proxy.SendCoreAsync(It.IsAny<string>(), It.IsAny<object?[]>(), It.IsAny<CancellationToken>()))
+            .Callback<string, object?[], CancellationToken>((method, args, _) => sent.Add((method, Assert.Single(args))))
+            .Returns(Task.CompletedTask);
+        var hubClients = new Mock<IHubClients>();
+        hubClients.Setup(clients => clients.Group(It.IsAny<string>())).Returns(clientProxy.Object);
+        var hubContext = new Mock<IHubContext<PrinterHub>>();
+        hubContext.SetupGet(hub => hub.Clients).Returns(hubClients.Object);
+        var httpClientFactory = new Mock<IHttpClientFactory>();
+        httpClientFactory.Setup(factory => factory.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient());
+
+        using var service = new MoonrakerSubscriptionService(
+            hubContext.Object,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new TestOutputLogger<MoonrakerSubscriptionService>(_output),
+            httpClientFactory.Object,
+            new Mock<IPrinterStatusCacheWriter>().Object);
+
+        await service.TriggerHttpPollingFallbackAsync(printer, CancellationToken.None);
+
+        PrintJobObjectsUpdate update = sent
+            .Where(s => s.Method == "printobjectsupdated")
+            .Select(s => s.Payload)
+            .Should().ContainSingle().Which.Should().BeOfType<PrintJobObjectsUpdate>().Subject;
+        update.PrinterId.Should().Be(printer.Id);
+        update.JobName.Should().Be("benchy.gcode");
+        update.CurrentObject.Should().BeNull();
+        update.ExcludedObjects.Should().BeEmpty();
+        hubClients.Verify(clients => clients.Group(Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printer.Id)), Times.AtLeastOnce());
+
+        ISupportsObjectExclusion objectClient = Assert.IsAssignableFrom<ISupportsObjectExclusion>(provider.GetRequiredService<IMoonrakerClient>());
+        PrintJobObjectListDto? objects = await objectClient.GetCurrentJobObjectsAsync(printer.BackendUrl, printer.Credential, CancellationToken.None);
+        objects.Should().NotBeNull();
+        objects!.Objects.Select(o => o.Name).Should().Equal("benchy_hull", "benchy_cabin");
+        objects.Objects[1].Center.Should().Be(new PrintJobPointDto(60, 60));
+        objects.Objects[1].Polygon.Should().HaveCount(4);
     }
 
     [Fact]

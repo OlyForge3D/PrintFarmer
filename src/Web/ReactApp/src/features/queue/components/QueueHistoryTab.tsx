@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert } from "@/common/components/ui/Alert";
 import { Pagination } from "@/common/components/ui/toolbar";
 import HistoryFiltersBar from "./HistoryFiltersBar";
@@ -9,6 +9,7 @@ import { historySortModes, type HistorySortColumn, type HistorySortMode } from "
 import { nextTableSort, type SortState } from "@/common/hooks/useTableSort";
 import { ConfirmationModal } from "@/common/components/modals/ConfirmationModal";
 import { apiClient } from "@/services/api";
+import type { HistoryRerunIdentity } from "@/types/api";
 import type { HistoryJob } from "@/types/queue";
 import type { HarvestJobResponse } from "@/types/parts-inventory";
 import type { QueueHistoryTabProps } from "@/types/components";
@@ -36,11 +37,14 @@ export interface HistoryStats {
  * - Rerun completed jobs
  */
 export default function QueueHistoryTab({
+  beginRerunReview,
+  isRerunInFlight,
   onRerun,
   onViewDetails,
   dateFrom,
   dateTo,
-}: QueueHistoryTabProps) {
+  dateControls,
+}: QueueHistoryTabProps & { dateControls?: ReactNode }) {
   // State
   const [jobs, setJobs] = useState<HistoryJob[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -87,14 +91,22 @@ export default function QueueHistoryTab({
     setCurrentPage(0);
   };
   
-  // Modal
-  const [rerunJobId, setRerunJobId] = useState<string | null>(null);
+  // A refresh behind the dialog must not substitute a different file or printer.
+  const [rerunTarget, setRerunTarget] = useState<{
+    id: string;
+    reviewed: HistoryRerunIdentity | null;
+    reviewMark?: number;
+  } | null>(null);
+  const rerunsInFlight = useRef(new Set<string>());
+  const selectRerunTarget = (id: string, reviewed: HistoryRerunIdentity | null) =>
+    setRerunTarget({ id, reviewed, reviewMark: beginRerunReview?.() });
   
   // View mode (cards or table) - persisted to localStorage
   const STORAGE_KEY_VIEW_MODE = 'printfarmer-queue-history-viewmode';
   const [viewMode, setViewModeState] = useState<"cards" | "table">(() => {
     const saved = localStorage.getItem(STORAGE_KEY_VIEW_MODE);
-    return saved === 'cards' || saved === 'table' ? saved : 'table';
+    return saved === 'cards' || saved === 'table' ? saved
+      : window.matchMedia("(max-width: 639px)").matches ? 'cards' : 'table';
   });
   
   const setViewMode = useCallback((mode: "cards" | "table") => {
@@ -123,6 +135,7 @@ export default function QueueHistoryTab({
       // Convert API response to HistoryJob format
       interface HistoryEntryResponse {
         id: string;
+        rerunIdentity?: HistoryRerunIdentity | null;
         jobName: string;
         printerName?: string;
         status?: string;
@@ -145,6 +158,7 @@ export default function QueueHistoryTab({
       const entries = (response?.entries || []) as HistoryEntryResponse[];
       const historyJobs: HistoryJob[] = entries.map((job) => ({
         id: job.id,
+        rerunIdentity: job.rerunIdentity ?? null,
         name: job.jobName,
         printerName: job.printerName || "Unknown",
         status: (job.status?.toLowerCase() || "completed") as "completed" | "failed" | "cancelled",
@@ -266,24 +280,36 @@ export default function QueueHistoryTab({
    * Handle rerun confirmation
    */
   const handleRerunConfirm = async () => {
-    if (!rerunJobId) return;
-    
+    // Suppress only a repeat confirmation for a job whose rerun is already in
+    // flight, including one submitted before History remounted; a different
+    // job submits on its own first confirmation.
+    if (
+      !rerunTarget ||
+      rerunsInFlight.current.has(rerunTarget.id) ||
+      isRerunInFlight?.(rerunTarget.id)
+    ) return;
+    const submitted = rerunTarget;
+    rerunsInFlight.current.add(submitted.id);
+
     try {
       if (onRerun) {
-        await onRerun(rerunJobId);
+        await onRerun(submitted.id, submitted.reviewed, submitted.reviewMark);
       }
-      setRerunJobId(null);
+      // Close only the selection that was submitted, never a dialog opened since.
+      setRerunTarget((current) => (current === submitted ? null : current));
       // Reload history after rerun
       await loadHistory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to rerun job");
+    } finally {
+      rerunsInFlight.current.delete(submitted.id);
     }
   };
 
   const totalPages = Math.ceil(totalCount / pageSize);
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0">
       {/* Error Alert */}
       {error && (
         <Alert type="error">
@@ -301,6 +327,7 @@ export default function QueueHistoryTab({
         isLoading={loading}
         viewMode={viewMode}
         onViewModeChange={setViewMode}
+        dateControls={dateControls}
       />
 
       {/* Statistics Panel */}
@@ -330,7 +357,10 @@ export default function QueueHistoryTab({
           {viewMode === "table" ? (
             <HistoryJobTable
               jobs={filteredJobs}
-              onRerun={(jobId) => setRerunJobId(jobId)}
+              onRerun={(jobId) => selectRerunTarget(
+                jobId,
+                filteredJobs.find((job) => job.id === jobId)?.rerunIdentity ?? null
+              )}
               onViewDetails={onViewDetails}
               onHarvested={handleHarvested}
               onCloseAfterSuccess={loadHistory}
@@ -338,12 +368,12 @@ export default function QueueHistoryTab({
               onSort={handleSort}
             />
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 p-3">
               {filteredJobs.map((job) => (
                 <HistoryJobCard
                   key={job.id}
                   job={job}
-                  onRerun={() => setRerunJobId(job.id)}
+                  onRerun={() => selectRerunTarget(job.id, job.rerunIdentity ?? null)}
                   onViewDetails={onViewDetails}
                   onHarvested={handleHarvested}
                   onCloseAfterSuccess={loadHistory}
@@ -365,14 +395,14 @@ export default function QueueHistoryTab({
 
       {/* Rerun Confirmation Modal */}
       <ConfirmationModal
-        isOpen={rerunJobId !== null}
+        isOpen={rerunTarget !== null}
         title="Rerun Print Job"
         message="Are you sure you want to rerun this completed job? It will be added to the print queue."
         confirmButtonText="Rerun Job"
         cancelButtonText="Cancel"
         isDangerous={false}
         onConfirm={handleRerunConfirm}
-        onCancel={() => setRerunJobId(null)}
+        onCancel={() => setRerunTarget(null)}
       />
     </div>
   );

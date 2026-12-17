@@ -1,15 +1,18 @@
-import React, { use, Suspense, useState, useMemo, useEffect } from 'react';
+import React, { use, Suspense, useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { Button, Checkbox, Select, Spinner } from '@/common/components/ui';
 import { Modal } from '@/common/components/modals/Modal';
-import { apiClient } from '@/services/api';
+import { apiClient, type QueueJobRevisions } from '@/services/api';
+import { manualStartDeadline, needsStartCheck, startPrinterName } from '@/services/api/manualStart';
+import { ManualStartCheck } from '@/features/queue/components/ManualStartCheck';
+import { EnqueueRequestCheck } from '@/features/queue/components/EnqueueRequestCheck';
+import { generateUUID } from '@/utils/uuid';
 import { printJobQueueService, EnqueuePrintJobRequest } from '@/services/printJobQueueService';
-import { SpoolValidationModal } from '@/features/queue/components/SpoolValidationModal';
-import { validateSpoolForDispatch } from '@/features/queue/utils/spoolValidation';
-import type { SpoolValidationContext } from '@/features/queue/utils/spoolValidation';
 import { ToolheadSpoolPicker } from '@/features/printers/components/ToolheadSpoolPicker';
 import { usePrinterDetails } from '@/common/hooks/useApi';
 import { GcodeFile, SpoolmanFilament } from '@/types/api';
-import { CheckCircleIcon, PrinterIcon, ClockIcon } from '@/common/components/icons/MdiIcons';
+import type { DispatchReconciliationRequiredError } from '@/types/api';
+import { DispatchRecoveryDialog } from '@/features/queue/components/DispatchRecoveryDialog';
+import { AlertCircleIcon, CheckCircleIcon, PrinterIcon, ClockIcon } from '@/common/components/icons/MdiIcons';
 
 interface Props {
   file: GcodeFile;
@@ -30,7 +33,7 @@ interface PrinterOption {
 
 /**
  * React 19 async function to fetch compatible printers.
- * All filtering (model, nozzle, material) is done server-side for consistency with auto-assign.
+ * Model and nozzle filtering is done server-side; material is advisory and never excludes printers.
  */
 async function fetchPrinters(requiredModel?: string, requiredNozzle?: number, requiredMaterial?: string): Promise<PrinterOption[]> {
   const list = await apiClient.getQueueOverview(requiredModel, requiredNozzle, requiredMaterial);
@@ -60,7 +63,8 @@ function QueueGcodeModalInner({ file, printerPromise, isOpen, onClose }: {
   const requiredModel = file.extractedPrinterModel || file.extractedPrinterModelName;
   
   return (
-    <QueueGcodeModalContent 
+    <QueueGcodeModalContent
+      key={file.id}
       file={file}
       printers={printers}
       requiredModel={requiredModel || undefined}
@@ -75,11 +79,16 @@ function QueueGcodeModalInner({ file, printerPromise, isOpen, onClose }: {
  */
 type SuccessState = {
   jobId: string;
+  printerId?: string;
+  checking?: boolean;
+  attemptId?: string | null;
   reviewedRowVersion?: string | null;
   printerName: string;
   isStarting: boolean;
   isStarted: boolean;
   startError?: string;
+  /** Entered from a request check: move focus to the summary, never to Start. */
+  focusSummary?: boolean;
 };
 
 /**
@@ -99,9 +108,21 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   const [startNowLoading, setStartNowLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successState, setSuccessState] = useState<SuccessState | null>(null);
-  const [spoolValidationCtx, setSpoolValidationCtx] = useState<SpoolValidationContext | null>(null);
-  const [pendingDispatchRowVersion, setPendingDispatchRowVersion] =
-    useState<string | null>(null);
+  const [recovery, setRecovery] = useState<Pick<DispatchReconciliationRequiredError,
+    'printerId' | 'printerName' | 'jobId' | 'dispatchAttemptId'> | null>(null);
+  const startLock = useRef(false);
+  const [requestCheck, setRequestCheck] = useState<{ requestId: string; printerName?: string } | null>(null);
+  const enqueueUnknown = requestCheck !== null;
+  useLayoutEffect(() => () => { startLock.current = false; }, []);
+  const summaryRef = useRef<HTMLDivElement>(null);
+  const focusSummary = successState?.focusSummary;
+  useLayoutEffect(() => {
+    if (focusSummary) summaryRef.current?.focus({ preventScroll: true });
+  }, [focusSummary]);
+  const closeForm = () => {
+    startLock.current = false;
+    onClose(false);
+  };
 
   // Override state: allows user to bypass model matching and see all printers
   const [overrideModelFilter, setOverrideModelFilter] = useState(false);
@@ -210,6 +231,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
       // Show success state instead of closing
       setSuccessState({
         jobId: result.id,
+        printerId: result.assignedPrinterId,
         reviewedRowVersion: result.rowVersion,
         printerName: result.assignedPrinterName || 'Unknown Printer',
         isStarting: false,
@@ -221,20 +243,31 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
     }
   };
 
-  const executeReviewedDispatch = async (
-    jobId: string,
-    reviewedRowVersion: string
-  ) => {
-    const result = await apiClient.dispatchPrintQueueJob(
-      jobId,
-      reviewedRowVersion
-    );
-    if (result.kind === 'accepted') return;
-    if (result.kind === 'reconciliation') {
-      throw new Error(
-        result.dispatch.errorDetail ??
-          'The printer start requires reconciliation. Review queue status before retrying.'
-      );
+  const dispatchReviewedJob = async (target: SuccessState, wait = manualStartDeadline()) => {
+    const { jobId, reviewedRowVersion } = target;
+    if (!reviewedRowVersion) {
+      throw new Error('This job has no reviewed revision. Refresh and review it before starting.');
+    }
+    let result;
+    try {
+      result = await wait(() => apiClient.dispatchPrintQueueJob(jobId, reviewedRowVersion));
+    } catch (err) {
+      if (!needsStartCheck(err)) throw err;
+      setSuccessState({ ...target, isStarting: false, checking: true });
+      return;
+    }
+    if (result.kind === 'accepted') {
+      setSuccessState({ ...target, isStarting: false, isStarted: true });
+      return;
+    }
+    if (result.kind === 'conflict' && result.recovery) {
+      setSuccessState({ ...target, isStarting: false });
+      setRecovery(result.recovery);
+      return;
+    }
+    if (result.kind === 'reconciliation' || result.kind === 'unavailable') {
+      setSuccessState({ ...target, isStarting: false, checking: true, attemptId: result.job?.dispatchResult?.attemptId });
+      return;
     }
     if (!('errorCode' in result)) {
       throw new Error('Dispatch returned an unexpected outcome.');
@@ -248,131 +281,117 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
     );
   };
 
-  /** Dispatch a job, validating spool state first. */
-  const dispatchWithSpoolCheck = async (
-    jobId: string,
-    printerName: string,
-    reviewedRowVersion?: string | null
-  ) => {
-    if (!reviewedRowVersion) {
-      throw new Error(
-        'This job has no reviewed revision. Refresh and review it before starting.'
-      );
-    }
-    const req = buildRequest();
-    const printerId = autoAssign ? undefined : selectedPrinter;
-
-    if (printerId) {
-      const ctx = await validateSpoolForDispatch(
-        { id: jobId, name: file.name, requiredMaterialType: req.requiredMaterialType },
-        { id: printerId, name: printerName },
-      );
-      if (ctx) {
-        setSpoolValidationCtx(ctx);
-        setPendingDispatchRowVersion(reviewedRowVersion);
-        return;
+  const handleSaved = useCallback((job: QueueJobRevisions) => {
+    setSuccessState(current => {
+      if (!current || current.jobId !== job.id) return current;
+      const started = job.dispatchResult?.outcome === 'Accepted' && (job.status === 'Printing' || job.status === 'Paused');
+      if (job.status === 'Queued' && job.rowVersion === current.reviewedRowVersion &&
+          !job.dispatchResult && job.hasPendingBedClear === false) {
+        return { ...current, checking: false };
       }
-    }
-
-    await executeReviewedDispatch(jobId, reviewedRowVersion);
-    setSuccessState({
-      jobId,
-      reviewedRowVersion,
-      printerName,
-      isStarting: false,
-      isStarted: true,
+      return { ...current, checking: false, isStarted: started, reviewedRowVersion: null,
+        startError: started ? undefined : 'Review this job in the queue.' };
     });
-  };
+  }, []);
+
+  const handleRequestFound = useCallback((job: QueueJobRevisions) => {
+    const started = job.dispatchResult?.outcome === 'Accepted' && (job.status === 'Printing' || job.status === 'Paused');
+    const untouched = job.status === 'Queued' && !job.dispatchResult && job.hasPendingBedClear === false;
+    setRequestCheck(null);
+    setSuccessState({
+      jobId: job.id,
+      printerId: job.assignedPrinterId ?? undefined,
+      reviewedRowVersion: untouched ? job.rowVersion ?? null : null,
+      printerName: job.assignedPrinterName || 'Unknown Printer',
+      isStarting: false,
+      isStarted: started,
+      startError: started || untouched ? undefined : 'Review this job in the queue.',
+      focusSummary: true,
+    });
+  }, []);
 
   const handleQueueAndStart = async () => {
+    if (startLock.current || enqueueUnknown) return;
+    startLock.current = true;
+    const wait = manualStartDeadline();
+    const requestId = generateUUID();
     setStartNowLoading(true);
     setError(null);
+    let queuedState: SuccessState | null = null;
     try {
       const req = buildRequest();
-      const result = await printJobQueueService.enqueue(req);
+      const result = await wait(() => printJobQueueService.enqueue(req, { allowAuthReplay: false, requestId }));
+      if (!startLock.current) return;
       const printerName = result.assignedPrinterName || 'Unknown Printer';
-      setSuccessState({
+      queuedState = {
         jobId: result.id,
+        printerId: result.assignedPrinterId,
         reviewedRowVersion: result.rowVersion,
         printerName,
         isStarting: true,
         isStarted: false,
-      });
+      };
+      setSuccessState(queuedState);
 
-      await dispatchWithSpoolCheck(result.id, printerName, result.rowVersion);
+      await dispatchReviewedJob(queuedState, wait);
       setStartNowLoading(false);
     } catch (err) {
       setStartNowLoading(false);
-      setError(err instanceof Error ? err.message : 'Failed to queue and start job');
+      if (queuedState) {
+        // The job is queued, so the success view is showing; surface the start failure there.
+        setSuccessState({
+          ...queuedState,
+          isStarting: false,
+          startError: err instanceof Error ? err.message : 'Failed to start print',
+        });
+      } else if (needsStartCheck(err)) {
+        // No job ID was returned. Read back only this request's job; never start it from here.
+        const printer = effectivePrinters.find(p => !autoAssign && p.id === selectedPrinter);
+        setRequestCheck({ requestId, printerName: printer?.name });
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to queue and start job');
+      }
+    } finally {
+      startLock.current = false;
     }
   };
 
   const handleStartNow = async () => {
-    if (!successState) return;
+    if (!successState || startLock.current || successState.checking) return;
+    startLock.current = true;
 
     setSuccessState({ ...successState, isStarting: true, startError: undefined });
     try {
-      await dispatchWithSpoolCheck(
-        successState.jobId,
-        successState.printerName,
-        successState.reviewedRowVersion
-      );
+      await dispatchReviewedJob({ ...successState, startError: undefined });
     } catch (err) {
       setSuccessState({
         ...successState,
         isStarting: false,
         startError: err instanceof Error ? err.message : 'Failed to start print'
       });
-    }
-  };
-
-  /** Called when spool validation modal confirms (spool selected or user proceeds anyway). */
-  const handleSpoolValidated = async (jobId: string) => {
-    setSpoolValidationCtx(null);
-    try {
-      if (!pendingDispatchRowVersion) {
-        throw new Error(
-          'This job has no reviewed revision. Refresh and review it before starting.'
-        );
-      }
-      await executeReviewedDispatch(jobId, pendingDispatchRowVersion);
-      const printerName = successState?.printerName || 'Printer';
-      setSuccessState({
-        jobId,
-        reviewedRowVersion: pendingDispatchRowVersion,
-        printerName,
-        isStarting: false,
-        isStarted: true,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to start print');
     } finally {
-      setPendingDispatchRowVersion(null);
-      setStartNowLoading(false);
+      startLock.current = false;
     }
   };
 
-  // All printer compatibility filtering is now done server-side.
-  // Printers returned from the API are already filtered by model, nozzle, and material.
+  // All printer compatibility filtering is done server-side (model and nozzle).
+  // Material never filters printers (issue #3947).
   // When override is active, effectivePrinters contains all printers (no model filter).
 
-  // Spool validation modal may need to show even when the queue modal would be hidden
-  if (spoolValidationCtx) {
+  if (!isOpen) return null;
+  if (recovery) {
     return (
-      <SpoolValidationModal
+      <DispatchRecoveryDialog
         isOpen
-        onClose={() => {
-          setSpoolValidationCtx(null);
-          setPendingDispatchRowVersion(null);
-          setStartNowLoading(false);
-        }}
-        onProceed={handleSpoolValidated}
-        context={spoolValidationCtx}
+        printerId={recovery.printerId}
+        printerName={recovery.printerName}
+        jobId={recovery.jobId}
+        dispatchAttemptId={recovery.dispatchAttemptId}
+        blockedJobName={successState && recovery.jobId !== successState.jobId ? file.name || 'The selected job' : undefined}
+        onClose={() => setRecovery(null)}
       />
     );
   }
-
-  if (!isOpen) return null;
 
   // Use effectivePrinters for availability checks (respects override mode)
   const noPrintersAvailable = effectivePrinters.length === 0;
@@ -383,14 +402,17 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
 
   // Success state - show after job is queued
   if (successState) {
+    // A found job that changed after creation is not a success to celebrate.
+    const reviewOnly = !successState.isStarted && !successState.checking &&
+      !successState.reviewedRowVersion && !!successState.startError;
     return (
       <Modal
         isOpen={isOpen}
         onClose={() => onClose(true)}
-        title={successState.isStarted ? "Print Started!" : "Job Queued Successfully!"}
+        title={successState.isStarted ? "Print Started!" : reviewOnly ? "Review This Job" : "Job Queued Successfully!"}
         footer={
           <div className="flex gap-2 justify-end">
-            {!successState.isStarted && (
+            {!successState.isStarted && !successState.checking && successState.reviewedRowVersion && (
               <Button 
                 variant="primary" 
                 onClick={handleStartNow}
@@ -411,29 +433,45 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
           <div className={`w-16 h-16 mx-auto mb-4 rounded-full flex items-center justify-center ${
             successState.isStarted 
               ? 'bg-pf-success-bg/20' 
-              : 'bg-pf-accent-bg/20'
+              : reviewOnly ? 'bg-pf-warning/10' : 'bg-pf-accent-bg/20'
           }`}>
             {successState.isStarted ? (
               <PrinterIcon className="w-8 h-8 text-pf-success" />
+            ) : reviewOnly ? (
+              <AlertCircleIcon className="w-8 h-8 text-pf-warning" ariaLabel="Needs review" />
             ) : (
               <CheckCircleIcon className="w-8 h-8 text-pf-accent" />
             )}
           </div>
           
-          <div className="space-y-2">
+          <div ref={summaryRef} tabIndex={-1} data-start-check-focus className="space-y-2">
             <div className="text-lg font-medium text-pf-text-primary">
               {file.name}
             </div>
             <div className="text-pf-text-secondary flex items-center justify-center gap-2">
               <PrinterIcon className="w-4 h-4" />
-              {successState.printerName}
+              {startPrinterName(successState.printerName)}
             </div>
-            {successState.isStarted ? (
+            {successState.checking ? (
+              <ManualStartCheck
+                key={successState.jobId}
+                jobId={successState.jobId}
+                printerId={successState.printerId}
+                printerName={successState.printerName}
+                reviewedVersion={successState.reviewedRowVersion}
+                attemptId={successState.attemptId}
+                centered
+                onSettled={handleSaved}
+                onResolve={(printerId, dispatchAttemptId) => setRecovery({
+                  printerId, dispatchAttemptId, jobId: successState.jobId, printerName: successState.printerName,
+                })}
+              />
+            ) : successState.isStarted ? (
               <div className="text-pf-success font-medium flex items-center justify-center gap-2 mt-4">
                 <CheckCircleIcon className="w-5 h-5" />
                 Print job dispatched to printer
               </div>
-            ) : (
+            ) : !successState.reviewedRowVersion && successState.startError ? null : (
               <div className="text-pf-text-tertiary flex items-center justify-center gap-2 mt-4">
                 <ClockIcon className="w-4 h-4" />
                 Waiting in queue
@@ -442,7 +480,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
           </div>
 
           {successState.startError && (
-            <div className="mt-4 text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
+            <div role="alert" className="mt-4 text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
               {successState.startError}
             </div>
           )}
@@ -455,25 +493,25 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
   return (
     <Modal
       isOpen={isOpen}
-      onClose={() => onClose(false)}
+      onClose={closeForm}
       title="Queue G-code for Printing"
       footer={
-        <div className="flex gap-2 justify-between w-full">
-          <Button variant="secondary" onClick={() => onClose(false)}>
+        <div className="flex w-full flex-wrap justify-between gap-2">
+          <Button variant="secondary" onClick={closeForm}>
             Cancel
           </Button>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <Button 
               variant="secondary" 
               onClick={handleQueue} 
-              disabled={loading || startNowLoading || noPrintersAvailable || noAvailablePrinters || (!autoAssign && !selectedPrinter)}
+              disabled={loading || startNowLoading || enqueueUnknown || noPrintersAvailable || noAvailablePrinters || (!autoAssign && !selectedPrinter)}
             >
               {loading ? 'Queueing…' : 'Queue for Later'}
             </Button>
             <Button 
               variant="primary" 
               onClick={handleQueueAndStart} 
-              disabled={loading || startNowLoading || noPrintersAvailable || noAvailablePrinters || (!autoAssign && !selectedPrinter)}
+              disabled={loading || startNowLoading || enqueueUnknown || noPrintersAvailable || noAvailablePrinters || (!autoAssign && !selectedPrinter)}
             >
               {startNowLoading ? (
                 <span className="flex items-center gap-2">
@@ -488,7 +526,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
         </div>
       }
     >
-      <div className="space-y-4">
+      <fieldset className="m-0 min-w-0 space-y-4 border-0 p-0" disabled={startNowLoading || enqueueUnknown}>
         <div>
           <div className="text-sm text-pf-text-secondary mb-1">File</div>
           <div className="font-medium text-pf-text-primary">{file.name}</div>
@@ -505,7 +543,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
               variant="secondary"
               className="mt-2"
               onClick={handleShowAllPrinters}
-              disabled={loadingAllPrinters}
+              disabled={loadingAllPrinters || startNowLoading || enqueueUnknown}
             >
               {loadingAllPrinters ? (
                 <span className="flex items-center gap-2">
@@ -547,6 +585,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
             <Checkbox 
               label="Auto-assign best available printer (recommended)" 
               checked={autoAssign} 
+              disabled={startNowLoading || enqueueUnknown}
               onChange={(e) => setAutoAssign((e.target as HTMLInputElement).checked)} 
             />
           </div>
@@ -643,7 +682,7 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
         )}
 
         {error && (
-          <div className="text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
+          <div role="alert" className="text-sm text-pf-error bg-pf-error/10 p-3 rounded-lg">
             {error}
           </div>
         )}
@@ -678,14 +717,24 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
             )}
           </div>
         )}
-      </div>
+      </fieldset>
+      {requestCheck && (
+        <div className="mt-4">
+          <EnqueueRequestCheck
+            requestId={requestCheck.requestId}
+            fileName={file.name}
+            printerName={requestCheck.printerName}
+            onFound={handleRequestFound}
+          />
+        </div>
+      )}
     </Modal>
   );
 }
 
 /**
  * React 19 wrapper with Suspense boundary for printer list loading.
- * All filtering (model, nozzle, material) is done server-side for consistency with auto-assign.
+ * Model and nozzle filtering is done server-side; material is advisory and never excludes printers.
  */
 export const QueueGcodeModal: React.FC<Props> = ({ file, isOpen, onClose }) => {
   // Extract all filter criteria from the file

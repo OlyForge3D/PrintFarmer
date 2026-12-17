@@ -324,18 +324,6 @@ export async function setPrinterViewMode(
   await dismissTourIfVisible(page);
 }
 
-/** Open a printer's detail sidebar from collapsed-card mode. */
-export async function openCollapsedPrinterDetailsSidebar(page: Page, name: string): Promise<Locator> {
-  await setPrinterViewMode(page, 'collapsed');
-  const card = getPrinterCardByName(page, name);
-  await expect(card).toBeVisible({ timeout: 10_000 });
-  await card.getByRole('button', { name: 'Open details sidebar' }).click();
-
-  const sidebar = page.getByRole('complementary', { name: `${name} details` });
-  await expect(sidebar).toBeVisible({ timeout: 10_000 });
-  return sidebar;
-}
-
 /** Open a printer's detail sidebar from table mode. */
 export async function openTablePrinterDetailsSidebar(page: Page, name: string): Promise<Locator> {
   await setPrinterViewMode(page, 'table');

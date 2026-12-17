@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using Farm.Slicer.Module.Services.Rendering;
+﻿using Farm.Slicer.Module.Services.Rendering;
 
 namespace ThumbnailCli;
 

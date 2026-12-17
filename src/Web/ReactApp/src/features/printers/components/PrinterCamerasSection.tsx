@@ -21,6 +21,7 @@ import { CameraHealthStatus, type CameraDto } from '@/types/api';
 
 interface PrinterCamerasSectionProps {
   printerId: string;
+  showHints: boolean;
   /** Notifies the parent when a nested dialog opens/closes so it can ignore its own Escape handling. */
   onDialogOpenChange?: (open: boolean) => void;
 }
@@ -42,7 +43,7 @@ function errorMessage(error: unknown, fallback: string): string {
  * Lists and manages the cameras linked to a printer (Edit Printer modal).
  * Cameras linked to a single printer inherit its location, so no location is edited here.
  */
-export function PrinterCamerasSection({ printerId, onDialogOpenChange }: PrinterCamerasSectionProps) {
+export function PrinterCamerasSection({ printerId, showHints, onDialogOpenChange }: PrinterCamerasSectionProps) {
   const queryClient = useQueryClient();
   const { hasPermission } = useAuth();
   const canManagePrinterCameras = hasPermission('printers', 'admin');
@@ -158,9 +159,11 @@ export function PrinterCamerasSection({ printerId, onDialogOpenChange }: Printer
   return (
     <div className="space-y-3" data-testid="printer-cameras-section">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-[var(--pf-text-secondary)]">
-          Cameras linked to this printer use the printer's location.
-        </p>
+        {showHints && (
+          <p className="text-sm text-[var(--pf-text-secondary)]">
+            Cameras linked to this printer use the printer's location.
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           {canManagePrinterCameras && (
             <Button

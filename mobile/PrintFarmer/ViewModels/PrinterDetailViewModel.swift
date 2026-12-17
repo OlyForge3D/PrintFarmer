@@ -51,17 +51,7 @@ final class PrinterDetailViewModel {
     /// (`hasActionAuthority`) still holds — removing your own token can
     /// never affect a sibling operation's separate token.
     private var activeActionTokens: Set<UUID> = []
-    /// Which run-action kinds (pause/resume/cancel/stop/emergencyStop) are
-    /// CURRENTLY dispatched and awaiting a result (issue #2522, Vasquez
-    /// review finding: `PrinterDetailRunActionMapping.presentation` never
-    /// populated `isPending` on any descriptor, so `PrinterRunActionBar`'s
-    /// own re-entrant-tap guard — which keys off `isPending`, not
-    /// `isEnabled` — never actually engaged, and VoiceOver never announced
-    /// a "Pending" value/hint on the button genuinely in flight). Threaded
-    /// into `PrinterDetailView.runActionPresentation(for:)` so the mapping
-    /// can mark exactly the in-flight kind(s) as pending, not merely
-    /// disabled.
-    var pendingRunActionKinds: Set<PrinterRunActionKind> = []
+    private(set) var printControls = PrintControlState<PrinterRunActionKind>()
     var showConfirmation = false
     var pendingAction: DestructiveAction?
     /// Combined, user-facing error text (issue #2522, Hicks review finding:
@@ -152,6 +142,10 @@ final class PrinterDetailViewModel {
     }
     var isViewActive = true {
         didSet {
+            #if DEBUG
+            UITestSheetLifecycleProbe.set("printer-active", value: isViewActive ? 2 : 1)
+            if !isViewActive { UITestSheetLifecycleProbe.increment("printer-deactivations") }
+            #endif
             // Monotonic action-lifecycle epoch (issue #2522, Hicks review
             // finding 24): bumped on EVERY activation-state transition, not
             // only deactivation. A boolean-only `isViewActive` check has an
@@ -183,7 +177,9 @@ final class PrinterDetailViewModel {
             guard oldValue != isViewActive else { return }
             actionLifecycleEpoch &+= 1
             if oldValue && !isViewActive {
+                printControls = PrintControlState()
                 invalidateCanonicalLoad()
+                invalidateReadyFlow()
                 tearDownSignalR()
                 invalidateSnapshotLifecycle()
             }
@@ -196,6 +192,7 @@ final class PrinterDetailViewModel {
     // MARK: - F7 Printer Detail v2 (issue #712)
     /// F6 toolhead/slot roster for this printer (`GET /api/printers/{id}/details`).
     var toolheads: [Toolhead] = []
+    private(set) var hasHeatedBed: Bool?
     /// Next jobs explicitly assigned to this printer (current + queued), capped
     /// downstream to three for the operator queue section.
     var assignedQueue: [QueuedPrintJobResponse] = []
@@ -253,6 +250,20 @@ final class PrinterDetailViewModel {
     var nfcTagLinkData: ScannedSpoolData?
     var showNFCReadyConfirmation = false
     var reviewedReadyStatus: AutoDispatchStatus?
+    let readyFollowUp = ReadyDispatchFollowUp()
+    private var readyBaseline: ReadyDispatchFollowUp.Baseline?
+    private var readyRequestID: UUID?
+    // Unlike the visit's request, this obligation survives deactivation. A
+    // pass started during submission or observation cannot discharge it.
+    private var readyRefreshID: UUID?
+    var readyAwaitingQueue: Bool { readyRefreshID != nil }
+    var isSubmittingReady: Bool {
+        guard let readyRefreshID else { return false }
+        return activeActionTokens.contains(readyRefreshID)
+    }
+    var readyNeedsRefresh: Bool { readyAwaitingQueue && readyRequestID == nil && !isSubmittingReady }
+    var readyBlocksStart: Bool { readyRequestID != nil || readyAwaitingQueue }
+    @ObservationIgnored private var assignedQueueRequestID: UUID?
 
     private var nfcScanner: (any SpoolScannerProtocol)?
     private var autoDispatchService: (any AutoDispatchServiceProtocol)?
@@ -273,6 +284,7 @@ final class PrinterDetailViewModel {
     @ObservationIgnored private var canonicalPassHasRecoveryDemand = false
     @ObservationIgnored private var canonicalPendingRecoveryDemand = false
     @ObservationIgnored private var liveSensorUpdateRevision: UInt64 = 0
+    @ObservationIgnored private var thermalsDuringLoad = ThermalUpdates()
     @ObservationIgnored private var liveConnectivityRevision: UInt64 = 0
     /// Bumped only by SignalR updates that actually report `state`; a nil-state
     /// update must never let cached or older state override a REST read (#3507).
@@ -342,8 +354,15 @@ final class PrinterDetailViewModel {
         spoolService: (any SpoolServiceProtocol)? = nil
     ) {
         if !Self.identical(self.printerService, printerService) {
+            printControls = PrintControlState()
+            if pendingAction != nil {
+                pendingAction = nil
+                showConfirmation = false
+            }
+            clearOperationError(source: .runAction(.emergencyStop))
             invalidateCanonicalLoad()
             invalidateSnapshotLifecycle()
+            invalidateReadyFlow()
             filamentCommandCapabilities = nil
             filamentCommandCapabilitiesError = nil
             filamentCapabilitiesRequestID = nil
@@ -438,8 +457,9 @@ final class PrinterDetailViewModel {
         jobService: any JobServiceProtocol,
         maintenanceService: any MaintenanceServiceProtocol
     ) {
-        let changed = !Self.identical(self.jobService, jobService)
-            || !Self.identical(self.maintenanceService, maintenanceService)
+        let jobsChanged = !Self.identical(self.jobService, jobService)
+        if jobsChanged { invalidateReadyFlow() }
+        let changed = jobsChanged || !Self.identical(self.maintenanceService, maintenanceService)
         if changed {
             invalidateCanonicalLoad()
         }
@@ -452,6 +472,7 @@ final class PrinterDetailViewModel {
     }
 
     func configureAutoDispatch(_ service: any AutoDispatchServiceProtocol) {
+        if !Self.identical(autoDispatchService, service) { invalidateReadyFlow() }
         self.autoDispatchService = service
     }
 
@@ -550,6 +571,8 @@ final class PrinterDetailViewModel {
 
     private func applyLiveUpdate(_ update: PrinterStatusUpdate) {
         guard isViewActive else { return }
+        if canonicalLoadTask != nil { thermalsDuringLoad.record(update) }
+        let completeThermals = printer?.backend == .moonraker && update.sensors != nil
         if update.sensors != nil {
             liveSensorUpdateRevision &+= 1
         }
@@ -579,7 +602,7 @@ final class PrinterDetailViewModel {
             // or end must never leave the previous job's image attached.
             p.currentJobThumbnailUrl = currentJobThumbnail
             if let cam = update.cameraStreamUrl { p.cameraStreamUrl = cam }
-            if p.backend == .moonraker && update.sensors != nil {
+            if completeThermals {
                 // Moonraker sensor events carry a complete thermal snapshot; null clears stale values.
                 p.activeExtruderId = update.activeExtruderId
                 p.hotendTemp = update.hotendTemp
@@ -654,10 +677,10 @@ final class PrinterDetailViewModel {
             x: update.x ?? previousStatusDetail?.x,
             y: update.y ?? previousStatusDetail?.y,
             z: update.z ?? previousStatusDetail?.z,
-            hotendTemp: update.hotendTemp ?? previousStatusDetail?.hotendTemp,
-            bedTemp: update.bedTemp ?? previousStatusDetail?.bedTemp,
-            hotendTarget: update.hotendTarget ?? previousStatusDetail?.hotendTarget,
-            bedTarget: update.bedTarget ?? previousStatusDetail?.bedTarget,
+            hotendTemp: completeThermals ? update.hotendTemp : update.hotendTemp ?? previousStatusDetail?.hotendTemp,
+            bedTemp: completeThermals ? update.bedTemp : update.bedTemp ?? previousStatusDetail?.bedTemp,
+            hotendTarget: completeThermals ? update.hotendTarget : update.hotendTarget ?? previousStatusDetail?.hotendTarget,
+            bedTarget: completeThermals ? update.bedTarget : update.bedTarget ?? previousStatusDetail?.bedTarget,
             homedAxes: update.homedAxes ?? previousStatusDetail?.homedAxes,
             spoolInfo: update.spoolInfo ?? previousStatusDetail?.spoolInfo,
             mmuStatus: update.mmuStatus ?? previousStatusDetail?.mmuStatus,
@@ -694,49 +717,93 @@ final class PrinterDetailViewModel {
 
     // MARK: - Mark Ready (NFC Deep Link)
 
-    /// Returns `false` when the confirmation could not be staged (cached
-    /// printer, inactive view, or no auto-dispatch service) so the caller can
-    /// keep the deep-link intent for a later attempt. A server error is shown
-    /// to the user and counts as handled.
+    private func invalidateReadyFlow() {
+        readyRequestID = nil
+        readyBaseline = nil
+        reviewedReadyStatus = nil
+        showNFCReadyConfirmation = false
+        readyFollowUp.reset()
+    }
+
+    /// Only the same active visit may retry an unstaged intent. A server
+    /// error is shown to the user and counts as handled.
     @discardableResult
-    func prepareReadyConfirmation() async -> Bool {
+    func prepareReadyConfirmation(isCurrent: () -> Bool = { true }) async -> Bool {
         guard !isShowingCachedPrinter else { return false }
-        guard isViewActive, let autoDispatchService else { return false }
+        guard isViewActive, !Task.isCancelled, let autoDispatchService else { return false }
+        guard !readyBlocksStart, reviewedReadyStatus == nil else { return true }
+        let requestID = UUID()
+        readyRequestID = requestID
+        defer { if readyRequestID == requestID { readyRequestID = nil } }
+        clearOperationError(source: .prepareReadyConfirmation)
         do {
             let status = try await autoDispatchService.getStatus(
                 printerId: printerId
             )
-            guard isViewActive else { return false }
+            guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
+            guard status.printerId == printerId else { throw NetworkError.invalidResponse }
+            let baseline = try await ReadyDispatchFollowUp.baseline(for: status, using: jobService)
+            guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
+            readyBaseline = baseline
             reviewedReadyStatus = status
             showNFCReadyConfirmation = true
         } catch {
-            guard isViewActive else { return false }
+            guard readyRequestID == requestID, !Task.isCancelled, isCurrent() else { return false }
             setOperationError(error.localizedDescription, source: .prepareReadyConfirmation)
         }
         return true
     }
 
     func markPrinterReady() async {
-        guard !isShowingCachedPrinter else { return }
-        guard isViewActive else { return }
-        guard let autoDispatchService, let reviewedReadyStatus else {
+        guard !isShowingCachedPrinter, isViewActive, !Task.isCancelled, !readyBlocksStart else { return }
+        guard let autoDispatchService, let reviewedReadyStatus, reviewedReadyStatus.printerId == printerId else {
             setOperationError("Refresh the auto-dispatch status before confirming.", source: .markPrinterReady)
             return
         }
         self.reviewedReadyStatus = nil
-        let busyToken = beginBusyToken()
-        clearOperationError(source: .markPrinterReady)
-        defer { endBusyToken(busyToken) }
-        do {
-            _ = try await autoDispatchService.markReady(
-                status: reviewedReadyStatus
-            )
-            guard isViewActive else { return }
-            await loadPrinter()
-        } catch {
-            guard isViewActive else { return }
-            setOperationError(error.localizedDescription, source: .markPrinterReady)
+        let baseline = readyBaseline
+        readyBaseline = nil
+        guard !isDispatching, !isPerformingAction else {
+            setOperationError("Wait for the current printer action to finish before confirming.", source: .markPrinterReady)
+            return
         }
+        let requestID = beginBusyToken()
+        readyRequestID = requestID
+        readyRefreshID = requestID
+        assignedQueueRequestID = nil
+        defer { if readyRequestID == requestID { readyRequestID = nil } }
+        readyFollowUp.reset()
+        clearOperationError(source: .markPrinterReady)
+        let printerIdentity = Self.identity(printerService)
+        let jobIdentity = Self.identity(jobService)
+        let result: AutoDispatchReadyResult?
+        do {
+            defer { endBusyToken(requestID) }
+            result = try await autoDispatchService.markReady(status: reviewedReadyStatus)
+        } catch {
+            if readyRequestID == requestID, !Task.isCancelled {
+                setOperationError(error.localizedDescription, source: .markPrinterReady)
+            }
+            result = nil
+        }
+        guard let result, readyRequestID == requestID, !Task.isCancelled else {
+            // A retained screen may have reappeared before the POST returned.
+            // Refresh its reads without inheriting cancellation or replaying the command.
+            if readyRefreshID == requestID, Self.identical(self.autoDispatchService, autoDispatchService),
+               Self.identity(printerService) == printerIdentity, Self.identity(jobService) == jobIdentity {
+                readyRequestID = nil
+                requestCanonicalLoad(isRecovery: true)
+            }
+            return
+        }
+        if result.dispatchReconciliationPending {
+            await readyFollowUp.observe(
+                result, reviewed: reviewedReadyStatus, baseline: baseline, jobService: jobService
+            )
+            guard readyRequestID == requestID, !Task.isCancelled else { return }
+        }
+        readyRequestID = nil
+        await loadPrinter()
     }
 
     // MARK: - Filament / Spool
@@ -1210,6 +1277,7 @@ final class PrinterDetailViewModel {
         ) else {
             return
         }
+        thermalsDuringLoad = ThermalUpdates()
         let input = CanonicalLoadInput(
             printerId: printerId,
             printerService: printerService,
@@ -1222,7 +1290,6 @@ final class PrinterDetailViewModel {
             snapshotData: snapshotData,
             activeAlerts: activeAlerts,
             failureDetectionStatus: failureDetectionStatus,
-            toolheads: toolheads,
             assignedQueue: assignedQueue,
             printerStatistics: printerStatistics,
             upcomingMaintenance: upcomingMaintenance,
@@ -1285,6 +1352,10 @@ final class PrinterDetailViewModel {
                 preserved,
                 includesAuthoritativeSnapshot: isSnapshotRequestCurrent(snapshotAuthority)
             )
+            if let refreshID = authority.readyRefreshID, refreshID == readyRefreshID,
+               preserved.printer.id == printerId, preserved.queueRefreshed {
+                readyRefreshID = nil
+            }
         case .failure(let error):
             errorMessage = error.localizedDescription
         case .superseded:
@@ -1460,8 +1531,9 @@ final class PrinterDetailViewModel {
                     && previewMode == .mjpegStream,
                 activeAlerts: loadedAlerts,
                 failureDetectionStatus: loadedFailureStatus,
-                toolheads: operatorSnapshot.toolheads ?? input.toolheads,
+                details: operatorSnapshot.details,
                 assignedQueue: operatorSnapshot.assignedQueue ?? input.assignedQueue,
+                queueRefreshed: operatorSnapshot.assignedQueue != nil,
                 printerStatistics: operatorSnapshot.printerStatistics ?? input.printerStatistics,
                 upcomingMaintenance: operatorSnapshot.upcomingMaintenance ?? input.upcomingMaintenance,
                 history: operatorSnapshot.history ?? input.history,
@@ -1475,8 +1547,10 @@ final class PrinterDetailViewModel {
         _ snapshot: CanonicalSnapshot,
         includesAuthoritativeSnapshot: Bool
     ) {
-        printer = snapshot.printer
-        statusDetail = snapshot.statusDetail
+        var merged = snapshot.printer
+        thermalsDuringLoad.apply(to: &merged)
+        printer = merged
+        statusDetail = snapshot.statusDetail.map { thermalsDuringLoad.merging($0, backend: merged.backend) }
         currentJob = snapshot.currentJob
         if includesAuthoritativeSnapshot {
             snapshotData = snapshot.snapshotData
@@ -1489,7 +1563,7 @@ final class PrinterDetailViewModel {
         showLivestream = snapshot.showLivestream
         activeAlerts = snapshot.activeAlerts
         failureDetectionStatus = snapshot.failureDetectionStatus
-        toolheads = snapshot.toolheads
+        if let details = snapshot.details { applyPrinterDetails(details) }
         assignedQueue = snapshot.assignedQueue
         printerStatistics = snapshot.printerStatistics
         upcomingMaintenance = snapshot.upcomingMaintenance
@@ -1523,6 +1597,7 @@ final class PrinterDetailViewModel {
                 loaded.sensors = liveSensors
             }
             applyLiveConnectivity(to: &loaded, since: authority)
+            thermalsDuringLoad.apply(to: &loaded)
             printer = loaded
             detailSource = .partial
         case .status(var detail):
@@ -1530,6 +1605,7 @@ final class PrinterDetailViewModel {
             if liveSensorsChanged {
                 detail.sensors = current.sensors
             }
+            detail = thermalsDuringLoad.merging(detail, backend: current.backend)
             var applied = Self.applying(detail, to: current)
             applyLiveConnectivity(to: &applied, since: authority)
             printer = applied
@@ -1575,6 +1651,7 @@ final class PrinterDetailViewModel {
     private func makeCanonicalAuthority(token: UUID) -> CanonicalAuthority {
         CanonicalAuthority(
             token: token,
+            readyRefreshID: readyNeedsRefresh ? readyRefreshID : nil,
             lifecycleEpoch: canonicalLifecycleEpoch,
             liveSensorUpdateRevision: liveSensorUpdateRevision,
             liveConnectivityRevision: liveConnectivityRevision,
@@ -1828,7 +1905,7 @@ final class PrinterDetailViewModel {
         maintenanceService: (any MaintenanceServiceProtocol)?,
         logger: Logger
     ) async -> OperatorSnapshot {
-        async let toolheadsTask = fetchCanonicalToolheads(
+        async let detailsTask = fetchCanonicalDetails(
             using: printerService,
             printerId: printerId,
             logger: logger
@@ -1848,14 +1925,14 @@ final class PrinterDetailViewModel {
             printerId: printerId,
             logger: logger
         )
-        let (loadedToolheads, loadedQueue, loadedMaintenance, loadedHistory) = await (
-            toolheadsTask,
+        let (details, loadedQueue, loadedMaintenance, loadedHistory) = await (
+            detailsTask,
             queueTask,
             maintenanceTask,
             historyTask
         )
         return OperatorSnapshot(
-            toolheads: loadedToolheads,
+            details: details,
             assignedQueue: loadedQueue,
             printerStatistics: loadedMaintenance.statistics,
             upcomingMaintenance: loadedMaintenance.upcoming,
@@ -1863,15 +1940,15 @@ final class PrinterDetailViewModel {
         )
     }
 
-    nonisolated private static func fetchCanonicalToolheads(
+    nonisolated private static func fetchCanonicalDetails(
         using service: any PrinterServiceProtocol,
         printerId: UUID,
         logger: Logger
-    ) async -> [Toolhead]? {
+    ) async -> PrinterDetails? {
         do {
-            return try await service.getDetails(id: printerId).toolheads
+            return try await service.getDetails(id: printerId)
         } catch {
-            logger.warning("Failed to load toolheads: \(error.localizedDescription)")
+            logger.warning("Failed to load printer details: \(error.localizedDescription)")
             return nil
         }
     }
@@ -1985,8 +2062,58 @@ final class PrinterDetailViewModel {
         }
     }
 
+    /// Only overlay fields SignalR supplied during this REST pass. Moonraker
+    /// sensor snapshots can explicitly clear a field, even before the initial
+    /// printer response identifies the backend; sparse events cannot.
+    private struct ThermalUpdates {
+        private struct Field {
+            var value: Double?
+            var clearedBySnapshot = false
+
+            mutating func record(_ reported: Double?, snapshot: Bool) {
+                if let reported {
+                    value = reported
+                    clearedBySnapshot = false
+                } else if snapshot {
+                    clearedBySnapshot = true
+                }
+            }
+
+            func merging(_ rest: Double?, backend: PrinterBackend) -> Double? {
+                backend == .moonraker && clearedBySnapshot ? nil : value ?? rest
+            }
+        }
+
+        private var hotend = Field(), bed = Field(), hotendTarget = Field(), bedTarget = Field()
+
+        mutating func record(_ update: PrinterStatusUpdate) {
+            let snapshot = update.sensors != nil
+            hotend.record(update.hotendTemp, snapshot: snapshot)
+            bed.record(update.bedTemp, snapshot: snapshot)
+            hotendTarget.record(update.hotendTarget, snapshot: snapshot)
+            bedTarget.record(update.bedTarget, snapshot: snapshot)
+        }
+
+        func apply(to printer: inout Printer) {
+            printer.hotendTemp = hotend.merging(printer.hotendTemp, backend: printer.backend)
+            printer.bedTemp = bed.merging(printer.bedTemp, backend: printer.backend)
+            printer.hotendTarget = hotendTarget.merging(printer.hotendTarget, backend: printer.backend)
+            printer.bedTarget = bedTarget.merging(printer.bedTarget, backend: printer.backend)
+        }
+
+        func merging(_ rest: PrinterStatusDetail, backend: PrinterBackend) -> PrinterStatusDetail {
+            var detail = rest
+            detail.hotendTemp = hotend.merging(rest.hotendTemp, backend: backend)
+            detail.bedTemp = bed.merging(rest.bedTemp, backend: backend)
+            detail.hotendTarget = hotendTarget.merging(rest.hotendTarget, backend: backend)
+            detail.bedTarget = bedTarget.merging(rest.bedTarget, backend: backend)
+            return detail
+        }
+    }
+
     private struct CanonicalAuthority {
         let token: UUID
+        let readyRefreshID: UUID?
         let lifecycleEpoch: UInt64
         let liveSensorUpdateRevision: UInt64
         let liveConnectivityRevision: UInt64
@@ -2006,8 +2133,9 @@ final class PrinterDetailViewModel {
         let showLivestream: Bool
         let activeAlerts: [PredictiveAlert]
         let failureDetectionStatus: FailureDetectionPrinterStatus?
-        let toolheads: [Toolhead]
+        let details: PrinterDetails?
         let assignedQueue: [QueuedPrintJobResponse]
+        let queueRefreshed: Bool
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]
         let history: [PrinterHistoryJob]
@@ -2044,7 +2172,6 @@ final class PrinterDetailViewModel {
         let snapshotData: Data?
         let activeAlerts: [PredictiveAlert]
         let failureDetectionStatus: FailureDetectionPrinterStatus?
-        let toolheads: [Toolhead]
         let assignedQueue: [QueuedPrintJobResponse]
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]
@@ -2054,7 +2181,7 @@ final class PrinterDetailViewModel {
     }
 
     private struct OperatorSnapshot {
-        let toolheads: [Toolhead]?
+        let details: PrinterDetails?
         let assignedQueue: [QueuedPrintJobResponse]?
         let printerStatistics: PrinterMaintenanceStatistics?
         let upcomingMaintenance: [UpcomingMaintenanceTask]?
@@ -2161,30 +2288,33 @@ final class PrinterDetailViewModel {
     func loadOperatorSections() async {
         guard isViewActive else { return }
 
-        async let toolheadsResult = loadToolheads()
+        async let detailsResult = loadPrinterDetails()
         async let queueResult = loadAssignedQueue()
         async let statsResult = loadMaintenance()
         async let historyResult = loadHistory()
 
-        _ = await (toolheadsResult, queueResult, statsResult, historyResult)
+        _ = await (detailsResult, queueResult, statsResult, historyResult)
     }
 
-    private func loadToolheads() async {
-        guard let printerService else { return }
-        do {
-            let details = try await printerService.getDetails(id: printerId)
-            guard isViewActive else { return }
-            toolheads = details.toolheads
-        } catch {
-            logger.warning("Failed to load toolheads: \(error.localizedDescription)")
-        }
+    private func loadPrinterDetails() async {
+        guard let printerService,
+              let details = await Self.fetchCanonicalDetails(using: printerService, printerId: printerId, logger: logger),
+              isViewActive, !Task.isCancelled else { return }
+        applyPrinterDetails(details)
+    }
+
+    private func applyPrinterDetails(_ details: PrinterDetails) {
+        toolheads = details.toolheads
+        hasHeatedBed = details.capabilities?.hasHeatedBed
     }
 
     private func loadAssignedQueue() async {
-        guard let jobService else { return }
+        guard let jobService, readyRefreshID == nil else { return }
+        let requestID = UUID()
+        assignedQueueRequestID = requestID
         do {
             let all = try await jobService.listPrinterQueue(printerId: printerId)
-            guard isViewActive else { return }
+            guard isViewActive, !Task.isCancelled, assignedQueueRequestID == requestID else { return }
             assignedQueue = Self.filterAssignedQueue(all, printerId: printerId)
         } catch {
             logger.warning("Failed to load assigned queue: \(error.localizedDescription)")
@@ -2248,7 +2378,7 @@ final class PrinterDetailViewModel {
 
     func startNextJob(_ reviewedJob: QueuedPrintJobResponse) async {
         guard !isShowingCachedPrinter else { return }
-        guard !isDispatching, !isPerformingAction else {
+        guard !isDispatching, !isPerformingAction, !readyBlocksStart else {
             dispatchError = "Wait for the current printer action to finish before starting a job."
             return
         }
@@ -2282,6 +2412,7 @@ final class PrinterDetailViewModel {
         }
         let authority = beginActionAuthority(for: printerService)
         isDispatching = true
+        readyFollowUp.reset()
         dispatchError = nil
         defer {
             isDispatching = false
@@ -2380,15 +2511,15 @@ final class PrinterDetailViewModel {
     // MARK: - Actions
 
     func pausePrinter() async {
-        await performAction(.pause) { _ = try await $0.pause(id: self.printerId) }
+        await performAction(.pause) { try await $0.pause(id: self.printerId) }
     }
 
     func resumePrinter() async {
-        await performAction(.resume) { _ = try await $0.resume(id: self.printerId) }
+        await performAction(.resume) { try await $0.resume(id: self.printerId) }
     }
 
     func stopPrinter() async {
-        await performAction(.stop) { _ = try await $0.stop(id: self.printerId) }
+        await performAction(.stop) { try await $0.stop(id: self.printerId) }
     }
 
     func requestCancel() {
@@ -2414,7 +2545,7 @@ final class PrinterDetailViewModel {
 
         switch action {
         case .cancelPrint:
-            await performAction(.cancel) { _ = try await $0.cancel(id: self.printerId) }
+            await performAction(.cancel) { try await $0.cancel(id: self.printerId) }
             guard isViewActive else { return }
             #if os(iOS)
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
@@ -2426,7 +2557,7 @@ final class PrinterDetailViewModel {
             // `ejectFilament`) observes it as early as possible and does
             // not proceed to its next physical step.
             engageEmergencyStopSafetyOverride()
-            await performAction(.emergencyStop) { _ = try await $0.emergencyStop(id: self.printerId) }
+            await performAction(.emergencyStop) { try await $0.emergencyStop(id: self.printerId) }
             guard isViewActive else { return }
             #if os(iOS)
             UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -2880,7 +3011,8 @@ final class PrinterDetailViewModel {
     /// Relative current-job media endpoint; never expose the printer's internal
     /// thumbnail URL to the client or load it without session authentication.
     var currentJobThumbnailUrl: String? {
-        guard let path = printer?.currentJobThumbnailUrl,
+        guard isPrinting || isPaused,
+              let path = printer?.currentJobThumbnailUrl,
               !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return path
     }
@@ -3010,34 +3142,34 @@ final class PrinterDetailViewModel {
 
     // MARK: - Private
 
-    /// Shared dispatch for pause/resume/cancel/stop/emergencyStop (issue
-    /// #2522, Hicks/Bishop review findings 24/25 — see `ActionAuthority`
-    /// above; Vasquez review finding — threads `kind` into
-    /// `pendingRunActionKinds` so `PrinterDetailRunActionMapping.presentation`
-    /// can mark exactly the in-flight kind as `isPending`, not merely
-    /// disabled).
     private func performAction(
         _ kind: PrinterRunActionKind,
-        _ action: @escaping (any PrinterServiceProtocol) async throws -> Void
+        _ action: (any PrinterServiceProtocol) async throws -> CommandResult
     ) async {
         guard kind == .emergencyStop || !isShowingCachedPrinter else { return }
-        guard isViewActive else { return }
-        guard let printerService else { return }
+        guard isViewActive, let printerService,
+              printControls.begin(kind, preservingFeedback: kind == .emergencyStop) else { return }
+        let printerName = printer?.name
         let authority = beginActionAuthority(for: printerService)
         clearOperationError(source: .runAction(kind))
-        pendingRunActionKinds.insert(kind)
-        defer {
-            endBusyToken(authority.busyToken)
-            pendingRunActionKinds.remove(kind)
-        }
+        defer { endBusyToken(authority.busyToken) }
 
+        let result: Result<CommandResult, Error>
         do {
-            try await action(printerService)
-            guard hasActionAuthority(authority) else { return }
-            await loadPrinter()
+            result = .success(try await action(printerService))
         } catch {
-            guard hasActionAuthority(authority) else { return }
-            setOperationError(error.localizedDescription, source: .runAction(kind))
+            result = .failure(error)
         }
+        guard hasActionAuthority(authority) else { return }
+        let feedback = PrintControlFeedback(kind, printerName: printerName, result: result)
+        if kind == .emergencyStop && !feedback.accepted {
+            setOperationError(feedback.message, source: .runAction(kind))
+        } else {
+            printControls.record(feedback)
+        }
+        // Emergency Stop keeps its existing repeat-tap guard through the refresh.
+        if kind != .emergencyStop { printControls.finish(kind) }
+        if feedback.accepted { await loadPrinter() }
+        if kind == .emergencyStop, hasActionAuthority(authority) { printControls.finish(kind) }
     }
 }

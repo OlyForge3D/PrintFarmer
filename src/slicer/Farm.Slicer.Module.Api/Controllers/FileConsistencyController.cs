@@ -1,14 +1,7 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Telemetry;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Slicer.Module.Api.Filters;
 using Farm.Slicer.Module.Domain;
 using Farm.Slicer.Module.Repositories;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Farm.Slicer.Module.Api.Controllers;

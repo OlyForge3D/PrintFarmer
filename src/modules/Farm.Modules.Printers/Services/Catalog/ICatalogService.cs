@@ -1,6 +1,4 @@
-﻿using System.Collections.Generic;
-using Farm.Infrastructure;
-using Farm.Modules.Printers.Controllers.Requests;
+﻿using Farm.Modules.Printers.Controllers.Requests;
 
 namespace Farm.Modules.Printers.Services.Catalog;
 

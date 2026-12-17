@@ -169,9 +169,10 @@ final class ServiceContainer: @unchecked Sendable {
     @ObservationIgnored private let offlineWriteReplayAuthority = OfflineWriteReplayAuthority()
     @ObservationIgnored private let offlineWriteQueueStore: any OfflineWriteQueueStoring
 
-    /// The single, actor-isolated outbox for offline part-adjustment / harvest
-    /// writes. Lazily built (file-backed, Application Support) with a transport
-    /// that resolves the CURRENT `partsInventoryService` at replay time so a
+    /// The single, actor-isolated outbox for offline writes (task completion,
+    /// toolhead binds, and part-adjustment / harvest writes queued by earlier
+    /// app versions). Lazily built (file-backed, Application Support) with a
+    /// transport that resolves the CURRENT services at replay time so a
     /// server switch never replays through a stale client. Bound to the active
     /// `(serverID, userID)` namespace via `syncOfflineWriteQueue()`.
     @ObservationIgnored private(set) lazy var offlineWriteQueue: OfflineWriteQueue = {
@@ -559,23 +560,6 @@ final class ServiceContainer: @unchecked Sendable {
         }
     }
 
-    /// Resolved capability snapshot used by demo (mock) services.
-    ///
-    /// Mirrors ``ResolvedSystemCapabilities/defaults`` except for
-    /// `printedPartsInventoryEnabled`, which the demo fleet enables so the
-    /// full #714 harvest flow is reachable and demonstrable end-to-end
-    /// without a real server's SKU/output-mapping configuration. #1002
-    /// correctly changed the *production* default to `false` (harvest is
-    /// gated until an admin configures part SKUs), but the demo/UI-test
-    /// bootstrap must keep showcasing harvest — see `HarvestUITests`,
-    /// `JobDetailIPadNavigationUITests`, and `TaskActionRoutingUITests`,
-    /// which all depend on this flag being enabled here (issue #1344).
-    private static let demoCapabilitiesDefaults: ResolvedSystemCapabilities = {
-        var defaults = ResolvedSystemCapabilities.defaults
-        defaults.printedPartsInventoryEnabled = true
-        return defaults
-    }()
-
     /// Creates a ServiceContainer wired with demo (mock) services.
     ///
     /// A production `serverRegistry` may be supplied so that persisted-demo mode
@@ -607,7 +591,7 @@ final class ServiceContainer: @unchecked Sendable {
             predictiveService: DemoPredictiveService(),
             dispatchService: DemoDispatchService(),
             failureDetectionService: DemoFailureDetectionService(),
-            capabilitiesService: StubSystemCapabilitiesService(resolved: demoCapabilitiesDefaults),
+            capabilitiesService: StubSystemCapabilitiesService(resolved: .defaults),
             farmShapeService: StubFarmShapeService(),
             serverRegistry: serverRegistry,
             farmSnapshotAuthority: farmSnapshotAuthority,
@@ -655,7 +639,7 @@ final class ServiceContainer: @unchecked Sendable {
         self.predictiveService = DemoPredictiveService()
         self.dispatchService = DemoDispatchService()
         self.failureDetectionService = DemoFailureDetectionService()
-        self.capabilitiesService = StubSystemCapabilitiesService(resolved: Self.demoCapabilitiesDefaults)
+        self.capabilitiesService = StubSystemCapabilitiesService(resolved: .defaults)
         self.farmShapeService = StubFarmShapeService()
         self.activeServerID = nil
         self.activeServerGeneration = activeGeneration.advance()

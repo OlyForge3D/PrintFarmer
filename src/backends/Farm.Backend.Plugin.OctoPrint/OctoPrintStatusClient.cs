@@ -1,9 +1,5 @@
 ﻿#pragma warning disable CS1587 // XML comment is not placed on a valid language element
 
-using System;
-using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
@@ -50,14 +46,25 @@ public class OctoPrintStatusClient : IPrinterStatusClient, IManagedSpoolProvider
         {
             CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"octoprint-{printer.Id}");
 
-            // Retrieve both printer state and job status - now returns typed objects
-            OctoPrintPrinterState? printerState = await breaker.ExecuteAsync(
-                async ct => await _client.GetPrinterStateAsync(printer.BackendUrl, printer.Credential),
-                ct);
+            Task<T> ReadAsync<T>(Func<string, PrinterCredential?, CancellationToken, Task<T>> read) =>
+                breaker.ExecuteAsync(
+                    async token =>
+                    {
+                        try
+                        {
+                            return await read(printer.BackendUrl, printer.Credential, token);
+                        }
+                        catch (TaskCanceledException ex) when (ct.IsCancellationRequested && ex.InnerException is not TimeoutException)
+                        {
+                            // The breaker counts HTTP TaskCanceledException as a fault, but a caller abort isn't one.
+                            throw new OperationCanceledException("OctoPrint status read cancelled by caller.", ex, ct);
+                        }
+                    },
+                    ct);
 
-            OctoPrintJobStatus? jobStatus = await breaker.ExecuteAsync(
-                async ct => await _client.GetJobStatusAsync(printer.BackendUrl, printer.Credential),
-                ct);
+            OctoPrintPrinterState? printerState = await ReadAsync(_client.GetPrinterStateAsync);
+            DateTime temperatureObservedAtUtc = DateTime.UtcNow;
+            OctoPrintJobStatus? jobStatus = await ReadAsync(_client.GetJobStatusAsync);
 
             // Create status DTO from typed objects
             if (printerState != null && jobStatus != null)
@@ -72,7 +79,7 @@ public class OctoPrintStatusClient : IPrinterStatusClient, IManagedSpoolProvider
                     CameraStreamUrl: null,
                     CameraSnapshotUrl: null)
                 {
-                    Sensors = OctoPrintSensorMapper.Map(printerState.Temperatures),
+                    Sensors = OctoPrintSensorMapper.Map(printerState.Temperatures, temperatureObservedAtUtc),
                 };
             }
             else if (printerState != null)
@@ -87,7 +94,7 @@ public class OctoPrintStatusClient : IPrinterStatusClient, IManagedSpoolProvider
                     CameraStreamUrl: null,
                     CameraSnapshotUrl: null)
                 {
-                    Sensors = OctoPrintSensorMapper.Map(printerState.Temperatures),
+                    Sensors = OctoPrintSensorMapper.Map(printerState.Temperatures, temperatureObservedAtUtc),
                 };
             }
             else

@@ -1,10 +1,7 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers.PrusaLink;
+﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Backend.Plugin.PrusaLink;
@@ -16,7 +13,8 @@ namespace Farm.Backend.Plugin.PrusaLink;
 /// </summary>
 public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
 {
-    private readonly IPrusaLinkClient _client;
+    private readonly IPrusaLinkClient? _client;
+    private readonly IServiceScopeFactory? _scopeFactory;
     private readonly ICircuitBreakerService _circuitBreaker;
     private readonly ManagedSpoolProviderHelper _spoolProvider;
     private readonly ILogger<PrusaLinkStatusClient> _logger;
@@ -40,17 +38,66 @@ public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
         _logger = logger;
     }
 
+    /// <summary>
+    /// Runtime constructor used by <c>PrinterStatusClientFactory</c>. The factory disposes its
+    /// activation scope before returning, and the scoped <see cref="IPrusaLinkApiClient"/> owns
+    /// (and disposes) its HttpClient, so the PrusaLink client is resolved from a fresh scope per call.
+    /// </summary>
+    [ActivatorUtilitiesConstructor]
+    public PrusaLinkStatusClient(
+        IServiceScopeFactory scopeFactory,
+        ICircuitBreakerService circuitBreaker,
+        ManagedSpoolProviderHelper spoolProvider,
+        ILogger<PrusaLinkStatusClient> logger)
+    {
+        ArgumentNullException.ThrowIfNull(scopeFactory);
+        ArgumentNullException.ThrowIfNull(circuitBreaker);
+        ArgumentNullException.ThrowIfNull(spoolProvider);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        _scopeFactory = scopeFactory;
+        _circuitBreaker = circuitBreaker;
+        _spoolProvider = spoolProvider;
+        _logger = logger;
+    }
+
+    private async Task<T> WithClientAsync<T>(Func<IPrusaLinkClient, Task<T>> operation)
+    {
+        if (_scopeFactory is null)
+        {
+            return await operation(_client!);
+        }
+
+        await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
+        return await operation(scope.ServiceProvider.GetRequiredService<IPrusaLinkClient>());
+    }
+
+    private Task<PrusaCompositeStatus> ReadStatusAsync(IPrusaLinkClient client, Printer printer, CancellationToken ct)
+    {
+        CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"prusalink-{printer.Id}");
+        return breaker.ExecuteAsync(
+            async token =>
+            {
+                try
+                {
+                    return await client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, token);
+                }
+                catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+                {
+                    // The breaker counts HTTP TaskCanceledException as a failure. A caller abort is not one.
+                    throw new OperationCanceledException("PrusaLink status read cancelled by caller.", ex, ct);
+                }
+            },
+            ct);
+    }
+
     public async Task<PrinterStatusDto> GetPrinterStatusAsync(Printer printer, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(printer);
 
         try
         {
-            CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"prusalink-{printer.Id}");
-
-            PrusaCompositeStatus status = await breaker.ExecuteAsync(
-                async ct => await _client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, ct),
-                ct);
+            PrusaCompositeStatus status = await WithClientAsync(client => ReadStatusAsync(client, printer, ct));
 
             PrinterStatusDto dto = new(
                 Id: printer.Id,
@@ -73,6 +120,10 @@ public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
                 ThumbnailCacheIdentity: status.ThumbnailCacheIdentity);
             return status.Sensors is null ? dto : dto with { Sensors = status.Sensors };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException)
         {
             _logger.LogWarning("[PrusaLink] Status timeout for printer {PrinterId}", printer.Id);
@@ -91,19 +142,22 @@ public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
 
         try
         {
-            CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"prusalink-{printer.Id}");
+            PrinterDto dto = await WithClientAsync(async client =>
+            {
+                PrusaCompositeStatus status = await ReadStatusAsync(client, printer, ct);
 
-            PrusaCompositeStatus status = await breaker.ExecuteAsync(
-                async ct => await _client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, ct),
-                ct);
+                return status == null
+                    ? throw new InvalidOperationException($"Failed to retrieve status for printer {printer.Id}")
+                    : await client.CreatePrinterDtoAsync(printer, status, ct);
+            });
 
             PrinterSpoolInfoDto? spoolInfo = await GetManagedSpoolInfoAsync(printer, ct);
 
-            PrinterDto dto = status == null
-                ? throw new InvalidOperationException($"Failed to retrieve status for printer {printer.Id}")
-                : await _client.CreatePrinterDtoAsync(printer, status, ct);
-
             return spoolInfo is not null ? dto with { SpoolInfo = spoolInfo } : dto;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

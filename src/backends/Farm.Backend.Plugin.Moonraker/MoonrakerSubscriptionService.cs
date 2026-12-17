@@ -1,10 +1,8 @@
 ﻿using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers.Moonraker;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.UnitOfWork;
@@ -51,9 +49,6 @@ public sealed class MoonrakerSubscriptionService(
     private readonly ConcurrentDictionary<Guid, Func<string, CancellationToken, Task>> _jsonRpcSenders = new();
     private const int SubscriptionRequestId = 101;
     private const int ObjectRediscoveryRequestId = 103;
-    private long _nextStatusRefreshRequestId = 1000;
-    private readonly ConcurrentDictionary<Guid, (long Id, long Started, long StatusVersion)> _pendingStatusRefreshes = new();
-    private readonly ConcurrentDictionary<Guid, long> _statusUpdateVersions = new();
     private readonly ConcurrentDictionary<Guid, int> _parseErrorCounts = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _lastHttpPollTimes = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _lastStatusUpdateTimes = new();
@@ -217,7 +212,6 @@ public sealed class MoonrakerSubscriptionService(
                 .ConfigureAwait(false);
             PrinterState observedState = _printerStates.GetOrAdd(printerId, _ => new PrinterState());
             long factorObservation = observedState.BeginRuntimeFactorObservation();
-            long homingObservation = observedState.BeginHomingObservation();
             PrinterCompositeStatus compositeStatus = await moonrakerClient.GetCompositeStatusAsync(
                 printer.BackendUrl,
                 printer.Credential,
@@ -252,11 +246,12 @@ public sealed class MoonrakerSubscriptionService(
                 FileName: PrinterStatusDto.ExtractFileName(compositeStatus.JobName),
                 ThumbnailCacheIdentity: compositeStatus.ThumbnailCacheIdentity,
                 ActiveExtruderId: compositeStatus.ActiveExtruderId);
-            statusUpdate = WithHttpSensors(printerId, compositeStatus, statusUpdate, observedState, factorObservation, homingObservation);
+            statusUpdate = WithHttpSensors(printerId, compositeStatus, statusUpdate, observedState, factorObservation);
+            GetOrCreateHealth(printerId, printer.Name).ObserveOnlineStatus();
             _statusCacheWriter.UpdateStatus(
                 statusUpdate.ToStatusDto(compositeStatus.CameraSnapshotUrl, compositeStatus.PrintTimeLeftSeconds)
                     with
-                { RawActivityState = compositeStatus.RawActivityState, ObservationStartedAtUtc = observationStartedAtUtc },
+                { RawActivityState = compositeStatus.RawActivityState, ObservationStartedAtUtc = observationStartedAtUtc, ActiveJobElapsedSeconds = compositeStatus.ActiveJobElapsedSeconds },
                 originWatermark);
 
             await hub!.Clients.Group(
@@ -467,8 +462,6 @@ public sealed class MoonrakerSubscriptionService(
         _parseErrorCounts.TryRemove(printerId, out _);
         _lastHttpPollTimes.TryRemove(printerId, out _);
         _lastStatusUpdateTimes.TryRemove(printerId, out _);
-        _statusUpdateVersions.TryRemove(printerId, out _);
-        _pendingStatusRefreshes.TryRemove(printerId, out _);
         _pollingModes.TryRemove(printerId, out _);
         _klippyReadyState.TryRemove(printerId, out _);
         _connectionHealth.TryRemove(printerId, out _);
@@ -674,8 +667,7 @@ public sealed class MoonrakerSubscriptionService(
                 RecordHealthTransition(id, printer.Name, PrinterConnectionState.Reconnecting, $"WS error: {ex.GetType().Name}");
                 if (metrics.ConsecutiveFailures >= ConsecutiveFailuresBeforeOffline)
                 {
-                    await SendOfflineStatusAsync(id, ct);
-                    RecordHealthTransition(id, printer.Name, PrinterConnectionState.Offline, $"Failed {metrics.ConsecutiveFailures} consecutive times");
+                    await SendOfflineStatusAsync(id, printer.Name, $"Failed {metrics.ConsecutiveFailures} consecutive times", ct);
                 }
             }
             finally
@@ -695,7 +687,6 @@ public sealed class MoonrakerSubscriptionService(
                 }
 
                 heartbeatCts?.Dispose();
-                _ = _pendingStatusRefreshes.TryRemove(id, out _);
 
                 if (jsonRpcSender is not null)
                 {
@@ -724,8 +715,7 @@ public sealed class MoonrakerSubscriptionService(
         if (metrics.ReconnectAttempts >= MaxReconnectAttempts)
         {
             _logger.LogError("Exhausted all reconnection attempts ({MaxReconnectAttempts}) for printer {PrinterName}, giving up", MaxReconnectAttempts, printer.Name);
-            await SendOfflineStatusAsync(id, ct);
-            RecordHealthTransition(id, printer.Name, PrinterConnectionState.Offline, $"Exhausted {MaxReconnectAttempts} reconnection attempts");
+            await SendOfflineStatusAsync(id, printer.Name, $"Exhausted {MaxReconnectAttempts} reconnection attempts", ct);
         }
 
         _logger.LogInformation("Subscription loop ended for printer {PrinterName} ({PrinterId})", printer.Name, id);
@@ -906,6 +896,7 @@ public sealed class MoonrakerSubscriptionService(
         await MarkSensorsUnavailableAsync(printer.Id, ct);
         PrinterState state = _printerStates.GetOrAdd(printer.Id, _ => new PrinterState());
         state.ClearRuntimeFactors();
+        state.ResetPrintObjects();
         state.Sensors.Discover(objectNames);
         await LoadSensorConfigurationAsync(printer, state, ct);
         ct.ThrowIfCancellationRequested();
@@ -1096,7 +1087,7 @@ public sealed class MoonrakerSubscriptionService(
     /// </summary>
     private PrinterStatusUpdate WithHttpSensors(
         Guid printerId, PrinterCompositeStatus composite, PrinterStatusUpdate update,
-        PrinterState observedState, long factorObservation, long homingObservation)
+        PrinterState observedState, long factorObservation)
     {
         PrinterState state = _printerStates.GetOrAdd(printerId, _ => new PrinterState());
         (double? speed, double? flow) = ReferenceEquals(state, observedState)
@@ -1104,33 +1095,20 @@ public sealed class MoonrakerSubscriptionService(
                 factorObservation, true, composite.IsOnline ? composite.SpeedFactorPercent : null,
                 true, composite.IsOnline ? composite.FlowFactorPercent : null)
             : state.ReadRuntimeFactors();
-        (string? axes, DateTime? observedAt) = ReferenceEquals(state, observedState)
-            ? state.UpdateHoming(
-                homingObservation,
-                composite.HomedAxesObservedAtUtc is null ? null : composite.HomedAxes,
-                composite.HomedAxes is null ? null : composite.HomedAxesObservedAtUtc)
-            : state.ReadHoming();
         update = update with
         {
             SpeedFactorPercent = speed,
             FlowFactorPercent = flow,
-            HomedAxes = axes,
-            SafetyTelemetry = PrinterSafetyTelemetryDto.Empty with
-            {
-                HomedAxes = new SafetyAxesTelemetryFactDto(
-                    axes?.Where(char.IsAsciiLetter)
-                        .Select(axis => char.ToLowerInvariant(axis).ToString())
-                        .Distinct(StringComparer.Ordinal)
-                        .ToArray(),
-                    observedAt,
-                    PrinterSafetyTelemetryDto.DefaultStaleAfterSeconds,
-                    "moonraker:toolhead.homed_axes"),
-            },
         };
         if (composite.Sensors is not null)
         {
             state.LastHttpSensors = composite.Sensors;
-            return update with { Sensors = composite.Sensors };
+            return update with
+            {
+                Sensors = composite.Sensors,
+                HotendObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(composite.Sensors, composite.ActiveExtruderId, composite.HotendTemp),
+                BedObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(composite.Sensors, MoonrakerSensorMapper.HeaterBed, composite.BedTemp),
+            };
         }
 
         IReadOnlyList<PrinterSensorDto> previous = state.Sensors.HasSensors ? state.Sensors.Snapshot() : state.LastHttpSensors;
@@ -1151,7 +1129,6 @@ public sealed class MoonrakerSubscriptionService(
 
         _ = state.Sensors.MarkAllUnavailable();
         state.ClearRuntimeFactors();
-        state.ClearHoming();
         state.RawActivityState = null;
         return state.Sensors.Snapshot();
     }
@@ -1169,7 +1146,6 @@ public sealed class MoonrakerSubscriptionService(
             if (state is not null)
             {
                 state.ClearRuntimeFactors();
-                state.ClearHoming();
                 state.RawActivityState = null;
             }
 
@@ -1229,12 +1205,14 @@ public sealed class MoonrakerSubscriptionService(
                         break;
                     }
 
-                    // Idle printers may emit no deltas, so query the actual status rather than
-                    // treating a transport heartbeat as fresh printer evidence.
+                    // ClientWebSocket does not expose control-frame pings. Use a valid,
+                    // side-effect-free Moonraker JSON-RPC request instead of arbitrary text:
+                    // real Moonraker rejects non-JSON text with -32700, which previously
+                    // accumulated parse errors and forced healthy connections into polling.
                     try
                     {
-                        await RequestStatusRefreshAsync(printer.Id, send, ct);
-                        _logger.LogDebug("Sent status refresh to printer {PrinterName}", printer.Name);
+                        await send("""{"jsonrpc":"2.0","method":"server.info","id":-1}""", ct);
+                        _logger.LogDebug("Sent heartbeat ping to printer {PrinterName}", printer.Name);
                     }
                     catch (Exception ex)
                     {
@@ -1252,39 +1230,6 @@ public sealed class MoonrakerSubscriptionService(
                 _logger.LogError(ex, "Heartbeat error for printer {PrinterName}", printer.Name);
             }
         }, ct);
-    }
-
-    internal async Task RequestStatusRefreshAsync(
-        Guid printerId, Func<string, CancellationToken, Task> send, CancellationToken ct)
-    {
-        long id = Interlocked.Increment(ref _nextStatusRefreshRequestId);
-        var pending = (Id: id, Started: Stopwatch.GetTimestamp(), StatusVersion: _statusUpdateVersions.GetValueOrDefault(printerId));
-        _pendingStatusRefreshes[printerId] = pending;
-        try
-        {
-            await send(
-                JsonSerializer.Serialize(new
-                {
-                    jsonrpc = "2.0",
-                    method = "printer.objects.query",
-                    @params = new
-                    {
-                        objects = new
-                        {
-                            webhooks = new[] { "state" },
-                            print_stats = new[] { "state" },
-                            toolhead = new[] { "homed_axes" },
-                        },
-                    },
-                    id,
-                }),
-                ct);
-        }
-        catch
-        {
-            _ = _pendingStatusRefreshes.TryRemove(new KeyValuePair<Guid, (long Id, long Started, long StatusVersion)>(printerId, pending));
-            throw;
-        }
     }
 
     /// <summary>
@@ -1450,32 +1395,12 @@ public sealed class MoonrakerSubscriptionService(
                 await HandleObjectRediscoveryResponseAsync(rediscoveryResult, printer, ct);
             }
 
-            (long Id, long Started, long StatusVersion) pending = default;
-            bool isStatusRefresh = root.TryGetProperty("id", out JsonElement refreshId) &&
-                refreshId.TryGetInt64(out long parsedRefreshId) &&
-                _pendingStatusRefreshes.TryGetValue(printer.Id, out pending) &&
-                pending.Id == parsedRefreshId &&
-                _pendingStatusRefreshes.TryRemove(new KeyValuePair<Guid, (long Id, long Started, long StatusVersion)>(printer.Id, pending));
-            if (isStatusRefresh &&
-                (Stopwatch.GetElapsedTime(pending.Started) > HttpPollInterval ||
-                 _statusUpdateVersions.GetValueOrDefault(printer.Id) != pending.StatusVersion ||
-                 !root.TryGetProperty("result", out JsonElement refreshResult) ||
-                 refreshResult.ValueKind != JsonValueKind.Object ||
-                 !refreshResult.TryGetProperty("status", out JsonElement refreshStatus) ||
-                 !IsCompleteStatusRefresh(refreshStatus)))
-            {
-                _logger.LogWarning("Rejected stale, superseded, or incomplete status refresh from printer {PrinterName}", printer.Name);
-                return;
-            }
-
-            // Handle subscription acknowledgement and complete periodic status observations.
+            // Handle subscription acknowledgement which carries current state
             if (root.TryGetProperty("result", out JsonElement res) && res.ValueKind == JsonValueKind.Object &&
-                root.TryGetProperty("id", out JsonElement idProp) && idProp.TryGetInt64(out long id) &&
-                res.TryGetProperty("status", out JsonElement statusObj) &&
-                (id == SubscriptionRequestId ||
-                 isStatusRefresh))
+                root.TryGetProperty("id", out JsonElement idProp) && idProp.GetInt32() == SubscriptionRequestId &&
+                res.TryGetProperty("status", out JsonElement statusObj))
             {
-                _logger.LogDebug("Processing status response for printer {PrinterName}", printer.Name);
+                _logger.LogDebug("Processing initial status from subscription acknowledgement for printer {PrinterName}", printer.Name);
                 await ProcessStatusUpdateAsync(
                     statusObj,
                     printer.Id,
@@ -1484,7 +1409,9 @@ public sealed class MoonrakerSubscriptionService(
                     null,
                     null,
                     originWatermark,
-                    ct);
+                    ct,
+                    res.TryGetProperty("eventtime", out JsonElement time) ? ReadEventTime(time) : null,
+                    subscriptionSnapshot: true);
             }
 
             // Reset parse error count on successful (non-error) JSON-RPC response
@@ -1506,19 +1433,6 @@ public sealed class MoonrakerSubscriptionService(
         }
     }
 
-    private static bool IsCompleteStatusRefresh(JsonElement status) =>
-        status.ValueKind == JsonValueKind.Object &&
-        HasStringField(status, "webhooks", "state", allowEmpty: false) &&
-        HasStringField(status, "print_stats", "state", allowEmpty: false) &&
-        HasStringField(status, "toolhead", "homed_axes", allowEmpty: true);
-
-    private static bool HasStringField(JsonElement status, string objectName, string fieldName, bool allowEmpty) =>
-        status.TryGetProperty(objectName, out JsonElement obj) &&
-        obj.ValueKind == JsonValueKind.Object &&
-        obj.TryGetProperty(fieldName, out JsonElement field) &&
-        field.ValueKind == JsonValueKind.String &&
-        (allowEmpty || !string.IsNullOrWhiteSpace(field.GetString()));
-
     /// <summary>
     /// Handles JSON-RPC notification messages from Moonraker.
     /// Processes status updates, Klippy state changes (ready, disconnected, shutdown).
@@ -1537,10 +1451,6 @@ public sealed class MoonrakerSubscriptionService(
     {
         string? method = methodProp.GetString();
         _logger.LogDebug("Received notification {Method} from printer {PrinterName}", method, printer.Name);
-        if (method is "notify_klippy_disconnected" or "notify_klippy_ready" or "notify_klippy_shutdown")
-        {
-            _ = _statusUpdateVersions.AddOrUpdate(printer.Id, 1, (_, version) => version + 1);
-        }
 
         switch (method)
         {
@@ -1560,7 +1470,8 @@ public sealed class MoonrakerSubscriptionService(
                         null,
                         null,
                         originWatermark,
-                        ct);
+                        ct,
+                        p.GetArrayLength() > 1 ? ReadEventTime(p[1]) : null);
                 }
 
                 break;
@@ -1598,6 +1509,10 @@ public sealed class MoonrakerSubscriptionService(
         }
     }
 
+    private static double? ReadEventTime(JsonElement element) =>
+        element.ValueKind == JsonValueKind.Number && element.TryGetDouble(out double time) && double.IsFinite(time) && time >= 0
+            ? time : null;
+
     /// <summary>
     /// Processes a status update from Moonraker containing incremental printer state changes.
     /// Dispatches to specific handlers for toolhead, extruder, bed, and state updates.
@@ -1611,6 +1526,8 @@ public sealed class MoonrakerSubscriptionService(
     /// <param name="thumbnailUrl">The thumbnail URL from printer configuration.</param>
     /// <param name="originWatermark">Watermark captured before receiving the status.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <param name="eventTime">Monotonic Klipper subscription time, if reported.</param>
+    /// <param name="subscriptionSnapshot">Whether this is the initial subscription acknowledgement.</param>
     internal async Task ProcessStatusUpdateAsync(
         JsonElement statusObj,
         Guid printerId,
@@ -1619,10 +1536,13 @@ public sealed class MoonrakerSubscriptionService(
         string? cameraStreamUrl,
         string? thumbnailUrl,
         long? originWatermark,
-        CancellationToken ct)
+        CancellationToken ct,
+        double? eventTime = null,
+        bool subscriptionSnapshot = false)
     {
+        DateTime temperatureObservedAtUtc = DateTime.UtcNow;
+
         // Get or create persistent state for this printer
-        _ = _statusUpdateVersions.AddOrUpdate(printerId, 1, (_, version) => version + 1);
         PrinterState state = _printerStates.GetOrAdd(printerId, _ => new PrinterState());
         state.IncludeOrigin(originWatermark);
 
@@ -1700,6 +1620,7 @@ public sealed class MoonrakerSubscriptionService(
         await HandleSnapmakerU1PrintTaskConfigUpdateAsync(printerId, state, statusObj, ct);
 
         // State/progress updates can come from multiple sources (display_status, print_stats, webhooks)
+        double? previousJobStart = state.ThumbnailJobStartTime;
         if (statusObj.TryGetProperty("display_status", out _) ||
             statusObj.TryGetProperty("print_stats", out _) ||
             statusObj.TryGetProperty("webhooks", out _))
@@ -1707,11 +1628,33 @@ public sealed class MoonrakerSubscriptionService(
             await HandleStateUpdateAsync(printerId, state, statusObj, serverUrl, credential, ct);
         }
 
-        _ = state.Sensors.Apply(statusObj, DateTime.UtcNow);
+        bool runChanged = !Nullable.Equals(state.ThumbnailJobStartTime, previousJobStart);
+        if (statusObj.TryGetProperty("exclude_object", out JsonElement excludeObject) || runChanged)
+        {
+            long revision;
+            lock (state.PrintObjectsLock)
+            {
+                if (runChanged)
+                {
+                    state.ResetPrintObjects();
+                }
+
+                revision = ++state.PrintObjectsRevision;
+                HandleExcludeObjectUpdate(state, excludeObject);
+            }
+
+            await EmitPrintObjectsIfChangedAsync(printerId, state, revision, state.JobName, state.ThumbnailJobStartTime, ct);
+        }
+
         if (resolvedReady == false ||
             (_klippyReadyState.TryGetValue(printerId, out bool currentReady) && !currentReady))
         {
+            _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc);
             _ = state.Sensors.MarkAllUnavailable();
+        }
+        else
+        {
+            _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc, eventTime, subscriptionSnapshot);
         }
 
         SyncPrimaryHeaterReadings(state);
@@ -1742,6 +1685,78 @@ public sealed class MoonrakerSubscriptionService(
 
         // Track successful status update time
         _lastStatusUpdateTimes[printerId] = nowUtc;
+    }
+
+    /// <summary>
+    /// Merges an incremental Klipper <c>exclude_object</c> update: only the fields present changed,
+    /// and a JSON null <c>current_object</c> means the head is between objects.
+    /// </summary>
+    internal static void HandleExcludeObjectUpdate(PrinterState state, JsonElement excludeObject)
+    {
+        if (excludeObject.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        if (excludeObject.TryGetProperty("current_object", out JsonElement current))
+        {
+            state.ExcludeObjectCurrent = current.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(current.GetString())
+                ? current.GetString()
+                : null;
+        }
+
+        if (excludeObject.TryGetProperty("excluded_objects", out JsonElement excluded) && excluded.ValueKind == JsonValueKind.Array)
+        {
+            state.ExcludeObjectExcluded = excluded.EnumerateArray()
+                .Where(item => item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                .Select(item => item.GetString()!)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Sends <c>printobjectsupdated</c> when the current or skipped objects changed since the last send,
+    /// so open skip-object dialogs follow the print head without polling.
+    /// </summary>
+    private async Task EmitPrintObjectsIfChangedAsync(Guid printerId, PrinterState state, long revision, string? jobName, double? jobStartTime, CancellationToken ct)
+    {
+        string? signature = null;
+        try
+        {
+            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+            IPrintersService? printers = scope.ServiceProvider.GetService<IPrintersService>();
+
+            // Read dispatch before deduplication: a retry can change only the run ID, not the printer fields.
+            Guid? runId = printers is null ? null : await printers.GetActivePrintRunIdAsync(printerId, ct);
+            PrintJobObjectsUpdate update;
+            lock (state.PrintObjectsLock)
+            {
+                if (state.PrintObjectsRevision != revision)
+                {
+                    return;
+                }
+
+                update = new PrintJobObjectsUpdate(printerId, jobName, state.ExcludeObjectCurrent, state.ExcludeObjectExcluded, jobStartTime, runId);
+                signature = string.Join('\u001f', jobName, runId?.ToString(), jobStartTime?.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                    update.CurrentObject, string.Join('\u001e', update.ExcludedObjects));
+                if (!state.TryMarkPrintObjectsSent(signature))
+                {
+                    return;
+                }
+            }
+
+            await hub.Clients.Group(Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printerId)).SendAsync("printobjectsupdated", update, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            if (signature is not null)
+            {
+                state.ForgetFailedPrintObjectsSend(signature);
+            }
+
+            _logger.LogWarning(ex, "Failed to send print object update for printer {PrinterId}", printerId);
+        }
     }
 
     internal bool TrySampleActiveToolTelemetry(
@@ -1925,7 +1940,8 @@ public sealed class MoonrakerSubscriptionService(
         // This allows downstream consumers to distinguish "known but not homed" ("") from "unknown" (null).
         if (homedAxes is not null)
         {
-            _ = state.UpdateHoming(state.BeginHomingObservation(), homedAxes, DateTime.UtcNow);
+            state.HomedAxes = homedAxes;
+            state.HomedAxesObservedAtUtc = DateTime.UtcNow;
         }
     }
 
@@ -3093,6 +3109,7 @@ public sealed class MoonrakerSubscriptionService(
             }
 
             ResetLayerReadbacksForNewJob(state, printStatsState, jobName, startTime);
+            TrackActiveJobTotalDuration(state, printStatsState, jobName, startTime, MoonrakerJobTelemetry.ReadTotalDurationSeconds(ps));
 
             if (ps.TryGetProperty("info", out JsonElement info))
             {
@@ -3157,8 +3174,10 @@ public sealed class MoonrakerSubscriptionService(
             stateValue = webhooksState;
         }
 
-        bool isActiveJob = string.Equals(stateValue, "printing", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(stateValue, "paused", StringComparison.OrdinalIgnoreCase);
+        // Progress and duration deltas omit the unchanged print state.
+        string? effectiveState = stateValue ?? state.State;
+        bool isActiveJob = string.Equals(effectiveState, "printing", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(effectiveState, "paused", StringComparison.OrdinalIgnoreCase);
         string? activeJobName = jobName ?? state.JobName;
         if (!isActiveJob)
         {
@@ -3171,13 +3190,18 @@ public sealed class MoonrakerSubscriptionService(
         }
         else
         {
-            bool jobChanged = !string.IsNullOrWhiteSpace(jobName) &&
+            bool jobChanged = jobName is not null &&
                 !string.Equals(jobName, state.JobName, StringComparison.Ordinal);
             bool startChanged = startTime.HasValue &&
                 state.ThumbnailJobStartTime.HasValue &&
                 Math.Abs(startTime.Value - state.ThumbnailJobStartTime.Value) > 0.5;
             if (jobChanged || startChanged)
             {
+                if (jobChanged && !string.IsNullOrWhiteSpace(state.JobName))
+                {
+                    state.ThumbnailJobStartTime = null;
+                }
+
                 state.ThumbnailFileSize = null;
                 state.ThumbnailFileModified = null;
                 state.ThumbnailFileMetadataFetchedAtUtc = DateTime.MinValue;
@@ -3259,6 +3283,10 @@ public sealed class MoonrakerSubscriptionService(
         CancellationToken ct)
     {
         state.ThumbnailFileMetadataFetchedAtUtc = DateTime.UtcNow;
+
+        // This optional refresh runs inline with the printer's WebSocket receive loop.
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
             Uri baseUri = new(serverUrl);
@@ -3275,14 +3303,15 @@ public sealed class MoonrakerSubscriptionService(
             using HttpResponseMessage response = await client.SendAsync(
                 request,
                 HttpCompletionOption.ResponseHeadersRead,
-                ct).ConfigureAwait(false);
+                timeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return;
             }
 
-            await using Stream stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+            await using Stream stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token).ConfigureAwait(false);
+            timeout.Token.ThrowIfCancellationRequested();
             if (!document.RootElement.TryGetProperty("result", out JsonElement result) ||
                 result.ValueKind != JsonValueKind.Object)
             {
@@ -3295,6 +3324,10 @@ public sealed class MoonrakerSubscriptionService(
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            _logger.LogDebug("Current-job thumbnail metadata refresh timed out.");
         }
         catch (Exception ex)
         {
@@ -3318,11 +3351,13 @@ public sealed class MoonrakerSubscriptionService(
             // Reaching this path means Moonraker delivered a live object update. Klippy may
             // be shut down or disconnected while the Moonraker host remains reachable.
             const bool isOnline = true;
+            _connectionHealth.GetValueOrDefault(printerId)?.ObserveOnlineStatus();
 
             // Complete sensor snapshot (issue #3407): sensor-only notifications reach clients too.
             IReadOnlyList<PrinterSensorDto> sensors = state.Sensors.Snapshot();
+            DateTime? hotendObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(sensors, state.ActiveExtruderId, state.HotendTemp);
+            DateTime? bedObservedAtUtc = PrinterSensorNormalizer.MeasurementTime(sensors, MoonrakerSensorMapper.HeaterBed, state.BedTemp);
             (double? speedFactor, double? flowFactor) = state.ReadRuntimeFactors();
-            (string? homedAxes, DateTime? homedAxesObservedAtUtc) = state.ReadHoming();
 
             // Build MMU status if detected
             MmuStatusDto? mmuStatus = state.BuildMmuStatus();
@@ -3338,12 +3373,12 @@ public sealed class MoonrakerSubscriptionService(
                     PrinterSafetyTelemetryDto.DefaultStaleAfterSeconds,
                     $"moonraker:{state.ActiveExtruderId ?? "unknown"}.target"),
                 new SafetyAxesTelemetryFactDto(
-                    homedAxes?
+                    state.HomedAxes?
                         .Where(char.IsAsciiLetter)
                         .Select(axis => char.ToLowerInvariant(axis).ToString())
                         .Distinct(StringComparer.Ordinal)
                         .ToArray(),
-                    homedAxesObservedAtUtc,
+                    state.HomedAxesObservedAtUtc,
                     PrinterSafetyTelemetryDto.DefaultStaleAfterSeconds,
                     "moonraker:toolhead.homed_axes"),
                 new SafetyVectorTelemetryFactDto(
@@ -3365,10 +3400,12 @@ public sealed class MoonrakerSubscriptionService(
                 Y: state.Y,
                 Z: state.Z,
                 HotendTemp: state.HotendTemp,
+                HotendObservedAtUtc: hotendObservedAtUtc,
+                BedObservedAtUtc: bedObservedAtUtc,
                 BedTemp: state.BedTemp,
                 HotendTarget: state.HotendTarget,
                 BedTarget: state.BedTarget,
-                HomedAxes: homedAxes,
+                HomedAxes: state.HomedAxes,
                 SpoolInfo: spoolInfo,
                 MmuStatus: mmuStatus,
                 FileName: PrinterStatusDto.ExtractFileName(state.JobName),
@@ -3385,7 +3422,7 @@ public sealed class MoonrakerSubscriptionService(
                 Sensors = sensors,
             };
 
-            _logger.LogDebug("Emitting consolidated status for printer {PrinterId}: IsOnline={IsOnline}, X={StateX}, Y={StateY}, Z={StateZ}, HotendTemp={StateHotendTemp}, HotendTarget={StateHotendTarget}, BedTemp={StateBedTemp}, BedTarget={StateBedTarget}, HomedAxes={StateHomedAxes}", printerId, isOnline, state.X, state.Y, state.Z, state.HotendTemp, state.HotendTarget, state.BedTemp, state.BedTarget, homedAxes);
+            _logger.LogDebug("Emitting consolidated status for printer {PrinterId}: IsOnline={IsOnline}, X={StateX}, Y={StateY}, Z={StateZ}, HotendTemp={StateHotendTemp}, HotendTarget={StateHotendTarget}, BedTemp={StateBedTemp}, BedTarget={StateBedTarget}, HomedAxes={StateHomedAxes}", printerId, isOnline, state.X, state.Y, state.Z, state.HotendTemp, state.HotendTarget, state.BedTemp, state.BedTarget, state.HomedAxes);
 
             // Update cache before broadcasting to clients
             // Calculate estimated time remaining from progress and elapsed print duration
@@ -3409,13 +3446,15 @@ public sealed class MoonrakerSubscriptionService(
                 Y: state.Y,
                 Z: state.Z,
                 HotendTemp: state.HotendTemp,
+                HotendObservedAtUtc: hotendObservedAtUtc,
+                BedObservedAtUtc: bedObservedAtUtc,
                 BedTemp: state.BedTemp,
                 HotendTarget: state.HotendTarget,
                 BedTarget: state.BedTarget,
                 SpoolInfo: spoolInfo,
                 MmuStatus: mmuStatus,
                 PrintTimeLeftSeconds: printTimeLeftSeconds,
-                HomedAxes: homedAxes,
+                HomedAxes: state.HomedAxes,
                 SafetyTelemetry: safetyTelemetry,
                 ThumbnailCacheIdentity: state.ThumbnailCacheIdentity,
                 CurrentLayer: state.CurrentLayer,
@@ -3433,6 +3472,7 @@ public sealed class MoonrakerSubscriptionService(
                 {
                     RawActivityState = _klippyReadyState.TryGetValue(printerId, out bool ready) && ready ? state.RawActivityState : null,
                     ObservationStartedAtUtc = state.ObservationStartedAtUtc,
+                    ActiveJobElapsedSeconds = GetActiveJobElapsedSeconds(state),
                 }, state.OriginWatermark);
 
             _logger.LogDebug("[MoonrakerSubscriptionService] Broadcasting printerupdated for {PrinterId} via SignalR", printerId);
@@ -3482,9 +3522,67 @@ public sealed class MoonrakerSubscriptionService(
 
         if (jobNameChanged || jobStartChanged || (isActiveJob && !wasActiveJob))
         {
+            state.ResetPrintObjects();
             state.CurrentLayer = null;
             state.TotalLayers = null;
         }
+    }
+
+    /// <summary>
+    /// Keeps the last verified <c>print_stats.total_duration</c> paired with the observation that
+    /// carried it, clearing it when the job ends or changes so it can never date a different job.
+    /// </summary>
+    internal static void TrackActiveJobTotalDuration(
+        PrinterState state,
+        string? incomingState,
+        string? incomingJobName,
+        double? incomingStartTime,
+        double? incomingTotalDurationSeconds)
+    {
+        bool stateEndsJob =
+            incomingState is not null &&
+            !string.Equals(incomingState, "printing", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(incomingState, "paused", StringComparison.OrdinalIgnoreCase);
+        bool jobNameChanged =
+            !string.IsNullOrWhiteSpace(incomingJobName) &&
+            !string.Equals(incomingJobName, state.JobName, StringComparison.Ordinal);
+        bool jobStartChanged =
+            incomingStartTime.HasValue &&
+            state.ThumbnailJobStartTime.HasValue &&
+            Math.Abs(incomingStartTime.Value - state.ThumbnailJobStartTime.Value) > 0.5;
+
+        if (stateEndsJob || jobNameChanged || jobStartChanged)
+        {
+            state.ActiveJobTotalDurationSeconds = null;
+            state.ActiveJobTotalDurationObservedAtUtc = null;
+        }
+
+        if (!stateEndsJob && incomingTotalDurationSeconds.HasValue && state.ObservationStartedAtUtc.HasValue)
+        {
+            state.ActiveJobTotalDurationSeconds = incomingTotalDurationSeconds;
+            state.ActiveJobTotalDurationObservedAtUtc = state.ObservationStartedAtUtc;
+        }
+    }
+
+    /// <summary>
+    /// Projects the stored total duration onto the current observation. total_duration advances at
+    /// wall-clock rate, so the implied job start (observed-at minus duration) is unchanged.
+    /// </summary>
+    internal static double? GetActiveJobElapsedSeconds(PrinterState state)
+    {
+        bool isActiveJob =
+            string.Equals(state.State, "printing", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(state.State, "paused", StringComparison.OrdinalIgnoreCase);
+        if (!isActiveJob ||
+            state.ActiveJobTotalDurationSeconds is not { } duration ||
+            state.ActiveJobTotalDurationObservedAtUtc is not { } observedAt ||
+            state.ObservationStartedAtUtc is not { } now ||
+            now < observedAt)
+        {
+            return null;
+        }
+
+        return duration + (now - observedAt).TotalSeconds;
     }
 
     /// <summary>
@@ -3492,9 +3590,12 @@ public sealed class MoonrakerSubscriptionService(
     /// Broadcasts via SignalR "printerupdated" event with IsOnline=false.
     /// </summary>
     /// <param name="printerId">The ID of the printer.</param>
+    /// <param name="printerName">The name used for connection diagnostics.</param>
+    /// <param name="reason">Why the backend confirmed the printer offline.</param>
     /// <param name="ct">Cancellation token.</param>
-    private async Task SendOfflineStatusAsync(Guid printerId, CancellationToken ct)
+    internal async Task SendOfflineStatusAsync(Guid printerId, string printerName, string reason, CancellationToken ct)
     {
+        DateTime? lastDisconnectedUtc = GetOrCreateHealth(printerId, printerName).RecordOfflineTransition(reason);
         try
         {
             if (hub == null)
@@ -3511,27 +3612,11 @@ public sealed class MoonrakerSubscriptionService(
                 null, null, null,
                 null, null, null, null,
                 HomedAxes: null,
-                SpoolInfo: null);
+                SpoolInfo: null,
+                LastDisconnectedUtc: lastDisconnectedUtc);
 
             // Update cache before broadcasting to clients
-            PrinterStatusDto offlineCacheUpdate = new PrinterStatusDto(
-                Id: printerId,
-                IsOnline: false,
-                State: PrinterStateNormalizer.NormalizeState("Offline"),
-                Progress: null,
-                JobName: null,
-                ThumbnailUrl: null,
-                CameraStreamUrl: null,
-                CameraSnapshotUrl: null,
-                X: null,
-                Y: null,
-                Z: null,
-                HotendTemp: null,
-                BedTemp: null,
-                HotendTarget: null,
-                BedTarget: null,
-                SpoolInfo: null);
-            _statusCacheWriter.UpdateStatus(offlineCacheUpdate, originWatermark: null);
+            _statusCacheWriter.UpdateStatus(offlineUpdate.ToStatusDto(), originWatermark: null);
 
             IReadOnlyList<PrinterSensorDto>? offlineSensors = TakeUnavailableSensorSnapshot(printerId);
             if (offlineSensors is not null)
@@ -3608,6 +3693,7 @@ public sealed class MoonrakerSubscriptionService(
                 shutdownCacheUpdate = shutdownCacheUpdate with { Sensors = shutdownSensors };
             }
 
+            _connectionHealth.GetValueOrDefault(printerId)?.ObserveOnlineStatus();
             _statusCacheWriter.UpdateStatus(shutdownCacheUpdate, originWatermark: null);
 
             _logger.LogInformation("[MoonrakerSubscriptionService] Broadcasting printerupdated (shutdown) for {PrinterId} via SignalR", printerId);
@@ -3730,12 +3816,11 @@ public sealed class MoonrakerSubscriptionService(
     {
         try
         {
-            PrinterState state = _printerStates.GetOrAdd(printerId, _ => new PrinterState());
-            long observation = state.BeginHomingObservation();
             string? toolheadData = await QueryHomedAxesAsync(serverUrl, ct);
-            if (toolheadData is not null)
+            if (!string.IsNullOrEmpty(toolheadData))
             {
-                _ = state.UpdateHoming(observation, toolheadData, DateTime.UtcNow);
+                PrinterState state = _printerStates.GetOrAdd(printerId, _ => new PrinterState());
+                state.HomedAxes = toolheadData;
                 _logger.LogInformation("Cached initial homed_axes for printer {PrinterId}: '{HomedAxes}'", printerId.ToString(), toolheadData);
             }
         }
@@ -3818,8 +3903,43 @@ public sealed class MoonrakerSubscriptionService(
         }
 
         PrinterSpoolInfoDto? info = await GetSpoolInfoAsync(serverUrl, ct);
+        if (info is not { HasActiveSpool: true })
+        {
+            // Moonraker's Spoolman reports no active spool (or is unavailable): the toolhead-assigned
+            // managed spool must still populate spoolInfo rather than being masked (HICKS-3948-03).
+            info = await GetManagedSpoolInfoAsync(printerId, ct) ?? info;
+        }
+
         _spoolInfoCache[printerId] = (info, DateTime.UtcNow);
         return info;
+    }
+
+    /// <summary>
+    /// Resolves the PrintFarmer-managed spool loaded on the printer's toolheads.
+    /// </summary>
+    /// <param name="printerId">The ID of the printer.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The managed spool information, or null when none is assigned or lookup fails.</returns>
+    private async Task<PrinterSpoolInfoDto?> GetManagedSpoolInfoAsync(Guid printerId, CancellationToken ct)
+    {
+        try
+        {
+            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+            ManagedSpoolProviderHelper? spoolProvider = scope.ServiceProvider.GetService<ManagedSpoolProviderHelper>();
+            if (spoolProvider is null)
+            {
+                return null;
+            }
+
+            IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+            Printer? printer = await unitOfWork.Printers.FindByIdWithToolheadsReadOnlyAsync(printerId, ct);
+            return printer is null ? null : await spoolProvider.GetManagedSpoolInfoAsync(printer, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Failed to resolve managed spool info for printer {PrinterId}", printerId);
+            return null;
+        }
     }
 
     /// <summary>
@@ -3955,7 +4075,6 @@ public sealed class MoonrakerSubscriptionService(
                 .ConfigureAwait(false);
             PrinterState observedState = _printerStates.GetOrAdd(printer.Id, _ => new PrinterState());
             long factorObservation = observedState.BeginRuntimeFactorObservation();
-            long homingObservation = observedState.BeginHomingObservation();
             PrinterCompositeStatus compositeStatus = await moonrakerClient.GetCompositeStatusAsync(
                 printer.BackendUrl,
                 printer.Credential,
@@ -3989,7 +4108,7 @@ public sealed class MoonrakerSubscriptionService(
                     FileName: PrinterStatusDto.ExtractFileName(compositeStatus.JobName),
                     ThumbnailCacheIdentity: compositeStatus.ThumbnailCacheIdentity,
                     ActiveExtruderId: compositeStatus.ActiveExtruderId);
-                statusUpdate = WithHttpSensors(printer.Id, compositeStatus, statusUpdate, observedState, factorObservation, homingObservation);
+                statusUpdate = WithHttpSensors(printer.Id, compositeStatus, statusUpdate, observedState, factorObservation);
 
                 try
                 {
@@ -4002,8 +4121,14 @@ public sealed class MoonrakerSubscriptionService(
                     PrinterStatusDto cacheUpdate = statusUpdate.ToStatusDto(
                         compositeStatus.CameraSnapshotUrl,
                         compositeStatus.PrintTimeLeftSeconds);
+                    GetOrCreateHealth(printer.Id, printer.Name).ObserveOnlineStatus();
                     _statusCacheWriter.UpdateStatus(
-                        cacheUpdate with { RawActivityState = compositeStatus.RawActivityState, ObservationStartedAtUtc = observationStartedAtUtc }, originWatermark);
+                        cacheUpdate with
+                        {
+                            RawActivityState = compositeStatus.RawActivityState,
+                            ObservationStartedAtUtc = observationStartedAtUtc,
+                            ActiveJobElapsedSeconds = compositeStatus.ActiveJobElapsedSeconds,
+                        }, originWatermark);
 
                     // HTTP reachability proves Moonraker is online, not that known-shutdown Klippy is ready.
                     _ = _klippyReadyState.TryAdd(printer.Id, compositeStatus.IsOnline);
@@ -4011,6 +4136,8 @@ public sealed class MoonrakerSubscriptionService(
                     await hub.Clients.Group(
                             Farm.Infrastructure.Security.AuthorizedHubGroups.Printer(printer.Id))
                         .SendAsync("printerupdated", statusUpdate, ct);
+
+                    await RefreshPrintObjectsOverHttpAsync(printer, moonrakerClient, observedState, statusUpdate.State, compositeStatus.JobName, ct);
 
                     // Update last poll time and reset parse error count since HTTP polling succeeded
                     _lastHttpPollTimes[printer.Id] = DateTime.UtcNow;
@@ -4036,6 +4163,63 @@ public sealed class MoonrakerSubscriptionService(
         {
             _logger.LogError(ex, "Error during HTTP polling fallback for printer {PrinterName}", printer.Name);
         }
+    }
+
+    /// <summary>
+    /// While the WebSocket is down and a print is active, reads <c>exclude_object</c> over HTTP so
+    /// open skip-object dialogs still see the current object change.
+    /// </summary>
+    private async Task RefreshPrintObjectsOverHttpAsync(
+        Printer printer,
+        IMoonrakerClient moonrakerClient,
+        PrinterState state,
+        string? normalizedState,
+        string? jobName,
+        CancellationToken ct)
+    {
+        if (!string.Equals(normalizedState, "Printing", StringComparison.Ordinal) &&
+            !string.Equals(normalizedState, "Paused", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        long revision;
+        lock (state.PrintObjectsLock)
+        {
+            revision = state.PrintObjectsRevision;
+        }
+
+        PrintJobObjectsUpdate? objects;
+        try
+        {
+            objects = await moonrakerClient.GetPrintObjectsUpdateAsync(printer.BackendUrl, printer.Credential, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException ||
+            (ex is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            _logger.LogWarning(ex, "Failed to refresh print objects for printer {PrinterId}", printer.Id);
+            return;
+        }
+
+        if (objects is null)
+        {
+            return;
+        }
+
+        lock (state.PrintObjectsLock)
+        {
+            // A resumed WebSocket or another poll has already supplied a newer observation.
+            if (state.PrintObjectsRevision != revision)
+            {
+                return;
+            }
+
+            revision = ++state.PrintObjectsRevision;
+            state.ExcludeObjectCurrent = objects.CurrentObject;
+            state.ExcludeObjectExcluded = objects.ExcludedObjects;
+        }
+
+        await EmitPrintObjectsIfChangedAsync(printer.Id, state, revision, objects.JobName ?? jobName, objects.JobStartTime, ct);
     }
 
     #region Connection Health
@@ -4104,8 +4288,7 @@ public sealed class MoonrakerSubscriptionService(
 
                 // Grace period expired — printer didn't recover, broadcast offline
                 _logger.LogWarning("Offline grace period expired for printer {PrinterName}, confirming offline", printerName);
-                RecordHealthTransition(printerId, printerName, PrinterConnectionState.Offline, "Grace period expired");
-                await SendOfflineStatusAsync(printerId, ct);
+                await SendOfflineStatusAsync(printerId, printerName, "Grace period expired", ct);
             }
             catch (OperationCanceledException)
             {

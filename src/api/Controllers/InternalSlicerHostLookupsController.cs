@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Modules.Printers.Services.Catalog;
 using Farm.Web.Api.Services.SlicerHost;

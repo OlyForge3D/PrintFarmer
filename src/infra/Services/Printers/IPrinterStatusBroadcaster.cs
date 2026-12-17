@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-
-namespace Farm.Infrastructure.Services.Printers;
+﻿namespace Farm.Infrastructure.Services.Printers;
 
 /// <summary>
 /// Abstraction for broadcasting printer status updates and events to connected clients.
@@ -29,7 +24,9 @@ public interface IPrinterStatusBroadcaster
     /// when legacy status fields are unchanged.
     /// </summary>
     /// <param name="printerId">The printer whose sensors changed.</param>
-    /// <param name="sensors">A full snapshot when <paramref name="replaceAll"/> is true; otherwise a partial update.</param>
+    /// <param name="sensors">A full snapshot when <paramref name="replaceAll"/> is true; otherwise a partial update.
+    /// Undated available temperature values are new measurements at this call. Retained values must carry
+    /// their original <see cref="PrinterSensorDto.LastUpdated"/> or be omitted from a partial update.</param>
     /// <param name="replaceAll">Whether <paramref name="sensors"/> replaces the whole sensor list.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>True when an event was broadcast.</returns>

@@ -52,41 +52,49 @@ internal sealed class PrinterState
 
     public double? PrintDuration { get; set; }
 
+    /// <summary>Last Klipper <c>print_stats.total_duration</c> for the active job.</summary>
+    public double? ActiveJobTotalDurationSeconds { get; set; }
+
+    /// <summary>Observation start of the message that carried <see cref="ActiveJobTotalDurationSeconds"/>.</summary>
+    public DateTime? ActiveJobTotalDurationObservedAtUtc { get; set; }
+
     public string? JobName { get; set; }
 
-    private readonly object _homingLock = new();
-    private long _homingSequence;
-    private long _lastHomingObservation;
-    private string? _homedAxes;
-    private DateTime? _homedAxesObservedAtUtc;
+    public Lock PrintObjectsLock { get; } = new();
 
-    public long BeginHomingObservation() => Interlocked.Increment(ref _homingSequence);
+    public long PrintObjectsRevision { get; set; }
 
-    public (string? Axes, DateTime? ObservedAtUtc) ReadHoming()
+    /// <summary>Last Klipper <c>exclude_object.current_object</c> (null between objects).</summary>
+    public string? ExcludeObjectCurrent { get; set; }
+
+    /// <summary>Last Klipper <c>exclude_object.excluded_objects</c>.</summary>
+    public IReadOnlyList<string> ExcludeObjectExcluded { get; set; } = [];
+
+    private string? _lastPrintObjectsSignature;
+
+    public void ResetPrintObjects()
     {
-        lock (_homingLock)
+        lock (PrintObjectsLock)
         {
-            return (_homedAxes, _homedAxesObservedAtUtc);
+            PrintObjectsRevision++;
+            ExcludeObjectCurrent = null;
+            ExcludeObjectExcluded = [];
+            Interlocked.Exchange(ref _lastPrintObjectsSignature, null);
         }
     }
 
-    public (string? Axes, DateTime? ObservedAtUtc) UpdateHoming(
-        long observation, string? axes, DateTime? observedAtUtc)
-    {
-        lock (_homingLock)
-        {
-            if (observation >= _lastHomingObservation)
-            {
-                _lastHomingObservation = observation;
-                _homedAxes = axes;
-                _homedAxesObservedAtUtc = observedAtUtc;
-            }
+    public void ForgetFailedPrintObjectsSend(string signature) =>
+        Interlocked.CompareExchange(ref _lastPrintObjectsSignature, null, signature);
 
-            return (_homedAxes, _homedAxesObservedAtUtc);
-        }
-    }
+    /// <summary>Records the print-objects state as sent; false when it matches the last one sent.</summary>
+    /// <param name="signature">Signature of the state about to be sent.</param>
+    /// <returns>True when the state changed and should be sent.</returns>
+    public bool TryMarkPrintObjectsSent(string signature) =>
+        !string.Equals(Interlocked.Exchange(ref _lastPrintObjectsSignature, signature), signature, StringComparison.Ordinal);
 
-    public void ClearHoming() => UpdateHoming(BeginHomingObservation(), null, null);
+    public string? HomedAxes { get; set; }
+
+    public DateTime? HomedAxesObservedAtUtc { get; set; }
 
     public SafetyVector3Dto? CoordinateOriginOffsetMm { get; set; }
 

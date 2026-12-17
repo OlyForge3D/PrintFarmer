@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { QueryClient, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { generateUUID } from '@/utils/uuid';
+import { stableBedClearIdempotencyKey } from '@/features/printers/utils/bedClearIdempotencyKey';
 import {
   getAutoDispatchStatus,
+  getPrinterDispatchStatus,
   setAutoDispatchEnabled,
   setAutoDispatchGlobalEnabled,
   confirmAutoDispatchReady,
@@ -11,8 +12,13 @@ import {
   skipAutoDispatchJob,
   cancelAutoDispatch,
   preClearAutoDispatchBed,
+  getPrinterBedClear,
+  markPrinterBedClear,
 } from '@/services/api/autoDispatchApi';
 import { printerSignalRService } from '@/services/printer-signalr';
+import { apiClient } from '@/services/api';
+import { manualStartDeadline, needsStartCheck } from '@/services/api/manualStart';
+import type { StartCheckState } from '@/features/queue/components/StartCheckStatus';
 import {
   mutationErrorMessage,
   mutationErrorStatus,
@@ -28,6 +34,7 @@ import type {
 const KEYS = {
   all: ['auto-dispatch'] as const,
   status: (printerId: string) => [...KEYS.all, 'status', printerId] as const,
+  bedClear: (printerId: string) => [...KEYS.all, 'bed-clear', printerId] as const,
   // Single cache key for the full AutoDispatchGlobalStatus payload. Both the
   // per-printer/all-printers list views and the dashboard's global status view
   // derive from this one cached value via `select`, so there is only one
@@ -157,18 +164,6 @@ function requireStatusEtag(
   return value;
 }
 
-function stableBedClearIdempotencyKey(status: AutoDispatchStatus): string {
-  const jobId = status.nextJobId ?? 'missing';
-  const jobEtag = status.nextJobETag ?? 'missing';
-  const dispatchEtag = status.dispatchStateETag ?? 'missing';
-  const storageKey = `printfarmer:bed-clear:${jobId}:${jobEtag}:${dispatchEtag}`;
-  const existing = localStorage.getItem(storageKey);
-  if (existing) return existing;
-  const created = generateUUID();
-  localStorage.setItem(storageKey, created);
-  return created;
-}
-
 export type ConfirmBedClearResult =
   | { kind: 'standard'; result: AutoDispatchReadyResult }
   | {
@@ -194,11 +189,24 @@ function getReviewedStatus(variables: ConfirmBedClearVariables): AutoDispatchSta
 
 function reviewedMutationError(
   statusCode: number,
-  detail: string | undefined
-): Error & { statusCode: number; data: { detail?: string } } {
+  detail: string | undefined,
+  errorCode?: string
+): Error & { statusCode: number; data: { detail?: string; error?: string } } {
   return Object.assign(
     new Error(detail ?? 'The reviewed mutation was not accepted.'),
-    { statusCode, data: { detail } }
+    { statusCode, data: { detail, ...(errorCode ? { error: errorCode } : {}) } }
+  );
+}
+
+const AUTO_DISPATCH_DISABLED_ERROR_CODE = 'auto_dispatch_disabled';
+
+function hasDispatchErrorCode(error: unknown, code: string): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const data = (error as { data?: unknown }).data;
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { error?: unknown }).error === code
   );
 }
 
@@ -378,10 +386,130 @@ export function useSetAllAutoDispatchEnabled() {
   });
 }
 
+// Do not turn validation failures before the POST into an uncertain hand-off.
+function unconfirmedBedClear(error: unknown) {
+  if (hasDispatchErrorCode(error, 'printer_offline_or_stale')) return false;
+  return needsStartCheck(error) && (mutationErrorStatus(error) !== undefined ||
+    (error instanceof DOMException && error.name === 'TimeoutError') ||
+    (typeof error === 'object' && error !== null && ('isAxiosError' in error || 'isTimeout' in error)));
+}
+
+interface BedClearCheck extends StartCheckState {
+  reviewed?: AutoDispatchStatus;
+}
+
+function useBedClearChecks(printerOnly: boolean) {
+  const qc = useQueryClient();
+  const [checks, setChecks] = useState<Record<string, BedClearCheck>>({});
+  // One entry per read in flight; identity, not value, says which read is current, so a read
+  // that was retired can't become current again when a later check reuses its reviewed value.
+  const reading = useRef(new Map<string, { reviewed?: AutoDispatchStatus }>());
+
+  const check = async (printerId: string, reviewed?: AutoDispatchStatus) => {
+    const active = reading.current.get(printerId);
+    if (active && active.reviewed === reviewed) return;
+    const attempt = { reviewed };
+    reading.current.set(printerId, attempt);
+    const current = () => reading.current.get(printerId) === attempt;
+    const onCheck = () => { void check(printerId, reviewed); };
+    const update = (failed: boolean, pendingText?: string, poll = false) =>
+      setChecks(previous => ({ ...previous, [printerId]: { failed, onCheck, reviewed, pendingText, poll } }));
+    // A background poll keeps the last confirmed text; only a first or operator check says Checking.
+    setChecks(previous => {
+      const prior: BedClearCheck | undefined = previous[printerId];
+      const kept = prior !== undefined && prior.reviewed === reviewed && !prior.failed ? prior.pendingText : undefined;
+      return { ...previous, [printerId]: { failed: false, onCheck, reviewed, pendingText: kept } };
+    });
+    const wait = manualStartDeadline();
+    try {
+      // A status poll already in flight when the operator clicked is not
+      // evidence of the result. Only issue fresh reads, never retry the POST.
+      const key = printerOnly ? KEYS.bedClear(printerId) : KEYS.status(printerId);
+      const previous = qc.getQueryData(key);
+      let pendingText: string | undefined;
+      let poll = false;
+      if (printerOnly) {
+        const bed = await wait(() => getPrinterBedClear(printerId));
+        if (!current()) return;
+        if (bed?.printerId !== printerId || typeof bed.confirmed !== 'boolean') {
+          throw new Error('Bed confirmation unavailable');
+        }
+        if (qc.getQueryData(key) === previous) qc.setQueryData(key, bed);
+        if (bed.confirmed && reviewed) pendingText = 'Bed marked clear';
+      } else {
+        const jobId = reviewed?.nextJobKind === 'FilamentCalibration' ? reviewed.nextJobId : undefined;
+        const [status, job] = await wait(() => Promise.all([
+          getPrinterDispatchStatus(printerId),
+          jobId ? apiClient.getQueueJob(jobId) : undefined,
+        ]));
+        if (!current()) return;
+        if (status?.printerId !== printerId || !status.state || !status.dispatchStateETag) {
+          throw new Error('Dispatch status unavailable');
+        }
+        if (qc.getQueryData(key) === previous) syncAutoDispatchCaches(qc, status);
+        if (jobId) {
+          if (job?.id !== jobId || job.assignedPrinterId !== printerId || !job.rowVersion ||
+              !job.status || typeof job.hasPendingBedClear !== 'boolean') {
+            throw new Error('Calibration status unavailable');
+          }
+          if (job.hasPendingBedClear) pendingText = 'Waiting in queue';
+          else if (job.status === 'Starting' || job.status === 'Printing' || job.status === 'Paused') {
+            pendingText = job.status;
+          }
+          poll = job.hasPendingBedClear || job.status === 'Starting';
+        }
+      }
+      resetAutoDispatchGlobalStatusInFlight();
+      void qc.invalidateQueries({ queryKey: KEYS.globalStatus });
+      void qc.invalidateQueries({ queryKey: ['queue-jobs'] });
+      void qc.invalidateQueries({ queryKey: ['job-queue'] });
+      void qc.invalidateQueries({ queryKey: queueSummariesFleetQueryKey });
+      if (pendingText) {
+        update(false, pendingText, poll);
+        return;
+      }
+      setChecks(previous => {
+        const next = { ...previous };
+        delete next[printerId];
+        return next;
+      });
+    } catch {
+      if (current()) update(true);
+    } finally {
+      if (current()) reading.current.delete(printerId);
+    }
+  };
+  const recordClear = (printerId: string, reviewed: AutoDispatchStatus) => {
+    reading.current.delete(printerId);
+    setChecks(previous => ({
+      ...previous,
+      [printerId]: {
+        reviewed, failed: false, pendingText: 'Bed marked clear',
+        onCheck: () => { void check(printerId, reviewed); },
+      },
+    }));
+  };
+  /** Drops a check that a newer read already answered; its own read, if pending, is ignored. */
+  const settleCheck = (printerId: string) => {
+    reading.current.delete(printerId);
+    setChecks(previous => {
+      if (!(printerId in previous)) return previous;
+      const next = { ...previous };
+      delete next[printerId];
+      return next;
+    });
+  };
+  return { checks, check, recordClear, settleCheck };
+}
+
 export function useConfirmBedClear() {
   const qc = useQueryClient();
-  return useMutation({
+  const { checks, check } = useBedClearChecks(false);
+  const mutation = useMutation({
+    networkMode: 'always',
+    retry: false,
     mutationFn: async (variables: ConfirmBedClearVariables): Promise<ConfirmBedClearResult> => {
+      const wait = manualStartDeadline();
       const status = getReviewedStatus(variables);
       const confirmFilamentOverride =
         'status' in variables && variables.confirmFilamentOverride;
@@ -392,37 +520,37 @@ export function useConfirmBedClear() {
       if (status.nextJobKind !== 'FilamentCalibration') {
         return {
           kind: 'standard',
-          result: confirmFilamentOverride
-            ? await confirmAutoDispatchReady(
+          result: await wait(() => confirmFilamentOverride
+            ? confirmAutoDispatchReady(
                 status.printerId,
                 dispatchStateETag,
                 true,
                 variables.overrideJobETag,
                 variables.filamentCheckETag
               )
-            : await confirmAutoDispatchReady(
+            : confirmAutoDispatchReady(
                 status.printerId,
                 dispatchStateETag
-              ),
+              )),
         };
       }
       const jobId = status.nextJobId;
       const jobETag = requireStatusEtag(status.nextJobETag, 'Job ETag');
       if (!jobId) throw new Error('The exact calibration job is unavailable.');
-      const result =
-        await acknowledgeBedClearAndStart({
-          jobId,
-          printerId: status.printerId,
-          jobETag,
-          dispatchStateETag,
-          expectedPrinterConfigRevision:
-            status.nextJobPrinterConfigRevision,
-          idempotencyKey: stableBedClearIdempotencyKey(status),
-        });
+      const result = await wait(() => acknowledgeBedClearAndStart({
+        jobId,
+        printerId: status.printerId,
+        jobETag,
+        dispatchStateETag,
+        expectedPrinterConfigRevision: status.nextJobPrinterConfigRevision,
+        requireAutoDispatchEnabled: true,
+        idempotencyKey: stableBedClearIdempotencyKey(jobId, jobETag, dispatchStateETag),
+      }));
       if (result.kind !== 'accepted' && result.kind !== 'replayed') {
         throw reviewedMutationError(
           result.httpStatus,
-          'detail' in result ? result.detail : undefined
+          'detail' in result ? result.detail : undefined,
+          'errorCode' in result ? result.errorCode : undefined
         );
       }
       return {
@@ -444,11 +572,18 @@ export function useConfirmBedClear() {
       qc.invalidateQueries({ queryKey: queueSummariesFleetQueryKey });
     },
     onError: (error, variables) => {
-      const printerId = getReviewedStatus(variables).printerId;
+      const reviewed = getReviewedStatus(variables);
+      const printerId = reviewed.printerId;
+      if (unconfirmedBedClear(error)) {
+        void check(printerId, reviewed);
+        return;
+      }
       // Any rejection leaves the reviewed state unknown; refresh it so the
       // banner reflects why dispatch did not start.
       qc.invalidateQueries({ queryKey: KEYS.status(printerId) });
-      return handleMutationError(
+      // The ready flow records a printer-level bed clear instead (issue #4027).
+      if (hasDispatchErrorCode(error, AUTO_DISPATCH_DISABLED_ERROR_CODE)) return;
+      void handleMutationError(
         qc,
         error,
         'Failed to acknowledge the clear bed. Review the printer and confirm again.',
@@ -456,6 +591,7 @@ export function useConfirmBedClear() {
       );
     },
   });
+  return { ...mutation, checks, check };
 }
 
 interface FilamentOverrideChallenge {
@@ -468,6 +604,18 @@ export function useAutoDispatchReadyFlow(
   onDispatchInitiated?: (result: AutoDispatchReadyResult) => void
 ) {
   const confirmation = useConfirmBedClear();
+  const markBedClear = useMarkPrinterBedClear();
+  const locks = useRef(new Set<string>());
+  const checkFor = (status: AutoDispatchStatus) => {
+    const id = status.printerId;
+    return [confirmation.checks[id], markBedClear.checks[id]].find(check => {
+      const reviewed = check?.reviewed;
+      return reviewed && reviewed.nextJobId === status.nextJobId &&
+        (reviewed.dispatchStateETag === status.dispatchStateETag ||
+          (check === confirmation.checks[id] && reviewed.nextJobKind === 'FilamentCalibration' &&
+            status.nextJobKind === 'FilamentCalibration'));
+    });
+  };
   const [challenge, setChallenge] = useState<FilamentOverrideChallenge | null>(null);
 
   const handleStandardResult = (
@@ -507,7 +655,9 @@ export function useAutoDispatchReadyFlow(
     setChallenge(null);
     if (result.dispatchReconciliationPending) {
       toast.warning(
-        `Dispatch submitted for "${result.nextJob.name}" to ${printerName}; awaiting printer reconciliation.`,
+        printerName
+          ? `Print sent to ${printerName}; waiting for the printer to confirm it started.`
+          : 'Print sent; waiting for the printer to confirm it started.',
         { duration: 8000 }
       );
       onDispatchInitiated?.(result);
@@ -522,27 +672,52 @@ export function useAutoDispatchReadyFlow(
     onDispatchInitiated?.(result);
   };
 
-  const confirmReady = async (
+  const submit = async (
     status: AutoDispatchStatus,
     printerName: string
   ) => {
-    const response = await confirmation.mutateAsync(status);
+    const wait = manualStartDeadline();
+    // With auto-dispatch off, confirming only records the clear bed; the
+    // operator starts the next job manually (issue #4027).
+    if (!status.enabled) {
+      await markBedClear.mutateAsync({ printerId: status.printerId, wait, reviewed: status });
+      return;
+    }
+
+    let response: ConfirmBedClearResult;
+    try {
+      response = await confirmation.mutateAsync(status);
+    } catch (error) {
+      // The cached status still said auto-dispatch was on.
+      if (!hasDispatchErrorCode(error, AUTO_DISPATCH_DISABLED_ERROR_CODE)) throw error;
+      await markBedClear.mutateAsync({ printerId: status.printerId, wait, reviewed: status });
+      return;
+    }
     if (response.kind === 'calibration') {
-      const jobName = status.nextJobName ?? 'Calibration job';
-      toast.success(
-        response.result.kind === 'accepted'
-          ? `Dispatching "${jobName}" to ${printerName}`
-          : `Calibration dispatch for "${jobName}" was already accepted`
-      );
+      // Accepted and replayed acknowledge an outbox command, not a print.
+      void confirmation.check(status.printerId, status);
       return;
     }
 
     handleStandardResult(response.result, printerName);
   };
 
+  const confirmReady = async (status: AutoDispatchStatus, printerName: string) => {
+    const id = status.printerId;
+    if (checkFor(status) || locks.current.has(id)) return;
+    locks.current.add(id);
+    try {
+      await submit(status, printerName);
+    } finally {
+      locks.current.delete(id);
+    }
+  };
+
   const confirmFilamentOverride = async () => {
     if (!challenge) return;
-
+    const id = challenge.status.printerId;
+    if (checkFor(challenge.status) || locks.current.has(id)) return;
+    locks.current.add(id);
     let response: ConfirmBedClearResult;
     try {
       response = await confirmation.mutateAsync({
@@ -559,6 +734,8 @@ export function useAutoDispatchReadyFlow(
       // the refreshed printer state and confirm bed clear again.
       setChallenge(null);
       throw error;
+    } finally {
+      locks.current.delete(id);
     }
     if (response.kind === 'standard') {
       handleStandardResult(
@@ -569,8 +746,10 @@ export function useAutoDispatchReadyFlow(
   };
 
   return {
+    checkFor,
     challenge,
     confirmation,
+    markBedClear,
     confirmReady,
     confirmFilamentOverride,
     cancelFilamentOverride: () => setChallenge(null),
@@ -640,4 +819,50 @@ export function usePreClearBed() {
     onError: (error) =>
       handleMutationError(qc, error, 'Failed to pre-clear bed'),
   });
+}
+
+export function usePrinterBedClear(printerId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: KEYS.bedClear(printerId),
+    queryFn: () => getPrinterBedClear(printerId),
+    enabled: enabled && Boolean(printerId),
+    staleTime: 10_000,
+  });
+}
+
+export function useMarkPrinterBedClear() {
+  const qc = useQueryClient();
+  const { checks, check, recordClear, settleCheck } = useBedClearChecks(true);
+  const mutation = useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: ({ printerId, wait = manualStartDeadline() }: {
+      printerId: string;
+      wait?: ReturnType<typeof manualStartDeadline>;
+      reviewed?: AutoDispatchStatus;
+    }) => wait(() => markPrinterBedClear(printerId)),
+    onSuccess: (result, { printerId, reviewed }) => {
+      if (reviewed && result.confirmed && result.printerId === printerId) recordClear(printerId, reviewed);
+      resetAutoDispatchGlobalStatusInFlight();
+      qc.setQueryData(KEYS.bedClear(printerId), result);
+      qc.invalidateQueries({ queryKey: KEYS.status(printerId) });
+      qc.invalidateQueries({ queryKey: KEYS.globalStatus });
+      qc.invalidateQueries({ queryKey: ['job-queue'] });
+      qc.invalidateQueries({ queryKey: queueSummariesFleetQueryKey });
+      toast.success(
+        result.dispatchInitiated
+          ? 'Bed marked clear — starting the next queued job'
+          : 'Bed marked clear'
+      );
+    },
+    onError: (error, { printerId, reviewed }) => {
+      if (unconfirmedBedClear(error)) {
+        void check(printerId, reviewed);
+        return;
+      }
+      void qc.invalidateQueries({ queryKey: KEYS.bedClear(printerId) });
+      void handleMutationError(qc, error, 'Failed to mark bed clear', printerId);
+    },
+  });
+  return { ...mutation, checks, settleCheck };
 }

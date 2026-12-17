@@ -1,11 +1,6 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
+﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.FileManagement;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.Gcode;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Quota;

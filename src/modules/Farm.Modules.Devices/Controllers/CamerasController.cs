@@ -1,9 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
+﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
@@ -445,6 +440,10 @@ public class CamerasController(
         {
             return InvalidCameraReference();
         }
+        catch (CameraRelayException ex)
+        {
+            return StreamRelayProblem(ex);
+        }
         catch (InvalidOperationException ex)
         {
             if (ex.Message.Contains("already exists"))
@@ -507,7 +506,7 @@ public class CamerasController(
             // Links to printers the caller cannot see are redacted from reads, so a round-tripped printer
             // list must not be able to remove them.
             IReadOnlyCollection<Guid> hiddenPrinterIds = await GetInaccessibleLinkedPrinterIdsAsync(existing, ct);
-            CameraDto? camera = await _cameraService.UpdateAsync(id, request, hiddenPrinterIds, ct);
+            CameraDto? camera = await _cameraService.UpdateAsync(id, request, hiddenPrinterIds, ct, CanAccessCameraPrinterAsync);
             if (camera is null)
             {
                 return NotFound(new { message = "Camera not found" });
@@ -519,6 +518,14 @@ public class CamerasController(
         catch (ArgumentException)
         {
             return InvalidCameraReference();
+        }
+        catch (CameraRelayException ex)
+        {
+            return StreamRelayProblem(ex);
+        }
+        catch (CameraSourceRequiredException ex)
+        {
+            return SourceRequiredProblem(ex);
         }
         catch (InvalidOperationException ex)
         {
@@ -568,7 +575,7 @@ public class CamerasController(
                 return NotFound(new { message = "Camera not found" });
             }
 
-            bool deleted = await _cameraService.DeleteAsync(id, ct);
+            bool deleted = await _cameraService.DeleteAsync(id, ct, CanAccessCameraPrinterAsync);
             return deleted ? NoContent() : NotFound(new { message = "Camera not found" });
         }
         catch (InvalidOperationException)
@@ -617,7 +624,7 @@ public class CamerasController(
                 return NotFound(new { message = "Camera not found" });
             }
 
-            CameraDto? camera = await _cameraService.ToggleEnabledAsync(id, request.IsEnabled, ct);
+            CameraDto? camera = await _cameraService.ToggleEnabledAsync(id, request.IsEnabled, ct, CanAccessCameraPrinterAsync);
             if (camera is null)
             {
                 return NotFound(new { message = "Camera not found" });
@@ -676,7 +683,7 @@ public class CamerasController(
 
         try
         {
-            CameraDto? updated = await _cameraService.LinkToPrinterAsync(id, printerId, request?.IsPrimary, ct);
+            CameraDto? updated = await _cameraService.LinkToPrinterAsync(id, printerId, request?.IsPrimary, ct, CanAccessCameraPrinterAsync);
             if (updated is null)
             {
                 return NotFound(new { message = "Camera not found" });
@@ -880,6 +887,23 @@ public class CamerasController(
                 "The camera is unavailable.",
                 StatusCodes.Status502BadGateway);
         }
+    }
+
+    private ActionResult StreamRelayProblem(CameraRelayException ex)
+    {
+        ModelState.AddModelError(nameof(CreateCameraDto.StreamUrl), ex.Message);
+        return ValidationProblem(ModelState);
+    }
+
+    /// <summary>Either URL field can supply the missing source, so the problem names both and carries a stable code.</summary>
+    private ActionResult SourceRequiredProblem(CameraSourceRequiredException ex)
+    {
+        ModelState.AddModelError(nameof(UpdateCameraDto.StreamUrl), ex.Message);
+        ModelState.AddModelError(nameof(UpdateCameraDto.SnapshotUrl), ex.Message);
+        return ValidationProblem(
+            type: "https://printfarmer.dev/problems/camera_source_required",
+            modelStateDictionary: ModelState,
+            extensions: new Dictionary<string, object?> { ["code"] = "camera_source_required" });
     }
 
     private ObjectResult CameraProblem(

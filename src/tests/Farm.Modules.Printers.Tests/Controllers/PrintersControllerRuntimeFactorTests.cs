@@ -1,7 +1,4 @@
-﻿using System;
-using System.Security.Claims;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using System.Security.Claims;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
@@ -10,7 +7,6 @@ using Farm.Modules.Printers.Controllers;
 using Farm.Modules.Printers.Controllers.Requests;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Printers.Tests.Controllers;
 
@@ -118,11 +114,11 @@ public sealed class PrintersControllerRuntimeFactorTests
     }
 
     [Fact]
-    public async Task SetRuntimeFactorAsync_SubmitDenied_HidesPrinterAndDispatchesNothing()
+    public async Task SetRuntimeFactorAsync_ViewDenied_HidesPrinterAndDispatchesNothing()
     {
         PrintersController controller = CreateController();
         _authorization.Setup(s => s.CanAccessPrinterAsync(It.IsAny<ClaimsPrincipal>(), _id,
-            PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+            PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>())).ReturnsAsync(false);
 
         Assert.IsType<NotFoundResult>((await SetAsync(controller, true)).Result);
         Assert.IsType<NotFoundResult>((await SetAsync(controller, false)).Result);

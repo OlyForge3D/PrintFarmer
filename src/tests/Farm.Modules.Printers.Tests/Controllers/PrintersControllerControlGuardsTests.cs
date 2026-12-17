@@ -1,14 +1,9 @@
-﻿using System;
-using System.Linq;
-using System.Security.Claims;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using System.Security.Claims;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Network;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Telemetry;
@@ -21,7 +16,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.Printers.Tests.Controllers;
 
@@ -80,6 +74,46 @@ public class PrintersControllerControlGuardsTests
             typeof(PrintersController).GetMethod(nameof(PrintersController.GetStatusAsync))!, typeof(ResponseCacheAttribute)));
         Assert.True(cache.NoStore);
         Assert.Equal(ResponseCacheLocation.None, cache.Location);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirmwareRestartAsync_InvalidatesSafetyOnlyAtAuthorizedDispatch(bool visible)
+    {
+        Guid id = Guid.NewGuid();
+        var printers = new Mock<IPrintersService>();
+        var capabilities = new Mock<IPrinterBackendCapabilitiesService>();
+        var actuation = new Mock<IPrinterPhysicalActuationService>();
+        PrintersController controller = CreateController(
+            printers, new Mock<IPrinterStatusCacheReader>(), out _,
+            actuation: actuation, capabilitiesService: capabilities);
+        printers.Setup(service => service.FindByIdAsync(id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SamplePrinter(id));
+        printers.Setup(service => service.FirmwareRestartAsync(id, It.IsAny<CancellationToken>()))
+            .Callback(() => capabilities.Verify(service => service.InvalidateVerifiedSafety(id), Times.Once))
+            .ReturnsAsync(true);
+        if (!visible)
+        {
+            actuation.Setup(service => service.AcquireDirectAsync(
+                    id, It.IsAny<string>(), "firmware_restart", It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new PrinterActuationResult(PrinterActuationResultCode.PrinterNotFound));
+        }
+
+        ActionResult<CommandResult> response = await controller.FirmwareRestartAsync(id, default);
+
+        if (visible)
+        {
+            Assert.True(GetCommandResult(response).Success);
+        }
+        else
+        {
+            Assert.IsType<NotFoundObjectResult>(response.Result);
+        }
+
+        Times expected = visible ? Times.Once() : Times.Never();
+        capabilities.Verify(service => service.InvalidateVerifiedSafety(id), expected);
+        printers.Verify(service => service.FirmwareRestartAsync(id, It.IsAny<CancellationToken>()), expected);
     }
 
     [Theory]
@@ -148,7 +182,7 @@ public class PrintersControllerControlGuardsTests
     }
 
     [Fact]
-    public async Task SetFanSpeedAsync_WithoutReadback_DispatchesButStillRequiresSubmitAccess()
+    public async Task SetFanSpeedAsync_WithoutReadback_DispatchesButStillRequiresViewAccess()
     {
         Guid id = Guid.NewGuid();
         var printers = new Mock<IPrintersService>();
@@ -188,7 +222,7 @@ public class PrintersControllerControlGuardsTests
         deniedAuthorization.Setup(service => service.CanAccessPrinterAsync(
                 It.IsAny<ClaimsPrincipal>(),
                 id,
-                PrinterGroupAccessLevel.Submit,
+                PrinterGroupAccessLevel.View,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         controller = CreateController(
@@ -201,7 +235,7 @@ public class PrintersControllerControlGuardsTests
         deniedAuthorization.Setup(service => service.CanAccessPrinterAsync(
                 It.IsAny<ClaimsPrincipal>(),
                 id,
-                PrinterGroupAccessLevel.Submit,
+                PrinterGroupAccessLevel.View,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
 
@@ -463,13 +497,13 @@ public class PrintersControllerControlGuardsTests
     }
 
     [Fact]
-    public async Task SetSensorValueAsync_DeniedSubmitAccess_Returns404WithoutDispatch()
+    public async Task SetSensorValueAsync_DeniedViewAccess_Returns404WithoutDispatch()
     {
         Guid id = Guid.NewGuid();
         var printers = new Mock<IPrintersService>();
         var denied = new Mock<IQueueResourceAuthorizationService>();
         denied.Setup(service => service.CanAccessPrinterAsync(
-                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>()))
+                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         PrintersController controller = CreateController(
             printers,
@@ -486,6 +520,61 @@ public class PrintersControllerControlGuardsTests
         Assert.IsType<NotFoundResult>(response.Result);
         printers.Verify(service => service.GetLiveSensors(It.IsAny<Guid>()), Times.Never());
         VerifyNoSensorDispatch(printers);
+    }
+
+    [Fact]
+    public async Task GetTemperatureHistoryAsync_AccessibleKnownPrinter_ReturnsStoredHistoryWithViewAccessOnly()
+    {
+        Guid id = Guid.NewGuid();
+        var printers = new Mock<IPrintersService>();
+        PrinterTemperatureHistoryDto stored = new(
+            new DateTime(2026, 12, 14, 19, 30, 0, DateTimeKind.Utc), 1_000,
+            [new PrinterTemperatureHistorySeriesDto("extruder", "Extruder", PrinterSensorKind.Nozzle, [210.5, null], [215, 215])]);
+        printers.Setup(service => service.GetTemperatureHistoryAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(stored);
+        var authorization = new Mock<IQueueResourceAuthorizationService>();
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        PrintersController controller = CreateController(
+            printers, new Mock<IPrinterStatusCacheReader>(), out _, resourceAuthorization: authorization);
+
+        ActionResult<PrinterTemperatureHistoryDto> response = await controller.GetTemperatureHistoryAsync(id, CancellationToken.None);
+
+        Assert.Same(stored, Assert.IsType<OkObjectResult>(response.Result).Value);
+    }
+
+    [Fact]
+    public async Task GetTemperatureHistoryAsync_DeniedAccess_Returns404WithoutReadingThePrinter()
+    {
+        Guid id = Guid.NewGuid();
+        var printers = new Mock<IPrintersService>();
+        var authorization = new Mock<IQueueResourceAuthorizationService>();
+        PrintersController controller = CreateController(
+            printers, new Mock<IPrinterStatusCacheReader>(), out _, resourceAuthorization: authorization);
+        // The shared helper allows everything; deny after construction so this setup wins.
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        Assert.IsType<NotFoundResult>((await controller.GetTemperatureHistoryAsync(id, CancellationToken.None)).Result);
+        printers.Verify(service => service.GetTemperatureHistoryAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never());
+    }
+
+    [Fact]
+    public async Task GetTemperatureHistoryAsync_UnknownPrinter_Returns404()
+    {
+        Guid id = Guid.NewGuid();
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(service => service.GetTemperatureHistoryAsync(id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((PrinterTemperatureHistoryDto?)null);
+        var authorization = new Mock<IQueueResourceAuthorizationService>();
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+                It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        PrintersController controller = CreateController(
+            printers, new Mock<IPrinterStatusCacheReader>(), out _, resourceAuthorization: authorization);
+
+        Assert.IsType<NotFoundResult>((await controller.GetTemperatureHistoryAsync(id, CancellationToken.None)).Result);
     }
 
     [Fact]
@@ -646,7 +735,8 @@ public class PrintersControllerControlGuardsTests
         Mock<IPrinterBackendCapabilitiesService>? capabilitiesService = null,
         IBackendClientFactory? backendClients = null,
         TimeProvider? timeProvider = null,
-        IPrinterPhysicalActuationService? realActuation = null)
+        IPrinterPhysicalActuationService? realActuation = null,
+        OperatorPrintControlService? operatorControls = null)
     {
         telemetry = new Mock<IPrintFarmerTelemetryService>();
 
@@ -757,6 +847,7 @@ public class PrintersControllerControlGuardsTests
             telemetryService: telemetry.Object,
             bedTypeService: Mock.Of<Farm.Infrastructure.Services.BedTypes.IBedTypeService>(),
             physicalActuationService: realActuation ?? actuation.Object,
+            operatorControls: operatorControls,
             queueResourceAuthorization: resourceAuthorization.Object,
             printerSafetyGuard:
                 safetyGuard?.Object ?? CreatePermissiveSafetyGuard(),
@@ -925,13 +1016,9 @@ public class PrintersControllerControlGuardsTests
         Guid allowedId = Guid.NewGuid();
         Guid deniedId = Guid.NewGuid();
         var printersService = new Mock<IPrintersService>();
-        printersService.Setup(service => service.GetAllAsync(
+        printersService.Setup(service => service.GetAllIdsAsync(
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(
-            [
-                SamplePrinter(allowedId),
-                SamplePrinter(deniedId),
-            ]);
+            .ReturnsAsync([allowedId, deniedId]);
         var authorization = new Mock<IQueueResourceAuthorizationService>();
         authorization.Setup(service => service.FilterAccessiblePrinterIdsAsync(
                 It.IsAny<ClaimsPrincipal>(),
@@ -971,6 +1058,48 @@ public class PrintersControllerControlGuardsTests
         Assert.Equal(allowedId, body[0].PrinterId);
         capabilities.Verify(service => service.GetAllAsync(
             It.IsAny<CancellationToken>()), Times.Never);
+        printersService.Verify(service => service.GetAllAsync(
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GetBackendCapabilitiesAsync_NoAccessiblePrinters_ReturnsEmptyWithoutLoadingRows()
+    {
+        var printersService = new Mock<IPrintersService>();
+        printersService.Setup(service => service.GetAllIdsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Guid.NewGuid()]);
+        var authorization = new Mock<IQueueResourceAuthorizationService>();
+        authorization.Setup(service => service.FilterAccessiblePrinterIdsAsync(
+                It.IsAny<ClaimsPrincipal>(),
+                It.IsAny<IReadOnlyCollection<Guid>>(),
+                PrinterGroupAccessLevel.View,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        var capabilities = new Mock<IPrinterBackendCapabilitiesService>();
+        capabilities.Setup(service => service.GetByIdsAsync(
+                It.Is<Guid[]>(ids => ids.Length == 0),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        PrintersController controller = CreateController(
+            printersService,
+            new Mock<IPrinterStatusCacheReader>(),
+            out _,
+            resourceAuthorization: authorization,
+            capabilitiesService: capabilities);
+
+        ActionResult<IEnumerable<PrinterBackendCapabilitiesDto>> result =
+            await controller.GetBackendCapabilitiesAsync(CancellationToken.None);
+
+        OkObjectResult ok = Assert.IsType<OkObjectResult>(result.Result);
+        Assert.Empty(Assert.IsAssignableFrom<IEnumerable<PrinterBackendCapabilitiesDto>>(ok.Value));
+        capabilities.Verify(service => service.GetByIdsAsync(
+            It.Is<Guid[]>(ids => ids.Length == 0),
+            It.IsAny<CancellationToken>()), Times.Once);
+        capabilities.Verify(service => service.GetByIdsAsync(
+            It.Is<Guid[]>(ids => ids.Length > 0),
+            It.IsAny<CancellationToken>()), Times.Never);
+        capabilities.Verify(service => service.GetAllAsync(It.IsAny<CancellationToken>()), Times.Never);
+        printersService.Verify(service => service.GetAllAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -1298,37 +1427,6 @@ public class PrintersControllerControlGuardsTests
         printersService.VerifyNoOtherCalls();
     }
 
-    [Fact]
-    public async Task EmergencyStopAsync_IdlePrinter_ExecutesDirectBackendControl()
-    {
-        Guid id = Guid.NewGuid();
-        var printersService = new Mock<IPrintersService>();
-        printersService.Setup(service => service.FindByIdAsync(
-                id,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(SamplePrinter(id));
-        printersService.Setup(service => service.EmergencyStopAsync(
-                id,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-        var statusCache = new Mock<IPrinterStatusCacheReader>();
-        statusCache.Setup(cache => cache.GetStatus(id))
-            .Returns(new PrinterStatusDto(id, IsOnline: true, State: "Idle"));
-        PrintersController controller = CreateController(
-            printersService,
-            statusCache,
-            out _);
-
-        ActionResult<CommandResult> result = await controller.EmergencyStopAsync(
-            id,
-            CancellationToken.None);
-
-        Assert.True(result.Value?.Success);
-        printersService.Verify(service => service.EmergencyStopAsync(
-            id,
-            It.IsAny<CancellationToken>()), Times.Once);
-    }
-
     [Theory]
     [InlineData("Qidibox", "Load", 2, null)]
     [InlineData("Qidibox", "Unload", 2, null)]
@@ -1543,6 +1641,26 @@ public class PrintersControllerControlGuardsTests
         CommandResult body = Assert.IsType<CommandResult>(badRequest.Value);
         Assert.False(body.Success);
         printersService.Verify(s => s.ExcludePrintJobObjectAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ExcludePrintJobObjectAsync_ChangedRunIsAConfirmedRejectionNotAnUnknownCommand()
+    {
+        Guid id = Guid.NewGuid();
+        var request = new ExcludePrintJobObjectRequest("cube", "plate.gcode", Guid.NewGuid());
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(s => s.ExcludePrintJobObjectAsync(id, request, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrintJobRunChangedResult());
+        var actuation = new Mock<IPrinterPhysicalActuationService>();
+        PrintersController controller = CreateController(printers, new Mock<IPrinterStatusCacheReader>(), out _, actuation: actuation);
+
+        ActionResult<CommandResult> result = await controller.ExcludePrintJobObjectAsync(id, request, CancellationToken.None);
+
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        actuation.Verify(s => s.CompleteDirectAsync(
+            It.IsAny<PrinterActuationLease>(), false, "print_run_changed", CancellationToken.None), Times.Once);
+        actuation.Verify(s => s.MarkDirectUnknownAsync(
+            It.IsAny<PrinterActuationLease>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

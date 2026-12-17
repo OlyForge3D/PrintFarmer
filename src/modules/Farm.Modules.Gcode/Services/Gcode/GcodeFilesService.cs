@@ -1,16 +1,7 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
+﻿using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.FileManagement;
-using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Logging;
@@ -1481,7 +1472,7 @@ public partial class GcodeFilesService(
         string candidate = Path.GetFullPath(Path.Join(normalizedStorageRoot, safeRel));
 
         // Security check: ensure path doesn't escape the storage root
-        if (!IsPathContained(normalizedStorageRoot, candidate))
+        if (!StoredGcodePath.IsContained(normalizedStorageRoot, candidate))
         {
             throw new GcodeStreamIngestException(
                 GcodeStreamIngestException.InvalidVirtualDirectory,
@@ -2016,62 +2007,8 @@ public partial class GcodeFilesService(
             : await System.IO.File.ReadAllBytesAsync(path, ct);
     }
 
-    private string? ResolveStoredFilePath(GcodeFile file, string? storedFileName = null)
-    {
-        string? fileName = storedFileName ?? file.FileName;
-        if (string.IsNullOrWhiteSpace(fileName) ||
-            !string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        try
-        {
-            string storageRoot = Path.TrimEndingDirectorySeparator(
-                Path.GetFullPath(_storagePathService.GetGcodeStorageDirectory()));
-            string storedDirectory = string.IsNullOrWhiteSpace(file.FilePath)
-                ? "/"
-                : file.FilePath;
-            string physicalDirectory;
-            string? legacyAbsoluteDirectory = Path.IsPathFullyQualified(storedDirectory)
-                ? Path.GetFullPath(storedDirectory)
-                : null;
-            if (legacyAbsoluteDirectory is not null &&
-                IsPathContained(storageRoot, legacyAbsoluteDirectory))
-            {
-                physicalDirectory = legacyAbsoluteDirectory;
-            }
-            else
-            {
-                string relativeDirectory = storedDirectory.TrimStart(
-                    Path.DirectorySeparatorChar,
-                    Path.AltDirectorySeparatorChar);
-                physicalDirectory = Path.GetFullPath(Path.Join(storageRoot, relativeDirectory));
-            }
-
-            string candidate = Path.GetFullPath(Path.Join(physicalDirectory, fileName));
-            return IsPathContained(storageRoot, candidate) ? candidate : null;
-        }
-        catch (Exception exception) when (
-            exception is ArgumentException or IOException or NotSupportedException)
-        {
-            return null;
-        }
-    }
-
-    private static bool IsPathContained(string storageRoot, string candidate)
-    {
-        StringComparison comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        if (string.Equals(storageRoot, candidate, comparison))
-        {
-            return true;
-        }
-
-        string rootPrefix = storageRoot + Path.DirectorySeparatorChar;
-        return candidate.StartsWith(rootPrefix, comparison);
-    }
+    private string? ResolveStoredFilePath(GcodeFile file, string? storedFileName = null) =>
+        StoredGcodePath.Resolve(_storagePathService, file, storedFileName);
 
     /// <summary>
     /// Maps a GcodeFile domain model to a DTO with thumbnail URL construction.

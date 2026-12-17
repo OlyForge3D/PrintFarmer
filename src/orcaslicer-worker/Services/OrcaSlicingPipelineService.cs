@@ -13,7 +13,6 @@ using Farm.Slicer.Module.Dtos;
 using Farm.Slicer.Module.Models;
 using Farm.Slicer.ProfileParsing;
 using Farm.Slicer.Worker.Core;
-using Microsoft.Extensions.Logging; // shared interfaces
 
 namespace Farm.OrcaSlicer.Worker.Services;
 

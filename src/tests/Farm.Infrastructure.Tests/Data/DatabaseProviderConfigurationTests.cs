@@ -1,5 +1,4 @@
 ﻿using Farm.Infrastructure.Data;
-using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 
 namespace Farm.Infrastructure.Tests.Data;

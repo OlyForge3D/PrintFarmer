@@ -1,8 +1,4 @@
-﻿using System;
-using System.Net.Http;
-using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using System.Reflection;
 using Farm.Backend.Plugin.PrusaLink;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
@@ -13,7 +9,6 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Backend.Plugins.Tests.Services.PrusaLink;
 
@@ -67,7 +62,7 @@ public class PrusaLinkSyncPrinterInfoTests : IDisposable
     public void Dispose() => _service.Dispose();
 
     private Task InvokeAsync(Printer printer) =>
-        (Task)_syncPrinterInfoAsync.Invoke(_service, [printer, CancellationToken.None])!;
+        (Task)_syncPrinterInfoAsync.Invoke(_service, [printer, CancellationToken.None, CancellationToken.None])!;
 
     private static Printer MakePrinter(double? nozzleDiameter = 0.4, bool? hasMmu = false) => new()
     {

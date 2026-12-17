@@ -1,8 +1,4 @@
-﻿using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Security;
@@ -14,6 +10,8 @@ namespace Farm.Infrastructure.Repositories.Printers;
 
 public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensitiveDataProtector) : IPrintersRepository
 {
+    private const int PrinterIdChunkSize = 500;
+
     private readonly AppDbContext _db = db;
     private readonly ISensitiveDataProtector _sensitiveDataProtector = sensitiveDataProtector;
 
@@ -24,15 +22,39 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
         return printers;
     }
 
+    public async Task<List<Guid>> GetAllIdsAsync(CancellationToken ct)
+    {
+        return await _db.Printers.AsNoTracking().Select(p => p.Id).ToListAsync(ct);
+    }
+
+    public async Task<List<Printer>> GetByIdsAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct)
+    {
+        var printers = new List<Printer>();
+
+        // Chunk to stay well below provider parameter limits (SQL Server: 2100).
+        foreach (Guid[] chunk in ids.Distinct().Chunk(PrinterIdChunkSize))
+        {
+            printers.AddRange(await _db.Printers
+                .AsNoTracking()
+                .Where(p => chunk.Contains(p.Id))
+                .ToListAsync(ct));
+        }
+
+        printers.ForEach(PopulateCredential);
+        return printers;
+    }
+
     public async Task<List<Printer>> GetAllWithIncludesAsync(CancellationToken ct)
     {
         List<Printer> printers = await _db.Printers
             .AsNoTracking()
             .Include(p => p.Manufacturer)
-            .Include(p => p.Model)
+            .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
+            .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.Location)
             .Include(p => p.ServiceState)
             .Include(p => p.BedType)
+            .Include(p => p.Toolheads)
             .AsSplitQuery()
             .ToListAsync(ct);
         printers.ForEach(PopulateCredential);
@@ -42,8 +64,11 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
     public async Task<List<Printer>> GetAllForTemplateUpdateAsync(CancellationToken ct)
     {
         List<Printer> printers = await _db.Printers
+            .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
+            .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.Toolheads)
             .Include(p => p.ServiceState)
+            .AsSplitQuery()
             .ToListAsync(ct);  // With tracking for updates
         foreach (Printer p in printers)
         {
@@ -56,9 +81,12 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
     public async Task<Printer?> FindByIdForTemplateUpdateAsync(Guid id, CancellationToken ct)
     {
         Printer? printer = await _db.Printers
-            .Include(p => p.Toolheads)
+            .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
+            .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
+            .Include(p => p.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.Cameras)
             .Include(p => p.ServiceState)
+            .AsSplitQuery()
             .FirstOrDefaultAsync(p => p.Id == id, ct);  // With tracking for updates
         if (printer != null)
         {
@@ -87,12 +115,13 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
     public async Task<Printer?> FindByIdWithIncludesAsync(Guid id, CancellationToken ct)
     {
         // AsNoTracking: all callers are read-only (details DTO, config read, status check)
-        // No AsSplitQuery: single entity with few toolheads has no cartesian explosion risk,
-        // and a single query avoids 5+ network round-trips to the database
+        // Model and printer toolhead collections are both loaded for catalog-value comparison;
+        // split the query to avoid multiplying those collections into a cartesian product.
         Printer? printer = await _db.Printers
             .AsNoTracking()
             .Include(p => p.Manufacturer)
-            .Include(p => p.Model)
+            .Include(p => p.Model).ThenInclude(m => m!.SupportedFilamentTypes)
+            .Include(p => p.Model).ThenInclude(m => m!.Toolheads).ThenInclude(t => t.NozzleModel)
             .Include(p => p.ServiceState).ThenInclude(s => s!.ObicoServer)
             .Include(p => p.Toolheads).ThenInclude(t => t.HotendModel)
             .Include(p => p.Toolheads).ThenInclude(t => t.ExtruderModel)
@@ -100,6 +129,7 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
             .Include(p => p.Toolheads).ThenInclude(t => t.NozzleModel)
                 .ThenInclude(n => n!.NozzleMaterial)
             .Include(p => p.BedType)
+            .AsSplitQuery()
             .FirstOrDefaultAsync(p => p.Id == id, ct);
 
         if (printer != null)
@@ -352,6 +382,21 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
         return printers;
     }
 
+    public async Task<Printer?> FindByIdWithToolheadsReadOnlyAsync(Guid id, CancellationToken ct)
+    {
+        Printer? printer = await _db.Printers
+            .AsNoTracking()
+            .Include(p => p.Toolheads)
+            .FirstOrDefaultAsync(p => p.Id == id, ct)
+            .ConfigureAwait(false);
+        if (printer != null)
+        {
+            PopulateCredential(printer);
+        }
+
+        return printer;
+    }
+
     /// <summary>
     /// Finds a printer by its ServerUrl efficiently using a direct database query.
     /// This is much more efficient than loading all printers into memory.
@@ -491,10 +536,15 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
     }
 
     /// <inheritdoc/>
-    public async Task<Printer?> FindByCurrentSpoolIdAsync(int spoolId, CancellationToken ct)
+    public async Task<IReadOnlyList<Toolhead>> FindToolheadsByCurrentSpoolIdAsync(int spoolId, CancellationToken ct)
     {
-        return await _db.Printers
-            .FirstOrDefaultAsync(p => p.CurrentSpoolId == spoolId, ct)
+        return await _db.Set<Toolhead>()
+            .AsNoTracking()
+            .Include(t => t.Printer)
+            .Where(t => t.CurrentSpoolId == spoolId)
+            .OrderBy(t => t.PrinterId)
+            .ThenBy(t => t.Index)
+            .ToListAsync(ct)
             .ConfigureAwait(false);
     }
 

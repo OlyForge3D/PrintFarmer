@@ -1,13 +1,9 @@
 ﻿// Suppress hardcoded URI warning for this file
 #pragma warning disable CA1303 // Do not use hardcoded absolute paths or URIs
 #pragma warning disable S1075 // Do not use hardcoded absolute paths or URIs (Sonar)
-using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Web.Api.Health;
 

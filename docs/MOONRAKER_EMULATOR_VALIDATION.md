@@ -190,7 +190,7 @@ they do not return success-shaped placeholders.
 `/websocket` supports:
 
 - `server.connection.identify`;
-- `server.info`;
+- `server.info` (including the production subscription service's heartbeat);
 - `printer.objects.list`;
 - `printer.objects.subscribe`, including per-object field filtering and an initial
   snapshot;
@@ -203,9 +203,8 @@ they do not return success-shaped placeholders.
 The endpoint accepts fragmented client messages, preserves JSON-RPC request IDs,
 returns standard parse/invalid-request/method-not-found errors, serializes concurrent
 subscriber writes, and broadcasts mutations to every applicable subscription.
-The backend periodically queries readiness, print activity, and homing so an idle
-printer's unchanged subscription does not leave its status stale. Incomplete or
-late query replies do not refresh that evidence.
+If a subscriber disconnects during a broadcast, the printer change still succeeds
+and other subscribers continue to receive their notifications.
 
 ### Standard Klipper sensor fixtures
 
@@ -507,6 +506,18 @@ virtual time and existing fault rules. Its real subscription-service integration
 also proves a sensor-only temperature delta reaches both cache and lowercase
 `printerupdated` broadcasts with Celsius units and bounded writable descriptors.
 
+### Object exclusion
+
+The printing and paused Benchy fixtures expose `benchy_hull` and
+`benchy_cabin` with centres and outlines in `exclude_object.objects` and
+file metadata. The `printer-details.spec.ts` object-exclusion cases check
+that **Skip object…** sends the confirmed name and does not mark a rejected
+skip as successful. The seeded print has no active PrintFarmer queue job,
+so the existing control guard returns HTTP 409. A separate case simulates
+another operator skipping the selected hull on the emulator and checks
+that the open dialog drops the selection live. Run only against the isolated
+validation stack. This does not establish physical print-head behaviour.
+
 ## Scenarios, virtual time, and fault controls
 
 | Scenario | Initial observable state |
@@ -526,7 +537,7 @@ The validation-only control API is available only when
 | Route | Purpose |
 |---|---|
 | `GET /__emulator/printers` | Read the current instance state as a one-element array |
-| `POST /__emulator/reset` | Restore the complete configured fixture baseline: scenario, virtual time, files, history/totals, Spoolman, MMU, and faults |
+| `POST /__emulator/reset` | Restore the complete configured fixture baseline: scenario, virtual time, files, history/totals, Spoolman, MMU, and faults. Existing subscribers receive a fresh snapshot of their requested fields even when unchanged. Subsequent updates remain change-only. |
 | `POST /__emulator/printer/scenario` | Switch to `Ready`, `Printing`, `Paused`, or `Shutdown` |
 | `GET/POST /__emulator/printer/mmu` | Read or select `None`, `HappyHare`, `Afc`, `Qidibox`, or `SnapmakerU1` |
 | `POST /__emulator/printer/sensor` | Inject validated standard Klipper readings and broadcast changed subscribed fields |

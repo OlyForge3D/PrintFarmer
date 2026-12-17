@@ -1,9 +1,11 @@
 import { client } from '@/services/api/httpClient';
+import { MANUAL_START_WAIT_MS } from '@/services/api/manualStart';
 import type {
   AutoDispatchGlobalStatus,
   AutoDispatchReadyResult,
   AutoDispatchStatus,
   BedClearAcknowledgementResult,
+  PrinterBedClearStatus,
 } from '@/types/api';
 
 /**
@@ -37,6 +39,14 @@ export async function getAutoDispatchStatus(): Promise<AutoDispatchGlobalStatus>
   return response.data;
 }
 
+export async function getPrinterDispatchStatus(printerId: string): Promise<AutoDispatchStatus> {
+  const response = await client.get<AutoDispatchStatus>(`${AUTO_DISPATCH_API_BASE}/${printerId}/status`, {
+    timeout: MANUAL_START_WAIT_MS,
+    headers: { 'Cache-Control': 'no-cache' },
+  });
+  return response.data;
+}
+
 export async function confirmAutoDispatchReady(
   printerId: string,
   dispatchStateETag: string,
@@ -52,6 +62,8 @@ export async function confirmAutoDispatchReady(
     `${AUTO_DISPATCH_API_BASE}/${printerId}/ready${overrideQuery}`,
     undefined,
     {
+      allowAuthReplay: false,
+      timeout: MANUAL_START_WAIT_MS,
       headers: {
         'If-Match': etag,
         ...(confirmFilamentOverride
@@ -184,6 +196,27 @@ export async function preClearAutoDispatchBed(
   return response.data;
 }
 
+export async function getPrinterBedClear(
+  printerId: string
+): Promise<PrinterBedClearStatus> {
+  const response = await client.get(
+    `${AUTO_DISPATCH_API_BASE}/${printerId}/bed-clear`,
+    { timeout: MANUAL_START_WAIT_MS, headers: { 'Cache-Control': 'no-cache' } }
+  );
+  return response.data;
+}
+
+export async function markPrinterBedClear(
+  printerId: string
+): Promise<PrinterBedClearStatus> {
+  const response = await client.post(
+    `${AUTO_DISPATCH_API_BASE}/${printerId}/bed-clear`,
+    undefined,
+    { timeout: MANUAL_START_WAIT_MS, allowAuthReplay: false }
+  );
+  return response.data;
+}
+
 export async function acknowledgeBedClearAndStart(input: {
   jobId: string;
   printerId: string;
@@ -191,6 +224,7 @@ export async function acknowledgeBedClearAndStart(input: {
   dispatchStateETag: string;
   expectedPrinterConfigRevision?: number | null;
   idempotencyKey: string;
+  requireAutoDispatchEnabled?: boolean;
 }): Promise<BedClearAcknowledgementResult> {
   const response = await client.post<
     {
@@ -206,8 +240,11 @@ export async function acknowledgeBedClearAndStart(input: {
       printerId: input.printerId,
       expectedPrinterConfigRevision:
         input.expectedPrinterConfigRevision ?? null,
+      ...(input.requireAutoDispatchEnabled ? { requireAutoDispatchEnabled: true } : {}),
     },
     {
+      timeout: MANUAL_START_WAIT_MS,
+      allowAuthReplay: false,
       headers: {
         'Idempotency-Key': input.idempotencyKey,
         'If-Match': reviewedEtag(input.jobETag, 'The reviewed job'),

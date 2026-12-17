@@ -23,6 +23,7 @@ type ReadyFlowResult = Pick<
   'challenge' | 'confirmReady' | 'confirmFilamentOverride' | 'cancelFilamentOverride'
 > & {
   confirmation: Pick<ReadyFlow['confirmation'], 'isPending'>;
+  markBedClear: Pick<ReadyFlow['markBedClear'], 'isPending'>;
 };
 type DashboardHookResults = {
   useAutoDispatchGlobalStatus: Pick<
@@ -118,6 +119,7 @@ describe('AutoDispatchDashboardPage', () => {
   const mockReadyFlow: ReadyFlowResult = {
     challenge: null,
     confirmation: { isPending: false },
+    markBedClear: { isPending: false },
     confirmReady: mockConfirmReady,
     confirmFilamentOverride: mockConfirmFilamentOverride,
     cancelFilamentOverride: mockCancelFilamentOverride,
@@ -347,6 +349,38 @@ describe('AutoDispatchDashboardPage', () => {
     await user.click(markReadyButton);
 
     expect(mockConfirmReady).toHaveBeenCalledWith(mockPrinterStatus, 'Printer 1');
+  });
+
+  it('keeps row actions disabled during printer bed-clear fallback until it settles', async () => {
+    const user = userEvent.setup();
+    autoDispatchHooks.useAutoDispatchGlobalStatus.mockReturnValue({
+      data: {
+        ...mockGlobalStatus,
+        printers: [mockPrinterStatus, { ...mockPrintingStatus, printerId: 'printer-2', printerName: 'Printer 2' }],
+      },
+      isLoading: false,
+      error: null,
+    });
+    autoDispatchHooks.useAutoDispatchReadyFlow.mockReturnValue({
+      ...mockReadyFlow,
+      markBedClear: { isPending: true },
+    });
+    const { rerender } = render(<AutoDispatchDashboardPage />, { wrapper: TestWrapper });
+
+    for (const name of ['Mark Ready', 'Skip', 'Cancel']) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toBeDisabled();
+      await user.click(button);
+    }
+    expect(mockConfirmReady).not.toHaveBeenCalled();
+    expect(mockSkipMutation.mutate).not.toHaveBeenCalled();
+    expect(mockCancelMutation.mutate).not.toHaveBeenCalled();
+
+    autoDispatchHooks.useAutoDispatchReadyFlow.mockReturnValue(mockReadyFlow);
+    rerender(<AutoDispatchDashboardPage />);
+    for (const name of ['Mark Ready', 'Skip', 'Cancel']) {
+      expect(screen.getByRole('button', { name })).toBeEnabled();
+    }
   });
 
   it('shows and confirms a filament challenge on the dashboard', async () => {

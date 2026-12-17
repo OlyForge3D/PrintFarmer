@@ -3,35 +3,32 @@ import Foundation
 // MARK: - Demo Parts Inventory Service
 //
 // Static, no-network stand-in for `PartsInventoryService` used by the demo
-// ServiceContainer. Returns a small fixed catalog so UI code that consumes
-// printed-parts inventory still exercises its populated and empty-state
-// paths without any HTTP.
+// ServiceContainer, so offline-queue review and replay of printed-parts
+// writes never make an HTTP request in demo mode.
 
 final class DemoPartsInventoryService: PartsInventoryServiceProtocol, @unchecked Sendable {
 
-    private static let now = Date()
+    private static let defaultDate = Date()
+    private let now: Date
 
-    private static let sampleBin = BinResponse(
-        id: UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!,
-        code: "BIN-A1",
-        name: "Shelf A1",
-        location: "Rack A",
-        notes: nil,
-        isActive: true,
-        createdAt: now,
-        updatedAt: now
-    )
+    init(fixtureDate: Date? = nil) {
+        self.now = fixtureDate ?? Self.defaultDate
+    }
 
-    private static let sampleParts: [PartInventoryResponse] = [
+    private let sampleBinID = UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!
+    private let sampleBinCode = "BIN-A1"
+    private let sampleBinName = "Shelf A1"
+
+    private var sampleParts: [PartInventoryResponse] { [
         PartInventoryResponse(
             id: UUID(uuidString: "00000000-0000-0000-0000-0000000000A1")!,
             sku: "BRKT-01",
             name: "Mounting Bracket",
             description: "Printed mounting bracket, PETG",
             modelFileRef: nil,
-            defaultBinId: sampleBin.id,
-            defaultBinCode: sampleBin.code,
-            defaultBinName: sampleBin.name,
+            defaultBinId: sampleBinID,
+            defaultBinCode: sampleBinCode,
+            defaultBinName: sampleBinName,
             onHand: 4,
             reorderPoint: 10,
             needsReorder: true,
@@ -45,9 +42,9 @@ final class DemoPartsInventoryService: PartsInventoryServiceProtocol, @unchecked
             name: "Cable Clip",
             description: nil,
             modelFileRef: nil,
-            defaultBinId: sampleBin.id,
-            defaultBinCode: sampleBin.code,
-            defaultBinName: sampleBin.name,
+            defaultBinId: sampleBinID,
+            defaultBinCode: sampleBinCode,
+            defaultBinName: sampleBinName,
             onHand: 32,
             reorderPoint: 15,
             needsReorder: false,
@@ -55,77 +52,36 @@ final class DemoPartsInventoryService: PartsInventoryServiceProtocol, @unchecked
             createdAt: now,
             updatedAt: now
         ),
-    ]
+    ] }
 
     func listParts(includeInactive: Bool) async throws -> [PartInventoryResponse] {
-        Self.sampleParts
-    }
-
-    func resolvePartByBarcode(_ sku: String) async throws -> PartInventoryResponse {
-        guard let match = Self.sampleParts.first(where: { $0.sku.caseInsensitiveCompare(sku) == .orderedSame }) else {
-            throw NetworkError.notFound
-        }
-        return match
-    }
-
-    func listBins(includeInactive: Bool) async throws -> [BinResponse] {
-        [Self.sampleBin]
-    }
-
-    func resolveBinByBarcode(_ code: String) async throws -> BinResponse {
-        guard Self.sampleBin.code.caseInsensitiveCompare(code) == .orderedSame else {
-            throw NetworkError.notFound
-        }
-        return Self.sampleBin
-    }
-
-    func registerBin(code: String, name: String?, location: String?) async throws -> BinResponse {
-        Self.sampleBin
+        sampleParts
     }
 
     func adjustPart(sku: String, request: AdjustPartInventoryRequest) async throws -> PartAdjustmentResponse {
         PartAdjustmentResponse(
             id: UUID(),
-            partInventoryId: Self.sampleParts.first?.id ?? UUID(),
+            partInventoryId: sampleParts.first?.id ?? UUID(),
             sku: sku,
-            binId: Self.sampleBin.id,
-            binCode: request.binCode ?? Self.sampleBin.code,
+            binId: sampleBinID,
+            binCode: request.binCode ?? sampleBinCode,
             delta: request.delta,
-            resultingBalance: max(0, (Self.sampleParts.first(where: { $0.sku == sku })?.onHand ?? 0) + request.delta),
+            resultingBalance: max(0, (sampleParts.first(where: { $0.sku == sku })?.onHand ?? 0) + request.delta),
             reason: request.reason,
             printJobId: request.jobId,
             operationKey: request.operationKey,
             notes: request.notes,
             userId: "demo",
-            createdAt: Self.now
+            createdAt: now
         )
-    }
-
-    func reorderCandidates() async throws -> [ReorderCandidateResponse] {
-        Self.sampleParts
-            .filter(\.needsReorder)
-            .map {
-                ReorderCandidateResponse(
-                    partInventoryId: $0.id,
-                    sku: $0.sku,
-                    name: $0.name,
-                    onHand: $0.onHand,
-                    reorderPoint: $0.reorderPoint,
-                    deficit: max(0, $0.reorderPoint - $0.onHand)
-                )
-            }
-    }
-
-    func mappings(sku: String?) async throws -> [PartOutputMappingResponse] {
-        []
     }
 
     func harvestJob(jobId: UUID, request: HarvestJobRequest) async throws -> HarvestJobResponse {
         HarvestJobResponse(
             printJobId: jobId,
-            harvestedAt: Self.now,
-            binId: Self.sampleBin.id,
-            binCode: request.binCode ?? Self.sampleBin.code,
+            harvestedAt: now,
+            binId: sampleBinID,
+            binCode: request.binCode ?? sampleBinCode,
             alreadyHarvested: false,
             adjustments: [],
             outputs: []

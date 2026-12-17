@@ -470,13 +470,15 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
         request.Headers.Add("Print-After-Upload", printAfterUpload ? "?1" : "?0");
         request.Headers.Add("Overwrite", overwrite ? "?1" : "?0");
 
-        _logger.LogInformation("Uploading {FileStreamLength} bytes to PrusaLink: PUT {UploadUrl} (timeout={TotalSeconds}s)", fileStream.Length, uploadUrl, client.Timeout.TotalSeconds);
+        _logger.LogInformation("Uploading {FileStreamLength} bytes to PrusaLink (HTTP ceiling={TotalSeconds}s)", fileStream.Length, client.Timeout.TotalSeconds);
 
         using HttpResponseMessage response = await client.SendAsync(request, ct);
+        ct.ThrowIfCancellationRequested();
 
         if (!response.IsSuccessStatusCode)
         {
             string body = await response.Content.ReadAsStringAsync(ct);
+            ct.ThrowIfCancellationRequested();
             _logger.LogWarning("PrusaLink upload failed: HTTP {StatusCode} {ReasonPhrase} - {Body}", (int)response.StatusCode, response.ReasonPhrase, body);
             if (printAfterUpload &&
                 (int)response.StatusCode is >= 400 and < 500)

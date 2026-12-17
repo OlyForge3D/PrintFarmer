@@ -66,11 +66,9 @@ NDEF payload data.
 
 ## Testing
 
-The iOS CI matrix selects shipping Login, three-tab shell, Scan, harvest,
-printed-parts stock, printer/coverage and cached-Farm suites on both device
-families, with extra regular-width Queue navigation on iPad. Printed-parts
-coverage includes capability gating, reorder warnings/filtering and adjustment
-sheets. Retired Attention/Tasks grouping and Two-modes/promotion screens have
+The iOS CI matrix selects shipping Login, three-tab shell, Scan,
+printer/coverage and cached-Farm suites on both device families, with extra
+regular-width Queue navigation on iPad. Retired Attention/Tasks grouping and Two-modes/promotion screens have
 no shipping entry points, so their selectors (including Attention-only Dynamic
 Type assertions) are intentionally removed rather than mapped to empty suites.
 `scripts/tests/test_run_tests.py` checks every selected class/method against
@@ -321,9 +319,10 @@ Save stays disabled: check Filament inventory before starting again to avoid
 duplicates. This mobile fix uses the existing filament/spool API and needs no
 new server migration; it does not add remembered scan-code aliases.
 
-When the server enables printed-parts inventory, the **Printed parts** toolbar
-button in Filament opens stock browsing and quantity adjustment as a secondary
-sheet. This does not add a tab or restore the old inventory segment picker.
+Printed-parts inventory and harvest are web-only. The app does not show them
+even when the server enables `printedPartsInventoryEnabled`. Part adjustments
+and harvests that an earlier app version queued offline still sync and can be
+reviewed from the offline queue.
 
 Analytics, maintenance planning, reporting, locations and history belong on
 the web. Retired analytical deep links open Farm; native attention
@@ -344,33 +343,63 @@ appearance. Moving between cached and live content can reset the active Farm
 navigation stack. Consolidating that ownership without losing offline safety
 is follow-on work in #3235.
 
-### Printer Detail: Overview / Controls
+### Printer Detail: Status / Control
 
-Printer detail opens on **Overview**, with printer identity, paired measured and
-target Hotend/Bed temperatures, filament and current work before supporting
-information. Missing or offline readings are unavailable, not zero or ready;
-missing bed telemetry does not establish whether a heated bed is installed.
-At useful iPad widths, camera, queue, maintenance and history occupy a supporting
-column. Narrow split views and accessibility text reflow to one reading column.
+Printer detail opens on **Status**. While printing or paused, it shows the
+current model thumbnail. If a camera is also available, use **Show camera**
+and **Show model** to switch. Status keeps the camera ready while it is in
+the foreground and remembers your selection when you visit another panel
+during the same job. Without a usable thumbnail, Status falls back to the
+camera; **Retry model preview** loads the thumbnail again without leaving
+Status. The hotend and heated bed show measured and target
+temperatures; missing, offline or unconfirmed readings are unavailable,
+not zero. A printer configured without a heated bed omits the bed reading.
+At accessibility text sizes the readings stack vertically.
 Navigation remains Farm grid → pushed printer detail.
 
-Both **Overview** and **Controls** remain visible, through the segmented selector
+After **Mark Ready** from a bed-clear notification or ready link, **Status**
+and **Queue** show when the printer has not yet confirmed the start. PrintFarmer
+checks that job for up to a minute without sending another start. The server
+reports the job's latest attempt, which may have been started by another
+operator. If it fails or the outcome is uncertain, check the printer and queue
+before trying again. On that same printer detail screen, **Start next job**
+stays disabled from submission until fresh printer and queue data arrive,
+including when you return from a child screen. PrintFarmer refreshes even
+if the request fails, unless the connection has changed. Until fresh data
+arrive, Queue does not claim there are no jobs. If the connection changed
+or the refresh failed, **Retry** reads the latest state without sending
+another command. Leaving printer detail stops the checks, not the print.
+
+Both **Status** and **Control** remain visible, through the segmented selector
 or a swipe, even offline or with setup controls disabled. Controls explains the
-restriction (for example, the printer is offline or the account lacks permission).
+restriction (for example, the printer is offline or does not support an action).
 Selection is retained when access changes; visibility does not grant permission.
 The controls model, and with it the capability fetch, is built only when the
 printer is online, except for offline Moonraker printers, whose capabilities are
 always built so durable motion stays available (#2678). This construction gate
-checks connectivity only; the fetch itself is then skipped until the sign-in,
-server-readiness and Queue.Start access check passes.
+checks connectivity only. Live commands require a signed-in, active account
+on the same ready server.
 
-A full-width, solid red **Emergency Stop** with a white icon and label stays
-above the selector on both pages,
-with confirmation, its own pending guard, and an offline explanation. It never
-requires a timed hold and is not disabled by an unrelated pending command.
-Pause/Resume/Cancel/Stop stay with **Current Job** on Overview. Camera/live view,
-queue, history, maintenance, Mainsail, auto-dispatch, failure detection,
-NFC and spool assignment/Eject utilities remain available under their existing gates.
+The full-width red **Emergency Stop** on Control requires confirmation and
+stays available during unrelated commands. It reports the backend response
+for the named printer. Even if accepted, check that the printer has stopped.
+On Status, **Pause**, **Resume** and confirmed **Cancel** control a running
+print even when the printer is Out of Service. Active job details offer
+**Pause**, **Resume** and **Abort**. Abort requeues the job rather than
+cancelling it. Each command waits only for its own
+response, so another pending request does not block cancellation. The app
+sends these controls directly for signed-in users on visible printers,
+without checking queue permissions or replaying a request. Acceptance
+does not confirm physical completion. If the server accepts **Cancel** or
+**Abort** while a Start request is still unsettled, the app warns that a
+print may still start. Check the printer. If the result is unknown, check
+the printer before retrying. Waiting-job cancellation sends the reviewed
+revision in `If-Match` and `X-Queue-Only: true` so it cannot stop a print
+that started after review.
+
+Camera/live view, queue, history, maintenance, Mainsail, auto-dispatch,
+failure detection, NFC and spool assignment/Eject utilities remain available
+under their existing gates.
 
 ### Native control transport contract
 
@@ -407,8 +436,8 @@ picker; **Details & safety** retains Clear/NFC, inventory details and safety rea
 | `unloadFilament` | `/filament-unload` | Optional query `toolheadIndex`; detailed overload returns success/message/spoolId/material/residualWeightG. Printer-only overload preserves `CommandResult`. |
 | `saveZOffset` | `/z-offset` | Required `offsetMm` (-5...5), `saveToFirmware`; quoted `If-Match` from `reviewedRowVersion`; returns `CommandResult`. |
 
-Callers must check each operation's explicit server capability, Queue.Start
-permission, current server/printer identity, user opt-in and physical readiness.
+Callers must check each operation's explicit server capability, current
+server/printer identity, applicable opt-in and physical readiness.
 Generic control flags and backend-name fallbacks do not enable commands.
 Missing fields or a missing capability endpoint fail closed. This is command
 availability, not evidence that hardware is absent. Capabilities are fetched
@@ -518,13 +547,17 @@ See the [guarded controls design and availability matrix](docs/design/printer-co
 
 ### Printer Controls Access
 
-Jog, preheat, home, z-offset and disable-motors controls live on the Control
-page of printer detail. There is no per-server opt-in and no separate
-"Advanced" screen. The Control page is always visible; its controls are
-blocked with a reason when the printer is offline, lacks control support, or
-the signed-in account lacks the server-side permission (Queue.Start). An open
-Control page keeps its selection when a check fails. Misuse may damage a printer
-or ruin a print.
+Signed-in, active users can operate printers they can see without `queue:start`
+or `farm_admin`. This covers live motion, homing, heaters, fans, motors,
+speed, flow, sensors, transient Z adjustments and physical filament controls.
+The Control page stays visible and keeps its selection when a printer is
+offline or a command is unsupported. There is no separate "Advanced" screen.
+
+Live Z adjustments do not save a setting. The calibration workflow that
+writes to PrintFarmer and firmware still requires `queue:start` or `farm_admin`.
+Losing that access cancels the review, not unrelated live controls. Queue
+dispatch, spool assignment and other settings retain their existing checks.
+Misuse may damage a printer or ruin a print.
 
 ### Post-Login Connection Check
 
@@ -582,6 +615,26 @@ server.
 
 ## TestFlight Betas
 
+Distribution archives use hosted `xcode-27` with **Xcode 27.2 (27B52)** and
+the **iOS 27+ device SDK**, addressing Apple's ITMS-90725 April 2027 upload
+requirement. This is separate from simulator and catalog/render qualification:
+it changes neither approved simulator versions nor snapshot baselines.
+The app and Scan Widgets still support **iOS 17.0**.
+
+Both TestFlight and canonical unsigned device archives fail if the selected
+SDK or archived app/extension SDK metadata is missing, malformed or below 27.
+The guard also checks the actual app/extension binaries' device-platform SDK.
+To qualify a pushed branch **without signing, tagging or uploading**, use:
+
+```bash
+gh workflow run ios-pr-ci.yml --ref <branch>
+```
+
+Inspect the `ios-distribution-qualification` artifact for exact source SHA,
+toolchain, archive log and app/extension SDK evidence. This unsigned check is
+not signed-export or TestFlight acceptance evidence; see
+[distribution qualification](../docs/CI.md#release-eligibility).
+
 The iOS beta line is authoritative for TestFlight versions. Use
 `ios/v1.0-beta.N` tags for beta releases; the `ios/` namespace prevents mobile
 tags from triggering server container publication. The repo-root `VERSION` file
@@ -611,3 +664,126 @@ git push origin ios/v1.0-beta.<N>
 The in-repository mobile client is licensed under the
 [GNU Affero General Public License v3.0 only](../LICENSE)
 (`AGPL-3.0-only`) beginning with PrintFarmer v0.2.3.
+
+## Catalog visual and accessibility candidates
+
+`ui-coverage/catalog.json` preserves all 37 iOS row IDs from the shared web
+inventory. This is **not full state coverage**: 45 capture scenarios target 31
+broad rows. The server-switcher and bin-scan rows have no adapter; the bin and
+part scan-result scenarios are retained as retired blockers because the scanner
+is spool-only since #3739. Printed Parts, part lookup, Selected Part and Harvest
+are retired after their iOS removal in #4056. Other fixture, reachability and
+state-inventory blockers remain explicit. New adapters are candidates,
+not native execution evidence. A captured image and passing audit
+do not promote an entire broad row to covered. See each row's `reason`.
+
+The separate `ios-ui-coverage.yml` check uses standard `macos-26` runners,
+the approved Xcode/runtime resolver, and the existing isolated UI-test
+bootstrap. It selects only
+`PrintFarmerUITests/CatalogVisualAccessibilityUITests` and
+`PrintFarmerUITests/CatalogRootVisualAccessibilityUITests`
+in its own test plan, in separate bounded invocations on each device family.
+The operator invocation also runs `PrintFarmerTests/UITestBootstrapTests`.
+Each invocation retains its own result bundle and log; the reporter merges
+distinct receipts and rejects duplicate scenario artifacts across exports.
+An export failure cannot hide the other invocation's retained evidence.
+The default plan skips all three capture classes; the App Store
+plan still selects only the legacy class and receives seven unique store images.
+It never contacts real printers or creates screenshot baselines. Captures use synthetic
+fixtures, a fixed date, English and stable system chrome on separate iPhone/iPad
+hosts. The base profile is portrait, dark appearance and normal Large text.
+Explicit `scenarioProfileOverrides` add light, system-with-light-device,
+largest accessibility text and landscape captures; they cannot override the
+pinned toolchain, runtime or locale. Idle instrument and chamber-sensor captures
+inspect synthetic controls without dispatching motion or temperature commands.
+The existing App Store
+capture selector remains available without the additional accessibility audit.
+Root captures follow the production unauthenticated route gates for login,
+all three onboarding pages, and the local-network explanation. They do not
+sign in, request an OS permission, or change a real server.
+The existing cold-offline bootstrap also exercises the cached read-only Farm
+and its idle offline-write review destination, without replaying any write.
+It keeps the last confirmed fleet fixed by disabling simulated updates in that
+fixture. Ordinary Demo mode continues to advance print progress.
+DEBUG-only `--uitesting` plus `--uitesting-catalog-root` fixtures hold the
+production splash, backend-loading and snapshot-pending surfaces, or leave
+the ephemeral server registry empty. A synthetic `.invalid` certificate
+request renders the existing trust sheet and is cancelled, never accepted;
+it bypasses TLS verification and does not create a certificate pin.
+Parts and completed-history captures additionally require
+`--uitesting-catalog-read-only` and exactly one parts/history selector under
+the existing visual-acceptance and App Store test gates. Only those launches
+replace the relevant services with fixed-date, no-network demo data; the
+legacy seven-image capture remains unchanged. Harvest and adjustment forms
+are inspected, never submitted. After capturing job detail, the collector
+scrolls its containing sheet at most four times to reveal the harvest action;
+the normal hittability check still fails if it cannot be reached.
+
+Native candidates run XCTest's `.all` accessibility audit against settled
+screens, collect **every** finding into the scenario receipt, then require the
+original PNG bytes to settle again before a confirming identical frame.
+Initial settling and post-audit restoration each have a 20-second budget and
+require three consecutive identical comparisons; the audit runs once per
+candidate, not repeatedly during its temporary Dynamic Type changes.
+The animated launch-splash and backend-loading candidates use a separate
+strict contract: the accessible spinner must remain visible and labeled, its
+pixels must change both before and after the audit, and every pixel outside
+the spinner element's exact bounds must match the initial frame byte-for-byte.
+Only those spinner bounds are excluded from comparison; the accessibility
+audit still records every finding and any finding still fails the candidate.
+No other changing region is masked or treated as acceptable, and these
+temporary captures do not create screenshot baselines.
+Settling failures retain the pre-audit image (when available), final two
+frames, accessibility tree and audit findings as diagnostics, not receipts.
+They join the test's failure ledger so later scenes are still attempted;
+the test fails in teardown and the reporter rejects the missing receipt.
+The four held root states run as independent tests: an animated splash cannot
+hide first-server, backend-loading or snapshot-activation results.
+Findings are handled for reporting, not waived:
+each test explicitly fails after collecting its implemented screens, and the
+reporter also fails on any failed-audit receipt. This avoids stopping the
+whole catalog at the first known defect. Separate navigation groups allow
+remaining tests to run if one destination cannot be reached. An audit failure,
+unsettled screen (retained as diagnostic frames/tree, not accepted evidence),
+missing adapter receipt/image or wrong rendering profile fails the candidate
+check. A successful audit is **not VoiceOver
+interaction certification**. Dedicated appearance, largest-text and landscape
+captures exercise selected axis states, not the full screen/state matrix,
+system-dark variants, VoiceOver traversal or physical-keyboard behavior.
+
+The check retains screenshots, hashed JSON receipts, host/Xcode/runtime/device
+metadata, `.xcresult`, build/test logs and runner timing/events for three days.
+The operator capture invocation has a 2700-second ceiling inside a 46-minute
+step. Root capture retains the default 1440-second invocation ceiling and
+25-minute step. The 141-minute family job reserves at least 20 minutes
+beyond the explicit setup/build/capture step budgets for checkout, simulator
+startup, exports, reporting and artifact upload. Audit, settling and failure
+rules are unchanged.
+`report.json` separates blocked rows, partially exercised rows and native
+scenarios with passed or failed audits. Valid temporary image/receipt pairs
+with passing audits are `captured-audit-passed`, not visual-regression
+certification. This new catalog has no committed PNG baselines or golden-approval
+gate; screenshots are temporary evidence only. Existing unrelated screenshot
+tests are unchanged. No branch-protection configuration is changed. A green
+candidate check cannot establish readiness or completion of the full inventory.
+
+On Windows, reporting contracts can be checked without pretending to run iOS:
+
+```powershell
+cd mobile
+python -m unittest discover -s scripts/tests -p 'test_ui_coverage.py' -v
+python scripts/report-ui-coverage.py --family iPhone --head <full-source-sha> `
+  --blocked-reason "No approved macOS simulator available." --output build/report.json
+```
+
+Standard hosted runner compute is currently free for this public repository;
+larger runners and artifact storage have different billing rules. See
+[GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+No billing setting is changed. Runner availability and pinned toolchain support
+must be proven by the actual job, not inferred from a green skipped iOS test.
+
+A receipt/image mismatch, inaccessible screen, missing state, or actual runner
+failure falsifies a coverage claim. Operators and assistive-technology users
+would bear the cost of false confidence; wrong hardware actions can be
+irreversible. These tests use isolated synthetic state and do not certify
+physical NFC, camera permissions, live printer behavior or operational safety.

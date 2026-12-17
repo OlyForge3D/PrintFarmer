@@ -76,6 +76,67 @@ The job queue system manages the lifecycle of print jobs in PrintFarmer:
 - **Analytics:** Historical data, duration trends, queue statistics
 - **Scheduling:** Deferred execution with recurrence patterns
 
+### Average wait-time inputs
+
+Queue statistics average the nonnegative elapsed minutes between `QueuedAt` and
+`ActualStartTime` for completed jobs queued within the inclusive 30-day lookback.
+The repository streams only these two timestamp columns without tracking jobs or
+loading assigned printers; an optional model filter remains a database predicate.
+The calculation stays in .NET for provider consistency and returns zero for no
+matches. Provider retry strategies may still buffer results internally.
+
+### Print Queue dashboard workspace
+
+The four tabs share one workspace with compact, tab-local metrics: live queued,
+printing, paused and wait-time metrics in **Print Queue**; active printers and
+completion planning in **Timeline**; selected-period statistics in **History**;
+and the filtered event count in **Dispatch Log**.
+
+Toolbars put scope/date controls first, followed by filters and sorting, then view
+and refresh controls. On a first phone visit, Print Queue defaults to List and
+History to Cards. An explicitly saved view always wins; switching views remains
+available on phones. These presentation defaults do not change operations,
+permissions, confirmation gates, or queue order.
+
+Timeline opens on a day centered on the current time, independently of History's
+and Dispatch Log's selected period, and scrolls the current time into view when it
+lies inside the selected range. Day/Week, Today, and previous/next navigation update the date
+controls to match the chart window. Timeline offers finite presets and requires
+both custom dates; incomplete or reversed edits show an error and leave the last
+valid chart window in place. History and Dispatch Log retain the **All** preset
+and open-ended date filters. Completion-estimate and success-rate details are
+available from keyboard- and touch-operable information buttons.
+Changing the grouping preserves horizontal position. History retains all existing
+sort modes; Dispatch Log sorts its whole
+filtered result before pagination (see [dispatch history](AUTO_DISPATCH.md#dispatch-dashboard)).
+Dispatch keeps its current rows and controls mounted during page/sort requests,
+with a busy indicator so keyboard focus and the event count do not disappear.
+
+History → **Rerun** queues one new copy of the stored G-code on the same printer,
+without re-slicing or editing the original job. Notes and harvesting do not
+invalidate the selection. Changing to another in-service printer requires fresh
+confirmation. A temporarily offline printer can still receive a queued job.
+Rerun never picks a replacement printer automatically. Calibration jobs require
+a new calibration attempt, even if the printer is also unavailable.
+
+When the original printer is missing or unassigned, nothing is queued. The alert
+reads: “Original printer unavailable. Choose a file in the G-code library to queue a new print.”
+For an accessible printer marked **Out of Service**, the alert names the printer:
+“Printer Alpha is out of service. Return it to service or queue a new print from the G-code library.”
+
+If the original checksum is missing (including on older jobs), the file is
+unreadable, or its contents have changed, nothing is queued. The alert reads:
+“Original G-code unavailable or changed. Choose a file in the G-code library to queue a new print.”
+
+The dialog captures the file and printer when it opens. Changing the assigned
+printer's backend, address or port requires fresh confirmation, even if its
+display name stays the same. A change in online status alone does not.
+The client waits for verification without its usual 30-second cutoff and never
+retries automatically. Switching tabs does not allow another request for that
+job while the first is pending.
+A successful rerun clears only the alert visible when the dialog opened. Newer
+warnings, including dispatch warnings and repeated messages, stay visible.
+
 ### Priority contract
 
 `PrintJobPriority` is the canonical queue-priority scale at every API and UI
@@ -136,6 +197,50 @@ assigned rows remain fixed and the allocator's `NextPosition` watermark is not
 changed. Updated rows receive new row versions. A successful reorder broadcasts
 the existing lowercase `jobqueueupdate` event.
 
+In the active queue's table and card views, use the play button to start an
+assigned print, the calendar to schedule it, or the circled X to cancel it.
+Hover or focus a button to see its action. The list view retains text labels.
+
+The table also uses two bars for Pause, a play triangle for Resume, and a stop
+square for Abort. Abort stops the current print attempt but keeps the job in
+the queue; the red circled-X Cancel removes it. These actions retain their
+text labels in List and Cards.
+
+### Checking a manual start
+
+The web app waits up to ten seconds **per action** for bed clearance, Start
+or Resolve. This limits the browser wait, not the upload. **Checking**
+followed by the printer name means the app is reading saved state. If the
+read fails, **Check again** only reads; it never repeats a command. A
+timeout alone doesn't mean a print started or failed. Abort and Cancel
+remain available for active jobs.
+
+On reload the queue uses the latest `job.dispatchResult` and the
+`hasPendingBedClear` hint on each queue entry. `GET /api/job-queue/{id}`
+checks the exact job, current command validity and latest dispatch attempt.
+An in-progress attempt stays pending. Only an unknown start requiring
+reconciliation offers **Resolve**. Check the printer in person before
+releasing it or marking a copy finished. If the saved row is still queued
+and no command is pending, starting it requires another explicit action
+against the reviewed revision.
+
+If **Release printer and cancel job** releases the printer but the cancel
+doesn't land, the dialog stays open on that exact job: the printer is
+released and the job is still queued and on hold. **Check again** only
+reads. **Cancel queued job** (requires `queue:cancel`) asks for confirmation,
+then sends one queue-only cancel against the reviewed revision and reads the
+job back. A stale or refused cancel is reported, not retried. Nothing is sent
+to the printer.
+
+**Queue & Start Now** on a G-code file sends a new request ID with its create
+call. If no reply arrives within ten seconds, the dialog never starts the job
+and stays locked against a second submission. It reads back only the job that
+request created, through `GET /api/job-queue/requests?requestId=`. A late
+reply is ignored. Finding the job shows it as queued; starting it is a
+separate click.
+
+### Reordering jobs
+
 The React active-queue dashboard offers Move up/Move down buttons and native
 pointer drag in table, list, and card views. Reordering is available only to
 users with `Queue.Write` while the dashboard shows the unfiltered priority
@@ -167,12 +272,58 @@ Every physical start uses the database dispatch claim. Fresh explicit-idle
 telemetry, database busy state, exact stored-byte SHA-256, compatibility,
 filament sufficiency, current revisions, and exact urgent-first bed-clear
 acknowledgement are fail-closed gates. Unknown backend outcomes retain the
-exclusive lease until reconciliation. Every physical control, raw G-code, MMU,
-upload, and cancel route has an explicit queue permission and printer-resource
-check before backend I/O. Idle controls acquire a database physical-I/O barrier;
-active lifecycle controls carry the exact job and attempt. No later dispatch may
+exclusive lease until reconciliation. [Live controls](PERMISSION_MODEL.md#live-printer-controls)
+require sign-in and printer visibility rather than print-start privileges.
+Raw G-code, file uploads, saved settings and waiting-job edits retain their
+separate checks. [Active print controls](API.md#active-print-controls) bypass
+the queue and physical lease; only matching work is reconciled. For those
+controls, desktop exchange tokens retain route scopes and the owner's Submit
+or farm-admin access check. Idle manual controls acquire a database
+physical-I/O barrier. No later dispatch may
 claim the printer while that barrier is held. Direct manual-motion uncertainty
 uses the release rules below, not print-start reconciliation.
+
+A queue claim also accepts telemetry state `Complete` (for example Prusa
+`FINISHED`) only while a valid printer-level operator bed-clear confirmation
+exists (`PrinterBedClearConfirmation`). Confirmations are `BedClearEvaluation`
+rows flagged `ConfirmsPrinterBedClear`, recorded by the job-bound ready/
+acknowledgement flows or by the printer-level `POST
+/api/auto-dispatch/{printerId}/bed-clear` ("Mark bed clear" on printer cards,
+which requires `queue:acknowledge-bed-clear` and `queue:start`). A confirmation
+is not tied to the requesting operator or a specific job and has no time limit.
+It stays valid only while all of these hold: an operator (never a system actor)
+recorded it; telemetry is online, reports `Complete`, and its uninterrupted
+state epoch (`StateEpochStartedAtUtc`) began at or before the confirmation; and
+it names the printer's current latest terminal print (or none, when the printer
+has no terminal print) and post-dates that print's end. Going offline, a
+state/file change, or a newer terminal print invalidates it.
+
+When printer auto-dispatch is off, the print-complete overlay's confirm action
+uses the same printer-level bed-clear endpoint as "Mark bed clear". It records
+the confirmation, dismisses any leftover ready prompt, and starts no job; a
+later manual Start can use that confirmation. Skip and Cancel auto-dispatch
+are hidden while auto-dispatch is off. If the displayed status is stale, a
+typed `auto_dispatch_disabled` response redirects confirmation to the same
+printer-level action. With auto-dispatch on, the ready workflow is unchanged.
+Calibration confirmations set `requireAutoDispatchEnabled: true` on the
+exact-job acknowledgement request. The server checks the current flag and
+fences its revision in the same transaction as the start command. Explicit
+manual Start omits this constraint, so the auto-dispatch flag does not restrict
+it. All existing calibration eligibility checks still apply.
+
+Without a valid printer-level confirmation, a queue claim may still consume the
+job's own bed-clear acknowledgement while telemetry reports `Complete`. The
+acknowledgement flow accepts `Complete` (in addition to explicit idle) only for
+an operator subject; system actors cannot acknowledge a finished print. The
+claim requires the matching acknowledgement key, the acknowledgement to name
+this job and an operator, and `AcknowledgedAtUtc` at or after the current
+`StateEpochStartedAtUtc`. The normal acknowledgement fences (expiry, queue,
+printer-config, and job revisions, queue head, and durable command) still apply.
+A raw `Stopped` state, which is displayed as `Complete`, is never accepted as a
+finished print. A `Complete` printer with no valid confirmation or
+acknowledgement keeps the existing `printer_busy_telemetry` response. Ad-hoc
+starts still reject `Complete`; freshness, online, and database-busy gates are
+unchanged.
 
 ### Printer materials and spool assignment
 
@@ -200,8 +351,8 @@ offline bookkeeping; errors leave assignment information visible with Retry.
 After a divider, **Load**, **Unload**, and **Eject** appear only where
 supported: Eject is QidiBox-only, Happy Hare unload needs a loaded gate, and
 macro-driven U1/AD5X buttons act only on the active slot, otherwise disabled
-with a tooltip reason. Physical commands require an online printer and
-`queue:start`, and keep existing confirmations and heat-then-unload.
+with a tooltip reason. Physical filament commands require an online, visible
+printer and keep existing confirmations and heat-then-unload.
 
 The slot panel replaces the generic Load/Unload macro group. There is no
 separate printer-level Change Filament (M600) button; all filament and spool
@@ -262,7 +413,7 @@ firmware configuration. Automated and calibration workflows retain their
 separate evidence requirements and attempt-bound lifecycle safeguards.
 
 **Database coordination remains:** the generic physical-actuation barrier
-serializes direct commands against other controls and print dispatch. An
+serializes manual motion against other fenced controls and print dispatch. An
 uncertain direct interactive outcome releases only after backend I/O settles and remains
 `Unknown` in the audit; release never implies successful motion or physical
 stopping. A new explicit direct admission can reclaim a crashed direct interactive
@@ -277,10 +428,9 @@ proof that the axes are homed. Static backend capabilities are not live homing
 evidence.
 
 **Emergency Stop targets the selected printer**, even if manual motion finishes
-and new work starts before the stop arrives. Existing active-print lifecycle
-handling remains. The direct-fence fallback checks printer access and sends once
-over separate authenticated HTTP with a 20-second bound, without changing or
-clearing any owner's fence or adding tracking. Acceptance is not proof of
+and new work starts before the stop arrives. It checks printer access and
+sends once with a 20-second bound, without clearing another sender's fence.
+Acceptance is not proof of
 stationarity; after failure or timeout, inspect the printer. Never automatically
 retry.
 
@@ -328,6 +478,29 @@ Acceptance is monotonic: notification, analytics, or other post-accept failures
 cannot turn an accepted physical print into `Unknown`. Persisted and client
 failure details are typed and redacted.
 
+PrusaLink starts use the backend **Command timeout** to find writable storage.
+Only an unsupported storage endpoint (HTTP 404 or 405) permits the legacy USB
+fallback. Discovery timeout or cancellation never starts a transfer. Once
+discovery succeeds, an upload-and-start uses the **File upload timeout** for
+the whole PUT, including its response. Starting an existing file instead uses
+the **Print control timeout**. A lost acknowledgement after a possible start
+means `Unknown`, not permission to retry.
+
+Each reconciliation attempt shares one `BackendTimeouts:StatusPollTimeoutSeconds`
+budget (default 10 seconds) across status, history detail and all history pages.
+A timeout is inconclusive: the worker retains the claim, moves on to other
+printers and checks again on a later scan. It does not resend the start or
+change file transfer timeouts. The two-minute delay between scans is unchanged.
+Timed-out accepted ad-hoc claims rotate to the back of their 20-claim batch.
+Attempts skipped because a physical control is still outstanding do not rotate, so
+20 or more of them in one group can hold back the rest of that group until their
+controls are resolved.
+
+Attempts are still checked one at a time, and each result is saved before the next
+check. A scan covers at most 20 attempts in each of its five groups, so a scan where
+every printer stalls can take about 100 times the budget (about 17 minutes at the
+default) before the next scan.
+
 ### Indeterminate pre-start claim escape hatch (#2859)
 
 An indeterminate pre-start claim is the narrow state in which the dispatch claim
@@ -350,9 +523,10 @@ retry, stale-lease cleanup, or alternative dispatch path:
    a current printer/dispatch revision. This is intentionally the existing
    farm-wide, administrator-grantable reconciliation permission; no new
    printer-resource permission or role bypass is implied. The confirmation
-   names the exact printer, job, and attempt and requires an affirmative assertion equivalent to
-   "I physically checked this printer and confirm that this dispatch did not
-   start." A free-form note may add context but cannot replace the assertion.
+   is bound to the exact printer, job, and attempt. The operator must verify
+   the printer is idle. If the sender is not known to have settled, the operator
+   must also verify it can no longer deliver the original start. Closing the
+   browser or observing idle telemetry is not sufficient.
 3. The API re-reads the claim under its database fence immediately before
    accepting the assertion. It accepts only the still-indeterminate attempt
    identified by the submitted revision. A changed, terminal, or already
@@ -389,7 +563,7 @@ The durable read and write contract is a printer-scoped reconciliation resource:
 
 - `GET /api/dispatch/{printerId}/reconciliation` returns the current
   indeterminate claim (or an explicit empty result) with `printerId`,
-  `printerName`, `jobId`, `dispatchAttemptId`, `claimRevision`, `claimAgeSeconds`,
+  `printerName`, `jobId`, `jobName`, `canMarkFinished`, `dispatchAttemptId`, `claimRevision`, `claimAgeSeconds`,
   `claimedAtUtc`, `lastReconciledAtUtc`, redacted `lastEvidence`, string
   `outcome`, string `escalationLevel`, `recoveryPermission`, and
   `recoveryAuditId` when recovery has settled. It emits the opaque current claim
@@ -413,6 +587,12 @@ The durable read and write contract is a printer-scoped reconciliation resource:
   the key with a different body or scope returns `409`; a new key must pass
   the `If-Match` check. A successful new request returns `200` with the
   resulting reconciliation resource and `recoveryAuditId`.
+  When the operator verifies this particular copy physically finished, the UI
+  submits `completedPrintConfirmed: true` and, if required, `senderIsolationConfirmed: true`.
+  This credits exactly one copy; any remaining copies stay queued and blocked.
+  The attempt is `OperatorRecovered`, not backend-accepted. Completion emits no
+  hardware command. Bed clearance is still required. If a new start opened
+  this dialog, it targets only the older claim and never retries the new start.
 - `GET /api/dispatch/{printerId}/reconciliation/audit/{auditId}` returns the
   authorized, redacted immutable recovery-evidence record, including
   `auditId`, `printerId`, `jobId`, `dispatchAttemptId`, `claimRevision`,
@@ -521,6 +701,23 @@ resolves the open points of the contract above as follows:
   printer `Manage` scope and clear requires job `Manage` scope. Out-of-scope
   resources return `404`.
 
+#### Operator escape hatch from cancel and abort
+
+An owning `start` barrier with no persisted outcome is eligible after ten
+minutes **from backend-call entry**, on the next two-minute scan. The scanner
+marks it indeterminate before probing the printer. Age, an offline/idle
+transition, or a filename match does not prove that the sender stopped.
+Without that proof the start stays fenced until the original sender records its
+outcome or an authorized operator confirms isolation. Recovery clears old
+bed-clear consent; it does not dispatch the next job.
+
+An indeterminate claim no longer prevents an operator from sending Cancel
+or Abort. The backend may accept a cancellation before an in-flight start
+takes effect. Keep that start fenced until its sender settles and reconcile
+against the matching backend identity. A lost response is not permission to
+retry. If evidence remains inconclusive, use the separate recovery workflow
+after checking the printer. Recovery permissions have not changed.
+
 The minimum validation matrix covers authorization denial, wrong-printer and
 stale-revision conflicts, duplicate/replayed assertions, concurrent
 reconciliation, atomic rollback when audit or release persistence fails,
@@ -536,7 +733,9 @@ The generic `/api/printers/{id}/gcode` surface is retired and always returns
 aliases cannot be proven non-starting. Operators and clients must use typed
 home, move, temperature, filament, MMU, lifecycle, or queue-dispatch routes.
 
-Public job mutations require the current job `ETag` in `If-Match`. Bed-clear
+Edits to existing jobs and ordinary reruns require the current job `ETag` in
+`If-Match`. Web History creates a new copy using the [reviewed file and printer](#history-rerun)
+instead. Bed-clear
 also requires `X-Dispatch-State-If-Match`. Missing and stale preconditions
 return `428` and `412`, respectively. Auto-dispatch mutations use the dispatch
 state `If-Match`; skip also uses `X-Job-If-Match`, and enablement uses
@@ -569,12 +768,19 @@ Upload progress is fenced by attempt ID, attempt number, sequence, and resource
 revision; authoritative REST hydration prevents a delayed attempt from
 overwriting a newer attempt.
 
-Pause, resume, cancel, and abort are durable, single-flight hardware commands.
-Database state changes only after backend acceptance. A response-lost command is
-never resent blindly: it retains the active attempt lease while exact current
-state and history are reconciled. Inconclusive commands become manual-review
-dead letters after 24 hours without releasing ownership. Active pre-upgrade jobs
-without a lease receive persistent synthetic ownership before control is sent.
+Interactive [print controls](./API.md#active-print-controls) send once,
+without queue admission. The job snapshot limits bookkeeping, not delivery.
+Record accepted transitions only for matching ownership; a rejection leaves
+the job unchanged. On an unknown response or unsettled start, persist an
+observation, not a sendable command. The consumer checks status or exact
+history without replay. An accepted Cancel or Abort overlapping Start returns
+`start_in_progress` as a warning, even if Start settles during the request.
+An active print keeps its ownership; only matching cancellation evidence can
+apply the requested cancellation or requeue. If recovery or a newer attempt ends ownership, the
+observation closes as `observation_superseded`, not a printer rejection.
+Legacy commands already queued retain their original fences; the public job
+management service no longer exposes those enqueue methods. Unleased active
+jobs can receive synthetic ownership after delivery.
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to
 UID-only history endpoints.
@@ -648,10 +854,38 @@ source. With no applicable alerts, that source still skips idle evaluation.
 |--------|----------|---------|
 | GET | `/` | Get all queued jobs (lightweight) |
 | POST | `/` | Queue a new print job |
+| POST | `/{id}/rerun` | Rerun with the original job's `If-Match` precondition |
+| POST | `/{id}/rerun-from-history` | Queue one verified copy using the History selection |
 | GET | `/{id}` | Get single job details |
 | PUT | `/{id}` | Update job (status/priority/printer assignment) |
 | PUT | `/jobs/{id}/position` | Move a queued job before or after a neighbor in the same queue |
 | DELETE | `/{id}` | Remove job from queue |
+
+#### History rerun
+
+Send the selected terminal entry's `rerunIdentity` unchanged as the JSON body
+of `POST /api/job-queue/{id}/rerun-from-history`, for example
+`{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>"}`.
+These values bind the selection to the job, not to its editable notes or harvest
+state. They are not credentials or a client-supplied checksum. The printer
+selection uses ASP.NET Core Data Protection so History does not expose a
+guessable digest of the destination. Verification and both dispatch paths use
+the same library resolver for virtual folders and contained absolute directories
+from chunked uploads.
+
+The server requires `queue:write` and submit access to the job, file and assigned
+printer. It rejects calibration jobs and artifacts. It verifies the stored bytes
+against the original job's `GcodeContentSha256`, rechecks the selection before
+insertion, then reopens and hashes the file before allocating the shared outbox
+sequence. The job and event commit together. The library and database are not
+one atomic store. Dispatch
+still checks the pinned digest and byte count to catch later replacements.
+Success returns `200` with the queued copy.
+An unverifiable file or a missing, unassigned or out-of-service printer returns
+`400` without a stale-selection prompt. An unresolved actor returns `403`; a
+missing job or inaccessible resource returns `404`. A changed in-service printer,
+a job that is no longer terminal, or a serialization conflict that aborts the write
+returns `412` and requires fresh review. Unexpected server failures return `500`.
 
 #### Authoritative Job Read
 
@@ -713,7 +947,7 @@ revalidates every fence authoritatively.
 | GET | `/printer/{printerId}` | Jobs for specific printer with full details |
 | GET | `/stats` | Overall queue statistics (pending, printing, completed counts) |
 | GET | `/stats/models` | Stats grouped by printer model |
-| GET | `/history` | Historical jobs with pagination and sorting |
+| GET | `/history` | Historical jobs with pagination and sorting; `rerunIdentity` identifies the reviewed file and printer for terminal jobs (Completed, Failed, Cancelled), `null` otherwise |
 | GET | `/jobs/{jobId}` | Full job details with metadata, notes, tags |
 | GET | `/timeline` | Timeline events for visualization |
 | GET | `/jobs/{jobId}/state-history` | Complete state transition history |

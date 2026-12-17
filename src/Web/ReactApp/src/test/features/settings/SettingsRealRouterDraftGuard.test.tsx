@@ -70,6 +70,7 @@ vi.mock('@/common/utils/apiUrlHelpers', () => ({
 
 vi.mock('@/contexts/ThemeContext', () => ({
   ThemeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  useTheme: () => ({ isDark: true }),
 }));
 
 vi.mock('@/common/contexts/AuthContext', () => ({
@@ -186,7 +187,7 @@ vi.mock('@/common/components/ThemeSwitcher', () => ({
 }));
 
 vi.mock('@/common/hooks/usePageTour', () => ({
-  usePageTour: () => ({ startTour: vi.fn(), hasSeenTour: true, resetTour: vi.fn() }),
+  usePageTour: () => ({ startTour: vi.fn() }),
 }));
 
 vi.mock('@/hooks/useSlicer', () => ({

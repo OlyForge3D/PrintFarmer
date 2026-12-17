@@ -1,8 +1,6 @@
 ﻿using System.Globalization;
 using Farm.Slicer.Module.Api.Controllers.Slicing;
 using Farm.Slicer.Module.Contracts.Libraries;
-using Farm.Slicer.Module.Domain;
-using Farm.Slicer.Module.Services;
 using Farm.Slicer.Module.Services.Metrics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;

@@ -1,8 +1,4 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Contracts.Printers.Moonraker;
+﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.Logging;
@@ -48,9 +44,7 @@ public class SdcpStatusClient : IPrinterStatusClient, IManagedSpoolProvider
         {
             CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"sdcp-{printer.Id}");
 
-            PrinterCompositeStatus status = await breaker.ExecuteAsync(
-                async ct => await _client.GetCompositeStatusAsync(printer.BackendUrl, ct),
-                ct);
+            PrinterCompositeStatus status = await ReadCompositeStatusAsync(breaker, printer, ct);
 
             var result = new PrinterStatusDto(
                 Id: printer.Id,
@@ -93,9 +87,7 @@ public class SdcpStatusClient : IPrinterStatusClient, IManagedSpoolProvider
         {
             CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"sdcp-{printer.Id}");
 
-            PrinterCompositeStatus status = await breaker.ExecuteAsync(
-                async ct => await _client.GetCompositeStatusAsync(printer.BackendUrl, ct),
-                ct);
+            PrinterCompositeStatus status = await ReadCompositeStatusAsync(breaker, printer, ct);
 
             PrinterSpoolInfoDto? spoolInfo = await GetManagedSpoolInfoAsync(printer, ct);
 
@@ -111,6 +103,23 @@ public class SdcpStatusClient : IPrinterStatusClient, IManagedSpoolProvider
             throw;
         }
     }
+
+    private Task<PrinterCompositeStatus> ReadCompositeStatusAsync(CircuitBreaker breaker, Printer printer, CancellationToken ct) =>
+        breaker.ExecuteAsync(
+            async token =>
+            {
+                try
+                {
+                    return await _client.GetCompositeStatusAsync(printer.BackendUrl, token);
+                }
+                catch (TaskCanceledException ex) when (ct.IsCancellationRequested && ex.InnerException is not TimeoutException)
+                {
+                    // The breaker counts WebSocket TaskCanceledException as a fault, but a caller abort isn't one. Client
+                    // deadlines mark their own timeouts, and the breaker counts its own deadline itself.
+                    throw new OperationCanceledException("SDCP status read cancelled by caller.", ex, ct);
+                }
+            },
+            ct);
 
     public Task<PrinterSpoolInfoDto?> GetManagedSpoolInfoAsync(Printer printer, CancellationToken ct)
         => _spoolProvider.GetManagedSpoolInfoAsync(printer, ct);

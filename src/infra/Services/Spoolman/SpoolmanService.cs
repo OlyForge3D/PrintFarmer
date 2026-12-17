@@ -4,10 +4,6 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Threading;
-using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Exceptions;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Network;
@@ -63,7 +59,7 @@ public class SpoolmanService(HttpClient http, ISettingsService settingsService, 
             raw = "http://" + raw;
         }
 
-        if (!Uri.TryCreate(raw, UriKind.Absolute, out Uri? baseUri))
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out _))
         {
             return new SpoolmanProbeResult(false, Message: "Invalid URL");
         }

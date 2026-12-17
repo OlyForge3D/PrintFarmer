@@ -1,11 +1,8 @@
-﻿using System.Text.Json;
-using Farm.Infrastructure.Data;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Domain.Notifications;
 using Farm.Infrastructure.Domain.Webhooks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
-using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Farm.Infrastructure.Data;
 
@@ -262,6 +259,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     // Per-user settings (theme, locale, slicer defaults, etc.)
     public DbSet<UserSettings> UserSettings => Set<UserSettings>();
+
+    // Per-account record that a page tour was presented (issue #4016).
+    public DbSet<UserPageTourView> UserPageTourViews => Set<UserPageTourView>();
 
     // Printed-part inventory (see #714). Distinct from MaintenanceComponents which
     // are consumed by printer maintenance, not produced by prints.
@@ -645,11 +645,27 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
                 "IdempotencyScope IS NOT NULL AND IdempotencyKey IS NOT NULL AND JobKind = 1",
         };
 
+        // Named indexes: the calibration and request-ID indexes share columns but differ by filter.
         _ = modelBuilder.Entity<PrintJob>()
-            .HasIndex(j => new { j.IdempotencyScope, j.IdempotencyKey })
+            .HasIndex(j => new { j.IdempotencyScope, j.IdempotencyKey }, "IX_PrintJobs_Idempotency_Calibration")
             .HasFilter(idempotencyFilter)
-            .IsUnique()
-            .HasDatabaseName("IX_PrintJobs_Idempotency_Calibration");
+            .IsUnique();
+
+        // Caller-scoped request IDs on standard jobs: one job per (caller scope, request ID).
+        string requestIdFilter = Database.ProviderName switch
+        {
+            "Npgsql.EntityFrameworkCore.PostgreSQL" =>
+                "\"IdempotencyScope\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL AND \"JobKind\" = 0",
+            "Microsoft.EntityFrameworkCore.SqlServer" =>
+                "[IdempotencyScope] IS NOT NULL AND [IdempotencyKey] IS NOT NULL AND [JobKind] = 0",
+            _ =>
+                "IdempotencyScope IS NOT NULL AND IdempotencyKey IS NOT NULL AND JobKind = 0",
+        };
+
+        _ = modelBuilder.Entity<PrintJob>()
+            .HasIndex(j => new { j.IdempotencyScope, j.IdempotencyKey }, "IX_PrintJobs_Idempotency_Request")
+            .HasFilter(requestIdFilter)
+            .IsUnique();
 
         _ = modelBuilder.Entity<JobSchedule>()
             .HasIndex(schedule => schedule.RootPrintJobId)
@@ -1002,6 +1018,14 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
                 CheckImmutableField(entry, nameof(PrintJob.JobKind));
             }
 
+            // A persisted request ID is the job's durable caller correlation; it never moves.
+            if (entry.OriginalValues[nameof(PrintJob.IdempotencyKey)] is not null)
+            {
+                CheckImmutableField(entry, nameof(PrintJob.IdempotencyScope));
+                CheckImmutableField(entry, nameof(PrintJob.IdempotencyKey));
+                CheckImmutableField(entry, nameof(PrintJob.IdempotencyRequestSha256));
+            }
+
             // Only jobs that were ORIGINALLY calibration jobs carry the provenance constraint.
             if (originalKind is not JobKind.FilamentCalibration)
             {
@@ -1217,6 +1241,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             nameof(Toolhead.OffsetX) or
             nameof(Toolhead.OffsetY) or
             nameof(Toolhead.OffsetZ) or
+            nameof(Toolhead.NozzleModelId) or
             nameof(Toolhead.NozzleDiameter) or
             nameof(Toolhead.NozzleType) or
             nameof(Toolhead.NozzleMaterial) or

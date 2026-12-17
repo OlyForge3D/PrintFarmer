@@ -4,15 +4,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { toast } from 'sonner';
 import { useConfirmBedClear } from '@/features/printers/hooks/useAutoDispatch';
-import { acknowledgeBedClearAndStart } from '@/services/api/autoDispatchApi';
+import { acknowledgeBedClearAndStart, getPrinterDispatchStatus } from '@/services/api/autoDispatchApi';
 import type { AutoDispatchStatus } from '@/types/api';
 
 // No requests or printer motion: only the hook and local persistence are real.
 vi.mock('@/services/api/autoDispatchApi', () => ({
   acknowledgeBedClearAndStart: vi.fn(),
+  getPrinterDispatchStatus: vi.fn(),
 }));
 vi.mock('@/services/printer-signalr', () => ({ printerSignalRService: {} }));
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), warning: vi.fn() } }));
 
 const acknowledge = vi.mocked(acknowledgeBedClearAndStart);
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -79,14 +80,13 @@ describe('bed-clear idempotency on HTTP LAN', () => {
     expect(localStorage.getItem(storageKey)).toBe(key);
   });
 
-  it('keeps the same key across automatic mutation retries', async () => {
+  it('never automatically replays a bed-clear command even with global mutation retries', async () => {
     acknowledge.mockRejectedValueOnce(new Error('Network Error'));
     const { result } = renderConfirmation(1);
 
-    await act(async () => { await result.current.mutateAsync(reviewedStatus); });
+    await act(async () => { await expect(result.current.mutateAsync(reviewedStatus)).rejects.toThrow('Network Error'); });
 
-    expect(acknowledge).toHaveBeenCalledTimes(2);
-    expect(acknowledge.mock.calls[1][0]).toEqual(acknowledge.mock.calls[0][0]);
+    expect(acknowledge).toHaveBeenCalledTimes(1);
     expect(acknowledge.mock.calls[0][0].idempotencyKey).toMatch(uuidV4);
     expect(crypto.getRandomValues).toHaveBeenCalledTimes(1);
   });
@@ -143,5 +143,23 @@ describe('bed-clear idempotency on HTTP LAN', () => {
     );
     expect(acknowledge).not.toHaveBeenCalled();
     expect(localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  it('rechecks the printer without a success or failure toast on a client timeout', async () => {
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValueOnce(reviewedStatus);
+    acknowledge.mockRejectedValueOnce({
+      message: 'timeout of 30000ms exceeded',
+      statusCode: 500,
+      isAxiosError: true,
+      isTimeout: true,
+    });
+    const { result } = renderConfirmation();
+
+    act(() => { result.current.mutate(reviewedStatus); });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(getPrinterDispatchStatus).toHaveBeenCalledExactlyOnceWith('printer-1');
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

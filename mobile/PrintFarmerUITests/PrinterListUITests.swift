@@ -60,6 +60,16 @@ final class PrinterListUITests: PrintFarmerUITestCase {
                        "The entire farm card is one VoiceOver element")
     }
 
+    func testInventoryMoreFiltersHasMinimumTouchTarget() {
+        let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
+        XCTAssertTrue(filament.exists)
+        filament.tap()
+        let moreFilters = app.buttons["inventory.filter.more"]
+        XCTAssertTrue(moreFilters.waitForExistence(timeout: 8))
+        XCTAssertGreaterThanOrEqual(moreFilters.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(moreFilters.frame.height, 44)
+    }
+
     func testTapPrinterNavigatesToDetail() {
         openFarm()
         let printerCard = app.buttons["farm-card-\(printerID)"]
@@ -91,17 +101,23 @@ final class PrinterListUITests: PrintFarmerUITestCase {
             searchButton.waitForExistence(timeout: 5),
             "Farm should expose search from the toolbar"
         )
-        XCTAssertFalse(
-            app.searchFields.firstMatch.exists,
+        // Resolve from hierarchy snapshots, not `.firstMatch`: First Match fetches
+        // and logs element by element in one app main-run-loop block, reaching
+        // this field last (after the keyboard once it is up), which exposed it
+        // to the 20s watchdog (#4102). `.element` fails on duplicates.
+        let searchFields = app.searchFields
+        XCTAssertEqual(
+            searchFields.count, 0,
             "Farm search should stay collapsed until requested"
         )
         searchButton.tap()
 
-        let searchField = app.searchFields.firstMatch
+        let searchField = searchFields.element
         XCTAssertTrue(
             searchField.waitForExistence(timeout: 5),
             "Farm should expose printer search when the deterministic fleet is loaded"
         )
+        XCTAssertEqual(searchFields.count, 1, "Farm should reveal exactly one search field")
         searchField.tap()
         searchField.typeText("Prusa")
         XCTAssertTrue(app.buttons["farm-card-\(printerID)"].exists)
@@ -290,6 +306,13 @@ final class RootTitleAlignmentLargeTypeUITests: RootTitleAlignmentUITests {
                 firstMinX - 16,
                 "Swiping the Filament filter row should scroll its chips"
             )
+            let more = app.buttons["inventory.filter.more"]
+            XCTAssertTrue(more.isHittable)
+            more.tap()
+            let petg = app.buttons["inventory.filter.material.PETG"]
+            XCTAssertTrue(petg.waitForExistence(timeout: 5), "Overflow materials must remain available")
+            petg.tap()
+            XCTAssertEqual(more.value as? String, "A material filter is active")
         }
     }
 }

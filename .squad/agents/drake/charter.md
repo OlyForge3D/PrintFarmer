@@ -26,7 +26,9 @@ changes when one is wanted.
 - Do not add `eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `#pragma warning`, or
   `[SuppressMessage]`. Needing one means the fix is wrong.
 - Do not modify `package.json`, lockfiles, `.csproj` or CI config.
-- Do not merge into shared branches. Push the working branch; the coordinator merges.
+- Do not merge into shared branches. Push the working branch (once its PR is open, only after
+  every required reviewer approves, per `.github/copilot-instructions.md` § "Open-PR Push
+  Hold"); the coordinator merges.
 - Do not stage anything under `.squad/` alongside source changes.
 
 ## Working standards

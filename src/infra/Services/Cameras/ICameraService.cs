@@ -1,10 +1,12 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Domain;
 
 namespace Farm.Infrastructure.Services.Cameras;
+
+/// <summary>
+/// Rechecks the caller's access to the refreshed camera and its current links while holding the write gate.
+/// Camera-scoped controller writes must supply this check; trusted internal callers may omit it.
+/// </summary>
+public delegate Task<bool> CameraAccessCheck(Camera camera, CancellationToken ct);
 
 /// <summary>
 /// Service for managing standalone cameras and aggregating all camera feeds.
@@ -70,14 +72,16 @@ public interface ICameraService
     /// <param name="dto">The data transfer object containing updated camera data.</param>
     /// <param name="preservedPrinterIds">Existing printer links that must not be removed.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
-    Task<CameraDto?> UpdateAsync(Guid id, UpdateCameraDto dto, IReadOnlyCollection<Guid> preservedPrinterIds, CancellationToken ct);
+    /// <param name="canAccess">Checks current printer visibility before changing the camera.</param>
+    Task<CameraDto?> UpdateAsync(Guid id, UpdateCameraDto dto, IReadOnlyCollection<Guid> preservedPrinterIds, CancellationToken ct, CameraAccessCheck? canAccess = null);
 
     /// <summary>
     /// Deletes a camera by its ID.
     /// </summary>
     /// <param name="id">The unique identifier of the camera to delete.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
-    Task<bool> DeleteAsync(Guid id, CancellationToken ct);
+    /// <param name="canAccess">Checks current printer visibility before cleanup or deletion.</param>
+    Task<bool> DeleteAsync(Guid id, CancellationToken ct, CameraAccessCheck? canAccess = null);
 
     /// <summary>
     /// Toggles the enabled status of a camera.
@@ -85,7 +89,8 @@ public interface ICameraService
     /// <param name="id">The unique identifier of the camera.</param>
     /// <param name="isEnabled">The new enabled status.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
-    Task<CameraDto?> ToggleEnabledAsync(Guid id, bool isEnabled, CancellationToken ct);
+    /// <param name="canAccess">Checks current printer visibility before changing the camera.</param>
+    Task<CameraDto?> ToggleEnabledAsync(Guid id, bool isEnabled, CancellationToken ct, CameraAccessCheck? canAccess = null);
 
     /// <summary>
     /// Gets all cameras as DTOs.
@@ -140,7 +145,7 @@ public interface ICameraService
     /// the printer's primary camera; when omitted it becomes primary only if the printer has none.
     /// Returns null when the camera does not exist; throws <see cref="ArgumentException"/> for an unknown printer.
     /// </summary>
-    Task<CameraDto?> LinkToPrinterAsync(Guid cameraId, Guid printerId, bool? isPrimary, CancellationToken ct);
+    Task<CameraDto?> LinkToPrinterAsync(Guid cameraId, Guid printerId, bool? isPrimary, CancellationToken ct, CameraAccessCheck? canAccess = null);
 
     /// <summary>
     /// Unlinks a camera from a printer, keeping the camera. Promotes another camera to primary when needed.

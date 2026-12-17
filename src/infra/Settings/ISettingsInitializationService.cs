@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace Farm.Infrastructure.Settings;
+﻿namespace Farm.Infrastructure.Settings;
 
 /// <summary>
 /// Contract for initializing settings from environment on first run.

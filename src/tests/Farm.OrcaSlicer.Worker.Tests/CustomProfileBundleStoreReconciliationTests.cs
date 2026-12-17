@@ -1,5 +1,4 @@
-﻿using System.Linq;
-using System.Text.Json;
+﻿using System.Text.Json;
 using Farm.OrcaSlicer.Worker.Services;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;

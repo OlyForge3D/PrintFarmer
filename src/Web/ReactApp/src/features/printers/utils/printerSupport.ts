@@ -58,8 +58,8 @@ export function canPauseOrResume(args: {
   isPaused: boolean;
   support: PrinterSupport;
 }): boolean {
-  const isEnabled = args.isEnabled ?? true;
-  return isEnabled && args.isOnline && args.support.supportsControlOperations && (args.isPrinting || args.isPaused);
+  // Service status gates new work, not control of an existing print.
+  return args.isOnline && args.support.supportsControlOperations && (args.isPrinting || args.isPaused);
 }
 
 export function canCancel(args: {
@@ -69,8 +69,7 @@ export function canCancel(args: {
   isPaused: boolean;
   support: PrinterSupport;
 }): boolean {
-  const isEnabled = args.isEnabled ?? true;
-  return isEnabled && args.isOnline && args.support.supportsControlOperations && (args.isPrinting || args.isPaused);
+  return canPauseOrResume(args);
 }
 
 export function canEmergencyStop(args: { isOnline: boolean; isEnabled?: boolean; support: PrinterSupport }): boolean {

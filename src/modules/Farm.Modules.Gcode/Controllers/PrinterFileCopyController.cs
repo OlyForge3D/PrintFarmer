@@ -2,7 +2,6 @@
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Services.Gcode.PrinterFiles;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 

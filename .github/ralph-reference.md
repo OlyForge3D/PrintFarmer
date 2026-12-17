@@ -107,7 +107,7 @@ gh pr list --state open --draft --json number,title,author,labels,checks --limit
 | **Untriaged issues** | `squad` label, no `squad:{member}` label | Lead triages: reads issue, assigns `squad:{member}` label |
 | **Assigned but unstarted** | `squad:{member}` label, no assignee or no PR | Spawn the assigned agent to pick it up |
 | **Draft PRs** | PR in draft from squad member | Check if agent needs to continue; if stalled, nudge |
-| **Review feedback** | Current human or verified squad `CHANGES_REQUESTED` verdict | Route feedback to PR author agent to address |
+| **Review feedback** | Current human or verified squad `CHANGES_REQUESTED` verdict | Route feedback to the PR author's session, which may already hold a local fix under the open-PR push hold |
 | **CI failures** | PR checks failing | Notify assigned agent to fix, or create a fix issue |
 | **Approved PRs** | Current human or verified squad approval, CI green | Merge and close related issue |
 | **No work found** | All clear | Report: "📋 Board is clear. Ralph is stopping." Then STOP — no timed recheck. Mention `npx @bradygaster/squad-cli watch` in case the human wants persistent polling. |
@@ -168,12 +168,18 @@ or rejection from a PR that never had squad evidence.
 
 - `REVIEWED` and `APPROVED` are valid merge evidence only for the PR's exact
   current head.
-- `CHANGES_REQUESTED` routes the findings back to the original author. Dispatch
-  follow-on panel rounds using [Delta-Only Panel Rereview](copilot-instructions.md#delta-only-panel-rereview).
+- `CHANGES_REQUESTED` routes the findings back to the original author. The
+  author session that holds the local fix dispatches follow-on panel rounds
+  using [Delta-Only Panel Rereview](copilot-instructions.md#delta-only-panel-rereview),
+  so reviewers can read its unpushed commits under
+  [Open-PR Push Hold](copilot-instructions.md#open-pr-push-hold).
 - `NOT_APPLICABLE` means the PR does not carry the `squad` label, so the gate did
   not evaluate it and no review evidence exists. It is **not** a passing review.
-  Do not merge it unattended — leave it for a human, or add the `squad` label
-  first if it really is squad work and let the gate run.
+  Do not merge it unattended — leave it for a human, or, if it really is squad
+  work, add the `squad` label and then re-run the gate with a PR comment or
+  `gh workflow run squad-review-verdict.yml -f pr_number=<N>`. A label change
+  alone does not trigger the gate, so the stale `NOT_APPLICABLE` remains until
+  then.
 - `SUPERSEDED`, `MISSING`, or `INVALID` is not a review record and does not
   preserve an old rejection. Require fresh panel records naming the new head,
   or an administrator override.

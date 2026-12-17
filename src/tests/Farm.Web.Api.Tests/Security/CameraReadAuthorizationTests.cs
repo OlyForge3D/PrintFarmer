@@ -1,13 +1,10 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Cameras;
-using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -138,7 +135,7 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
     [MemberData(nameof(RestrictedCameraIdEndpoints))]
     public async Task PerCameraEndpoint_CrossGroupCallerDenied_Returns404(string suffix)
     {
-        (Guid printerId, Guid cameraId, Guid standaloneCameraId) = await SeedRestrictedFixtureAsync();
+        (_, Guid cameraId, _) = await SeedRestrictedFixtureAsync();
         using HttpClient client = CreateForeignRoleClient();
 
         HttpResponseMessage response = await client.GetAsync(BuildCameraUrl(cameraId, suffix));
@@ -193,7 +190,7 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
     [MemberData(nameof(RestrictedCameraIdEndpoints))]
     public async Task PerCameraEndpoint_MatchingRoleCaller_IsNotDeniedByGroupCheck(string suffix)
     {
-        (Guid printerId, Guid cameraId, Guid allowedRoleId) = await SeedRestrictedFixtureWithRoleAsync();
+        (_, Guid cameraId, Guid allowedRoleId) = await SeedRestrictedFixtureWithRoleAsync();
         using HttpClient client = await CreateClientWithRoleAsync(allowedRoleId);
 
         HttpResponseMessage response = await client.GetAsync(BuildCameraUrl(cameraId, suffix));
@@ -256,7 +253,7 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
     [MemberData(nameof(RestrictedCameraIdEndpoints))]
     public async Task PerCameraEndpoint_FarmAdmin_BypassesGroupCheck(string suffix)
     {
-        (Guid printerId, Guid cameraId, _) = await SeedRestrictedFixtureAsync();
+        (_, Guid cameraId, _) = await SeedRestrictedFixtureAsync();
         using HttpClient client = CreateAdminClient();
 
         HttpResponseMessage response = await client.GetAsync(BuildCameraUrl(cameraId, suffix));
@@ -578,8 +575,8 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
         (Guid cameraId, Guid firstPrinterId, Guid secondPrinterId, Guid secondRoleId) = await SeedMultiPrinterCameraAsync();
         IReadOnlyCollection<Guid>? preserved = null;
         _cameras
-            .Setup(s => s.UpdateAsync(cameraId, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
-            .Callback<Guid, UpdateCameraDto, IReadOnlyCollection<Guid>, CancellationToken>((_, _, hidden, _) => preserved = hidden)
+            .Setup(s => s.UpdateAsync(cameraId, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsNotNull<CameraAccessCheck>()))
+            .Callback<Guid, UpdateCameraDto, IReadOnlyCollection<Guid>, CancellationToken, CameraAccessCheck?>((_, _, hidden, _, _) => preserved = hidden)
             .ReturnsAsync(() => ToMultiPrinterDto(cameraId, firstPrinterId, secondPrinterId));
         using HttpClient client = await CreateClientWithRoleAsync(secondRoleId);
         client.DefaultRequestHeaders.Add("X-Test-Permissions", "cameras:admin");
@@ -603,10 +600,10 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
             s => s.UpdateAsync(It.IsAny<Guid>(), It.IsAny<UpdateCameraDto>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _cameras.Verify(
-            s => s.UpdateAsync(It.IsAny<Guid>(), It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()),
+            s => s.UpdateAsync(It.IsAny<Guid>(), It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsAny<CameraAccessCheck?>()),
             Times.Never);
-        _cameras.Verify(s => s.DeleteAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
-        _cameras.Verify(s => s.ToggleEnabledAsync(It.IsAny<Guid>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        _cameras.Verify(s => s.DeleteAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>(), It.IsAny<CameraAccessCheck?>()), Times.Never);
+        _cameras.Verify(s => s.ToggleEnabledAsync(It.IsAny<Guid>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<CameraAccessCheck?>()), Times.Never);
     }
 
     // --- Architecture guard: every action taking a camera/printer id must call the
@@ -718,7 +715,6 @@ public sealed class CameraReadAuthorizationTests : IAsyncLifetime, IDisposable
     {
         await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        DateTime now = DateTime.UtcNow;
         var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = $"Open maker {Guid.NewGuid():N}" };
         var model = new PrinterModel { Id = Guid.NewGuid(), ManufacturerId = manufacturer.Id, Name = $"Open model {Guid.NewGuid():N}" };
         var zeroAclGroup = new PrinterGroup { Id = Guid.NewGuid(), Name = $"Zero ACL group {Guid.NewGuid():N}" };

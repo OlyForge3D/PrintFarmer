@@ -38,6 +38,17 @@ public sealed class PrinterRegistry
     {
         Rules.Clear();
         ResetToScenario(Printer.InitialScenario);
+
+        // A complete fixture reset starts a new observation, even if the values
+        // match the previous test. Ordinary updates remain change-only.
+        foreach (WsSubscription subscription in Printer.Connections.Values)
+        {
+            subscription.SuppressNotificationsUntil = null;
+            lock (subscription.LastFieldValues)
+            {
+                subscription.LastFieldValues.Clear();
+            }
+        }
     }
 
     public void ResetToScenario(PrinterScenario scenario)
@@ -60,8 +71,7 @@ public sealed class PrinterRegistry
         VirtualGcodeMetadata metadata = new();
         metadata.Thumbnails.Add(new VirtualThumbnail(32, 32, 900, "thumbs/benchy-32x32.png"));
         metadata.Thumbnails.Add(new VirtualThumbnail(300, 300, 21000, "thumbs/benchy-300x300.png"));
-        metadata.Objects.Add(new VirtualPrintObject("benchy_hull", [50, 50]));
-        metadata.Objects.Add(new VirtualPrintObject("benchy_cabin", [60, 60]));
+        metadata.Objects.AddRange(BenchyPrintObjects.All);
         printer.Files.Seed("gcodes", "benchy.gcode", gcode, metadata);
 
         // Qidibox's real dictionary fetch (MoonrakerSubscriptionService.FetchQidiboxDictionaryAsync)

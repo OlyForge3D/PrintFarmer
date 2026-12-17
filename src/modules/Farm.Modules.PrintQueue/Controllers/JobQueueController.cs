@@ -1,13 +1,12 @@
 ﻿using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PartsInventory;
 using Farm.Infrastructure.Dtos.PrintQueue;
-using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Security;
+using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Idempotency;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.OperatorFeatures;
@@ -24,7 +23,6 @@ using Farm.Web.Api.Infrastructure.PartsInventory;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Farm.Modules.PrintQueue.Controllers;
 
@@ -56,7 +54,8 @@ public class JobQueueController(
     IOperatorFeatureGate operatorFeatureGate,
     ILogger<JobQueueController> logger,
     AppDbContext? db = null,
-    IQueueResourceAuthorizationService? resourceAuthorization = null) : ControllerBase
+    IQueueResourceAuthorizationService? resourceAuthorization = null,
+    OperatorPrintControlService? operatorControls = null) : ControllerBase
 {
     /// <summary>
     /// Get queue overview with optional compatibility filtering.
@@ -110,7 +109,9 @@ public class JobQueueController(
     /// Add a new job to the queue
     /// </summary>
     /// <param name="request">The print job request containing G-code file ID and optional settings.</param>
-    /// <param name="idempotencyKey">Stable calibration command key from the HTTP header.</param>
+    /// <param name="idempotencyKey">Stable command key from the HTTP header: the calibration command key, or a
+    /// caller-scoped request ID that makes a standard create retry-safe and readable via
+    /// <c>GET /api/job-queue/requests?requestId=</c>.</param>
     [HttpPost]
     [RequirePermission(PrintFarmerPermissions.Queue.Write)]
     [ProducesResponseType(typeof(JobQueuePrintJobDto), 201)]
@@ -128,8 +129,8 @@ public class JobQueueController(
 
         try
         {
-            // Calibration idempotency is an HTTP command concern. Always overwrite the
-            // body field so a promoted calibration artifact cannot launder a body-only key.
+            // Idempotency is an HTTP command concern. Always overwrite the body field so a
+            // promoted calibration artifact cannot launder a body-only key.
             request.IdempotencyKey = idempotencyKey;
 
             // Parse userId from claims for ACL enforcement — fail closed for authenticated requests
@@ -149,6 +150,19 @@ public class JobQueueController(
             if (added == null)
             {
                 return NotFound($"G-code file with ID {request.GcodeFileId} not found or no available printer");
+            }
+
+            // A replay reveals the job's current state, so it needs the same View access as the
+            // read-back endpoint; access may have been revoked since the original create.
+            if (added.IsIdempotentReplay &&
+                resourceAuthorization is not null &&
+                !await resourceAuthorization.CanAccessJobAsync(
+                    User,
+                    added.Id,
+                    PrinterGroupAccessLevel.View,
+                    CancellationToken.None))
+            {
+                return NotFound();
             }
 
             if (!string.IsNullOrWhiteSpace(added.RowVersion))
@@ -236,25 +250,95 @@ public class JobQueueController(
                 return NotFound($"Print job with ID {id} not found");
             }
 
-            // Authoritative GET carries BOTH revision tokens: the job ETag (standard
-            // ETag header) and the dispatch-state ETag (custom header) so clients can
-            // supply If-Match for job mutations and for bed-clear acknowledgements.
-            if (!string.IsNullOrWhiteSpace(dto.RowVersion))
-            {
-                Response.Headers.ETag = $"\"{dto.RowVersion}\"";
-            }
-
-            if (!string.IsNullOrWhiteSpace(dto.DispatchStateRowVersion))
-            {
-                Response.Headers["X-Dispatch-State-ETag"] = $"\"{dto.DispatchStateRowVersion}\"";
-            }
-
+            SetJobRevisionHeaders(dto);
             return Ok(dto);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsJobReadFailure(ex))
         {
             logger.LogError(ex, "Error retrieving print job {Id}", id);
             return Problem("An error occurred while retrieving the job", statusCode: 500);
+        }
+    }
+
+    /// <summary>
+    /// Read-only lookup of the standard job the calling user created with this
+    /// <c>Idempotency-Key</c>, for recovering after a lost or late create reply. Never creates,
+    /// replays, or starts a job; other callers' request IDs are not visible.
+    /// </summary>
+    /// <param name="requestId">The <c>Idempotency-Key</c> sent with <c>POST /api/job-queue</c>. A query
+    /// parameter rather than a path segment, so every accepted key (including <c>/</c> and dot
+    /// segments) round-trips exactly.</param>
+    [HttpGet("requests")]
+    [RequirePermission(PrintFarmerPermissions.Queue.Read)]
+    [ProducesResponseType(typeof(JobQueuePrintJobDto), 200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(403)]
+    [ProducesResponseType(404)]
+    [ProducesResponseType(500)]
+    public async Task<ActionResult<JobQueuePrintJobDto>> GetJobByRequestIdAsync([FromQuery] string? requestId)
+    {
+        if (requestId is null || !IdempotencyKeyUtilities.IsValidKey(requestId))
+        {
+            return BadRequest(new { error = "invalid_request_id" });
+        }
+
+        if (!Guid.TryParse(QueueActorIdentity.Resolve(User), out Guid userId))
+        {
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                new { error = "Unable to verify group access — user identity could not be resolved." });
+        }
+
+        try
+        {
+            JobQueuePrintJobDto? dto = await queueService.GetJobByRequestIdAsync(userId, requestId, CancellationToken.None);
+            if (dto is null ||
+                (resourceAuthorization is not null &&
+                 !await resourceAuthorization.CanAccessJobAsync(
+                     User,
+                     dto.Id,
+                     PrinterGroupAccessLevel.View,
+                     CancellationToken.None)))
+            {
+                return NotFound();
+            }
+
+            SetJobRevisionHeaders(dto);
+            return Ok(dto);
+        }
+        catch (Exception ex) when (IsJobReadFailure(ex))
+        {
+            logger.LogError(ex, "Error retrieving print job by request ID");
+            return Problem("An error occurred while retrieving the job", statusCode: 500);
+        }
+    }
+
+    /// <summary>
+    /// Storage and timeout failures a job read can raise, including EF retry exhaustion over
+    /// one of them. These get a sanitized 500; any other exception is a defect and is left to
+    /// the global exception handler.
+    /// </summary>
+    private static bool IsJobReadFailure(Exception ex) => ex switch
+    {
+        System.Data.Common.DbException or InvalidOperationException or TimeoutException => true,
+        Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException { InnerException: { } inner } =>
+            IsJobReadFailure(inner),
+        _ => false,
+    };
+
+    private void SetJobRevisionHeaders(JobQueuePrintJobDto dto)
+    {
+        // Authoritative GET carries BOTH revision tokens: the job ETag (standard
+        // ETag header) and the dispatch-state ETag (custom header) so clients can
+        // supply If-Match for job mutations and for bed-clear acknowledgements.
+        if (!string.IsNullOrWhiteSpace(dto.RowVersion))
+        {
+            Response.Headers.ETag = $"\"{dto.RowVersion}\"";
+        }
+
+        if (!string.IsNullOrWhiteSpace(dto.DispatchStateRowVersion))
+        {
+            Response.Headers["X-Dispatch-State-ETag"] = $"\"{dto.DispatchStateRowVersion}\"";
         }
     }
 
@@ -344,7 +428,8 @@ public class JobQueueController(
 
         List<QueueDispatchOutbox> candidates = rawCandidates.Where(evt =>
             evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
-            evt.EventType != BackendControlCommandConsumerService.EventType).ToList();
+            evt.EventType != BackendControlCommandConsumerService.EventType &&
+            evt.EventType != BackendControlCommandConsumerService.ObservationEventType).ToList();
 
         Guid[] candidatePrinterIds = candidates
             .Where(evt =>
@@ -452,7 +537,8 @@ public class JobQueueController(
                 evt =>
                 evt.Sequence > nextSequence &&
                 evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
-                evt.EventType != BackendControlCommandConsumerService.EventType,
+                evt.EventType != BackendControlCommandConsumerService.EventType &&
+                evt.EventType != BackendControlCommandConsumerService.ObservationEventType,
                 ct);
         return Ok(new
         {
@@ -594,6 +680,17 @@ public class JobQueueController(
                 dispatchStateETag = rev.CurrentDispatchStateRowVersion is null
                     ? null
                     : Convert.ToBase64String(rev.CurrentDispatchStateRowVersion),
+            }),
+
+        QueueDispatchReconciliationRequiredException reconcile => Conflict(
+            new
+            {
+                error = QueueDispatchReconciliationRequiredException.ErrorCode,
+                detail = reconcile.Message,
+                jobId = reconcile.JobId,
+                printerId = reconcile.PrinterId,
+                printerName = reconcile.PrinterName,
+                dispatchAttemptId = reconcile.DispatchAttemptId,
             }),
 
         QueueSemanticConflictException sem => Conflict(
@@ -779,7 +876,7 @@ public class JobQueueController(
         {
             telemetryService.RecordPrinterOperation("dispatch", id.ToString(), false);
             logger.LogWarning("Cannot dispatch job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(DispatchRejectionBody(ex));
         }
         catch (Exception ex)
         {
@@ -794,24 +891,56 @@ public class JobQueueController(
     /// If the job is currently printing on a printer, this will send a cancel command to stop the print.
     /// </summary>
     /// <param name="id">The unique identifier of the job to cancel.</param>
+    /// <param name="queueOnly">Set X-Queue-Only to true to prohibit hardware I/O for a reviewed waiting-job edit.</param>
     [HttpPost("{id:guid}/cancel")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
+    [ProducesResponseType(200)]
+    [ProducesResponseType(502)]
+    [ProducesResponseType(503)]
     [ProducesResponseType(204)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
-    public async Task<IActionResult> CancelJobAsync(Guid id)
+    public async Task<IActionResult> CancelJobAsync(Guid id, [FromHeader(Name = "X-Queue-Only")] bool queueOnly = false)
     {
         try
         {
+            if (operatorControls is null)
+            {
+                return Problem("Printer controls are unavailable.", statusCode: 503);
+            }
+
+            if (queueOnly)
+            {
+                if (!await operatorControls.CanEditWaitingJobAsync(
+                        User, id, BackendControlOperation.Cancel, PrintFarmerPermissions.Queue.Cancel, HttpContext.RequestAborted))
+                {
+                    return StatusCode(403, new { code = "permission_denied" });
+                }
+            }
+            else
+            {
+                OperatorControlResult? result = await operatorControls.TryExecuteJobAsync(
+                    User, id, BackendControlOperation.Cancel, PrintFarmerPermissions.Queue.Cancel, HttpContext.RequestAborted);
+                if (result is not null)
+                {
+                    telemetryService.RecordPrinterOperation("cancel_job", id.ToString(), result.Accepted);
+                    return result.ToJobResponse(id);
+                }
+            }
+
             string userId = GetActorSubject();
-            await printJobManagementService.CancelJobAsync(
+            await printJobManagementService.CancelWaitingJobAsync(
                 id.ToString(),
                 userId,
                 ReadIfMatch() ?? string.Empty,
                 CancellationToken.None);
             telemetryService.RecordPrinterOperation("cancel_job", id.ToString(), true);
-            return Accepted(new { jobId = id, status = "control_command_queued" });
+            return NoContent();
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound(new { error = "job_not_found" });
         }
         catch (Exception ex) when (ex is QueuePreconditionRequiredException or
                                          QueueRevisionConflictException or
@@ -841,8 +970,10 @@ public class JobQueueController(
     /// </summary>
     /// <param name="id">The unique identifier of the job whose current print to abort.</param>
     [HttpPost("{id:guid}/abort-print")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
-    [ProducesResponseType(204)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
+    [ProducesResponseType(200)]
+    [ProducesResponseType(502)]
+    [ProducesResponseType(503)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
@@ -850,28 +981,20 @@ public class JobQueueController(
     {
         try
         {
-            string userId = GetActorSubject();
-            await printJobManagementService.AbortPrintAsync(
-                id.ToString(),
-                userId,
-                ReadIfMatch() ?? string.Empty,
-                CancellationToken.None);
-            telemetryService.RecordPrinterOperation("abort", id.ToString(), true);
-            return Accepted(new { jobId = id, status = "control_command_queued" });
+            if (operatorControls is null)
+            {
+                return Problem("Printer controls are unavailable.", statusCode: 503);
+            }
+
+            OperatorControlResult result = await operatorControls.TryExecuteJobAsync(
+                User, id, BackendControlOperation.Abort, PrintFarmerPermissions.Queue.Cancel, HttpContext.RequestAborted)
+                ?? throw new InvalidOperationException("Abort requires an active print.");
+            telemetryService.RecordPrinterOperation("abort", id.ToString(), result.Accepted);
+            return result.ToJobResponse(id);
         }
-        catch (Exception ex) when (ex is QueuePreconditionRequiredException or
-                                         QueueRevisionConflictException or
-                                         QueueSemanticConflictException or
-                                         Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
         {
-            telemetryService.RecordPrinterOperation("abort", id.ToString(), false);
-            return MapRevisionException(ex);
-        }
-        catch (InvalidOperationException ex)
-        {
-            telemetryService.RecordPrinterOperation("abort", id.ToString(), false);
-            logger.LogWarning("Cannot abort print for job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            throw;
         }
         catch (Exception ex)
         {
@@ -891,19 +1014,47 @@ public class JobQueueController(
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
-    public async Task<IActionResult> RerunJobAsync(Guid id)
+    public Task<IActionResult> RerunJobAsync(Guid id) =>
+        ExecuteRerunAsync(id, actor => printJobManagementService.RerunJobAsync(
+            id.ToString(), actor, ReadIfMatch() ?? string.Empty, CancellationToken.None));
+
+    /// <summary>Queue the reviewed History file again on the same printer without re-slicing.</summary>
+    [HttpPost("{id:guid}/rerun-from-history")]
+    [RequirePermission(PrintFarmerPermissions.Queue.Write)]
+    [ProducesResponseType(typeof(QueuedPrintJobDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status412PreconditionFailed)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+    public Task<IActionResult> RerunFromHistoryAsync(
+        Guid id,
+        [FromBody] HistoryRerunIdentity reviewed,
+        CancellationToken cancellationToken) =>
+        ExecuteRerunAsync(id, actor => printJobManagementService.RerunFromHistoryAsync(
+            id, actor, reviewed, cancellationToken), fromHistory: true);
+
+    private async Task<IActionResult> ExecuteRerunAsync(
+        Guid id, Func<string, Task<QueuedPrintJobDto>> rerun, bool fromHistory = false)
     {
         try
         {
-            string userId = GetActorSubject();
-            QueuedPrintJobDto result = await printJobManagementService.RerunJobAsync(
-                id.ToString(),
-                userId,
-                ReadIfMatch() ?? string.Empty,
-                CancellationToken.None);
+            QueuedPrintJobDto result = await rerun(GetActorSubject());
             telemetryService.RecordPrinterOperation("rerun", result.AssignedPrinterId ?? id.ToString(), true);
             WriteJobEtag(result.RowVersion);
             return Ok(result);
+        }
+        catch (KeyNotFoundException) when (fromHistory)
+        {
+            return NotFound();
+        }
+        catch (UnauthorizedAccessException) when (fromHistory)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden);
+        }
+        catch (OperationCanceledException) when (fromHistory && HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex) when (ex is QueuePreconditionRequiredException or
                                          QueueRevisionConflictException or
@@ -913,7 +1064,7 @@ public class JobQueueController(
             telemetryService.RecordPrinterOperation("rerun", id.ToString(), false);
             return MapRevisionException(ex);
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (fromHistory ? ex is ValidationException : ex is InvalidOperationException)
         {
             telemetryService.RecordPrinterOperation("rerun", id.ToString(), false);
             logger.LogWarning("Cannot rerun job {Id}: {Message}", id, ex.Message);
@@ -1137,7 +1288,7 @@ public class JobQueueController(
         catch (InvalidOperationException ex)
         {
             logger.LogWarning("Cannot dispatch job {Id}: {Message}", id, ex.Message);
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(DispatchRejectionBody(ex));
         }
         catch (Exception ex)
         {
@@ -1277,7 +1428,7 @@ public class JobQueueController(
             });
         }
 
-        if (!PrintFarmerPermissions.TryGetUserId(User, out Guid userId))
+        if (!PrintFarmerPermissions.TryGetUserId(User, out _))
         {
             logger.LogWarning("AcknowledgeBedClear denied: unable to resolve user identity.");
             return StatusCode(
@@ -1294,7 +1445,8 @@ public class JobQueueController(
             IdempotencyKey: idempotencyKey,
             IfMatchDispatchState: ifMatchDispatchBytes,
             ExpectedPrinterConfigRevision: request.ExpectedPrinterConfigRevision,
-            IfMatchJob: ifMatchJobBytes);
+            IfMatchJob: ifMatchJobBytes,
+            RequireAutoDispatchEnabled: request.RequireAutoDispatchEnabled);
 
         try
         {
@@ -1317,6 +1469,9 @@ public class JobQueueController(
 
                 BedClearAckOutcome.PrinterBusy => Conflict(
                     new { error = "printer_busy", detail = result.ErrorDetail }),
+
+                BedClearAckOutcome.AutoDispatchDisabled => Conflict(
+                    new { error = AutoDispatchDisabledException.ErrorCode, detail = result.ErrorDetail }),
 
                 BedClearAckOutcome.JobNotDispatchable => Conflict(
                     new { error = "job_not_dispatchable", detail = result.ErrorDetail }),
@@ -1376,6 +1531,21 @@ public class JobQueueController(
             bedClearCommandId = result.BedClearCommandId,
             bedClearIdempotencyKeySha256 = result.BedClearIdempotencyKeySha256,
         };
+
+    /// <summary>
+    /// Builds the 400 body for a refused dispatch. The legacy <c>error</c> text is unchanged;
+    /// typed claim denials additionally expose their code, detail, and observed printer state.
+    /// </summary>
+    private static object DispatchRejectionBody(InvalidOperationException ex) =>
+        ex is DispatchClaimDeniedException denied
+            ? (object)new
+            {
+                error = ex.Message,
+                errorCode = denied.ErrorCode,
+                detail = denied.ErrorDetail,
+                observedPrinterState = denied.ObservedPrinterState,
+            }
+            : new { error = ex.Message };
 
     private ObjectResult MapDispatchResponse(QueuedPrintJobDto result) =>
         result.DispatchResult?.Outcome switch

@@ -1,27 +1,16 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Net;
+﻿using System.Net;
 using System.Net.Sockets;
 using System.Security.Claims;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Backend.Plugin.Core;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Authorization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Discovery;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Network;
-using Farm.Infrastructure.PrinterCalibration;
 using Farm.Infrastructure.Security;
-using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.Discovery;
 using Farm.Infrastructure.Services.Idempotency;
 using Farm.Infrastructure.Services.Queue;
@@ -30,17 +19,14 @@ using Farm.Infrastructure.Settings;
 using Farm.Infrastructure.Telemetry;
 using Farm.Modules.Printers.Controllers.Requests;
 using Farm.Modules.PrintQueue.Controllers.Responses;
-using Farm.Web.Api.Infrastructure;
 using Farm.Web.Api.Infrastructure.Idempotency;
-using Farm.Web.Api.Services;
 using FluentValidation;
 using FluentValidation.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
+using BackendControlOperation = Farm.Infrastructure.Services.Printers.BackendControlOperation;
+using IPrinterConnectionHealthProvider = Farm.Infrastructure.Services.Printers.IPrinterConnectionHealthProvider;
 using IPrinterMonitoringReader = Farm.Infrastructure.Services.Printers.IPrinterMonitoringReader;
 using IPrinterVersionCache = Farm.Infrastructure.Services.Printers.IPrinterVersionCache;
 using MmuControlAction = Farm.Infrastructure.Services.Printers.MmuControlAction;
@@ -51,7 +37,6 @@ using MoonrakerOnboardingResolver = Farm.Infrastructure.Services.Printers.Moonra
 using PerToolAttributionCapability = Farm.Infrastructure.Services.Printers.PerToolAttributionCapability;
 using PrinterBackendUnsupportedException = Farm.Infrastructure.Services.Printers.PrinterBackendUnsupportedException;
 using PrinterControlException = Farm.Infrastructure.Services.Printers.PrinterControlException;
-using PrinterControlOutcome = Farm.Infrastructure.Services.Printers.PrinterControlOutcome;
 using PrinterDirectControl = Farm.Infrastructure.Services.Printers.PrinterDirectControl;
 using PrinterSafetyOperation = Farm.Infrastructure.Services.Printers.PrinterSafetyOperation;
 using PrinterSafetyTelemetryNormalizer = Farm.Infrastructure.Services.Printers.PrinterSafetyTelemetryNormalizer;
@@ -90,7 +75,7 @@ public partial class PrintersController(
     Farm.Infrastructure.Services.Printers.IPrinterCacheInvalidator? printerCacheInvalidator = null,
     Farm.Infrastructure.Services.Printers.IPrinterSafetyGuard? printerSafetyGuard = null,
     TimeProvider? timeProvider = null,
-    IOptionsMonitor<PrintGuardShadowSettings>? printGuardSettings = null)
+    OperatorPrintControlService? operatorControls = null)
     : ControllerBase
 {
     private const int MaxHistoryQueryEntries = 2000;
@@ -101,7 +86,6 @@ public partial class PrintersController(
     private readonly AppDbContext? _appDbContext = appDbContext;
     private readonly Farm.Infrastructure.Services.Printers.IPrinterCacheInvalidator? _printerCacheInvalidator = printerCacheInvalidator;
     private readonly Farm.Infrastructure.Services.Printers.IPrinterSafetyGuard? _printerSafetyGuard = printerSafetyGuard;
-    private readonly IOptionsMonitor<PrintGuardShadowSettings>? _printGuardSettings = printGuardSettings;
     private readonly ILogger<PrintersController> _logger = logger;
     private readonly Farm.Infrastructure.Services.Printers.IPrintersService _printersService = printersService;
     private readonly Services.Catalog.ICatalogService _catalogService = catalogService;
@@ -218,15 +202,13 @@ public partial class PrintersController(
     {
         try
         {
-            Printer[] printers = (await _printersService.GetAllAsync(ct)).ToArray();
-            Printer[] accessible = await FilterAccessiblePrintersAsync(
-                printers,
-                printer => printer.Id,
+            Guid[] printerIds = (await _printersService.GetAllIdsAsync(ct)).ToArray();
+            Guid[] accessibleIds = await FilterAccessiblePrintersAsync(
+                printerIds,
+                id => id,
                 ct);
             PrinterBackendCapabilitiesDto[] capabilities =
-                (await _printerBackendCapabilitiesService.GetByIdsAsync(
-                    accessible.Select(printer => printer.Id).ToArray(),
-                    ct))
+                (await _printerBackendCapabilitiesService.GetByIdsAsync(accessibleIds, ct))
                 .ToArray();
             return Ok(capabilities);
         }
@@ -722,6 +704,7 @@ public partial class PrintersController(
     /// Retrieves a lightweight list of all printers with minimal data for quick loading.
     /// This is the default GET endpoint for the printers resource.
     /// </summary>
+    /// <param name="healthProviders">Backend snapshots of observed printer connection transitions.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     /// <param name="includeDisabled">Return disabled printers as well (admin-only).</param>
     /// <param name="doneWithinMinutes">Only return printers estimated to finish within this many minutes.</param>
@@ -733,6 +716,7 @@ public partial class PrintersController(
     [ProducesResponseType(typeof(IEnumerable<CompletePrinterDto>), 200)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<IEnumerable<CompletePrinterDto>>> GetAsync(
+        [FromServices] IEnumerable<IPrinterConnectionHealthProvider> healthProviders,
         CancellationToken ct,
         [FromQuery] bool includeDisabled = false,
         [FromQuery] int? doneWithinMinutes = null,
@@ -780,7 +764,8 @@ public partial class PrintersController(
                 dto => dto.Id,
                 ct);
 
-            return Ok(filtered.ToList());
+            AddLastDisconnectTimes(filtered, healthProviders, ct);
+            return Ok(filtered);
         }
         catch (Exception ex) when (IsTransientStartupDbException(ex))
         {
@@ -791,6 +776,43 @@ public partial class PrintersController(
         {
             _logger.LogError(ex, "[FATAL] Unhandled exception in /api/printers. TraceId={HttpContextTraceIdentifier}, User={Name}, Exception={Message}\n{StackTrace}", HttpContext.TraceIdentifier, User?.Identity?.Name ?? "anonymous", ex.Message, ex.StackTrace);
             return StatusCode(StatusCodes.Status500InternalServerError, $"Internal Server Error: {ex.Message}");
+        }
+    }
+
+    // Each provider snapshots its whole fleet, so read it once, not once per card.
+    private void AddLastDisconnectTimes(CompletePrinterDto[] printers, IEnumerable<IPrinterConnectionHealthProvider> providers, CancellationToken ct)
+    {
+        if (printers.Length == 0)
+        {
+            return;
+        }
+
+        foreach (IPrinterConnectionHealthProvider provider in providers)
+        {
+            IReadOnlyDictionary<Guid, PrinterConnectionHealth> health;
+
+            // A provider failure, including its own cancellation, must not fail the fleet list.
+            try
+            {
+                health = provider.GetConnectionHealth();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Could not read printer connection health from {Provider}", provider.GetType().Name);
+                continue;
+            }
+
+            for (int i = 0; i < printers.Length; i++)
+            {
+                CompletePrinterDto printer = printers[i];
+                if (health.TryGetValue(printer.Id, out PrinterConnectionHealth? snapshot)
+                    && snapshot.Backend == printer.Backend
+                    && snapshot.LastDisconnectedUtc is DateTime disconnected
+                    && (printer.LastDisconnectedUtc is null || disconnected > printer.LastDisconnectedUtc))
+                {
+                    printers[i] = printer with { LastDisconnectedUtc = disconnected };
+                }
+            }
         }
     }
 
@@ -1018,10 +1040,12 @@ public partial class PrintersController(
     /// <param name="ct">Cancellation token for the operation.</param>
     /// <returns>Command execution result.</returns>
     [HttpPost("{id:guid}/printjob/objects/exclude")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
+    [ProducesResponseType(typeof(CommandResult), 409)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     public async Task<ActionResult<CommandResult>> ExcludePrintJobObjectAsync(Guid id, [FromBody] ExcludePrintJobObjectRequest request, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Name))
@@ -1033,13 +1057,15 @@ public partial class PrintersController(
             id,
             "exclude_object",
             "exclude_object",
-            token => _printersService.ExcludePrintJobObjectAsync(id, request.Name, token),
+            token => request.JobName is null && request.RunId is null && request.JobStartTime is null
+                ? _printersService.ExcludePrintJobObjectAsync(id, request.Name, token)
+                : _printersService.ExcludePrintJobObjectAsync(id, request, token),
             ct);
     }
 
     /// <summary>Sets the part-cooling fan speed for an online idle or active printer.</summary>
     [HttpPost("{id:guid}/fan")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(typeof(CommandResult), 404)]
@@ -1055,7 +1081,7 @@ public partial class PrintersController(
             return BadRequest(new CommandResult(false, "speedPercent must be between 0 and 100."));
         }
 
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Submit, ct))
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
         {
             return NotFound();
         }
@@ -1271,7 +1297,7 @@ public partial class PrintersController(
             p.MaxBedTemp,
             p.MaxPrintSpeed,
             p.CurrentMaterial,
-            p.CurrentSpoolId,
+            Farm.Infrastructure.Services.Printers.PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(p),
             p.IsAvailable);
 
         // Map toolheads to DTOs with hardware tracking fields
@@ -1348,7 +1374,7 @@ public partial class PrintersController(
             p.ServiceState?.ObicoServer?.Name,
             p.Wattage,
             p.MachineHourlyRate,
-            p.Model != null && p.ServiceState != null && p.ServiceState.LastModelSyncAt != null && p.Model.UpdatedAt > p.ServiceState.LastModelSyncAt,
+            Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetDifferences(p).Count > 0,
             p.ZOffsetMm,
             p.LastZOffsetCalibrationAt,
             p.UseModelDispatchDefaults,
@@ -1739,43 +1765,113 @@ public partial class PrintersController(
         }
     }
 
+    /// <summary>Returns the printer's currently differing catalog template values for review.</summary>
+    [HttpGet("{id:guid}/template-differences")]
+    [ProducesResponseType(typeof(PrinterModelTemplateReviewDto), 200)]
+    [ProducesResponseType(404)]
+    [ProducesResponseType(409)]
+    public async Task<ActionResult<PrinterModelTemplateReviewDto>> GetModelTemplateDifferencesAsync(Guid id, CancellationToken ct)
+    {
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
+        {
+            return NotFound();
+        }
+
+        Printer? printer = await _printersService.FindByIdWithIncludesAsync(id, ct);
+        if (printer is null)
+        {
+            return NotFound();
+        }
+
+        if (printer.Model is null)
+        {
+            return Conflict("This printer has no linked catalog model.");
+        }
+
+        return Ok(new PrinterModelTemplateReviewDto(
+            printer.Id,
+            printer.Name,
+            printer.Model.Name,
+            printer.RowVersion is { Length: > 0 } ? Convert.ToBase64String(printer.RowVersion) : null,
+            printer.Model.UpdatedAt,
+            Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetReviewFingerprint(printer),
+            await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Manage, ct),
+            Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetDifferences(printer).ToArray()));
+    }
+
     /// <summary>
-    /// Applies template defaults from the printer's associated model.
-    /// Copies hardware specifications (build volume, max temps, supported materials, etc.)
-    /// from the PrinterModel template to the printer, overwriting existing values.
-    /// Useful for backfilling data on existing printers that were created before template support.
+    /// Applies only accepted template values and records each value the operator chose to keep.
+    /// Changes affect the stored PrintFarmer printer configuration, not the physical printer.
     /// </summary>
     /// <param name="id">The unique identifier of the printer.</param>
+    /// <param name="request">The per-value accept/keep decisions.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
-    /// <returns>The updated printer with applied template values.</returns>
-    /// <response code="200">Template applied successfully.</response>
+    /// <returns>The updated printer with accepted template values.</returns>
+    /// <response code="200">Review decisions saved successfully.</response>
+    /// <response code="400">A decision refers to a value that is no longer different.</response>
     /// <response code="404">If the printer was not found.</response>
+    /// <response code="409">The printer or its catalog model changed after the review was loaded, or no catalog model is linked.</response>
     /// <response code="500">If there was an error applying the template.</response>
     [RequirePermission("printers", "admin")]
     [HttpPost("{id:guid}/apply-template")]
     [ProducesResponseType(typeof(PrinterDto), 200)]
+    [ProducesResponseType(400)]
     [ProducesResponseType(404)]
+    [ProducesResponseType(409)]
     [ProducesResponseType(500)]
-    public async Task<ActionResult<PrinterDto>> ApplyModelTemplateAsync(Guid id, CancellationToken ct)
+    public async Task<ActionResult<PrinterDto>> ApplyModelTemplateAsync(
+        Guid id,
+        [FromBody] ApplyPrinterModelTemplateReviewDto request,
+        CancellationToken ct)
     {
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Manage, ct))
+        {
+            return NotFound();
+        }
+
         try
         {
-            // Use FindByIdForTemplateUpdateAsync to get printer with Toolheads and tracking enabled
             Printer? printer = await _printersService.FindByIdForTemplateUpdateAsync(id, ct);
             if (printer == null)
             {
                 return NotFound();
             }
 
-            bool updated = await _printersService.ApplyModelTemplateAsync(printer, forceOverwrite: true, ct);
-
-            if (updated)
+            if (printer.Model is null)
             {
-                await _printersService.SaveChangesAsync(ct);
+                return Conflict("This printer has no linked catalog model.");
             }
+
+            string? currentRowVersion = printer.RowVersion is { Length: > 0 }
+                ? Convert.ToBase64String(printer.RowVersion)
+                : null;
+            if (!string.Equals(request.ExpectedRowVersion, currentRowVersion, StringComparison.Ordinal)
+                || request.ExpectedModelUpdatedAt != printer.Model.UpdatedAt
+                || !string.Equals(
+                    request.ExpectedReviewFingerprint,
+                    Farm.Infrastructure.Services.Printers.PrinterModelTemplateDiff.GetReviewFingerprint(printer),
+                    StringComparison.Ordinal))
+            {
+                return Conflict(new { error = "Printer or catalog values changed. Review the current differences again." });
+            }
+
+            await _printersService.ApplyModelTemplateReviewAsync(
+                printer,
+                request.AcceptedFields,
+                request.KeptFields,
+                ct);
+            await _printersService.SaveChangesAsync(ct);
 
             PrinterDto dto = await _printersService.GetPrinterDtoAsync(id, ct) ?? throw new InvalidOperationException("Printer not found after update");
             return Ok(dto);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new { error = "Printer or catalog values changed. Review the current differences again." });
         }
         catch (Exception ex)
         {
@@ -1895,23 +1991,29 @@ public partial class PrintersController(
         }
 
         // Validate provider opt-in before mutating tracked printer preferences.
-        if (dto.PrintGuardEnabled == true && !p.PrintGuardEnabled)
+        bool enablingPrintGuard = dto.PrintGuardEnabled == true && !p.PrintGuardEnabled;
+        bool enablingObico = dto.ObicoEnabled == true && !p.ObicoEnabled;
+        if (enablingPrintGuard)
         {
-            PrintGuardShadowSettings? settings = _printGuardSettings?.CurrentValue;
-            if (settings is null
-                || !settings.Enabled
-                || !settings.TryGetClassificationEndpoint(out _))
+            PrintGuardShadowSettings settings = HttpContext.RequestServices.GetRequiredService<PrintGuardShadowSettings>();
+            if (!settings.Enabled || !settings.TryGetClassificationEndpoint(out _))
             {
                 return BadRequest(new
                 {
-                    error = "PrintGuard is not enabled with valid deployment configuration. Configure PFARM__PrintGuardShadow__Enabled and PFARM__PrintGuardShadow__ApiUrl before opting in a printer."
+                    error = settings.ConfigurationError ?? "Enable PrintGuard with a valid service URL in Admin > Failure Detection before opting in a printer."
                 });
             }
+        }
 
-            if (p.Cameras == null || p.Cameras.Count == 0)
+        if ((enablingPrintGuard || enablingObico) && !p.Cameras.Any(camera => camera.IsEnabled && camera.HasConfiguredSnapshot()))
+        {
+            string provider = (enablingObico, enablingPrintGuard) switch
             {
-                return BadRequest(new { error = "PrintGuard monitoring requires at least one camera configured on the printer." });
-            }
+                (true, true) => "Obico and PrintGuard",
+                (true, false) => "Obico",
+                _ => "PrintGuard",
+            };
+            return BadRequest(new { error = $"Cannot enable {provider} monitoring for '{p.Name}'. Enable a linked camera with a configured snapshot URL." });
         }
 
         // Capture decrypted credentials BEFORE any modifications to avoid phantom changes
@@ -2065,21 +2167,7 @@ public partial class PrintersController(
         // Opt-in is independent of current monitoring capacity. Routes belong to prints.
         if (dto.ObicoEnabled.HasValue && dto.ObicoEnabled.Value != p.ObicoEnabled)
         {
-            if (dto.ObicoEnabled.Value)
-            {
-                // Enabling: validate camera exists
-                bool hasCamera = p.Cameras != null && p.Cameras.Count != 0;
-                if (!hasCamera)
-                {
-                    return BadRequest(new { error = "Obico monitoring requires at least one camera configured on the printer." });
-                }
-
-                p.ObicoEnabled = true;
-            }
-            else
-            {
-                p.ObicoEnabled = false;
-            }
+            p.ObicoEnabled = dto.ObicoEnabled.Value;
         }
 
         if (dto.PrintGuardEnabled.HasValue && dto.PrintGuardEnabled.Value != p.PrintGuardEnabled)
@@ -2310,58 +2398,45 @@ public partial class PrintersController(
             modelName = mod?.Name;
         }
 
-        // Auto-create/update/remove Buddy camera when BuddyCameraIp changes
-        if (dto.BuddyCameraIp != null)
+        // A blank host explicitly clears the Buddy camera; null leaves it alone.
+        string? ip = dto.BuddyCameraIp?.Trim();
+        if (ip is { Length: > 0 })
         {
-            string ip = dto.BuddyCameraIp.Trim();
+            // TODO(#428 follow-up): share validation and canonicalization in a CameraHostNormalizer.
+            // Accept valid IPv4 or IPv6 addresses (including bracketed IPv6 like [fe80::1]).
+            // Only apply the hostname char-blacklist for input that is not a parseable IP.
+            string candidateForParse = ip.StartsWith('[') && ip.EndsWith(']')
+                ? ip[1..^1]
+                : ip;
 
-            if (ip.Length == 0)
+            bool isValidHost;
+            if (IPAddress.TryParse(candidateForParse, out IPAddress? parsedIp))
             {
-                // Empty string = explicit clear request; skip validation and remove the camera.
-                await _printersService.SyncBuddyCameraAsync(p, ip, ct);
+                // Brackets are only valid around an IPv6 address (RFC 3986 §3.2.2).
+                // Reject [v4-addr] — it passes TryParse but breaks URL construction
+                // and is never a valid user intent (admin sees 200, camera never works).
+                if (ip.StartsWith('[') && parsedIp.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+                {
+                    return BadRequest("Invalid BuddyCameraIp: brackets are only valid around an IPv6 address.");
+                }
+
+                // Valid IP address; downstream SSRF validation handles range checks.
+                isValidHost = true;
             }
             else
             {
-                // Accept valid IPv4 or IPv6 addresses (including bracketed IPv6 like [fe80::1]).
-                // Only apply the hostname char-blacklist for input that is not a parseable IP.
-                string candidateForParse = ip.StartsWith('[') && ip.EndsWith(']')
-                    ? ip[1..^1]
-                    : ip;
+                // Not a parseable IP; treat as hostname and reject injection chars.
+                bool hasInvalidChar = ip.Any(c =>
+                    c == ':' || c == '/' || c == '\\' || c == '@' || c == '?' || c == '#'
+                    || char.IsControl(c) || char.IsWhiteSpace(c));
 
-                bool isValidHost;
-                if (IPAddress.TryParse(candidateForParse, out IPAddress? parsedIp))
-                {
-                    // Brackets are only valid around an IPv6 address (RFC 3986 §3.2.2).
-                    // Reject [v4-addr] — it passes TryParse but breaks URL construction
-                    // and is never a valid user intent (admin sees 200, camera never works).
-                    if (ip.StartsWith('[') && parsedIp.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
-                    {
-                        return BadRequest("Invalid BuddyCameraIp: brackets are only valid around an IPv6 address.");
-                    }
+                isValidHost = !hasInvalidChar &&
+                    Uri.CheckHostName(ip) == UriHostNameType.Dns;
+            }
 
-                    // Valid IP address; downstream SSRF validation handles range checks.
-                    isValidHost = true;
-                }
-                else
-                {
-                    // Not a parseable IP; treat as hostname and reject injection chars.
-                    bool hasInvalidChar = ip.Any(c =>
-                        c == ':' || c == '/' || c == '\\' || c == '@' || c == '?' || c == '#'
-                        || char.IsControl(c) || char.IsWhiteSpace(c));
-
-                    isValidHost = !hasInvalidChar &&
-                        Uri.CheckHostName(ip) == UriHostNameType.Dns;
-                }
-
-                if (!isValidHost)
-                {
-                    return BadRequest("Invalid BuddyCameraIp: must be a plain IP address or hostname.");
-                }
-
-                // TODO(#428 follow-up): extract a shared CameraHostNormalizer helper that
-                // validates + canonicalizes BuddyCameraIp in one place, removing the split
-                // between controller validation and service URL construction.
-                await _printersService.SyncBuddyCameraAsync(p, ip, ct);
+            if (!isValidHost)
+            {
+                return BadRequest("Invalid BuddyCameraIp: must be a plain IP address or hostname.");
             }
         }
 
@@ -2374,7 +2449,14 @@ public partial class PrintersController(
         // silently retrying, so callers can refetch and re-issue against the new revision.
         try
         {
-            await _printersService.SaveChangesAsync(ct);
+            if (ip is null)
+            {
+                await _printersService.SaveChangesAsync(ct);
+            }
+            else
+            {
+                await _printersService.SaveWithBuddyCameraAsync(p, ip, ct);
+            }
         }
         catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
         {
@@ -2601,7 +2683,7 @@ public partial class PrintersController(
     /// <response code="502">If the backend explicitly rejects unsupported homing.</response>
     /// <response code="500">If there was an error executing the homing command.</response>
     [HttpPost("{id:guid}/home")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(409)]
@@ -2629,7 +2711,7 @@ public partial class PrintersController(
     /// <response code="502">If the backend explicitly rejects unsupported homing.</response>
     /// <response code="500">If there was an error executing the homing command.</response>
     [HttpPost("{id:guid}/homexy")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(409)]
@@ -2657,7 +2739,7 @@ public partial class PrintersController(
     /// <response code="502">If the backend explicitly rejects unsupported homing.</response>
     /// <response code="500">If there was an error executing the homing command.</response>
     [HttpPost("{id:guid}/homez")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(409)]
@@ -2674,7 +2756,7 @@ public partial class PrintersController(
     }
 
     [HttpPost("{id:guid}/temps")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
@@ -2695,6 +2777,11 @@ public partial class PrintersController(
             return BadRequest(new CommandResult(false, "Temperature targets must be finite and nonnegative."));
         }
 
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
+        {
+            return NotFound();
+        }
+
         PrinterBackendCapabilitiesDto? capabilities = await _printerBackendCapabilitiesService.GetControlCapabilitiesAsync(id, ct);
         return await ExecuteDirectOutcomeControlAsync(
             id,
@@ -2706,7 +2793,7 @@ public partial class PrintersController(
     }
 
     [HttpPost("{id:guid}/move")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
@@ -2734,7 +2821,7 @@ public partial class PrintersController(
     }
 
     [HttpPost("{id:guid}/moveto")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(404)]
@@ -3073,6 +3160,13 @@ public partial class PrintersController(
                 telemetryOperation,
                 printerId.ToString(),
                 result.Success);
+            if (result is PrintJobRunChangedResult)
+            {
+                await _physicalActuationService.CompleteDirectAsync(
+                    begin.Lease, accepted: false, failureCode: "print_run_changed", ct: CancellationToken.None);
+                return Conflict(result);
+            }
+
             if (result.Success)
             {
                 await _physicalActuationService.CompleteDirectAsync(
@@ -3271,31 +3365,32 @@ public partial class PrintersController(
                 ["code"] = result.Code,
             });
 
-    private async Task<ActionResult<CommandResult>> QueueLifecycleControlAsync(
+    private async Task<ActionResult<CommandResult>> ExecuteLifecycleControlAsync(
         Guid printerId,
-        string operation,
+        BackendControlOperation operation,
         string telemetryOperation,
         CancellationToken ct)
     {
-        if (_physicalActuationService is null)
+        if (operatorControls is null)
         {
             return StatusCode(
                 StatusCodes.Status503ServiceUnavailable,
-                new CommandResult(false, "The physical actuation service is unavailable."));
+                new CommandResult(false, "Printer controls are unavailable. Check the printer."));
         }
 
-        PrinterActuationResult queued = await _physicalActuationService.QueueLifecycleAsync(
-            printerId,
-            QueueActorIdentity.Resolve(User),
-            operation,
-            ct);
-        _telemetryService.RecordPrinterOperation(
-            telemetryOperation,
-            printerId.ToString(),
-            queued.Success);
-        return queued.Success
-            ? Accepted(new CommandResult(true, "Attempt-bound control command queued."))
-            : MapActuationDenial(queued);
+        OperatorControlResult result = await operatorControls.ExecuteAsync(User, printerId, operation, ct);
+        _telemetryService.RecordPrinterOperation(telemetryOperation, printerId.ToString(), result.Accepted);
+        var response = new CommandResult(result.Accepted, result.Message)
+        {
+            WarningCode = result.WarningCode,
+            PrinterName = result.PrinterName,
+        };
+        return result.StatusCode switch
+        {
+            200 => response,
+            404 => NotFound(response),
+            _ => StatusCode(result.StatusCode, response),
+        };
     }
 
     private ActionResult<CommandResult> MapActuationDenial(PrinterActuationResult result) =>
@@ -3393,109 +3488,51 @@ public partial class PrintersController(
     }
 
     [HttpPost("{id:guid}/pause")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Start)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> PauseAsync(Guid id, CancellationToken ct)
     {
-        return await QueueLifecycleControlAsync(id, "pause", "pause", ct);
+        return await ExecuteLifecycleControlAsync(id, BackendControlOperation.Pause, "pause", ct);
     }
 
     [HttpPost("{id:guid}/resume")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Start)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> ResumeAsync(Guid id, CancellationToken ct)
     {
-        return await QueueLifecycleControlAsync(id, "resume", "resume", ct);
+        return await ExecuteLifecycleControlAsync(id, BackendControlOperation.Resume, "resume", ct);
     }
 
     [HttpPost("{id:guid}/cancel")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> CancelAsync(Guid id, CancellationToken ct)
     {
-        return await QueueLifecycleControlAsync(id, "cancel", "cancel", ct);
+        return await ExecuteLifecycleControlAsync(id, BackendControlOperation.Cancel, "cancel", ct);
     }
 
     [HttpPost("{id:guid}/emergency-stop")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> EmergencyStopAsync(Guid id, CancellationToken ct)
     {
-        PrinterActuationResult direct = await BeginPhysicalControlAsync(id, "emergencystop", ct);
-        if (direct.Code == PrinterActuationResultCode.PrinterBusy)
-        {
-            return await QueueLifecycleControlAsync(
-                id,
-                "emergencystop",
-                "emergency_stop",
-                ct);
-        }
-
-        if (direct.Code is PrinterActuationResultCode.FenceConflict or PrinterActuationResultCode.ConcurrencyConflict)
-        {
-            return await StopSelectedPrinterAsync(id, ct);
-        }
-
-        return await ExecuteDirectBooleanControlAsync(
-            id,
-            "emergencystop",
-            "emergency_stop",
-            token => _printersService.EmergencyStopAsync(id, token),
-            ct,
-            direct);
-    }
-
-    private async Task<ActionResult<CommandResult>> StopSelectedPrinterAsync(Guid id, CancellationToken ct)
-    {
-        if (_queueResourceAuthorization is null)
-        {
-            return StatusCode(503, new CommandResult(false, "Printer authorization is unavailable."));
-        }
-
-        if (!await _queueResourceAuthorization.CanActorAccessPrinterAsync(
-                QueueActorIdentity.Resolve(User), id, PrinterGroupAccessLevel.Submit, ct) ||
-            await _printersService.FindByIdAsync(id, ct) is null)
-        {
-            return NotFound(new CommandResult(false, "Printer not found."));
-        }
-
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20), timeProvider ?? TimeProvider.System);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-        const string unknown = "The emergency-stop outcome is unknown. Check the printer; do not assume it has stopped.";
-        try
-        {
-            deadline.Token.ThrowIfCancellationRequested();
-
-            // Stop targets the printer even if ownership changes; it never settles another command's fence.
-            bool accepted = await _printersService.EmergencyStopAsync(id, deadline.Token).WaitAsync(deadline.Token);
-            _telemetryService.RecordPrinterOperation("emergency_stop", id.ToString(), accepted);
-            return accepted
-                ? new CommandResult(true, "Emergency-stop command accepted; physical stationarity is not confirmed.")
-                : StatusCode(503, new CommandResult(false, unknown));
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            _logger.LogWarning("Emergency stop cancelled with unknown outcome for printer {PrinterId}", id);
-            throw;
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-        {
-            _logger.LogWarning("Emergency stop timed out with unknown outcome for printer {PrinterId}", id);
-            return StatusCode(503, new CommandResult(false, unknown));
-        }
-        catch (Exception exception)
-        {
-            _logger.LogWarning(exception, "Emergency stop failed with unknown outcome for printer {PrinterId}", id);
-            return StatusCode(503, new CommandResult(false, unknown));
-        }
+        return await ExecuteLifecycleControlAsync(id, BackendControlOperation.EmergencyStop, "emergency_stop", ct);
     }
 
     /// <summary>
@@ -3512,8 +3549,10 @@ public partial class PrintersController(
     /// Both endpoints execute the same emergency-stop operation.
     /// </remarks>
     [HttpPost("{id:guid}/stop")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Cancel)]
+    [OperatorControl(PrintFarmerPermissions.Queue.Cancel)]
     [ProducesResponseType(typeof(CommandResult), 200)]
+    [ProducesResponseType(typeof(CommandResult), 502)]
+    [ProducesResponseType(typeof(CommandResult), 503)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> StopAsync(Guid id, CancellationToken ct)
@@ -3536,18 +3575,21 @@ public partial class PrintersController(
     /// This operation is typically used to recover from firmware issues.
     /// </remarks>
     [HttpPost("{id:guid}/firmware-restart")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<CommandResult>> FirmwareRestartAsync(Guid id, CancellationToken ct)
     {
-        _printerBackendCapabilitiesService.InvalidateVerifiedSafety(id);
         return await ExecuteDirectBooleanControlAsync(
             id,
             "firmware_restart",
             "firmware_restart",
-            token => _printersService.FirmwareRestartAsync(id, token),
+            token =>
+            {
+                _printerBackendCapabilitiesService.InvalidateVerifiedSafety(id);
+                return _printersService.FirmwareRestartAsync(id, token);
+            },
             ct);
     }
 
@@ -3565,7 +3607,7 @@ public partial class PrintersController(
     /// Motors will remain disabled until explicitly re-enabled via homing or other operations.
     /// </remarks>
     [HttpPost("{id:guid}/disable-motors")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(404)]
     [ProducesResponseType(500)]
@@ -3583,7 +3625,7 @@ public partial class PrintersController(
 
     /// <summary>Applies a transient relative Z-offset adjustment during an active print.</summary>
     [HttpPost("{id:guid}/z-offset/adjust")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(typeof(CommandResult), 404)]
@@ -3600,7 +3642,7 @@ public partial class PrintersController(
             return BadRequest(new CommandResult(false, "offsetMm must be non-zero and between -0.2 and 0.2 mm."));
         }
 
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Submit, ct))
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
         {
             return NotFound();
         }
@@ -3777,7 +3819,7 @@ public partial class PrintersController(
     /// <response code="400">If the command failed (backend error, unsupported capability).</response>
     /// <response code="404">If the printer with the specified ID was not found.</response>
     [HttpPost("{id:guid}/filament-load")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -3799,8 +3841,8 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="toolheadIndex">
     /// Optional zero-based toolhead / MMU-gate / U1-lane index whose spool is being unloaded.
-    /// When omitted, the outgoing spool defaults to <c>Printer.CurrentSpoolId</c> falling
-    /// back to the primary toolhead's <c>CurrentSpoolId</c> — the legacy single-tool path.
+    /// When omitted, the outgoing spool defaults to the printer's active spool toolhead falling
+    /// back to the primary toolhead's <c>CurrentSpoolId</c>.
     /// Guided swap flow supplies the target lane on multi-slot printers.
     /// </param>
     /// <param name="ct">Cancellation token for the operation.</param>
@@ -3809,7 +3851,7 @@ public partial class PrintersController(
     /// <response code="400">If the command failed (backend error, unsupported capability, unknown toolhead index).</response>
     /// <response code="404">If the printer with the specified ID was not found.</response>
     [HttpPost("{id:guid}/filament-unload")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(FilamentUnloadResult), 200)]
     [ProducesResponseType(typeof(FilamentUnloadResult), 400)]
     [ProducesResponseType(typeof(FilamentUnloadResult), 404)]
@@ -3818,7 +3860,7 @@ public partial class PrintersController(
         [FromQuery] int? toolheadIndex,
         CancellationToken ct)
     {
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.Submit, ct))
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
         {
             return NotFound();
         }
@@ -3890,7 +3932,7 @@ public partial class PrintersController(
     /// <response code="400">If the command failed (backend error, unsupported capability).</response>
     /// <response code="404">If the printer with the specified ID was not found.</response>
     [HttpPost("{id:guid}/filament-change")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -3906,7 +3948,7 @@ public partial class PrintersController(
 
     /// <summary>Performs a bounded relative extrusion or retraction for maintenance.</summary>
     [HttpPost("{id:guid}/extrude")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(CommandResult), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<CommandResult>> ExtrudeFilamentAsync(
@@ -3951,7 +3993,7 @@ public partial class PrintersController(
     /// <response code="400">If the command failed.</response>
     /// <response code="404">If the printer was not found.</response>
     [HttpPost("{id:guid}/mmu/change-tool/{tool:int}")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -3977,7 +4019,7 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/eject")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -3998,7 +4040,7 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/load")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4019,7 +4061,7 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/home")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4041,7 +4083,7 @@ public partial class PrintersController(
     /// <param name="tool">The tool/gate index to pre-select (0-based).</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/select-tool/{tool:int}")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4067,7 +4109,7 @@ public partial class PrintersController(
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     [HttpPost("{id:guid}/mmu/recover")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), 200)]
     [ProducesResponseType(typeof(CommandResult), 400)]
     [ProducesResponseType(404)]
@@ -4086,7 +4128,7 @@ public partial class PrintersController(
     /// server-generated allowlisted macros can reach the backend.
     /// </summary>
     [HttpPost("{id:guid}/mmu/gate-action")]
-    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [Authorize(Policy = nameof(ApiKeyScope.QueueStart))]
     [ProducesResponseType(typeof(CommandResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(CommandResult), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<CommandResult>> MmuGateActionAsync(

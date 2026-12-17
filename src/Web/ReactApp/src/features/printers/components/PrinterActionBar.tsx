@@ -12,6 +12,7 @@ interface PrinterActionBarProps {
   isPaused: boolean;
   isShutdown: boolean;
   controlActionPending: boolean;
+  emergencyStopPending: boolean;
   canPauseOrResume: boolean;
   canCancel: boolean;
   canEmergencyStop: boolean;
@@ -23,6 +24,7 @@ export function PrinterActionBar({
   isPaused,
   isShutdown,
   controlActionPending,
+  emergencyStopPending,
   canPauseOrResume,
   canCancel,
   canEmergencyStop,
@@ -44,7 +46,7 @@ export function PrinterActionBar({
           {isPaused ? <PlayIcon className="h-4 w-4" /> : <PauseIcon className="h-4 w-4" />}
         </ControlPadButton>
         <ControlPadButton
-          disabled={controlActionPending || !canCancel}
+          disabled={!canCancel}
           onClick={() => onControlAction('cancel')}
           title="Cancel print"
           aria-label={layout === 'sidebar' ? 'Cancel print' : 'Cancel'}
@@ -54,7 +56,7 @@ export function PrinterActionBar({
         </ControlPadButton>
         <ControlPadButton
           variant={isShutdown ? 'secondary' : 'danger'}
-          disabled={controlActionPending || !canEmergencyStop}
+          disabled={!canEmergencyStop || (isShutdown ? controlActionPending : emergencyStopPending)}
           onClick={() => onControlAction(isShutdown ? 'firmware-restart' : 'stop')}
           title={isShutdown ? 'Firmware Restart' : 'Emergency Stop'}
           aria-label={isShutdown ? 'Firmware Restart' : 'Emergency Stop'}

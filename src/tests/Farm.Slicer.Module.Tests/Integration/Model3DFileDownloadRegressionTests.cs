@@ -1,14 +1,6 @@
-﻿using System;
-using System.IO;
-using System.Net;
-using System.Net.Http;
-using System.Threading.Tasks;
-using Farm.Slicer.Module.Data;
-using Farm.Slicer.Module.Domain;
-using FluentAssertions;
+﻿using System.Net;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Integration;
 

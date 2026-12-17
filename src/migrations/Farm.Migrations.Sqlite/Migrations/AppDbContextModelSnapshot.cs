@@ -15,7 +15,7 @@ namespace Farm.Migrations.Sqlite.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.14");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
             modelBuilder.Entity("Farm.Infrastructure.Data.AppSettingsEntity", b =>
                 {
@@ -397,6 +397,12 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<DateTime?>("CapturedAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("ConfirmedAfterPrintJobId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("ConfirmsPrinterBedClear")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("TEXT");
 
@@ -473,6 +479,9 @@ namespace Farm.Migrations.Sqlite.Migrations
 
                     b.HasIndex("State")
                         .HasDatabaseName("IX_BedClearEvaluations_State");
+
+                    b.HasIndex("PrinterId", "ConfirmsPrinterBedClear", "AcknowledgedAtUtc")
+                        .HasDatabaseName("IX_BedClearEvaluations_PrinterConfirmation");
 
                     b.HasIndex("PrinterId", "CameraId", "BedTypeId", "IsActiveReference", "GroundTruth")
                         .HasDatabaseName("IX_BedClearEvaluations_ReferenceScope");
@@ -5459,10 +5468,13 @@ namespace Farm.Migrations.Sqlite.Migrations
                         .IsUnique()
                         .HasDatabaseName("IX_PrintJobs_ExternalJobId_SourcePrinterId");
 
-                    b.HasIndex("IdempotencyScope", "IdempotencyKey")
+                    b.HasIndex(new[] { "IdempotencyScope", "IdempotencyKey" }, "IX_PrintJobs_Idempotency_Calibration")
                         .IsUnique()
-                        .HasDatabaseName("IX_PrintJobs_Idempotency_Calibration")
                         .HasFilter("IdempotencyScope IS NOT NULL AND IdempotencyKey IS NOT NULL AND JobKind = 1");
+
+                    b.HasIndex(new[] { "IdempotencyScope", "IdempotencyKey" }, "IX_PrintJobs_Idempotency_Request")
+                        .IsUnique()
+                        .HasFilter("IdempotencyScope IS NOT NULL AND IdempotencyKey IS NOT NULL AND JobKind = 0");
 
                     b.ToTable("PrintJobs", t =>
                         {
@@ -6039,9 +6051,6 @@ namespace Farm.Migrations.Sqlite.Migrations
 
                     b.Property<string>("CurrentMaterial")
                         .HasColumnType("TEXT");
-
-                    b.Property<int?>("CurrentSpoolId")
-                        .HasColumnType("INTEGER");
 
                     b.Property<DateTime?>("DateAcquired")
                         .HasColumnType("TEXT");
@@ -7307,6 +7316,9 @@ namespace Farm.Migrations.Sqlite.Migrations
             modelBuilder.Entity("Farm.Infrastructure.Domain.PrinterServiceState", b =>
                 {
                     b.Property<Guid>("PrinterId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CatalogUpdateKeptValuesJson")
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime>("LastCapabilityUpdate")
@@ -8581,6 +8593,20 @@ namespace Farm.Migrations.Sqlite.Migrations
                         .IsUnique();
 
                     b.ToTable("UserBalances");
+                });
+
+            modelBuilder.Entity("Farm.Infrastructure.Domain.UserPageTourView", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TourId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("UserId", "TourId");
+
+                    b.ToTable("UserPageTourViews");
                 });
 
             modelBuilder.Entity("Farm.Infrastructure.Domain.UserPasskeyCredential", b =>
@@ -10441,6 +10467,17 @@ namespace Farm.Migrations.Sqlite.Migrations
                 });
 
             modelBuilder.Entity("Farm.Infrastructure.Domain.UserBalance", b =>
+                {
+                    b.HasOne("Farm.Infrastructure.Domain.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Farm.Infrastructure.Domain.UserPageTourView", b =>
                 {
                     b.HasOne("Farm.Infrastructure.Domain.User", "User")
                         .WithMany()

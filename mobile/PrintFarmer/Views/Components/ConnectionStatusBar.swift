@@ -117,6 +117,7 @@ struct ConnectionStatusBar: View {
     private let explicitStatus: ConnectionStatus?
     private let lastConfirmedAt: Date?
     private let hasCache: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showingDetail = false
 
     /// Reactive global bar driven by the live connection monitor.
@@ -150,22 +151,36 @@ struct ConnectionStatusBar: View {
             showingDetail = true
         } label: {
             VStack(spacing: 1) {
-                HStack(spacing: 6) {
-                    Image(systemName: p.iconName)
-                        .font(.caption2)
-                    Text(p.label)
-                        .font(.caption2.weight(.semibold))
-                        .tracking(0.3)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 4) {
+                        Image(systemName: p.iconName)
+                            .font(.body)
+                        Text(p.label)
+                            .font(.body.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: p.iconName)
+                            .font(.body)
+                        Text(p.label)
+                            .font(.body.weight(.semibold))
+                            .tracking(0.3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if let ts = p.timestampText {
                     Text(ts)
-                        .font(.caption2)
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("connection-last-updated")
                 }
             }
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 3)
+            .padding(.vertical, 6)
             .background(p.barBackground)
         }
         .buttonStyle(.plain)

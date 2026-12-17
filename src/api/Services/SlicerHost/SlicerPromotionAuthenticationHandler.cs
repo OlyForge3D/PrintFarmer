@@ -1,6 +1,4 @@
-﻿using Farm.Infrastructure;
-
-namespace Farm.Web.Api.Services.SlicerHost;
+﻿namespace Farm.Web.Api.Services.SlicerHost;
 
 /// <summary>Attaches only the dedicated promotion credential to slicer-host content requests.</summary>
 public sealed class SlicerPromotionAuthenticationHandler(IConfiguration configuration) : DelegatingHandler

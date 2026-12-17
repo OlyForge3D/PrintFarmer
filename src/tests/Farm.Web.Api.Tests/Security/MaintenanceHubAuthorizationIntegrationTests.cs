@@ -1,13 +1,8 @@
-﻿using System.Net.Http;
-using System.Net.Http.Json;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Maintenance;
-using FluentAssertions;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.SignalR.Client;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Farm.Web.Api.Tests.Security;
@@ -93,7 +88,7 @@ public sealed class MaintenanceHubAuthorizationIntegrationTests : IAsyncLifetime
         // "maintenancecompleted" broadcast (a controller-driven path, not the alert-engine path
         // covered above) previously targeted the farm-only group. This exercises the real HTTP
         // controller endpoint end-to-end, not just the engine/notifier services directly.
-        (Guid printerId, Guid alertId, Guid includedUserId, Guid excludedUserId) = await SeedAsync();
+        (Guid printerId, _, Guid includedUserId, Guid excludedUserId) = await SeedAsync();
 
         await using HubConnection excludedConnection = CreateConnection(excludedUserId, roles: "operator");
         await using HubConnection includedConnection = CreateConnection(includedUserId, roles: "operator");

@@ -1,7 +1,5 @@
 ﻿using System.Text;
 using Farm.Modules.Calibration.Services.Calibration;
-using Farm.Modules.Calibration.Tests.Services;
-using FluentAssertions;
 using Microsoft.Extensions.Options;
 
 namespace Farm.Modules.Calibration.Tests.Services.Calibration;

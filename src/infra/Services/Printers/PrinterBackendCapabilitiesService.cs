@@ -1,12 +1,9 @@
 ﻿using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
-using Farm.Infrastructure.Services.Printers;
-using Farm.Infrastructure.Telemetry;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace Farm.Infrastructure.Services.Printers;
@@ -56,11 +53,7 @@ public class PrinterBackendCapabilitiesService(
             return Enumerable.Empty<PrinterBackendCapabilitiesDto>();
         }
 
-        List<Printer> printers = await _repo.GetAllAsync(ct);
-        Printer[] selected = printers
-            .Where(p => printerIds.Contains(p.Id))
-            .ToArray();
-
+        List<Printer> selected = await _repo.GetByIdsAsync(printerIds, ct);
         return await Task.WhenAll(selected.Select(printer => CreateCapabilitiesDtoAsync(printer, ct)));
     }
 

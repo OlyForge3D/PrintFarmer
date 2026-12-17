@@ -74,7 +74,7 @@ function normalizeStatusMessage(value: string | undefined | null): string {
   return value?.trim().replace(/[\s_-]+/g, ' ').toLowerCase() ?? '';
 }
 
-function isPrinterOccupyingState(value: string | undefined | null): boolean {
+export function isPrinterOccupyingState(value: string | undefined | null): boolean {
   const normalized = normalizeStatusText(value);
   return normalized === 'starting' || normalized === 'printing' || normalized === 'paused';
 }

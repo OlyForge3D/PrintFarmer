@@ -1,5 +1,4 @@
 ﻿using Farm.Infrastructure.Domain;
-using Farm.Infrastructure.Dtos;
 
 namespace Farm.Infrastructure.Dtos.PrintQueue;
 
@@ -18,6 +17,9 @@ public class QueuedPrintJobWithFileMetaDto
 
     /// <summary>Base-64 dispatch-state revision displayed with the assigned printer.</summary>
     public string? DispatchStateRowVersion { get; set; }
+
+    /// <summary>A saved bed-clear command is waiting for this job, not a confirmed start.</summary>
+    public bool HasPendingBedClear { get; set; }
 
     public DateTime? EstimatedStartTime { get; set; }
 
@@ -496,8 +498,13 @@ public class QueueBulkOperationResultDto
 
     public List<QueueOperationFailureDto> Failures { get; set; } = new();
 
+    public List<QueueOperationWarningDto>? Warnings { get; set; }
+
     public DateTime CompletedAtUtc { get; set; }
 }
+
+/// <summary>Advisory on an accepted bulk operation, not a failed item.</summary>
+public sealed record QueueOperationWarningDto(string ItemId, string WarningCode, string Message);
 
 /// <summary>
 /// Details of a single operation failure
@@ -618,11 +625,22 @@ public class QueueHistoryStatsDto
 }
 
 /// <summary>
+/// Opaque preconditions for one History selection. Neither value authorizes access
+/// or supplies the checksum used to verify the stored file.
+/// </summary>
+public sealed record HistoryRerunIdentity(string FileVersion, string PrinterVersion);
+
+/// <summary>
 /// Single entry in print queue history
 /// </summary>
 public class QueueHistoryEntryDto
 {
     public string Id { get; set; } = string.Empty;
+
+    /// <summary>
+    /// File and printer reviewed for a rerun. Null for non-terminal jobs.
+    /// </summary>
+    public HistoryRerunIdentity? RerunIdentity { get; set; }
 
     public string JobName { get; set; } = string.Empty;
 

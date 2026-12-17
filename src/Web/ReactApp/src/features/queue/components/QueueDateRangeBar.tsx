@@ -55,6 +55,9 @@ export interface QueueDateRangeBarProps {
   dateFrom: Date | null;
   dateTo: Date | null;
   onChange: (range: DateRange) => void;
+  inline?: boolean;
+  showRange?: boolean;
+  requireBounds?: boolean;
 }
 
 /**
@@ -62,14 +65,38 @@ export interface QueueDateRangeBarProps {
  * Provides quick presets (24h / 7d / 30d / 90d / All) and
  * an expandable custom From / To date picker.
  */
-export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueDateRangeBarProps) {
+export default function QueueDateRangeBar({ dateFrom, dateTo, onChange, inline = false, showRange = false, requireBounds = false }: QueueDateRangeBarProps) {
   const [expanded, setExpanded] = useState(false);
+  const [presetEndMs, setPresetEndMs] = useState(() => Date.now());
+  const rangeKey = `${dateFrom?.toISOString() ?? ""}:${dateTo?.toISOString() ?? ""}`;
+  const [draft, setDraft] = useState<{ key: string; range: DateRange; error: string | null } | null>(null);
+  const currentDraft = draft?.key === rangeKey ? draft : null;
+  const editRange = currentDraft?.range ?? { from: dateFrom, to: dateTo };
+  const rangeError = currentDraft?.error;
 
-  const activePreset = detectActivePreset(dateFrom, dateTo);
+  const activePreset = requireBounds && dateTo && Math.abs(presetEndMs - dateTo.getTime()) > 60_000
+    ? null
+    : detectActivePreset(dateFrom, dateTo);
+
+  const updateRange = useCallback((range: DateRange) => {
+    if (requireBounds) {
+      const error = !range.from || !range.to
+        ? "Both dates are required. The timeline keeps the last valid range."
+        : range.from > range.to
+          ? "From must be on or before To. The timeline keeps the last valid range."
+          : null;
+      setDraft({ key: rangeKey, range, error });
+      if (error) return;
+    }
+    onChange(range);
+  }, [onChange, rangeKey, requireBounds]);
 
   const handlePreset = useCallback(
     (hours: number | null) => {
-      onChange(buildRange(hours));
+      setDraft(null);
+      const range = buildRange(hours);
+      if (range.to) setPresetEndMs(range.to.getTime());
+      onChange(range);
       setExpanded(false);
     },
     [onChange]
@@ -78,17 +105,17 @@ export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueD
   const handleFromChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const val = e.target.value;
-      onChange({ from: val ? new Date(val + "T00:00:00") : null, to: dateTo });
+      updateRange({ from: val ? new Date(val + "T00:00:00") : null, to: editRange.to });
     },
-    [dateTo, onChange]
+    [editRange.to, updateRange]
   );
 
   const handleToChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const val = e.target.value;
-      onChange({ from: dateFrom, to: val ? new Date(val + "T23:59:59") : null });
+      updateRange({ from: editRange.from, to: val ? new Date(val + "T23:59:59") : null });
     },
-    [dateFrom, onChange]
+    [editRange.from, updateRange]
   );
 
   const rangeSummary =
@@ -96,10 +123,8 @@ export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueD
       ? `${formatDisplay(dateFrom)} – ${formatDisplay(dateTo)}`
       : "All time";
 
-  return (
-    <div className="bg-pf-bg-1 border border-pf-border rounded-lg mb-4">
-      {/* Always-visible row */}
-      <Toolbar aria-label="Queue date controls" className="px-3 py-2">
+  const controls = (
+    <>
         {/* Calendar icon + label */}
         <span className="inline-flex items-center gap-1 text-xs font-medium text-pf-text-secondary shrink-0 select-none">
           <ControlIcon path={mdiCalendar} /> Date range
@@ -107,7 +132,7 @@ export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueD
 
         {/* Preset buttons */}
         <div className="pf-toolbar__group" role="group" aria-label="Date range presets">
-          {PRESETS.map((preset) => (
+          {PRESETS.filter(preset => !requireBounds || preset.hours !== null).map((preset) => (
             <Button
               key={preset.label}
               onClick={() => handlePreset(preset.hours)}
@@ -141,19 +166,21 @@ export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueD
               : "text-pf-text-secondary"
           } hover:text-pf-text-primary hover:bg-pf-bg-2`}
         >
-          <span>{activePreset === null ? rangeSummary : "Custom…"}</span>
+          <span>{showRange || activePreset === null ? rangeSummary : "Custom…"}</span>
         </Button>
-      </Toolbar>
 
       {/* Expandable custom date inputs */}
       {expanded && (
-        <div className="px-3 pb-3 pt-0 border-t border-pf-border">
+        <div className="basis-full px-3 pb-3 pt-0 border-t border-pf-border">
           <div className="pf-inline-form pt-3">
             <ToolbarField label="From" htmlFor="queue-date-from">
               <Input id="queue-date-from"
                 type="date"
-                value={toInputValue(dateFrom)}
+                value={toInputValue(editRange.from)}
                 onChange={handleFromChange}
+                required={requireBounds}
+                aria-invalid={Boolean(rangeError)}
+                aria-describedby={rangeError ? "queue-date-error" : undefined}
                 data-role="field"
                 className="pf-control w-full px-2 py-0 text-sm border border-pf-border bg-pf-bg-0 text-pf-text-primary focus:outline-none focus:ring-1 focus:ring-pf-accent"
               />
@@ -161,16 +188,25 @@ export default function QueueDateRangeBar({ dateFrom, dateTo, onChange }: QueueD
             <ToolbarField label="To" htmlFor="queue-date-to">
               <Input id="queue-date-to"
                 type="date"
-                value={toInputValue(dateTo)}
+                value={toInputValue(editRange.to)}
                 onChange={handleToChange}
+                required={requireBounds}
+                aria-invalid={Boolean(rangeError)}
+                aria-describedby={rangeError ? "queue-date-error" : undefined}
                 data-role="field"
                 className="pf-control w-full px-2 py-0 text-sm border border-pf-border bg-pf-bg-0 text-pf-text-primary focus:outline-none focus:ring-1 focus:ring-pf-accent"
               />
             </ToolbarField>
           </div>
+          {rangeError && <p id="queue-date-error" role="alert" className="text-sm text-pf-error mt-2">{rangeError}</p>}
         </div>
       )}
-    </div>
+    </>
+  );
+  return inline ? controls : (
+    <Toolbar aria-label="Queue date controls" className="mb-0! px-3 py-2 border-b border-pf-border">
+      {controls}
+    </Toolbar>
   );
 }
 

@@ -1,5 +1,51 @@
 ## XCUI timeout diagnosis (#2573)
 
+### First-server introduction at largest text (#4099)
+
+In [iPad run 49514993709](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49514993709/job/152439400382),
+the introduction was visible and already in the accessibility tree. The
+[app and runner logs](https://github.com/OlyForge3D/PrintFarmer/issues/4099#issuecomment-7746523875)
+show that XCTest's lazy `firstMatch` walk was still evaluating the title
+when the 20-second main-run-loop watchdog aborted the test app. The 10-second
+wait had expired without an answer, not with evidence of a missing label.
+
+`testFirstServerAtLargestText` uses `.element` for the single form and both
+unique text predicates. It checks that the introduction is hittable between
+the form's top and Save, then exercises Reachability and URL entry. The
+separate `34-first-server` audit runs at Large, not maximum text size.
+
+The [iPhone control](https://github.com/OlyForge3D/PrintFarmer/issues/4099#issuecomment-7750266504)
+failed **after** finding the label. From identical frames, an 85.2 pt drag
+with no hold scrolled the introduction anywhere from 281 to 344 pt, sometimes
+past the top of the form. A slow drag with a brief hold before release limits
+momentum. The test stops dragging once the label clears Save and still checks
+both edges and hittability.
+
+### Scan shard invocation capacity (#3730)
+
+Run `49326573887` exhausted the unchanged 1440-second invocation budget on
+both scan shards while tests were still progressing: iPhone completed 23
+tests and iPad completed 19 before interruption. The iPad timing receipt
+records 1175 seconds of completed tests plus 265 seconds of other invocation
+time. These are aggregate-budget failures, not evidence that the interrupted
+test hung.
+
+The seven Add Spool/NFC lifecycle cases now live in
+`ScanSpoolLifecycleUITests` and run in a separate invocation before the
+remaining 17 `ScanStationUITests` cases, on each existing shard-2 runner.
+Both steps retain the original 25-minute step limit, 1440-second invocation
+budget, XCTest watchdogs, finalization limit and failed-test retry policy.
+The second step still executes if the lifecycle step fails; each invocation
+retains its own result, log, events, timing and retry artifacts. Matrix and
+shell-contract tests guard selection of both classes without duplication.
+
+The same run's iPad shard-4 preview-retry failure is separate. Its first and
+retry attempts never left Farm after tapping a partially visible printer
+card at the largest text size. The test now uses the existing dock-aware
+Farm-card helper and asserts the exact printer destination before checking
+preview recovery. The retry behavior and minimum 44pt controls remain
+required; geometry comparisons allow only 1e-9pt floating-point noise.
+
 ### Farm card disappearance invalidation (#3620)
 
 The unsearched control-idle Farm scroll in run `40986691357` aborted app
@@ -43,6 +89,147 @@ records its count, stopping immediately when the same card is reachable, within
 the original 16-swipe bound. A visible initial card can no longer bypass the
 scroll gesture.
 
+### First Filament render pipeline compile (#4105)
+
+`FilamentCoverageUITests.testMultiToolheadFilamentPageOmitsCoverageDetailsAndKeepsStableActionIDs`
+failed its first attempt at `FilamentCoverageUITests.swift:143` on two shard-3
+jobs. Both used Xcode 26.6 (17F113), iOS 26.5 (23F77) and hosted macOS 26.7.3
+(`VirtualMac2,1`). Times are offsets from the test start in `XCUIShard.log` and
+the app console:
+
+| Job | App process | Filament tap | App idle wait | Watchdog abort | Same-simulator retry |
+| --- | --- | --- | --- | --- | --- |
+| Run `49476948453`, iPhone job `152378288218`, head `2caa6a36` | PID `33056`; stalled thread 0 (`90113`); watchdog thread 1 (`90312`) | 19.28s; event synthesized 19.52s | 20.00s to 40.42s (20.42s) | 40.33s (08:54:47.341412Z) | Passed, 33.668s, 0.77s post-tap idle |
+| Run `49625175780`, iPad job `152885475055`, head `cbcb84d0` | PID `36333`; stalled thread 0 (`98952`); watchdog thread 11 (`99050`) | 24.40s; event synthesized 25.14s | 25.57s to 45.44s (19.87s) | 45.41s (21:54:32.113602Z) | Passed, 37.661s, 1.06s post-tap idle |
+
+Each idle wait ended when XCTest logged `Unable to monitor event loop` or
+`Unable to monitor animations` after the abort. The watchdog
+(`UITestBootstrap.swift:3187-3213`) samples a main-run-loop heartbeat once per
+second and aborts after contiguous samples totalling 20 seconds
+(`UITestMainThreadHeartbeat.stallLimit`) in which the heartbeat has not advanced.
+These intervals reflect that threshold; they are not a measured compile. Thread
+0 logged `fopen failed for data file: errno = 2` at 20.89s and 26.06s and was
+waiting for the Metal compiler when each crash report was captured. Neither
+process logged a build completion, so the compile time in the failed processes
+is unknown. The assertion failed only after the abort; no missing panel was
+observed.
+
+**Signature.** Both crash reports show the same thread pair:
+
+- Thread 0, queue `com.apple.RenderBox.Encoder`, is inside
+  `CA::Transaction::commit` → `-[RBLayer display]` →
+  `RB::RenderFrame::flush_pass` → `RB::Device::render_pipeline_state` →
+  `-[_MTLLibrary newFunctionWithDescriptor:destinationArchive:error:]` →
+  `MTLCompilerScheduler::buildRequest`, waiting in `_dispatch_sync_f_slow`.
+- The `com.apple.MTLCompilerConnectionQueue` thread is in
+  `MTLXPCCompilerConnection::checkConnectionAlive` →
+  `xpc_connection_send_message_with_reply_sync`, waiting for the Metal compiler
+  service to reply.
+
+`MTLSimDriver` is loaded, so the compile takes the Simulator's Metal path. The
+only PrintFarmer frames on thread 0 are the app entry point; the only other
+PrintFarmer frames belong to the watchdog thread that triggered the abort.
+
+**Pipeline.** A failed process aborts before RenderBox logs a completed build,
+so its pipeline is inferred, not logged. The next process on each simulator
+opened another printer's Filament page and logged
+`building pipeline primitive_color-fia6ca8feba4 took 12.306491 seconds`
+(iPhone PID `36005`) and `2.738559 seconds` (iPad PID `38130`).
+
+The retained shard-3 and shard-4 artifacts of nine normal CI runs on
+2026-12-15 contain 36 jobs that opened a Filament page. No job logged this build
+more than once. Each logged build followed the job's first completed Filament
+render, whichever printer it showed: coverage-scenario Voron, Bambu or duplicate
+printer, the default Prusa MK4 #1 at the largest text size, or a QR/picker flow.
+In the two failed jobs the first render attempt aborted, so this was the second
+render. The 155 later Filament renders had 0.46–3.06s of post-tap idle.
+
+| Jobs | First-render build |
+| --- | --- |
+| 33 completed | Median 1.17s, range 0.54–15.49s |
+| 2 aborted | No completion logged; aborted by the 20s watchdog (the two failures) |
+| 1 | No build logged |
+
+The 15.49s build (run `49583576541`, iPhone shard 3) passed with a 17.19s
+post-tap idle. The only other pipeline logged as slow,
+`path_exterior-jba6la8feba4`, is first built in Farm list or search tests and
+took 0.62–3.40s in 30 jobs. `fopen failed for data file: errno = 2` appears
+before these cold builds. The log does not name the file, so the line is only a
+correlate, consistent with a missing on-disk cache, and not a cause.
+
+**Classification.** Within this sample, the evidence shows:
+
+- When each abort was captured, thread 0 was in a RenderBox pipeline compile
+  inside the main-thread Core Animation commit, through the Simulator Metal
+  driver. That stack had no PrintFarmer frame, fixture load or XCTest query.
+- In the 36 sampled jobs, the logged build followed the first completed Filament
+  render for every printer and scenario observed. The sample does not exclude a
+  view or fixture influence on which pipeline the page needs or how long it
+  takes to compile.
+- 33 of the 36 jobs logged the build at their first completed Filament
+  render, and the two failures aborted at that point. So CI simulators usually
+  start without it cached. One job logged no build, and the evidence does not
+  show why. The hosted compiler service's latency has a long tail.
+
+No user-facing regression is established, and none is ruled out. All retained
+evidence is from Simulator on hosted virtual Macs. Apple documents that
+Simulator translates Metal calls to the host Mac's GPU and does not reproduce
+device performance, so these times say nothing about device hardware, and no
+device evidence exists. The evidence does not identify which SwiftUI element
+needs this RenderBox state, so no product rendering change is justified.
+
+The product, test, watchdog, timeout, retry policy and baselines are
+unchanged. A longer wait at line 143 cannot help because the app has already
+aborted. Warming the pipeline before the test would hide the first render that
+the test exercises. First attempts can still fail this way, so report them
+separately from retries.
+
+**Hosted attribution options.** These were checked against Apple's
+documentation and the existing artifacts; none was run:
+
+- GPU performance tools such as Metal System Trace: Apple's
+  [Simulator Metal guide](https://developer.apple.com/documentation/metal/developing-metal-apps-that-run-in-simulator)
+  states that Xcode cannot measure performance when running in Simulator, so
+  they are not a supported route on the hosted Simulator profile.
+- Stack sampling (crash reports, `sample` or an Instruments Time Profiler
+  recording) shows where thread 0 waits but not which pipeline it requests. The
+  two crash reports already provide that.
+- RenderBox's console line names a pipeline only when its build completes. A
+  diagnostic probe that lets a stalled compile finish, on a branch that never
+  merges (for example with a longer watchdog limit), could log the stalled
+  pipeline in the same process. It needs a reproduction, which occurred in 2 of
+  36 sampled jobs, and coordinator approval.
+- An element-by-element bisect of the Filament page on a non-merging diagnostic
+  branch can use the same console line to attribute a pipeline to a view on the
+  hosted profile. No logged build in the sample was under 0.54s, so a fast build
+  may leave no line.
+
+**Proof required before changing code:**
+
+- Stalled pipeline identity: a reproduction on the approved hosted profile
+  names the pipeline being compiled while thread 0 waits in
+  `MTLCompilerScheduler::buildRequest`. Until then,
+  `primitive_color-fia6ca8feba4` remains an inference.
+- Element attribution: only after that, attribute the verified pipeline to a
+  specific view, for example with the bisect above.
+- User impact: first-launch Filament render timing on device hardware after a
+  fresh install. The approved CI profile has no device, so this needs separately
+  approved hardware.
+- Upstream remedy: none was found. No public API was found that lets an app
+  precompile or asynchronously create the pipelines SwiftUI's renderer builds.
+  Metal binary archives attach to pipeline descriptors the app creates, and
+  RenderBox creates its own. Any future Apple-supported remedy must be
+  validated by an A/B run on the approved host.
+
+**Recognizing the signature.** Look for thread 0 on `com.apple.RenderBox.Encoder`
+in `RB::Device::render_pipeline_state` → `MTLCompilerScheduler::buildRequest`,
+`MTLCompilerConnectionQueue` in `checkConnectionAlive`, and an app console
+`fopen failed for data file` line with no `building pipeline … took` line before
+the watchdog. This differs from #3035 (AttributeGraph layout starvation), the
+nested first-match query stall below, and #4102. The #4102 crash report (PID
+`40525`, same iPhone job) shows `XCTAutomationSupport` frames on the main
+thread instead.
+
 ### Filament detail query stall (iPhone shard 3)
 
 Run `39143583699`, job `117727392869`, failed at
@@ -68,6 +255,55 @@ existing three detail-navigation cases remain the regression tests on both
 iPhone and iPad; no watchdog, timeout, skip, or retry policy changes.
 Simulator confirmation requires the approved Xcode/macOS host; Linux syntax
 validation alone cannot establish that the stall is resolved.
+
+### Farm search first-match stall (#4102)
+
+Two iPhone shard-3 first attempts of `PrinterListUITests.testSearchFieldExists`
+lost the app to the 20-second main-run-loop watchdog. Both used test blob
+`fe5a0af969378b098d1f6e6c41faec4056e4647b` and unchanged search source. Each
+passed the runner's single failed-test retry:
+
+| Run (artifact) | Failure | First attempt | Retry |
+| --- | --- | --- | --- |
+| `49476948453` (`16861196771`) | line 111, existence wait | 82.320s | 29.199s |
+| `49625175780` (`16929564442`) | line 116, `typeText` lookup | 71.373s | 81.216s |
+
+The app logs show XCTest's in-app automation evaluating
+`Descendants matching type SearchField (First Match)` in one
+`XCTPerformOnMainRunLoop` block. It fetched element types and children one
+element at a time, logging each step on the main thread. The search bar's
+`UISearchBarTextField` is last in that traversal. A successful revealed lookup
+computed 77 element types, ending with the field. Once the keyboard was up, the
+walk also crossed the keyboard windows. The collapsed check has no match, so it
+walks the whole tree; PID 40525 took 5.87s for it.
+
+While search and the keyboard were presenting, single fetches or log writes took
+0.3-9.5s. PID 42944 entered the block at 21:12:25.398848, crossed the keyboard
+windows, computed 46 element types and was aborted at 21:12:47.118442. PID 40525
+entered at 08:58:03.226604 and was aborted at 08:58:26.687335 after only three
+element types. Its App children, Window type and Window children fetches took
+4.2s, 5.8s and 9.5s, so per-call latency, not walk length, dominated that abort.
+
+Bulk hierarchy captures in those processes took 0.01-0.79s. Each spends one
+main-thread block on the capture and a few log writes; matching and per-element
+logging run off the main thread. In the passing retries, keyboard-up First Match
+lookups took 2.73s and 3.61s; bulk captures after the keyboard appeared took
+0.06-0.60s.
+
+The test now checks that no search field exists while collapsed, waits the same
+5s for `app.searchFields.element`, and asserts exactly one field before the real
+tap, `typeText("Prusa")` and stable-card check. `.element` resolution fails on
+duplicates instead of choosing one. Watchdog, timeouts, retries, selection and
+product UI are unchanged.
+
+Limits: the change removes the per-element walk in which PID 42944's abort
+accumulated, but only reduces PID 40525's exposure. No bulk capture was
+observed during the slowest fetches. Accessibility or log-write latency like
+PID 40525's can still slow the main-thread capture. The flake is intermittent;
+passing hosted runs cannot prove it is gone, and the corrected test still needs
+confirmation on the approved hosted toolchain. The shared `searchFarm` helper
+and `FarmScrollControlUITests` keep `searchFields.firstMatch`; these artifacts
+attribute no failure to them.
 
 ### Harvest queue failures (#3265)
 
@@ -337,6 +573,54 @@ only when its title is allowlisted, so app action sheets and suites without an
 allowlist resolve as before. Not-ready diagnostics list any alert or sheet
 titles in the snapshot, and each dismissal prints a
 `note: dismissed live navigation interruption` line.
+
+### Compact lookup before sidebar observation (#4129)
+
+On 2026-12-16 UTC two iPad first attempts spent the entire eight-second
+destination budget checking a compact button before observing the shell.
+Both used Xcode 26.6 (17F113), iOS 26.5 (23F77) and test source blob
+`56531bd2ca2648b0d61bb73ec17deff7b74e0b61`.
+
+- [Cold offline, shard 4](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49653965747/job/153120152753):
+  `testReadOnlyShellMountsNoMutationAffordances` failed before the Farm tap.
+  PID 30065 spent 10.8334s on `tab.farm` (06:46:32.489–06:46:43.323);
+  the hierarchy included selected `sidebar.farm`.
+  [First attempt: failed in 63.760s; focused retry: passed in 25.623s](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49653965747/artifacts/16971299801).
+- [Operator, shard 1](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49708816087/job/153188457621):
+  `testScanAndAccountAreAvailableOnEveryRoot` failed before the Queue tap.
+  PID 40373 (runner 38854) spent 8.21262s on `tab.queue`
+  (07:37:53.793–07:38:02.006); app logs showed `sidebar.queue`.
+  [First attempt: failed in 26.008s; focused retry: passed in 31.956s](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49708816087/artifacts/16973024573).
+
+`last operation=none` and `last snapshot: not observed` reflect the
+untracked `.exists` preflight, not evidence of a missing sidebar. The
+locator now uses the same bounded observation as readiness, including
+Login's interruption policy, loading checks and positive reveal evidence.
+It resolves stable IDs or compatible compact titles locally before building
+the live query. No device assumption or second hit test is needed. This
+removes the wrong-surface probe; it does not explain the remote latency or
+guarantee a fast snapshot. A late snapshot is diagnostic only.
+
+On the first correction head (`d53087339a4204630fda5350f6695e0005f2ad3c`),
+the [iPhone catalog first attempt](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49749168107/job/153256130236)
+regressed `testShellDestinationsAtLargestText`. After the real Queue and
+Filament taps, about 32 snapshots from t33.30 to t43.19 reported only
+`roots=["tab.queue", "tab.filament"]` until the 10.0267s deadline
+([artifact](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49749168107/artifacts/16982350298)).
+At accessibility sizes the custom `navigation.tabBar` scrolls horizontally
+and centers the selected tab, so Farm sat beside the visible row. The
+snapshot correctly withheld it. The old helper's raw `.exists` found it,
+and XCTest then scrolled it into view during the tap
+([control job; this method passed in 26.174s](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49719764836/job/153160695064)).
+The artifact has no hierarchy dump; this cause rests on the product layout,
+the final roots and that control.
+
+The lookup now scrolls only that custom bar's row, at most twice, toward an
+enabled stable-ID tab that lies wholly beside it. A fresh in-budget snapshot
+must then show the tab before the caller taps it. Hidden tabs never
+authorize navigation, and disabled, title-only, off-row, loading and system
+tab bar nodes never scroll. Compact diagnostics list `hidden=` nodes with
+their frames.
 
 ### Login and cold-offline readiness (#2829)
 

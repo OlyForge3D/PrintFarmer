@@ -1,10 +1,8 @@
-﻿using Farm.Infrastructure;
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.Projects;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.PrinterGroups;
-using Farm.Infrastructure.Services.Projects;
 using Farm.Infrastructure.Services.Queue;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;

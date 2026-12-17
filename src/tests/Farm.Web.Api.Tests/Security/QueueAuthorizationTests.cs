@@ -1,8 +1,6 @@
 ﻿using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Farm.Infrastructure.Security;
-using FluentAssertions;
 
 namespace Farm.Web.Api.Tests.Security;
 
@@ -24,11 +22,16 @@ public sealed class QueueAuthorizationTests : IAsyncLifetime, IDisposable
         { HttpMethod.Post, $"/api/job-queue/{Guid.NewGuid()}/cancel", PrintFarmerPermissions.Queue.Cancel },
         { HttpMethod.Post, "/api/job-queue/sync-orphaned", PrintFarmerPermissions.Queue.Reconcile },
         { HttpMethod.Post, $"/api/auto-dispatch/{Guid.NewGuid()}/ready", PrintFarmerPermissions.Queue.AcknowledgeBedClear },
+        { HttpMethod.Get, $"/api/auto-dispatch/{Guid.NewGuid()}/bed-clear", PrintFarmerPermissions.Queue.Read },
+        { HttpMethod.Post, $"/api/auto-dispatch/{Guid.NewGuid()}/bed-clear", PrintFarmerPermissions.Queue.AcknowledgeBedClear },
         { HttpMethod.Get, "/api/dispatch-settings", PrintFarmerPermissions.DispatchSettings.Manage },
     };
 
     public static TheoryData<HttpMethod, string> AnonymousRouteCases => new()
     {
+        { HttpMethod.Post, $"/api/printers/{Guid.NewGuid()}/cancel" },
+        { HttpMethod.Post, $"/api/job-queue/{Guid.NewGuid()}/cancel" },
+        { HttpMethod.Post, $"/api/job-queue-analytics/jobs/{Guid.NewGuid()}/pause" },
         { HttpMethod.Get, "/api/job-queue" },
         { HttpMethod.Get, $"/api/job-queue/{Guid.NewGuid()}" },
         { HttpMethod.Post, "/api/job-queue/sync-orphaned" },
@@ -98,6 +101,23 @@ public sealed class QueueAuthorizationTests : IAsyncLifetime, IDisposable
 
         _ = response.StatusCode.Should().NotBe(HttpStatusCode.Unauthorized);
         _ = response.StatusCode.Should().NotBe(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task MarkPrinterBedClear_WithoutQueueStart_ReturnsPermissionDenied()
+    {
+        using HttpClient client = CreateOperatorClient(PrintFarmerPermissions.Queue.AcknowledgeBedClear);
+        using HttpRequestMessage request = CreateRequest(
+            HttpMethod.Post,
+            $"/api/auto-dispatch/{Guid.NewGuid()}/bed-clear");
+
+        HttpResponseMessage response = await client.SendAsync(request);
+        string body = await response.Content.ReadAsStringAsync();
+
+        _ = response.StatusCode.Should().Be(HttpStatusCode.Forbidden, body);
+        using JsonDocument document = JsonDocument.Parse(body);
+        _ = document.RootElement.GetProperty("code").GetString()
+            .Should().Be("permission_denied");
     }
 
     [Fact]

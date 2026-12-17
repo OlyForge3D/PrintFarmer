@@ -7,7 +7,6 @@ using Farm.Infrastructure.Services.Queue;
 using Farm.Modules.Devices.Authentication;
 using Farm.Web.Api.Authorization;
 using Farm.Web.Api.Controllers;
-using FluentAssertions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 

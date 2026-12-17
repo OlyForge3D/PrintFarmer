@@ -62,9 +62,6 @@ if [[ -f "$VERSIONS_FILE" ]]; then
     export SDK_TAG ASPNET_TAG NODE_TAG NGINX_TAG UBUNTU_TAG ORCASLICER_VERSION ORCASLICER_SHA256 BUILD_VERBOSITY
 fi
 
-# Runtime display version is independent of the exact compiler SDK.
-DOTNET_MAJOR_VERSION="${ASPNET_TAG%%-*}"
-
 # Default flags
 DRY_RUN=false
 NON_INTERACTIVE=false
@@ -214,31 +211,46 @@ fi
 #
 # Note: SDK_TAG and ASPNET_TAG are sourced from container-versions.conf
 # Update that file to change .NET versions for future migrations
-declare -a DOCKER_IMAGES_CONFIG=(
-    "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}|Dockerfile.base-sdk|mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
-    "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG:-10.0-noble}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG:-10.0-noble}-upgraded"
-    "ubuntu:${UBUNTU_TAG:-24.04}|Dockerfile.base-ubuntu|ubuntu:${UBUNTU_TAG:-24.04}-upgraded"
-    "node:${NODE_TAG:-24-alpine}|Dockerfile.base-node|node:${NODE_TAG:-24-alpine}-upgraded"
-    "postgres:16-alpine|Dockerfile.base-postgres|postgres:16-alpine-upgraded"
-    "nginx:${NGINX_TAG:-alpine}|Dockerfile.base-nginx|nginx:${NGINX_TAG:-alpine}-upgraded"
-)
+
+# A generated .env records resolved tags such as NODE_TAG=22-alpine-upgraded,
+# which can come back as input. Name the upstream base without the suffix.
+upgraded_source_tag() {
+    local tag="$1"
+    while [[ "$tag" == *-upgraded ]]; do
+        tag=${tag%-upgraded}
+    done
+    printf '%s' "$tag"
+}
 
 # BuildKit Dockerfile frontend parser (required for # syntax=docker/dockerfile:1)
 # This image doesn't need upgrading
 DOCKER_BUILDKIT_IMAGE="docker/dockerfile:1"
+
+# These are Compose runtime references, independent of upgraded build tags.
+POSTGRES_RUNTIME_IMAGE=postgres:16-alpine
+NGINX_RUNTIME_IMAGE=nginx:alpine
 
 # Locally-built images for offline deployment (built during --prepare-offline, not pulled from registry)
 DOCKER_LOCAL_IMAGES=(
     "orcaslicer-binaries:${ORCASLICER_VERSION}"
 )
 
-# Derived arrays from DOCKER_IMAGES_CONFIG (for backward compatibility with existing code)
-# These are automatically populated from DOCKER_IMAGES_CONFIG
+DOCKER_IMAGES_CONFIG=()
 DOCKER_BASE_IMAGES=()
 DOCKER_UPGRADED_IMAGES=()
 
 # Initialize derived arrays from consolidated config
 _init_image_arrays() {
+    # Only the offline inventory needs the upstream SDK tag; keep Compose's selection.
+    local SDK_TAG="${SDK_TAG%-upgraded}"
+    DOCKER_IMAGES_CONFIG=(
+        "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}|Dockerfile.base-sdk|mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded"
+        "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}-upgraded"
+        "ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")|Dockerfile.base-ubuntu|ubuntu:$(upgraded_source_tag "${UBUNTU_TAG:-24.04}")-upgraded"
+        "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")|Dockerfile.base-node|node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")-upgraded"
+        "$POSTGRES_RUNTIME_IMAGE|Dockerfile.base-postgres|$POSTGRES_RUNTIME_IMAGE-upgraded"
+        "nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")|Dockerfile.base-nginx|nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")-upgraded"
+    )
     DOCKER_BASE_IMAGES=()
     DOCKER_UPGRADED_IMAGES=()
 
@@ -248,13 +260,12 @@ _init_image_arrays() {
         DOCKER_UPGRADED_IMAGES+=("$upgraded_image")
     done
 
-    # Add BuildKit image to base images (it doesn't need upgrading)
+    # The remaining names have no corresponding upgrade.
     DOCKER_BASE_IMAGES+=("$DOCKER_BUILDKIT_IMAGE")
-    DOCKER_UPGRADED_IMAGES+=("$DOCKER_BUILDKIT_IMAGE")
+    if [[ "nginx:$(upgraded_source_tag "${NGINX_TAG:-alpine}")" != "$NGINX_RUNTIME_IMAGE" ]]; then
+        DOCKER_BASE_IMAGES+=("$NGINX_RUNTIME_IMAGE")
+    fi
 }
-
-# Initialize on script load
-_init_image_arrays
 
 # ============================================================================
 # OFFLINE DEPLOYMENT FUNCTIONS
@@ -269,19 +280,216 @@ test_image_exists() {
     return 1
 }
 
+# Upgraded Ubuntu, Node and nginx bases record the image they were built from
+# in printfarmer-base-image. Earlier builds had no label and always used the
+# default tags, so an unlabelled image is trusted only under its default name.
+upgraded_base_label_matches() {
+    local expected=${1%-upgraded} base="$2"
+    [[ "$base" == "$expected" ]] && return 0
+    [[ -z "$base" || "$base" == "<no value>" ]] || return 1
+    case "$expected" in
+        ubuntu:24.04|node:24-alpine|nginx:alpine) return 0 ;;
+    esac
+    return 1
+}
+
+upgraded_base_verified() {
+    local image="$1" base id
+    if [[ "${image%%:*}" == mcr.microsoft.com/dotnet/sdk ]]; then
+        id=$(verified_upgraded_base_id "$image") || return 1
+        build_base_matches_platform "${image%%:*}" "$id" docker compose
+        return
+    fi
+    case "$image" in
+        ubuntu:*-upgraded|node:*-upgraded|nginx:*-upgraded) ;;
+        *) return 0 ;;
+    esac
+    base=$(docker image inspect --format '{{index .Config.Labels "printfarmer-base-image"}}' "$image" 2>/dev/null) || return 1
+    upgraded_base_label_matches "$image" "$base"
+}
+
+# SDK images have no source label; their checked ID must match BUILDPLATFORM.
+verified_upgraded_base_id() {
+    local image="$1" record id label
+    record=$(docker image inspect --format '{{.Id}}|{{index .Config.Labels "printfarmer-base-image"}}' "$image" 2>/dev/null) || return 1
+    id=${record%%|*}
+    label=${record#*|}
+    [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    if [[ "${image%%:*}" != mcr.microsoft.com/dotnet/sdk ]]; then
+        upgraded_base_label_matches "$image" "$label" || return 1
+    fi
+    printf '%s' "$id"
+}
+
+build_base_matches_platform() {
+    local python_cmd repo=$1 id=$2
+    shift 2
+    python_cmd=$(resolve_python_cmd) || return 1
+    "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" \
+        --check-build-base "$repo" "$id" --platform="${DOCKER_BUILD_PLATFORM:-}" "$@"
+}
+
+# Tags a checked image ID as <repo>:upgraded-pinned-<id>, so consumers use that
+# image even if the upgraded tag moves. The 80-character tag fits any source
+# tag. Sets PINNED_BASE_TAG.
+PINNED_BASE_IMAGES=()
+pin_checked_base() {
+    local repo="$1" id="$2"
+    PINNED_BASE_TAG="upgraded-pinned-${id#sha256:}"
+    docker tag "$id" "$repo:$PINNED_BASE_TAG" > /dev/null 2>&1 || return 1
+    PINNED_BASE_IMAGES+=("$repo:$PINNED_BASE_TAG")
+}
+
+# Use the pinned verified upgrade or explicitly override Compose with the standard tag.
+pin_base_build_tag() {
+    local repo="$1" source upgraded id
+    source=$(upgraded_source_tag "$2")
+    shift 2
+    upgraded="$repo:$source-upgraded"
+    if test_image_exists "$upgraded"; then
+        if ! id=$(verified_upgraded_base_id "$upgraded"); then
+            print_warning "Ignoring $upgraded: it is not verifiably built from $repo:$source. Remove it and rebuild with --prepare-offline." >&2
+        elif ! build_base_matches_platform "$repo" "$id" "$@"; then
+            print_warning "Ignoring $upgraded: no matching build stage and platform confirmed. Passing the standard tag $source for $repo." >&2
+        elif pin_checked_base "$repo" "$id"; then
+            return 0
+        else
+            print_warning "Ignoring $upgraded: could not pin the checked image $id." >&2
+        fi
+    fi
+    PINNED_BASE_TAG="$source"
+}
+
+unpin_base_build_tags() {
+    local image
+    for image in ${PINNED_BASE_IMAGES[@]+"${PINNED_BASE_IMAGES[@]}"}; do
+        docker image rm "$image" > /dev/null 2>&1 || print_warning "Could not remove the temporary tag $image"
+    done
+    PINNED_BASE_IMAGES=()
+}
+
+# The frontend runtime installs curl with apk, so only Alpine nginx images work.
+nginx_tag_supported() {
+    [[ "$(upgraded_source_tag "$1")" == *alpine* ]] && return 0
+    print_error "NGINX_TAG=$1 is not an Alpine nginx image. The frontend runtime installs packages with apk; use a tag such as alpine or 1.27-alpine."
+    return 1
+}
+
+# Match only containerd aliases of the baselines checked in upgraded_bases.py.
+canonical_base_platform() {
+    local arm='^linux/(arm64|aarch64)(/(8|v8|v8\.0))?$' amd='^linux/(amd64|x86_64|x86-64)(/v1)?$'
+    if [[ "$1" =~ $arm ]]; then
+        printf '%s' linux/arm64
+    elif [[ "$1" =~ $amd ]]; then
+        printf '%s' linux/amd64
+    else
+        return 1
+    fi
+}
+
+requires_stage_platform() {
+    case "${1%%:*}" in
+        ubuntu|node|docker/dockerfile|nginx|postgres|mcr.microsoft.com/dotnet/sdk|mcr.microsoft.com/dotnet/aspnet) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Bundles assume the receiving Docker builder has the same native platform
+# as the preparing daemon. BUILDPLATFORM is independent of --platform.
+offline_base_platform() {
+    local platform
+    case "${1%%:*}" in
+        ubuntu) platform=linux/amd64 ;;
+        node|docker/dockerfile|mcr.microsoft.com/dotnet/sdk)
+            platform=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null) || return 1 ;;
+        nginx|postgres|mcr.microsoft.com/dotnet/aspnet) platform="${DOCKER_BUILD_PLATFORM:-}" ;;
+        *) printf '%s' "${DOCKER_BUILD_PLATFORM:-}"; return 0 ;;
+    esac
+    canonical_base_platform "$platform"
+}
+
+# Our single-platform ASPNET_TAG cannot cover both an arm64 API and amd64 slicer stages.
+validate_offline_platforms() (
+    [[ "$DOCKER_BUILD_PLATFORM" == linux/arm64 ]] || return 0
+    normalize_boolean_value ENABLE_SLICING "${ENABLE_SLICING:-true}" true false || return 1
+    [[ "$NORMALIZED_BOOLEAN_VALUE" == true ]] || return 0
+    if [[ -n "${ENABLE_ORCA_WORKER:-}${ORCA_WORKER_COUNT:-}" ]]; then
+        ENABLE_DISTRIBUTED_SLICING=${ENABLE_DISTRIBUTED_SLICING:-true}
+    fi
+    normalize_worker_configuration || return 1
+    if [[ "$ENABLE_ORCA_WORKER" == yes ]]; then
+        print_error "Offline slicing needs linux/amd64 ASP.NET for slicer-host and workers. Use --platform linux/amd64 or disable local workers for an ARM64 bundle."
+        return 1
+    fi
+)
+
+# Load checks all upgraded labels. Export also checks the saved stage
+# platform and, for upgraded images, that both names still refer to one image.
+check_upgraded_base_archive() {
+    local python_cmd platform
+    python_cmd=$(resolve_python_cmd) || return 1
+    if [ "$#" -ge 2 ]; then
+        platform=$(offline_base_platform "$2") || { echo "cannot determine the consuming stage platform"; return 1; }
+        "$python_cmd" "$SCRIPT_DIR/registry/upgraded_bases.py" check "$1" --export "$2" "$platform" "${3:-}"
+    else
+        "$python_cmd" "$SCRIPT_DIR/registry/upgraded_bases.py" check "$1"
+    fi
+}
+
 # Resolve image tag to use upgraded version if available
-# Returns the tag with -upgraded suffix if that image exists, otherwise returns original tag
+# Returns the tag with -upgraded suffix if that image exists and matches its
+# base, otherwise returns original tag
 resolve_image_tag() {
     local image_prefix="$1"  # e.g., "mcr.microsoft.com/dotnet/sdk"
     local base_tag="$2"      # e.g., "10.0-noble"
+    case "$image_prefix" in
+        mcr.microsoft.com/dotnet/sdk|mcr.microsoft.com/dotnet/aspnet) base_tag=${base_tag%-upgraded} ;;
+        ubuntu|node|nginx) base_tag=$(upgraded_source_tag "$base_tag") ;;
+    esac
     local upgraded_tag="${base_tag}-upgraded"
 
     if test_image_exists "${image_prefix}:${upgraded_tag}"; then
-        echo "$upgraded_tag"
-    else
-        echo "$base_tag"
+        if [[ "$image_prefix" == mcr.microsoft.com/dotnet/aspnet ]] &&
+           aspnet_platform_conflicts "$image_prefix:$upgraded_tag" && test_image_exists "$image_prefix:$base_tag"; then
+            print_warning "Ignoring $upgraded_tag for $DOCKER_BUILD_PLATFORM. Using the standard ASP.NET base." >&2
+            echo "$base_tag"
+            return 0
+        fi
+        if upgraded_base_verified "${image_prefix}:${upgraded_tag}"; then
+            echo "$upgraded_tag"
+            return 0
+        fi
+        if [[ "$image_prefix" == mcr.microsoft.com/dotnet/sdk ]]; then
+            print_warning "Ignoring ${image_prefix}:${upgraded_tag}: cannot confirm the native SDK platform. Using $base_tag." >&2
+        else
+            print_warning "Ignoring ${image_prefix}:${upgraded_tag}: it is not verifiably built from ${image_prefix}:${base_tag}. Remove it and rebuild with --prepare-offline." >&2
+        fi
     fi
+    echo "$base_tag"
+}
 
+# A foreign image may not even start for the runtime probe. Only skip it
+# on positive platform evidence; unknown metadata must not bypass the probe.
+aspnet_platform_conflicts() {
+    local actual target
+    target=$(canonical_base_platform "${DOCKER_BUILD_PLATFORM:-}") || return 1
+    actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$1" 2>/dev/null) || return 1
+    [[ "$actual" == windows/?* ]] && return 0
+    actual=$(canonical_base_platform "$actual") || return 1
+    [[ "$actual" != "$target" ]]
+}
+
+check_aspnet_base() {
+    local python_cmd
+    local options=(--image "$1")
+    python_cmd=$(resolve_python_cmd) || return 1
+    if [[ -n "${DOCKER_BUILD_PLATFORM:-}" ]]; then
+        options+=(--platform "$DOCKER_BUILD_PLATFORM")
+    fi
+    if ! "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" "${options[@]}"; then
+        print_error "Refresh the ASP.NET base on a connected host and regenerate any offline cache before retrying."
+        return 1
+    fi
 }
 
 # Resolve ORCASLICER_CONTAINER_DIGEST from the local OrcaSlicer worker image's
@@ -491,6 +699,7 @@ _load_tar_images() {
 
     local success_count=0
     local fail_count=0
+    local skipped_count=0
 
     # Save tar_files to a temporary file to avoid here-string stdin issues with docker load
     local tar_list_file
@@ -501,8 +710,22 @@ _load_tar_images() {
         [ -z "$tar_file" ] && continue
         local basename
         basename=$(basename "$tar_file")
+        # Never restore an upgraded base the deployment would reject, whatever
+        # export left it here; deployment then uses the standard base.
+        local archive_problem archive_rc=0
+        archive_problem=$(check_upgraded_base_archive "$tar_file") || archive_rc=$?
+        if [ "$archive_rc" -ne 0 ]; then
+            if [ "$archive_rc" -eq 3 ]; then
+                print_warning "Skipping $basename: $archive_problem. Rebuild the bundle with --prepare-offline on a connected host."
+            else
+                print_warning "Skipping $basename: ${archive_problem:-it cannot be checked}. Verify Python 3.8+ is available and use a readable archive from --prepare-offline."
+            fi
+            ((++skipped_count)) || true
+            continue
+        fi
         print_info "Loading $basename..."
         if docker load -i "$tar_file" > /dev/null 2>&1; then
+            remove_archive_pinned_tags "$tar_file"
             print_success "Loaded: $basename"
             ((++success_count)) || true  # Avoid set -e exit on ((0++))
         else
@@ -517,8 +740,40 @@ _load_tar_images() {
         return 1
     fi
 
+    if [ "$skipped_count" -gt 0 ]; then
+        print_warning "Skipped $skipped_count rejected or unreadable image archive(s)"
+    fi
+    if [ "$success_count" -eq 0 ]; then
+        if [ "$quiet" = "quiet" ]; then
+            print_warning "No usable cached images; continuing without them"
+            return 0
+        fi
+        print_error "No usable image archives in $images_dir"
+        return 1
+    fi
     print_success "Successfully loaded $success_count/$tar_count images"
     return 0
+}
+
+# Removes an archive this export did not produce, failing if it remains, so a
+# reused directory never ships one that was rejected or failed to save.
+remove_export_archive() {
+    rm -f -- "$1" 2> /dev/null || true
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        print_error "Cannot remove $1, left by an earlier export. Remove it before shipping or loading this directory."
+        return 1
+    fi
+}
+
+# Export saves each verified base with a tag pinned to its checked ID; the
+# intended tag remains after the pinned one is removed.
+remove_archive_pinned_tags() {
+    local python_cmd tag
+    python_cmd=$(resolve_python_cmd) || return 0
+    while IFS= read -r tag; do
+        [ -n "$tag" ] || continue
+        docker image rm "$tag" > /dev/null 2>&1 || true
+    done < <("$python_cmd" "$SCRIPT_DIR/registry/upgraded_bases.py" pinned "$1" 2>/dev/null || true)
 }
 
 # Auto-load cached images if they exist and are not already in Docker
@@ -1227,7 +1482,11 @@ generate_deployment_config() {
     # Run the generator
     local elastic_env_value="${ENABLE_ELASTIC_STACK:-false}"
 
-    if ENABLE_ELASTIC_STACK="$elastic_env_value" "$generator_cmd" "${generator_args[@]}"; then
+    local stage="${7:-all}"
+    if [[ "$stage" == compose && "$DRY_RUN" != true ]]; then
+        deferred_config_args=("${generator_args[@]}")
+    fi
+    if PF_GENERATOR_STAGE="$stage" ENABLE_ELASTIC_STACK="$elastic_env_value" "$generator_cmd" "${generator_args[@]}"; then
         print_success "Deployment configuration generated successfully"
 
         # Set the compose file path for the rest of the deployment script
@@ -1562,23 +1821,16 @@ cleanup_redeploy_docker_artifacts() {
 
 # Pull all base images from registry
 pull_base_images() {
-    print_header "📥 Pulling Base Container Images"
-
-    print_info "Pulling essential images for PrintFarmer core services:"
-    print_info "  - .NET SDK $DOTNET_SDK_VERSION (multi-stage builds during deployment)"
-    print_info "  - .NET ASP.NET $DOTNET_MAJOR_VERSION (API runtime)"
-    print_info "  - Node.js 24 Alpine (React frontend)"
-    print_info "  - PostgreSQL 16 Alpine (database)"
-    print_info "  - Nginx Alpine (reverse proxy/load balancer for microservices)"
-    print_info ""
-    print_info "Download size: approximately 450-700MB"
+    local images=("${DOCKER_BASE_IMAGES[@]}") image
+    if [[ "$#" -gt 0 ]]; then images=("$@"); fi
+    print_header "📥 Pulling Container Images"
     print_info "Note: Images already present locally will be checked for updates"
     echo
 
     local success_count=0
     local fail_count=0
 
-    for image in "${DOCKER_BASE_IMAGES[@]}"; do
+    for image in "${images[@]}"; do
         # Check if image already exists locally
         if docker images --quiet "$image" >/dev/null 2>&1; then
             print_info "Image already present locally: $image"
@@ -1587,7 +1839,16 @@ pull_base_images() {
             print_info "Pulling $image..."
         fi
 
-        if docker pull "$image" 2>&1; then
+        local pull_cmd=(docker pull) platform
+        if requires_stage_platform "$image"; then
+            if ! platform=$(offline_base_platform "$image"); then
+                print_warning "Cannot determine the consuming stage platform for $image"
+                fail_count=$((fail_count + 1))
+                continue
+            fi
+            pull_cmd+=(--platform "$platform")
+        fi
+        if "${pull_cmd[@]}" "$image" 2>&1; then
             print_success "✓ $image"
             ((success_count++))
         else
@@ -1598,7 +1859,7 @@ pull_base_images() {
 
     echo
     print_header "Pull Summary"
-    print_success "Successfully processed: $success_count/${#DOCKER_BASE_IMAGES[@]}"
+    print_success "Successfully processed: $success_count/${#images[@]}"
 
     if [ $fail_count -gt 0 ]; then
         print_warning "Failed to pull: $fail_count images"
@@ -1610,17 +1871,30 @@ pull_base_images() {
     return 0
 }
 
+# Warm only the common upstream images, using the same platforms as the build.
+prepull_images() {
+    [[ "$PREPULL" == true ]] || return 0
+    pull_base_images "$NGINX_RUNTIME_IMAGE" "$POSTGRES_RUNTIME_IMAGE" \
+        "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}" \
+        "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")" ||
+        print_warning "Some optional image pulls failed; continuing with deployment."
+}
+
 # Save images to TAR files
 # Filenames include platform information (e.g., image-name-linux-amd64.tar)
 save_images_to_tar() {
     local target_dir="${1:-.}"
+    local mode="${2:-partial}" incomplete=false archive_problem
+    local manifest_path="$target_dir/manifest.txt"
 
     print_header "💾 Exporting Images to TAR Files"
+    nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
 
     if [ ! -d "$target_dir" ]; then
-        mkdir -p "$target_dir"
+        mkdir -p "$target_dir" || return 1
         print_info "Created directory: $target_dir"
     fi
+    remove_export_archive "$manifest_path" || return 1
 
     # Determine platform suffix for filenames
     local platform_suffix=""
@@ -1642,34 +1916,70 @@ save_images_to_tar() {
     local fail_count=0
     local total_size=0
     local exported_images=()
-    # Track OrcaSlicer strict-attestation refusals separately so the caller can
-    # distinguish "some optional base image failed to save" (soft warning,
-    # return 0 to preserve partial-success semantics) from "the required
-    # OrcaSlicer binary layer refused strict attestation and MUST NOT ship in
-    # the offline bundle" (hard failure, propagate a non-zero return so the
-    # `--save-images` and `--pull-images --save-images` CLI paths exit non-
-    # zero as well). Without this split, a bad orcaslicer-binaries:* tag was
-    # silently downgraded to a warning and the outer script printed
-    # "Images exported successfully!" and returned 0, hiding a security-
-    # critical refusal from operators and CI.
+    # Strict attestation refusal takes precedence even for a partial save.
     local orca_attestation_refused=false
 
     # Export upgraded base images first (preferred)
     print_info "Exporting pre-upgraded base images (with tools pre-installed)..."
     for image in "${DOCKER_UPGRADED_IMAGES[@]}"; do
-        # Check if upgraded image exists
-        if ! docker images --quiet "$image" >/dev/null 2>&1; then
-            print_info "  Skipping $image (not built)"
-            continue
-        fi
-
         # Replace special characters in image name for filename, add platform suffix
         local safe_name
         safe_name=$(echo "$image" | sed 's|[:/ ]|-|g')
         local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
+        # Each skip removes this image's archive from an earlier export, so a
+        # reused directory ships and loads only what this export checked.
+        if ! test_image_exists "$image"; then
+            print_info "  Skipping $image (not built)"
+            remove_export_archive "$tar_file" || return 1
+            continue
+        fi
+        if [[ "$image" == mcr.microsoft.com/dotnet/aspnet:* ]]; then
+            if aspnet_platform_conflicts "$image"; then
+                print_warning "Skipping $image: not built for $DOCKER_BUILD_PLATFORM. Checking the standard fallback."
+                remove_export_archive "$tar_file" || return 1
+                continue
+            fi
+            if ! check_aspnet_base "$image"; then
+                remove_export_archive "$tar_file" || return 1
+                return 1
+            fi
+        fi
+        # A stale image left by an earlier build or a failed rebuild falls back
+        # to the standard base below. A verified base is saved together with a
+        # tag pinned to its checked ID, so the archive proves which image it holds.
+        local checked_id="" pinned_image="" save_names=("$image")
+        case "$image" in
+            ubuntu:*-upgraded|node:*-upgraded|nginx:*-upgraded)
+                if ! checked_id=$(verified_upgraded_base_id "$image"); then
+                    print_warning "  Skipping $image: it is not verifiably built from ${image%-upgraded}. Remove it and rebuild with --prepare-offline."
+                    remove_export_archive "$tar_file" || return 1
+                    continue
+                fi
+                if ! pin_checked_base "${image%%:*}" "$checked_id"; then
+                    print_warning "  Skipping $image: could not pin the checked image $checked_id."
+                    remove_export_archive "$tar_file" || return 1
+                    continue
+                fi
+                pinned_image="${image%%:*}:$PINNED_BASE_TAG"
+                save_names+=("$pinned_image") ;;
+        esac
 
         print_info "Exporting $image to $tar_file..."
-        if docker save -o "$tar_file" "$image" > /dev/null 2>&1; then
+        local save_rc=0
+        docker save -o "$tar_file" "${save_names[@]}" > /dev/null 2>&1 || save_rc=$?
+        if [ -n "$pinned_image" ]; then
+            unpin_base_build_tags
+        fi
+        if [[ "$save_rc" -eq 0 && -f "$tar_file" && -s "$tar_file" ]]; then
+            local archive_rc=0
+            if requires_stage_platform "$image"; then
+                archive_problem=$(check_upgraded_base_archive "$tar_file" "$image" "$pinned_image") || archive_rc=$?
+            fi
+            if [ "$archive_rc" -ne 0 ]; then
+                print_warning "  Skipping $image: ${archive_problem:-the exported archive cannot be checked}. Remove it and rebuild with --prepare-offline."
+                remove_export_archive "$tar_file" || return 1
+                continue
+            fi
             local file_size
             file_size=$(stat -f%z "$tar_file" 2>/dev/null || stat -c%s "$tar_file" 2>/dev/null)
             local file_size_mb=$((file_size / 1048576))
@@ -1680,35 +1990,48 @@ save_images_to_tar() {
             ((success_count++))
         else
             print_warning "✗ Failed to export $image"
+            remove_export_archive "$tar_file" || return 1
             ((fail_count++))
         fi
     done
 
-    # Export standard base images only if upgraded version wasn't exported
-    print_info "Checking for fallback base images..."
+    print_info "Checking runtime images and fallback bases..."
     for i in "${!DOCKER_BASE_IMAGES[@]}"; do
         local base_image="${DOCKER_BASE_IMAGES[$i]}"
-        local upgraded_image="${DOCKER_UPGRADED_IMAGES[$i]}"
-
-        # Skip if upgraded version was already exported
-        if [[ " ${exported_images[*]} " =~ " ${upgraded_image} " ]]; then
-            print_info "  Skipping $base_image (using upgraded version)"
-            continue
-        fi
-
-        # Check if base image exists
-        if ! docker images --quiet "$base_image" >/dev/null 2>&1; then
-            print_info "  Skipping $base_image (not present)"
-            continue
-        fi
-
-        # Replace special characters in image name for filename, add platform suffix
+        local upgraded_image="${DOCKER_UPGRADED_IMAGES[$i]:-}"
         local safe_name
         safe_name=$(echo "$base_image" | sed 's|[:/ ]|-|g')
         local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
 
+        # Compose starts these two standard names even when the build uses an upgrade.
+        if [[ "$base_image" != "$POSTGRES_RUNTIME_IMAGE" && "$base_image" != "$NGINX_RUNTIME_IMAGE" &&
+              -n "$upgraded_image" && " ${exported_images[*]+${exported_images[*]}} " == *" $upgraded_image "* ]]; then
+            print_info "  Skipping $base_image (using upgraded version)"
+            remove_export_archive "$tar_file" || return 1
+            continue
+        fi
+
+        # Check if base image exists
+        if ! test_image_exists "$base_image"; then
+            print_warning "  Missing base: $base_image (no upgraded or standard export)"
+            remove_export_archive "$tar_file" || return 1
+            incomplete=true
+            continue
+        fi
+        if [[ "$base_image" == mcr.microsoft.com/dotnet/aspnet:* ]] && ! check_aspnet_base "$base_image"; then
+            remove_export_archive "$tar_file" || return 1
+            return 1
+        fi
+
         print_info "Exporting $base_image to $tar_file..."
-        if docker save -o "$tar_file" "$base_image" > /dev/null 2>&1; then
+        if docker save -o "$tar_file" "$base_image" > /dev/null 2>&1 && [[ -f "$tar_file" && -s "$tar_file" ]]; then
+            if requires_stage_platform "$base_image" &&
+                ! archive_problem=$(check_upgraded_base_archive "$tar_file" "$base_image"); then
+                print_warning "  Skipping $base_image: ${archive_problem:-the exported archive cannot be checked}."
+                remove_export_archive "$tar_file" || return 1
+                incomplete=true
+                continue
+            fi
             local file_size
             file_size=$(stat -f%z "$tar_file" 2>/dev/null || stat -c%s "$tar_file" 2>/dev/null)
             local file_size_mb=$((file_size / 1048576))
@@ -1719,12 +2042,18 @@ save_images_to_tar() {
             ((success_count++))
         else
             print_warning "✗ Failed to export $base_image"
+            remove_export_archive "$tar_file" || return 1
+            incomplete=true
             ((fail_count++))
         fi
     done
 
     # Export OrcaSlicer binaries image if it exists
     for image in "${DOCKER_LOCAL_IMAGES[@]}"; do
+        local safe_name
+        safe_name=$(echo "$image" | sed 's|[:/ ]|-|g')
+        local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
+        remove_export_archive "$tar_file" || return 1
         # Check if image exists locally. `docker images --quiet <ref>` is NOT
         # a reliable presence test: it returns exit status 0 even when the
         # reference is missing (it just prints an empty line). Because
@@ -1739,6 +2068,7 @@ save_images_to_tar() {
         # present-but-unattested Orca tags.
         if ! docker image inspect "$image" >/dev/null 2>&1; then
             print_info "Skipping $image (not built locally)"
+            incomplete=true
             continue
         fi
 
@@ -1769,13 +2099,8 @@ save_images_to_tar() {
             fi
         fi
 
-        # Replace special characters in image name for filename, add platform suffix
-        local safe_name
-        safe_name=$(echo "$image" | sed 's|[:/ ]|-|g')
-        local tar_file="$target_dir/$safe_name${platform_suffix}.tar"
-
         print_info "Exporting $image to $tar_file..."
-        if docker save -o "$tar_file" "$image" > /dev/null 2>&1; then
+        if docker save -o "$tar_file" "$image" > /dev/null 2>&1 && [[ -f "$tar_file" && -s "$tar_file" ]]; then
             local file_size
             file_size=$(stat -f%z "$tar_file" 2>/dev/null || stat -c%s "$tar_file" 2>/dev/null)
             local file_size_mb=$((file_size / 1048576))
@@ -1785,7 +2110,10 @@ save_images_to_tar() {
             exported_images+=("$image")
             ((success_count++))
         else
-            print_warning "⚠ Failed to export $image (optional)"
+            print_warning "⚠ Failed to export $image"
+            remove_export_archive "$tar_file" || return 1
+            incomplete=true
+            fail_count=$((fail_count + 1))
         fi
     done
 
@@ -1794,51 +2122,45 @@ save_images_to_tar() {
 
     echo
     print_header "Export Summary"
-    print_success "Successfully exported: $success_count images"
-    print_success "Total size: ${total_size_gb} GB - ${total_size_mb} MB"
+    print_info "Exported: $success_count images"
+    print_info "Total size: ${total_size_gb} GB - ${total_size_mb} MB"
 
     if [ $fail_count -gt 0 ]; then
         print_warning "Failed to export: $fail_count images"
-        # Don't fail completely if some export fails
     fi
 
-    # OrcaSlicer strict-attestation refusal MUST propagate as a hard failure.
-    # Preserve the partial-success semantics for other optional base images
-    # (which just warn and continue), but any orcaslicer-binaries:* rejection
-    # is security-critical: the offline bundle would otherwise ship an
-    # unverifiable OrcaSlicer binary layer. Return 2 to match the strict-
-    # attestation status code used by `prepare_offline_deployment` and
-    # `build_base_images`, and to give operator-facing callers (`--save-images`
-    # / `--pull-images --save-images`) a distinguishable non-zero exit.
+    # Keep a record of what was saved, even for an incomplete preparation.
+    if (( success_count > 0 )); then
+        if ! printf '%s\n' "${exported_images[@]}" > "$manifest_path"; then
+            print_error "Cannot write export manifest: $manifest_path"
+            if [[ "$orca_attestation_refused" != true ]]; then return 1; fi
+        else
+            print_info "Created manifest file: $manifest_path"
+        fi
+    fi
     if [ "$orca_attestation_refused" = "true" ]; then
         echo
         print_error "Refusing to complete image export: OrcaSlicer strict-attestation refusal detected above."
         print_error "The offline bundle will NOT be marked as successfully exported."
         print_info "TAR files (excluding the refused OrcaSlicer layer) remain at: $target_dir"
-        # Still write the manifest of what did export cleanly so the failure
-        # is auditable — but do not print the "Images exported successfully!"
-        # banner, and do not return 0.
-        local manifest_path="$target_dir/manifest.txt"
-        if [ "${#exported_images[@]}" -gt 0 ]; then
-            {
-                printf "%s\n" "${exported_images[@]}"
-            } > "$manifest_path"
-            print_info "Created partial manifest file (excludes refused images): $manifest_path"
-        fi
         return 2
+    fi
+    if (( success_count == 0 )); then
+        print_error "No images were exported. Populate the cache before saving."
+        return 1
+    fi
+    if [[ "$incomplete" == true ]]; then
+        if [[ "$mode" == complete ]]; then
+            print_error "Incomplete offline bundle. Refresh missing images and rerun --prepare-offline."
+            return 1
+        fi
+        print_warning "Partial export only. See $manifest_path for the saved images."
+        return 0
     fi
 
     print_success "Images exported successfully!"
     print_info "TAR files location: $target_dir"
     print_info "You can now transfer this folder to offline machines"
-
-    # Create manifest with actually exported images
-    local manifest_path="$target_dir/manifest.txt"
-    {
-        printf "%s\n" "${exported_images[@]}"
-    } > "$manifest_path"
-    print_info "Created manifest file: $manifest_path"
-
     return 0
 }
 
@@ -1858,9 +2180,6 @@ load_images_from_tar() {
     # Use the core loading function
     if _load_tar_images "$source_dir"; then
         echo
-        print_success "All images loaded successfully!"
-        print_info "Images are now available in local Docker daemon"
-
         # Check if orcaslicer-binaries was loaded and set ORCA_ASSET_IMAGE
         # This enables the build system to skip downloading OrcaSlicer from GitHub
         for local_image in "${DOCKER_LOCAL_IMAGES[@]}"; do
@@ -2053,12 +2372,33 @@ build_base_images() {
         print_info "  Dockerfile: $dockerfile"
         print_info "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-        # Prepare build command with optional platform
-        local build_cmd=(docker build -f "$docker_dir/$dockerfile" -t "$upgraded_image" --label="printfarmer-precache=true" --build-arg "CACHE_BUST=$cache_bust" --build-arg "SDK_TAG=$SDK_TAG")
+        local base_tag=${upgraded_image#*:}
+        base_tag=${base_tag%-upgraded}
+        if [ "$dockerfile" = Dockerfile.base-nginx ] && ! nginx_tag_supported "$base_tag"; then
+            print_error "✗ Build failed: $upgraded_image"
+            failed=$((failed + 1))
+            echo
+            continue
+        fi
 
-        # Add platform flag if DOCKER_BUILD_PLATFORM is set (e.g., on macOS Apple Silicon)
-        if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
-            build_cmd+=(--platform "${DOCKER_BUILD_PLATFORM}")
+        # Prepare build command with optional platform
+        local build_cmd=(docker build -f "$docker_dir/$dockerfile" -t "$upgraded_image" --label="printfarmer-precache=true" --build-arg "CACHE_BUST=$cache_bust" --build-arg "SDK_TAG=${SDK_TAG%-upgraded}")
+        case "$dockerfile" in
+            Dockerfile.base-aspnet) build_cmd+=(--pull --build-arg "ASPNET_TAG=${ASPNET_TAG%-upgraded}") ;;
+            # Build each from the base its configured output tag names.
+            Dockerfile.base-ubuntu) build_cmd+=(--build-arg "UBUNTU_TAG=$base_tag") ;;
+            Dockerfile.base-node) build_cmd+=(--build-arg "NODE_TAG=$base_tag") ;;
+            Dockerfile.base-nginx) build_cmd+=(--build-arg "NGINX_TAG=$base_tag") ;;
+        esac
+
+        local platform
+        if ! platform=$(offline_base_platform "$base_image"); then
+            print_warning "Cannot determine the consuming stage platform for $base_image"
+            failed=$((failed + 1))
+            continue
+        fi
+        if [ -n "$platform" ]; then
+            build_cmd+=(--platform "$platform")
         fi
 
         build_cmd+=(.)
@@ -2185,24 +2525,9 @@ build_base_images() {
     fi
     echo
 
-    # Pull BuildKit Dockerfile frontend (required for # syntax=docker/dockerfile:1)
-    print_info "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    print_info "Pulling: docker/dockerfile:1"
-    print_info "  BuildKit Dockerfile frontend parser"
-    print_info "  Required for advanced Dockerfile syntax features"
-    print_info "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-    if docker pull docker/dockerfile:1 > /dev/null 2>&1; then
-        print_success "✓ Pulled: docker/dockerfile:1"
-        ((successful++))
-    else
-        print_warning "⚠ Failed to pull docker/dockerfile:1 (builds may require network)"
-    fi
-    echo
-
     print_info "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     print_header "Base Image Build Summary"
-    print_info "Successful: $successful/$((total_images + 2))"
+    print_info "Successful: $successful/$((total_images + 1))"
     print_info "Failed: $failed/$total_images"
 
     if [ "$failed" -gt 0 ]; then
@@ -2227,6 +2552,10 @@ prepare_offline_deployment() {
     print_info ""
     print_info "Total time: ~25-35 minutes (depends on internet speed and system performance)"
     echo
+
+    # A refused base would otherwise fail only its own build, and the bundle
+    # would still be exported with an nginx the frontend runtime cannot use.
+    nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
 
     local start_time
     start_time=$(date +%s)
@@ -2259,12 +2588,13 @@ prepare_offline_deployment() {
         print_warning "Some base images failed to build, will use standard images as fallback"
     fi
 
-    # Step 2: Only pull standard base images if upgraded versions weren't built
+    # BuildKit does not necessarily put FROM images into the local image store.
     if [ "$upgraded_built" = true ]; then
         echo
-        print_header "STEP 2/4: Skipping Base Image Pull (Using Pre-Upgraded Images)"
-        print_info "Pre-upgraded base images are available, no need to pull standard images"
-        print_success "✓ Using pre-upgraded images with tools pre-installed"
+        print_header "STEP 2/4: Pulling Compose Runtime Images and BuildKit Frontend"
+        if ! pull_base_images "$POSTGRES_RUNTIME_IMAGE" "$NGINX_RUNTIME_IMAGE" "$DOCKER_BUILDKIT_IMAGE"; then
+            print_warning "Pull failed; export requires compatible cached copies of both runtime images and the BuildKit frontend."
+        fi
     else
         echo
         print_header "STEP 2/4: Pulling Base Container Images (Fallback)"
@@ -2277,7 +2607,7 @@ prepare_offline_deployment() {
     if [ "$succeeded" = true ]; then
         echo
         print_header "STEP 3/4: Exporting All Images (including OrcaSlicer binaries) to TAR Files"
-        if ! save_images_to_tar "$target_dir"; then
+        if ! save_images_to_tar "$target_dir" complete; then
             print_error "Failed to export images to TAR"
             succeeded=false
         fi
@@ -2305,9 +2635,10 @@ prepare_offline_deployment() {
                 print_success "✓ Removed $dangling_count dangling image(s)"
             fi
 
-            # Remove original base images (we have upgraded versions exported)
+            # Keep required runtime names and standard fallbacks on the preparing host.
             local removed_count=0
             for image in "${DOCKER_BASE_IMAGES[@]}"; do
+                if grep -Fxq "$image" "$target_dir/manifest.txt"; then continue; fi
                 if docker images --quiet "$image" 2>/dev/null | grep -q .; then
                     if docker rmi "$image" > /dev/null 2>&1; then
                         print_info "  Removed: $image"
@@ -2320,7 +2651,7 @@ prepare_offline_deployment() {
                 print_success "✓ Removed $removed_count original base image(s)"
             fi
 
-            print_success "✓ Cleanup complete - only upgraded images remain"
+            print_success "✓ Cleanup complete"
         fi
     fi
 
@@ -2334,6 +2665,9 @@ prepare_offline_deployment() {
 
     if [ "$succeeded" = true ]; then
         print_success "✓ Offline deployment materials prepared successfully!"
+        if [[ "$DOCKER_BUILD_PLATFORM" == linux/arm64 ]]; then
+            print_info "This ARM64 bundle does not include the linux/amd64 ASP.NET base for slicer-host and workers."
+        fi
         print_info "Location: $target_dir"
         print_info "Contents:"
         print_info "  - Pre-upgraded base images with apt/apk updates (TAR files)"
@@ -2853,6 +3187,8 @@ OPTIONS:
     --native-arch           Build for the host's native architecture instead of forcing amd64.
                             Use on Raspberry Pi or when building ARM images on Apple Silicon.
     --platform PLATFORM     Explicitly set the Docker build platform (e.g., linux/arm64).
+                            Offline images require linux/amd64 or linux/arm64
+                            (including linux/aarch64 and linux/arm64/v8).
 SMART IMAGE CACHING - Automatic offline support:
     * Downloaded images are automatically cached for offline use
     * Subsequent deployments use cached images when available (NO arguments needed)
@@ -2893,10 +3229,10 @@ SIMPLIFIED OFFLINE DEPLOYMENT (RECOMMENDED):
           - Proceed with normal deployment
 
 MANUAL IMAGE MANAGEMENT OPTIONS (Advanced):
-    --prepare-offline            Comprehensive prep: builds pre-upgraded base images + OrcaSlicer binaries, pulls images, exports TAR, caches OrcaSlicer AppImage
+    --prepare-offline            Build and export base, runtime and OrcaSlicer images; cache AppImage. Local workers require --platform linux/amd64.
     --deploy-offline             Load cached images + OrcaSlicer binaries and proceed with deployment
     --pull-images                Download all base container images from registry
-    --save-images                Export downloaded images to TAR files for offline use
+    --save-images                Save cached images to TAR (partial saves allowed; empty saves fail)
     --load-images                Manually load saved images from TAR files
     --images-dir PATH            Directory for storing image TAR files (default: ./docker-images)
     --cache-orcaslicer           Download OrcaSlicer Linux AppImage for offline use
@@ -2922,7 +3258,8 @@ REGISTRY DEPLOYMENT OPTIONS:
     Use pre-built images from GitHub Container Registry instead of building locally.
     Images are built and pushed via GitHub Actions on push to main/release or tags.
 
-    --use-registry              Pull pre-built images from container registry (skip local builds)
+    --use-registry              Pull pre-built images from container registry (skip local builds;
+                                requires Docker Compose 2.19.0 or newer)
     --registry-host HOST        Registry host (default: ghcr.io/olyforge3d)
     --registry-tag TAG          Image tag to pull (default: latest)
 
@@ -5399,8 +5736,8 @@ NGINX_TAG=$(resolve_image_tag "nginx" "${NGINX_TAG:-alpine}")
 UBUNTU_TAG=$(resolve_image_tag "ubuntu" "${UBUNTU_TAG:-24.04}")
 
 # Standalone Service Image Tags (override compose template defaults for normal deployments)
-NGINX_IMAGE=nginx:alpine
-POSTGRES_IMAGE=postgres:16-alpine
+NGINX_IMAGE=$NGINX_RUNTIME_IMAGE
+POSTGRES_IMAGE=$POSTGRES_RUNTIME_IMAGE
 SQLSERVER_IMAGE=mcr.microsoft.com/mssql/server:2022-latest
 
 # Spoolman
@@ -5871,7 +6208,9 @@ deploy_containers() {
     local compose_cmd=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
 
     # Registry deployment: pull pre-built images instead of building locally
-    if [ "$USE_REGISTRY" = "true" ]; then
+    if [ "$DRY_RUN" = "true" ]; then
+        print_info "Dry-run mode: skipping image build. (Would run: docker compose build)"
+    elif [ "$USE_REGISTRY" = "true" ]; then
         print_header "📦 Using Pre-built Images from Registry"
         print_info "Registry: $REGISTRY_HOST"
         print_info "Tag: $REGISTRY_IMAGE_TAG"
@@ -5894,9 +6233,11 @@ deploy_containers() {
 services:
   api:
     image: ${REGISTRY_HOST}/printfarmer-api:${REGISTRY_IMAGE_TAG}
+    build: !reset null
 
   frontend:
     image: ${REGISTRY_HOST}/printfarmer-frontend:${REGISTRY_IMAGE_TAG}
+    build: !reset null
 EOF
 
         # Add printer-discovery if discovery is enabled
@@ -5905,11 +6246,23 @@ EOF
 
   printer-discovery:
     image: ${REGISTRY_HOST}/printfarmer-printer-discovery:${REGISTRY_IMAGE_TAG}
+    build: !reset null
 EOF
         fi
 
         print_info "Created registry override: $registry_override"
         compose_cmd+=( -f "$registry_override" )
+
+        # Compose releases before 2.19.0 keep the build definitions despite
+        # !reset (2.18 for only some services), so the preflight could build a
+        # registry service from source. Check the merged configuration first.
+        local reset_python
+        reset_python=$(resolve_python_cmd) || return 1
+        if ! "$reset_python" "$SCRIPT_DIR/registry/runtime_preflight.py" --registry-service api \
+            --registry-service frontend --registry-service printer-discovery "${compose_cmd[@]}"; then
+            print_error "Registry deployment stopped before pulling images (Docker Compose ${COMPOSE_VERSION:-version unknown})."
+            return 1
+        fi
 
         # Pull images from registry
         print_info "Pulling images from registry..."
@@ -5946,9 +6299,22 @@ EOF
         # Skip the local build process
         print_info "Skipping local build (using registry images)"
 
-    elif [ "$DRY_RUN" = "true" ]; then
-        print_info "Dry-run mode: skipping image build. (Would run: docker compose build)"
     else
+        # Refuse a non-Alpine nginx before any OrcaSlicer or build preparation.
+        nginx_tag_supported "${NGINX_TAG:-alpine}" || return 1
+        # Auto-loading cached tar files can have installed the upgraded base
+        # after generation of the Compose file and its environment.
+        ASPNET_TAG=$(resolve_image_tag "mcr.microsoft.com/dotnet/aspnet" "$ASPNET_TAG")
+        local aspnet_base="mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG"
+        if [[ "$ASPNET_TAG" == *-upgraded || "$LOAD_IMAGES" == true || "$DEPLOY_OFFLINE" == true ]]; then
+            check_aspnet_base "$aspnet_base" || return 1
+        elif test_image_exists "$aspnet_base"; then
+            if aspnet_platform_conflicts "$aspnet_base"; then
+                print_info "Ignoring the cached $aspnet_base for another platform. BuildKit will resolve $DOCKER_BUILD_PLATFORM."
+            else
+                check_aspnet_base "$aspnet_base" || return 1
+            fi
+        fi
         if ! GIT_SHA="$(resolve_local_build_git_sha "$REPO_ROOT" "${GIT_SHA:-}")"; then
             return 1
         fi
@@ -6118,29 +6484,35 @@ EOF
                 exit 1
             fi
 
-            ORCA_BUILD_CMD=(docker build)
-            if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
-                ORCA_BUILD_CMD+=(--platform "${DOCKER_BUILD_PLATFORM}")
-            fi
-            if [[ "$orca_clean_rebuild" == "true" ]]; then
-                ORCA_BUILD_CMD+=(--no-cache)
-            fi
-            ORCA_BUILD_CMD+=(-f Dockerfile.multistage --target orcaslicer-binaries -t "orcaslicer-binaries:${ORCA_VERSION}" -t "orcaslicer-binaries:latest" $BUILD_ARGS .)
-
             if [ "${_PF_SKIP_ORCA_BUILD:-0}" = "1" ]; then
                 print_success "Skipping orcaslicer-binaries build (using prebuilt image)"
             else
-                if run_compose_build_with_snapshot_repair "${ORCA_BUILD_CMD[@]}"; then
-                    if ! validate_orcaslicer_binary_image "orcaslicer-binaries:${ORCA_VERSION}" "$ORCA_VERSION" "$ORCASLICER_SHA256"; then
-                        print_error "New OrcaSlicer binary layer failed identity validation."
-                        exit 1
+                # Keep this pin through a snapshot retry, but release it before
+                # binary attestation without replacing the caller's EXIT trap.
+                if ! (
+                    trap unpin_base_build_tags EXIT
+                    pin_base_build_tag "ubuntu" "${UBUNTU_TAG:-24.04}" "${compose_cmd[@]}" || exit 1
+                    ORCA_BUILD_CMD=(docker build)
+                    if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
+                        ORCA_BUILD_CMD+=(--platform "${DOCKER_BUILD_PLATFORM}")
                     fi
-                    print_success "orcaslicer-binaries:${ORCA_VERSION} layer built successfully (cached for future builds)"
-                else
+                    if [[ "$orca_clean_rebuild" == "true" ]]; then
+                        ORCA_BUILD_CMD+=(--no-cache)
+                    fi
+                    ORCA_BUILD_CMD+=(-f Dockerfile.multistage --target orcaslicer-binaries
+                        -t "orcaslicer-binaries:${ORCA_VERSION}" -t "orcaslicer-binaries:latest"
+                        $BUILD_ARGS --build-arg "UBUNTU_TAG=$PINNED_BASE_TAG" .)
+                    run_compose_build_with_snapshot_repair "${ORCA_BUILD_CMD[@]}"
+                ); then
                     print_error "Failed to build orcaslicer-binaries:${ORCA_VERSION} layer"
                     print_error "This layer contains the OrcaSlicer binary and will be cached for optimal build performance"
                     exit 1
                 fi
+                if ! validate_orcaslicer_binary_image "orcaslicer-binaries:${ORCA_VERSION}" "$ORCA_VERSION" "$ORCASLICER_SHA256"; then
+                    print_error "New OrcaSlicer binary layer failed identity validation."
+                    exit 1
+                fi
+                print_success "orcaslicer-binaries:${ORCA_VERSION} layer built successfully (cached for future builds)"
             fi
         fi
 
@@ -6189,8 +6561,9 @@ EOF
 
         # Now build all services
         # Support passing --platform to docker compose build when requested
-        # Prepare build args including ORCA_ASSET_PATH for offline deployments
-        declare -a compose_build_args=(--build-arg "BUILD_VERBOSITY=${BUILD_VERBOSITY}" --build-arg "GIT_SHA=${GIT_SHA}")
+        # Prepare build args including ORCA_ASSET_PATH for offline deployments.
+        declare -a compose_build_args=(--build-arg "BUILD_VERBOSITY=${BUILD_VERBOSITY}" --build-arg "GIT_SHA=${GIT_SHA}"
+            --build-arg "ASPNET_TAG=$ASPNET_TAG")
 
         # Add --no-cache if requested (useful when NuGet packages are corrupted from .NET version migrations)
         if [ "$NO_CACHE" = "true" ]; then
@@ -6222,6 +6595,19 @@ EOF
             print_info "Configuring build to use verified prebuilt orcaslicer-binaries (skip binary build)"
         fi
 
+        # Generated Compose files can hold literal base tags from before the
+        # cache was checked, so name the verified upgraded or standard bases.
+        # Verified upgraded bases are pinned to their checked image IDs only
+        # now, so every path from here removes the pins again.
+        pin_base_build_tag "ubuntu" "${UBUNTU_TAG:-24.04}" "${build_compose_cmd[@]}"
+        compose_build_args+=(--build-arg "UBUNTU_TAG=$PINNED_BASE_TAG")
+        pin_base_build_tag "node" "${NODE_TAG:-24-alpine}" "${build_compose_cmd[@]}"
+        compose_build_args+=(--build-arg "NODE_TAG=$PINNED_BASE_TAG")
+        pin_base_build_tag "nginx" "${NGINX_TAG:-alpine}" "${build_compose_cmd[@]}"
+        compose_build_args+=(--build-arg "NGINX_TAG=$PINNED_BASE_TAG")
+        pin_base_build_tag "mcr.microsoft.com/dotnet/sdk" "$SDK_TAG" "${build_compose_cmd[@]}"
+        compose_build_args+=(--build-arg "SDK_TAG=$PINNED_BASE_TAG")
+
         if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
             print_info "Attempting docker compose build with platform ${DOCKER_BUILD_PLATFORM}"
             # Try using the --platform flag first (supported on modern compose). If it fails
@@ -6235,6 +6621,7 @@ EOF
                 if run_compose_build_with_snapshot_repair "${build_compose_cmd[@]}" --progress=plain build "${compose_build_args[@]}"; then
                     print_success "Docker images built successfully (using DOCKER_DEFAULT_PLATFORM=${DOCKER_BUILD_PLATFORM})"
                 else
+                    unpin_base_build_tags
                     print_error "Failed to build Docker images (even with DOCKER_DEFAULT_PLATFORM)"
                     print_error "For detailed build logs, run: ./debug-docker-build.sh"
                     exit 1
@@ -6244,12 +6631,14 @@ EOF
             if run_compose_build_with_snapshot_repair "${build_compose_cmd[@]}" --progress=plain build "${compose_build_args[@]}"; then
                 print_success "Docker images built successfully"
             else
+                unpin_base_build_tags
                 print_error "Failed to build Docker images"
                 print_error "For detailed build logs, run: ./debug-docker-build.sh"
                 print_info "To force a clean rebuild, run: ./scripts/deploy-docker.sh --tear-down --non-interactive"
                 exit 1
             fi
         fi
+        unpin_base_build_tags
 
         # Clean up the temporary override file if it was created
         cleanup_orca_override
@@ -6284,6 +6673,33 @@ EOF
         final_compose_cmd+=(--profile orca)
     fi
 
+    if [ "$DRY_RUN" != "true" ]; then
+        local python_cmd
+        python_cmd=$(resolve_python_cmd) || return 1
+        # Keep this array nonempty under macOS Bash 3.2 with nounset.
+        local preflight_cmd=("$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py")
+        # Registry mode still has locally built slicer services on some profiles.
+        if [ "$USE_REGISTRY" = "true" ]; then
+            preflight_cmd+=(--build-missing)
+        fi
+        local runtime_pins
+        if ! runtime_pins=$("${preflight_cmd[@]}" "${final_compose_cmd[@]}"); then
+            print_error "For stale local images, run ./scripts/deploy-docker.sh --pull-images on a connected host and rebuild the affected services. For registry images, select a serviced release."
+            return 1
+        fi
+        final_compose_cmd+=(-f -)
+    fi
+
+    # These can modify live bind mounts. Delay until every candidate has passed.
+    if [[ -n "${deferred_config_args[0]:-}" ]]; then
+        PF_GENERATOR_STAGE=configs "$SCRIPT_DIR/docker/compose-generator.sh" "${deferred_config_args[@]}" || return 1
+    fi
+    prepare_external_storage_directories || print_warning "Some external storage directories could not be prepared - Docker will attempt to create them"
+    prepare_orcaslicer_worker_temp_directories || print_warning "OrcaSlicer worker temp directories could not be prepared - Docker will attempt to create them"
+    prepare_pgadmin_setup || print_warning "pgAdmin setup could not be fully prepared"
+    validate_external_storage_permissions || print_warning "External storage permission validation found issues - attempting deployment anyway"
+    ensure_tls_certificates
+
     # Bring up services
     if [ "$DRY_RUN" = "true" ]; then
         print_info "Dry-run mode: not starting containers."
@@ -6292,11 +6708,6 @@ EOF
         # If microservices architecture, start the database first to speed up readiness
         if [ "$ARCHITECTURE" = "microservices" ]; then
             print_info "Bringing up database service first to speed readiness"
-            # Attempt to start postgres/sqlserver only
-            local seed_cmd=("")
-            # Build a minimal compose command for core infra
-            local infra_compose=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
-
             # Decide which services to start
             local infra_services=(database)
             # Note: Using generic 'database' service name that supports multiple providers via environment variables
@@ -6351,7 +6762,7 @@ EOF
                 fi
             fi
 
-            if "${infra_compose[@]}" up -d ${remove_orphans_flag} "${infra_services[@]}"; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never ${remove_orphans_flag} "${infra_services[@]}" <<< "$runtime_pins"; then
                 print_success "Database service started"
             else
                 print_warning "Failed to start infra services - continuing to full bring-up"
@@ -6375,7 +6786,7 @@ EOF
 
             # Start API first, wait for it to become healthy, then start remaining services
             print_info "Starting API service first so it can initialize before frontend/workers"
-            if "${final_compose_cmd[@]}" up -d api; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never api <<< "$runtime_pins"; then
                 print_success "API container started (initial)"
             else
                 print_warning "Failed to start API alone; will attempt full bring-up for all services"
@@ -6389,7 +6800,7 @@ EOF
             fi
 
             # Now start the remaining services (frontend, workers, etc.)
-            if "${final_compose_cmd[@]}" up -d; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never <<< "$runtime_pins"; then
                 print_success "All containers started successfully"
 
                 # Verify the docker-compose nginx-proxy is working
@@ -6404,7 +6815,7 @@ EOF
                 exit 1
             fi
         else
-            if "${final_compose_cmd[@]}" up -d; then
+            if "${final_compose_cmd[@]}" up -d --no-build --pull never <<< "$runtime_pins"; then
                 print_success "Containers started successfully"
             else
                 print_error "Failed to start containers"
@@ -7910,7 +8321,7 @@ redeploy_existing() {
         "${INCLUDE_SECURITY:-false}" \
         "${INCLUDE_REGISTRY:-false}" \
         "${INCLUDE_DISCOVERY:-false}" \
-        "$output_dir"; then
+        "$output_dir" compose; then
         print_error "Failed to regenerate deployment configuration."
         exit 1
     fi
@@ -7922,24 +8333,6 @@ redeploy_existing() {
         print_info "Removing stale docker-compose.override.yml (database already in generated compose file)"
         rm -f docker-compose.override.yml
     fi
-
-    # Pre-create external storage directories with proper ownership on the host
-    # CRITICAL: Must happen BEFORE docker compose up
-    prepare_external_storage_directories || print_warning "Some external storage directories could not be prepared - Docker will attempt to create them"
-
-    # Pre-create the OrcaSlicer worker's temp directory(ies). Unlike external storage,
-    # this bind mount is not optional when the worker is enabled, so it runs regardless
-    # of USE_EXTERNAL_STORAGE (issue #1908).
-    prepare_orcaslicer_worker_temp_directories || print_warning "OrcaSlicer worker temp directories could not be prepared - Docker will attempt to create them"
-
-    # Prepare pgAdmin volume and configuration
-    prepare_pgadmin_setup || print_warning "pgAdmin setup could not be fully prepared"
-
-    # Validate that external storage directories have correct permissions
-    validate_external_storage_permissions || print_warning "External storage permission validation found issues - attempting deployment anyway"
-
-    # Generate self-signed TLS certificates if HTTPS is enabled and certs don't exist
-    ensure_tls_certificates
 
     # Deploy with rebuild
     deploy_containers
@@ -8042,6 +8435,7 @@ configure_pgadmin_servers() {
 
 # Main execution
 main() {
+    local -a deferred_config_args=()
     # Handle help mode first
     if [ "$SHOW_HELP" = "true" ]; then
         show_help
@@ -8244,6 +8638,10 @@ main() {
     configure_networking
     adjust_connection_strings_for_network_mode
     configure_slicing
+    # Saved settings and interactive choices are only known after configure_slicing.
+    if [[ "$DEPLOY_OFFLINE" == true || "$LOAD_IMAGES" == true ]]; then
+        validate_offline_platforms || exit 1
+    fi
     enforce_supported_orcaslicer_release
     configure_external_storage
     configure_additional
@@ -8290,41 +8688,12 @@ main() {
         rm -f docker-compose.override.yml
     fi
 
-    if ! generate_deployment_config "$INCLUDE_MONITORING" "$INCLUDE_TELEMETRY" "$INCLUDE_SECURITY" "$INCLUDE_REGISTRY" "$INCLUDE_DISCOVERY" "$output_dir"; then
+    if ! generate_deployment_config "$INCLUDE_MONITORING" "$INCLUDE_TELEMETRY" "$INCLUDE_SECURITY" "$INCLUDE_REGISTRY" "$INCLUDE_DISCOVERY" "$output_dir" compose; then
         print_error "Failed to generate deployment configuration. Cannot proceed."
         exit 1
     fi
     print_success "Deployment configuration generated successfully"
 
-    # Optional prepull for Apple Silicon or slow networks: pull common base images
-    prepull_images() {
-        if [ "${PREPULL:-false}" != "true" ]; then
-            return 0
-        fi
-
-        print_info "Pre-pulling common images to speed builds on Apple Silicon (amd64)"
-        # Respect DOCKER_DEFAULT_PLATFORM if set; otherwise default to linux/amd64 for arm64 hosts
-        local platform_arg=""
-        if [ -n "${DOCKER_DEFAULT_PLATFORM:-}" ]; then
-            platform_arg="--platform ${DOCKER_DEFAULT_PLATFORM}"
-        else
-            platform_arg="--platform linux/amd64"
-        fi
-
-        # Minimal set of images used in compose; expand as needed
-        # Uses ASPNET_TAG from container-versions.conf for consistency
-        local images=("nginx:alpine" "postgres:15" "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG}" "node:24-alpine")
-        for img in "${images[@]}"; do
-            print_info "Pulling $img ($platform_arg)"
-            if docker pull $platform_arg "$img"; then
-                print_success "Pulled $img"
-            else
-                print_warning "Failed pulling $img; continuing"
-            fi
-        done
-    }
-
-    # Run prepull step if requested
     prepull_images
 
     # Auto-load cached images if available (after all configuration prompts)
@@ -8335,26 +8704,6 @@ main() {
 
     # Auto-load OrcaSlicer AppImage if available
     auto_load_orcaslicer ""
-
-    # Pre-create external storage directories with proper ownership on the host
-    # This prevents Docker from creating them as root when bind-mounting
-    # CRITICAL: Must happen BEFORE docker compose up
-    prepare_external_storage_directories || print_warning "Some external storage directories could not be prepared - Docker will attempt to create them"
-
-    # Pre-create the OrcaSlicer worker's temp directory(ies). Unlike external storage,
-    # this bind mount is not optional when the worker is enabled, so it runs regardless
-    # of USE_EXTERNAL_STORAGE (issue #1908).
-    prepare_orcaslicer_worker_temp_directories || print_warning "OrcaSlicer worker temp directories could not be prepared - Docker will attempt to create them"
-
-    # Prepare pgAdmin volume and configuration
-    prepare_pgadmin_setup || print_warning "pgAdmin setup could not be fully prepared"
-
-    # Validate that external storage directories have correct permissions
-    # This is a safety check before deployment to catch permission issues early
-    validate_external_storage_permissions || print_warning "External storage permission validation found issues - attempting deployment anyway"
-
-    # Generate self-signed TLS certificates if HTTPS is enabled and certs don't exist
-    ensure_tls_certificates
 
     deploy_containers
 
@@ -8396,6 +8745,18 @@ main() {
         print_info "Services may need a few more moments to fully initialize"
         exit 1
     fi
+}
+
+apply_cli_env() {
+    # container-versions.conf has already selected the SDK from global.json.
+    # Allow that tag with or without its cache suffix, not a different SDK.
+    case "$1" in
+        "SDK_TAG=${SDK_TAG%-upgraded}"|"SDK_TAG=${SDK_TAG%-upgraded}-upgraded"|"DOTNET_SDK_VERSION=$DOTNET_SDK_VERSION") ;;
+        SDK_TAG=*|SDK_TAG+=*|DOTNET_SDK_VERSION=*|DOTNET_SDK_VERSION+=*)
+            print_error "The SDK is pinned by global.json. Remove the conflicting --env override."
+            exit 2 ;;
+    esac
+    export -- "${1?}"
 }
 
 # Support a verify-only CLI mode so callers can run only the verification
@@ -8719,14 +9080,14 @@ while [ $# -gt 0 ]; do
             ;;
         --env)
             if [ -n "${2:-}" ]; then
-                export "${2}"
+                apply_cli_env "$2"
                 shift 2
             else
                 echo "Missing value for --env" >&2; exit 2
             fi
             ;;
         --env=*)
-            export "${1#--env=}"
+            apply_cli_env "${1#--env=}"
             shift
             ;;
         --)
@@ -8742,6 +9103,9 @@ done
 
 set -- "${_ARGS_KEEP[@]:-}"
 
+# Build, pull and export must see the same tags, including both --env forms.
+_init_image_arrays
+
 # Apply --native-arch override after argument parsing
 # This overrides the macOS Apple Silicon amd64 default
 if [ "$USE_NATIVE_ARCH" = "true" ]; then
@@ -8750,6 +9114,19 @@ if [ "$USE_NATIVE_ARCH" = "true" ]; then
         x86_64|amd64)  DOCKER_BUILD_PLATFORM="linux/amd64" ;;
     esac
     print_info "Using native architecture: $DOCKER_BUILD_PLATFORM (--native-arch)"
+fi
+
+# Use the same suffix for saving and selecting archives across equivalent CLI spellings.
+if canonical_target=$(canonical_base_platform "$DOCKER_BUILD_PLATFORM"); then
+    DOCKER_BUILD_PLATFORM=$canonical_target
+    if [[ "$PREPARE_OFFLINE" == true || "$SAVE_IMAGES" == true || "$PULL_IMAGES" == true ||
+          "$DEPLOY_OFFLINE" == true || "$LOAD_IMAGES" == true ]]; then
+        validate_offline_platforms || exit 2
+    fi
+elif [[ "$PREPARE_OFFLINE" == true || "$DEPLOY_OFFLINE" == true || "$PULL_IMAGES" == true ||
+        "$SAVE_IMAGES" == true || "$LOAD_IMAGES" == true ]]; then
+    print_error "Unsupported offline platform '${DOCKER_BUILD_PLATFORM:-not detected}'. Pass --platform linux/amd64 or --platform linux/arm64."
+    exit 2
 fi
 
 postgres_readiness_check() {

@@ -6,6 +6,8 @@ import { loadWireContractFixture } from "@/test/wireContracts";
 // Mock axios
 vi.mock("axios", () => ({
   default: {
+    isAxiosError: (error: unknown) =>
+      (error as { isAxiosError?: boolean } | null)?.isAxiosError === true,
     create: vi.fn(() => ({
       get: vi.fn(),
       post: vi.fn(),
@@ -288,7 +290,8 @@ describe("ApiClient", () => {
           "/job-queue/job-1/dispatch",
           undefined,
           expect.objectContaining({
-            timeout: 0,
+            timeout: 10_000,
+            allowAuthReplay: false,
             headers: { "If-Match": '"reviewed-etag"' },
           })
         );
@@ -329,6 +332,7 @@ describe("ApiClient", () => {
         );
       }
     );
+
   });
 
   describe("reviewed printer mutation ETags", () => {
@@ -537,6 +541,8 @@ describe("ApiClient", () => {
           "/job-queue/job-1/dispatch-to",
           { printerId: "printer-1" },
           expect.objectContaining({
+            timeout: 10_000,
+            allowAuthReplay: false,
             headers: { "If-Match": '"job-v1"' },
             validateStatus: expect.any(Function),
           })

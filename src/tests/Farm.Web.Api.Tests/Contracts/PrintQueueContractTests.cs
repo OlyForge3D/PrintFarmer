@@ -3,7 +3,6 @@ using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
-using Farm.Testing.Shared;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Farm.Web.Api.Tests.Contracts;
@@ -138,6 +137,7 @@ public sealed class PrintQueueContractTests : IAsyncLifetime
         _ = JsonContractAssertions.AssertProperty(root, "copies", JsonValueKind.Number);
         _ = JsonContractAssertions.AssertProperty(root, "completedCopies", JsonValueKind.Number);
         _ = JsonContractAssertions.AssertProperty(root, "remainingCopies", JsonValueKind.Number);
+        _ = JsonContractAssertions.AssertProperty(root, "hasPendingBedClear", JsonValueKind.False);
         JsonContractAssertions.AssertEmptyCollection(root, "toolRequirements");
         JsonContractAssertions.AssertEmptyCollection(root, "toolheadUsages");
 
@@ -182,7 +182,7 @@ public sealed class PrintQueueContractTests : IAsyncLifetime
             "print-jobs/job.minimal-missing-optional.json",
             endpoint: "GET /api/job-queue/{id}",
             producingTest: $"{nameof(PrintQueueContractTests)}.{nameof(GetJob_MinimalPrintJob_OmitsOptionalKeysAndMatchesCorpusAsync)}",
-            schemaVersion: "1.0",
+            schemaVersion: "1.1",
             actualJson: json);
     }
 
@@ -212,6 +212,7 @@ public sealed class PrintQueueContractTests : IAsyncLifetime
         JsonContractAssertions.AssertEnumToken(root, "status", "Completed");
         JsonContractAssertions.AssertEnumToken(root, "priority", "Urgent");
         JsonContractAssertions.AssertEnumToken(root, "jobKind", "Standard");
+        _ = JsonContractAssertions.AssertProperty(root, "hasPendingBedClear", JsonValueKind.False);
         JsonElement dispatchResult = JsonContractAssertions.AssertProperty(
             root,
             "dispatchResult",
@@ -283,7 +284,7 @@ public sealed class PrintQueueContractTests : IAsyncLifetime
             "print-jobs/job.populated.json",
             endpoint: "GET /api/job-queue/{id}",
             producingTest: $"{nameof(PrintQueueContractTests)}.{nameof(GetJob_PopulatedPrintJob_UsesExactEnumTokensAndMatchesCorpusAsync)}",
-            schemaVersion: "1.0",
+            schemaVersion: "1.1",
             actualJson: json);
     }
 

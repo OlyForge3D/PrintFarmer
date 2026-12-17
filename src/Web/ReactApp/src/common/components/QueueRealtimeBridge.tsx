@@ -3,6 +3,7 @@ import { isCancelledError, useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/common/hooks/queryKeys';
 import { getQueueSubscriptionResources } from '@/services/api/queueRealtimeApi';
 import { getPrinters } from '@/services/api/printerApi';
+import { readPrinterFleet } from '@/services/printerJobSnapshots';
 import { printerSignalRService } from '@/services/printer-signalr';
 import { queueSummariesFleetQueryKey } from '@/features/printers/hooks/useQueueSummariesFleet';
 
@@ -219,7 +220,7 @@ export function QueueRealtimeBridge() {
         // triggered) and returning the cached value untouched when it is still fresh.
         queryClient.fetchQuery({
           queryKey: queryKeys.printers,
-          queryFn: () => getPrinters(),
+          queryFn: () => readPrinterFleet(getPrinters),
           staleTime: 30000,
         }),
       ]);

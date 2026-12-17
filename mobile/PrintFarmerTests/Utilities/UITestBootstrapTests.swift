@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import PrintFarmer
 
 /// Tests for the launch-mode decision that gates the UI-test bootstrap
@@ -112,6 +113,105 @@ final class UITestBootstrapTests: XCTestCase {
     }
 
     #if DEBUG
+    func test_catalogRoot_requiresBothGatesAndOneState() {
+        XCTAssertNil(UITestBootstrap.catalogRootState(in: ["--uitesting-catalog-root",
+                                                          "--uitesting-catalog-root-loading"]))
+        XCTAssertNil(UITestBootstrap.catalogRootState(in: ["--uitesting",
+                                                          "--uitesting-catalog-root-loading"]))
+        XCTAssertNil(UITestBootstrap.catalogRootState(in: ["--uitesting", "--uitesting-catalog-root",
+                                                          "--uitesting-catalog-root-loading",
+                                                          "--uitesting-catalog-root-snapshot"]))
+        for state in UITestBootstrap.CatalogRootState.allCases {
+            XCTAssertEqual(UITestBootstrap.catalogRootState(in: [
+                "--uitesting", "--uitesting-catalog-root",
+                "--uitesting-catalog-root-\(state.rawValue)"
+            ]), state)
+        }
+    }
+
+    func test_catalogRoot_emptyRegistryDoesNotSeedServer() throws {
+        let defaults = try makeEphemeralDefaults()
+        let bundle = UITestBootstrap.makeBundle(defaults: defaults, arguments: [
+            "--uitesting", "--uitesting-catalog-root", "--uitesting-catalog-root-first-server"
+        ])
+        XCTAssertTrue(bundle.serverRegistry.servers.isEmpty)
+        XCTAssertNil(bundle.serverRegistry.activeServerID)
+    }
+
+    func test_catalogRoot_loadingAndSnapshotSurviveRestore() async throws {
+        for state in ["loading", "snapshot"] {
+            let defaults = try makeEphemeralDefaults()
+            let bundle = UITestBootstrap.makeBundle(defaults: defaults, arguments: [
+                "--uitesting", "--uitesting-catalog-root", "--uitesting-catalog-root-\(state)"
+            ])
+            await bundle.authViewModel.restoreSession()
+            XCTAssertTrue(bundle.authViewModel.hasCheckedAuth)
+            XCTAssertTrue(bundle.authViewModel.isAuthenticated)
+            XCTAssertEqual(bundle.authViewModel.isLoading, state == "loading")
+            XCTAssertEqual(bundle.authViewModel.snapshotActivationPending, state == "snapshot")
+        }
+    }
+
+    func test_catalogCertificate_isSyntheticAndRequiresRootGates() throws {
+        XCTAssertNil(UITestBootstrap.catalogCertificateRequest(in: ["--uitesting-catalog-root-certificate"]))
+        let request = try XCTUnwrap(UITestBootstrap.catalogCertificateRequest(in: [
+            "--uitesting", "--uitesting-catalog-root", "--uitesting-catalog-root-certificate"
+        ]))
+        XCTAssertEqual(request.endpoint, "synthetic.printfarmer.invalid:5245")
+        XCTAssertEqual(request.subjectAlternativeNames, ["synthetic.printfarmer.invalid"])
+        XCTAssertEqual(request.fingerprint, String(repeating: "AB", count: 32))
+        XCTAssertEqual(CertificateFingerprint.display(request.fingerprint), Array(repeating: "ABAB", count: 16).joined(separator: " "))
+    }
+
+    func test_catalogReadOnlyFixtures_requireEveryGateAndExactlyOneFixture() {
+        let gates = ["--uitesting", "--uitesting-issue3259-visual-acceptance",
+                     "--uitesting-app-store-screenshots", "--uitesting-catalog-read-only"]
+        for fixture in UITestBootstrap.CatalogReadOnlyFixture.allCases {
+            let selector = "--uitesting-catalog-\(fixture.rawValue)"
+            XCTAssertEqual(UITestBootstrap.catalogReadOnlyFixture(in: gates + [selector]), fixture)
+            for gate in gates {
+                XCTAssertNil(UITestBootstrap.catalogReadOnlyFixture(in: gates.filter { $0 != gate } + [selector]))
+            }
+        }
+        XCTAssertNil(UITestBootstrap.catalogReadOnlyFixture(in: gates))
+        XCTAssertNil(UITestBootstrap.catalogReadOnlyFixture(in: gates + ["--uitesting-catalog-parts"]))
+    }
+
+    func test_catalogHistory_usesFixedSyntheticServices() async throws {
+        let arguments = ["--uitesting", "--uitesting-issue3259-visual-acceptance",
+                         "--uitesting-app-store-screenshots", "--uitesting-catalog-read-only",
+                         "--uitesting-catalog-history"]
+        let date = try XCTUnwrap(UITestBootstrap.appStoreScreenshotDate(in: arguments))
+        let bundle = UITestBootstrap.makeBundle(defaults: try makeEphemeralDefaults(), arguments: arguments)
+        let history = try await bundle.services.jobAnalyticsService.getHistory(
+            limit: nil, offset: nil, sortBy: nil, statuses: "Completed", dateStart: nil, dateEnd: nil
+        )
+        let entry = try XCTUnwrap(history.entries.first { $0.id == DemoData.job7ID.uuidString })
+        let job = try await bundle.services.jobService.get(id: DemoData.job7ID)
+        XCTAssertEqual(job.status, .completed)
+        XCTAssertEqual(job.actualEndTime, date.addingTimeInterval(-166_400))
+        XCTAssertEqual(entry.completedAt, job.actualEndTime)
+    }
+
+    func test_catalogScanner_requiresBothTestLaunchGates() {
+        XCTAssertNil(UITestBootstrap.catalogBarcodeScanner(arguments: []))
+        XCTAssertNil(UITestBootstrap.catalogBarcodeScanner(arguments: [
+            "--uitesting-catalog-scanner", "--uitesting-catalog-scan-error"
+        ]))
+        XCTAssertNil(UITestBootstrap.catalogBarcodeScanner(arguments: [
+            "--uitesting", "--uitesting-catalog-scan-error"
+        ]))
+    }
+
+    func test_catalogScanner_returnsPermissionFailureWithoutOpeningCamera() async throws {
+        let scanner = try XCTUnwrap(UITestBootstrap.catalogBarcodeScanner(arguments: [
+            "--uitesting", "--uitesting-catalog-scanner", "--uitesting-catalog-scan-error"
+        ]))
+        guard case .error(.permissionDenied) = await scanner.scanBarcode() else {
+            return XCTFail("Expected the synthetic permission failure.")
+        }
+    }
+
     func test_issue3259VisualAcceptanceLaunchArgument_selectsSyntheticCaptureMode() {
         XCTAssertEqual(
             UITestBootstrap.issue3259VisualAcceptanceLaunchArgument,
@@ -168,13 +268,6 @@ final class UITestBootstrapTests: XCTestCase {
         )
     }
 
-    func test_attentionHarvestScanLaunchArgument_matchesUITestsHarness() {
-        XCTAssertEqual(
-            UITestBootstrap.attentionHarvestScanLaunchArgument,
-            "--uitesting-attention-harvest-scan"
-        )
-    }
-
     func test_mode_isAttentionActions_whenArgumentPresent() {
         XCTAssertEqual(
             UITestBootstrap.mode(in: [
@@ -182,16 +275,6 @@ final class UITestBootstrapTests: XCTestCase {
                 "--uitesting-attention-actions",
             ]),
             .authenticatedAttentionActions
-        )
-    }
-
-    func test_mode_isAttentionHarvestScan_whenArgumentPresent() {
-        XCTAssertEqual(
-            UITestBootstrap.mode(in: [
-                "--uitesting",
-                "--uitesting-attention-harvest-scan",
-            ]),
-            .authenticatedAttentionHarvestScan
         )
     }
 
@@ -233,32 +316,6 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertEqual(duplicatePrinter.name, "Prusa MK4 #1")
         XCTAssertFalse(snapshot.isEmpty)
         XCTAssertTrue(bundle.authViewModel.isAuthenticated)
-    }
-
-    func test_makeBundle_attentionHarvestScan_seedsCompletedJobItem() async throws {
-        let defaults = try makeEphemeralDefaults()
-        let bundle = UITestBootstrap.makeBundle(
-            mode: .authenticatedAttentionHarvestScan,
-            defaults: defaults
-        )
-        let attentionService = try XCTUnwrap(
-            bundle.services.attentionService as? DemoAttentionService
-        )
-
-        let feed = try await attentionService.getFeed(cursor: nil, limit: nil)
-        let item = try XCTUnwrap(feed.items.first)
-        XCTAssertEqual(feed.items.count, 1)
-        XCTAssertEqual(
-            item.id,
-            "harvest:78000000-0000-0000-0000-000000000004"
-        )
-        XCTAssertEqual(item.kind, .harvest)
-        XCTAssertEqual(item.jobId, DemoData.job7ID)
-        XCTAssertTrue(bundle.authViewModel.isAuthenticated)
-        XCTAssertTrue(
-            bundle.services.capabilitiesService.resolved
-                .printedPartsInventoryEnabled
-        )
     }
 
     #if DEBUG
@@ -385,7 +442,6 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertFalse(resolved.attentionEnabled)
         XCTAssertFalse(resolved.filamentCoverageEnabled)
         XCTAssertFalse(resolved.shiftPlanEnabled)
-        XCTAssertFalse(resolved.printedPartsInventoryEnabled)
         XCTAssertTrue(resolved.guidedSwapEnabled)
         XCTAssertTrue(resolved.multiSlotFallbackEnabled)
         XCTAssertTrue(resolved.offlineWriteReplayEnabled)
@@ -416,44 +472,6 @@ final class UITestBootstrapTests: XCTestCase {
             "Default authenticated mode must keep attentionEnabled=true"
         )
     }
-
-    func test_makeBundle_authenticated_enablesPrintedPartsInventory() throws {
-        // #1353: `ResolvedSystemCapabilities.defaults.printedPartsInventoryEnabled`
-        // is `false` in production so a fresh server without SKUs/mappings
-        // does not surface the harvest flow. The demo bootstrap IS a fully-
-        // configured operator playground, so the harvest surfaces (JobDetail
-        // "Harvest to Inventory", Scan shortcut, ShiftTasks harvest destination)
-        // MUST be reachable in the default authenticated mode. Regressing this
-        // silently strands every `HarvestUITests` test.
-        let defaults = try makeEphemeralDefaults()
-        let bundle = UITestBootstrap.makeBundle(mode: .authenticated, defaults: defaults)
-
-        XCTAssertTrue(
-            bundle.services.capabilitiesService.resolved.printedPartsInventoryEnabled,
-            "Default authenticated demo mode must enable printedPartsInventoryEnabled so the harvest flow is reachable"
-        )
-    }
-
-    #if DEBUG
-    func test_makeBundle_taskActionRouting_enablesPrintedPartsInventory() throws {
-        // #1353: `TaskActionRoute.compute` sets `harvestEnabled` from
-        // `printedPartsInventoryEnabled` and fails with `featureDisabled` for
-        // a shift-task harvest row when the flag is off. The task-action
-        // routing bootstrap MUST enable printed-parts inventory so
-        // `TaskActionRoutingUITests.testHarvestRowRoutesToExactStableHarvestDestination`
-        // routes to the harvest destination instead of hitting the disabled path.
-        let defaults = try makeEphemeralDefaults()
-        let bundle = UITestBootstrap.makeBundle(
-            mode: .authenticatedTaskActionRouting,
-            defaults: defaults
-        )
-
-        XCTAssertTrue(
-            bundle.services.capabilitiesService.resolved.printedPartsInventoryEnabled,
-            "Task-action routing mode must enable printedPartsInventoryEnabled so the harvest task row can route to its destination"
-        )
-    }
-    #endif
 
     // MARK: - Bundle wiring
 
@@ -504,6 +522,92 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertNil(bundle.services.apiClient,
                      "Demo container must not carry a live APIClient")
     }
+
+    #if DEBUG
+    func test_demoProgressAdvancesAsPercentAndNormalizesOnceInFarmAndDetail() async throws {
+        let services = UITestBootstrap.makeBundle(defaults: try makeEphemeralDefaults()).services
+        let signalR = try XCTUnwrap(services.signalRService as? DemoSignalRService)
+        let callbacks = ShiftTaskCallbackQueue()
+        let farm = DashboardViewModel(callbackEnqueuer: callbacks.enqueuer)
+        farm.configure(printerService: services.printerService)
+        farm.configureSignalR(signalR)
+        await farm.loadDashboard()
+        let detail = PrinterDetailViewModel(printerId: DemoData.prusaMK4_1_ID, callbackEnqueuer: callbacks.enqueuer)
+        detail.printer = try XCTUnwrap(farm.printers.first { $0.id == detail.printerId })
+        detail.configureSignalR(signalR)
+
+        let updates = await simulate(signalR, ticks: 2)
+        while callbacks.count > 0 { await callbacks.runNext() }
+
+        for (id, seed) in [(DemoData.prusaMK4_1_ID, 67.3), (DemoData.bambuX1C_ID, 23.1)] {
+            let percentages = updates.filter { $0.id == id }.compactMap(\.progress)
+            XCTAssertEqual(percentages.count, 2)
+            let first = try XCTUnwrap(percentages.first)
+            let last = try XCTUnwrap(percentages.last)
+            XCTAssertGreaterThan(first, seed)
+            XCTAssertGreaterThan(last, first)
+            XCTAssertLessThanOrEqual(last, seed + 1.4)
+            XCTAssertEqual(farm.printers.first { $0.id == id }?.progress, last / 100)
+            if id == detail.printerId {
+                XCTAssertEqual(detail.printer?.progress, last / 100)
+                XCTAssertEqual(detail.statusDetail?.progress, last / 100)
+            }
+        }
+    }
+
+    func test_demoCompletionEmitsIdleOnceWithoutProgressOrJob() async throws {
+        // Even the slower printer finishes within 257 ticks at the minimum 0.3% step.
+        let updates = await simulate(DemoSignalRService(), ticks: 260)
+        for id in [DemoData.prusaMK4_1_ID, DemoData.bambuX1C_ID] {
+            let events = updates.filter { $0.id == id }
+            let terminal = try XCTUnwrap(events.last)
+            XCTAssertEqual(terminal.state, "idle")
+            XCTAssertNil(terminal.progress)
+            XCTAssertNil(terminal.jobName)
+            XCTAssertTrue(events.dropLast().allSatisfy { $0.state == "printing" && $0.progress != nil })
+        }
+    }
+
+    func test_coldOfflineFarmRetainsLastConfirmedFleetAcrossDemoTicks() async throws {
+        let arguments = ["--uitesting", "--uitesting-cold-offline-shell"]
+        let services = UITestBootstrap.makeBundle(
+            mode: UITestBootstrap.mode(in: arguments),
+            defaults: try makeEphemeralDefaults(),
+            arguments: arguments
+        ).services
+        let signalR = try XCTUnwrap(services.signalRService as? DemoSignalRService)
+        let callbacks = ShiftTaskCallbackQueue()
+        let farm = DashboardViewModel(callbackEnqueuer: callbacks.enqueuer)
+        farm.configure(printerService: services.printerService)
+        farm.configureSnapshot(store: services.farmSnapshotStore, autoPrintService: services.autoPrintService)
+        farm.configureSignalR(signalR)
+        await farm.hydrateFromCache()
+        await farm.loadDashboard()
+        let revision = farm.farmDataRevision
+
+        let updates = await simulate(signalR, ticks: 6)
+        while callbacks.count > 0 { await callbacks.runNext() }
+
+        XCTAssertTrue(updates.isEmpty)
+        XCTAssertEqual(farm.farmDataRevision, revision)
+        XCTAssertTrue(farm.isReadOnly)
+        XCTAssertTrue(farm.isStaleBannerReportable)
+        XCTAssertEqual(farm.lastUpdatedAt, Date(timeIntervalSince1970: 1_704_067_200))
+        XCTAssertEqual(farm.printers.first { $0.id == DemoData.prusaMK4_1_ID }?.progress?.percentFormatted, "67%")
+        XCTAssertEqual(farm.printers.first { $0.id == DemoData.bambuX1C_ID }?.progress?.percentFormatted, "23%")
+    }
+
+    private func simulate(_ signalR: DemoSignalRService, ticks: Int) async -> [PrinterStatusUpdate] {
+        let updates = OSAllocatedUnfairLock(initialState: [PrinterStatusUpdate]())
+        let subscription = signalR.onPrinterUpdated { update in
+            updates.withLock { $0.append(update) }
+        }
+        defer { subscription.cancel() }
+        await signalR.connectForTesting(ticks: ticks)
+        await signalR.disconnect()
+        return updates.withLock { $0 }
+    }
+    #endif
 
     // MARK: - Unauthenticated (login-flow) mode
 

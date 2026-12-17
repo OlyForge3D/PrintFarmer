@@ -19,6 +19,7 @@ import { getErrorMessage } from '@/common/utils/apiErrors';
 import { hasExternalSpoolHolder } from '@/features/printers/utils/materialLoadout';
 import { PrinterCamerasSection } from '@/features/printers/components/PrinterCamerasSection';
 import { PrinterFileDiscoverySection } from '@/features/printers/components/PrinterFileDiscoverySection';
+import { usePrinterControlsMode } from '@/features/printers/hooks/use-printer-controls-mode';
 
 export interface EditPrinterModalProps {
   printerId: string | null;
@@ -27,7 +28,21 @@ export interface EditPrinterModalProps {
   onSuccess?: () => void;
 }
 
+function getBuddyCameraPreview(address?: string) {
+  const host = address?.trim();
+  if (!host || /[/\\@?#\s]/.test(host)) return null;
+  const authority = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  const url = `rtsp://${authority}:554/live`;
+  try {
+    new URL(url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: EditPrinterModalProps) {
+  const showHints = usePrinterControlsMode().mode === 'guided';
   const { data: printerDetails } = usePrinterDetails(printerId || '');
   const { data: linkedCameras = [] } = usePrinterCameras(printerId || undefined);
   const [cameraDialogOpen, setCameraDialogOpen] = useState(false);
@@ -500,11 +515,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
 
   if (!isOpen || !formData) return null;
 
-  const hasEnabledLinkedCamera = linkedCameras.some(
-    (camera) => camera.isEnabled && !!(camera.streamUrl || camera.snapshotUrl),
+  const hasMonitoringCamera = linkedCameras.some(
+    (camera) => camera.isEnabled && camera.snapshotConfigured,
   );
-  const canToggleObico = hasEnabledLinkedCamera || !!formData.obicoEnabled;
-  const canTogglePrintGuard = hasEnabledLinkedCamera || !!formData.printGuardEnabled;
+  const canToggleObico = hasMonitoringCamera || !!formData.obicoEnabled;
+  const canTogglePrintGuard = hasMonitoringCamera || !!formData.printGuardEnabled;
+  const buddyCameraPreview = getBuddyCameraPreview(formData.buddyCameraIp);
 
   const filteredModels = models || [];
 
@@ -1047,7 +1063,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
             </div>
 
             {/* Files on printer (discovery) — applies immediately, outside the form submit */}
-            {printerId && <PrinterFileDiscoverySection printerId={printerId} />}
+            {printerId && <PrinterFileDiscoverySection printerId={printerId} showHints={showHints} />}
 
             {/* Camera Configuration */}
             <div className="border-t pt-5 mt-5">
@@ -1056,7 +1072,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
               </div>
               <div className="space-y-4">
                 {printerId && (
-                  <PrinterCamerasSection printerId={printerId} onDialogOpenChange={setCameraDialogOpen} />
+                  <PrinterCamerasSection printerId={printerId} showHints={showHints} onDialogOpenChange={setCameraDialogOpen} />
                 )}
                 {formData.backend === PrinterBackend.PrusaLink && (
                   <FormField label="Buddy Camera IP" htmlFor="buddy-camera-ip">
@@ -1068,9 +1084,9 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                       placeholder="192.168.1.100"
                       title="IP address of the Prusa Buddy board camera"
                     />
-                    {formData.buddyCameraIp && (
+                    {buddyCameraPreview && (
                       <p className="mt-1 text-xs text-pf-text-secondary">
-                        RTSP URL: <code className="bg-pf-bg-1 px-1 rounded">rtsp://{formData.buddyCameraIp}:554/live/</code>
+                        RTSP URL: <code className="bg-pf-bg-1 px-1 rounded break-all">{buddyCameraPreview}</code>
                       </p>
                     )}
                   </FormField>
@@ -1085,10 +1101,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                 <FormField
                   label="Wattage (W)"
                   htmlFor="printer-wattage"
-                  helper="Power consumption in watts. Leave blank to use model default or global setting."
+                  helperId="printer-wattage-help"
+                  helper={showHints && 'Power consumption in watts. Leave blank to use model default or global setting.'}
                 >
                   <Input
                     id="printer-wattage"
+                    aria-describedby={showHints ? 'printer-wattage-help' : undefined}
                     type="number"
                     value={formData.wattage ?? ''}
                     onChange={e => handleInputChange('wattage', e.target.value ? parseFloat(e.target.value) : undefined)}
@@ -1101,10 +1119,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                 <FormField
                   label="Machine Hourly Rate ($)"
                   htmlFor="printer-hourly-rate"
-                  helper="Hourly operating cost. Leave blank to use the global default."
+                  helperId="printer-hourly-rate-help"
+                  helper={showHints && 'Hourly operating cost. Leave blank to use the global default.'}
                 >
                   <Input
                     id="printer-hourly-rate"
+                    aria-describedby={showHints ? 'printer-hourly-rate-help' : undefined}
                     type="number"
                     value={formData.machineHourlyRate ?? ''}
                     onChange={e => handleInputChange('machineHourlyRate', e.target.value ? parseFloat(e.target.value) : undefined)}
@@ -1121,10 +1141,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
             <FormField
               label="Model Dispatch Defaults"
               htmlFor="use-model-dispatch-defaults"
-              helper="When enabled, this printer inherits dispatch settings from its model"
+              helperId="model-dispatch-defaults-help"
+              helper={showHints && 'When enabled, this printer inherits dispatch settings from its model'}
             >
               <Toggle
                 id="use-model-dispatch-defaults"
+                aria-describedby={showHints ? 'model-dispatch-defaults-help' : undefined}
                 checked={formData.useModelDispatchDefaults ?? true}
                 onChange={e => handleInputChange('useModelDispatchDefaults', e.target.checked)}
                 label="Use model dispatch defaults"
@@ -1136,10 +1158,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
               <FormField
                 label="Filament box"
                 htmlFor="show-external-spool"
-                helper="Adds the external spool holder to the filament slots. Hiding it keeps its spool assignment."
+                helperId="external-spool-help"
+                helper={showHints && 'Adds the external spool holder to the filament slots. Hiding it keeps its spool assignment.'}
               >
                 <Toggle
                   id="show-external-spool"
+                  aria-describedby={showHints ? 'external-spool-help' : undefined}
                   checked={formData.showExternalSpool ?? false}
                   onChange={e => handleInputChange('showExternalSpool', e.target.checked)}
                   label="Show external spool"
@@ -1151,20 +1175,23 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
             <FormField 
               label="Obico Monitoring"
               htmlFor="obico-enabled"
+              helperId="obico-monitoring-help"
+              className="max-sm:[&_label:has(input)]:min-h-11"
               helper={
-                !hasEnabledLinkedCamera
-                  ? "Configure and enable a linked camera on the Cameras page to enable Obico failure detection."
-                  : "Enable Obico failure detection for this printer. The app uses the best available Obico ML server when one is configured, or falls back to the global Obico Failure Detection settings."
+                !hasMonitoringCamera
+                  ? "Configure and enable a linked camera with a snapshot URL on the Cameras page to enable Obico failure detection."
+                  : showHints && "Enable Obico failure detection for this printer. The app uses the best available Obico ML server when one is configured, or falls back to the global Obico Failure Detection settings."
               }
             >
               <Checkbox
                 id="obico-enabled"
+                aria-describedby={!hasMonitoringCamera || showHints ? 'obico-monitoring-help' : undefined}
                 checked={formData.obicoEnabled || false}
                 disabled={!canToggleObico}
                 onChange={e => {
                   const enabling = e.target.checked;
-                  if (enabling && !hasEnabledLinkedCamera) {
-                    toast.error('Obico monitoring requires an enabled linked camera. Configure one on the Cameras page first.');
+                  if (enabling && !hasMonitoringCamera) {
+                    toast.error('Obico monitoring requires an enabled linked camera with a configured snapshot URL.');
                     return;
                   }
                   handleInputChange('obicoEnabled', enabling);
@@ -1175,20 +1202,23 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
             <FormField
               label="PrintGuard Monitoring"
               htmlFor="print-guard-enabled"
+              helperId="print-guard-monitoring-help"
+              className="max-sm:[&_label:has(input)]:min-h-11"
               helper={
-                !hasEnabledLinkedCamera
-                  ? "Configure and enable a linked camera on the Cameras page to enable PrintGuard failure detection."
-                  : "Enable PrintGuard failure detection for this printer. This runs independently of Obico monitoring."
+                !hasMonitoringCamera
+                  ? "Configure and enable a linked camera with a snapshot URL on the Cameras page to enable PrintGuard failure detection."
+                  : showHints && "Enable PrintGuard failure detection for this printer. This runs independently of Obico monitoring."
               }
             >
               <Checkbox
                 id="print-guard-enabled"
+                aria-describedby={!hasMonitoringCamera || showHints ? 'print-guard-monitoring-help' : undefined}
                 checked={formData.printGuardEnabled ?? false}
                 disabled={!canTogglePrintGuard}
                 onChange={e => {
                   const enabling = e.target.checked;
-                  if (enabling && !hasEnabledLinkedCamera) {
-                    toast.error('PrintGuard monitoring requires an enabled linked camera. Configure one on the Cameras page first.');
+                  if (enabling && !hasMonitoringCamera) {
+                    toast.error('PrintGuard monitoring requires an enabled linked camera with a configured snapshot URL.');
                     return;
                   }
                   handleInputChange('printGuardEnabled', enabling);

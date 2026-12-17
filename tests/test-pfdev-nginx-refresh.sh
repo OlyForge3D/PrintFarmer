@@ -30,11 +30,13 @@ setup() {
     mkdir -p "$FIXTURE_ROOT/scripts" "$MOCK_BIN"
     cp "$REPO_ROOT/scripts/pfdev" "$REPO_ROOT/scripts/build-metadata.sh" \
         "$REPO_ROOT/scripts/common-utils.sh" "$FIXTURE_ROOT/scripts/"
+    mkdir -p "$FIXTURE_ROOT/scripts/registry"
+    cp "$REPO_ROOT/scripts/registry/"{runtime_preflight,printfarmer_registry,upgraded_bases}.py "$FIXTURE_ROOT/scripts/registry/"
     chmod +x "$FIXTURE_ROOT/scripts/pfdev"
 
     # Certificate generator stub: frontend/nginx deploys call it when the
     # fixture has no certificates; it must never touch real certificates.
-    printf '#!/bin/bash\nexit 0\n' > "$FIXTURE_ROOT/scripts/generate-certs.sh"
+    printf '#!/bin/bash\necho generate-certs >> "$MOCK_DOCKER_LOG"\n' > "$FIXTURE_ROOT/scripts/generate-certs.sh"
     chmod +x "$FIXTURE_ROOT/scripts/generate-certs.sh"
 
     : > "$FIXTURE_ROOT/Dockerfile.multistage"
@@ -64,19 +66,34 @@ set -euo pipefail
 
 printf '%s\n' "$*" >> "$MOCK_DOCKER_LOG"
 
+if [[ "$*" == "image inspect --format {{.Id}} "* ]]; then
+    printf 'sha256:%064d\n' 42
+    exit 0
+fi
+if [[ "${1:-}" == run && "${!#}" == --list-runtimes ]]; then
+    printf 'Microsoft.NETCore.App %s [/shared]\nMicrosoft.AspNetCore.App 10.0.16 [/shared]\n' "${MOCK_CORE:-10.0.16}"
+    exit 0
+fi
 if [[ "${1:-}" != "compose" ]]; then
     exit 0
 fi
 shift
 
 case "$*" in
+    "-f docker-compose.yml config --format json database")
+        echo '{"services":{"database":{"image":"postgres:16"}}}'
+        ;;
+    "-f docker-compose.yml config --format json "*)
+        echo '{"services":{"api":{"image":"my-api"},"frontend":{"image":"my-ui"},"nginx-proxy":{"image":"nginx"}}}'
+        ;;
     "config --services")
         printf '%s\n' api frontend database
         if [[ "${MOCK_NO_PROXY_SERVICE:-false}" != "true" ]]; then
             echo nginx-proxy
         fi
         ;;
-    up\ *)
+    "-f docker-compose.yml -f - up "*)
+        grep -q "$(printf 'sha256:%064d' 42)" || exit 42
         exit "${MOCK_UP_RC:-0}"
         ;;
     "ps --status running --quiet nginx-proxy")
@@ -143,7 +160,7 @@ test_redeploy_frontend_validates_then_reloads_nginx() {
     run_pfdev redeploy frontend
     local calls up_line test_line reload_line
     calls=$(docker_calls)
-    up_line=$(first_call_line "compose up -d --remove-orphans frontend")
+    up_line=$(first_call_line "-f - up -d --remove-orphans --no-build --pull never frontend")
     test_line=$(first_call_line "compose exec -T nginx-proxy nginx -t")
     reload_line=$(first_call_line "compose exec -T nginx-proxy nginx -s reload")
 
@@ -176,7 +193,7 @@ test_deploy_nginx_alias_still_reloads() {
     local calls
     calls=$(docker_calls)
     assert_equals "0" "$PFDEV_RC" "deploy should succeed: $PFDEV_OUTPUT" || return 0
-    assert_contains "$calls" "compose up -d --remove-orphans --force-recreate nginx-proxy" || return 0
+    assert_contains "$calls" "-f - up -d --remove-orphans --no-build --pull never --force-recreate nginx-proxy" || return 0
     assert_contains "$calls" "compose exec -T nginx-proxy nginx -s reload" || return 0
     pass_test
 }
@@ -251,7 +268,46 @@ test_compose_up_failure_is_surfaced() {
     pass_test
 }
 
+test_multi_service_runtime_failure() {
+    start_test "stale API blocks the entire redeploy, including an earlier frontend"
+    run_pfdev MOCK_CORE=10.0.15 redeploy frontend api
+    assert_not_equals "0" "$PFDEV_RC" || return 0
+    assert_contains "$PFDEV_OUTPUT" "my-api requires Microsoft.NETCore.App 10.0.16" || return 0
+    assert_not_contains "$(docker_calls)" "generate-certs" || return 0
+    assert_not_contains "$(docker_calls)" " up " || return 0
+    assert_not_contains "$(docker_calls)" "compose exec" || return 0
+    pass_test
+}
+
+test_database_only_preserves_migration_files() {
+    start_test "database-only deploy keeps the unmarked project's Compose files migratable"
+    run_pfdev deploy database
+    assert_equals "0" "$PFDEV_RC" "database deploy failed: $PFDEV_OUTPUT" || return 0
+    assert_contains "$(docker_calls)" "compose -f docker-compose.yml up -d --remove-orphans --no-build --pull never --force-recreate database" || return 0
+    assert_not_contains "$(docker_calls)" "--list-runtimes" || return 0
+    if ! PYTHONPATH="$FIXTURE_ROOT/scripts/registry" python3 - "$FIXTURE_ROOT" "$DOCKER_LOG" <<'PY'
+import sys
+from printfarmer_registry import Controller
+
+root, log = sys.argv[1:]
+with open(log) as calls:
+    args = next(line.split() for line in calls if " up " in line)
+files = [args[i + 1] for i, arg in enumerate(args) if arg == "-f"]
+containers = [{"Config": {"Labels": {"com.docker.compose.project.working_dir": root,
+                                      "com.docker.compose.project.config_files": config}}}
+              for config in ("docker-compose.yml", ",".join(files))]
+Controller(root).original_compose_files(containers)
+PY
+    then
+        fail_test "migration could not recover the original compose files"
+        return 0
+    fi
+    pass_test
+}
+
 run_tests() {
+    test_database_only_preserves_migration_files
+    test_multi_service_runtime_failure
     test_redeploy_frontend_validates_then_reloads_nginx
     test_deploy_api_reloads_nginx
     test_deploy_nginx_alias_still_reloads

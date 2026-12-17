@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, type ReactNode } from "react";
 import { Button } from "@/common/components/ui/Button";
 import { Select } from "@/common/components/ui/Select";
 import { Toolbar, FiltersDisclosure, RefreshButton, ViewToggle, ControlIcon } from "@/common/components/ui";
@@ -14,6 +14,7 @@ interface HistoryFiltersBarProps {
   isLoading: boolean;
   viewMode: "cards" | "table";
   onViewModeChange: (mode: "cards" | "table") => void;
+  dateControls?: ReactNode;
 }
 
 /**
@@ -36,6 +37,7 @@ export default function HistoryFiltersBar({
   isLoading,
   viewMode,
   onViewModeChange,
+  dateControls,
 }: HistoryFiltersBarProps) {
   const handleStatusToggle = useCallback(
     (status: string) => {
@@ -49,16 +51,21 @@ export default function HistoryFiltersBar({
   );
 
   return (
-    <div className="bg-pf-bg-1 border border-pf-border rounded-lg">
-      {/* Collapsed Header - Always Visible */}
-      <Toolbar aria-label="History controls" className="p-3">
+      <Toolbar aria-label="History controls" className="mb-0! px-3 py-2 border-b border-pf-border">
+        <FiltersDisclosure
+          activeCount={3 - selectedStatuses.length}
+          onReset={() => onStatusChange(["completed", "failed", "cancelled"])}
+          controls={trigger => (
+            <Toolbar.Controls>
+              {dateControls}
+              {trigger}
           <Select
             value={sortBy}
             onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
               onSortChange(e.target.value as HistorySortMode)
             }
-            containerClassName="w-auto"
-            className="pf-control py-0"
+            containerClassName="w-auto! max-w-full shrink-0"
+            className="pf-control w-auto! max-w-full py-0"
             data-role="field"
             aria-label="Sort by"
           >
@@ -82,21 +89,12 @@ export default function HistoryFiltersBar({
             <option value="duration_asc">Duration (ascending)</option>
           </Select>
           <Toolbar.Spacer />
-          <ViewToggle value={viewMode} onChange={onViewModeChange} size="md" className="pf-view-toggle--desktop"
+          <ViewToggle value={viewMode} onChange={onViewModeChange} size="md"
             ariaLabel="History view mode" options={[
               { mode: 'cards', kind: 'cards', title: 'Card view' },
               { mode: 'table', kind: 'table', title: 'Table view' },
             ]} />
           <RefreshButton onClick={onRefresh} busy={isLoading} />
-      </Toolbar>
-
-      <Toolbar aria-label="History filters">
-        <FiltersDisclosure
-        activeCount={3 - selectedStatuses.length}
-        onReset={() => onStatusChange(["completed", "failed", "cancelled"])}
-          controls={trigger => (
-            <Toolbar.Controls>
-              {trigger}
             </Toolbar.Controls>
           )}
         >
@@ -151,6 +149,5 @@ export default function HistoryFiltersBar({
           </div>
         </FiltersDisclosure>
       </Toolbar>
-    </div>
   );
 }

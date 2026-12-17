@@ -2,18 +2,14 @@
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Tasks;
 using Farm.Backend.Plugin.OctoPrint;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.OctoPrint;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
-using Farm.Web.Api.Services;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Moq.Protected;
-using Xunit;
 
 namespace Farm.Web.Api.Tests;
 
@@ -44,6 +40,36 @@ public class OctoPrintClientTests
         {
             Content = new StringContent(json, Encoding.UTF8, "application/json")
         };
+    }
+
+    [Fact]
+    public async Task GetPrinterStatusAsync_BreakerTimeout_CountsAsPrinterFailure()
+    {
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Name = "OctoPrint",
+            ServerUrl = "http://octo",
+            Backend = (int)PrinterBackend.OctoPrint,
+        };
+        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
+        CircuitBreaker breaker = breakers.GetCircuitBreaker($"octoprint-{printer.Id}", timeout: TimeSpan.FromMilliseconds(100));
+        var client = new Mock<IOctoPrintClient>();
+        client.Setup(c => c.GetPrinterStateAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
+            .Returns(async Task<OctoPrintPrinterState?> (string _, PrinterCredential? _, CancellationToken token) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return new OctoPrintPrinterState();
+            });
+        var status = new OctoPrintStatusClient(client.Object, breakers,
+            new ManagedSpoolProviderHelper(Mock.Of<Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache>(),
+                NullLogger<ManagedSpoolProviderHelper>.Instance), NullLogger<OctoPrintStatusClient>.Instance);
+
+        PrinterStatusDto result = await status.GetPrinterStatusAsync(printer, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        result.IsOnline.Should().BeFalse();
+        breaker.FailureCount.Should().Be(1);
     }
 
     [Fact]

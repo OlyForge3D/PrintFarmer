@@ -1,7 +1,4 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.Repositories.SystemLogs;
+﻿using Farm.Infrastructure.Repositories.SystemLogs;
 using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -19,28 +16,55 @@ public class SystemLogCleanupService(IServiceScopeFactory scopeFactory, ILogger<
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            await RunOnceAsync(stoppingToken);
+
             try
             {
-                await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
-                ISystemLogRepository logRepository = scope.ServiceProvider.GetRequiredService<ISystemLogRepository>();
-                ISettingsService settingsService = scope.ServiceProvider.GetRequiredService<ISettingsService>();
-
-                SystemLogSettings settings = settingsService.Get<SystemLogSettings>();
-                int retentionDays = settings.RetentionDays;
-
-                DateTime cutoff = DateTime.UtcNow.AddDays(-retentionDays);
-                int deletedCount = await logRepository.DeleteLogsOlderThanAsync(cutoff, stoppingToken);
-                if (deletedCount > 0)
-                {
-                    _logger.LogInformation("SystemLogCleanupService: Deleted {DeletedCount} logs older than {RetentionDays} days", deletedCount, retentionDays);
-                }
+                await Task.Delay(_cleanupInterval, stoppingToken);
             }
-            catch (Exception ex)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                _logger.LogError(ex, "SystemLogCleanupService: Error during log cleanup");
+                return;
+            }
+        }
+    }
+
+    internal async Task RunOnceAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+            await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
+            ISystemLogRepository logRepository = scope.ServiceProvider.GetRequiredService<ISystemLogRepository>();
+            ISettingsService settingsService = scope.ServiceProvider.GetRequiredService<ISettingsService>();
+
+            int retentionDays = settingsService.Get<SystemLogSettings>().RetentionDays;
+            DateTime cutoff = DateTime.UtcNow.AddDays(-retentionDays);
+            long deletedCount = 0;
+            while (true)
+            {
+                stoppingToken.ThrowIfCancellationRequested();
+                int batchDeleted = await logRepository.DeleteLogsOlderThanBatchAsync(cutoff, stoppingToken);
+                if (batchDeleted == 0)
+                {
+                    break;
+                }
+
+                deletedCount += batchDeleted;
             }
 
-            await Task.Delay(_cleanupInterval, stoppingToken);
+            if (deletedCount > 0)
+            {
+                _logger.LogInformation("SystemLogCleanupService: Deleted {DeletedCount} logs older than {RetentionDays} days", deletedCount, retentionDays);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Completed batches stay committed; shutdown is not a cleanup failure.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "SystemLogCleanupService: Error during log cleanup");
         }
     }
 }

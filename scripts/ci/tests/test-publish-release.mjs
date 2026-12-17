@@ -473,7 +473,10 @@ test('actual build loop passes the six targets/platforms and source metadata, st
       builds.push(args);
       writeFileSync(args[args.indexOf('--metadata-file') + 1], JSON.stringify({ 'containerimage.digest': digest }));
     } else if (name === 'docker' && args[1] === 'imagetools') return inspectionCommand(name, args);
-    else if (name === 'docker' && args[0] === 'run') smokes.push(args);
+    else if (name === 'docker' && args[0] === 'run') {
+      smokes.push(args);
+      return 'Microsoft.NETCore.App 10.0.16 [/shared]\nMicrosoft.AspNetCore.App 10.0.100 [/shared]\n';
+    }
     else if (name === 'syft') writeFileSync(args[2].slice('spdx-json='.length), '{}');
     return '';
   };
@@ -483,7 +486,11 @@ test('actual build loop passes the six targets/platforms and source metadata, st
   }
   assert.ok(existsSync(join(source, '.release-assets', 'preserved.txt')));
   assert.equal(builds.length, 6);
-  assert.equal(smokes.length, 5);
+  const runtimeSmokes = smokes.filter(args => args.at(-1).includes('dotnet --list-runtimes'));
+  assert.deepEqual(runtimeSmokes.map(args => [args.at(-3), args[args.indexOf('--platform') + 1]]),
+    Object.entries(components).filter(([name]) => name !== 'frontend').flatMap(([name, component]) =>
+      component.platforms.map(platform => [`${imageRepository(name)}@${platformDigest}`, platform])));
+  assert.ok(smokes.some(args => args.at(-3) === `${imageRepository('frontend')}@${platformDigest}` && args.at(-1) === 'nginx -t'));
   for (const [index, [, component]] of Object.entries(components).entries()) {
     const args = builds[index];
     assert.equal(args[args.indexOf('--target') + 1], component.target);
@@ -504,6 +511,22 @@ test('actual build loop passes the six targets/platforms and source metadata, st
     return run(name, args);
   }, () => {}), /frontend build failed/);
   assert.equal(builds.length - before, 1);
+  for (const [name, platform, inventory, invalid] of [
+    ['api', 'linux/arm64', 'Microsoft.NETCore.App 10.0.9\nMicrosoft.NETCore.App 11.0.1\nMicrosoft.AspNetCore.App 10.0.16', 'Microsoft.NETCore.App'],
+    ['orcaslicer-worker', 'linux/amd64', 'Microsoft.NETCore.App 10.0.16\nMicrosoft.AspNetCore.App 10.0.15', 'Microsoft.AspNetCore.App'],
+    ['monolith', 'linux/amd64', 'Microsoft.NETCore.App 10.0.17', 'Microsoft.AspNetCore.App'],
+    ['slicer-host', 'linux/arm64', 'Microsoft.NETCore.App 10.0.16-preview.1\nMicrosoft.AspNetCore.App 10.0.16', 'Microsoft.NETCore.App'],
+  ]) {
+    const failed = join(root, `failed-${name}`);
+    assert.throws(() => buildImages(release, source, failed, (tool, args) => {
+      if (tool === 'docker' && args[0] === 'run' && args.includes(`${imageRepository(name)}@${platformDigest}`) &&
+          args.includes(platform)) return inventory;
+      return run(tool, args);
+    }, () => {}), error => error.message.includes(`${name} ${platform}`) && error.message.includes(`${invalid} 10.0.16`));
+    for (const file of ['container-images.json', 'update-manifest.json', 'digests.json']) {
+      assert.ok(!existsSync(join(failed, file)), `${file} emitted despite stale ${name} runtime`);
+    }
+  }
 });
 
 function publishFixture(t, channel = 'insider') {
@@ -710,7 +733,7 @@ test('actual workflow connects inputs, pinned source checks, environment, build 
   const buildSteps = workflow.jobs.build.steps;
   const signSteps = workflow.jobs.sign.steps;
   const publishSteps = workflow.jobs.publish.steps;
-  const cosignInstaller = 'sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532';
+  const cosignInstaller = 'sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab';
   for (const [jobName, steps] of [['sign', signSteps], ['publish', publishSteps]]) {
     const installer = steps.find(step => step.uses?.startsWith('sigstore/cosign-installer@'));
     assert.equal(installer?.uses, cosignInstaller,

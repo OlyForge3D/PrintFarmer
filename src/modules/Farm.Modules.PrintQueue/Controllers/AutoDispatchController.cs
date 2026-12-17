@@ -159,6 +159,15 @@ public class AutoDispatchController(
         {
             return RevisionConflict();
         }
+        catch (AutoDispatchDisabledException ex)
+        {
+            logger.LogWarning("[AutoDispatchReadyGate] MarkReady rejected for printer {PrinterId}: auto-dispatch is off", printerId);
+            return BadRequest(new
+            {
+                error = AutoDispatchDisabledException.ErrorCode,
+                detail = ex.Message,
+            });
+        }
         catch (InvalidOperationException ex)
         {
             logger.LogWarning("[AutoDispatchReadyGate] MarkReady failed for printer {PrinterId}: {Error}", printerId, ex.Message);
@@ -311,6 +320,83 @@ public class AutoDispatchController(
         {
             logger.LogWarning("[AutoDispatchReadyGate] PreClear failed for printer {PrinterId}: {Error}", printerId, ex.Message);
             return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Get whether a valid printer-level bed-clear confirmation currently exists.
+    /// </summary>
+    [HttpGet("{printerId:guid}/bed-clear")]
+    [RequirePermission(PrintFarmerPermissions.Queue.Read)]
+    [ProducesResponseType(typeof(PrinterBedClearStatusDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PrinterBedClearStatusDto>> GetPrinterBedClearAsync(
+        Guid printerId,
+        CancellationToken ct)
+    {
+        if (resourceAuthorization is not null &&
+            !await resourceAuthorization.CanAccessPrinterAsync(
+                User,
+                printerId,
+                PrinterGroupAccessLevel.View,
+                ct))
+        {
+            return NotFound();
+        }
+
+        try
+        {
+            return Ok(await autoDispatchService.GetPrinterBedClearStatusAsync(printerId, ct));
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound();
+        }
+    }
+
+    /// <summary>
+    /// Confirm that the bed of a printer reporting Complete is clear, without starting a
+    /// specific job. Eligible queued work may then start through every existing dispatch gate.
+    /// </summary>
+    [HttpPost("{printerId:guid}/bed-clear")]
+    [RequirePermission(PrintFarmerPermissions.Queue.AcknowledgeBedClear)]
+    [RequirePermission(PrintFarmerPermissions.Queue.Start)]
+    [ProducesResponseType(typeof(PrinterBedClearStatusDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<PrinterBedClearStatusDto>> MarkPrinterBedClearAsync(
+        Guid printerId,
+        CancellationToken ct)
+    {
+        if (resourceAuthorization is not null &&
+            !await resourceAuthorization.CanAccessPrinterAsync(
+                User,
+                printerId,
+                PrinterGroupAccessLevel.Submit,
+                ct))
+        {
+            return NotFound();
+        }
+
+        try
+        {
+            return Ok(await autoDispatchService.MarkPrinterBedClearAsync(
+                printerId,
+                QueueActorIdentity.Resolve(User),
+                ct));
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return RevisionConflict();
+        }
+        catch (InvalidOperationException ex)
+        {
+            logger.LogWarning("[AutoDispatchReadyGate] Printer bed-clear confirmation failed for printer {PrinterId}: {Error}", printerId, ex.Message);
+            return Conflict(new { error = ex.Message });
         }
     }
 

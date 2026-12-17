@@ -1,6 +1,167 @@
 ## [Unreleased]
 
+### Fixed
+
+- Keep cancelled Moonraker and SDCP status checks from making a healthy
+  printer appear offline and changing an accepted ad-hoc print to an unknown
+  outcome, while status checks that timed out before the caller cancelled
+  still count as printer failures (#4158). For every backend, including
+  OctoPrint and PrusaLink, the shared printer circuit breaker now counts an
+  operation that ends in a cancellation as a timeout when the breaker deadline
+  fired before the caller cancelled and before the operation finished, even if
+  the caller cancels before the error is handled. A caller that cancelled first
+  is still not counted, other outcomes keep their existing classification, and
+  task cancellations and marked timeouts still count as before. An SDCP status
+  read that exceeds its own deadline while waiting for a reply now always
+  counts as a failure.
+
+- Keep cancelled OctoPrint status checks from making a healthy printer appear
+  offline and changing an accepted ad-hoc print to an unknown outcome (#4156).
+
+- Prevent a disconnected Moonraker emulator subscriber from causing an HTTP
+  500 during scenario changes and resets (#4153).
+
+- Keep the printer card from asking for bed clearance twice when a History
+  rerun is queued after confirmation. The rerun waits for Start (#4139).
+
+- Keep camera previews available across RTSP edits and failed saves. Saving
+  the same Buddy host restores the preview after go2rtc recovers without
+  re-enabling a disabled camera. Concurrent camera edits no longer fail or
+  undo each other's printer links, and clearing a stream that leaves no
+  usable source now explains the fix on both URL fields (#4112).
+
+- Pin Fido2's System.Formats.Cbor dependency to 10.0.16 instead of the
+  unsupported 9.0.24 release. The API uses ASP.NET Core's copy, so keep
+  the [runtime](docs/DEPLOYMENT.md#docker-deployment) at 10.0.16 or a
+  later 10.0 patch (#4110).
+
+- Pin Microsoft.Bcl.Cryptography to 10.0.16 for every project that uses the
+  shared infrastructure, replacing the 10.0.15 that Microsoft.Data.SqlClient
+  pulled in. This clears the NU1903 audit warning for GHSA-jhxf-6qff-p2jg
+  (CVE-2026-128145). The same advisory covers the .NET runtime, so the
+  deployment guide now names ASP.NET Core runtime 10.0.16 as the minimum for
+  every PrintFarmer .NET service (#4106).
+
+- Keep the slicer thumbnail visible in Focus and compact printer cards when
+  Moonraker sends progress or duration updates without a print state (#4062).
+
+- Send Pause, Resume, Cancel and Emergency Stop to the selected printer
+  without waiting for a queue lease or another control. Report backend
+  acceptance, rejection or an unknown outcome instead of "queued" (#4065).
+
+- Bound start confirmation to one status poll timeout per attempt so a stalled
+  PrusaLink history read or OctoPrint status, job or history read no longer delays
+  other printers until the file transfer timeout. Unconfirmed starts keep their
+  claims for reconciliation (#4142).
+
+- Keep steady Moonraker heaters current in printer gauges and Focus history
+  while the live subscription advances. Replayed readings still age out (#4063).
+
+- PrusaLink no longer sends a delayed print after storage discovery times
+  out. A stalled upload-and-start now uses the configured upload timeout
+  and retains the claim for reconciliation (#4143).
+
+- Let signed-in users operate visible printers without print-start or Submit
+  privileges. Read-only API keys, saved settings and print dispatch keep their
+  existing restrictions (#4068).
+
+- Web bed-clear, Start and Resolve actions return control after ten seconds.
+  Check again reads saved state without sending another print. The queue
+  restores Resolve after reload for an indeterminate start. G-code Queue &
+  Start Now finds its own queued job after a lost reply and never starts it
+  automatically. If Resolve releases the printer but its cancel doesn't land,
+  the dialog says the job is still queued and on hold and offers a confirmed,
+  queue-only cancel. Upgrade all AppDbContext providers with
+  `AddPrintJobRequestIdIndex` (#4144).
+
+- Correct the Prusa CORE One L catalog build volume to Prusa's published
+  300 × 300 × 330 mm (previously 300 mm in Z). Existing printers that
+  still store 300 mm appear in per-printer catalog review instead of being
+  overwritten (#4041).
+
+- Clarify Edit Printer's **Printer file index** with a compact auto-index/status
+  row, relative scan times, and a printer-filtered file-count link. Hide empty
+  reasons and keep explanations in on-demand help in Expert mode. Exact scan
+  timestamps support hover, keyboard focus, and touch (#4032).
+- Reject release and deployment images missing a stable 10.0.16 or later
+  patch of either .NET 10 shared framework before replacing services. This
+  includes stale cached ASP.NET bases (#4109).
+- Check the images existing containers run before `./printfarmer.sh restart`
+  on every Compose v2 release and restart only the checked services, accept
+  the go2rtc camera relay in standalone overrides without weakening
+  application checks, build the upgraded Ubuntu, Node and nginx bases from
+  their configured tags, and publish the configured upgraded bases from
+  `push-upgraded-to-registry.sh`. The publisher refuses a base not verifiably
+  built from its tag and reports any image not published. Deployment builds,
+  registry builds of missing services and offline bundles use only the checked
+  upgraded bases. Reused bundles drop rejected archives. Debian Node bases are
+  supported; nginx bases must be Alpine. `--use-registry` stops before pulling
+  when Docker Compose keeps the registry services' build definitions, as
+  releases before 2.19.0 do. The installer and its helper check and restart
+  the Compose files Compose selects, including `COMPOSE_FILE`, and the
+  upgrade and a fresh install stop before changing anything when Compose
+  would use a base file other than the installer's `docker-compose.yml`; a
+  fresh install records the Compose file selection it checked in `.env`.
+  Generation validates overrides before replacing files, including on dry
+  runs. Service `env_file: .env` uses the proposed configuration. Alternate
+  Compose environment sources are refused. Install, upgrade and helper
+  updates resolve files before pulling and pipe the interpolated configuration
+  to the parser instead of writing a temporary copy on Bash 3.2. Offline
+  loads verify every indexed platform of an upgraded base, including Docker
+  Hub aliases, and skip uncheckable archives regardless of filename. Builds
+  use upgraded images only when Node matches the builder platform, nginx
+  matches the frontend target and Ubuntu matches the amd64 OrcaSlicer stage.
+  The relay is exempt only when its configured and container images are both
+  go2rtc, and a local build rejects a non-Alpine nginx before preparing
+  OrcaSlicer. Verified bases
+  with long tags are pinned, and `build-base-images.sh` saves the image names
+  deployment uses. Reinstalls preserve colon-delimited Compose settings and
+  refuse empty file selections or directories in place of generated files.
+  Installation no longer hides a selected `docker-compose.yaml` by creating
+  `docker-compose.yml`.
+  Snap Docker can read staged home installs. Registry preflight rejects
+  incompatible missing frontends before building other images. Offline
+  preparation honors `--env` tags and checks archived .NET SDK, Node, Ubuntu,
+  ASP.NET, PostgreSQL and nginx platforms, including standard fallbacks.
+  Bundles include the standard database and proxy names even with upgraded
+  build bases. ARM64 bundles exclude amd64-only local slicing. The SDK, Node
+  and Dockerfile frontend follow the native builder even for cross-target
+  bundles. Archive warnings distinguish missing platforms, rejected bases
+  and unreadable compressed data, with recovery advice on load. Compose
+  builds override stale upgraded SDK tags. Optional `--prepull` uses the
+  same runtime and builder platforms. Online builds can resolve a target
+  ASP.NET base when the cached standard tag is for another platform.
+  The preliminary OrcaSlicer build
+  honors the configured Ubuntu base. Equivalent ARM64 platform names now
+  select the same checked images and archives. Offline preparation rejects
+  incomplete bundles; a partial save reports
+  only current archives, and an empty save fails. Generated SDK tags keep
+  exactly one upgrade suffix. Helpers generated by earlier installers keep their
+  unchecked `restart` (#4125).
+
 ### Features
+
+- Choose a labelled part on a Moonraker plate map or by name before confirming
+  a skip. Focus, detailed cards and the sidebar show the same live current
+  object, paused state and already-skipped parts (#4070).
+
+- Scan fixed-height compact printer cards with model previews, temperature
+  gauges and contextual actions. Select a printer's name for a full-page Focus
+  view; return to the same filtered fleet position on desktop or phone (#4059).
+
+- Review catalog differences per printer with **Use template** / **Keep current**
+  choices. Flags compare stored values and respect persisted keeps; background
+  AutoApply fills only missing values and leaves existing settings for explicit
+  review. Remove the dashboard **Apply All** action. Apply
+  `PersistCatalogUpdateKeptValues` for saved decisions (#4031).
+
+- Hide printer cost hints in Expert mode, along with Edit Printer explanations
+  for file scans, camera location, dispatch defaults, the external spool holder,
+  and enabled failure detection. Keep permission notices, prerequisites, and errors (#4015).
+
+- Configure PrintGuard in Admin → Failure Detection, including its masked API
+  token and timeouts. Existing deployments keep their configuration until an
+  administrator saves the section; per-printer opt-ins are unchanged (#3995).
 
 - Regroup admin settings into Failure Detection, Costs & Energy, Planning,
   Operator Features and a single System page (#3745). Move browser slicer modes
@@ -82,6 +243,10 @@
   genesis before its four general slots become operational.
 
 ### Fixes
+
+- Edit Printer now allows Obico and PrintGuard opt-in when a linked, enabled
+  camera has a configured snapshot URL. Stream-only cameras cannot supply the
+  required frames. Existing opt-ins can still be disabled without a camera (#3997).
 
 - The web slicer's settings-view control now sits beside the profile menu in
   the Process header for all levels. Its pill shows Orca-style dots, and it no

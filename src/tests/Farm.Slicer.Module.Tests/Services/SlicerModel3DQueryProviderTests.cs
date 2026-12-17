@@ -1,6 +1,4 @@
 ﻿using Farm.Slicer.Module.Api.Services;
-using Microsoft.EntityFrameworkCore;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests.Services;
 

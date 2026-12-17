@@ -1,18 +1,20 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/common/components/ui';
 import { CheckCircleIcon, SkipForwardIcon, CloseIcon } from '@/common/components/icons/MdiIcons';
-import { useAutoDispatchReadyFlow, useSkipNextJob, useCancelAutoDispatch } from '@/features/printers/hooks/useAutoDispatch';
-import { queryKeys } from '@/common/hooks/useApi';
+import { useSkipNextJob, useCancelAutoDispatch } from '@/features/printers/hooks/useAutoDispatch';
+import { useBedClearReadyFlow } from '@/features/printers/hooks/useBedClearReadyFlow';
 import { requiresBedClearConfirmation } from '@/common/utils/printerStateDisplay';
 import { toast } from 'sonner';
-import type { AutoDispatchStatus, AutoDispatchReadyResult, Printer } from '@/types/api';
+import type { AutoDispatchStatus } from '@/types/api';
 import { FilamentOverrideModal } from '@/features/printers/components/FilamentOverrideModal';
+import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 
 interface BedClearBannerProps {
   printerId: string;
   printerName: string;
   autoDispatchStatus: AutoDispatchStatus;
   printerState?: string | null;
+  canConfirmBedClear?: boolean;
+  canCancelDispatch?: boolean;
 }
 
 export function BedClearBanner({
@@ -20,30 +22,24 @@ export function BedClearBanner({
   printerName,
   autoDispatchStatus,
   printerState,
+  canConfirmBedClear = true,
+  canCancelDispatch = true,
 }: BedClearBannerProps) {
-  const queryClient = useQueryClient();
   const skipNextJob = useSkipNextJob();
   const cancelAutoDispatch = useCancelAutoDispatch();
 
-  const applyOptimisticUpdate = (result: AutoDispatchReadyResult) => {
-    if (!result.nextJob) return;
-    const optimisticUpdate = (printer: Printer): Printer =>
-      printer.id === printerId
-        ? { ...printer, state: 'Starting...', jobName: result.nextJob!.name, progress: 0 }
-        : printer;
-
-    queryClient.setQueryData<Printer[]>(queryKeys.printers, (old) => old?.map(optimisticUpdate));
-    queryClient.setQueryData<Printer>(queryKeys.printer(printerId), (old) =>
-      old ? optimisticUpdate(old) : undefined,
-    );
-  };
-  const readyFlow = useAutoDispatchReadyFlow(applyOptimisticUpdate);
+  const readyFlow = useBedClearReadyFlow(printerId);
+  const check = readyFlow.checkFor?.(autoDispatchStatus);
 
   if (!requiresBedClearConfirmation(autoDispatchStatus, printerState)) return null;
 
-  const isAnyPending = readyFlow.confirmation.isPending || skipNextJob.isPending || cancelAutoDispatch.isPending;
+  const isConfirmPending = readyFlow.confirmation.isPending || readyFlow.markBedClear.isPending;
+  const isAnyPending = isConfirmPending || skipNextJob.isPending || cancelAutoDispatch.isPending;
+  // Skip and Cancel act on auto-dispatch, so they have nothing to do while it is off.
+  const showAutoDispatchActions = autoDispatchStatus.enabled !== false;
 
   const handleConfirm = async () => {
+    if (!canConfirmBedClear || isAnyPending) return;
     try {
       await readyFlow.confirmReady(autoDispatchStatus, printerName);
     } catch {
@@ -52,6 +48,7 @@ export function BedClearBanner({
   };
 
   const handleFilamentOverride = async () => {
+    if (!canConfirmBedClear || isAnyPending) return;
     try {
       await readyFlow.confirmFilamentOverride();
     } catch {
@@ -60,6 +57,7 @@ export function BedClearBanner({
   };
 
   const handleSkip = async () => {
+    if (!canCancelDispatch || isAnyPending) return;
     try {
       await skipNextJob.mutateAsync(autoDispatchStatus);
       toast.info('Skipped next queued job');
@@ -69,6 +67,7 @@ export function BedClearBanner({
   };
 
   const handleCancel = async () => {
+    if (!canCancelDispatch || isAnyPending) return;
     try {
       await cancelAutoDispatch.mutateAsync(autoDispatchStatus);
       toast.info('Auto-dispatch cancelled');
@@ -81,56 +80,62 @@ export function BedClearBanner({
     <>
       <div
         className="rounded-lg border border-pf-warning/30 bg-pf-warning/10 p-2.5"
-        role="alert"
+        role="group"
         aria-label="Bed clear confirmation required"
+        tabIndex={-1}
+        data-start-check-focus
       >
-        <p className="text-xs font-medium text-pf-warning mb-0.5">
-          Print complete — confirm bed is clear
-        </p>
+        {check ? <StartCheckStatus printerName={printerName} {...check} /> : <p role="alert" className="text-xs font-medium text-pf-warning mb-0.5">
+          Confirm bed is clear before the next print
+        </p>}
         {autoDispatchStatus.queueDepth > 0 && (
           <p className="text-[10px] text-pf-text-secondary mb-2">
             {autoDispatchStatus.queueDepth} job{autoDispatchStatus.queueDepth !== 1 ? 's' : ''} queued
           </p>
         )}
         <div className="flex gap-2">
-          <Button
+          {!check && <Button
             variant="success"
             size="sm"
             onClick={handleConfirm}
-            loading={readyFlow.confirmation.isPending}
-            disabled={isAnyPending}
+            loading={isConfirmPending}
+            disabled={isAnyPending || !canConfirmBedClear}
             iconCenter={<CheckCircleIcon className="h-4 w-4" />}
             aria-label={`Confirm bed clear for ${printerName}`}
-            title="Confirm bed is clear"
+            title={canConfirmBedClear ? 'Confirm bed is clear' : 'Bed-clear acknowledgement and start permissions required'}
             className="flex-1 h-9 p-0!"
-          />
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={handleSkip}
-            loading={skipNextJob.isPending}
-            disabled={isAnyPending}
-            iconCenter={<SkipForwardIcon className="h-4 w-4" />}
-            aria-label="Skip next queued job"
-            title="Skip this job"
-            className="flex-1 h-9 p-0!"
-          />
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={handleCancel}
-            loading={cancelAutoDispatch.isPending}
-            disabled={isAnyPending}
-            iconCenter={<CloseIcon className="h-4 w-4" />}
-            aria-label="Cancel auto-dispatch"
-            title="Cancel auto-dispatch"
-            className="flex-1 h-9 p-0!"
-          />
+          />}
+          {showAutoDispatchActions && (
+            <>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleSkip}
+                loading={skipNextJob.isPending}
+                disabled={isAnyPending || !canCancelDispatch}
+                iconCenter={<SkipForwardIcon className="h-4 w-4" />}
+                aria-label="Skip next queued job"
+                title={canCancelDispatch ? 'Skip this job' : 'Queue cancel permission required'}
+                className="flex-1 h-9 p-0!"
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleCancel}
+                loading={cancelAutoDispatch.isPending}
+                disabled={isAnyPending || !canCancelDispatch}
+                iconCenter={<CloseIcon className="h-4 w-4" />}
+                aria-label="Cancel auto-dispatch"
+                title={canCancelDispatch ? 'Cancel auto-dispatch' : 'Queue cancel permission required'}
+                className="flex-1 h-9 p-0!"
+              />
+            </>
+          )}
         </div>
       </div>
 
       <FilamentOverrideModal
-        isOpen={readyFlow.challenge !== null}
+        isOpen={canConfirmBedClear && readyFlow.challenge !== null}
         filamentCheck={readyFlow.challenge?.result.filamentCheck ?? null}
         isPending={readyFlow.confirmation.isPending}
         onCancel={readyFlow.cancelFilamentOverride}

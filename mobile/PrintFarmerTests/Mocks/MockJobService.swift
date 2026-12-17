@@ -6,9 +6,11 @@ final class MockJobService: JobServiceProtocol, @unchecked Sendable {
     var queuedJobResponsesToReturn: [QueuedPrintJobResponse] = []
     var queuedJobListMayHaveMore = false
     var jobToReturn: PrintJob?
+    var getHandler: (@Sendable (UUID) async throws -> PrintJob)?
     var errorToThrow: Error?
     var actionErrorToThrow: Error?
     var dispatchResultToReturn: JobDispatchResult?
+    var beforePause: (@Sendable () async -> Void)?
 
     // Call tracking
     var listJobsCalled = false
@@ -77,6 +79,7 @@ final class MockJobService: JobServiceProtocol, @unchecked Sendable {
 
     func get(id: UUID) async throws -> PrintJob {
         getJobCalledWith = id
+        if let getHandler { return try await getHandler(id) }
         if let error = errorToThrow { throw error }
         guard let job = jobToReturn else { throw NetworkError.notFound }
         return job
@@ -145,19 +148,23 @@ final class MockJobService: JobServiceProtocol, @unchecked Sendable {
         if let error = actionErrorToThrow ?? errorToThrow { throw error }
     }
 
-    func abort(id: UUID, reviewedRowVersion: String) async throws {
+    func abort(id: UUID) async throws -> CommandResult {
         abortCalledWith = id
         if let error = actionErrorToThrow ?? errorToThrow { throw error }
+        return CommandResult(success: true, message: nil)
     }
 
-    func pause(id: UUID, reviewedRowVersion: String) async throws {
+    func pause(id: UUID) async throws -> CommandResult {
         pauseCalledWith = id
+        if let beforePause { await beforePause() }
         if let error = actionErrorToThrow ?? errorToThrow { throw error }
+        return CommandResult(success: true, message: nil)
     }
 
-    func resume(id: UUID, reviewedRowVersion: String) async throws {
+    func resume(id: UUID) async throws -> CommandResult {
         resumeCalledWith = id
         if let error = actionErrorToThrow ?? errorToThrow { throw error }
+        return CommandResult(success: true, message: nil)
     }
 
     func acknowledgeBedClearAndStart(
@@ -196,6 +203,7 @@ final class MockJobService: JobServiceProtocol, @unchecked Sendable {
         errorToThrow = nil
         actionErrorToThrow = nil
         dispatchResultToReturn = nil
+        beforePause = nil
         listJobsCalled = false
         listAllJobsCalled = false
         listPrinterQueueCalledWith = nil

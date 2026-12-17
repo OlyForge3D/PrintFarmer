@@ -1,23 +1,15 @@
-﻿using System;
-using System.Collections;
-using System.Collections.Generic;
-using System.Linq;
+﻿using System.Collections;
 using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
 using Farm.Backend.Plugin.OctoPrint;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.OctoPrint;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.SignalR;
-using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Xunit;
 
 namespace Farm.Web.Api.Tests.Services.OctoPrint;
 
@@ -141,7 +133,7 @@ public class OctoPrintPollingServiceCacheTests : IDisposable
     {
         using CancellationTokenSource cts = new();
         _octoPrintClient
-            .Setup(c => c.GetPrinterStateAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>()))
+            .Setup(c => c.GetPrinterStateAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
                 cts.Cancel();
@@ -211,7 +203,7 @@ public class OctoPrintPollingServiceCacheTests : IDisposable
         // Simulate the state left behind by OnPrinterInvalidated: no adapter, no cached printer.
         SeedState(printerId, cachedPrinter: null, adapter: null);
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(printer);
 
         WebSocketAdapters.Contains(printerId).Should().BeFalse();
@@ -252,7 +244,7 @@ public class OctoPrintPollingServiceCacheTests : IDisposable
         TaskCompletionSource fetchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<Printer?> fetchResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _printersRepository
-            .Setup(r => r.FindByIdAsync(printerId, It.IsAny<CancellationToken>()))
+            .Setup(r => r.FindByIdWithToolheadsReadOnlyAsync(printerId, It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
                 fetchStarted.TrySetResult();
@@ -332,7 +324,7 @@ public class OctoPrintPollingServiceCacheTests : IDisposable
         TaskCompletionSource fetchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<List<Printer>> fetchResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _printersRepository
-            .Setup(r => r.GetByBackendAsync(PrinterBackend.OctoPrint, It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetByBackendWithToolheadsAsync(PrinterBackend.OctoPrint, It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
                 fetchStarted.TrySetResult();
@@ -400,7 +392,7 @@ public class OctoPrintPollingServiceCacheTests : IDisposable
         TaskCompletionSource fetchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<List<Printer>> fetchResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _printersRepository
-            .Setup(r => r.GetByBackendAsync(PrinterBackend.OctoPrint, It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetByBackendWithToolheadsAsync(PrinterBackend.OctoPrint, It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
                 fetchStarted.TrySetResult();

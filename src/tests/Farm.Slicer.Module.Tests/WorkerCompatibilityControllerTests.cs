@@ -1,13 +1,8 @@
-﻿using System;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure.PrinterCalibration;
+﻿using Farm.Infrastructure.PrinterCalibration;
 using Farm.Slicer.Module.Api.Controllers.Calibration;
 using Farm.Slicer.Module.Api.Services;
-using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
-using Xunit;
 
 namespace Farm.Slicer.Module.Tests;
 

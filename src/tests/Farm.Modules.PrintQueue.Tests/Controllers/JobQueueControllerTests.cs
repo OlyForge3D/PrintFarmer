@@ -18,7 +18,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Xunit;
 
 namespace Farm.Modules.PrintQueue.Tests.Controllers;
 
@@ -77,6 +76,65 @@ public class JobQueueControllerTests
         {
             HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) }
         };
+    }
+
+    [Fact]
+    public async Task RerunFromHistory_PrinterChanged_ReturnsPreconditionFailureWithoutRetryAsync()
+    {
+        Guid jobId = Guid.NewGuid();
+        string actor = _controller.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+        HistoryRerunIdentity reviewed = new("reviewed-file", "reviewed-printer");
+        _printJobManagementServiceMock.Setup(service => service.RerunFromHistoryAsync(
+            jobId, actor, reviewed, CancellationToken.None))
+            .ThrowsAsync(new QueueRevisionConflictException("The assigned printer changed."));
+
+        IActionResult result = await _controller.RerunFromHistoryAsync(jobId, reviewed, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status412PreconditionFailed, Assert.IsType<ObjectResult>(result).StatusCode);
+        _printJobManagementServiceMock.Verify(service => service.RerunFromHistoryAsync(
+            jobId, actor, reviewed, CancellationToken.None), Times.Once);
+        _printJobManagementServiceMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task RerunFromHistory_PrinterUnavailable_ReturnsAlertNotPreconditionFailureAsync()
+    {
+        const string message = "Original printer unavailable. Choose a file in the G-code library to queue a new print.";
+        Guid jobId = Guid.NewGuid();
+        HistoryRerunIdentity reviewed = new("file", "printer");
+        _printJobManagementServiceMock.Setup(service => service.RerunFromHistoryAsync(
+            jobId, It.IsAny<string>(), reviewed, CancellationToken.None))
+            .ThrowsAsync(new ValidationException(message));
+
+        IActionResult result = await _controller.RerunFromHistoryAsync(jobId, reviewed, CancellationToken.None);
+
+        var body = Assert.IsType<BadRequestObjectResult>(result).Value;
+        Assert.Equal(message, System.Text.Json.JsonSerializer.SerializeToElement(body).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task RerunFromHistory_MissingActor_RejectsWithoutCallingServiceAsync()
+    {
+        _controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([], "TestAuth"));
+        IActionResult result = await _controller.RerunFromHistoryAsync(
+            Guid.NewGuid(), new("file", "printer"), CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<StatusCodeResult>(result).StatusCode);
+        _printJobManagementServiceMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task RerunFromHistory_VerifierNotConfigured_DoesNotExposeServerFailureAsClientErrorAsync()
+    {
+        Guid jobId = Guid.NewGuid();
+        HistoryRerunIdentity reviewed = new("file", "printer");
+        _printJobManagementServiceMock.Setup(service => service.RerunFromHistoryAsync(
+            jobId, It.IsAny<string>(), reviewed, CancellationToken.None))
+            .ThrowsAsync(new InvalidOperationException("History rerun verification is unavailable."));
+
+        IActionResult result = await _controller.RerunFromHistoryAsync(jobId, reviewed, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, Assert.IsType<ObjectResult>(result).StatusCode);
     }
 
     [Fact]
@@ -477,6 +535,54 @@ public class JobQueueControllerTests
     }
 
     [Fact]
+    public async Task DispatchJobAsync_ClaimDenied_Returns400WithTypedDenialBody()
+    {
+        Guid jobId = Guid.NewGuid();
+        _controller.ControllerContext.HttpContext.Request.Headers.IfMatch = "\"cmV2\"";
+        _printJobManagementServiceMock
+            .Setup(service => service.DispatchJobAsync(
+                jobId.ToString(),
+                It.IsAny<string>(),
+                "cmV2",
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DispatchClaimDeniedException(
+                "printer_busy_telemetry",
+                "Printer p1 is not in an explicitly idle state per telemetry (observed 'Complete').",
+                "Complete"));
+
+        IActionResult result = await _controller.DispatchJobAsync(jobId);
+
+        BadRequestObjectResult badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        using System.Text.Json.JsonDocument body = System.Text.Json.JsonDocument.Parse(
+            System.Text.Json.JsonSerializer.Serialize(badRequest.Value));
+        Assert.Equal("printer_busy_telemetry", body.RootElement.GetProperty("errorCode").GetString());
+        Assert.Equal("Complete", body.RootElement.GetProperty("observedPrinterState").GetString());
+        Assert.StartsWith("printer_busy_telemetry ", body.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task DispatchJobAsync_UntypedInvalidOperation_Returns400WithErrorOnly()
+    {
+        Guid jobId = Guid.NewGuid();
+        _controller.ControllerContext.HttpContext.Request.Headers.IfMatch = "\"cmV2\"";
+        _printJobManagementServiceMock
+            .Setup(service => service.DispatchJobAsync(
+                jobId.ToString(),
+                It.IsAny<string>(),
+                "cmV2",
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Job has no assigned printer"));
+
+        IActionResult result = await _controller.DispatchJobAsync(jobId);
+
+        BadRequestObjectResult badRequest = Assert.IsType<BadRequestObjectResult>(result);
+        using System.Text.Json.JsonDocument body = System.Text.Json.JsonDocument.Parse(
+            System.Text.Json.JsonSerializer.Serialize(badRequest.Value));
+        Assert.Equal("Job has no assigned printer", body.RootElement.GetProperty("error").GetString());
+        Assert.False(body.RootElement.TryGetProperty("errorCode", out _));
+    }
+
+    [Fact]
     public async Task SyncOrphanedJobsAsync_AuthenticatedCaller_PassesActorSubject()
     {
         string actorSubject = QueueActorIdentity.Resolve(_controller.User);
@@ -658,6 +764,46 @@ public class JobQueueControllerTests
             });
 
         Assert.IsType<ConflictObjectResult>(result.Result);
+    }
+
+    [Fact]
+    public async Task DispatchJob_WhenDispatchIsIndeterminate_ReturnsTypedConflictAsync()
+    {
+        Guid jobId = Guid.NewGuid();
+        Guid printerId = Guid.NewGuid();
+        Guid attemptId = Guid.NewGuid();
+        _printJobManagementServiceMock
+            .Setup(service => service.DispatchJobAsync(
+                jobId.ToString(),
+                It.IsAny<string>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new QueueDispatchReconciliationRequiredException(
+                jobId,
+                printerId,
+                "Voron 2.4",
+                attemptId));
+
+        IActionResult result = await _controller.DispatchJobAsync(jobId);
+
+        ConflictObjectResult conflict = Assert.IsType<ConflictObjectResult>(result);
+        string json = System.Text.Json.JsonSerializer.Serialize(
+            conflict.Value,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(json);
+        System.Text.Json.JsonElement root = document.RootElement;
+        Assert.Equal(
+            ["error", "detail", "jobId", "printerId", "printerName", "dispatchAttemptId"],
+            root.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal("dispatch_reconciliation_required", root.GetProperty("error").GetString());
+        Assert.Equal(
+            "PrintFarmer can't confirm whether Voron 2.4 started this print. Check Voron 2.4. "
+                + "If it isn't printing, release it in the PrintFarmer web app, then cancel the job.",
+            root.GetProperty("detail").GetString());
+        Assert.Equal(jobId, root.GetProperty("jobId").GetGuid());
+        Assert.Equal(printerId, root.GetProperty("printerId").GetGuid());
+        Assert.Equal("Voron 2.4", root.GetProperty("printerName").GetString());
+        Assert.Equal(attemptId, root.GetProperty("dispatchAttemptId").GetGuid());
     }
 
     [Fact]
@@ -961,6 +1107,73 @@ public class JobQueueControllerTests
         // Assert
         ActionResult<JobQueuePrintJobDto> actionResult = Assert.IsType<ActionResult<JobQueuePrintJobDto>>(result);
         Assert.IsType<NotFoundObjectResult>(actionResult.Result);
+    }
+
+    public static TheoryData<Exception> SanitizedReadFailures() => new()
+    {
+        new Microsoft.Data.Sqlite.SqliteException("disk I/O error: /var/lib/farm.db", 10),
+        new Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException(
+            "retries exhausted",
+            new Microsoft.Data.Sqlite.SqliteException("disk I/O error: /var/lib/farm.db", 10)),
+    };
+
+    [Theory]
+    [MemberData(nameof(SanitizedReadFailures))]
+    public async Task GetJobAsync_StorageFailure_ReturnsSanitizedProblem(Exception failure)
+    {
+        Guid jobId = Guid.NewGuid();
+        _queueServiceMock
+            .Setup(s => s.GetJobAsync(jobId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+
+        ActionResult<JobQueuePrintJobDto> result = await _controller.GetJobAsync(jobId);
+
+        AssertSanitizedReadProblem(result);
+    }
+
+    [Theory]
+    [MemberData(nameof(SanitizedReadFailures))]
+    public async Task GetJobByRequestIdAsync_StorageFailure_ReturnsSanitizedProblem(Exception failure)
+    {
+        _queueServiceMock
+            .Setup(s => s.GetJobByRequestIdAsync(It.IsAny<Guid>(), "request-1", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+
+        ActionResult<JobQueuePrintJobDto> result = await _controller.GetJobByRequestIdAsync("request-1");
+
+        AssertSanitizedReadProblem(result);
+    }
+
+    [Fact]
+    public async Task GetJobAsync_UnexpectedDefect_IsLeftToTheGlobalHandler()
+    {
+        Guid jobId = Guid.NewGuid();
+        _queueServiceMock
+            .Setup(s => s.GetJobAsync(jobId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new NotSupportedException("defect"));
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => _controller.GetJobAsync(jobId));
+    }
+
+    [Fact]
+    public async Task GetJobByRequestIdAsync_RetryExhaustedDefect_IsLeftToTheGlobalHandler()
+    {
+        _queueServiceMock
+            .Setup(s => s.GetJobByRequestIdAsync(It.IsAny<Guid>(), "request-1", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException(
+                "retries exhausted",
+                new NotSupportedException("defect")));
+
+        await Assert.ThrowsAsync<Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException>(
+            () => _controller.GetJobByRequestIdAsync("request-1"));
+    }
+
+    private static void AssertSanitizedReadProblem(ActionResult<JobQueuePrintJobDto> result)
+    {
+        ObjectResult problem = Assert.IsType<ObjectResult>(result.Result);
+        Assert.Equal(500, problem.StatusCode);
+        ProblemDetails details = Assert.IsType<ProblemDetails>(problem.Value);
+        Assert.Equal("An error occurred while retrieving the job", details.Detail);
     }
 
     [Fact]

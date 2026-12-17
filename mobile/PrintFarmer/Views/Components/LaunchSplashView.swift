@@ -45,7 +45,9 @@ struct LaunchSplashView: View {
                             ProgressView()
                                 .controlSize(.large)
                                 .tint(Color("LaunchText"))
+                                .frame(width: 44, height: 44)
                                 .accessibilityLabel(busyAccessibilityLabel)
+                                .accessibilityIdentifier("launchSplash.activity")
                         } else {
                             Image(systemName: "wifi.exclamationmark")
                                 .font(.title)

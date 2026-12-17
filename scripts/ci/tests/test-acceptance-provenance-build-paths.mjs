@@ -73,14 +73,18 @@ test('pfdev injects a validated full commit before compose builds', () => {
 });
 
 test('deployment build scripts validate commit identity only on local build paths', () => {
-  for (const script of [deploy, registryBuild]) {
-    assert.match(script, /resolve_local_build_git_sha/);
-  }
-  assert.match(
-    deploy,
-    /elif \[ "\$DRY_RUN" = "true" \][\s\S]*else[\s\S]*resolve_local_build_git_sha[\s\S]*compose_build_args/,
-  );
-  assert.ok(deploy.indexOf('resolve_local_build_git_sha') > deploy.indexOf('elif [ "$DRY_RUN" = "true" ]'));
+  assert.match(registryBuild, /resolve_local_build_git_sha/);
+  const start = deploy.indexOf('deploy_containers() {');
+  const registry = deploy.indexOf('\n    elif [ "$USE_REGISTRY" = "true" ]; then', start);
+  const dryRun = deploy.lastIndexOf('\n    if [ "$DRY_RUN" = "true" ]; then', registry);
+  const localBuild = deploy.indexOf('\n    else', registry);
+  const resolve = deploy.indexOf('resolve_local_build_git_sha');
+  const buildArgs = deploy.indexOf('declare -a compose_build_args=', start);
+  assert.ok(start >= 0 && dryRun > start && registry > dryRun && localBuild > registry,
+    'Dry-run and registry paths must precede the local build branch');
+  assert.ok(resolve > localBuild && resolve < buildArgs,
+    'Only local builds should resolve checkout HEAD before preparing build arguments');
+  assert.match(deploy.slice(resolve, buildArgs), /^resolve_local_build_git_sha "\$REPO_ROOT"/);
 });
 
 test('active Dockerfile variants propagate full commit metadata into production builds', () => {

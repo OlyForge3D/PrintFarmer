@@ -289,7 +289,10 @@ the bounded write queue is full or the database write fails. Logging is
 controlled by the `SystemLog` settings section: database logging is enabled by
 default, the default minimum level is `Warning` (allowed values are `Warning`,
 `Error`, and `Critical`), and the default retention is 30 days (configurable
-from 1 to 365 days). Administrators with `system_settings:admin` permission can
+from 1 to 365 days). Every 6 hours, retention cleanup deletes expired entries
+in independently committed batches of at most 1,000 rows until none remain, so
+a large backlog is reduced incrementally; a failed or cancelled run keeps the
+batches it already deleted. Administrators with `system_settings:admin` permission can
 query `GET /api/system-logs` using `correlationId`, `level`, `from`, `to`, and
 `metadata` filters; the query returns at most 500 entries. Prometheus scraping
 is available when API telemetry is enabled; OTLP export depends on deployment

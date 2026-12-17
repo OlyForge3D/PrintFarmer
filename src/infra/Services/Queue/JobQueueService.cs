@@ -1,16 +1,11 @@
-﻿using System;
-using System.Collections.Generic;
-using System.ComponentModel.DataAnnotations;
-using System.Linq;
+﻿using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
-using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Logging;
 using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Services.AutoDispatch;
+using Farm.Infrastructure.Services.Idempotency;
 using Farm.Infrastructure.Services.PartsInventory;
 using Farm.Infrastructure.Services.PrinterGroups;
 using Farm.Infrastructure.Services.Printers;
@@ -128,7 +123,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
     /// </summary>
     /// <param name="requiredModel">Optional printer model name or alias to filter by</param>
     /// <param name="requiredNozzle">Optional required nozzle diameter in mm (exact match ±0.01mm)</param>
-    /// <param name="requiredMaterial">Optional required material type (case-insensitive)</param>
+    /// <param name="requiredMaterial">Optional material type used only to order supporting printers first</param>
     /// <param name="ct">Cancellation token for async operation</param>
     /// <returns>Read-only list of QueueOverviewDto objects, one per compatible printer</returns>
     /// <remarks>
@@ -139,7 +134,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
     /// All filtering is done server-side for consistency with auto-assign logic:
     /// - Model: Case-insensitive matching against model name and aliases
     /// - Nozzle: Exact match with ±0.01mm tolerance for floating point comparison
-    /// - Material: Case-insensitive matching against any toolhead's supported materials
+    /// - Material: Never filters (issue #3947); printers whose toolheads list the material are ordered first
     /// </remarks>
     public async Task<IReadOnlyList<QueueOverviewDto>> GetQueueOverviewAsync(string? requiredModel, decimal? requiredNozzle, string? requiredMaterial, CancellationToken ct)
     {
@@ -158,11 +153,11 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
                 .ToList();
         }
 
-        // Apply material filter if specified (case-insensitive)
+        // Material never excludes a printer (issue #3947); supporting printers are listed first.
         if (!string.IsNullOrWhiteSpace(requiredMaterial))
         {
             printers = printers
-                .Where(p => p.Toolheads?.Any(t => t.SupportedMaterials?.Any(m => string.Equals(m, requiredMaterial, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false)
+                .OrderByDescending(p => p.Toolheads?.Any(t => t.SupportedMaterials?.Any(m => string.Equals(m, requiredMaterial, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false)
                 .ToList();
         }
 
@@ -428,6 +423,44 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
                 .BuildAsync(request, gcode, classification, userId, ct);
         }
 
+        // A standard request ID ties exactly one job to its authenticated caller, so a client
+        // whose creation reply was lost can read that job back without file/printer guessing.
+        // Trusted system callers (no user) keep their prior behavior: the key is not stored.
+        string? requestScope = null;
+        string? requestKey = null;
+        string? requestIdSha256 = null;
+        HashSet<object>? pendingBeforeCreate = null;
+        if (!isCalibrationJob && userId.HasValue && !string.IsNullOrEmpty(effectiveRequest.IdempotencyKey))
+        {
+            if (!IdempotencyKeyUtilities.IsValidKey(effectiveRequest.IdempotencyKey))
+            {
+                throw new ValidationException(
+                    $"Idempotency-Key must be 1-{IdempotencyKeyUtilities.MaxKeyLength} printable ASCII characters.");
+            }
+
+            if (_db is null)
+            {
+                throw new InvalidOperationException("Queue request IDs require a database context.");
+            }
+
+            requestScope = QueueRequestScope(userId.Value);
+            requestKey = effectiveRequest.IdempotencyKey;
+            requestIdSha256 = ComputeStandardRequestSha256(requestScope, request);
+            JobQueuePrintJobDto? replay = await TryResolveIdempotentReplayAsync(
+                requestScope,
+                requestKey,
+                requestIdSha256,
+                gcode.Name,
+                StandardRequestMismatchMessage,
+                ct);
+            if (replay is not null)
+            {
+                return QueueJobAddResult.Queued(replay);
+            }
+
+            pendingBeforeCreate = SnapshotPendingWrites();
+        }
+
         Guid? assignedPrinterId = effectiveRequest.AssignedPrinterId;
         if (assignedPrinterId is null)
         {
@@ -482,8 +515,13 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
         if (isCalibrationJob)
         {
-            JobQueuePrintJobDto? replay = await TryResolveCalibrationReplayAsync(
-                idempotencyScope, effectiveRequest.IdempotencyKey!, requestSha256, gcode.Name, ct);
+            JobQueuePrintJobDto? replay = await TryResolveIdempotentReplayAsync(
+                idempotencyScope,
+                effectiveRequest.IdempotencyKey!,
+                requestSha256,
+                gcode.Name,
+                CalibrationRequestMismatchMessage,
+                ct);
 
             if (replay is not null)
             {
@@ -532,9 +570,9 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             UpdatedAt = utcNow,
             QueuedAt = utcNow,
             CreatorSubject = userId?.ToString(),
-            IdempotencyScope = isCalibrationJob ? idempotencyScope : null,
-            IdempotencyKey = isCalibrationJob ? effectiveRequest.IdempotencyKey : null,
-            IdempotencyRequestSha256 = requestSha256,
+            IdempotencyScope = isCalibrationJob ? idempotencyScope : requestScope,
+            IdempotencyKey = isCalibrationJob ? effectiveRequest.IdempotencyKey : requestKey,
+            IdempotencyRequestSha256 = isCalibrationJob ? requestSha256 : requestIdSha256,
             CalibrationProjectId = canonicalCalibration?.CalibrationProjectId,
             CalibrationAttemptId = canonicalCalibration?.CalibrationAttemptId,
             CalibrationConfigSnapshotId = canonicalCalibration?.CalibrationConfigSnapshotId,
@@ -674,11 +712,12 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
                     "[Queue] Calibration create race lost for Scope={Scope}; rereading winner",
                     LogSanitizer.Sanitize(idempotencyScope));
                 DetachPendingCalibrationWrite(job, outboxEvent);
-                JobQueuePrintJobDto? winner = await TryResolveCalibrationReplayAsync(
+                JobQueuePrintJobDto? winner = await TryResolveIdempotentReplayAsync(
                     idempotencyScope,
                     effectiveRequest.IdempotencyKey!,
                     requestSha256,
                     gcode.Name,
+                    CalibrationRequestMismatchMessage,
                     ct);
                 if (winner is not null)
                 {
@@ -690,60 +729,91 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
         }
         else
         {
-            if (_db is not null && _sequenceAllocator is not null)
+            try
             {
-                QueueDispatchOutbox outboxEvent = new()
+                if (_db is not null && _sequenceAllocator is not null)
                 {
-                    Id = Guid.NewGuid(),
-                    AggregateType = nameof(PrintJob),
-                    AggregateId = job.Id,
-                    AggregateRowVersion = job.RowVersion,
-                    PrinterId = job.AssignedPrinterId,
-                    ProjectId = job.ProjectId,
-                    JobStatus = job.Status.ToString(),
-                    JobKind = job.JobKind?.ToString() ?? nameof(JobKind.Standard),
-                    EventType = QueueLifecycleEventWriter.EventTypeJobQueued,
-                    SchemaVersion = QueueEventSchemaVersions.Current,
-                    PayloadJson = BuildCalibrationQueueOutboxPayload(job),
-                    Status = QueueOutboxEventStatus.Pending,
-                    CreatedAtUtc = utcNow,
-                };
-                await using QueueOutboxTransactionScope transaction =
-                    await QueueOutboxTransactionScope.BeginAsync(_db, ct);
-                outboxEvent.Sequence =
-                    await _sequenceAllocator.AllocateAsync(_db, ct);
-                _db.PrintJobs.Add(job);
-                _db.QueueDispatchOutbox.Add(outboxEvent);
+                    QueueDispatchOutbox outboxEvent = new()
+                    {
+                        Id = Guid.NewGuid(),
+                        AggregateType = nameof(PrintJob),
+                        AggregateId = job.Id,
+                        AggregateRowVersion = job.RowVersion,
+                        PrinterId = job.AssignedPrinterId,
+                        ProjectId = job.ProjectId,
+                        JobStatus = job.Status.ToString(),
+                        JobKind = job.JobKind?.ToString() ?? nameof(JobKind.Standard),
+                        EventType = QueueLifecycleEventWriter.EventTypeJobQueued,
+                        SchemaVersion = QueueEventSchemaVersions.Current,
+                        PayloadJson = BuildCalibrationQueueOutboxPayload(job),
+                        Status = QueueOutboxEventStatus.Pending,
+                        CreatedAtUtc = utcNow,
+                    };
+                    await using QueueOutboxTransactionScope transaction =
+                        await QueueOutboxTransactionScope.BeginAsync(_db, ct);
+                    outboxEvent.Sequence =
+                        await _sequenceAllocator.AllocateAsync(_db, ct);
+                    _db.PrintJobs.Add(job);
+                    _db.QueueDispatchOutbox.Add(outboxEvent);
 
-                // Preserve Epic #705 harvest provenance: capture the idempotent part-output
-                // snapshot and dispatch log within the SAME durable transaction as the
-                // job/outbox write. No-op when the snapshot service is unavailable.
-                if (assignedPrinterId.HasValue)
-                {
-                    await PrepareFirstAssignmentAsync(job, assignedPrinterId.Value, userId?.ToString("D"), ct);
-                }
-
-                await _db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
-            }
-            else
-            {
-                // Non-durable (e.g. SQLite local dev) path: capture the part-output snapshot
-                // alongside the job insert when the snapshot service is available.
-                if (_partOutputSnapshotService is null)
-                {
-                    await _repo.AddAsync(job, ct);
-                }
-                else
-                {
-                    await _repo.AddWithoutSaveAsync(job, ct);
+                    // Preserve Epic #705 harvest provenance: capture the idempotent part-output
+                    // snapshot and dispatch log within the SAME durable transaction as the
+                    // job/outbox write. No-op when the snapshot service is unavailable.
                     if (assignedPrinterId.HasValue)
                     {
                         await PrepareFirstAssignmentAsync(job, assignedPrinterId.Value, userId?.ToString("D"), ct);
                     }
 
-                    await _repo.SaveChangesAsync(ct);
+                    await _db.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
                 }
+                else
+                {
+                    // Non-durable (e.g. SQLite local dev) path: capture the part-output snapshot
+                    // alongside the job insert when the snapshot service is available.
+                    if (_partOutputSnapshotService is null)
+                    {
+                        await _repo.AddAsync(job, ct);
+                    }
+                    else
+                    {
+                        await _repo.AddWithoutSaveAsync(job, ct);
+                        if (assignedPrinterId.HasValue)
+                        {
+                            await PrepareFirstAssignmentAsync(job, assignedPrinterId.Value, userId?.ToString("D"), ct);
+                        }
+
+                        await _repo.SaveChangesAsync(ct);
+                    }
+                }
+            }
+            catch (DbUpdateException ex) when (requestKey is not null && IsRequestIdIndexViolation(ex))
+            {
+                DiscardWritesStagedSince(pendingBeforeCreate!);
+                if (pendingBeforeCreate!.Count > 0)
+                {
+                    // The failed save also carried the caller's earlier work, which this
+                    // create cannot vouch for, so it must not be reported as a success.
+                    throw;
+                }
+
+                _logger.LogInformation(
+                    ex,
+                    "[Queue] Request ID create race lost for Scope={Scope}; rereading winner",
+                    LogSanitizer.Sanitize(requestScope));
+                JobQueuePrintJobDto? winner = await TryResolveIdempotentReplayAsync(
+                    requestScope!,
+                    requestKey,
+                    requestIdSha256,
+                    gcode.Name,
+                    StandardRequestMismatchMessage,
+                    ct);
+                if (winner is not null)
+                {
+                    return QueueJobAddResult.Queued(winner);
+                }
+
+                throw;
             }
         }
 
@@ -1441,7 +1511,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
         bool hasAuthorizedPrinter = false;
         bool hasNozzleCompatiblePrinter = false;
-        bool hasMaterialCompatiblePrinter = false;
+        Guid? materialMismatchFallback = null;
         foreach (Printer printer in printers)
         {
             if (userId.HasValue &&
@@ -1470,33 +1540,34 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
             hasNozzleCompatiblePrinter = true;
 
-            // Check supported materials - case-insensitive comparison for material matching
-            if (!string.IsNullOrEmpty(request.RequiredMaterialType))
+            int queueCount = await _dataService.CountQueuedJobsForPrinterAsync(printer.Id, ct);
+            if (queueCount >= 5)
             {
-                bool hasCompatibleToolhead = printer.Toolheads?.Any(t =>
-                    t.SupportedMaterials?.Any(m => string.Equals(m, request.RequiredMaterialType, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false;
-                if (!hasCompatibleToolhead)
-                {
-                    continue;
-                }
+                continue;
             }
 
-            hasMaterialCompatiblePrinter = true;
-
-            int queueCount = await _dataService.CountQueuedJobsForPrinterAsync(printer.Id, ct);
-            if (queueCount < 5)
+            // Supported materials only prefer a printer; they never exclude one (issue #3947).
+            bool supportsMaterial = string.IsNullOrEmpty(request.RequiredMaterialType) ||
+                (printer.Toolheads?.Any(t =>
+                    t.SupportedMaterials?.Any(m => string.Equals(m, request.RequiredMaterialType, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false);
+            if (supportsMaterial)
             {
                 return new(printer.Id, null);
             }
+
+            materialMismatchFallback ??= printer.Id;
+        }
+
+        if (materialMismatchFallback.HasValue)
+        {
+            return new(materialMismatchFallback, null);
         }
 
         QueueJobAddFailureReason reason = !hasAuthorizedPrinter
             ? QueueJobAddFailureReason.PrinterAccessDenied
             : !hasNozzleCompatiblePrinter
                 ? QueueJobAddFailureReason.NozzleMismatch
-                : !hasMaterialCompatiblePrinter
-                    ? QueueJobAddFailureReason.MaterialMismatch
-                    : QueueJobAddFailureReason.QueueCapacity;
+                : QueueJobAddFailureReason.QueueCapacity;
         return new(null, reason);
     }
 
@@ -1668,16 +1739,17 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
     }
 
     /// <summary>
-    /// Re-reads the winning calibration job for a (scope, key) pair and returns either an
+    /// Re-reads the winning job for a (scope, key) pair and returns either an
     /// idempotent replay DTO or throws <see cref="QueueJobIdempotencyConflictException"/>
     /// when the persisted canonical hash differs from the caller's payload.
     /// Returns <see langword="null"/> when no winner exists.
     /// </summary>
-    private async Task<JobQueuePrintJobDto?> TryResolveCalibrationReplayAsync(
+    private async Task<JobQueuePrintJobDto?> TryResolveIdempotentReplayAsync(
         string idempotencyScope,
         string idempotencyKey,
         string? requestSha256,
         string fallbackGcodeName,
+        string mismatchMessage,
         CancellationToken ct)
     {
         if (_db is null)
@@ -1700,8 +1772,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
         if (!string.Equals(existingJob.IdempotencyRequestSha256, requestSha256, StringComparison.Ordinal))
         {
-            throw new QueueJobIdempotencyConflictException(
-                "The provided idempotency key was already used with a different calibration payload.");
+            throw new QueueJobIdempotencyConflictException(mismatchMessage);
         }
 
         JobQueuePrintJobDto dto = MapToJobQueuePrintJobDto(
@@ -1712,6 +1783,149 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
         await ApplyAuthoritativeDispatchProjectionAsync(dto, existingJob, ct);
 
         return dto;
+    }
+
+    private const string CalibrationRequestMismatchMessage =
+        "The provided idempotency key was already used with a different calibration payload.";
+
+    private const string StandardRequestMismatchMessage =
+        "The provided idempotency key was already used with a different queue request.";
+
+    private const string RequestIdIndexName = "IX_PrintJobs_Idempotency_Request";
+
+    /// <summary>Caller-owned namespace for standard queue request IDs.</summary>
+    private static string QueueRequestScope(Guid userId) => $"queue-request:user:{userId:N}";
+
+    /// <summary>
+    /// Hashes the caller-supplied create fields (not server-derived fallbacks or assignment),
+    /// so an identical retry replays and a different payload under the same ID conflicts.
+    /// </summary>
+    private static string ComputeStandardRequestSha256(string scope, QueuePrintJobDto request)
+    {
+        byte[] canonical = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            scope,
+            gcodeFileId = request.GcodeFileId,
+            assignedPrinterId = request.AssignedPrinterId,
+            priority = (int)request.Priority,
+            copies = request.Copies,
+            requiredNozzleDiameter = request.RequiredNozzleDiameter,
+            requiredMaterialType = request.RequiredMaterialType,
+            requiredPrinterModel = request.RequiredPrinterModel,
+
+            // Order and case insensitive, as documented on QueuePrintJobDto.RequiredCapabilities.
+            requiredCapabilities = request.RequiredCapabilities?
+                .Select(capability => capability?.ToLowerInvariant())
+                .Order(StringComparer.Ordinal)
+                .ToArray(),
+            gcodeContentSha256 = request.GcodeContentSha256,
+            projectId = request.ProjectId,
+            projectName = request.ProjectName,
+            spoolmanFilamentId = request.SpoolmanFilamentId,
+            filamentName = request.FilamentName,
+            filamentVendor = request.FilamentVendor,
+            filamentColor = request.FilamentColor,
+            projectFileId = request.ProjectFileId,
+            plateIndex = request.PlateIndex,
+            plateName = request.PlateName,
+            deadlineAtUtc = request.DeadlineAtUtc,
+        });
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(canonical));
+    }
+
+    /// <summary>
+    /// Captures the entities the shared context already had pending before a request-ID
+    /// create staged anything, so a lost race discards only this create's own writes.
+    /// </summary>
+    private HashSet<object> SnapshotPendingWrites() =>
+        _db!.ChangeTracker.Entries()
+            .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .Select(entry => entry.Entity)
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Drops the uncommitted losing write (added rows and in-memory modifications) after a
+    /// unique request-ID race so the shared context cannot later persist it. Entities that
+    /// were already pending before the create are left untouched.
+    /// </summary>
+    private void DiscardWritesStagedSince(HashSet<object> pendingBeforeCreate)
+    {
+        foreach (Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry in _db!.ChangeTracker.Entries().ToList())
+        {
+            if (pendingBeforeCreate.Contains(entry.Entity))
+            {
+                continue;
+            }
+
+            if (entry.State == EntityState.Added)
+            {
+                entry.State = EntityState.Detached;
+            }
+            else if (entry.State is EntityState.Modified or EntityState.Deleted)
+            {
+                entry.CurrentValues.SetValues(entry.OriginalValues);
+                entry.State = EntityState.Unchanged;
+            }
+        }
+    }
+
+    /// <summary>
+    /// True only when a save failed on the standard request-ID unique index, so foreign-key,
+    /// other unique-index, and transient failures still surface unchanged. Covers SQLite
+    /// (extended code + column list), PostgreSQL (SQLSTATE 23505 + constraint name), and
+    /// SQL Server (error 2601/2627 + index name), matching ProfileFamilyService.
+    /// </summary>
+    internal static bool IsRequestIdIndexViolation(DbUpdateException exception)
+    {
+        for (Exception? inner = exception.InnerException; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is Microsoft.Data.Sqlite.SqliteException sqlite
+                && sqlite.SqliteExtendedErrorCode is 1555 or 2067)
+            {
+                return sqlite.Message.Contains(
+                    "PrintJobs.IdempotencyScope, PrintJobs.IdempotencyKey",
+                    StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (inner is System.Data.Common.DbException dbException
+                && string.Equals(dbException.SqlState, "23505", StringComparison.Ordinal))
+            {
+                string? constraintName =
+                    inner.GetType().GetProperty("ConstraintName")?.GetValue(inner) as string;
+                return string.Equals(constraintName, RequestIdIndexName, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (inner.GetType().FullName is
+                    "Microsoft.Data.SqlClient.SqlException" or
+                    "System.Data.SqlClient.SqlException"
+                && inner.GetType().GetProperty("Number")?.GetValue(inner) is int number
+                && number is 2601 or 2627)
+            {
+                return inner.Message.Contains(RequestIdIndexName, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc />
+    public async Task<JobQueuePrintJobDto?> GetJobByRequestIdAsync(Guid userId, string requestId, CancellationToken ct)
+    {
+        if (_db is null || !IdempotencyKeyUtilities.IsValidKey(requestId))
+        {
+            return null;
+        }
+
+        string scope = QueueRequestScope(userId);
+        Guid? jobId = await _db.PrintJobs
+            .AsNoTracking()
+            .Where(job => job.IdempotencyScope == scope &&
+                          job.IdempotencyKey == requestId &&
+                          job.JobKind == JobKind.Standard)
+            .Select(job => (Guid?)job.Id)
+            .FirstOrDefaultAsync(ct);
+
+        return jobId is null ? null : await GetJobAsync(jobId.Value, ct);
     }
 
     /// <summary>
@@ -1846,7 +2060,8 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
         dto.DispatchStateRowVersion = ToBase64RowVersion(assignedDispatchState?.RowVersion);
         dto.DispatchStateRevision = assignedDispatchState?.Revision;
-        if (job.JobKind != JobKind.FilamentCalibration)
+        bool calibration = job.JobKind == JobKind.FilamentCalibration;
+        if (!calibration && assignedDispatchState?.AcknowledgedJobId != job.Id)
         {
             return;
         }
@@ -1857,6 +2072,11 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             .OrderByDescending(record => record.CreatedAtUtc)
             .ThenByDescending(record => record.Id)
             .FirstOrDefaultAsync(ct);
+        if (!calibration && command?.Status != BedClearCommandStatus.Pending)
+        {
+            return;
+        }
+
         if (command is null)
         {
             dto.BedClearState = assignedDispatchState?.AcknowledgedJobId == job.Id
@@ -1865,11 +2085,15 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             return;
         }
 
-        dto.BedClearCommandId = command.Id;
-        dto.BedClearIdempotencyKeySha256 =
-            BedClearCommandCorrelation.HashIdempotencyKey(
-                command.IdempotencyKey);
-        dto.BedClearExpiresAtUtc = command.ExpiresAtUtc;
+        if (calibration)
+        {
+            dto.BedClearCommandId = command.Id;
+            dto.BedClearIdempotencyKeySha256 =
+                BedClearCommandCorrelation.HashIdempotencyKey(
+                    command.IdempotencyKey);
+            dto.BedClearExpiresAtUtc = command.ExpiresAtUtc;
+        }
+
         if (command.Status is BedClearCommandStatus.Claimed or
             BedClearCommandStatus.Accepted or
             BedClearCommandStatus.Unknown)
@@ -1897,7 +2121,11 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
         if (commandDispatchState is null)
         {
-            dto.BedClearState = BedClearState.Invalidated;
+            if (calibration)
+            {
+                dto.BedClearState = BedClearState.Invalidated;
+            }
+
             return;
         }
 
@@ -1915,15 +2143,19 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             .Where(printer => printer.Id == command.PrinterId)
             .Select(printer => (long?)printer.ConfigurationRevision)
             .SingleOrDefaultAsync(ct);
-        dto.BedClearState = BedClearCommandValidity.IsCurrent(
+        dto.HasPendingBedClear = BedClearCommandValidity.IsCurrent(
             command,
             job,
             commandDispatchState,
             currentQueueHeadId,
             currentPrinterConfigRevision,
-            _timeProvider.GetUtcNow().UtcDateTime)
+            _timeProvider.GetUtcNow().UtcDateTime);
+        if (calibration)
+        {
+            dto.BedClearState = dto.HasPendingBedClear
                 ? BedClearState.Acknowledged
                 : BedClearState.Invalidated;
+        }
     }
 
     private static DateTime? NormalizeUtcDeadline(DateTime? value)

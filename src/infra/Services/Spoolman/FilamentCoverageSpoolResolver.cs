@@ -504,9 +504,9 @@ public sealed class FilamentCoverageSpoolResolver(
                     && t.CurrentSpoolId.HasValue)
                 .Select(t => t.CurrentSpoolId!.Value)
                 .ToHashSet();
-            if (printer.CurrentSpoolId.HasValue)
+            if (PrinterLoadedSpoolResolver.ResolvePrinterSpoolId(printer.Toolheads) is int activeSpoolId)
             {
-                _ = spoolIds.Add(printer.CurrentSpoolId.Value);
+                _ = spoolIds.Add(activeSpoolId);
             }
 
             if (spoolIds.Count == 0)

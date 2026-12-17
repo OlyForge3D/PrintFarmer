@@ -12,6 +12,8 @@ namespace Farm.Infrastructure;
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Parameter, AllowMultiple = false)]
 public sealed class OptionalUrlAttribute : ValidationAttribute
 {
+    public bool AllowRtsp { get; set; }
+
     public OptionalUrlAttribute()
         : base("The {0} field is not a valid URL.")
     {
@@ -31,7 +33,8 @@ public sealed class OptionalUrlAttribute : ValidationAttribute
         }
 
         return Uri.TryCreate(str, UriKind.Absolute, out var uri)
-               && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+               && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps
+                   || (AllowRtsp && uri.Scheme.Equals("rtsp", StringComparison.OrdinalIgnoreCase)));
     }
 }
 
@@ -233,7 +236,7 @@ public class CreateCameraDto
     [StringLength(1024, ErrorMessage = "Camera description cannot exceed 1024 characters.")]
     public string? Description { get; set; }
 
-    [OptionalUrl(ErrorMessage = "Stream URL must be a valid URL.")]
+    [OptionalUrl(AllowRtsp = true, ErrorMessage = "Stream URL must be a valid HTTP, HTTPS, or RTSP URL.")]
     [StringLength(2048, ErrorMessage = "Stream URL cannot exceed 2048 characters.")]
     public string? StreamUrl { get; set; }
 
@@ -304,7 +307,7 @@ public class UpdateCameraDto
     [StringLength(1024, ErrorMessage = "Camera description cannot exceed 1024 characters.")]
     public string? Description { get; set; }
 
-    [OptionalUrl(ErrorMessage = "Stream URL must be a valid URL.")]
+    [OptionalUrl(AllowRtsp = true, ErrorMessage = "Stream URL must be a valid HTTP, HTTPS, or RTSP URL.")]
     [StringLength(2048, ErrorMessage = "Stream URL cannot exceed 2048 characters.")]
     public string? StreamUrl { get; set; }
 
