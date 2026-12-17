@@ -30,6 +30,9 @@ can retry by resubmitting the same `buddyCameraIp`. In the web editor,
 **Save Changes** requires an edit. Saving another printer change with the
 Buddy host unchanged also retries registration. If the printer revision
 or camera link changed during the edit, reload the printer before retrying.
+Clearing the Buddy host deletes its camera. After deletion commits, the
+server gives go2rtc up to ten seconds to remove the stream, even if the
+client disconnects.
 
 ## RTSP relay (go2rtc)
 
@@ -48,12 +51,85 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   keep or supply an independent snapshot URL, or replace the stream.
   Otherwise the edit is rejected before the relay changes, with error code
   `camera_source_required` on both the Stream URL and Snapshot URL fields.
+- The camera editor sends only changed fields. In `PUT /api/cameras/{id}`,
+  omit unchanged scalar fields or send `null`. An explicit value such as
+  `isEnabled: true` applies even if someone disabled the camera while your
+  edit was waiting.
+- When editing links, send the ordered visible `originalPrinterIds` from
+  when the form opened (`[]` for a standalone camera) alongside the desired
+  `printerIds`. For example, if you saw `[A,B]`, someone else removed B and
+  added C, and you submit `[A,B,D]`, the result is `[A,C,D]`. The opening
+  list does not grant access. Clients that omit it still use the server's
+  first read during the PUT and cannot protect edits made before that read.
 - The API serializes edits to the same camera within one server process.
-  Each edit re-reads the camera and its printer links. If a camera is
-  now linked only to printers you can't view, the edit returns 404
-  without changing the camera. Adding a printer or making the camera
-  primary preserves concurrent link reordering unless you explicitly
-  change the order. Echoing the old `printerId` won't restore a removed link.
+  Each edit rechecks camera and destination access before writing. If you
+  lose access to the camera or a requested printer while waiting, the edit
+  returns 404. Omitting a now-hidden printer won't unlink it. Adding a
+  printer or making the camera primary preserves concurrent insertions
+  and the representative printer unless you explicitly change the order.
+  A concurrent insertion you don't list stays after the link it followed,
+  even a hidden one, when you reorder other links or add printers after that
+  link. Other printers can still come between them: a printer you can't see
+  keeps its place, with the printers linked after it, and the printer that
+  leads the ones you can see, whether you chose or added it, goes right
+  after a printer you can't see that leads.
+  Hidden printers keep their place among surviving links and their sort
+  rank, including negative or nonconsecutive ranks. Prepending a new printer
+  doesn't consume an existing printer's position. Adding or removing a
+  printer preserves the other links' ranks whenever the order allows it,
+  so an unrelated edit doesn't switch a printer's fallback camera.
+  Reselecting the same representative without changing the final order
+  keeps all ranks. If a move or a tight gap requires a change, the API
+  changes as few visible ranks as possible. If the requested order cannot
+  fit around hidden links, the API rejects it before saving with HTTP 400 and code
+  `camera_printer_order_conflict` rather than silently reordering the links.
+  Change the linked printers or ask a farm admin for help.
+  Echoing the old `printerId` won't restore a removed link.
+  An edit that would leave the camera linked only to printers you can't
+  view is rejected before anything is saved, with error code
+  `camera_printer_access_required` and its validation error keyed
+  `PrinterIds`. The camera editor then asks you to keep a printer you can
+  access linked. Unlinking every printer is still allowed when no hidden
+  printer remains. Whether you can view the result is decided when the edit
+  is applied. A printer hidden from you when the server first checked the
+  edit is still kept, with its place, rank and flags, but if you can view it
+  by the time the edit is applied, the camera may stay linked only to it.
+  An update may include `representativePrinterId` alongside `printerIds` to
+  explicitly select the representative printer; it must be in that submitted
+  link set, or the edit is rejected with a validation error keyed
+  `RepresentativePrinterId`. Unchecking and rechecking a non-primary
+  printer alone keeps the original order and leaves **Save Camera**
+  disabled. Switching **Primary Printer** and then choosing
+  the original printer again counts as an explicit selection and enables
+  **Save Camera**. Unchecking the printer chosen as **Primary Printer**,
+  including the original printer chosen again, clears that choice and any
+  earlier one: the printers you kept return to their opening order, followed
+  by printers you checked while editing in the order you checked them.
+  If nothing changed concurrently, unchecking the original **Primary
+  Printer** and checking it again while another printer stays checked makes
+  the next printer primary, as the field then shows, and keeps the others in
+  opening order: a camera that opened linked to A, B and C, with A as
+  **Primary Printer**, saves B, A, C.
+  Selecting a printer removed while you edited has no effect.
+  Omit `representativePrinterId` to preserve the representative implied by
+  the submitted order and concurrent changes. Choosing a representative, or
+  moving one printer first, moves only that printer: the other links,
+  including printers you can't see, keep their current order unless you also
+  change their order relative to each other. A printer you can't see that
+  leads stays first. For example, if you saw `[A,B,C]`, someone else
+  reordered it to `[C,A,B]`, and you choose B, the result is `[B,C,A]`. The
+  camera editor sends the other links in their opening order and adds new
+  printers in the order you checked them. A printer you add doesn't take the lead from a
+  printer someone else linked while you edited, even if you also submit that
+  printer. A printer you add can lead only if you choose it as the
+  representative, or if you list it before every printer you kept and every
+  concurrently linked printer you also submit, and you either keep a printer
+  you saw or remove the printer that leads when you save. A printer you add
+  stays after every printer you listed before it, including printers someone
+  else linked or reordered while you edited, so printers you add keep the
+  order you checked them in. This is separate from
+  `isPrimary`, which controls whether the camera becomes primary on linked
+  printers.
   If saving fails after a registration attempt, even when the relay's
   response was lost, PrintFarmer tries to restore the previous source
   before the next edit and logs unconfirmed rollbacks.
