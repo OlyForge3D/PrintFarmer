@@ -175,16 +175,30 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
       hub.emit('printobjectsupdated', { printerId: printer.id, jobName: plate.jobName, runId: plate.runId,
         jobStartTime: 100, currentObject: 'base_right', excludedObjects: ['rear_bracket'] });
       status = 400;
-      const failed = page.waitForResponse(response => response.url().endsWith('/printjob/objects') && response.status() === 400);
+      const failed = page.waitForResponse(response => response.url().endsWith('/printjob/objects')
+        && response.request().method() === 'GET' && response.status() === 400);
       await retry.click();
       await failed;
       await expect(retry).toBeVisible();
       await expect(open).toBeDisabled();
       await expect(counts).toHaveCount(0);
       await retry.scrollIntoViewIfNeeded();
+      const needsTouchTarget = viewport.width < 640
+        || await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches);
+      const retryBounds = await retry.boundingBox();
+      if (needsTouchTarget) {
+        expect(retryBounds?.width, 'Retry touch target width').toBeGreaterThanOrEqual(44);
+        expect(retryBounds?.height, 'Retry touch target height').toBeGreaterThanOrEqual(44);
+      } else {
+        expect(retryBounds?.height, 'Compact desktop Retry height').toBe(24);
+      }
       await capture(page, info, 'denied');
       status = 200;
-      await retry.click();
+      await open.focus();
+      await page.keyboard.press('Tab');
+      await expect(retry).toBeFocused();
+      await expect(retry).not.toHaveCSS('box-shadow', 'none');
+      await page.keyboard.press('Enter');
       await expect(counts).toHaveText('8 objects · 1 skipped');
       await open.click();
       await expect(notice).toHaveCount(0, { timeout: 2_000 });

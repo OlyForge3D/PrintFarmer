@@ -8,12 +8,15 @@ interface HelpButtonProps {
 export function HelpButton({ onClick }: HelpButtonProps) {
   return (
     <Button
+      type="button"
       variant="ghost"
       size="sm"
+      className="max-sm:min-h-11 max-sm:min-w-11 any-pointer-coarse:min-h-11 any-pointer-coarse:min-w-11"
+      iconLeft={<HelpCircleIcon className="w-5 h-5" />}
       onClick={onClick}
       aria-label="Take a tour of this page"
     >
-      <HelpCircleIcon className="w-5 h-5" />
+      Take a tour
     </Button>
   );
 }

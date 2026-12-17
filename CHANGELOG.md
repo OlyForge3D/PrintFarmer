@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Show a **Take a tour** label on web page help and enlarge the touch targets
+  for tour help and **Retry loading objects** (#4022, #4088).
+
 - Keep cancelled Moonraker and SDCP status checks from making a healthy
   printer appear offline and changing an accepted ad-hoc print to an unknown
   outcome, while status checks that timed out before the caller cancelled

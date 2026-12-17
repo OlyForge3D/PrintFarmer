@@ -114,6 +114,7 @@ export const PrinterDashboard: React.FC = () => {
       title="Printer Dashboard"
       subtitle="Overview of your 3D printer farm status"
       icon={DashboardIcon}
+      titleWrap
       titleActions={<HelpButton onClick={startTour} />}
     >
       {/* Stats Cards */}
