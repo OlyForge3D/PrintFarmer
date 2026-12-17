@@ -53,7 +53,7 @@ let autoDispatchSignalRUnsubscribe: (() => void) | undefined;
 // fresh?" conclusion. Divergent per-hook staleTime values previously let a
 // later-mounting consumer decide the shared cache entry was already stale
 // and re-trigger a fetch (#1547).
-const GLOBAL_STATUS_STALE_TIME_MS = 8_000;
+export const GLOBAL_STATUS_STALE_TIME_MS = 8_000;
 const GLOBAL_STATUS_REFETCH_INTERVAL_MS = 10_000;
 
 // Single-flight guard around the GET /api/auto-dispatch/status request itself.

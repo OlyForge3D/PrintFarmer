@@ -1096,7 +1096,9 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  it('keeps focus recovery pending until a fresh read confirms Cedar is disabled', async () => {
+  it.each([
+    'prompt disable', 'later disable', 'later error',
+  ])('limits focus recovery after a refusal and an intervening enabled read: %s', async outcome => {
     const user = userEvent.setup();
     const detail =
       'Auto-dispatch is off for Cedar, so no job was started. Start the next job manually, or turn auto-dispatch on for this printer.';
@@ -1129,9 +1131,32 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     expect(readyPost).toHaveBeenCalledTimes(2);
     expect(markPrinterBedClear).not.toHaveBeenCalled();
 
-    rows = [cedar, birch];
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
     await act(async () => releaseStatus[0]({ globalEnabled: true, printers: rows }));
-    await waitFor(() => expect(markReady('Cedar')).toBeEnabled());
+    await settle();
+    expect(markReady('Cedar')).toBeEnabled();
+
+    if (outcome !== 'prompt disable') {
+      // The operator leaves focus on the page without a focusin elsewhere. The next regular
+      // poll, a full polling interval after the enabled answer, is not part of this refusal.
+      act(() => (document.activeElement as HTMLElement).blur());
+      expect(document.body).toHaveFocus();
+      const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+      try {
+        if (outcome === 'later error') vi.mocked(getAutoDispatchStatus).mockRejectedValueOnce(apiFailure);
+        else serve([{ ...cedar, enabled: false }, birch]);
+        await act(async () => { await client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }); });
+        await settle();
+        if (outcome === 'later error') expect(screen.getByText(/Failed to load auto-dispatch status/)).toBeVisible();
+        else expect(markReady('Cedar')).toBeDisabled();
+        expect(document.body).toHaveFocus();
+        expect(readyPost).toHaveBeenCalledTimes(2);
+        expect(markPrinterBedClear).not.toHaveBeenCalled();
+      } finally {
+        later.mockRestore();
+      }
+      return;
+    }
 
     // Chromium restores focus to Mark Ready for one frame, then native disabled-state
     // fixup blurs it when the authoritative read marks auto-dispatch off.
@@ -1222,9 +1247,15 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
     act(() => markReady('Cedar').focus());
     expect(markReady('Cedar')).toHaveFocus();
-    await act(async () => failStatus(apiFailure));
-    const failure = await screen.findByText('Failed to load auto-dispatch status: Auto-dispatch status is temporarily unavailable');
-    await waitFor(() => expect(failure).toHaveFocus());
+    // The refusal's own read can take longer than the polling interval.
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+    try {
+      await act(async () => failStatus(apiFailure));
+      const failure = await screen.findByText('Failed to load auto-dispatch status: Auto-dispatch status is temporarily unavailable');
+      await waitFor(() => expect(failure).toHaveFocus());
+    } finally {
+      later.mockRestore();
+    }
     expect(getAutoDispatchStatus).toHaveBeenCalledTimes(readsBeforeRefusal + 1);
     expect(readyPost).toHaveBeenCalledTimes(2);
     expect(readyPost).toHaveBeenLastCalledWith('p', cedar.dispatchStateETag, true, cedar.nextJobETag, 'AQAAAAAAAAAJ');

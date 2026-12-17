@@ -5,6 +5,7 @@ import { Spinner, Button, Toggle, Tooltip, Select, Toolbar } from '@/common/comp
 import { PlayIcon, CheckIcon, SkipForwardIcon, StopIcon, CheckCircleIcon } from '@/common/components/icons/MdiIcons';
 import { Zap, Activity, AlertTriangle, Power, Pause, Layers } from 'lucide-react';
 import {
+  GLOBAL_STATUS_STALE_TIME_MS,
   useAutoDispatchGlobalStatus,
   useAutoDispatchReadyFlow,
   useSkipNextJob,
@@ -149,7 +150,7 @@ function FarmStatusBar({ stats, globalEnabled }: { stats: FarmStats; globalEnabl
 
 export function AutoDispatchDashboardPage() {
   const adminHubParent = useAdminHubParent();
-  const { data: status, dataUpdatedAt, isLoading, error } = useAutoDispatchGlobalStatus();
+  const { data: status, dataUpdatedAt, isLoading, isFetching, error } = useAutoDispatchGlobalStatus();
   const { hasPermission } = useAuth();
   const canConfirmCalibration = hasPermission('queue', 'acknowledge-bed-clear') && hasPermission('queue', 'start');
   const canCancelDispatch = hasPermission('queue', 'cancel');
@@ -217,7 +218,7 @@ export function AutoDispatchDashboardPage() {
   // replaced the dashboard, rather than the page.
   const consentPrinterId = readyFlow.challenge?.status.printerId;
   const consentShownFor = useRef<string | undefined>(undefined);
-  const pendingConsentFocus = useRef<{ printerId: string; dataUpdatedAt: number } | null>(null);
+  const pendingConsentFocus = useRef<{ printerId: string; dataUpdatedAt: number; expiresAt?: number } | null>(null);
   const printersRegion = useRef<HTMLElement>(null);
   const statusError = useRef<HTMLDivElement>(null);
   // Read when consent closes; a later status update must not cancel that close's focus frame.
@@ -246,7 +247,22 @@ export function AutoDispatchDashboardPage() {
 
   useEffect(() => {
     const pending = pendingConsentFocus.current;
-    if (!pending || dataUpdatedAt <= pending.dataUpdatedAt) return;
+    if (!pending) return;
+    // Let the refusal refresh finish, including read retries. An enabled answer may precede a
+    // prompt correction, but later polls must not inherit focus recovery or extend its window.
+    if (!isFetching) pending.expiresAt ??= Date.now() + GLOBAL_STATUS_STALE_TIME_MS;
+    if (pending.expiresAt !== undefined && Date.now() >= pending.expiresAt) {
+      pendingConsentFocus.current = null;
+      return;
+    }
+    if (error) {
+      pendingConsentFocus.current = null;
+      if (document.activeElement === document.body || document.activeElement?.matches(':disabled')) {
+        statusError.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (dataUpdatedAt <= pending.dataUpdatedAt) return;
     const printer = status?.printers.find(row => row.printerId === pending.printerId);
     if (printer?.enabled) return;
     pendingConsentFocus.current = null;
@@ -265,16 +281,7 @@ export function AutoDispatchDashboardPage() {
     if (active === document.body || active?.matches(':disabled') && activeActions === actions) {
       actions.focus({ preventScroll: true });
     }
-  }, [dataUpdatedAt, status?.printers]);
-
-  // A pending recovery whose next read fails instead: the error has replaced the printer's actions.
-  useEffect(() => {
-    if (!error || !pendingConsentFocus.current) return;
-    pendingConsentFocus.current = null;
-    if (document.activeElement === document.body || document.activeElement?.matches(':disabled')) {
-      statusError.current?.focus({ preventScroll: true });
-    }
-  }, [error]);
+  }, [consentPrinterId, dataUpdatedAt, status?.printers, isFetching, error]);
 
   useEffect(() => {
     const preserveOnlyForPrinterActions = (event: FocusEvent) => {
