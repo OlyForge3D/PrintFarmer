@@ -380,6 +380,14 @@ public sealed class SdcpClient(HttpClient httpClient, ILogger<SdcpClient> logger
     private readonly HttpClient _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
     private readonly ILogger<SdcpClient> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly BackendTimeoutSettings _timeouts = timeouts ?? throw new ArgumentNullException(nameof(timeouts));
+    private readonly TimeProvider _timeProvider = TimeProvider.System;
+
+    /// <summary>Test-only overload whose status deadline runs on <paramref name="timeProvider"/>.</summary>
+    internal SdcpClient(HttpClient httpClient, ILogger<SdcpClient> logger, BackendTimeoutSettings timeouts, TimeProvider timeProvider)
+        : this(httpClient, logger, timeouts)
+    {
+        _timeProvider = timeProvider;
+    }
 
     private const int SdcpWebSocketPort = 3030;
     private const string WebSocketConnectionFailureMessage =
@@ -996,7 +1004,7 @@ public sealed class SdcpClient(HttpClient httpClient, ILogger<SdcpClient> logger
 
     public async Task<PrinterCompositeStatus> GetCompositeStatusAsync(string baseUrl, CancellationToken ct = default)
     {
-        using OrderedDeadline deadline = new(_timeouts.CommandTimeout, ct);
+        using OrderedDeadline deadline = new(_timeouts.CommandTimeout, ct, _timeProvider);
         try
         {
             string requestId = Guid.NewGuid().ToString("N");

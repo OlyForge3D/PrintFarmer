@@ -1,4 +1,5 @@
-﻿using Microsoft.Extensions.Logging;
+﻿using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Tests.Infrastructure;
 
@@ -187,6 +188,114 @@ public sealed class CircuitBreakerDeadlineTests
 
         await failed.Should().ThrowExactlyAsync<InvalidOperationException>();
         breaker.FailureCount.Should().Be(0, "only cancellation outcomes of a breaker deadline are newly counted");
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task DelayedObservation_ClassifiesAPlainCancellationByWhetherTheOperationOrTheDeadlineFinishedFirst(
+        bool nonGeneric,
+        bool asyncContinuations,
+        bool deadlineFirst)
+    {
+        var log = new FailureLog();
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var breaker = new CircuitBreaker(5, ShortBreaker, null, log, clock);
+        var operation = new TaskCompletionSource<int>(
+            asyncContinuations ? TaskCreationOptions.RunContinuationsAsynchronously : TaskCreationOptions.None);
+        var deadlineToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observation = new HeldSynchronizationContext();
+
+        Task read;
+        SynchronizationContext? previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(observation);
+        try
+        {
+            // Every await in the breaker, including the non-generic wrapper's, captures this context, so the outcome
+            // is observed only when the test pumps it.
+            read = nonGeneric
+                ? breaker.ExecuteAsync(token => (Task)StartAsync(token))
+                : breaker.ExecuteAsync(token => StartAsync(token));
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+
+#pragma warning disable VSTHRD003 // operation is a TaskCompletionSource this test controls to fix when the operation finishes; not a foreign task.
+        Task<int> StartAsync(CancellationToken token)
+        {
+            deadlineToken.TrySetResult(token);
+            return operation.Task;
+        }
+#pragma warning restore VSTHRD003
+
+        CancellationToken token = await deadlineToken.Task.WaitAsync(TestWait);
+        OperationCanceledException ownCancellation = new("operation's own cancellation");
+        if (deadlineFirst)
+        {
+            clock.Advance(ShortBreaker);
+            token.IsCancellationRequested.Should().BeTrue("the breaker deadline fired while the operation was running");
+            operation.SetException(ownCancellation);
+        }
+        else
+        {
+            operation.SetException(ownCancellation);
+            clock.Advance(ShortBreaker);
+            operation.Task.IsCompleted.Should().BeTrue();
+        }
+
+        read.IsCompleted.Should().BeFalse("the breaker has not yet observed the operation's outcome");
+        await observation.RunUntilAsync(read, TestWait);
+
+        Func<Task> completed = async () => await read.WaitAsync(TestWait);
+        OperationCanceledException thrown = (await completed.Should().ThrowExactlyAsync<OperationCanceledException>()).Which;
+        thrown.Should().BeSameAs(ownCancellation);
+        thrown.CancellationToken.Should().Be(CancellationToken.None);
+        if (deadlineFirst)
+        {
+            breaker.FailureCount.Should().Be(1, "the breaker deadline fired before the operation finished");
+            log.Failures.Should().ContainSingle().Which.Should().EndWith(": Breaker deadline of 00:00:00.0500000 elapsed");
+        }
+        else
+        {
+            breaker.FailureCount.Should().Be(0, "the operation finished before the deadline, however late it was observed");
+            log.Failures.Should().BeEmpty();
+        }
+    }
+
+    private sealed class HeldSynchronizationContext : SynchronizationContext
+    {
+        private readonly Channel<(SendOrPostCallback Callback, object? State)> _posted =
+            Channel.CreateUnbounded<(SendOrPostCallback Callback, object? State)>();
+
+        public override void Post(SendOrPostCallback d, object? state) =>
+            _posted.Writer.TryWrite((d, state)).Should().BeTrue();
+
+        public async Task RunUntilAsync(Task completion, TimeSpan wait)
+        {
+            while (!completion.IsCompleted)
+            {
+                // Every await involved captures this context, so the next step is always posted here.
+                (SendOrPostCallback Callback, object? State) next = await _posted.Reader.ReadAsync().AsTask().WaitAsync(wait);
+                SynchronizationContext? previous = Current;
+                SetSynchronizationContext(this);
+                try
+                {
+                    next.Callback(next.State);
+                }
+                finally
+                {
+                    SetSynchronizationContext(previous);
+                }
+            }
+        }
     }
 
     private sealed class FailureLog : ILogger

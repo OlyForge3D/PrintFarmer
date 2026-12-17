@@ -51,6 +51,7 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         StatusPollTimeoutSeconds = 1,
         CommandTimeoutSeconds = 1,
     };
+    private static readonly TimeSpan ShortClientDeadline = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan TestWait = TimeSpan.FromSeconds(10);
 
     private readonly SqliteConnection _keepAlive;
@@ -766,7 +767,13 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             token.ThrowIfCancellationRequested();
         });
         using var http = new HttpClient(handler);
-        var client = new MoonrakerClient(http, NullLogger<MoonrakerClient>.Instance, ShortClientDeadlines);
+        // The client deadline only fires when the hold advances this clock, so it cannot win before the hold.
+        var clientClock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var client = new MoonrakerClient(
+            http,
+            NullLogger<MoonrakerClient>.Instance,
+            ShortClientDeadlines,
+            timeProvider: clientClock);
         // Captures the breaker-linked token the adapter hands the real client: it sits upstream of the client's own
         // deadline, so it is cancelled only once the caller's propagation reaches the read.
         var readToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -785,7 +792,7 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         Task read = Task.Run(async () => await ReadAsync(status, printer, dtoRead, caller.Token));
         _ = await reached.Task.WaitAsync(TestWait);
         CancellationToken request = await readToken.Task.WaitAsync(TestWait);
-        await CancelCallerHoldingPropagationAsync(caller, deadlineFired.Task, request);
+        await CancelCallerHoldingPropagationAsync(caller, deadlineFired.Task, () => clientClock.Advance(ShortClientDeadline), request);
 
         await AssertCallerFirstNeutralAsync(read, dtoRead, caller, breaker);
         Snapshot(paths).Should().Contain(stalledPath, "the read must reach the {0} stage", stalledPath);
@@ -820,7 +827,9 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         });
         Printer printer = BuildPrinter(PrinterBackend.SDCP, server.BaseUrl);
         using var http = new HttpClient();
-        var client = new SdcpClient(http, NullLogger<SdcpClient>.Instance, ShortClientDeadlines);
+        // The client deadline only fires when the hold advances this clock, so it cannot win before the hold.
+        var clientClock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var client = new SdcpClient(http, NullLogger<SdcpClient>.Instance, ShortClientDeadlines, clientClock);
         // Forwards to the real client, capturing the breaker-linked token the adapter hands it, so the hold can
         // observe that caller propagation into the read is genuinely still pending.
         var readToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -841,11 +850,99 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         await reached.Task.WaitAsync(TestWait);
         CancellationToken request = await readToken.Task.WaitAsync(TestWait);
         Task<bool> clientAborted = serverSawAbort.Task;
-        await CancelCallerHoldingPropagationAsync(caller, clientAborted, request);
+        await CancelCallerHoldingPropagationAsync(caller, clientAborted, () => clientClock.Advance(ShortClientDeadline), request);
 
         (await clientAborted).Should().BeTrue("only the client's own deadline can abort while caller propagation is held");
         await AssertCallerFirstNeutralAsync(read, dtoRead, caller, breaker);
         server.Calls().Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Moonraker_BestEffortFanTimeout_ThenCallerCancellation_StaysNeutral(bool dtoRead)
+    {
+        Printer printer = BuildPrinter(PrinterBackend.Moonraker, "http://moonraker.test");
+        using var caller = new CancellationTokenSource();
+        var readToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool? callerCancelledBeforeFanTimeout = null;
+        bool? propagatedBeforeFanTimeoutHandled = null;
+        using var handler = new MoonrakerHandler(
+            static (_, _) => Task.CompletedTask,
+            async (uri, token) =>
+            {
+                if (!uri.Query.Contains("fan=speed", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                await WaitForCancellationAsync(token);
+                // The fan read's own best-effort deadline fired; the caller gives up before that timeout is handled.
+                callerCancelledBeforeFanTimeout = caller.IsCancellationRequested;
+                await caller.CancelAsync();
+                propagatedBeforeFanTimeoutHandled = (await readToken.Task.WaitAsync(TestWait)).IsCancellationRequested;
+                token.ThrowIfCancellationRequested();
+            });
+        using var http = new HttpClient(handler);
+        var client = new MoonrakerClient(http, NullLogger<MoonrakerClient>.Instance, ShortClientDeadlines);
+        var forwarding = new Mock<IMoonrakerClient>(MockBehavior.Strict);
+        forwarding.Setup(c => c.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
+            .Returns(async (string url, PrinterCredential? credential, CancellationToken token) =>
+            {
+                readToken.TrySetResult(token);
+                // Awaited rather than returned: the real client lives in this test's using scope (IDISP013).
+                return await client.GetCompositeStatusAsync(url, credential, token);
+            });
+        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
+        CircuitBreaker breaker = breakers.GetCircuitBreaker($"moonraker-{printer.Id}");
+        var status = new MoonrakerStatusClient(forwarding.Object, breakers, CreateSpoolHelper(), NullLogger<MoonrakerStatusClient>.Instance);
+
+        Task read = Task.Run(async () => await ReadAsync(status, printer, dtoRead, caller.Token));
+
+        await AssertCallerFirstNeutralAsync(read, dtoRead, caller, breaker);
+        callerCancelledBeforeFanTimeout.Should().BeFalse("the fan read's own deadline must fire first");
+        propagatedBeforeFanTimeoutHandled.Should().BeTrue("the caller's cancellation must reach the read before the fan timeout is handled");
+    }
+
+    [Fact]
+    public async Task Moonraker_BestEffortFanTimeout_Alone_IsNotAPrinterFault()
+    {
+        Printer printer = BuildPrinter(PrinterBackend.Moonraker, "http://moonraker.test");
+        int fanTimeouts = 0;
+        using var handler = new MoonrakerHandler(
+            static (_, _) => Task.CompletedTask,
+            async (uri, token) =>
+            {
+                if (!uri.Query.Contains("fan=speed", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                await WaitForCancellationAsync(token);
+                _ = Interlocked.Increment(ref fanTimeouts);
+                token.ThrowIfCancellationRequested();
+            });
+        using var http = new HttpClient(handler);
+        var client = new MoonrakerClient(http, NullLogger<MoonrakerClient>.Instance, ShortClientDeadlines);
+        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
+        CircuitBreaker breaker = breakers.GetCircuitBreaker($"moonraker-{printer.Id}");
+        var status = new MoonrakerStatusClient(client, breakers, CreateSpoolHelper(), NullLogger<MoonrakerStatusClient>.Instance);
+
+        PrinterStatusDto read = await status.GetPrinterStatusAsync(printer, CancellationToken.None).WaitAsync(TestWait);
+
+        Volatile.Read(ref fanTimeouts).Should().Be(1);
+        read.IsOnline.Should().BeTrue("a best-effort fan timeout does not end the status read");
+        read.FanSpeedPercent.Should().BeNull();
+        breaker.FailureCount.Should().Be(0);
+    }
+
+    private static async Task WaitForCancellationAsync(CancellationToken token)
+    {
+        var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (token.Register(() => fired.TrySetResult()))
+        {
+            await fired.Task.WaitAsync(TestWait);
+        }
     }
 
     public enum CancellationSource
@@ -877,11 +974,12 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
 
     /// <summary>
     /// Cancels the caller while one of the caller's own callbacks holds propagation into the read's linked tokens,
-    /// keeps holding until the client's deadline has fired, then releases propagation.
+    /// fires the client's deadline and keeps holding until that deadline has taken effect, then releases propagation.
     /// </summary>
     private static async Task CancelCallerHoldingPropagationAsync(
         CancellationTokenSource caller,
         Task clientDeadlineFired,
+        Action fireClientDeadline,
         CancellationToken request)
     {
         using var release = new ManualResetEventSlim();
@@ -904,6 +1002,7 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         {
             (await holding.Task.WaitAsync(TestWait)).Should()
                 .BeFalse("caller propagation must still be held, and the client deadline not yet fired, when the hold starts");
+            fireClientDeadline();
             await clientDeadlineFired.WaitAsync(TestWait);
         }
         finally
@@ -1455,13 +1554,20 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         }
     }
 
-    private sealed class MoonrakerHandler(Func<string, CancellationToken, Task> onRequest) : HttpMessageHandler
+    private sealed class MoonrakerHandler(
+        Func<string, CancellationToken, Task> onRequest,
+        Func<Uri, CancellationToken, Task>? onUri = null) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             string path = request.RequestUri!.AbsolutePath;
+            if (onUri is not null)
+            {
+                await onUri(request.RequestUri, cancellationToken);
+            }
+
             await onRequest(path, cancellationToken);
             string? payload = path switch
             {

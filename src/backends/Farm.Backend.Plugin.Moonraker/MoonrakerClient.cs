@@ -85,7 +85,7 @@ public partial class MoonrakerClient(
 
     private async Task<PrinterStatus> GetStatusAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct)
     {
-        using OrderedDeadline deadline = new(_timeouts.StatusPollTimeout, ct);
+        using OrderedDeadline deadline = new(_timeouts.StatusPollTimeout, ct, _timeProvider);
         try
         {
             Uri baseUri = new(baseUrl);
@@ -1736,7 +1736,7 @@ public partial class MoonrakerClient(
     {
         string? stream = null;
         string? snapshot = null;
-        using OrderedDeadline deadline = new(_timeouts.StatusPollTimeout, ct);
+        using OrderedDeadline deadline = new(_timeouts.StatusPollTimeout, ct, _timeProvider);
         try
         {
             Uri baseUri = new(baseUrl);

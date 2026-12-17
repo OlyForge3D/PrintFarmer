@@ -30,6 +30,7 @@ public sealed class OrderedDeadline : IDisposable
     private const int IncomingFirst = 1;
     private const int DeadlineFirst = 2;
     private const int Disposed = 3;
+    private const int OperationFirst = 4;
 
     private static readonly ConcurrentDictionary<CancellationToken, OrderedDeadline> Live = new();
 
@@ -39,6 +40,7 @@ public sealed class OrderedDeadline : IDisposable
     private readonly CancellationTokenSource _linked;
     private readonly CancellationToken _token;
     private readonly ITimer _timer;
+    private Task? _operation;
     private int _state;
     private int _disposed;
 
@@ -70,7 +72,10 @@ public sealed class OrderedDeadline : IDisposable
 
     public CancellationToken Token => _token;
 
-    /// <summary>Gets whether the owned deadline fired before the incoming side requested cancellation.</summary>
+    /// <summary>
+    /// Gets whether the owned deadline fired before the incoming side requested cancellation and before any observed
+    /// operation finished.
+    /// </summary>
     public bool TimedOut => Volatile.Read(ref _state) == DeadlineFirst;
 
     private bool CancellationRequested => Volatile.Read(ref _state) == DeadlineFirst || IncomingRequested;
@@ -79,6 +84,13 @@ public sealed class OrderedDeadline : IDisposable
 
     internal static int CountLive(CancellationToken incoming) =>
         Live.Values.Count(deadline => deadline._incoming.Equals(incoming));
+
+    /// <summary>
+    /// Gives the deadline the task of the operation it guards. A deadline that fires after that task has finished
+    /// is not a timeout, however late the outcome is observed, because completion is read from the task itself
+    /// rather than from any continuation.
+    /// </summary>
+    internal void Observe(Task? operation) => Volatile.Write(ref _operation, operation);
 
     public TaskCanceledException CreateTimeoutException(string message, Exception cancellation) =>
         new(message, new TimeoutException(message, cancellation), Token);
@@ -99,7 +111,9 @@ public sealed class OrderedDeadline : IDisposable
 
     private void Expire()
     {
-        int decision = IncomingRequested ? IncomingFirst : DeadlineFirst;
+        int decision = Volatile.Read(ref _operation)?.IsCompleted == true ? OperationFirst
+            : IncomingRequested ? IncomingFirst
+            : DeadlineFirst;
         if (Interlocked.CompareExchange(ref _state, decision, Pending) != Pending)
         {
             return;
