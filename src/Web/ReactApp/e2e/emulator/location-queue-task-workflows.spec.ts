@@ -183,10 +183,19 @@ test.describe('Location and queue task workflows — Emulator', () => {
     await page.getByRole('tab', { name: 'Assignments' }).click();
     const syntheticPrinter = page.locator('[draggable="true"]').filter({ hasText: 'Synthetic Printer' });
     const northWingColumn = page.getByRole('heading', { name: 'North Wing', exact: true }).locator('..');
-    await syntheticPrinter.dragTo(northWingColumn.getByText('Drag printers here', { exact: true }));
+    const [assignmentResponse] = await Promise.all([
+      page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/printers/${PRINTER_ID}/location`
+        && response.request().method() === 'POST'
+      ),
+      syntheticPrinter.dragTo(northWingColumn.getByText('Drag printers here', { exact: true })),
+    ]);
 
-    await expect.poll(() => assignmentRequests).toEqual([{ locationId: CHILD_LOCATION_ID }]);
-    await expect(northWingColumn).toContainText('Synthetic Printer');
+    expect(assignmentResponse.ok()).toBe(true);
+    expect(assignmentRequests).toEqual([{ locationId: CHILD_LOCATION_ID }]);
+    const assignedPrinter = northWingColumn.locator(syntheticPrinter);
+    await expect(assignedPrinter.getByText('Saving...', { exact: true })).toBeHidden();
+    await expect(assignedPrinter).toBeVisible();
   });
 
   test('schedules a repeated queue job with deterministic recurrence payload', async ({ page }) => {
@@ -269,13 +278,17 @@ test.describe('Location and queue task workflows — Emulator', () => {
     const dialog = page.getByRole('dialog', { name: 'Move Warehouse', exact: true });
     await dialog.getByRole('button', { name: /^None \(top-level\)/ }).click();
     await dialog.getByRole('treeitem', { name: /Annex/ }).click();
-    const moveResponse = page.waitForResponse((response) =>
-      new URL(response.url()).pathname === `/api/locations/${ROOT_LOCATION_ID}/move`
-      && response.request().method() === 'POST'
-    );
-    await dialog.getByRole('button', { name: 'Move location', exact: true }).click();
-    expect((await moveResponse).status()).toBe(409);
+    const submit = dialog.getByRole('button', { name: 'Move location', exact: true });
+    const [moveResponse] = await Promise.all([
+      page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/locations/${ROOT_LOCATION_ID}/move`
+        && response.request().method() === 'POST'
+      ),
+      submit.click(),
+    ]);
+    expect(moveResponse.status()).toBe(409);
 
+    await expect(submit).toBeEnabled();
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('button', { name: /^Annex/ })).toBeVisible();
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
