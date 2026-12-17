@@ -124,6 +124,14 @@ public class Toolhead
     public int? CurrentSpoolId { get; set; }
 
     /// <summary>
+    /// Normalized central Spoolman base URL that <see cref="CurrentSpoolId"/> was resolved against
+    /// (issue #3952). Null for native/Moonraker bindings and for bindings written before provenance
+    /// was recorded; deleted-spool cleanup never clears a binding whose source is null. Compared
+    /// ordinally (case-sensitive) on every provider.
+    /// </summary>
+    public string? CurrentSpoolSource { get; set; }
+
+    /// <summary>
     /// Denormalized material type currently loaded (e.g., "PLA", "PETG", "ABS").
     /// Kept in sync with Spoolman spool data for quick display without an external API call.
     /// </summary>

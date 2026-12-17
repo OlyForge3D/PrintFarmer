@@ -86,6 +86,12 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
             spoolBindingMutationGate: bindingGate);
     }
 
+    private const string CentralA = "http://spoolman.local";
+    private const string CentralB = "http://replacement-spoolman.local";
+
+    private static (int? Id, string? Source, string? Material, string? Color) Tuple(Toolhead toolhead) =>
+        (toolhead.CurrentSpoolId, toolhead.CurrentSpoolSource, toolhead.CurrentMaterial, toolhead.CurrentFilamentColor);
+
     [Theory]
     [InlineData(7, false, false, false)]
     [InlineData(8, false, false, false)]
@@ -104,8 +110,8 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         var lookupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseLookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var spoolman = new Mock<ISpoolmanService>();
-        using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = "http://spoolman.local" };
-        spoolman.Setup(s => s.GetConfig()).Returns(() => new SpoolmanConfigDto(config["Spoolman:BaseUrl"]!));
+        string bindUrl = CentralA;
+        spoolman.Setup(s => s.GetConfig()).Returns(() => new SpoolmanConfigDto(bindUrl));
         spoolman.Setup(s => s.GetSpoolByIdAsync(newSpoolId, It.IsAny<CancellationToken>()))
             .Returns(async (int _, CancellationToken ct) =>
             {
@@ -114,15 +120,14 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
                 return new SpoolmanSpoolDto(newSpoolId, "Replacement spool", "PLA", 500, "#111111", true);
             });
         var settings = new Mock<ISettingsService>();
-        var spoolmanSettings = new SpoolmanSettings { BaseUrl = "http://spoolman.local" };
+        var spoolmanSettings = new SpoolmanSettings { BaseUrl = CentralA };
         settings.Setup(s => s.Get<SpoolmanSettings>()).Returns(spoolmanSettings);
         settings.Setup(s => s.GetSectionSnapshot(SpoolmanSettings.SectionName)).Returns(
             new SettingsSectionSnapshot(spoolmanSettings, SettingsSectionSnapshot.AbsentRowVersion));
         using ServiceProvider provider = new ServiceCollection()
             .AddDbContext<AppDbContext>(options => options.UseSqlite(_connection))
-            .AddSingleton(settings.Object)
             .BuildServiceProvider();
-        var cleaner = new DeletedSpoolReferenceCleaner(provider.GetRequiredService<IServiceScopeFactory>(), config,
+        var cleaner = new DeletedSpoolReferenceCleaner(provider.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<DeletedSpoolReferenceCleaner>.Instance);
         var releaseDelete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var handler = new ConfirmedDeleteHandler(deleteFirst ? releaseDelete.Task : Task.CompletedTask);
@@ -134,12 +139,12 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         await using AppDbContext db = NewDb();
         long configurationRevision = await db.Printers.AsNoTracking().Where(p => p.Id == printerId)
             .Select(p => p.ConfigurationRevision).SingleAsync(ct);
-        PrintersService service = CreateService(db, spoolman, bindingGate: bindingGate, configuration: config);
+        PrintersService service = CreateService(db, spoolman, bindingGate: bindingGate);
 
         Task? delete = deleteFirst ? remote.DeleteSpoolFromSpoolmanAsync(7, ct) : null;
         if (switchSource)
         {
-            config["Spoolman:BaseUrl"] = "http://replacement-spoolman.local";
+            bindUrl = CentralB;
         }
 
         Task<CommandResult> bind = legacyBind
@@ -187,27 +192,20 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         Toolhead toolhead = Assert.Single(persisted.Toolheads);
         if (switchSource)
         {
-            Assert.Equal(7, toolhead.CurrentSpoolId);
-            Assert.Equal("PLA", toolhead.CurrentMaterial);
-            Assert.Equal("#111111", toolhead.CurrentFilamentColor);
+            // The queued bind resolved against B, so A's deletion neither rejects nor clears it.
+            Assert.Equal((7, CentralB, "PLA", "#111111"), Tuple(toolhead));
         }
         else if (deleteFirst)
         {
-            Assert.Equal(6, toolhead.CurrentSpoolId);
-            Assert.Equal("PLA", toolhead.CurrentMaterial);
-            Assert.Equal("#111111", toolhead.CurrentFilamentColor);
+            Assert.Equal((6, null, "PLA", "#111111"), Tuple(toolhead));
         }
         else if (newSpoolId == 7)
         {
-            Assert.Null(toolhead.CurrentSpoolId);
-            Assert.Null(toolhead.CurrentMaterial);
-            Assert.Null(toolhead.CurrentFilamentColor);
+            Assert.Equal((null, null, null, null), Tuple(toolhead));
         }
         else
         {
-            Assert.Equal(8, toolhead.CurrentSpoolId);
-            Assert.Equal("PLA", toolhead.CurrentMaterial);
-            Assert.Equal("#111111", toolhead.CurrentFilamentColor);
+            Assert.Equal((8, CentralA, "PLA", "#111111"), Tuple(toolhead));
         }
 
         Assert.Equal(configurationRevision, persisted.ConfigurationRevision);
@@ -226,205 +224,119 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Rebind_WhenCentralSourceChangesDuringLookup_RejectsOldSource(bool legacyBind)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Rebind_SameNumericIdFromOtherSource_SurvivesDeletionOnOriginalSource(bool legacyBind, bool cleanupFirst)
     {
         Guid printerId = SeedPrinterWithExistingToolhead(6, "PLA", PrinterBackend.PrusaLink);
         var gate = new SpoolBindingMutationGate();
-        using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = "http://old.local" };
-        var lookupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseLookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Mock<ISpoolmanService> oldSource = Spoolman(7, "PLA");
-        oldSource.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://old.local"));
-        oldSource.Setup(s => s.GetSpoolByIdAsync(7, It.IsAny<CancellationToken>()))
-            .Returns(async (int _, CancellationToken ct) =>
-            {
-                lookupStarted.SetResult();
-                await releaseLookup.Task.WaitAsync(ct);
-                return new SpoolmanSpoolDto(7, "Old spool", "PLA", 500, "#111111", true);
-            });
-        Mock<ISpoolmanService> newSource = Spoolman(7, "PETG");
-        newSource.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://replacement.local"));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        CancellationToken token = timeout.Token;
-        await using AppDbContext dbA = NewDb();
-        await using AppDbContext dbB = NewDb();
-        PrintersService a = CreateService(dbA, oldSource, bindingGate: gate, configuration: config);
-        PrintersService b = CreateService(dbB, newSource, bindingGate: gate, configuration: config);
-        Task<CommandResult> bindA = legacyBind ? a.SetActiveSpoolAsync(printerId, 7, token) : a.SetToolheadSpoolAsync(printerId, 0, 7, token);
-        await lookupStarted.Task.WaitAsync(token);
-        config["Spoolman:BaseUrl"] = "http://replacement.local";
-        Task<CommandResult> bindB = legacyBind ? b.SetActiveSpoolAsync(printerId, 7, token) : b.SetToolheadSpoolAsync(printerId, 0, 7, token);
-        releaseLookup.SetResult();
-
-        Assert.False((await bindA).Success);
-        Assert.True((await bindB).Success);
-        await using AppDbContext verify = NewDb();
-        Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId, token);
-        Assert.Equal((7, "PETG", "#ABCDEF"), (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
-    }
-
-    [Theory]
-    [InlineData(false, 7)]
-    [InlineData(true, 7)]
-    [InlineData(false, 8)]
-    [InlineData(true, 8)]
-    public async Task Rebind_WhenSourceChangesAfterValidation_RollsBackOldSourceWrite(bool legacyBind, int replacementId)
-    {
-        Guid printerId = SeedPrinterWithExistingToolhead(6, "PLA", PrinterBackend.PrusaLink);
-        var gate = new SpoolBindingMutationGate();
-        using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = "http://old.local" };
-        Mock<ISpoolmanService> oldSource = Spoolman(7, "PLA");
-        oldSource.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://old.local"));
-        Mock<ISpoolmanService> replacement = Spoolman(replacementId, "PETG");
-        replacement.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://replacement.local"));
-        await using AppDbContext dbB = NewDb();
-        PrintersService b = CreateService(dbB, replacement, bindingGate: gate, configuration: config);
-        Task<CommandResult>? bindB = null;
-        var beforeWrite = new BeforeBindingTransaction(async ct =>
-        {
-            config["Spoolman:BaseUrl"] = "http://replacement.local";
-            bindB = b.SetToolheadSpoolAsync(printerId, 0, replacementId, ct);
-            if (replacementId == 7)
-            {
-                Assert.False(bindB.IsCompleted);
-            }
-            else
-            {
-                Assert.True((await bindB).Success);
-            }
-        });
-        await using AppDbContext dbA = new(new DbContextOptionsBuilder<AppDbContext>(_options).AddInterceptors(beforeWrite).Options);
-        PrintersService a = CreateService(dbA, oldSource, bindingGate: gate, configuration: config);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        CancellationToken token = timeout.Token;
-
-        CommandResult oldResult = legacyBind ? await a.SetActiveSpoolAsync(printerId, 7, token)
-            : await a.SetToolheadSpoolAsync(printerId, 0, 7, token);
-
-        Assert.False(oldResult.Success);
-        Assert.True((await (bindB ?? throw new InvalidOperationException("The replacement bind did not start"))).Success);
-        await using AppDbContext verify = NewDb();
-        Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId, token);
-        Assert.Equal((replacementId, "PETG", "#ABCDEF"), (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Rebind_BackendChangesBeforeWrite_CannotPersistAfterRemoteDeletion(bool legacyBind)
-    {
-        const string url = "http://spoolman.local";
-        Guid printerId = SeedPrinterWithExistingToolhead(6, "PLA", PrinterBackend.Moonraker);
-        var gate = new SpoolBindingMutationGate();
-        using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = url };
         var settings = new Mock<ISettingsService>();
-        settings.Setup(s => s.Get<SpoolmanSettings>()).Returns(new SpoolmanSettings { BaseUrl = url });
+        var spoolmanSettings = new SpoolmanSettings { BaseUrl = CentralA };
+        settings.Setup(s => s.Get<SpoolmanSettings>()).Returns(spoolmanSettings);
+        settings.Setup(s => s.GetSectionSnapshot(SpoolmanSettings.SectionName)).Returns(
+            new SettingsSectionSnapshot(spoolmanSettings, SettingsSectionSnapshot.AbsentRowVersion));
         using ServiceProvider provider = new ServiceCollection()
             .AddDbContext<AppDbContext>(options => options.UseSqlite(_connection))
             .BuildServiceProvider();
-        var cleaner = new DeletedSpoolReferenceCleaner(provider.GetRequiredService<IServiceScopeFactory>(), config,
+        var cleaner = new DeletedSpoolReferenceCleaner(provider.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<DeletedSpoolReferenceCleaner>.Instance);
         using var handler = new ConfirmedDeleteHandler(Task.CompletedTask);
         using var http = new HttpClient(handler);
         var remote = new SpoolmanService(http, settings.Object, NullLogger<SpoolmanService>.Instance,
             AppDbTestHelpers.PermissiveEgressGuard(), cleaner, gate);
-        Task? deletion = null;
-        var beforeWrite = new BeforeBindingTransaction(async ct =>
-        {
-            await using AppDbContext db = NewDb();
-            Printer printer = await db.Printers.SingleAsync(p => p.Id == printerId, ct);
-            printer.Backend = (int)PrinterBackend.PrusaLink;
-            await db.SaveChangesAsync(ct);
-            deletion = remote.DeleteSpoolFromSpoolmanAsync(7, ct);
-            Assert.False(handler.Requested);
-        });
-        await using AppDbContext bindDb = new(new DbContextOptionsBuilder<AppDbContext>(_options).AddInterceptors(beforeWrite).Options);
-        PrintersService binder = CreateService(bindDb, Spoolman(7, "PETG"), bindingGate: gate, configuration: config);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Mock<ISpoolmanService> spoolman = Spoolman(7, "PETG");
+        string bindUrl = CentralA;
+        spoolman.Setup(s => s.GetConfig()).Returns(() => new SpoolmanConfigDto(bindUrl));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         CancellationToken token = timeout.Token;
 
-        CommandResult bind = legacyBind ? await binder.SetActiveSpoolAsync(printerId, 7, token)
-            : await binder.SetToolheadSpoolAsync(printerId, 0, 7, token);
-        Assert.False(bind.Success);
-        await (deletion ?? throw new InvalidOperationException("The delete did not start"));
-        Assert.True(handler.Requested);
-        await using AppDbContext verify = NewDb();
-        Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId, token);
-        Assert.Equal((6, "PLA", "#111111"), (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
-    }
-
-    [Fact]
-    public async Task Rebind_SameCentralNumericIdWithNewMetadata_RefreshesBindingAndDoesNotDuplicateAudit()
-    {
-        Guid printerId = SeedPrinterWithExistingToolhead(6, "PLA", PrinterBackend.PrusaLink);
-        using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = "http://replacement.local" };
-        Mock<ISpoolmanService> spoolman = Spoolman(7, "PETG");
-        spoolman.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://replacement.local"));
-        await using AppDbContext db = NewDb();
-        PrintersService service = CreateService(db, spoolman, bindingGate: new SpoolBindingMutationGate(), configuration: config);
-        var audit = new FilamentSwapOverrideContext("operator-id", "Operator", "Use PETG", "PLA", "PETG", []);
-
-        Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
-        spoolman.Setup(s => s.GetSpoolByIdAsync(7, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new SpoolmanSpoolDto(7, "spool-7", "PETG", 500, "#123456", true));
-        Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
-
-        await using AppDbContext verify = NewDb();
-        Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId);
-        Assert.Equal((7, "PETG", "#123456"), (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
-        Assert.Single(await verify.Set<FilamentSwapOverride>().ToListAsync());
-    }
-
-    [Fact]
-    public async Task Rebind_SameCentralNumericIdWithNewMaterial_WritesOverrideAudit()
-    {
-        Guid printerId = SeedPrinterWithExistingToolhead(7, "PLA", PrinterBackend.PrusaLink);
-        using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = "http://replacement.local" };
-        Mock<ISpoolmanService> spoolman = Spoolman(7, "PETG");
-        spoolman.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://replacement.local"));
-        await using AppDbContext db = NewDb();
-        PrintersService service = CreateService(db, spoolman, bindingGate: new SpoolBindingMutationGate(), configuration: config);
-        var audit = new FilamentSwapOverrideContext("operator-id", "Operator", "Use PETG", "PLA", "PETG", []);
-
-        Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
-
-        await using AppDbContext verify = NewDb();
-        Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId);
-        Assert.Equal((7, "PETG"), (persisted.CurrentSpoolId, persisted.CurrentMaterial));
-        Assert.Single(await verify.Set<FilamentSwapOverride>().ToListAsync());
-    }
-
-    [Fact]
-    public async Task Rebind_SameCentralNumericIdSameMaterialDistinctOverride_WritesOverrideAudit()
-    {
-        Guid printerId = SeedPrinterWithExistingToolhead(7, "PLA", PrinterBackend.PrusaLink);
-        using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = "http://replacement.local" };
-        Mock<ISpoolmanService> spoolman = Spoolman(7, "PLA");
-        spoolman.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://replacement.local"));
-        await using AppDbContext db = NewDb();
-        PrintersService service = CreateService(db, spoolman, bindingGate: new SpoolBindingMutationGate(), configuration: config);
-        var audit = new FilamentSwapOverrideContext("operator-id", "Operator", "Run PETG job on PLA", "PETG", "PLA", []);
-
-        Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
-
-        await using AppDbContext verify = NewDb();
-        Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId);
-        Assert.Equal((7, "PLA", "#ABCDEF"), (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
-        FilamentSwapOverride written = Assert.Single(await verify.Set<FilamentSwapOverride>().ToListAsync());
-        Assert.Equal("PETG", written.ExpectedMaterial);
-    }
-
-    private sealed class BeforeBindingTransaction(Func<CancellationToken, Task> beforeWrite) : DbTransactionInterceptor
-    {
-        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
-            DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result,
-            CancellationToken cancellationToken = default)
+        async Task<CommandResult> BindAsync()
         {
-            await beforeWrite(cancellationToken);
-            return result;
+            await using AppDbContext db = NewDb();
+            PrintersService service = CreateService(db, spoolman, bindingGate: gate);
+            return legacyBind
+                ? await service.SetActiveSpoolAsync(printerId, 7, token)
+                : await service.SetToolheadSpoolAsync(printerId, 0, 7, token);
         }
+
+        async Task<(int? Id, string? Source, string? Material, string? Color)> ReadAsync()
+        {
+            await using AppDbContext verify = NewDb();
+            return Tuple(await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId, token));
+        }
+
+        Assert.True((await BindAsync()).Success);
+        Assert.Equal((7, CentralA, "PETG", "#ABCDEF"), await ReadAsync());
+        bindUrl = CentralB;
+        if (cleanupFirst)
+        {
+            await remote.DeleteSpoolFromSpoolmanAsync(7, token);
+            Assert.Equal((null, null, null, null), await ReadAsync());
+            Assert.True((await BindAsync()).Success);
+        }
+        else
+        {
+            Assert.True((await BindAsync()).Success);
+            Assert.Equal((7, CentralB, "PETG", "#ABCDEF"), await ReadAsync());
+            await remote.DeleteSpoolFromSpoolmanAsync(7, token);
+        }
+
+        Assert.True(handler.Requested);
+        Assert.Equal((7, CentralB, "PETG", "#ABCDEF"), await ReadAsync());
+    }
+
+    [Fact]
+    public async Task Rebind_SameSourceAndId_IsNoOpWithoutLookupMetadataChangeOrAudit()
+    {
+        Guid printerId = SeedPrinterWithExistingToolhead(7, "PLA", PrinterBackend.PrusaLink, CentralA);
+        Mock<ISpoolmanService> spoolman = Spoolman(7, "PETG");
+        spoolman.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto(CentralA + "/"));
+        await using AppDbContext db = NewDb();
+        PrintersService service = CreateService(db, spoolman, bindingGate: new SpoolBindingMutationGate());
+        var audit = new FilamentSwapOverrideContext("operator-id", "Operator", "Use PETG", "PLA", "PETG", []);
+
+        Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
+
+        spoolman.Verify(s => s.GetSpoolByIdAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+        await using AppDbContext verify = NewDb();
+        Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId);
+        Assert.Equal((7, CentralA, "PLA", "#111111"), Tuple(persisted));
+        Assert.Empty(await verify.Set<FilamentSwapOverride>().ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rebind_LegacyUnsourcedSameId_WritesCentralTupleThenRepeatIsNoOp(bool withOverride)
+    {
+        Guid printerId = SeedPrinterWithExistingToolhead(7, "PLA", PrinterBackend.PrusaLink);
+        Mock<ISpoolmanService> spoolman = Spoolman(7, "PETG");
+        spoolman.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto(CentralA));
+        await using AppDbContext db = NewDb();
+        PrintersService service = CreateService(db, spoolman, bindingGate: new SpoolBindingMutationGate());
+        FilamentSwapOverrideContext? audit = withOverride
+            ? new FilamentSwapOverrideContext("operator-id", "Operator", "Use PETG", "PLA", "PETG", [])
+            : null;
+        int expectedAudits = withOverride ? 1 : 0;
+
+        Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
+        await using (AppDbContext verify = NewDb())
+        {
+            Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId);
+            Assert.Equal((7, CentralA, "PETG", "#ABCDEF"), Tuple(persisted));
+            Assert.Equal(expectedAudits, await verify.Set<FilamentSwapOverride>().CountAsync());
+        }
+
+        spoolman.Setup(s => s.GetSpoolByIdAsync(7, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SpoolmanSpoolDto(7, "spool-7", "ABS", 500, "#123456", true));
+        Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
+
+        await using AppDbContext final = NewDb();
+        Toolhead repeated = await final.Toolheads.SingleAsync(t => t.PrinterId == printerId);
+        Assert.Equal((7, CentralA, "PETG", "#ABCDEF"), Tuple(repeated));
+        Assert.Equal(expectedAudits, await final.Set<FilamentSwapOverride>().CountAsync());
     }
 
     [Theory]
@@ -432,7 +344,7 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
     [InlineData(true)]
     public async Task Rebind_MoonrakerBinding_DoesNotReadCentralMutationSource(bool legacyBind)
     {
-        Guid printerId = SeedPrinterWithExistingToolhead(6, "PLA", PrinterBackend.Moonraker);
+        Guid printerId = SeedPrinterWithExistingToolhead(6, "PLA", PrinterBackend.Moonraker, CentralA);
         Mock<ISpoolmanService> spoolman = Spoolman(7, "PETG");
         spoolman.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("file:///unusable"));
         await using AppDbContext db = NewDb();
@@ -445,7 +357,8 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         Assert.True(result.Success);
         spoolman.Verify(s => s.GetConfig(), Times.Never);
         await using AppDbContext verify = NewDb();
-        Assert.Equal(7, await verify.Toolheads.Where(t => t.PrinterId == printerId).Select(t => t.CurrentSpoolId).SingleAsync());
+        Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId);
+        Assert.Equal((7, null, "PETG", "#ABCDEF"), Tuple(persisted));
     }
 
     [Theory]
@@ -457,8 +370,7 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
     {
         const string oldUrl = "http://old.local";
         const string replacementUrl = "http://replacement.local";
-        Guid printerId = SeedPrinterWithExistingToolhead(7, "PLA", PrinterBackend.PrusaLink);
-        using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = oldUrl };
+        Guid printerId = SeedPrinterWithExistingToolhead(7, "PLA", PrinterBackend.PrusaLink, oldUrl);
         var gate = new SpoolBindingMutationGate();
         var cleanupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -466,7 +378,7 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         using ServiceProvider provider = new ServiceCollection()
             .AddDbContext<AppDbContext>(options => options.UseSqlite(_connection).AddInterceptors(interceptor))
             .BuildServiceProvider();
-        var cleaner = new DeletedSpoolReferenceCleaner(provider.GetRequiredService<IServiceScopeFactory>(), config,
+        var cleaner = new DeletedSpoolReferenceCleaner(provider.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<DeletedSpoolReferenceCleaner>.Instance);
         using var recovery = new DeletedSpoolCleanupRecovery(cleaner, gate, NullLogger<DeletedSpoolCleanupRecovery>.Instance);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -474,17 +386,12 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         Mock<ISpoolmanService> spoolman = Spoolman(7, "PETG");
         spoolman.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto(reload ? replacementUrl : oldUrl));
         await using AppDbContext db = NewDb();
-        PrintersService service = CreateService(db, spoolman, bindingGate: gate, configuration: config);
+        PrintersService service = CreateService(db, spoolman, bindingGate: gate);
         recovery.Enqueue(oldUrl, 7);
         await recovery.StartAsync(token);
         try
         {
             await cleanupStarted.Task.WaitAsync(token);
-            if (reload)
-            {
-                config["Spoolman:BaseUrl"] = replacementUrl;
-            }
-
             Task<CommandResult> bind = legacyBind
                 ? service.SetActiveSpoolAsync(printerId, 7, token)
                 : service.SetToolheadSpoolAsync(printerId, 0, 7, token);
@@ -500,8 +407,7 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
 
         await using AppDbContext verify = NewDb();
         Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId, token);
-        Assert.Equal(reload ? ((int?)7, "PETG", "#ABCDEF") : (null, null, null),
-            (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
+        Assert.Equal(reload ? ((int?)7, replacementUrl, "PETG", "#ABCDEF") : (null, null, null, null), Tuple(persisted));
     }
 
     private sealed class BeforeCleanupWrite(TaskCompletionSource cleanupStarted, TaskCompletionSource releaseCleanup) : DbCommandInterceptor
@@ -591,7 +497,8 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
     private Guid SeedPrinterWithExistingToolhead(
         int? currentSpoolId = null,
         string? currentMaterial = null,
-        PrinterBackend backend = PrinterBackend.Moonraker)
+        PrinterBackend backend = PrinterBackend.Moonraker,
+        string? currentSource = null)
     {
         using AppDbContext db = NewDb();
         var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = "Toolhead Manufacturer" };
@@ -613,6 +520,7 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
             Name = "T0",
             IsPrimary = true,
             CurrentSpoolId = currentSpoolId,
+            CurrentSpoolSource = currentSource,
             CurrentMaterial = currentMaterial,
             CurrentFilamentColor = "#111111",
         });

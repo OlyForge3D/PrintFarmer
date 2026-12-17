@@ -60,6 +60,7 @@ public static class DatabaseInitializationExtensions
                         logger,
                         startupCts.Token);
                     await SqlitePrinterMonitoringSchemaUpgrade.ApplyAsync(db, logger, startupCts.Token);
+                    await SqliteToolheadSpoolSourceSchemaUpgrade.ApplyAsync(db, logger, startupCts.Token);
                 }
 
                 _ = await ProviderAwareMigrationRunner.MigrateAsync(

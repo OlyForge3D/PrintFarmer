@@ -154,6 +154,12 @@ bindings because an archived spool can still be physically loaded. If immediate
 local cleanup fails, the API retries without repeating the remote delete.
 Deferred retries are bounded and are not retained across an API restart.
 
+Cleanup clears only toolhead bindings stamped with the source (Spoolman base
+URL) the deletion was performed against, so a binding to the same numeric spool
+ID on another Spoolman server is preserved. Bindings made before this upgrade,
+and native Moonraker bindings, carry no source and are not cleared
+automatically; rebind or unload them to update them.
+
 - `GET /api/spoolman/filaments/{id}/delete-preview` reads fresh references,
   including archived spools, and returns
   `{ "activeSpoolCount": 0, "archivedSpoolIds": [12, 14] }`. It deletes nothing.

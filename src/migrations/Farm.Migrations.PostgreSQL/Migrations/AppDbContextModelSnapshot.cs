@@ -8326,6 +8326,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<int?>("CurrentSpoolId")
                         .HasColumnType("integer");
 
+                    b.Property<string>("CurrentSpoolSource")
+                        .HasColumnType("text");
+
                     b.Property<string>("DriveType")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
