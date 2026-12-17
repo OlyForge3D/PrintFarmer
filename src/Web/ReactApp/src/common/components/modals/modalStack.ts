@@ -67,6 +67,19 @@ export function getFocusableElements(container: HTMLElement | null): HTMLElement
   });
 }
 
+/**
+ * Whether `element` can take programmatic focus right now: connected, enabled, not hidden or inert, and rendered.
+ * Unless `knownFocusable` (it held focus before), it must also be natively focusable or carry an explicit
+ * `tabindex` (including -1, for focus-holder containers).
+ */
+export function canReceiveFocus(element: HTMLElement, knownFocusable = false) {
+  return element.isConnected
+    && (knownFocusable || element.matches(FOCUSABLE_SELECTOR) || element.hasAttribute('tabindex'))
+    && !element.matches(':disabled')
+    && !element.closest('[hidden], [aria-hidden="true"], [inert]')
+    && isElementRendered(element);
+}
+
 function restoreSiblingState(element: HTMLElement) {
   const previousState = managedSiblingState.get(element);
   if (!previousState) {

@@ -4,6 +4,7 @@ import { CloseIcon } from '@/common/components/icons/MdiIcons';
 import { Button, type ButtonVariant } from '@/common/components/ui/Button';
 import { useModalOpenBodyClass } from '@/common/components/modals/modalBodyClass';
 import {
+  canReceiveFocus,
   getActiveModalRoot,
   getFocusableElements,
   lockBodyScroll,
@@ -141,8 +142,15 @@ export function Modal({
     if (!modalRoot) return;
 
     const previouslyFocusedElement = document.activeElement instanceof HTMLElement
+      && document.activeElement !== document.body
       ? document.activeElement
       : null;
+    // Candidates in order: the opener, then its ancestors recorded now, because closing may disable,
+    // hide, or remove the opener while a container around it (a focus holder) persists.
+    const returnFocusCandidates: HTMLElement[] = [];
+    for (let element = previouslyFocusedElement; element && element !== document.body; element = element.parentElement) {
+      returnFocusCandidates.push(element);
+    }
 
     registerModalRoot(modalRoot);
 
@@ -162,15 +170,17 @@ export function Modal({
       window.cancelAnimationFrame(frame);
       unregisterModalRoot(modalRoot);
 
-      if (previouslyFocusedElement?.isConnected && previouslyFocusedElement !== document.body) {
+      if (returnFocusCandidates.length > 0) {
         window.requestAnimationFrame(() => {
           // A new control or dialog may already own focus by the time this frame runs.
           const current = document.activeElement;
+          if (current && current !== document.body && !modalRoot.contains(current)) {
+            return;
+          }
           const activeModal = getActiveModalRoot();
-          if ((!current || current === document.body || modalRoot.contains(current))
-            && (!activeModal || activeModal.contains(previouslyFocusedElement))
-            && previouslyFocusedElement.isConnected) {
-            previouslyFocusedElement.focus();
+          const target = returnFocusCandidates.find((element, index) => canReceiveFocus(element, index === 0));
+          if (target && (!activeModal || activeModal.contains(target))) {
+            target.focus();
           }
         });
       }
