@@ -1,0 +1,136 @@
+name: iOS 4162 mounted detail comparison (temporary)
+on:
+  push:
+    branches: [jpapiez-squad-4162-mounted]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-4162-mounted
+  cancel-in-progress: false
+
+jobs:
+  mounted:
+    name: Mounted detail (${{ matrix.family }})
+    runs-on: xcode-27
+    timeout-minutes: 265
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - family: iPhone
+            model: iPhone 17
+          - family: iPad
+            model: iPad Pro 13-inch (M5)
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
+      MODEL: ${{ matrix.model }}
+      RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+      PROBE: .github/qualify-4162/proof.py
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require one creation event on the reviewed parent
+        run: |
+          set -euo pipefail
+          python3 -B "$PROBE" admit
+          mkdir evidence
+          git rev-list --parents -1 HEAD > evidence/commit.txt
+          shasum -a 256 .github/qualify-4162/* .github/workflows/ios-4162-mounted.yml > evidence/sources.txt
+
+      - name: Verify image and create an isolated device
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cd mobile
+          sw_vers > ../evidence/host.txt
+          xcodebuild -version > ../evidence/xcode.txt
+          ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain
+          xcrun simctl list runtimes -j > ../evidence/runtimes.json
+          jq -e --arg id "$RUNTIME" \
+            '[.runtimes[] | select(.identifier == $id and .version == "27.2" and .buildversion == "24B8117" and .isAvailable)] | length == 1' \
+            ../evidence/runtimes.json
+          type_id="$(xcrun simctl list devicetypes -j | jq -er --arg family "$IOS_SIMULATOR_DEVICE_FAMILY" --arg name "$MODEL" \
+            '[.devicetypes[] | select(.productFamily == $family and .name == $name)] | if length == 1 then .[0].identifier else error("Missing exact device type") end')"
+          name="$MODEL mounted-$GITHUB_RUN_ID"
+          xcrun simctl create "$name" "$type_id" "$RUNTIME" > ../evidence/created.txt
+          xcrun simctl list devices available -j > ../evidence/devices.json
+          IOS_SIMULATOR_DEVICE_PREFIX="$name" IOS_SIMULATOR_DEVICE_PREFERENCE="$name" \
+            ../scripts/ci/resolve-ios-simulator.sh --udid > ../evidence/selected.txt 2> ../evidence/resolver.log
+          cmp ../evidence/created.txt ../evidence/selected.txt
+
+      - name: Boot only the isolated destination
+        id: boot
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          cd mobile
+          test "$SIMULATOR_UDID" = "$(cat ../evidence/created.txt)"
+          test "$SIMULATOR_FAMILY" = "$IOS_SIMULATOR_DEVICE_FAMILY"
+          xcrun simctl boot "$SIMULATOR_UDID"
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+          xcrun simctl list devices available -j > ../evidence/booted.json
+          jq -e --arg id "$RUNTIME" --arg device "$SIMULATOR_UDID" \
+            '.devices[$id][] | select(.udid == $device and .state == "Booted" and .isAvailable)' ../evidence/booted.json
+
+      - name: X - first-attempt relaunch and shared deadlines, no measurement overlays
+        timeout-minutes: 50
+        run: python3 -B "$PROBE" X
+
+      - name: Clean boot for mounted comparisons
+        id: reset
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          cd mobile
+          test "$SIMULATOR_UDID" = "$(cat ../evidence/created.txt)"
+          xcrun simctl shutdown "$SIMULATOR_UDID"
+          xcrun simctl erase "$SIMULATOR_UDID"
+          xcrun simctl boot "$SIMULATOR_UDID"
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+          xcrun simctl list devices available -j > ../evidence/rebooted.json
+          jq -e --arg id "$RUNTIME" --arg device "$SIMULATOR_UDID" \
+            '.devices[$id][] | select(.udid == $device and .state == "Booted" and .isAvailable)' ../evidence/rebooted.json
+
+      # Preserve every failure. Mounted legs collect independent results after the reset.
+      - name: A - integrated control
+        if: ${{ !cancelled() && steps.reset.outcome == 'success' }}
+        timeout-minutes: 50
+        run: python3 -B "$PROBE" A
+      - name: B - exact R5 product patch
+        if: ${{ !cancelled() && steps.reset.outcome == 'success' }}
+        timeout-minutes: 50
+        run: python3 -B "$PROBE" B
+      - name: J - R5 plus shared Preheat changes only
+        if: ${{ !cancelled() && steps.reset.outcome == 'success' }}
+        timeout-minutes: 50
+        run: python3 -B "$PROBE" J
+
+      - name: Delete only this run's isolated device
+        if: always()
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          cd mobile
+          if test -s ../evidence/created.txt; then
+            device="$(cat ../evidence/created.txt)"
+            [[ "$device" =~ ^[0-9A-Fa-f-]{36}$ ]]
+            xcrun simctl delete "$device"
+            xcrun simctl list devices -j > ../evidence/after.json
+            jq -e --arg id "$device" '[.devices[][] | select(.udid == $id)] | length == 0' ../evidence/after.json
+          fi
+
+      - name: Preserve unmodified results and any incomplete evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-4162-mounted-${{ matrix.family }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7

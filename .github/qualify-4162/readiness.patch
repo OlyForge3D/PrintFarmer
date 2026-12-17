@@ -1,0 +1,163 @@
+diff --git a/docs/CI.md b/docs/CI.md
+index 1dadeaa834d4a699111f1335b6f7861aff9739b5..ff4b971cc361751fb542b7002ad4947fd7dadc4b 100644
+--- a/docs/CI.md
++++ b/docs/CI.md
+@@ -454,11 +454,13 @@ and native dimensions. The catalog render profile in
+ `mobile/ui-coverage/catalog.json` names the same Xcode and runtime builds.
+ Device archives use the independent [distribution SDK guard](#release-eligibility).
+ 
+-Both live-sensor proofs build for testing and boot their fresh simulator
+-before starting the disposable API and emulator. This keeps SQLite background
+-writes out of the native build and cold boot. `ios-build.log` and `ios-boot.log`
+-separate those failures from login and sensor assertions in `test.log`.
+-Build, boot and the named `test-without-building` share the 1,440-second budget.
++Both live-sensor proofs boot a fresh simulator before `build-for-testing`,
++as in PR CI. The native build separates first boot from service startup.
++Only then do the emulator and API start, each with its own 90-second readiness
++check. This keeps SQLite writes out of boot and compilation. `ios-boot.log`
++and `ios-build.log` separate those failures from login and sensor assertions
++in `test.log`. Boot, build and the named `test-without-building` share the
++1,440-second budget.
+ The backend UI proof advances the frozen Moonraker emulator clock one second
+ before each live temperature or fan write. Equal event times are stale, even
+ when the control request succeeded. For TestEmulator, each poll can refresh
+diff --git a/mobile/scripts/run-live-sensor-e2e.py b/mobile/scripts/run-live-sensor-e2e.py
+index 7bb6a49edf8f9a923ea6974f152b1b180305a256..bd88fff9c4b9ef48dea7b3f0555cbfb1d854eb19 100644
+--- a/mobile/scripts/run-live-sensor-e2e.py
++++ b/mobile/scripts/run-live-sensor-e2e.py
+@@ -104,16 +104,17 @@ def xcode_arguments(proof_name, simulator_id):
+ 
+ 
+ def prepare_test(proof_name, simulator_id, run_dir, env):
+-    # Keep the disposable SQLite writers idle until compilation and cold boot finish.
++    # As in PR CI, boot before compiling: bootstatus can finish while first-boot
++    # work still contends with service startup. Keep SQLite idle through both.
+     arguments = xcode_arguments(proof_name, simulator_id)
+     deadline = time.monotonic() + XCODE_BUDGET_SECONDS
+     run_logged(
+-        ["xcodebuild", "build-for-testing", *arguments],
+-        MOBILE, xcodebuild_environment(env), run_dir / "ios-build.log", timeout=XCODE_BUDGET_SECONDS,
++        ["xcrun", "simctl", "bootstatus", simulator_id, "-b"],
++        MOBILE, env, run_dir / "ios-boot.log", timeout=XCODE_BUDGET_SECONDS,
+     )
+     run_logged(
+-        ["xcrun", "simctl", "bootstatus", simulator_id, "-b"],
+-        MOBILE, env, run_dir / "ios-boot.log", timeout=deadline - time.monotonic(),
++        ["xcodebuild", "build-for-testing", *arguments],
++        MOBILE, xcodebuild_environment(env), run_dir / "ios-build.log", timeout=deadline - time.monotonic(),
+     )
+     remaining = deadline - time.monotonic()
+     if remaining <= 10:
+diff --git a/mobile/scripts/tests/test_run_live_sensor_e2e.py b/mobile/scripts/tests/test_run_live_sensor_e2e.py
+index 9082d1aadbc1dffeb2aa3c8c9017f6af306a7106..7a691eae271517e112a9bbd4092db6ce3208655d 100644
+--- a/mobile/scripts/tests/test_run_live_sensor_e2e.py
++++ b/mobile/scripts/tests/test_run_live_sensor_e2e.py
+@@ -104,15 +104,74 @@ class SimulatorPreflightTests(unittest.TestCase):
+             patch.object(harness, "create_isolated_simulator", return_value="ISOLATED"),
+             patch.object(harness, "delete_isolated_simulator") as delete,
+             patch.object(harness.LocalBackend, "start") as start,
+-            patch.object(harness, "run_logged", side_effect=fail_boot),
++            patch.object(harness, "run_logged", side_effect=fail_boot) as run,
+             patch.object(harness, "wait_http", side_effect=AssertionError("fixture started before boot")),
+         ):
+             with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                 harness.main([])
+             self.assertEqual(failure.exception.cmd[3], "ISOLATED")
++            self.assertNotIn("xcodebuild", [call.args[0][0] for call in run.call_args_list])
+             start.assert_not_called()
+             delete.assert_called_once_with("ISOLATED", next((mobile / "build").iterdir()))
+ 
++    def test_build_failure_after_boot_deletes_the_device_without_starting_services(self):
++        def fail_build(command, *args, **kwargs):
++            if command[:2] == ["xcodebuild", "build-for-testing"]:
++                raise subprocess.CalledProcessError(65, command)
++
++        with (
++            self.stubbed_main(self.approved_responses()) as (mobile, _),
++            patch.object(harness, "create_isolated_simulator", return_value="ISOLATED"),
++            patch.object(harness, "delete_isolated_simulator") as delete,
++            patch.object(harness.LocalBackend, "start") as start,
++            patch.object(harness, "run_logged", side_effect=fail_build) as run,
++        ):
++            with self.assertRaises(subprocess.CalledProcessError) as failure:
++                harness.main(["--proof", "retained-state"])
++            self.assertEqual(failure.exception.returncode, 65)
++            self.assertEqual(run.call_args_list[-2].args[0], ["xcrun", "simctl", "bootstatus", "ISOLATED", "-b"])
++            start.assert_not_called()
++            delete.assert_called_once_with("ISOLATED", next((mobile / "build").iterdir()))
++
++    def test_api_timeout_after_boot_and_build_stops_both_services_without_starting_proof(self):
++        events = []
++
++        def run_step(command, *args, **kwargs):
++            if command[0] != "dotnet":
++                events.append(command[:3] if command[0] == "xcrun" else command[:2])
++
++        def start(backend):
++            events.append(backend.log_path.name)
++
++        def wait(url, process, log_path):
++            events.append(url)
++            if url.endswith("/healthz"):
++                raise RuntimeError("API deadline expired")
++
++        with (
++            self.stubbed_main(self.approved_responses()) as (mobile, _),
++            patch.object(harness, "create_isolated_simulator", return_value="ISOLATED"),
++            patch.object(harness, "delete_isolated_simulator") as delete,
++            patch.object(harness, "run_logged", side_effect=run_step),
++            patch.object(harness.LocalBackend, "start", autospec=True, side_effect=start),
++            patch.object(harness.LocalBackend, "stop", autospec=True) as stop,
++            patch.object(harness, "wait_http", side_effect=wait),
++            patch.object(harness, "seed_unknown_printer_model") as seed,
++        ):
++            with self.assertRaisesRegex(RuntimeError, "API deadline expired"):
++                harness.main([])
++            self.assertEqual(events, [
++                ["xcrun", "simctl", "bootstatus"], ["xcodebuild", "build-for-testing"],
++                "moonraker.log", "http://127.0.0.1:7125/__emulator/printer",
++                "api.log", "http://localhost:5245/healthz",
++            ])
++            self.assertCountEqual(
++                [call.args[0].log_path.name for call in stop.call_args_list],
++                ["moonraker.log", "api.log"],
++            )
++            seed.assert_not_called()
++            delete.assert_called_once_with("ISOLATED", next((mobile / "build").iterdir()))
++
+     def test_successful_resolver_precedes_inventory_and_preserves_evidence(self):
+         with self.stubbed_main(self.approved_responses()) as (mobile, run):
+             with self.assertRaisesRegex(RuntimeError, "preflight complete"):
+@@ -290,18 +349,18 @@ class VerifyNamedTestSucceededTests(unittest.TestCase):
+             references["container:PrintFarmerLiveSensorStateE2E.xctestplan"],
+         )
+ 
+-    def test_build_boot_and_named_test_share_destination_and_budget(self):
++    def test_boot_build_and_named_test_share_destination_and_budget(self):
+         for proof_name, proof in harness.PROOFS.items():
+             with (
+                 patch.object(harness, "run_logged") as run,
+                 patch.object(harness.time, "monotonic", side_effect=[0, 310, 430]),
+             ):
+                 remaining = harness.prepare_test(proof_name, "SIMULATOR-UDID", Path("/tmp"), {})
+-            build, boot = run.call_args_list
+-            self.assertEqual(build.args[0][:2], ["xcodebuild", "build-for-testing"])
+-            self.assertEqual(build.kwargs["timeout"], 1440)
++            boot, build = run.call_args_list
+             self.assertEqual(boot.args[0], ["xcrun", "simctl", "bootstatus", "SIMULATOR-UDID", "-b"])
+-            self.assertEqual(boot.kwargs["timeout"], 1130)
++            self.assertEqual(boot.kwargs["timeout"], 1440)
++            self.assertEqual(build.args[0][:2], ["xcodebuild", "build-for-testing"])
++            self.assertEqual(build.kwargs["timeout"], 1130)
+             command = harness.build_test_command(
+                 proof_name,
+                 "SIMULATOR-UDID",
+@@ -330,7 +389,7 @@ class VerifyNamedTestSucceededTests(unittest.TestCase):
+         original = env.copy()
+         with patch.object(harness, "run_logged") as run:
+             harness.prepare_test("backend-ui", "ISOLATED", Path("/tmp"), env)
+-        build, boot = run.call_args_list
++        boot, build = run.call_args_list
+         self.assertEqual(build.args[2], {
+             **original, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "safe.bareRepository",
+             "GIT_CONFIG_VALUE_1": "all",
