@@ -1646,16 +1646,9 @@ public sealed class MoonrakerSubscriptionService(
             await EmitPrintObjectsIfChangedAsync(printerId, state, revision, state.JobName, state.ThumbnailJobStartTime, ct);
         }
 
-        if (resolvedReady == false ||
-            (_klippyReadyState.TryGetValue(printerId, out bool currentReady) && !currentReady))
-        {
-            _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc);
-            _ = state.Sensors.MarkAllUnavailable();
-        }
-        else
-        {
-            _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc, eventTime, subscriptionSnapshot);
-        }
+        bool klippyUnavailable = resolvedReady == false ||
+            (_klippyReadyState.TryGetValue(printerId, out bool currentReady) && !currentReady);
+        _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc, eventTime, subscriptionSnapshot, klippyUnavailable);
 
         SyncPrimaryHeaterReadings(state);
 

@@ -1,4 +1,5 @@
-﻿using System.Net.WebSockets;
+﻿using System.Collections.Frozen;
+using System.Net.WebSockets;
 using System.Text.RegularExpressions;
 
 namespace Farm.Moonraker.Emulator.Domain;
@@ -87,16 +88,21 @@ public sealed class GcodeParameterException : Exception
 /// <summary>An active WebSocket connection and its object subscription set.</summary>
 public sealed class WsSubscription
 {
+    private volatile FrozenDictionary<string, string[]?> _objects = FrozenDictionary<string, string[]?>.Empty;
+
     public required WebSocket Socket { get; init; }
 
     /// <summary>Subscribed object name -&gt; requested field filter (null = all fields).</summary>
-    public Dictionary<string, string[]?> Objects { get; } = new(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, string[]?> Objects => _objects;
+
+    public void ReplaceObjects(Dictionary<string, string[]?> objects) =>
+        _objects = objects.ToFrozenDictionary(StringComparer.Ordinal);
 
     public bool CameraMonitoring { get; set; }
 
-    /// <summary>Set by a "stale notification" fault rule to suppress broadcasts until this time.</summary>
-    public DateTimeOffset? SuppressNotificationsUntil { get; set; }
+    internal (long Generation, DateTimeOffset Until)? NotificationSuppression { get; set; }
 
+    /// <summary>Orders socket sends and the subscription state and snapshots that produce them.</summary>
     public SemaphoreSlim SendGate { get; } = new(1, 1);
 
     public Dictionary<string, Dictionary<string, string>> LastFieldValues { get; } = new(StringComparer.Ordinal);
@@ -113,6 +119,12 @@ public sealed class PrinterAggregate
 {
     private readonly object _stateLock = new();
     private readonly KlipperSensorFixture _sensors = new();
+    private long _notificationGeneration;
+
+    internal long NotificationGeneration => Volatile.Read(ref _notificationGeneration);
+
+    // Complete resets invalidate old suppression even for sockets they do not wait on.
+    internal void InvalidateNotificationSuppression() => Interlocked.Increment(ref _notificationGeneration);
 
     public required string Id { get; init; }
 
