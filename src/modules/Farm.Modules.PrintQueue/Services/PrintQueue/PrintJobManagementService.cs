@@ -3361,7 +3361,8 @@ public class PrintJobManagementService(
 
             bool hasWatermark = options.UseSharedHistoryWatermark;
             DateTime? seedSinceUtc = hasWatermark ? printer.ServiceState?.LastHistorySeedUtc : null;
-            if (seedSinceUtc > utcNow)
+            bool recoveringFutureWatermark = seedSinceUtc > utcNow;
+            if (recoveringFutureWatermark)
             {
                 _logger.LogWarning(
                     "[{LogPrefix}] Ignoring future history watermark {Timestamp} for printer {PrinterId}; backfilling history",
@@ -3534,7 +3535,11 @@ public class PrintJobManagementService(
                                 endTimeUtc,
                                 cancellationToken);
 
-                            if (matchingExisting != null && knownJob.Id != matchingExisting.Id)
+                            // Recovery replays old occurrences: proximity alone cannot identify a seeded duplicate.
+                            if (matchingExisting != null && knownJob.Id != matchingExisting.Id
+                                && (!recoveringFutureWatermark
+                                    || (matchingExisting.ActualStartTime is DateTime nativeStart
+                                        && TruncateToSecond(nativeStart) == startTimeUtc)))
                             {
                                 matchingExisting.ExternalJobId = historyJob.JobId;
                                 matchingExisting.SourcePrinterId = printer.Id;

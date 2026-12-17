@@ -844,10 +844,11 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             query = query.Where(pj => (pj.ActualEndTime ?? pj.UpdatedAt) >= endMinUtc && (pj.ActualEndTime ?? pj.UpdatedAt) <= endMaxUtc);
         }
 
-        // Pick the most recently-started candidate within the match window.
-        // (We avoid provider-specific date diff functions to keep this working across SQLite/PostgreSQL/MySQL/SQL Server.)
+        // Prefer an exact provider-second match over a newer job within the clock-drift window.
+        DateTime exactStartMaxUtc = ShiftHistoryTimeWithinBounds(startTimeUtc, TimeSpan.TicksPerSecond - 1);
         return await query
-            .OrderByDescending(pj => pj.ActualStartTime)
+            .OrderByDescending(pj => pj.ActualStartTime >= startTimeUtc && pj.ActualStartTime <= exactStartMaxUtc)
+            .ThenByDescending(pj => pj.ActualStartTime)
             .FirstOrDefaultAsync(ct);
     }
 
