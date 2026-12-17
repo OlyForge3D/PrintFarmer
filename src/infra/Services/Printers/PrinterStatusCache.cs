@@ -67,7 +67,9 @@ public sealed record PrinterStatusCacheSnapshot(
     DateTime? SensorsUpdatedAtUtc = null,
     DateTime? LastOnlineObservationStartedAtUtc = null,
     bool HasActivePrintAtDisconnect = false,
-    DateTime? StateEpochStartedAtUtc = null);
+    DateTime? StateEpochStartedAtUtc = null,
+    string? TerminalFailureState = null,
+    DateTime? TerminalFailureObservedAtUtc = null);
 
 /// <summary>
 /// Shared freshness policy for decisions that require live printer telemetry.
@@ -206,6 +208,8 @@ public class PrinterStatusCache :
                 existing,
                 observedAtUtc);
             normalized = ApplySensorPolicy(normalized, existing);
+            (string? terminalFailureState, DateTime? terminalFailureObservedAtUtc) =
+                TerminalFailureEvidence(status, existingSnapshot, observedAtUtc);
             _cache[status.Id] = new PrinterStatusCacheSnapshot(
                 normalized,
                 observedAtUtc,
@@ -215,7 +219,9 @@ public class PrinterStatusCache :
                 SensorsObservedAt(status, existingSnapshot, observedAtUtc),
                 OnlineObservationStartedAt(status, existingSnapshot, observedAtUtc),
                 HasActivePrintAtDisconnect(status, existingSnapshot),
-                StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc));
+                StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc),
+                terminalFailureState,
+                terminalFailureObservedAtUtc);
             LogTransitionIfChanged(status.Id, existing, normalized);
             transition = DetectOfflineTransition(existing, normalized);
         }
@@ -243,6 +249,8 @@ public class PrinterStatusCache :
                     existing,
                     observedAtUtc);
                 normalized = ApplySensorPolicy(normalized, existing);
+                (string? terminalFailureState, DateTime? terminalFailureObservedAtUtc) =
+                    TerminalFailureEvidence(status, existingSnapshot, observedAtUtc);
                 _cache[status.Id] = new PrinterStatusCacheSnapshot(
                     normalized,
                     observedAtUtc,
@@ -252,7 +260,9 @@ public class PrinterStatusCache :
                     SensorsObservedAt(status, existingSnapshot, observedAtUtc),
                     OnlineObservationStartedAt(status, existingSnapshot, observedAtUtc),
                     HasActivePrintAtDisconnect(status, existingSnapshot),
-                    StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc));
+                    StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc),
+                    terminalFailureState,
+                    terminalFailureObservedAtUtc);
                 LogTransitionIfChanged(status.Id, existing, normalized);
                 if (DetectOfflineTransition(existing, normalized) is AttentionChangeKind kind)
                 {
@@ -387,6 +397,41 @@ public class PrinterStatusCache :
         !status.IsOnline && (previous?.HasActivePrintAtDisconnect == true
             || PrinterStateClassifier.IsActivePrintingJob(previous?.Status.RawActivityState ?? previous?.Status.State)
             || PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState ?? status.State));
+
+    /// <summary>
+    /// Records the first time an online printer reported a terminal failure state (for example
+    /// PrusaLink <c>STOPPED</c>) directly after an active print. The evidence survives later
+    /// idle/ready observations so orphan recovery cannot credit a stopped print as completed
+    /// after its failure write was lost, and is cleared when a new print becomes active.
+    /// </summary>
+    private static (string? State, DateTime? ObservedAtUtc) TerminalFailureEvidence(
+        PrinterStatusDto status,
+        PrinterStatusCacheSnapshot? previous,
+        DateTime observedAtUtc)
+    {
+        string? observed = status.RawActivityState ?? status.State;
+        if (status.IsOnline && PrinterStateClassifier.IsActivePrintingJob(observed))
+        {
+            return (null, null);
+        }
+
+        if (previous?.TerminalFailureState is string previousState
+            && previous.TerminalFailureObservedAtUtc is DateTime previousObservedAtUtc)
+        {
+            return (previousState, previousObservedAtUtc);
+        }
+
+        bool previousWasPrinting = previous is not null
+            && (previous.HasActivePrintAtDisconnect
+                || (previous.Status.IsOnline
+                    && PrinterStateClassifier.IsActivePrintingJob(previous.Status.RawActivityState ?? previous.Status.State)));
+        if (status.IsOnline && previousWasPrinting && PrinterStateClassifier.IsPrintTerminatedState(observed))
+        {
+            return (observed!.Trim(), observedAtUtc);
+        }
+
+        return (null, null);
+    }
 
     private static DateTime? SensorsObservedAt(
         PrinterStatusDto status,

@@ -146,6 +146,29 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     public static bool IsPrintingState(string? state) =>
         state != null && PrintingStates.Contains(state.ToLowerInvariant());
 
+    /// <summary>
+    /// Returns the cached terminal failure state (for example PrusaLink <c>STOPPED</c>) that the
+    /// printer reported after this job became active, when the current cached state would
+    /// otherwise be read as a completion. Evidence from before the job started is ignored so a
+    /// previous stopped print cannot fail a later job.
+    /// </summary>
+    internal static string? TerminalFailureStateDuringJob(
+        PrinterStatusCacheSnapshot? snapshot,
+        string? currentPrinterState,
+        DateTime jobActiveTimeUtc)
+    {
+        if (snapshot?.TerminalFailureState is not string failureState
+            || snapshot.TerminalFailureObservedAtUtc is not DateTime observedAtUtc
+            || observedAtUtc < jobActiveTimeUtc
+            || !IsCompletionState(currentPrinterState)
+            || !IsFailureState(failureState))
+        {
+            return null;
+        }
+
+        return failureState;
+    }
+
     /// <inheritdoc />
     public async Task<bool> MarkCurrentJobAsCompletedAsync(
         Guid printerId,
@@ -930,6 +953,18 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
             PrinterStatusCacheSnapshot? currentPrinterSnapshot = printerStateLookup(printerId);
             string? currentPrinterState = currentPrinterSnapshot?.Status.State;
+            string? terminalFailureState = TerminalFailureStateDuringJob(
+                currentPrinterSnapshot,
+                currentPrinterState,
+                jobActiveTime);
+            string? cachedPrinterState = currentPrinterState;
+            if (terminalFailureState is not null)
+            {
+                // A print that stopped mid-job normalizes to Complete/Idle (#4140). When the
+                // poller's failure write was lost, the cache's failure evidence must win so the
+                // job is not credited as a successful copy.
+                currentPrinterState = terminalFailureState;
+            }
 
             _logger.Log(
                 verbose ? LogLevel.Warning : LogLevel.Debug,
@@ -1020,7 +1055,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.Status = PrintJobStatus.Failed;
                 job.ActiveExternalPrinterId = null;
                 job.ActualEndTime = DateTime.UtcNow;
-                job.FailureReason = $"Orphaned job synced - printer was in {currentPrinterState} state after restart";
+                job.FailureReason = terminalFailureState is null
+                    ? $"Orphaned job synced - printer was in {currentPrinterState} state after restart"
+                    : $"Orphaned job synced - printer reported {terminalFailureState} before cached state {cachedPrinterState}";
 
                 syncedCount++;
                 printersToNotify.Add(printerId);
