@@ -749,16 +749,14 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
     }
 
     func testAccessibilityTextKeepsReadingColumnAndLabeledEmergencyOnBothPages() {
-        app.terminate()
         app.launchArguments.removeAll {
             $0 == "-UIPreferredContentSizeCategoryName" || $0 == "UICTContentSizeCategoryL"
         }
-        app.launchArguments += [
+        relaunchAppForTest(additionalArguments: [
             "--uitesting-issue3259-visual-acceptance",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
             "-pf_theme_mode", "dark"
-        ]
-        app.launchForPrintFarmerUITest()
+        ])
         openFirstPrinterDetail()
         XCTAssertTrue(app.otherElements["printer.detail.readingColumn"].waitForExistence(timeout: 8))
         let identity = app.descendants(matching: .any)["printer.detail.identity"]
