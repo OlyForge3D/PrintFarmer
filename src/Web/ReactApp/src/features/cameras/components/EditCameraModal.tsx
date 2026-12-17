@@ -28,6 +28,11 @@ interface EditCameraFormData {
   isEnabled: boolean;
   /** Linked printers; the primary printer is always first. */
   printerIds: string[];
+  originalPrinterIds: string[];
+  /** Printers checked while editing, in check order. Choosing a primary printer doesn't change it. */
+  checkedPrinterIds: string[];
+  /** An explicit selection, even when the user returns to the original printer. */
+  representativePrinterId: string | null;
   /** Explicit location, only used when the camera is not linked to exactly one printer. */
   locationId: string;
 }
@@ -40,6 +45,9 @@ const emptyFormData: EditCameraFormData = {
   sortOrder: 0,
   isEnabled: true,
   printerIds: [],
+  originalPrinterIds: [],
+  checkedPrinterIds: [],
+  representativePrinterId: null,
   locationId: '',
 };
 
@@ -55,6 +63,22 @@ function getInitialLocationId(camera: DisplayCameraDto): string {
 
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
+
+// The editor only chooses a leader. The other links keep their opening order and new links follow in check order.
+const submittedPrinterOrder = (
+  printerIds: readonly string[],
+  originalPrinterIds: readonly string[],
+  checkedPrinterIds: readonly string[],
+) => {
+  const [leader] = printerIds;
+  if (leader === undefined) return [];
+  const others = [...originalPrinterIds, ...checkedPrinterIds, ...printerIds]
+    .filter((id) => id !== leader && printerIds.includes(id));
+  return [leader, ...new Set(others)];
+};
+
+const hasNormalizedTextChange = (submitted: string, original: string | null | undefined) =>
+  submitted.trim() !== (original ?? '').trim();
 
 const fieldDetails = {
   name: { id: 'edit-camera-name', message: 'Enter a camera name between 1 and 256 characters.' },
@@ -73,12 +97,19 @@ const isSharedEndpointError = (message: string | undefined) =>
   message === missingEndpointMessage || message === sourceRequiredMessage;
 const relayNotEnabledMessage = 'RTSP streams need the go2rtc relay, which is not enabled. Enable the relay or use an HTTP or HTTPS stream URL.';
 const relayUnavailableMessage = 'The go2rtc relay could not register this RTSP stream. Check that the relay is running and the camera is reachable, or use an HTTP or HTTPS stream URL.';
+const printerAccessRequiredMessage = 'Keep at least one printer you can access linked to this camera, then try again.';
+const printerOrderConflictMessage = 'This printer order cannot be saved. Change the linked printers or ask a farm admin for help.';
+
+const getProblemCode = (err: unknown) =>
+  isApiError(err) && err.data && typeof err.data === 'object' ? (err.data as { code?: unknown }).code : undefined;
 
 /** Static copy only: server text can echo URLs, which may carry camera credentials. */
 function getSaveFailureMessage(err: unknown): string {
   const status = isApiError(err) ? err.statusCode : undefined;
   if (status === 403) return 'You do not have permission to change this camera.';
   if (status === 404) return 'This camera is no longer available. Close this dialog and reload the camera list.';
+  if (status === 400 && getProblemCode(err) === 'camera_printer_access_required') return printerAccessRequiredMessage;
+  if (status === 400 && getProblemCode(err) === 'camera_printer_order_conflict') return printerOrderConflictMessage;
   if (status === 400 || status === 409 || status === 422) {
     return 'The camera could not be saved because some of its details are not valid. Check the printers and location, then try again.';
   }
@@ -179,6 +210,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     setConfigError(false);
     if (!isOpen || !camera) return;
     let cancelled = false;
+    const originalPrinterIds = getInitialPrinterIds(camera);
     setFormData({
       name: camera.name,
       description: camera.description ?? '',
@@ -186,7 +218,10 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
       snapshotUrl: '',
       sortOrder: camera.sortOrder,
       isEnabled: camera.isEnabled,
-      printerIds: getInitialPrinterIds(camera),
+      printerIds: originalPrinterIds,
+      originalPrinterIds,
+      checkedPrinterIds: [],
+      representativePrinterId: null,
       locationId: getInitialLocationId(camera),
     });
     setValidationErrors({});
@@ -205,20 +240,28 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     return () => { cancelled = true; };
   }, [camera, isOpen]);
 
+  const submittedPrinterIds = useMemo(
+    () => submittedPrinterOrder(formData.printerIds, formData.originalPrinterIds, formData.checkedPrinterIds),
+    [formData.printerIds, formData.originalPrinterIds, formData.checkedPrinterIds],
+  );
+  const hasPrinterChanges = !!camera && (
+    formData.representativePrinterId !== null || !sameIds(submittedPrinterIds, formData.originalPrinterIds)
+  );
+
   const hasChanges = useMemo(() => {
     if (!camera || !config) return false;
 
     return (
-      formData.name !== camera.name ||
-      formData.description !== (camera.description ?? '') ||
+      hasNormalizedTextChange(formData.name, camera.name) ||
+      hasNormalizedTextChange(formData.description, camera.description) ||
       formData.streamUrl.trim() !== (config.streamUrl ?? '') ||
       formData.snapshotUrl.trim() !== (config.snapshotUrl ?? '') ||
       formData.sortOrder !== camera.sortOrder ||
       formData.isEnabled !== camera.isEnabled ||
-      !sameIds(formData.printerIds, getInitialPrinterIds(camera)) ||
+      hasPrinterChanges ||
       (formData.printerIds.length !== 1 && formData.locationId !== getInitialLocationId(camera))
     );
-  }, [camera, config, formData]);
+  }, [camera, config, formData, hasPrinterChanges]);
 
   const setField = <K extends keyof EditCameraFormData>(field: K, value: EditCameraFormData[K]) => {
     setFormData((previous) => ({ ...previous, [field]: value }));
@@ -253,7 +296,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
 
   // Location follows the printer when exactly one is linked, or while the server still reports a derived location.
   const derivedLocation = useMemo(() => {
-    const unchangedDerived = !!camera?.isLocationDerived && sameIds(getInitialPrinterIds(camera), formData.printerIds);
+    const unchangedDerived = !!camera?.isLocationDerived && sameIds(formData.originalPrinterIds, formData.printerIds);
     if (formData.printerIds.length !== 1 && !unchangedDerived) return null;
     const [printerId] = formData.printerIds;
     const option = printerOptions.find((printerOption) => printerOption.id === printerId);
@@ -261,20 +304,29 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
       printerName: option?.name ?? 'the linked printer',
       locationName: (unchangedDerived ? camera?.effectiveLocationName : option?.locationName) ?? 'No location assigned',
     };
-  }, [camera, formData.printerIds, printerOptions]);
+  }, [camera, formData.originalPrinterIds, formData.printerIds, printerOptions]);
 
   const togglePrinter = (printerId: string, checked: boolean) => {
     if (!checked && printerId === lockPrinterId) return;
-    setField(
-      'printerIds',
-      checked
-        ? [...formData.printerIds.filter((id) => id !== printerId), printerId]
-        : formData.printerIds.filter((id) => id !== printerId),
-    );
+    const remaining = formData.printerIds.filter((id) => id !== printerId);
+    const clearsChoice = !checked && formData.representativePrinterId === printerId;
+    // Clearing the chosen primary also drops earlier primary choices, restoring the order the checks alone produce.
+    const unchosen = () => [
+      ...formData.originalPrinterIds.filter((id) => !formData.checkedPrinterIds.includes(id)),
+      ...formData.checkedPrinterIds,
+    ].filter((id) => remaining.includes(id));
+    setField('printerIds', checked ? [...remaining, printerId] : clearsChoice ? unchosen() : remaining);
+    if (checked) {
+      setField('checkedPrinterIds', [...formData.checkedPrinterIds.filter((id) => id !== printerId), printerId]);
+    }
+    if (clearsChoice) {
+      setField('representativePrinterId', null);
+    }
   };
 
   const setPrimaryPrinter = (printerId: string) => {
     setField('printerIds', [printerId, ...formData.printerIds.filter((id) => id !== printerId)]);
+    setField('representativePrinterId', printerId);
   };
 
   const validateForm = (): boolean => {
@@ -300,18 +352,19 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
   const handleSubmit = async () => {
     if (!camera || !config || configError || !validateForm()) return;
 
-    const request: UpdateCameraDto = {
-      name: formData.name.trim(),
-      description: formData.description.trim(),
-      sortOrder: formData.sortOrder,
-      isEnabled: formData.isEnabled,
-    };
-    if (!sameIds(formData.printerIds, getInitialPrinterIds(camera))) {
-      request.printerIds = formData.printerIds;
+    const request: UpdateCameraDto = {};
+    if (hasNormalizedTextChange(formData.name, camera.name)) request.name = formData.name.trim();
+    if (hasNormalizedTextChange(formData.description, camera.description)) request.description = formData.description.trim();
+    if (formData.sortOrder !== camera.sortOrder) request.sortOrder = formData.sortOrder;
+    if (formData.isEnabled !== camera.isEnabled) request.isEnabled = formData.isEnabled;
+    if (hasPrinterChanges) {
+      request.printerIds = submittedPrinterIds;
+      request.originalPrinterIds = formData.originalPrinterIds;
     }
-    // Unchanged links are omitted so the backend keeps every linked printer and the primary ordering.
-    // A camera linked to exactly one printer always follows that printer's location.
-    if (!derivedLocation) {
+    if (formData.representativePrinterId !== null) {
+      request.representativePrinterId = formData.representativePrinterId;
+    }
+    if (!derivedLocation && formData.locationId !== getInitialLocationId(camera)) {
       if (formData.locationId) {
         request.locationId = formData.locationId;
       } else if (camera.locationId || camera.effectiveLocationId) {
@@ -330,7 +383,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
       setError(null);
       await cameraService.updateCamera(camera.id, request);
       await onSuccess();
-      toast.success(`Camera "${request.name}" updated`);
+      toast.success(`Camera "${formData.name.trim()}" updated`);
       onClose();
     } catch (err) {
       const { fields, hasUnattributed } = getServerFieldErrors(err);
