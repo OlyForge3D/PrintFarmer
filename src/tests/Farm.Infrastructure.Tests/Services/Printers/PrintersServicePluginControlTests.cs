@@ -13,6 +13,27 @@ namespace Farm.Infrastructure.Tests.Services.Printers;
 
 public sealed class PrintersServicePluginControlTests
 {
+    [Fact]
+    public async Task QueuedAbort_RechecksResolvedPrinterWithoutBlockingFreshDirectControl()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.Moonraker);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        Mock<ISupportsControlOperations> control = client.As<ISupportsControlOperations>();
+        control.Setup(c => c.CancelAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default)).ReturnsAsync(true);
+        PrintersService service = CreateService(db, printer, client.Object);
+
+        long original = printer.Revision;
+        printer.Revision++;
+        BackendControlOutcome rejected = await service.ExecuteQueuedAbortAsync(printer.Id, original, default);
+        rejected.Status.Should().Be(BackendControlStatus.Rejected);
+        rejected.ErrorCode.Should().Be("abort_not_sent");
+        control.VerifyNoOtherCalls();
+        (await service.ExecuteQueuedAbortAsync(printer.Id, printer.Revision, default)).Status.Should().Be(BackendControlStatus.Accepted);
+        (await service.ExecuteControlAsync(printer.Id, BackendControlOperation.Abort, default)).Status.Should().Be(BackendControlStatus.Accepted);
+        control.Verify(c => c.CancelAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default), Times.Exactly(2));
+    }
+
     [Theory]
     [InlineData("home")]
     [InlineData("xy")]
@@ -347,8 +368,15 @@ public sealed class PrintersServicePluginControlTests
         var protector = new Mock<ISensitiveDataProtector>();
         protector.Setup(value => value.Unprotect(It.IsAny<string>())).Returns((string value) => value);
 
+        var capabilities = new Mock<IBackendCapabilityFactory>();
+        if (client is ISupportsControlOperations control)
+        {
+            ISupportsControlOperations? operations = control;
+            capabilities.Setup(c => c.TryGetControlOperationsClientTyped((PrinterBackend)printer.Backend, out operations)).Returns(true);
+        }
+
         return new PrintersService(
-            unitOfWork.Object, db, factory.Object, Mock.Of<IBackendCapabilityFactory>(),
+            unitOfWork.Object, db, factory.Object, capabilities.Object,
             Mock.Of<Farm.Infrastructure.Services.Catalog.ICatalogService>(),
             Mock.Of<IHttpClientFactory>(), NullLogger<PrintersService>.Instance,
             Mock.Of<IPrinterStatusBroadcaster>(), Mock.Of<IMultiPrinterStatusCoordinator>(),

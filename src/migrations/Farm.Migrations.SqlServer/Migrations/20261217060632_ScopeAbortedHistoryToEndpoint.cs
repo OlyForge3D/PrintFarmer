@@ -10,6 +10,12 @@ namespace Farm.Migrations.SqlServer.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AddColumn<long>(
+                name: "LegacyControlPrinterRevision",
+                table: "QueueDispatchAttempts",
+                type: "bigint",
+                nullable: true);
+
             migrationBuilder.AddColumn<string>(
                 name: "AbortedEndpointHash",
                 table: "JobStateHistories",
@@ -31,6 +37,14 @@ namespace Farm.Migrations.SqlServer.Migrations
             // Bind the new columns after creation, including in the idempotent script.
             migrationBuilder.Sql("""
                 EXEC(N'
+                UPDATE a SET LegacyControlPrinterRevision = p.Revision
+                FROM QueueDispatchAttempts AS a JOIN Printers AS p ON p.Id = a.PrinterId
+                WHERE p.ConfigurationRevision = a.PrinterConfigRevision
+                    AND a.PrinterEndpointHashAtClaim IS NULL AND a.TerminalAtUtc IS NULL
+                    AND EXISTS (SELECT 1 FROM QueueDispatchOutbox AS c
+                        WHERE c.AttemptId = a.Id AND c.PrinterId = a.PrinterId AND c.AggregateId = a.PrintJobId
+                            AND c.EventType = ''PrintFarmer.Queue.BackendControlCommand.v1'' AND c.Status IN (0, 1));
+
                 UPDATE h SET AbortedEndpointHash = a.PrinterEndpointHashAtClaim,
                     AbortedLegacyPrinterRevision = CASE WHEN a.PrinterEndpointHashAtClaim IS NULL
                         AND a.PrinterConfigRevision = p.ConfigurationRevision THEN p.Revision END
@@ -45,6 +59,10 @@ namespace Farm.Migrations.SqlServer.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropColumn(
+                name: "LegacyControlPrinterRevision",
+                table: "QueueDispatchAttempts");
+
             migrationBuilder.DropIndex(
                 name: "IX_QueueDispatchOutbox_AttemptId_EventType",
                 table: "QueueDispatchOutbox");

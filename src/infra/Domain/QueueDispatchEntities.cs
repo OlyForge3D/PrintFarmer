@@ -215,6 +215,9 @@ public sealed class QueueDispatchAttempt : IRevisionedEntity
     [MaxLength(64)]
     public string? PrinterEndpointHashAtClaim { get; set; }
 
+    /// <summary>Printer row revision pinned at upgrade or legacy claim when no endpoint fingerprint is available.</summary>
+    public long? LegacyControlPrinterRevision { get; set; }
+
     /// <summary>
     /// Monotonic sequence number scoped to the print job (1-based).
     /// Used to distinguish multiple dispatch attempts on the same job.

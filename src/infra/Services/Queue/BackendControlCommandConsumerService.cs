@@ -294,6 +294,16 @@ public sealed class BackendControlCommandConsumerService(
         attempt.PrinterId == payload.PrinterId &&
         (payload.BackendJobId is null || payload.BackendJobId == attempt.BackendJobId);
 
+    // A later direct action can bind a hash, but cannot renew an older queued command.
+    private static bool MatchesDurableAbort(
+        BackendControlPayload payload, QueueDispatchAttempt? attempt, ControlPrinterSnapshot? source) =>
+        source is not null && MatchesAbortAttempt(payload, attempt) &&
+        attempt.BackendCallPhase != DispatchBackendCallPhase.Terminal &&
+        source.Revision > 0 && attempt.PrinterConfigRevision == source.ConfigurationRevision &&
+        (attempt.LegacyControlPrinterRevision is { } revision
+            ? revision == source.Revision && (attempt.PrinterEndpointHashAtClaim is null || source.MatchesClaim(attempt))
+            : source.MatchesClaim(attempt));
+
     /// <summary>
     /// Dead-letter code for a lifecycle command that timed out waiting for another command's
     /// printer barrier. It never reached hardware, so it does not block reissue.
@@ -495,14 +505,27 @@ public sealed class BackendControlCommandConsumerService(
                 return;
             }
 
-            BackendControlOutcome outcome = await printers.ExecuteControlAsync(
-                payload.PrinterId,
-                operation,
-                ct);
+            ControlPrinterSnapshot? abortSource = null;
+            if (operation == BackendControlOperation.Abort)
+            {
+                AppDbContext db = callScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                abortSource = await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct);
+                QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct);
+                if (!MatchesDurableAbort(payload, attempt, abortSource))
+                {
+                    await ApplyRejectedAsync(commandId, payload, "abort_not_sent",
+                        "Cannot confirm the original printer for this queued Abort.", ct);
+                    return;
+                }
+            }
+
+            BackendControlOutcome outcome = abortSource is not null
+                ? await printers.ExecuteQueuedAbortAsync(payload.PrinterId, abortSource.Revision, ct)
+                : await printers.ExecuteControlAsync(payload.PrinterId, operation, ct);
             switch (outcome.Status)
             {
                 case BackendControlStatus.Accepted:
-                    await ApplyAcceptedAsync(commandId, payload, ct);
+                    await ApplyAcceptedAsync(commandId, payload, ct, probeSource: abortSource);
                     break;
                 case BackendControlStatus.Rejected:
                     await ApplyRejectedAsync(
@@ -510,7 +533,8 @@ public sealed class BackendControlCommandConsumerService(
                         payload,
                         outcome.ErrorCode ?? "backend_control_rejected",
                         outcome.ErrorDetail ?? "The backend rejected the lifecycle command.",
-                        ct);
+                        ct,
+                        outcome.ErrorCode == "abort_not_sent" ? null : abortSource);
                     break;
                 default:
                     string unknownDetail = outcome.ErrorDetail ??
@@ -673,9 +697,10 @@ public sealed class BackendControlCommandConsumerService(
         if (probeSource is not null || payload.Operation == "abort")
         {
             await LockPrinterAsync(db, payload.PrinterId, ct);
-            bool sourceChanged = probeSource is not null &&
-                probeSource != await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct);
-            if (sourceChanged || (observedAbort is not null && probeSource?.MatchesClaim(observedAbort) != true))
+            var current = await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct);
+            if (probeSource != current || (observedAbort is not null && probeSource?.MatchesClaim(observedAbort) != true) ||
+                (command.EventType == EventType && payload.Operation == "abort" &&
+                 !MatchesDurableAbort(payload, await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct), current)))
             {
                 RequireEndpointReview(command);
                 await db.SaveChangesAsync(ct);
@@ -791,6 +816,11 @@ public sealed class BackendControlCommandConsumerService(
 
             transition.AbortedBackendJobId = attempt.BackendJobId;
             transition.AbortedEndpointHash = attempt.PrinterEndpointHashAtClaim;
+            if (transition.AbortedEndpointHash is null)
+            {
+                transition.AbortedLegacyPrinterRevision = attempt.LegacyControlPrinterRevision;
+            }
+
             transition.AbortedStartMin = providerStart ?? claim;
             transition.AbortedStartMax = providerStart ?? Math.Max(claim, AbortHistoryProtection.UnixSecond(now));
         }
@@ -1070,6 +1100,7 @@ public sealed class BackendControlCommandConsumerService(
     {
         BackendControlPayload payload;
         QueueDispatchAttempt? abortAttempt = null;
+        QueueDispatchAttempt? durableAbort = null;
         ControlPrinterSnapshot probeEndpoint;
         RetiringAbort? rejectedWithCancellation = null;
         bool abandoned;
@@ -1154,6 +1185,7 @@ public sealed class BackendControlCommandConsumerService(
             // spanning status, detail and the locked settlement.
             var source = await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct);
             if (source is null || (attempt?.PrinterEndpointHashAtClaim is { } hash && hash != source.EndpointHash) ||
+                (!observation && payload.Operation == "abort" && !MatchesDurableAbort(payload, attempt, source)) ||
                 (operatorAbort && attempt is not null && !source.MatchesClaim(attempt)))
             {
                 RequireEndpointReview(command);
@@ -1162,6 +1194,11 @@ public sealed class BackendControlCommandConsumerService(
             }
 
             probeEndpoint = source;
+            if (!observation && payload.Operation == "abort")
+            {
+                durableAbort = attempt;
+            }
+
             if (observation && attempt is not null)
             {
                 if (abandoned && !payload.CancellationObserved)
@@ -1261,6 +1298,12 @@ public sealed class BackendControlCommandConsumerService(
             return;
         }
 
+        if (durableAbort is not null && (!status.IsOnline || !QueueReconciliationService.IsExplicitlyIdleOrTerminalState(status.State)))
+        {
+            await ApplyUnknownAsync(commandId, "Cannot confirm this legacy Abort while the printer is not idle.", ct);
+            return;
+        }
+
         bool identityMatches = MatchesBackendIdentity(
             payload.BackendFileIdentity ?? payload.BackendIdentity,
             status);
@@ -1298,6 +1341,16 @@ public sealed class BackendControlCommandConsumerService(
                 // Exact absence is not proof that a response-lost control command ran.
                 string reason = timeout.IsCancellationRequested ? "Backend control probe timed out." : "Exact history could not be confirmed.";
                 await ApplyUnknownAsync(commandId, reason, ct);
+                return;
+            }
+
+            // A legacy filename UID alone does not identify an occurrence after a lost reply.
+            if (durableAbort is not null && (history.JobId != payload.BackendJobId ||
+                string.IsNullOrWhiteSpace(history.Status) || !MatchesAbortOccurrence(durableAbort, history) ||
+                QueueReconciliationService.ClassifyHistoryOutcome(durableAbort, history, allowMissingStartTime: true)
+                    == BackendReconciliationOutcome.BackendIndeterminate))
+            {
+                await ApplyUnknownAsync(commandId, "Exact history could not confirm the legacy Abort occurrence.", ct);
                 return;
             }
 

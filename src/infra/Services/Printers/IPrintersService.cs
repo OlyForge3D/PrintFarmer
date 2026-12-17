@@ -548,6 +548,9 @@ public interface IPrintersService
         BackendControlOperation operation,
         CancellationToken ct);
 
+    /// <summary>Reject a queued Abort before delivery if the resolved printer changed since preflight.</summary>
+    Task<BackendControlOutcome> ExecuteQueuedAbortAsync(Guid id, long expectedPrinterRevision, CancellationToken ct);
+
     /// <summary>
     /// Immediately stops and cancels the currently running print job using emergency stop (M112).
     /// This is more aggressive than CancelPrintAsync - use only in emergencies.

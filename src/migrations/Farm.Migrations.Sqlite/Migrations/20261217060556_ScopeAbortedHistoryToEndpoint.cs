@@ -10,6 +10,12 @@ namespace Farm.Migrations.Sqlite.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AddColumn<long>(
+                name: "LegacyControlPrinterRevision",
+                table: "QueueDispatchAttempts",
+                type: "INTEGER",
+                nullable: true);
+
             migrationBuilder.AddColumn<string>(
                 name: "AbortedEndpointHash",
                 table: "JobStateHistories",
@@ -30,6 +36,15 @@ namespace Farm.Migrations.Sqlite.Migrations
 
             // Older claims have no fingerprint. Never grant them a printer-wide wildcard.
             migrationBuilder.Sql("""
+                UPDATE QueueDispatchAttempts AS a
+                SET LegacyControlPrinterRevision = p.Revision
+                FROM Printers AS p
+                WHERE p.Id = a.PrinterId AND p.ConfigurationRevision = a.PrinterConfigRevision
+                    AND a.PrinterEndpointHashAtClaim IS NULL AND a.TerminalAtUtc IS NULL
+                    AND EXISTS (SELECT 1 FROM QueueDispatchOutbox AS c
+                        WHERE c.AttemptId = a.Id AND c.PrinterId = a.PrinterId AND c.AggregateId = a.PrintJobId
+                            AND c.EventType = 'PrintFarmer.Queue.BackendControlCommand.v1' AND c.Status IN (0, 1));
+
                 UPDATE JobStateHistories AS h
                 SET AbortedEndpointHash = a.PrinterEndpointHashAtClaim,
                     AbortedLegacyPrinterRevision = CASE WHEN a.PrinterEndpointHashAtClaim IS NULL
@@ -43,6 +58,10 @@ namespace Farm.Migrations.Sqlite.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropColumn(
+                name: "LegacyControlPrinterRevision",
+                table: "QueueDispatchAttempts");
+
             migrationBuilder.DropIndex(
                 name: "IX_QueueDispatchOutbox_AttemptId_EventType",
                 table: "QueueDispatchOutbox");

@@ -951,8 +951,15 @@ The `PreserveAbortedPrintIdentity` migration backfills older transitions
 when the matching attempt, terminal timestamp and success audit remain.
 `ScopeAbortedHistoryToEndpoint` copies the matching claim fingerprint.
 For older claims without one, a matching configuration at upgrade protects
-only that printer row revision. An intervening endpoint change before
-upgrade cannot be reconstructed from a legacy claim without a fingerprint.
+only that printer row revision. Pending and processing durable Abort
+commands without a fingerprint use the upgrade or legacy claim revision even without a provider
+ID. A fresh direct action cannot renew a queued command's revision.
+The sender checks the resolved printer against preflight before delivery.
+A changed or unverifiable revision prevents a pending send; after
+possible delivery it requires manual review instead of replay. With a
+known ID, settlement copies the revision to the history exclusion.
+Even an unrelated printer edit retires this protection. Endpoint changes before upgrade cannot be
+reconstructed from a legacy claim without a fingerprint.
 `RetainAppliedAbortForBedClearance` seeds the dispatch state's clearance
 cutoff from each printer's latest recorded Abort, independently of job
 retention. It retires unversioned pre-clear and Ready permissions on

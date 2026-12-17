@@ -4744,9 +4744,9 @@ public class PrintJobManagementService(
         }
         else
         {
-            long printerRevision = await _appDbContext.Printers
+            var printer = await _appDbContext.Printers
                 .Where(printer => printer.Id == job.AssignedPrinterId.Value)
-                .Select(printer => printer.ConfigurationRevision)
+                .Select(printer => new { printer.ConfigurationRevision, printer.Revision })
                 .SingleAsync(cancellationToken);
             int attemptNumber = await _appDbContext.QueueDispatchAttempts
                 .CountAsync(candidate => candidate.PrintJobId == job.Id, cancellationToken) + 1;
@@ -4756,7 +4756,8 @@ public class PrintJobManagementService(
                 Id = attemptId,
                 PrintJobId = job.Id,
                 PrinterId = job.AssignedPrinterId.Value,
-                PrinterConfigRevision = printerRevision,
+                PrinterConfigRevision = printer.ConfigurationRevision,
+                LegacyControlPrinterRevision = printer.Revision,
                 AttemptNumber = attemptNumber,
                 ActorSubject = actorSubject,
                 StartPathKind = "LegacyControlOwnership",

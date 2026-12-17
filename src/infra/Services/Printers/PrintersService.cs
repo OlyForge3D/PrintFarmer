@@ -4048,9 +4048,19 @@ public class PrintersService(
     }
 
     /// <inheritdoc />
-    public async Task<BackendControlOutcome> ExecuteControlAsync(
+    public Task<BackendControlOutcome> ExecuteControlAsync(
         Guid id,
         BackendControlOperation operation,
+        CancellationToken ct) => ExecuteControlCoreAsync(id, operation, null, ct);
+
+    /// <inheritdoc />
+    public Task<BackendControlOutcome> ExecuteQueuedAbortAsync(Guid id, long expectedPrinterRevision, CancellationToken ct) =>
+        ExecuteControlCoreAsync(id, BackendControlOperation.Abort, expectedPrinterRevision, ct);
+
+    private async Task<BackendControlOutcome> ExecuteControlCoreAsync(
+        Guid id,
+        BackendControlOperation operation,
+        long? expectedPrinterRevision,
         CancellationToken ct)
     {
         // Bound lookup separately from delivery: a late read must never continue into CancelAsync.
@@ -4065,6 +4075,11 @@ public class PrintersService(
                 return BackendControlOutcome.Rejected(
                     "printer_not_found",
                     "The printer was not found.");
+            }
+
+            if (expectedPrinterRevision is { } revision && (revision <= 0 || printer.Revision != revision))
+            {
+                return BackendControlOutcome.Rejected("abort_not_sent", "Printer changed before queued Abort delivery.");
             }
 
             if (!_capabilityFactory.TryGetControlOperationsClientTyped((PrinterBackend)printer.Backend, out controlClient))

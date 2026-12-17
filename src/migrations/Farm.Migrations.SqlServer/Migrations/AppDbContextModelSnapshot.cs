@@ -7565,6 +7565,9 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<DateTime?>("LastReconciledAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<long?>("LegacyControlPrinterRevision")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("Outcome")
                         .HasColumnType("int");
 

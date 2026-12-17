@@ -2405,6 +2405,21 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("history-shutdown")]
     [InlineData("upgrade-applied")]
     [InlineData("upgrade-paused")]
+    [InlineData("durable-pending")]
+    [InlineData("durable-processing")]
+    [InlineData("durable-pending-repoint")]
+    [InlineData("durable-processing-repoint")]
+    [InlineData("durable-during-send")]
+    [InlineData("durable-during-lookup")]
+    [InlineData("durable-config-mismatch")]
+    [InlineData("durable-processing-reuse")]
+    [InlineData("durable-processing-active")]
+    [InlineData("durable-unseeded")]
+    [InlineData("durable-unseeded-repoint")]
+    [InlineData("durable-unseeded-config-mismatch")]
+    [InlineData("durable-current")]
+    [InlineData("durable-current-repoint")]
+    [InlineData("durable-rebind-repoint")]
     [InlineData("endpoint-before-probe")]
     [InlineData("endpoint-during-probe")]
     [InlineData("endpoint-restored")]
@@ -2421,7 +2436,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     {
         await using AppDbContext db = CreateContext();
         bool repoint = order.StartsWith("repointed", StringComparison.Ordinal);
-        bool octo = repoint || order is "reused-id" or "upgrade-hash" || order.StartsWith("pending-", StringComparison.Ordinal);
+        bool durable = order.StartsWith("durable-", StringComparison.Ordinal);
+        bool currentLegacy = order.StartsWith("durable-current", StringComparison.Ordinal);
+        bool unseeded = currentLegacy || order.StartsWith("durable-unseeded", StringComparison.Ordinal);
+        bool octo = durable || repoint || order is "reused-id" or "upgrade-hash" || order.StartsWith("pending-", StringComparison.Ordinal);
         bool epoch = order is "epoch" or "upgrade-epoch";
         Guid printerId = (await SeedCalibrationArtifactOnlyAsync(db, octo ? PrinterBackend.OctoPrint : null)).PrinterId;
         const string file = "external.gcode";
@@ -2433,8 +2451,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         DateTime started = now.UtcDateTime.AddHours(-1);
         job.ActualStartTime = epoch ? DateTime.UnixEpoch : started;
         job.SourcePrinterId = printerId;
-        job.WasSeededFromHistory = true;
-        job.ExternalJobId = uid;
+        if (!unseeded)
+        {
+            job.WasSeededFromHistory = true;
+            job.ExternalJobId = uid;
+        }
+
         await db.SaveChangesAsync();
         var printers = new Mock<IPrintersService>(MockBehavior.Strict);
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Resume, It.IsAny<CancellationToken>()))
@@ -2488,17 +2510,153 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         if (order != "unleased-orphan")
         {
-            if (order == "upgrade-paused")
+            if (order == "upgrade-paused" || durable)
             {
-                printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
-                    .ReturnsAsync(BackendControlOutcome.Accepted());
-                (await controls.ExecuteAsync(controller.User, printerId, BackendControlOperation.Pause, default)).Accepted.Should().BeTrue();
+                if (!currentLegacy)
+                {
+                    printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+                        .ReturnsAsync(BackendControlOutcome.Accepted());
+                    (await controls.ExecuteAsync(controller.User, printerId, BackendControlOperation.Pause, default)).Accepted.Should().BeTrue();
+                }
+
+                if (durable)
+                {
+                    await CheckDurableUpgradeAsync();
+                    return;
+                }
+
                 await UpgradeAsync();
             }
             else
             {
                 (await controls.ExecuteAsync(controller.User, printerId, BackendControlOperation.Resume, default)).Accepted.Should().BeTrue();
             }
+        }
+
+        async Task CheckDurableUpgradeAsync()
+        {
+            bool processing = order.StartsWith("durable-processing", StringComparison.Ordinal);
+            bool repointed = order.EndsWith("-repoint", StringComparison.Ordinal);
+            bool configMismatch = order.EndsWith("-config-mismatch", StringComparison.Ordinal);
+            await using AppDbContext before = CreateContext();
+            PrintJob active = await before.PrintJobs.SingleAsync();
+            active.Status.Should().Be(currentLegacy ? PrintJobStatus.Printing : PrintJobStatus.Paused);
+            await SeedLegacyControlAsync(CreateManagementService(before, printers.Object), active, abort: true);
+            if (processing)
+            {
+                printers.Setup(p => p.ExecuteQueuedAbortAsync(printerId, It.IsAny<long>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(BackendControlOutcome.Unknown("Lost response"));
+                await ProcessControlCommandsAsync(printers.Object);
+                QueueDispatchOutbox sent = await before.QueueDispatchOutbox.AsNoTracking()
+                    .SingleAsync(c => c.EventType == BackendControlCommandConsumerService.EventType);
+                sent.Status.Should().Be(QueueOutboxEventStatus.Processing);
+                await before.QueueDispatchOutbox.Where(c => c.Id == sent.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(c => c.LastAttemptedAtUtc, DateTime.UtcNow.AddHours(-1)));
+            }
+
+            if (configMismatch)
+            {
+                await before.Printers.ExecuteUpdateAsync(s => s.SetProperty(p => p.ConfigurationRevision, p => p.ConfigurationRevision + 1));
+            }
+
+            if (!currentLegacy)
+            {
+                // Down to the actual pre-fingerprint schema with the outstanding command in place.
+                await UpgradeAsync();
+            }
+
+            QueueDispatchAttempt attempt = await before.QueueDispatchAttempts.AsNoTracking().SingleAsync();
+            attempt.PrinterEndpointHashAtClaim.Should().BeNull();
+            attempt.BackendJobId.Should().Be(unseeded ? null : uid);
+            attempt.StartPathKind.Should().Be(currentLegacy ? "LegacyControlOwnership" : "ExternalControlOwnership");
+            Printer printer = await before.Printers.SingleAsync();
+            long revision = printer.Revision;
+            async Task ChangeEndpointAsync()
+            {
+                printer.BackendPort++;
+                await before.SaveChangesAsync();
+            }
+
+            if (repointed)
+            {
+                await ChangeEndpointAsync();
+                if (order == "durable-rebind-repoint")
+                {
+                    printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+                        .ReturnsAsync(BackendControlOutcome.Rejected("control_rejected", "Rejected"));
+                    (await controls.ExecuteAsync(controller.User, printerId, BackendControlOperation.Abort, default)).Accepted.Should().BeFalse();
+                    (await before.QueueDispatchAttempts.AsNoTracking().SingleAsync()).PrinterEndpointHashAtClaim.Should().NotBeNull();
+                }
+            }
+            else if (order == "durable-processing-reuse")
+            {
+                history.StartTime += 60;
+            }
+            else if (order == "durable-processing-active")
+            {
+                printers.Setup(p => p.GetStatusDtoAsync(printerId, It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(new PrinterStatusDto(printerId, true, "printing"));
+            }
+
+            printers.Setup(p => p.ExecuteQueuedAbortAsync(printerId, revision, It.IsAny<CancellationToken>()))
+                .Returns(async () =>
+                {
+                    if (order == "durable-during-lookup")
+                    {
+                        await ChangeEndpointAsync();
+                        return BackendControlOutcome.Rejected("abort_not_sent", "Printer changed before delivery.");
+                    }
+
+                    if (order == "durable-during-send")
+                    {
+                        await ChangeEndpointAsync();
+                    }
+
+                    return BackendControlOutcome.Accepted();
+                });
+            await ReconcileControlCommandsAsync(printers.Object);
+            await ProcessControlCommandsAsync(printers.Object);
+            await using AppDbContext after = CreateContext();
+            QueueDispatchOutbox receipt = await after.QueueDispatchOutbox.SingleAsync(c => c.EventType == BackendControlCommandConsumerService.EventType);
+            bool skipped = !processing && (repointed || configMismatch);
+            bool unsent = skipped || order == "durable-during-lookup";
+            printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()),
+                order == "durable-rebind-repoint" ? Times.Once : Times.Never);
+            printers.Verify(p => p.ExecuteQueuedAbortAsync(printerId, It.IsAny<long>(), It.IsAny<CancellationToken>()),
+                skipped ? Times.Never : Times.Once);
+            printers.Verify(p => p.GetStatusDtoAsync(printerId, It.IsAny<CancellationToken>()), processing && !repointed ? Times.Once : Times.Never);
+            printers.Verify(p => p.GetHistoryJobAsync(printerId, uid, It.IsAny<CancellationToken>()),
+                processing && !repointed && order != "durable-processing-active" ? Times.Once : Times.Never);
+            bool unknown = order is "durable-processing-reuse" or "durable-processing-active";
+            if (unsent || repointed || unknown || order == "durable-during-send")
+            {
+                receipt.Status.Should().Be(unknown ? QueueOutboxEventStatus.Processing : QueueOutboxEventStatus.DeadLettered);
+                receipt.FailureCode.Should().Be(unsent ? "abort_not_sent" : unknown ? "backend_control_unknown" : "manual_control_reconciliation_required");
+                (await after.PrintJobs.SingleAsync()).Status.Should().Be(active.Status);
+                PrinterDispatchState state = await after.PrinterDispatchStates.SingleAsync();
+                state.ActiveDispatchAttemptId.Should().Be(attempt.Id);
+                state.PhysicalControlCommandId.Should().Be(unsent ? null : receipt.Id);
+                (await after.JobStateHistories.AnyAsync(h => h.AbortedPrinterId == printerId)).Should().BeFalse();
+                return;
+            }
+
+            receipt.Status.Should().Be(QueueOutboxEventStatus.Published);
+            (await after.PrintJobs.SingleAsync(j => j.Id == job.Id)).Status.Should().Be(PrintJobStatus.Queued);
+            if (unseeded)
+            {
+                (await after.JobStateHistories.SingleAsync(h => h.AbortedPrinterId == printerId)).AbortedBackendJobId.Should().BeNull();
+                return;
+            }
+
+            await SyncAsync();
+            (await after.PrintJobs.AnyAsync(j => j.ExternalJobId == uid)).Should().BeFalse();
+            JobStateHistory marker = await after.JobStateHistories.SingleAsync(h => h.AbortedPrinterId == printerId);
+            marker.AbortedEndpointHash.Should().BeNull();
+            marker.AbortedLegacyPrinterRevision.Should().Be(revision);
+            await ChangeEndpointAsync();
+            history.Status = "completed";
+            await SyncAsync();
+            (await after.PrintJobs.SingleAsync(j => j.ExternalJobId == uid)).Status.Should().Be(PrintJobStatus.Completed);
         }
 
         async Task UpgradeAsync()

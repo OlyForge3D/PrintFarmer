@@ -7522,6 +7522,9 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<DateTime?>("LastReconciledAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<long?>("LegacyControlPrinterRevision")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("Outcome")
                         .HasColumnType("INTEGER");
 

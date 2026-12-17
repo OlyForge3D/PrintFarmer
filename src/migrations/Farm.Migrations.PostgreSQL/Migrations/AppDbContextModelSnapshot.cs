@@ -7540,6 +7540,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<DateTime?>("LastReconciledAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<long?>("LegacyControlPrinterRevision")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("Outcome")
                         .HasColumnType("integer");
 
