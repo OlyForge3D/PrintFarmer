@@ -1165,7 +1165,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         else
         {
             Func<Task> act = SaveAsync;
-            await act.Should().ThrowAsync<ArgumentException>().WithParameterName("printerIds");
+            await act.Should().ThrowAsync<CameraPrinterOrderConflictException>();
             _otherContexts[^1].ChangeTracker.HasChanges().Should().BeFalse();
             (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(visible.Id, removed.Id, restricted.Id);
         }

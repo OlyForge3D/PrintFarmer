@@ -480,6 +480,32 @@ describe('EditCameraModal printer links and location', () => {
     expect(toastMock.error).not.toHaveBeenCalled();
   });
 
+  it.each([400, 422])('shows static printer-order guidance only for the coded 400 (HTTP %i)', async (statusCode) => {
+    const serverText = 'Private printer details';
+    const guidance = 'This printer order cannot be saved. Change the linked printers or ask a farm admin for help.';
+    service.updateCamera.mockRejectedValue({
+      message: serverText,
+      statusCode,
+      data: {
+        type: 'https://printfarmer.dev/problems/camera_printer_order_conflict',
+        code: 'camera_printer_order_conflict',
+        status: statusCode,
+        title: serverText,
+      },
+      isAxiosError: true,
+      isTimeout: false,
+    });
+    await loadModal(singlePrinterCamera);
+    fireEvent.click(screen.getByLabelText('Bambu'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+
+    const alert = (await screen.findByText('Could not save camera')).closest('[role="alert"]');
+    expect(alert).toHaveTextContent(statusCode === 400 ? guidance : invalidDetails);
+    expect(alert).not.toHaveTextContent(statusCode === 400 ? invalidDetails : guidance);
+    expect(document.body.textContent).not.toContain(serverText);
+    expect(screen.getByLabelText('Bambu')).toBeChecked();
+  });
+
   it('derives and disables the location when exactly one printer is linked', async () => {
     await loadModal(singlePrinterCamera);
     const location = screen.getByLabelText('Location');

@@ -973,7 +973,7 @@ public class CameraService : ICameraService
             long rank = isFixed ? ranks[i] : Math.Clamp(ranks[i], minimum, previous + 1);
             if (rank < minimum || rank > int.MaxValue)
             {
-                throw new ArgumentException("The requested printer order cannot be represented.", nameof(printerIds));
+                throw new CameraPrinterOrderConflictException();
             }
 
             if (!isFixed)

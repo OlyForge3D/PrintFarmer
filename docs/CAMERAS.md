@@ -63,7 +63,9 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   and the representative printer unless you explicitly change the order.
   Hidden printers keep their place and sort rank, including negative or
   nonconsecutive ranks. If the requested order cannot fit around those
-  ranks, the edit is rejected before saving rather than silently reordered.
+  ranks, the API rejects the edit before saving with HTTP 400 and code
+  `camera_printer_order_conflict` rather than silently reordering the links.
+  Change the linked printers or ask a farm admin for help.
   Echoing the old `printerId` won't restore a removed link.
   An edit that would leave the camera linked only to printers you can't
   view is rejected before anything is saved, with error code

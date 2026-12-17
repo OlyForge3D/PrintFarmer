@@ -471,7 +471,7 @@ public class CamerasController(
     /// <param name="ct">Cancellation token for the operation</param>
     /// <returns>The updated camera</returns>
     /// <response code="200">Returns the updated camera</response>
-    /// <response code="400">If the request is invalid, or would leave the camera linked only to printers the caller cannot access</response>
+    /// <response code="400">If the request is invalid, the printer order cannot be saved, or only inaccessible printer links would remain</response>
     /// <response code="404">If the camera is not found</response>
     /// <response code="503">If the system is still initializing</response>
     [RequirePermission("cameras", "admin")]
@@ -542,6 +542,13 @@ public class CamerasController(
         catch (CameraPrinterAccessRequiredException ex)
         {
             return PrinterAccessRequiredProblem(ex);
+        }
+        catch (CameraPrinterOrderConflictException)
+        {
+            return CameraProblem(
+                "camera_printer_order_conflict",
+                "The requested printer order cannot be saved.",
+                StatusCodes.Status400BadRequest);
         }
         catch (InvalidOperationException ex)
         {

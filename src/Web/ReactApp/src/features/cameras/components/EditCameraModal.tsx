@@ -80,6 +80,7 @@ const isSharedEndpointError = (message: string | undefined) =>
 const relayNotEnabledMessage = 'RTSP streams need the go2rtc relay, which is not enabled. Enable the relay or use an HTTP or HTTPS stream URL.';
 const relayUnavailableMessage = 'The go2rtc relay could not register this RTSP stream. Check that the relay is running and the camera is reachable, or use an HTTP or HTTPS stream URL.';
 const printerAccessRequiredMessage = 'Keep at least one printer you can access linked to this camera, then try again.';
+const printerOrderConflictMessage = 'This printer order cannot be saved. Change the linked printers or ask a farm admin for help.';
 
 const getProblemCode = (err: unknown) =>
   isApiError(err) && err.data && typeof err.data === 'object' ? (err.data as { code?: unknown }).code : undefined;
@@ -90,6 +91,7 @@ function getSaveFailureMessage(err: unknown): string {
   if (status === 403) return 'You do not have permission to change this camera.';
   if (status === 404) return 'This camera is no longer available. Close this dialog and reload the camera list.';
   if (status === 400 && getProblemCode(err) === 'camera_printer_access_required') return printerAccessRequiredMessage;
+  if (status === 400 && getProblemCode(err) === 'camera_printer_order_conflict') return printerOrderConflictMessage;
   if (status === 400 || status === 409 || status === 422) {
     return 'The camera could not be saved because some of its details are not valid. Check the printers and location, then try again.';
   }

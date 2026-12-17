@@ -221,6 +221,46 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         }
     }
 
+    [Fact]
+    public async Task Update_UnrepresentablePrinterOrder_ReturnsOrderProblemWithoutDisclosingPrinter()
+    {
+        Printer visible = await CreatePrinterAsync("Visible");
+        Printer first = await CreatePrinterAsync("First");
+        Printer second = await CreatePrinterAsync("Second");
+        (Printer hidden, Printer added) = first.Id.CompareTo(second.Id) > 0 ? (first, second) : (second, first);
+        CameraDto camera = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = "Shared",
+            StreamUrl = "http://example.com/stream",
+            PrinterIds = [visible.Id, hidden.Id],
+        });
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        CameraPrinter link = await db.Set<CameraPrinter>().SingleAsync(l => l.CameraId == camera.Id && l.PrinterId == hidden.Id);
+        link.SortOrder = int.MaxValue;
+        await db.SaveChangesAsync();
+        var access = new Mock<IQueueResourceAuthorizationService>();
+        access.Setup(a => a.FilterAccessiblePrinterIdsAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<IReadOnlyCollection<Guid>>(),
+                PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ClaimsPrincipal _, IReadOnlyCollection<Guid> ids, PrinterGroupAccessLevel _, CancellationToken _) =>
+                ids.Where(id => id != hidden.Id).ToHashSet());
+        CamerasController controller = ActivatorUtilities.CreateInstance<CamerasController>(scope.ServiceProvider, access.Object);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+
+        ActionResult<CameraDto> result = await controller.UpdateCameraAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [visible.Id, added.Id] }, CancellationToken.None);
+
+        ObjectResult response = result.Result.Should().BeOfType<ObjectResult>().Subject;
+        response.StatusCode.Should().Be(400);
+        ProblemDetails problem = response.Value.Should().BeOfType<ProblemDetails>().Subject;
+        problem.Status.Should().Be(400);
+        problem.Type.Should().Be("https://printfarmer.dev/problems/camera_printer_order_conflict");
+        problem.Extensions.Should().ContainKey("code").WhoseValue.Should().Be("camera_printer_order_conflict");
+        problem.Title.Should().Be("The requested printer order cannot be saved.");
+        JsonSerializer.Serialize(problem).Should().NotContain(hidden.Id.ToString()).And.NotContain(hidden.Name);
+        (await GetPrinterLinksAsync(added.Id)).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("omit")]
     [InlineData("clear")]

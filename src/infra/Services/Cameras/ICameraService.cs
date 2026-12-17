@@ -68,14 +68,15 @@ public interface ICameraService
 
     /// <summary>
     /// Updates an existing camera while keeping its links to <paramref name="preservedPrinterIds"/> even when
-    /// the requested printer set omits them (used for printers the caller cannot see). Preserved links are
-    /// ordered after the requested printers.
+    /// the requested printer set omits them (used for printers the caller cannot see). Preserved links
+    /// keep their sort rank and position among surviving links.
     /// </summary>
     /// <param name="id">The unique identifier of the camera to update.</param>
     /// <param name="dto">The data transfer object containing updated camera data.</param>
     /// <param name="preservedPrinterIds">Existing printer links that must not be removed.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
     /// <param name="checkAccess">Rechecks visibility and requested destinations under the camera write gate.</param>
+    /// <exception cref="CameraPrinterOrderConflictException">The requested order cannot preserve those ranks.</exception>
     Task<CameraDto?> UpdateAsync(Guid id, UpdateCameraDto dto, IReadOnlyCollection<Guid> preservedPrinterIds, CancellationToken ct, CameraUpdateAccessCheck? checkAccess = null);
 
     /// <summary>
