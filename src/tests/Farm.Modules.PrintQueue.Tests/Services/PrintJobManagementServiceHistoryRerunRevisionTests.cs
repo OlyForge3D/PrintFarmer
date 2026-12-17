@@ -262,11 +262,57 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RerunFromHistory_AllocatesOutboxBeforeDispatchRevisionWriteAsync(bool hasDispatchState)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        PrintJob original = await SeedJobAsync(db);
+        if (hasDispatchState)
+        {
+            db.PrinterDispatchStates.Add(new PrinterDispatchState
+            {
+                PrinterId = original.AssignedPrinterId!.Value,
+                QueueRevision = 12,
+            });
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+        }
+
+        var allocator = new DbOutboxSequenceAllocator();
+        var observed = new Mock<IDbOutboxSequenceAllocator>(MockBehavior.Strict);
+        observed.Setup(value => value.AllocateAsync(db, It.IsAny<CancellationToken>()))
+            .Returns(async (AppDbContext context, CancellationToken ct) =>
+            {
+                PrinterDispatchState? stored = await context.PrinterDispatchStates.AsNoTracking().SingleOrDefaultAsync(ct);
+                Assert.Equal(hasDispatchState ? 12L : (long?)null, stored?.QueueRevision);
+                return await allocator.AllocateAsync(context, ct);
+            });
+        PrintJobManagementService service = CreateService(db, outbox: observed.Object);
+        QueuedPrintJobDto rerun = await service.RerunFromHistoryAsync(original.Id, "operator", await ReviewAsync(service));
+
+        await using AppDbContext persisted = await CreateContextAsync(connection);
+        PrinterDispatchState? state = await persisted.PrinterDispatchStates.SingleOrDefaultAsync();
+        Assert.Equal(hasDispatchState ? 13L : (long?)null, state?.QueueRevision);
+        PrintJob copy = await persisted.PrintJobs.SingleAsync(job => job.Id != original.Id);
+        Assert.Equal(rerun.Id, copy.Id.ToString());
+        Assert.Equal(copy.Id, (await persisted.QueueDispatchOutbox.SingleAsync()).AggregateId);
+        observed.Verify(value => value.AllocateAsync(db, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task RerunFromHistory_FileChangedDuringInsert_RollsBackJobAndOutboxAsync(bool delete)
     {
         await using SqliteConnection connection = await OpenAsync();
         await using AppDbContext db = await CreateContextAsync(connection);
         PrintJob original = await SeedJobAsync(db);
+        db.PrinterDispatchStates.Add(new PrinterDispatchState
+        {
+            PrinterId = original.AssignedPrinterId!.Value,
+            QueueRevision = 12,
+        });
+        await db.SaveChangesAsync();
         Mock<IDbOutboxSequenceAllocator> outbox = new(MockBehavior.Strict);
         PrintJobManagementService service = CreateService(db, outbox: outbox.Object);
         HistoryRerunIdentity reviewed = await ReviewAsync(service);
@@ -300,6 +346,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         outbox.VerifyNoOtherCalls();
         await using AppDbContext persisted = await CreateContextAsync(connection);
         Assert.Equal(original.Id, (await persisted.PrintJobs.SingleAsync()).Id);
+        Assert.Equal(12, (await persisted.PrinterDispatchStates.SingleAsync()).QueueRevision);
         Assert.Empty(await persisted.QueueDispatchOutbox.ToListAsync());
     }
 
@@ -312,6 +359,13 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         await using SqliteConnection connection = await OpenAsync();
         await using AppDbContext db = await CreateContextAsync(connection);
         PrintJob original = await SeedJobAsync(db);
+        db.PrinterDispatchStates.Add(new PrinterDispatchState
+        {
+            PrinterId = original.AssignedPrinterId!.Value,
+            QueueRevision = 12,
+        });
+        await db.SaveChangesAsync();
+        long initialSequence = (await db.OutboxSequenceStates.AsNoTracking().SingleAsync()).NextSequence;
         PrintJobManagementService service = CreateService(db);
         HistoryRerunIdentity reviewed = await ReviewAsync(service);
         var provider = new Npgsql.PostgresException("Simulated failure", "ERROR", "ERROR", code);
@@ -336,8 +390,11 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             Assert.Same(failure, Assert.IsType<QueueRevisionConflictException>(observed).InnerException);
         }
 
-        Assert.Equal(1, await db.PrintJobs.CountAsync());
-        Assert.Empty(await db.QueueDispatchOutbox.ToListAsync());
+        await using AppDbContext persisted = await CreateContextAsync(connection);
+        Assert.Equal(original.Id, (await persisted.PrintJobs.SingleAsync()).Id);
+        Assert.Equal(12, (await persisted.PrinterDispatchStates.SingleAsync()).QueueRevision);
+        Assert.Equal(initialSequence, (await persisted.OutboxSequenceStates.SingleAsync()).NextSequence);
+        Assert.Empty(await persisted.QueueDispatchOutbox.ToListAsync());
     }
 
     [Theory]

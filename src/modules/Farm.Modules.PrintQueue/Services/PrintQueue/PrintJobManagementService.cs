@@ -3002,8 +3002,9 @@ public class PrintJobManagementService(
             await using FileStream stream = OpenCurrentFile(currentFile);
             await VerifyBytesAsync(stream);
 
-            // Don't hold the farm-wide outbox counter while hashing a potentially large file.
+            // Allocate after hashing, but before accessing dispatch state, to match accepted controls.
             await AddRerunOutboxEventAsync(copy, cancellationToken);
+            await AdvanceQueueRevisionAsync(current.AssignedPrinterId!.Value, "job rerun", cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
@@ -3168,17 +3169,18 @@ public class PrintJobManagementService(
 
             await using QueueOutboxTransactionScope? outboxScope =
                 await BeginJobChangeOutboxScopeAsync(cancellationToken);
-            if (newJob.AssignedPrinterId.HasValue)
-            {
-                await AdvanceQueueRevisionAsync(
-                    newJob.AssignedPrinterId.Value,
-                    "job rerun",
-                    cancellationToken);
-            }
 
-            // History stages its event after the final byte check in its outer transaction.
+            // History stages its event and advances the revision after the final byte check.
             if (verifiedHistory is null)
             {
+                if (newJob.AssignedPrinterId.HasValue)
+                {
+                    await AdvanceQueueRevisionAsync(
+                        newJob.AssignedPrinterId.Value,
+                        "job rerun",
+                        cancellationToken);
+                }
+
                 await AddRerunOutboxEventAsync(newJob, cancellationToken);
             }
 
