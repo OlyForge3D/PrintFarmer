@@ -18,6 +18,7 @@ using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -4826,14 +4827,15 @@ public class PrintersService(
     /// <inheritdoc/>
     public async Task<CommandResult> SetActiveSpoolAsync(Guid id, int? spoolId, CancellationToken ct)
     {
-        using SpoolBindingMutationGate.Lease? bindingLease = await EnterCentralSpoolBindingAsync(id, spoolId, ct).ConfigureAwait(false);
+        using SpoolBindingMutationGate.Lease? bindingLease = await EnterSpoolBindingAsync(spoolId, ct).ConfigureAwait(false);
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
         if (p is null)
         {
             return new CommandResult(false, $"Printer {id} not found");
         }
 
-        if (bindingLease?.DeletedWhileWaiting == true && p.Backend != (int)PrinterBackend.Moonraker)
+        IdentifyCentralBindingSource(bindingLease, p);
+        if (bindingLease?.DeletedWhileWaiting == true)
         {
             return new CommandResult(false, $"Spool {spoolId} was deleted while waiting to assign it");
         }
@@ -4868,7 +4870,7 @@ public class PrintersService(
             PrinterSpoolInfoDto? spoolInfo = spoolId.HasValue
                 ? await BuildDbSpoolInfoAsync(p, spoolId, ct).ConfigureAwait(false)
                 : null;
-            if (!await IsCurrentCentralSpoolBindingSourceAsync(bindingLease, ct).ConfigureAwait(false))
+            if (!await IsCurrentCentralSpoolBindingSourceAsync(p, bindingLease, ct).ConfigureAwait(false))
             {
                 return new CommandResult(false, "The central Spoolman server changed while assigning the spool");
             }
@@ -4895,7 +4897,10 @@ public class PrintersService(
                 _ = ClearSupersededPrimarySpool(p, toolhead);
             }
 
-            await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);
+            if (!await SaveSpoolBindingAsync(p, bindingLease, ct).ConfigureAwait(false))
+            {
+                return new CommandResult(false, "The printer or Spoolman source changed while assigning the spool");
+            }
 
             // If backend supports native Spoolman, also sync to the printer
             var backend = (PrinterBackend)p.Backend;
@@ -4990,7 +4995,7 @@ public class PrintersService(
         SpoolBindPolicy policy,
         CancellationToken ct)
     {
-        using SpoolBindingMutationGate.Lease? bindingLease = await EnterCentralSpoolBindingAsync(id, spoolId, ct).ConfigureAwait(false);
+        using SpoolBindingMutationGate.Lease? bindingLease = await EnterSpoolBindingAsync(spoolId, ct).ConfigureAwait(false);
 
         // Load printer with toolheads collection
         Printer? p = await _unitOfWork.Printers
@@ -5023,25 +5028,19 @@ public class PrintersService(
             return new CommandResult(false, $"Spool id {spoolId} is invalid; use the clear-spool endpoint to release toolhead T{toolheadIndex}");
         }
 
-        if (bindingLease?.DeletedWhileWaiting == true && p.Backend != (int)PrinterBackend.Moonraker)
+        IdentifyCentralBindingSource(bindingLease, p);
+        if (bindingLease?.DeletedWhileWaiting == true)
         {
             return new CommandResult(false, $"Spool {spoolId} was deleted while waiting to assign it");
         }
 
         Toolhead? toolhead = p.Toolheads.FirstOrDefault(t => t.Index == toolheadIndex);
 
-        // H-3: natural idempotency backstop. Re-binding the SAME spool to the SAME
-        // (printer, toolhead) slot is a no-op, so short-circuit BEFORE any spool
-        // re-resolution, UpdatedAt churn, override-audit staging, SaveChanges, or
-        // coverage broadcast. This gives spool-bind the same durable natural-idempotency
-        // backstop that adjust (OperationKey) and harvest (HarvestedAt + snapshot) already
-        // own, so a re-delivered bind — an Idempotency-Key retry while the replay flag is
-        // off or transitioning, or a staleness-reclaimed retry — cannot produce a duplicate
-        // FilamentSwapOverride audit row or a spurious state change. Returns 200
-        // (CommandResult success) with the existing binding unchanged.
+        // A central ID can refer to a different spool after changing servers.
+        // For central bindings, resolve metadata before deciding whether a same-ID bind is a no-op.
         bool alreadyBoundToRequestedSpool = toolhead is not null && toolhead.CurrentSpoolId == spoolId;
 
-        if (alreadyBoundToRequestedSpool)
+        if (alreadyBoundToRequestedSpool && bindingLease?.Source is null)
         {
             _logger.LogInformation(
                 "SetToolheadSpoolAsync: spool {SpoolId} already bound to toolhead T{Index} on printer {PName} ({Id}); returning existing binding unchanged (idempotent no-op re-bind)",
@@ -5068,7 +5067,7 @@ public class PrintersService(
                 policy,
                 ct).ConfigureAwait(false);
             SpoolmanSpoolDto? spool = resolution.Spool;
-            if (!await IsCurrentCentralSpoolBindingSourceAsync(bindingLease, ct).ConfigureAwait(false))
+            if (!await IsCurrentCentralSpoolBindingSourceAsync(p, bindingLease, ct).ConfigureAwait(false))
             {
                 return new CommandResult(false, "The central Spoolman server changed while assigning the spool");
             }
@@ -5081,6 +5080,13 @@ public class PrintersService(
                 return new CommandResult(
                     false,
                     BuildGuidedResolutionFailureMessage(spoolId, resolution.FailureReason));
+            }
+
+            if (alreadyBoundToRequestedSpool
+                && (spool is null ||
+                    (toolhead?.CurrentMaterial == spool.Material && toolhead?.CurrentFilamentColor == spool.ColorHex)))
+            {
+                return new CommandResult(true, $"Spool {spoolId} already assigned to toolhead T{toolheadIndex}");
             }
 
             if (toolhead is null && toolheadIndex == 0)
@@ -5146,7 +5152,10 @@ public class PrintersService(
                 toolheadIndex,
                 spoolId,
                 spool?.Material);
-            await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);
+            if (!await SaveSpoolBindingAsync(p, bindingLease, ct).ConfigureAwait(false))
+            {
+                return new CommandResult(false, "The printer or Spoolman source changed while assigning the spool");
+            }
         }
         catch (DbUpdateConcurrencyException ex) when (stagedGates.Count > 0)
         {
@@ -5284,23 +5293,25 @@ public class PrintersService(
         return primary;
     }
 
-    private async Task<SpoolBindingMutationGate.Lease?> EnterCentralSpoolBindingAsync(Guid printerId, int? spoolId, CancellationToken ct)
+    private async Task<SpoolBindingMutationGate.Lease?> EnterSpoolBindingAsync(int? spoolId, CancellationToken ct)
     {
-        if (spoolBindingMutationGate is null || spoolId is not > 0)
-        {
-            return null;
-        }
-
-        int? backend = await _db.Printers.Where(p => p.Id == printerId).Select(p => (int?)p.Backend)
-            .SingleOrDefaultAsync(ct).ConfigureAwait(false);
-        return backend is null or (int)PrinterBackend.Moonraker
-            ? null
-            : await spoolBindingMutationGate.EnterAsync(_spoolmanService.GetConfig()?.BaseUrl, spoolId.Value, ct).ConfigureAwait(false);
+        return spoolBindingMutationGate is not null && spoolId is > 0
+            ? await spoolBindingMutationGate.EnterAsync(null, spoolId.Value, ct).ConfigureAwait(false)
+            : null;
     }
 
-    private async Task<bool> IsCurrentCentralSpoolBindingSourceAsync(SpoolBindingMutationGate.Lease? bindingLease, CancellationToken ct)
+    private void IdentifyCentralBindingSource(SpoolBindingMutationGate.Lease? lease, Printer printer)
     {
-        if (bindingLease is null || configuration is null)
+        if (lease is not null && printer.Backend != (int)PrinterBackend.Moonraker)
+        {
+            lease.Source = SpoolBindingMutationGate.NormalizeSource(_spoolmanService.GetConfig()?.BaseUrl);
+        }
+    }
+
+    private async Task<bool> IsCurrentCentralSpoolBindingSourceAsync(
+        Printer printer, SpoolBindingMutationGate.Lease? bindingLease, CancellationToken ct)
+    {
+        if (bindingLease is null || configuration is null || printer.Backend == (int)PrinterBackend.Moonraker)
         {
             return true;
         }
@@ -5308,8 +5319,45 @@ public class PrintersService(
         AppSettingsEntity? settings = await _db.AppSettingsEntities.AsNoTracking()
             .SingleOrDefaultAsync(s => s.Key == SpoolmanSettings.SectionName, ct).ConfigureAwait(false);
         string? currentUrl = DeletedSpoolReferenceCleaner.ReadBaseUrl(settings, configuration, _logger);
-        return !string.IsNullOrWhiteSpace(currentUrl) &&
-            CanonicalSpoolIdentity.NormalizeSourceIdentity(currentUrl) == bindingLease.Source;
+        return SpoolBindingMutationGate.NormalizeSource(currentUrl) == bindingLease.Source;
+    }
+
+    private async Task<bool> SaveSpoolBindingAsync(Printer printer, SpoolBindingMutationGate.Lease? lease, CancellationToken ct)
+    {
+        if (lease is null || !_db.Database.IsRelational())
+        {
+            await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);
+            return true;
+        }
+
+        await using IDbContextTransaction transaction = await _db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        await _unitOfWork.SaveChangesAsync(ct).ConfigureAwait(false);
+        bool committed = false;
+        try
+        {
+            int? persistedBackend = await _db.Printers.Where(p => p.Id == printer.Id)
+                .Select(p => (int?)p.Backend).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+            if (persistedBackend == printer.Backend &&
+                await IsCurrentCentralSpoolBindingSourceAsync(printer, lease, ct).ConfigureAwait(false))
+            {
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+                committed = true;
+                return true;
+            }
+
+            await transaction.RollbackAsync(ct).ConfigureAwait(false);
+            _logger.LogWarning("Rolled back spool binding on printer {PrinterId} because its backend or central source changed", printer.Id);
+            return false;
+        }
+        finally
+        {
+            // SaveChanges accepted the tracked writes; if the transaction rolls back those
+            // entities can no longer be trusted as the database snapshot.
+            if (!committed)
+            {
+                _db.ChangeTracker.Clear();
+            }
+        }
     }
 
     private void MarkSpoolMetadataForWrite(Toolhead toolhead)

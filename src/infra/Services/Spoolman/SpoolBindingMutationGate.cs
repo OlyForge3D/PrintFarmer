@@ -9,12 +9,12 @@ public sealed class SpoolBindingMutationGate
 
     internal async Task<Lease?> EnterAsync(string? baseUrl, int spoolId, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(baseUrl) || spoolId <= 0)
+        if (spoolId <= 0)
         {
             return null;
         }
 
-        string source = CanonicalSpoolIdentity.NormalizeSourceIdentity(baseUrl);
+        string? source = NormalizeSource(baseUrl);
         Entry entry;
         lock (_entries)
         {
@@ -64,13 +64,13 @@ public sealed class SpoolBindingMutationGate
         public void Dispose() => Semaphore.Dispose();
     }
 
-    internal sealed class Lease(SpoolBindingMutationGate owner, int spoolId, string source, Entry entry) : IDisposable
+    internal sealed class Lease(SpoolBindingMutationGate owner, int spoolId, string? source, Entry entry) : IDisposable
     {
-        internal bool DeletedWhileWaiting => entry.DeletedSources.Contains(source);
+        internal bool DeletedWhileWaiting => Source is { } boundSource && entry.DeletedSources.Contains(boundSource);
 
-        internal string Source => source;
+        internal string? Source { get; set; } = source;
 
-        internal void MarkDeleted() => entry.DeletedSources.Add(source);
+        internal void MarkDeleted() => entry.DeletedSources.Add(Source ?? throw new InvalidOperationException("A deleted spool requires a source."));
 
         public void Dispose()
         {
@@ -78,4 +78,8 @@ public sealed class SpoolBindingMutationGate
             owner.ReleaseReference(spoolId);
         }
     }
+
+    internal static string? NormalizeSource(string? baseUrl) => string.IsNullOrWhiteSpace(baseUrl)
+        ? null
+        : CanonicalSpoolIdentity.NormalizeSourceIdentity(baseUrl);
 }
