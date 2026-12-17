@@ -210,6 +210,7 @@ function requireStatusEtag(
 }
 
 export type ConfirmBedClearResult =
+  | { kind: 'retired' }
   | { kind: 'standard'; result: AutoDispatchReadyResult; superseded: boolean }
   | {
       kind: 'calibration';
@@ -224,6 +225,7 @@ export type ConfirmBedClearVariables =
   | {
       status: AutoDispatchStatus;
       confirmFilamentOverride: true;
+      canSubmit: (client: QueryClient) => boolean;
       overrideJobETag: string;
       filamentCheckETag: string;
     };
@@ -752,6 +754,8 @@ export function useConfirmBedClear(
       const status = getReviewedStatus(variables);
       const confirmFilamentOverride =
         'status' in variables && variables.confirmFilamentOverride;
+      // TanStack can defer the mutation after the click. Recheck here, with no await before transport.
+      if (confirmFilamentOverride && !variables.canSubmit(qc)) return { kind: 'retired' };
       const dispatchStateETag = requireStatusEtag(
         status.dispatchStateETag,
         'Dispatch-state ETag'
@@ -808,7 +812,8 @@ export function useConfirmBedClear(
         result,
       };
     },
-    onSuccess: (_, variables) => {
+    onSuccess: (response, variables) => {
+      if (response.kind === 'retired') return;
       const status = getReviewedStatus(variables);
       resetAutoDispatchGlobalStatusInFlight();
       qc.invalidateQueries({ queryKey: KEYS.status(status.printerId) });
@@ -857,15 +862,26 @@ interface FilamentOverrideChallenge {
   sent: string | null;
 }
 
+function readyOffer(status: AutoDispatchStatus) {
+  return { job: jobOccurrence(status), revision: status.dispatchStateETag ?? null };
+}
+
+// The view can still show the request revision until the challenge's own status arrives.
+function answerable({ status, job, sent }: FilamentOverrideChallenge, offer: ReturnType<typeof readyOffer> | undefined) {
+  return offer?.job === job && (offer.revision === (status.dispatchStateETag ?? null) || offer.revision === sent);
+}
+
 /**
  * @param showStarting Optimistic feedback for a dispatch whose answer still applies.
  * @param visible Rows whose ready action is offered right now.
  * @param permitted Whether the operator holds bed-clear acknowledgement and start permissions.
+ * @param offersReady Reapply this view's ready action rules to a cached row not yet rendered.
  */
 export function useAutoDispatchReadyFlow(
   showStarting: ShowDispatchFeedback | undefined,
   visible: readonly AutoDispatchStatus[] | undefined,
   permitted: boolean,
+  offersReady: (status: AutoDispatchStatus) => boolean,
 ) {
   const confirmation = useConfirmBedClear(visible, permitted, showStarting);
   const markBedClear = useMarkPrinterBedClear();
@@ -896,8 +912,7 @@ export function useAutoDispatchReadyFlow(
   // removal, auto-dispatch switched off) or its job changed (replacement, revision, requeue) can open
   // consent, even when the same row returns. Retiring at commit keeps it out of every later render and handler.
   const offered = new Map(permitted && visible
-    ? visible.filter(status => status.enabled).map(status =>
-      [status.printerId, { job: jobOccurrence(status), revision: status.dispatchStateETag ?? null }] as const)
+    ? visible.filter(status => status.enabled).map(status => [status.printerId, readyOffer(status)] as const)
     : []);
   const offeredKey = JSON.stringify([...offered]);
   const scopes = useRef(new Map<string, { job: string }>());
@@ -910,24 +925,17 @@ export function useAutoDispatchReadyFlow(
     }
     return scope;
   };
-  // The override carries the dispatch-state revision the challenge was issued at, so another revision of that
-  // printer's dispatch state retires consent too. The row may still show the revision the request was sent at
-  // until the challenge's own status reaches it.
-  const answerable = ({ status, job, sent }: FilamentOverrideChallenge) => {
-    const offer = offered.get(status.printerId);
-    return offer?.job === job && (offer.revision === (status.dispatchStateETag ?? null) || offer.revision === sent);
-  };
   const retireScopes = useEffectEvent(() => {
     for (const [printerId, scope] of [...scopes.current]) {
       if (offered.get(printerId)?.job !== scope.job) scopes.current.delete(printerId);
     }
-    setChallenge(previous => previous && !answerable(previous) ? null : previous);
+    setChallenge(previous => previous && !answerable(previous, offered.get(previous.status.printerId)) ? null : previous);
   });
   // A late answer installed against a row that has already moved on is retired at its own commit as well.
   useLayoutEffect(() => { retireScopes(); }, [offeredKey, challenge]);
-  const live = challenge && answerable(challenge) ? challenge : null;
-  const shown = useRef(live);
-  useLayoutEffect(() => { shown.current = live; });
+  const live = challenge && answerable(challenge, offered.get(challenge.status.printerId)) ? challenge : null;
+  const shown = useRef({ live, offersReady, visible });
+  useLayoutEffect(() => { shown.current = { live, offersReady, visible }; });
   // Signing out or switching account unmounts this page; a late answer must not warn the next session.
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -1031,7 +1039,9 @@ export function useAutoDispatchReadyFlow(
       return;
     }
 
-    handleStandardResult(response, printerName, status.printerId, scope, status.dispatchStateETag);
+    if (response.kind === 'standard') {
+      handleStandardResult(response, printerName, status.printerId, scope, status.dispatchStateETag);
+    }
   };
 
   const confirmReady = async (status: AutoDispatchStatus, printerName: string) => {
@@ -1047,23 +1057,30 @@ export function useAutoDispatchReadyFlow(
 
   const confirmFilamentOverride = async () => {
     const reviewed = live;
-    if (!reviewed) return;
+    if (!reviewed || !mounted.current || shown.current.live !== reviewed) return;
     const id = reviewed.status.printerId;
     if (checkFor(reviewed.status) || locks.current.has(id)) return;
     locks.current.add(id);
-    // Views hear about newly cached rows a task later. Let this one catch up, so consent answers only a
-    // challenge it still shows; each view decides which rows it offers.
-    await new Promise(resolve => setTimeout(resolve, 0));
-    if (!mounted.current || shown.current !== reviewed) {
-      locks.current.delete(id);
-      return;
-    }
     const scope = scopeFor(id, reviewed.job);
     let response: ConfirmBedClearResult;
     try {
       response = await confirmation.mutateAsync({
         status: reviewed.status,
         confirmFilamentOverride: true,
+        canSubmit: client => {
+          const view = shown.current;
+          if (!mounted.current || view.live !== reviewed) return false;
+          const snapshot = client.getQueryState<AutoDispatchGlobalStatus>(KEYS.globalStatus);
+          if (snapshot && snapshot.status !== 'success') return false;
+          let row: AutoDispatchStatus | undefined = snapshot?.data?.printers.find(p => p.printerId === id);
+          // Only a standalone banner can lack a shared snapshot. A missing row in a known list is removal.
+          if (!snapshot) {
+            row = view.visible?.find(p => p.printerId === id);
+            const individual = client.getQueryData<AutoDispatchStatus>(KEYS.status(id));
+            if (individual) row = mergeStatusSnapshot(row, individual);
+          }
+          return !!row?.enabled && view.offersReady(row) && answerable(reviewed, readyOffer(row));
+        },
         overrideJobETag:
           reviewed.result.nextJob?.jobETag ??
           reviewed.status.nextJobETag ??
@@ -1078,7 +1095,9 @@ export function useAutoDispatchReadyFlow(
     } finally {
       locks.current.delete(id);
     }
-    if (response.kind === 'standard') {
+    if (response.kind === 'retired') {
+      setChallenge(previous => previous === reviewed ? null : previous);
+    } else if (response.kind === 'standard') {
       handleStandardResult(
         response,
         reviewed.printerName,

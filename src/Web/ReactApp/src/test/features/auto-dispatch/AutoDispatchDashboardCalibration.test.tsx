@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect, useState } from 'react';
@@ -1086,6 +1086,56 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     expect(button).toBeInTheDocument();
     fireEvent.click(button);
   };
+
+  it.each([
+    ['a new revision before the observer commits', [{ ...cedar, dispatchStateETag: 'AQAAAAAAAAAY' }, birch], true],
+    ['a new revision after the click', [{ ...cedar, dispatchStateETag: 'AQAAAAAAAAAY' }, birch], false],
+    ['a replacement after the click', [{ ...cedar, nextJobId: 'replacement' }, birch], false],
+    ['a removed row after the click', [birch], false],
+    ['an already-ready row after the click', [{ ...cedar, isReady: true }, birch], false],
+  ] as const)('checks the cached offer at override send: %s', async (_, rows, holdObserver) => {
+    readyPost.mockResolvedValueOnce(challengeFor(cedar));
+    await mount();
+    fireEvent.click(markReady('Cedar'));
+    await screen.findByText('Material mismatch on Cedar');
+    const button = consent()!;
+    const update = () => client.setQueryData<AutoDispatchGlobalStatus>(
+      ['auto-dispatch', 'global-status'], { globalEnabled: true, printers: [...rows] },
+    );
+    const notifications: (() => void)[] = [];
+    if (holdObserver) notifyManager.setScheduler(callback => notifications.push(callback));
+    try {
+      if (holdObserver) update();
+      expect(button).toBeInTheDocument();
+      fireEvent.click(button);
+      if (!holdObserver) update();
+      await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+      expect(readyPost).toHaveBeenCalledOnce();
+    } finally {
+      if (holdObserver) {
+        notifyManager.setScheduler(defaultScheduler);
+        await act(async () => { notifications.forEach(notify => notify()); });
+      }
+    }
+    await waitFor(() => expect(consent()).toBeNull());
+    expect(readyPost).toHaveBeenCalledOnce();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('rechecks membership of the active dashboard filter before dispatching an override', async () => {
+    readyPost.mockResolvedValueOnce(challengeFor(cedar));
+    await mount();
+    fireEvent.click(screen.getByRole('radio', { name: /Queued Jobs/ }));
+    fireEvent.click(markReady('Cedar'));
+    await screen.findByText('Material mismatch on Cedar');
+    fireEvent.click(consent()!);
+    client.setQueryData<AutoDispatchGlobalStatus>(['auto-dispatch', 'global-status'], {
+      globalEnabled: true, printers: [{ ...cedar, queueDepth: 0 }, birch],
+    });
+    await waitFor(() => expect(consent()).toBeNull());
+    expect(readyPost).toHaveBeenCalledOnce();
+  });
 
   it.each([
     ...jobChanges.map(([name, fields]): [string, Refresh] => [`shows ${name}`, [{ ...cedar, ...fields }, birch]]),

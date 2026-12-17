@@ -18,7 +18,9 @@
   keeps the calibration read-only. Late dispatch replies no longer reset
   newer printer progress to zero or show an older auto-dispatch status, and
   a filament warning closes when its queued job is replaced, revised or
-  requeued, or its dispatch state changes (#4163).
+  requeued, or its dispatch state changes. The dashboard now distinguishes
+  **Dispatch off** from printer connectivity and keeps the pending status,
+  diagnostics and disabled **Mark Ready** legible (#4163).
 
 - Require authentication by default for OctoPrint-compatible slicer uploads
   and queue submissions (#4004). Saved operator overrides are preserved; see

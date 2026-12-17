@@ -638,6 +638,20 @@ describe('BedClearBanner', () => {
     expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(1 + earlier);
   });
 
+  it('rejects an override after a newer individual status when the banner has no shared snapshot', async () => {
+    const client = new QueryClient();
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultMaterialMismatch);
+    render(<QueryClientProvider client={client}>
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />
+    </QueryClientProvider>);
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    fireEvent.click(await screen.findByTestId('print-anyway-btn'));
+    client.setQueryData(['auto-dispatch', 'status', 'printer-1'], { ...baseStatus, nextJobId: 'replacement' });
+    await waitFor(() => expect(screen.queryByTestId('filament-override-modal')).toBeNull());
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('retries with an explicit server override and only reports dispatch after acceptance', async () => {
     vi.mocked(confirmAutoDispatchReady)
       .mockResolvedValueOnce(readyResultMaterialMismatch)

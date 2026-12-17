@@ -3,7 +3,7 @@ import { PageTemplate } from '@/common/components/PageTemplate';
 import { getErrorMessage } from '@/common/utils/apiErrors';
 import { Spinner, Button, Toggle, Tooltip, Select, Toolbar } from '@/common/components/ui';
 import { PlayIcon, CheckIcon, SkipForwardIcon, StopIcon, CheckCircleIcon } from '@/common/components/icons/MdiIcons';
-import { Zap, Activity, AlertTriangle, Power, Pause, Layers } from 'lucide-react';
+import { Zap, Activity, AlertTriangle, Power, Pause, Layers, Check, X } from 'lucide-react';
 import {
   GLOBAL_STATUS_STALE_TIME_MS,
   useAutoDispatchGlobalStatus,
@@ -14,15 +14,33 @@ import {
   useSetAllAutoDispatchEnabled,
   usePreClearBed,
 } from '@/features/printers/hooks/useAutoDispatch';
-import type { AutoDispatchDetailedStatus } from '@/types/api';
+import type { AutoDispatchDetailedStatus, AutoDispatchStatus } from '@/types/api';
 import clsx from 'clsx';
 import { FilamentOverrideModal } from '@/features/printers/components/FilamentOverrideModal';
 import { StartCheckStatus, type StartCheckState } from '@/features/queue/components/StartCheckStatus';
 import { useAdminHubParent } from '@/features/admin/utils/adminHubParentState';
 import { useAuth } from '@/features/auth/hooks/useAuth';
 
-/* ── Inline keyframe styles (injected once) ──────────────────────────── */
+/* ── Dashboard styles ───────────────────────────────────────────────── */
 const COMMAND_CENTER_STYLES = `
+.ad-positive {
+  color: color-mix(in srgb, var(--pf-success) 80%, var(--pf-text-primary));
+}
+.ad-mark-ready {
+  --pf-button-success-bg: var(--pf-success);
+  --pf-button-success-border: var(--pf-success);
+  --pf-button-success-text: var(--pf-bg-1);
+  --pf-button-success-hover: color-mix(in srgb, var(--pf-success) 85%, var(--pf-text-primary));
+}
+.ad-action[data-pf-variant="secondary"], .ad-sort {
+  border-color: var(--pf-text-tertiary);
+}
+.ad-action:is(:disabled, [aria-disabled="true"]) {
+  opacity: 1;
+  background: var(--pf-bg-2);
+  color: var(--pf-text-secondary);
+  border: 1px dashed currentColor;
+}
 @keyframes ad-pulse-glow {
   0%, 100% { opacity: 0.6; }
   50% { opacity: 1; }
@@ -30,10 +48,6 @@ const COMMAND_CENTER_STYLES = `
 @keyframes ad-scan-line {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(200%); }
-}
-@keyframes ad-pending-flash {
-  0%, 100% { opacity: 0.7; }
-  50% { opacity: 1; }
 }
 @keyframes ad-gate-fill {
   from { transform: scaleX(0); }
@@ -50,7 +64,6 @@ const COMMAND_CENTER_STYLES = `
 .ad-animate-in { animation: ad-float-in 0.35s ease-out both; }
 .ad-pulse-glow { animation: ad-pulse-glow 2s ease-in-out infinite; }
 .ad-scan-line { animation: ad-scan-line 3s ease-in-out infinite; }
-.ad-pending-flash { animation: ad-pending-flash 1.5s ease-in-out infinite; }
 .ad-gate-fill { animation: ad-gate-fill 0.6s ease-out both; transform-origin: left; }
 .ad-beacon { animation: ad-beacon 2s ease-in-out infinite; }
 `;
@@ -58,8 +71,26 @@ const COMMAND_CENTER_STYLES = `
 type AutoDispatchStateFilter = 'all' | 'queued' | 'pendingReady' | 'printing' | 'ready' | 'disabled' | 'idle';
 type AutoDispatchSortMode = 'state' | 'name';
 
-function isDispatchReady(printer: AutoDispatchDetailedStatus): boolean {
-  return printer.isReady || !!printer.bedPreConfirmed;
+function isDispatchReady(printer: AutoDispatchStatus): boolean {
+  return !!printer.isReady || !!printer.bedPreConfirmed;
+}
+
+function matchesFilter(p: AutoDispatchStatus, stateFilter: AutoDispatchStateFilter) {
+  const isPrinting = !!p.currentJobName;
+  const isPendingReady = p.state === 'PendingReady';
+  const isReady = isDispatchReady(p);
+  if (stateFilter === 'queued') return p.queueDepth > 0;
+  if (stateFilter === 'disabled') return !p.enabled;
+  if (stateFilter === 'printing') return p.enabled && isPrinting;
+  if (stateFilter === 'pendingReady') return p.enabled && isPendingReady;
+  if (stateFilter === 'ready') return p.enabled && isReady && !isPrinting;
+  if (stateFilter === 'idle') return p.enabled && !isPrinting && !isPendingReady && !isReady;
+  return true;
+}
+
+function offersReady(printer: AutoDispatchStatus, canConfirmCalibration: boolean) {
+  return (printer.nextJobKind !== 'FilamentCalibration' || canConfirmCalibration) &&
+    printer.state === 'PendingReady' && !printer.currentJobName && printer.enabled && !printer.isReady;
 }
 
 function getAutoDispatchStatePriority(printer: AutoDispatchDetailedStatus): number {
@@ -98,10 +129,10 @@ function computeFarmStats(printers: AutoDispatchDetailedStatus[]): FarmStats {
 function FarmStatusBar({ stats, globalEnabled }: { stats: FarmStats; globalEnabled: boolean }) {
   const statCells: { label: string; value: number; color: string; icon: React.ReactNode }[] = [
     { label: 'Printing', value: stats.printing, color: 'text-pf-accent', icon: <Activity className="w-4 h-4" /> },
-    { label: 'Ready', value: stats.ready, color: 'text-pf-success', icon: <CheckCircleIcon className="w-4 h-4" /> },
+    { label: 'Ready', value: stats.ready, color: 'ad-positive', icon: <CheckCircleIcon className="w-4 h-4" /> },
     { label: 'Attention', value: stats.pending, color: 'text-pf-warning', icon: <AlertTriangle className="w-4 h-4" /> },
-    { label: 'Idle', value: stats.idle, color: 'text-pf-text-tertiary', icon: <Pause className="w-4 h-4" /> },
-    { label: 'Offline', value: stats.disabled, color: 'text-pf-text-muted', icon: <Power className="w-4 h-4" /> },
+    { label: 'Idle', value: stats.idle, color: 'text-pf-text-secondary', icon: <Pause className="w-4 h-4" /> },
+    { label: 'Dispatch off', value: stats.disabled, color: 'text-pf-text-secondary', icon: <Power className="w-4 h-4" /> },
     { label: 'Queued', value: stats.totalQueued, color: 'text-pf-accent-2', icon: <Layers className="w-4 h-4" /> },
   ];
 
@@ -117,12 +148,12 @@ function FarmStatusBar({ stats, globalEnabled }: { stats: FarmStats; globalEnabl
         <div className="flex items-center gap-2 mb-3">
           <div className={clsx(
             'w-2 h-2 rounded-full shrink-0',
-            globalEnabled ? 'bg-pf-success ad-beacon' : 'bg-pf-text-muted',
-          )} role="img" aria-label={globalEnabled ? 'System active' : 'System offline'} />
+            globalEnabled ? 'bg-pf-success ad-beacon' : 'bg-pf-text-secondary',
+          )} aria-hidden="true" />
           <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-pf-text-secondary">
-            {globalEnabled ? 'Dispatch Active' : 'Dispatch Offline'}
+            {globalEnabled ? 'Dispatch Active' : 'Dispatch Inactive'}
           </span>
-          <span className="text-[10px] text-pf-text-muted ml-auto tabular-nums">
+          <span className="text-[10px] text-pf-text-secondary ml-auto tabular-nums">
             {stats.total} unit{stats.total !== 1 ? 's' : ''} registered
           </span>
         </div>
@@ -135,7 +166,7 @@ function FarmStatusBar({ stats, globalEnabled }: { stats: FarmStats; globalEnabl
                 {cell.icon}
                 <span className="text-2xl font-bebas leading-none tabular-nums tracking-wide">{cell.value}</span>
               </div>
-              <span className="text-[9px] uppercase tracking-[0.15em] font-semibold text-pf-text-muted">
+              <span className="text-[10px] uppercase tracking-[0.1em] font-semibold text-pf-text-secondary">
                 {cell.label}
               </span>
             </div>
@@ -175,18 +206,7 @@ export function AutoDispatchDashboardPage() {
     let list = status?.printers ?? [];
 
     if (stateFilter !== 'all') {
-      list = list.filter(p => {
-        const isPrinting = !!p.currentJobName;
-        const isPendingReady = p.state === 'PendingReady';
-        const isReady = isDispatchReady(p);
-        if (stateFilter === 'queued') return p.queueDepth > 0;
-        if (stateFilter === 'disabled') return !p.enabled;
-        if (stateFilter === 'printing') return p.enabled && isPrinting;
-        if (stateFilter === 'pendingReady') return p.enabled && isPendingReady;
-        if (stateFilter === 'ready') return p.enabled && isReady && !isPrinting;
-        if (stateFilter === 'idle') return p.enabled && !isPrinting && !isPendingReady && !isReady;
-        return true;
-      });
+      list = list.filter(p => matchesFilter(p, stateFilter));
     }
 
     const sorted = [...list];
@@ -203,13 +223,12 @@ export function AutoDispatchDashboardPage() {
     return sorted;
   }, [status?.printers, stateFilter, sortMode]);
   // Rows whose Mark Ready is offered; filament consent can only belong to one of them.
-  const readyRows = useMemo(() => filteredPrinters.filter(printer =>
-    (printer.nextJobKind !== 'FilamentCalibration' || canConfirmCalibration) &&
-    printer.state === 'PendingReady' && !printer.currentJobName && printer.enabled && !printer.isReady,
-  ), [filteredPrinters, canConfirmCalibration]);
+  const readyRows = useMemo(() => filteredPrinters.filter(printer => offersReady(printer, canConfirmCalibration)),
+    [filteredPrinters, canConfirmCalibration]);
   const readyFlow = useAutoDispatchReadyFlow(
     undefined, !isLoading && !error ? readyRows : undefined,
     canConfirmCalibration,
+    row => matchesFilter(row, stateFilter) && offersReady(row, canConfirmCalibration),
   );
 
   // Consent that closes because its printer's ready action went away also removes the control
@@ -375,11 +394,12 @@ export function AutoDispatchDashboardPage() {
         <div className="flex items-center gap-3">
           <span className={clsx(
             'text-xs font-bold uppercase tracking-[0.15em]',
-            globalEnabled ? 'text-pf-success' : 'text-pf-text-secondary',
+            globalEnabled ? 'ad-positive' : 'text-pf-text-secondary',
           )}>
-            {globalEnabled ? 'System Online' : 'System Offline'}
+            {globalEnabled ? 'Auto-dispatch on' : 'Auto-dispatch off'}
           </span>
           <Toggle
+            className="peer-not-checked:bg-pf-text-secondary"
             checked={globalEnabled}
             onChange={event => handleGlobalToggle(event.target.checked)}
             disabled={setGlobalEnabledMutation.isPending}
@@ -388,7 +408,6 @@ export function AutoDispatchDashboardPage() {
         </div>
       }
     >
-      {/* Inject scoped keyframe animations */}
       <style>{COMMAND_CENTER_STYLES}</style>
 
       {!status?.printers || status.printers.length === 0 ? (
@@ -415,7 +434,7 @@ export function AutoDispatchDashboardPage() {
                 ['printing', 'Printing', farmStats.printing],
                 ['ready', 'Ready', farmStats.ready],
                 ['idle', 'Idle', farmStats.idle],
-                ['disabled', 'Offline', farmStats.disabled],
+                ['disabled', 'Dispatch off', farmStats.disabled],
               ] as [AutoDispatchStateFilter, string, number | undefined][]).map(([key, label, count]) => (
                 <Button
                   key={key}
@@ -443,13 +462,13 @@ export function AutoDispatchDashboardPage() {
                   className={clsx(
                     'pf-control text-sm font-bold transition-all border',
                     stateFilter === key
-                      ? 'bg-pf-accent/15 border-pf-accent/40 text-pf-accent shadow-[0_0_10px_rgba(88,166,255,0.1)]'
-                      : 'bg-pf-bg-2/50 border-pf-border/50 text-pf-text-muted hover:text-pf-text-secondary hover:border-pf-border',
+                      ? 'bg-pf-accent/15 border-pf-accent-text text-pf-accent-text'
+                      : 'bg-pf-bg-2/50 border-pf-text-secondary/70 text-pf-text-secondary hover:text-pf-text-primary hover:border-pf-text-secondary',
                   )}
                 >
                   {label}
                   {count !== undefined && count > 0 && (
-                    <span className="ml-1.5 tabular-nums opacity-70">{count}</span>
+                    <span className="ml-1.5 tabular-nums">{count}</span>
                   )}
                 </Button>
               ))}
@@ -463,7 +482,7 @@ export function AutoDispatchDashboardPage() {
                 value={sortMode}
                 onChange={e => setSortMode(e.target.value as AutoDispatchSortMode)}
                 aria-label="Sort by"
-                className="pf-control min-w-0 py-0"
+                className="ad-sort pf-control min-w-0 py-0"
                 data-role="field"
               >
                 <option value="state">By State</option>
@@ -530,10 +549,10 @@ export function AutoDispatchDashboardPage() {
 type AccentKey = 'disabled' | 'printing' | 'ready' | 'pending' | 'idle';
 
 function getAccentKey(printer: AutoDispatchDetailedStatus, isPrinting: boolean, isPendingReady: boolean): AccentKey {
+  if (isPendingReady && !isPrinting && !isDispatchReady(printer)) return 'pending';
   if (!printer.enabled) return 'disabled';
   if (isPrinting) return 'printing';
   if (isDispatchReady(printer)) return 'ready';
-  if (isPendingReady) return 'pending';
   return 'idle';
 }
 
@@ -549,9 +568,9 @@ const accentConfig: Record<AccentKey, {
     border: 'border-pf-text-muted/30',
     glow: '',
     headerGradient: 'from-pf-bg-2/60 to-transparent',
-    indicator: 'bg-pf-text-muted/40',
-    statusLabel: 'Offline',
-    statusClass: 'text-pf-text-muted bg-pf-bg-2/80 border-pf-border/50',
+    indicator: 'bg-pf-text-secondary',
+    statusLabel: 'Dispatch off',
+    statusClass: 'text-pf-text-secondary bg-pf-bg-2/80 border-pf-border/50',
   },
   printing: {
     border: 'border-pf-accent/60',
@@ -559,7 +578,7 @@ const accentConfig: Record<AccentKey, {
     headerGradient: 'from-pf-accent/8 to-transparent',
     indicator: 'bg-pf-accent ad-pulse-glow',
     statusLabel: 'Printing',
-    statusClass: 'text-pf-accent bg-pf-accent/10 border-pf-accent/30',
+    statusClass: 'text-pf-accent-text bg-pf-accent/10 border-pf-accent/30',
   },
   ready: {
     border: 'border-pf-success/60',
@@ -567,23 +586,23 @@ const accentConfig: Record<AccentKey, {
     headerGradient: 'from-pf-success/8 to-transparent',
     indicator: 'bg-pf-success',
     statusLabel: 'Ready',
-    statusClass: 'text-pf-success bg-pf-success/10 border-pf-success/30',
+    statusClass: 'text-pf-success-text bg-pf-success/10 border-pf-success/30',
   },
   pending: {
     border: 'border-pf-warning/60',
     glow: 'shadow-[0_0_20px_rgba(234,179,8,0.08),inset_0_1px_0_0_rgba(234,179,8,0.15)]',
     headerGradient: 'from-pf-warning/8 to-transparent',
-    indicator: 'bg-pf-warning ad-pending-flash',
+    indicator: 'bg-pf-warning',
     statusLabel: 'Awaiting Bed Clear',
-    statusClass: 'text-pf-warning bg-pf-warning/10 border-pf-warning/30 ad-pending-flash',
+    statusClass: 'text-pf-warning-text bg-pf-warning/10 border-pf-warning/30',
   },
   idle: {
     border: 'border-pf-border/60',
     glow: '',
     headerGradient: 'from-pf-bg-2/30 to-transparent',
-    indicator: 'bg-pf-text-tertiary/50',
+    indicator: 'bg-pf-text-secondary',
     statusLabel: 'Idle',
-    statusClass: 'text-pf-text-tertiary bg-pf-bg-2/60 border-pf-border/50',
+    statusClass: 'text-pf-text-secondary bg-pf-bg-2/60 border-pf-border/50',
   },
 };
 
@@ -642,7 +661,6 @@ function PrinterStatusCard({
         'ad-animate-in relative flex flex-col min-h-[240px] rounded-lg border bg-pf-bg-1/70 backdrop-blur-sm transition-all overflow-hidden group',
         config.border,
         config.glow,
-        !printer.enabled && 'opacity-50 grayscale-[40%]',
         printer.enabled && 'hover:border-white/20 hover:shadow-lg',
       )}
       style={{ animationDelay: `${index * 50}ms` }}
@@ -677,11 +695,11 @@ function PrinterStatusCard({
             )}>
               {config.statusLabel}
             </span>
-            <span className="text-[11px] text-pf-text-muted tabular-nums">
+            <span className="text-[11px] text-pf-text-secondary tabular-nums">
               {printer.queueDepth} {printer.queueDepth === 1 ? 'job' : 'jobs'} queued
             </span>
             {printer.lastActivity && (
-              <span className="text-[11px] text-pf-text-muted tabular-nums">
+              <span className="text-[11px] text-pf-text-secondary tabular-nums">
                 · {formatRelativeTime(printer.lastActivity)}
               </span>
             )}
@@ -696,16 +714,18 @@ function PrinterStatusCard({
             onClick={() => onToggle(printer.printerId)}
             disabled={isPending}
             className={clsx(
-              'h-9 w-9 max-md:size-11 p-0 rounded-lg transition-all inline-flex items-center justify-center shrink-0 border',
+              'h-9 max-md:h-11 px-2 gap-1 text-xs font-semibold rounded-lg transition-colors inline-flex items-center justify-center shrink-0 border',
               printer.enabled
-                ? 'text-pf-accent bg-pf-accent/10 border-pf-accent/30 hover:bg-pf-accent/20 hover:shadow-[0_0_12px_rgba(88,166,255,0.15)]'
-                : 'text-pf-text-muted bg-pf-bg-2/50 border-pf-border/50 hover:text-pf-text-secondary hover:bg-pf-bg-2',
-              'disabled:opacity-40',
+                ? 'text-pf-accent-text bg-pf-accent/10 border-pf-accent hover:bg-pf-accent/15'
+                : 'text-pf-text-secondary bg-pf-bg-2/50 border-pf-text-secondary hover:text-pf-text-primary hover:bg-pf-bg-2',
+              'disabled:cursor-not-allowed',
             )}
             aria-label={`Toggle auto-dispatch for ${printer.printerName}`}
             aria-pressed={printer.enabled}
-            iconCenter={<Zap className="w-4 h-4" fill={printer.enabled ? 'currentColor' : 'none'} />}
-          />
+            iconLeft={<Zap className="w-4 h-4" fill={printer.enabled ? 'currentColor' : 'none'} />}
+          >
+            {printer.enabled ? 'On' : 'Off'}
+          </Button>
         </Tooltip>
       </div>
 
@@ -715,7 +735,7 @@ function PrinterStatusCard({
           {/* Subtle animated background */}
           <div className="absolute inset-0 bg-gradient-to-r from-pf-accent/5 via-transparent to-pf-accent/5 opacity-50" />
           <div className="relative">
-            <div className="text-[9px] uppercase tracking-[0.2em] text-pf-accent/60 font-bold mb-0.5">Active Job</div>
+            <div className="text-[9px] uppercase tracking-[0.2em] text-pf-accent-text font-bold mb-0.5">Active Job</div>
             <div className="text-sm text-pf-text-primary font-semibold truncate">{printer.currentJobName}</div>
           </div>
         </div>
@@ -725,12 +745,12 @@ function PrinterStatusCard({
       {totalChecks > 0 && (
         <div className="px-4 mb-3">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-[9px] uppercase tracking-[0.2em] font-bold text-pf-text-muted">
+            <span className="text-[10px] uppercase tracking-[0.15em] font-bold text-pf-text-secondary">
               System Diagnostics
             </span>
             <span className={clsx(
               'text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded',
-              allPassed ? 'text-pf-success bg-pf-success/10' : 'text-pf-text-tertiary bg-pf-bg-2/50',
+              allPassed ? 'text-pf-success-text bg-pf-success/10' : 'text-pf-text-secondary bg-pf-bg-2/50',
             )}>
               {passedCount}/{totalChecks}
             </span>
@@ -739,7 +759,7 @@ function PrinterStatusCard({
           {/* Segmented diagnostic bar */}
           <div className="flex gap-[3px] mb-2.5">
             {printer.readyGateChecks.map((check, idx) => (
-              <Tooltip key={idx} content={`${check.name}: ${check.message}`} position="top">
+              <Tooltip key={idx} content={`${check.name}: ${check.message}`} position="top" wrapperClassName="flex-1">
                 <div className={clsx(
                   'flex-1 h-2 rounded-sm overflow-hidden',
                   check.passed ? 'bg-pf-success/20' : 'bg-pf-error/15',
@@ -747,7 +767,7 @@ function PrinterStatusCard({
                   <div
                     className={clsx(
                       'h-full rounded-sm ad-gate-fill',
-                      check.passed ? 'bg-pf-success' : 'bg-pf-error/60',
+                      check.passed ? 'bg-pf-success' : 'bg-pf-error',
                     )}
                     style={{ animationDelay: `${idx * 100 + 200}ms` }}
                     role="img"
@@ -759,16 +779,15 @@ function PrinterStatusCard({
           </div>
 
           {/* Check items — styled as diagnostic readout */}
-          <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+          <div className="grid grid-cols-2 gap-x-2 gap-y-1">
             {printer.readyGateChecks.map((check, idx) => (
               <span key={idx} className={clsx(
-                'text-[10px] inline-flex items-center gap-1.5 font-medium',
-                check.passed ? 'text-pf-success/80' : 'text-pf-error/80',
+                'text-xs inline-flex items-center gap-1 font-semibold',
+                check.passed ? 'ad-positive' : 'text-pf-status-error-text',
               )}>
-                <span className={clsx(
-                  'w-1.5 h-1.5 rounded-full shrink-0',
-                  check.passed ? 'bg-pf-success' : 'bg-pf-error/70',
-                )} />
+                {check.passed
+                  ? <Check aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={3} />
+                  : <X aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={3} />}
                 {check.name}
               </span>
             ))}
@@ -780,7 +799,7 @@ function PrinterStatusCard({
       {isIdle && printer.bedPreConfirmed && (
         <div className="mx-4 mb-3 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-pf-success/5 border border-pf-success/15">
           <CheckCircleIcon className="w-3.5 h-3.5 text-pf-success" />
-          <span className="text-[11px] font-semibold text-pf-success/90">Bed pre-cleared — ready for dispatch</span>
+          <span className="text-[11px] font-semibold text-pf-success-text">Bed pre-cleared — ready for dispatch</span>
         </div>
       )}
 
@@ -811,7 +830,7 @@ function PrinterStatusCard({
           <Button
             variant="success"
             size="sm"
-            className="max-md:min-h-11"
+            className="ad-action ad-mark-ready max-md:min-h-11"
             onClick={() => onMarkReady(printer.printerId)}
             disabled={!printer.enabled || printer.isReady || isPending}
             iconLeft={<CheckIcon />}
@@ -823,7 +842,7 @@ function PrinterStatusCard({
           <Button
             variant="secondary"
             size="sm"
-            className="max-md:min-h-11"
+            className="ad-action max-md:min-h-11"
             onClick={() => onSkip(printer.printerId)}
             disabled={!printer.enabled || isPending || !canCancelDispatch}
             explainedDisabled={!canCancelDispatch}
@@ -850,7 +869,7 @@ function PrinterStatusCard({
           </Button>
         )}
         {isIdle && (!printer.enabled || printer.bedPreConfirmed) && !isPendingReady && !isPrinting && (
-          <span className="text-[11px] text-pf-text-muted italic">No actions available</span>
+          <span className="text-[11px] text-pf-text-secondary italic">No actions available</span>
         )}
         {(markReadyReason || cancelReason) && (
           <p className="basis-full text-xs text-pf-text-secondary">

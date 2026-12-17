@@ -1,6 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/common/hooks/useApi';
+import { requiresBedClearConfirmation } from '@/common/utils/printerStateDisplay';
 import { useAutoDispatchReadyFlow } from '@/features/printers/hooks/useAutoDispatch';
+import { printerSignalRService } from '@/services/printer-signalr';
 import type { AutoDispatchStatus, Printer } from '@/types/api';
 
 export function useBedClearReadyFlow(
@@ -19,5 +21,6 @@ export function useBedClearReadyFlow(
       queryClient.setQueryData<Printer[]>(queryKeys.printers, old => old?.map(update));
     }
     queryClient.setQueryData<Printer>(queryKeys.printer(printerId), old => old && update(old));
-  }, visible ? [visible] : [], permitted);
+  }, visible ? [visible] : [], permitted, row =>
+    requiresBedClearConfirmation(row, printerSignalRService.getLastStatus(printerId)?.state));
 }

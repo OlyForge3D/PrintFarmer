@@ -500,6 +500,29 @@ describe('compact dispatch safety', () => {
     }
   });
 
+  it.each([
+    ['occupied', { state: 'Printing' }, false],
+    ['live job', {}, false],
+    ['failed bed gate', { state: 'None', readyGateChecks: redGate('Confirm the bed is clear') }, true],
+  ] as const)('rechecks the card bed action at override send: %s', async (change, fields, allowed) => {
+    const reviewed = status({ nextJobId: 'job-1', nextJobETag: 'job-revision' });
+    bulk(reviewed);
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(filamentChallenge(reviewed));
+    renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    if (allowed) vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce({
+      status: reviewed, nextJob: challengedJob, dispatchInitiated: true, filamentOverrideApplied: true,
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    if (change === 'live job') mocks.lastStatus.mockReturnValue({ id: p.id, isOnline: true, state: 'Printing' });
+    else emit({ ...reviewed, ...fields });
+    await settle();
+    await settle();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(allowed ? 2 : 1);
+    expect(mismatch()).toBeNull();
+  });
+
   it('does not optimistically claim a job started while the backend is reconciling it', async () => {
     const reviewed = status();
     bulk(reviewed);
