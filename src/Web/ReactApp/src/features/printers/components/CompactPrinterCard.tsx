@@ -41,8 +41,6 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const canChangeDispatch = hasPermission('dispatch-settings', 'manage');
   const { data: dispatch } = useAutoDispatchStatus(printer.id);
   const setDispatch = useSetAutoDispatchEnabled();
-  const ready = useBedClearReadyFlow(printer.id);
-  const check = dispatch && ready.checkFor?.(dispatch);
   const claim = useStuckDispatchClaim(printer.id, dispatch?.state);
   const { data: queue } = useQueueSummaryFromFleet(printer.id);
   const { event, recentEvents } = useFailureDetectionAlert(printer.id);
@@ -87,6 +85,8 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const [held, setHeld] = useState<Slot | null>(null);
   const dwell = useRef({ pointer: false, focus: false });
   const shown = held ?? slot;
+  const ready = useBedClearReadyFlow(printer.id, canConfirmBed && shown === 'bed' && slot === 'bed' ? dispatch : undefined);
+  const check = dispatch && ready.checkFor?.(dispatch);
   const frozen = shown !== slot ? `Printer status changed to ${state.label}. Leave this action to update it.` : undefined;
   function hold(source: 'pointer' | 'focus', active: boolean) {
     dwell.current[source] = active;

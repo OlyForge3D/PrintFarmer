@@ -17,6 +17,7 @@ import clsx from 'clsx';
 import { FilamentOverrideModal } from '@/features/printers/components/FilamentOverrideModal';
 import { StartCheckStatus, type StartCheckState } from '@/features/queue/components/StartCheckStatus';
 import { useAdminHubParent } from '@/features/admin/utils/adminHubParentState';
+import { useAuth } from '@/features/auth/hooks/useAuth';
 
 /* ── Inline keyframe styles (injected once) ──────────────────────────── */
 const COMMAND_CENTER_STYLES = `
@@ -148,7 +149,8 @@ function FarmStatusBar({ stats, globalEnabled }: { stats: FarmStats; globalEnabl
 export function AutoDispatchDashboardPage() {
   const adminHubParent = useAdminHubParent();
   const { data: status, isLoading, error } = useAutoDispatchGlobalStatus();
-  const readyFlow = useAutoDispatchReadyFlow();
+  const { hasPermission } = useAuth();
+  const canConfirmCalibration = hasPermission('queue', 'acknowledge-bed-clear') && hasPermission('queue', 'start');
   const skipMutation = useSkipNextJob();
   const cancelMutation = useCancelAutoDispatch();
   const setEnabledMutation = useSetAutoDispatchEnabled();
@@ -197,6 +199,9 @@ export function AutoDispatchDashboardPage() {
     });
     return sorted;
   }, [status?.printers, stateFilter, sortMode]);
+  const readyFlow = useAutoDispatchReadyFlow(
+    undefined, canConfirmCalibration && !isLoading && !error ? filteredPrinters : undefined,
+  );
 
   const farmStats = useMemo(() => computeFarmStats(status?.printers ?? []), [status?.printers]);
   const queuedPrinterCount = useMemo(
@@ -225,7 +230,7 @@ export function AutoDispatchDashboardPage() {
 
   const handleMarkReady = (printerId: string) => {
     const printer = status?.printers.find(p => p.printerId === printerId);
-    if (printer) {
+    if (printer && (printer.nextJobKind !== 'FilamentCalibration' || canConfirmCalibration)) {
       void readyFlow.confirmReady(printer, printer.printerName).catch(() => {
         // The mutation's onError handler displays the typed server failure.
       });
@@ -384,6 +389,7 @@ export function AutoDispatchDashboardPage() {
                   index={idx}
                   onToggle={handlePrinterToggle}
                   onMarkReady={handleMarkReady}
+                  canMarkReady={printer.nextJobKind !== 'FilamentCalibration' || canConfirmCalibration}
                   check={readyFlow.checkFor?.(printer)}
                   onSkip={handleSkip}
                   onCancel={handleCancel}
@@ -487,6 +493,7 @@ interface PrinterStatusCardProps {
   index: number;
   onToggle: (printerId: string) => void;
   onMarkReady: (printerId: string) => void;
+  canMarkReady: boolean;
   check?: StartCheckState;
   onSkip: (printerId: string) => void;
   onCancel: (printerId: string) => void;
@@ -499,6 +506,7 @@ function PrinterStatusCard({
   index,
   onToggle,
   onMarkReady,
+  canMarkReady,
   check,
   onSkip,
   onCancel,
@@ -682,8 +690,8 @@ function PrinterStatusCard({
             Pre-Clear Bed
           </Button>
         )}
-        {check && isPendingReady && !isPrinting && <StartCheckStatus printerName={printer.printerName} {...check} />}
-        {!check && isPendingReady && !isPrinting && (
+        {canMarkReady && check && isPendingReady && !isPrinting && <StartCheckStatus printerName={printer.printerName} {...check} />}
+        {canMarkReady && !check && isPendingReady && !isPrinting && (
           <Button
             variant="success"
             size="sm"

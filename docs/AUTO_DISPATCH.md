@@ -241,6 +241,12 @@ A confirmation workflow that ensures operators clear the print bed before the ne
 6. A `412` or `428` refreshes client state and requires a new confirmation
 7. The reviewed job is dispatched
 
+If **Abort** returns the same calibration job to the queue, the dashboard
+checks the printer and job again before restoring **Mark Ready**. Both
+revisions must have changed, and no acknowledgement can be pending.
+**Check again** only refreshes status. A new confirmation is required and
+does not bypass calibration eligibility checks.
+
 If the queue is empty when you confirm, a job added later (including a
 History rerun) waits for **Start**. The card keeps showing **Complete**
 without asking again while fresh, online telemetry still identifies the

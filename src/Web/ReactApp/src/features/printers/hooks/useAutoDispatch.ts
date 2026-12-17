@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { QueryClient, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { stableBedClearIdempotencyKey } from '@/features/printers/utils/bedClearIdempotencyKey';
@@ -16,7 +16,7 @@ import {
   markPrinterBedClear,
 } from '@/services/api/autoDispatchApi';
 import { printerSignalRService } from '@/services/printer-signalr';
-import { apiClient } from '@/services/api';
+import { apiClient, type QueueJobRevisions } from '@/services/api';
 import { manualStartDeadline, needsStartCheck } from '@/services/api/manualStart';
 import type { StartCheckState } from '@/features/queue/components/StartCheckStatus';
 import {
@@ -394,31 +394,78 @@ function unconfirmedBedClear(error: unknown) {
     (typeof error === 'object' && error !== null && ('isAxiosError' in error || 'isTimeout' in error)));
 }
 
-interface BedClearCheck extends StartCheckState {
-  reviewed?: AutoDispatchStatus;
+interface ActiveCalibration {
+  jobETag: string;
+  dispatchStateETag: string;
+  jobDispatchETag?: string | null;
+  state: 'Printing' | 'Paused';
 }
 
-function useBedClearChecks(printerOnly: boolean) {
+interface BedClearCheck extends StartCheckState {
+  reviewed?: AutoDispatchStatus;
+  activeCalibration?: ActiveCalibration;
+  candidate?: AutoDispatchStatus;
+  verified?: boolean;
+}
+
+function pendingCalibration(status: AutoDispatchStatus) {
+  return status.enabled === true && status.state === 'PendingReady' && !status.isReady &&
+    !status.currentJobName && status.queueDepth > 0 && status.nextJobKind === 'FilamentCalibration';
+}
+
+function sameOccurrence(a: AutoDispatchStatus, b: AutoDispatchStatus) {
+  return a.printerId === b.printerId && a.nextJobId === b.nextJobId &&
+    a.nextJobETag === b.nextJobETag && a.dispatchStateETag === b.dispatchStateETag &&
+    a.nextJobPrinterConfigRevision === b.nextJobPrinterConfigRevision;
+}
+
+function requeueCandidate(status: AutoDispatchStatus, reviewed: AutoDispatchStatus, active: ActiveCalibration) {
+  return pendingCalibration(status) && status.nextJobId === reviewed.nextJobId &&
+    !!status.nextJobETag && status.nextJobETag !== reviewed.nextJobETag && status.nextJobETag !== active.jobETag &&
+    !!status.dispatchStateETag && status.dispatchStateETag !== reviewed.dispatchStateETag &&
+    status.dispatchStateETag !== active.dispatchStateETag && status.dispatchStateETag !== active.jobDispatchETag;
+}
+
+function confirmedQueuedCalibration(job: QueueJobRevisions, status: AutoDispatchStatus) {
+  if (job.status !== 'Queued' || job.hasPendingBedClear !== false || !pendingCalibration(status) ||
+      job.id !== status.nextJobId || job.rowVersion !== status.nextJobETag ||
+      job.dispatchStateRowVersion !== status.dispatchStateETag ||
+      !('jobKind' in job) || job.jobKind !== 'FilamentCalibration') return false;
+  // Abort terminalizes external ownership without changing the historical Accepted outcome.
+  const result = job.dispatchResult;
+  return !result || (result.requiresReconciliation === false &&
+    ['Accepted', 'Rejected', 'FailedBeforeStart', 'OperatorRecovered'].includes(result.outcome) &&
+    (result.jobRevision == null || result.jobRevision === job.rowVersion) &&
+    (result.dispatchStateRevision == null || result.dispatchStateRevision === job.dispatchStateRowVersion));
+}
+
+function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatchStatus[]) {
   const qc = useQueryClient();
   const [checks, setChecks] = useState<Record<string, BedClearCheck>>({});
   // One entry per read in flight; identity, not value, says which read is current, so a read
   // that was retired can't become current again when a later check reuses its reviewed value.
-  const reading = useRef(new Map<string, { reviewed?: AutoDispatchStatus }>());
+  const reading = useRef(new Map<string, { reviewed?: AutoDispatchStatus; candidate?: AutoDispatchStatus }>());
 
-  const check = async (printerId: string, reviewed?: AutoDispatchStatus) => {
+  const check = async (
+    printerId: string, reviewed?: AutoDispatchStatus,
+    activeCalibration?: ActiveCalibration, candidate?: AutoDispatchStatus,
+  ) => {
     const active = reading.current.get(printerId);
-    if (active && active.reviewed === reviewed) return;
-    const attempt = { reviewed };
+    if (active && active.reviewed === reviewed && active.candidate === candidate) return;
+    const attempt = { reviewed, candidate };
     reading.current.set(printerId, attempt);
     const current = () => reading.current.get(printerId) === attempt;
-    const onCheck = () => { void check(printerId, reviewed); };
-    const update = (failed: boolean, pendingText?: string, poll = false) =>
-      setChecks(previous => ({ ...previous, [printerId]: { failed, onCheck, reviewed, pendingText, poll } }));
+    const onCheck = () => { void check(printerId, reviewed, activeCalibration, candidate); };
+    const update = (result: Omit<BedClearCheck, 'onCheck' | 'reviewed' | 'candidate'>) =>
+      setChecks(previous => ({
+        ...previous, [printerId]: { ...attempt, activeCalibration, onCheck, ...result },
+      }));
     // A background poll keeps the last confirmed text; only a first or operator check says Checking.
     setChecks(previous => {
       const prior: BedClearCheck | undefined = previous[printerId];
-      const kept = prior !== undefined && prior.reviewed === reviewed && !prior.failed ? prior.pendingText : undefined;
-      return { ...previous, [printerId]: { failed: false, onCheck, reviewed, pendingText: kept } };
+      const kept = prior && prior.reviewed === reviewed && prior.candidate === candidate && !prior.failed
+        ? prior.pendingText : undefined;
+      return { ...previous, [printerId]: { ...attempt, activeCalibration, failed: false, onCheck, pendingText: kept } };
     });
     const wait = manualStartDeadline();
     try {
@@ -426,8 +473,10 @@ function useBedClearChecks(printerOnly: boolean) {
       // evidence of the result. Only issue fresh reads, never retry the POST.
       const key = printerOnly ? KEYS.bedClear(printerId) : KEYS.status(printerId);
       const previous = qc.getQueryData(key);
+      const previousGlobal = qc.getQueryData(KEYS.globalStatus);
       let pendingText: string | undefined;
       let poll = false;
+      let observed = activeCalibration;
       if (printerOnly) {
         const bed = await wait(() => getPrinterBedClear(printerId));
         if (!current()) return;
@@ -446,7 +495,6 @@ function useBedClearChecks(printerOnly: boolean) {
         if (status?.printerId !== printerId || !status.state || !status.dispatchStateETag) {
           throw new Error('Dispatch status unavailable');
         }
-        if (qc.getQueryData(key) === previous) syncAutoDispatchCaches(qc, status);
         if (jobId) {
           if (job?.id !== jobId || job.assignedPrinterId !== printerId || !job.rowVersion ||
               !job.status || typeof job.hasPendingBedClear !== 'boolean') {
@@ -457,6 +505,30 @@ function useBedClearChecks(printerOnly: boolean) {
             pendingText = job.status;
           }
           poll = job.hasPendingBedClear || job.status === 'Starting';
+          if (!poll && (job.status === 'Printing' || job.status === 'Paused')) {
+            observed = {
+              state: job.status, jobETag: job.rowVersion, dispatchStateETag: status.dispatchStateETag,
+              jobDispatchETag: job.dispatchStateRowVersion,
+            };
+          }
+          const global = qc.getQueryData<AutoDispatchGlobalStatus>(KEYS.globalStatus);
+          const currentRow = global?.printers.find(row => row.printerId === printerId);
+          if (!pendingText && (!confirmedQueuedCalibration(job, status) ||
+              (global !== previousGlobal && (!currentRow || !pendingCalibration(currentRow) || !sameOccurrence(currentRow, status))))) {
+            throw new Error('Calibration requeue unconfirmed');
+          }
+          if (candidate) {
+            // A recheck only answers this displayed occurrence. Never write its potentially
+            // superseded snapshots into the shared dashboard or printer caches.
+            if (!pendingCalibration(status) || !sameOccurrence(candidate, status)) {
+              throw new Error('Calibration revisions changed');
+            }
+            if (pendingText) return update({ failed: false, pendingText, poll, activeCalibration: observed });
+            return update({ failed: false, verified: true });
+          }
+        }
+        if (qc.getQueryData(key) === previous && (!jobId || qc.getQueryData(KEYS.globalStatus) === previousGlobal)) {
+          syncAutoDispatchCaches(qc, status);
         }
       }
       resetAutoDispatchGlobalStatusInFlight();
@@ -465,7 +537,7 @@ function useBedClearChecks(printerOnly: boolean) {
       void qc.invalidateQueries({ queryKey: ['job-queue'] });
       void qc.invalidateQueries({ queryKey: queueSummariesFleetQueryKey });
       if (pendingText) {
-        update(false, pendingText, poll);
+        update({ failed: false, pendingText, poll, activeCalibration: observed });
         return;
       }
       setChecks(previous => {
@@ -474,11 +546,32 @@ function useBedClearChecks(printerOnly: boolean) {
         return next;
       });
     } catch {
-      if (current()) update(true);
+      if (current()) update({ failed: true });
     } finally {
       if (current()) reading.current.delete(printerId);
     }
   };
+  // A changed row authorizes only a read. Retire its answer (including an
+  // in-flight one) when it leaves the visible, authorized set, even if the
+  // same ID and revisions later reappear.
+  const observeRequeues = useEffectEvent(() => {
+    for (const [id, entry] of Object.entries(checks)) {
+      const { activeCalibration, reviewed, candidate } = entry;
+      if (!activeCalibration || !reviewed) continue;
+      const row = visible?.find(status => status.printerId === id);
+      if (row && requeueCandidate(row, reviewed, activeCalibration)) {
+        if (!candidate || !sameOccurrence(candidate, row)) void check(id, reviewed, activeCalibration, row);
+      } else if (candidate) {
+        if (reading.current.get(id)?.candidate === candidate) reading.current.delete(id);
+        setChecks(previous => previous[id] !== entry ? previous : {
+          ...previous,
+          [id]: { reviewed, activeCalibration, failed: false, pendingText: activeCalibration.state, onCheck: entry.onCheck },
+        });
+      }
+    }
+  });
+  useEffect(() => { observeRequeues(); }, [checks, visible]);
+
   const recordClear = (printerId: string, reviewed: AutoDispatchStatus) => {
     reading.current.delete(printerId);
     setChecks(previous => ({
@@ -502,9 +595,9 @@ function useBedClearChecks(printerOnly: boolean) {
   return { checks, check, recordClear, settleCheck };
 }
 
-export function useConfirmBedClear() {
+export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[]) {
   const qc = useQueryClient();
-  const { checks, check } = useBedClearChecks(false);
+  const { checks, check } = useBedClearChecks(false, visible);
   const mutation = useMutation({
     networkMode: 'always',
     retry: false,
@@ -601,19 +694,23 @@ interface FilamentOverrideChallenge {
 }
 
 export function useAutoDispatchReadyFlow(
-  onDispatchInitiated?: (result: AutoDispatchReadyResult) => void
+  onDispatchInitiated?: (result: AutoDispatchReadyResult) => void,
+  visible?: readonly AutoDispatchStatus[],
 ) {
-  const confirmation = useConfirmBedClear();
+  const confirmation = useConfirmBedClear(visible);
   const markBedClear = useMarkPrinterBedClear();
   const locks = useRef(new Set<string>());
-  const checkFor = (status: AutoDispatchStatus) => {
+  const checkFor = (status: AutoDispatchStatus): StartCheckState | undefined => {
     const id = status.printerId;
     return [confirmation.checks[id], markBedClear.checks[id]].find(check => {
       const reviewed = check?.reviewed;
+      if (check?.activeCalibration && reviewed?.nextJobId === status.nextJobId) {
+        return !check.verified || !check.candidate || !pendingCalibration(status) ||
+          !sameOccurrence(check.candidate, status);
+      }
       return reviewed && reviewed.nextJobId === status.nextJobId &&
         (reviewed.dispatchStateETag === status.dispatchStateETag ||
-          (check === confirmation.checks[id] && reviewed.nextJobKind === 'FilamentCalibration' &&
-            status.nextJobKind === 'FilamentCalibration'));
+          (check === confirmation.checks[id] && reviewed.nextJobKind === 'FilamentCalibration'));
     });
   };
   const [challenge, setChallenge] = useState<FilamentOverrideChallenge | null>(null);

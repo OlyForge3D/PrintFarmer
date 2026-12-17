@@ -875,6 +875,27 @@ describe('BedClearBanner', () => {
     }
   });
 
+  it('offers a fresh confirmation only for the verified requeue, never for an old snapshot', async () => {
+    const first = { ...baseStatus, nextJobKind: 'FilamentCalibration' as const };
+    const next = { ...first, nextJobETag: 'j3', dispatchStateETag: 'd3' };
+    const job = { id: 'job-1', assignedPrinterId: 'printer-1', jobKind: 'FilamentCalibration', hasPendingBedClear: false };
+    vi.mocked(acknowledgeBedClearAndStart).mockRejectedValueOnce({ statusCode: 408 });
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+    vi.mocked(apiClient.getQueueJob)
+      .mockResolvedValueOnce({ ...job, status: 'Printing', rowVersion: 'j2' })
+      .mockResolvedValueOnce({ ...job, status: 'Queued', rowVersion: 'j3', dispatchStateRowVersion: 'd3' });
+    const banner = (state: AutoDispatchStatus) =>
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={state} />;
+    const { rerender } = render(banner(first), { wrapper: createWrapper() });
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    expect(await screen.findByText('Printing')).toBeVisible();
+    rerender(banner(next));
+    expect(await screen.findByLabelText('Confirm bed clear for MK4')).toBeEnabled();
+    rerender(banner(first));
+    expect(screen.queryByLabelText('Confirm bed clear for MK4')).toBeNull();
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the confirmed calibration text steady while background polls read', async () => {
     vi.useFakeTimers();
     try {

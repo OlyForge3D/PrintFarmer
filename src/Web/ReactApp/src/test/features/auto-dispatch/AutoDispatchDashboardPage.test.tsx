@@ -52,6 +52,7 @@ const autoDispatchHooks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/features/printers/hooks/useAutoDispatch', (): DashboardHooks => autoDispatchHooks);
+vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: () => true }) }));
 
 function TestWrapper({ children }: { children: React.ReactNode }) {
   const queryClient = new QueryClient({

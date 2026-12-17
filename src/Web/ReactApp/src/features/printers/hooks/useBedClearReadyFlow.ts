@@ -1,9 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/common/hooks/useApi';
 import { useAutoDispatchReadyFlow } from '@/features/printers/hooks/useAutoDispatch';
-import type { Printer } from '@/types/api';
+import type { AutoDispatchStatus, Printer } from '@/types/api';
 
-export function useBedClearReadyFlow(printerId: string) {
+export function useBedClearReadyFlow(printerId: string, visible?: AutoDispatchStatus) {
   const queryClient = useQueryClient();
   return useAutoDispatchReadyFlow(result => {
     const job = result.nextJob;
@@ -13,5 +13,5 @@ export function useBedClearReadyFlow(printerId: string) {
       : printer;
     queryClient.setQueryData<Printer[]>(queryKeys.printers, old => old?.map(update));
     queryClient.setQueryData<Printer>(queryKeys.printer(printerId), old => old && update(old));
-  });
+  }, visible ? [visible] : []);
 }

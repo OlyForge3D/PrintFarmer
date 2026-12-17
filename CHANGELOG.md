@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Restore **Mark Ready** after Abort returns a calibration job to the queue
+  and fresh printer and job reads confirm it needs clearance again (#4163).
+
 - Keep cancelled OctoPrint status checks from making a healthy printer appear
   offline and changing an accepted ad-hoc print to an unknown outcome (#4156).
 

@@ -28,10 +28,11 @@ export function BedClearBanner({
   const skipNextJob = useSkipNextJob();
   const cancelAutoDispatch = useCancelAutoDispatch();
 
-  const readyFlow = useBedClearReadyFlow(printerId);
+  const visible = requiresBedClearConfirmation(autoDispatchStatus, printerState);
+  const readyFlow = useBedClearReadyFlow(printerId, visible && canConfirmBedClear ? autoDispatchStatus : undefined);
   const check = readyFlow.checkFor?.(autoDispatchStatus);
 
-  if (!requiresBedClearConfirmation(autoDispatchStatus, printerState)) return null;
+  if (!visible) return null;
 
   const isConfirmPending = readyFlow.confirmation.isPending || readyFlow.markBedClear.isPending;
   const isAnyPending = isConfirmPending || skipNextJob.isPending || cancelAutoDispatch.isPending;
