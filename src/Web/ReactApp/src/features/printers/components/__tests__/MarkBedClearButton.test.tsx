@@ -257,4 +257,47 @@ describe('MarkBedClearButton', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    ['answers', true],
+    ['gives up', false],
+  ])('keeps a newer check authoritative when a settled check\'s read %s late', async (_label, answers) => {
+    const { client } = renderButton();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear for Core One' }));
+    vi.useFakeTimers();
+    try {
+      const read = async (confirmed: boolean) => {
+        api.getPrinterBedClear.mockResolvedValueOnce({ ...unconfirmed, confirmed });
+        await act(async () => {
+          void client.refetchQueries();
+          await vi.advanceTimersByTimeAsync(100);
+        });
+      };
+      api.markPrinterBedClear.mockReturnValueOnce(new Promise<never>(() => {}));
+      let answerFirstRead: (value: typeof unconfirmed) => void = () => {};
+      api.getPrinterBedClear.mockReturnValueOnce(new Promise(resolve => { answerFirstRead = resolve; }));
+      fireEvent.click(screen.getByRole('button', { name: 'Mark bed clear' }));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await read(true);
+      await read(false);
+
+      // A second mark fails without an answer, so its check starts while the first read is still out.
+      api.markPrinterBedClear.mockRejectedValueOnce(Object.assign(new Error('Network Error'), { isAxiosError: true }));
+      api.getPrinterBedClear.mockReturnValueOnce(new Promise<never>(() => {}));
+      fireEvent.click(within(toolbar()).getByRole('button', { name: 'Mark bed clear for Core One' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Mark bed clear' }));
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(within(banner()!).getByRole('status')).toHaveTextContent('Checking Core One…');
+
+      await act(async () => {
+        if (answers) answerFirstRead({ ...unconfirmed });
+        await vi.advanceTimersByTimeAsync(answers ? 100 : 9_750);
+      });
+      expect(within(banner()!).getByRole('status')).toHaveTextContent('Checking Core One…');
+      expect(within(toolbar()).getByRole('button', { name: 'Mark bed clear for Core One' })).toBeDisabled();
+      expect(api.markPrinterBedClear).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

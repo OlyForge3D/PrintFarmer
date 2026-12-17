@@ -401,12 +401,16 @@ interface BedClearCheck extends StartCheckState {
 function useBedClearChecks(printerOnly: boolean) {
   const qc = useQueryClient();
   const [checks, setChecks] = useState<Record<string, BedClearCheck>>({});
-  const reading = useRef(new Map<string, AutoDispatchStatus | undefined>());
+  // One entry per read in flight; identity, not value, says which read is current, so a read
+  // that was retired can't become current again when a later check reuses its reviewed value.
+  const reading = useRef(new Map<string, { reviewed?: AutoDispatchStatus }>());
 
   const check = async (printerId: string, reviewed?: AutoDispatchStatus) => {
-    if (reading.current.has(printerId) && reading.current.get(printerId) === reviewed) return;
-    reading.current.set(printerId, reviewed);
-    const current = () => reading.current.has(printerId) && reading.current.get(printerId) === reviewed;
+    const active = reading.current.get(printerId);
+    if (active && active.reviewed === reviewed) return;
+    const attempt = { reviewed };
+    reading.current.set(printerId, attempt);
+    const current = () => reading.current.get(printerId) === attempt;
     const onCheck = () => { void check(printerId, reviewed); };
     const update = (failed: boolean, pendingText?: string, poll = false) =>
       setChecks(previous => ({ ...previous, [printerId]: { failed, onCheck, reviewed, pendingText, poll } }));
