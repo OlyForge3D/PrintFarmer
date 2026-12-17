@@ -14,10 +14,15 @@ Draft PRs may open early; review, CI, and current-head evidence gate readiness a
    Vasquez: trust/failure/concurrency. Invoke the third only for disagreement,
    a critical finding, or unresolved cross-domain risk; record why.
    Dispatch selected reviewers as parallel read-only task agents using canonical
-   `agent_type: "code-review"` with explicit model overrides:
+   `agent_type: "code-review"` subject to runtime support and preferences:
    - **Bishop**: `name: "bishop"`, `agent_type: "code-review"`, `model: "claude-opus-5.5"`, `reasoning_effort: "medium"`
    - **Hicks**: `name: "hicks"`, `agent_type: "code-review"`, `model: "gpt-5.6-sol"`, `reasoning_effort: "medium"`
-   - **Vasquez**: `name: "vasquez"`, `agent_type: "code-review"`, `model: "gemini-3.8-flash"`, `reasoning_effort: "medium"`
+   - **Vasquez**: `name: "vasquez"`, `agent_type: "code-review"`. Apply the
+     [charter](../../.squad/agents/vasquez/charter.md#model) before `defaultModel`.
+     Prefer available Gemini when permitted; otherwise omit `model` for runtime
+     selection. Use medium effort where supported. Record the observed model or
+     `unknown` in the checkpoint. If no eligible reviewer can run, report a blocker.
+
    Generic `agent_type: "code-review"` does not load custom agent markdown.
    On initial dispatch, supply the selected reviewer's persona, read-only contract,
    applicable standards, and verdict template from `.github/agents/code-review-opus.agent.md`
