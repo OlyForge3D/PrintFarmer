@@ -112,7 +112,7 @@ public sealed class TrackedMotionRetirementMigrationTests
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "PrinterEndpointHashAtClaim" TEXT NULL;""");
         _ = await context.Database.ExecuteSqlRawAsync(
-            """ALTER TABLE "PrinterDispatchStates" ADD COLUMN "LastAppliedAbortAtUtc" TEXT NULL;""");
+            """ALTER TABLE "PrinterDispatchStates" ADD COLUMN "LastBedClearInvalidationAtUtc" TEXT NULL;""");
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "Printers" ADD COLUMN "ShowExternalSpool" INTEGER NOT NULL DEFAULT 0;""");
         _ = await context.Database.ExecuteSqlRawAsync(
@@ -124,7 +124,7 @@ public sealed class TrackedMotionRetirementMigrationTests
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "PrinterEndpointHashAtClaim";""");
         _ = await context.Database.ExecuteSqlRawAsync(
-            """ALTER TABLE "PrinterDispatchStates" DROP COLUMN "LastAppliedAbortAtUtc";""");
+            """ALTER TABLE "PrinterDispatchStates" DROP COLUMN "LastBedClearInvalidationAtUtc";""");
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "Printers" DROP COLUMN "ShowExternalSpool";""");
         _ = await context.Database.ExecuteSqlRawAsync(

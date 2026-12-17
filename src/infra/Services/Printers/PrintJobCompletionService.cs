@@ -966,7 +966,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.Id,
                 job.Status);
 
-            if (currentPrinterState == null)
+            if (currentPrinterSnapshot is null || currentPrinterState is null)
             {
                 _logger.LogDebug(
                     "[PrintJobCompletionService] Printer {PrinterId} state unknown/offline, skipping job {JobId}",
@@ -985,12 +985,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 continue;
             }
 
-            if (currentPrinterSnapshot?.Status.UncommittedStopAttemptId is Guid stoppedAttemptId &&
-                activeAttempt?.Id == stoppedAttemptId && IsCompletionState(currentPrinterState))
+            if (IsCompletionState(currentPrinterState) &&
+                !CanCreditCachedCompletion(currentPrinterSnapshot.Status, activeAttempt, jobActiveTime))
             {
                 _logger.LogDebug(
-                    "Ignoring ambiguous cached completion after a rolled-back STOPPED receipt for attempt {AttemptId}",
-                    stoppedAttemptId);
+                    "Ignoring offline or ambiguous cached completion for job {JobId} on printer {PrinterId}",
+                    job.Id, printerId);
                 continue;
             }
 
@@ -1545,6 +1545,17 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     private static string NormalizeIdentity(string value) =>
         value.Trim().Replace('\\', '/').TrimStart('/');
 
+    private static bool CanCreditCachedCompletion(PrinterStatusDto status, QueueDispatchAttempt? attempt, DateTime jobActiveTime)
+    {
+        if (!status.IsOnline || (status.UncommittedStopAttemptId is Guid stopped && attempt?.Id == stopped))
+        {
+            return false;
+        }
+
+        return status.OfflineStopObservedAtUtc is not DateTime offlineStop ||
+            (attempt?.ClaimedAtUtc ?? jobActiveTime) > offlineStop;
+    }
+
     private static bool IsExternallyObservedJob(PrintJob job, Guid printerId) =>
         job.IsExternalPrint ||
         job.WasSeededFromHistory ||
@@ -1571,12 +1582,15 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         // Only release when the active job is one of the jobs going terminal.
         Guid? activeJobId = dispatchState.ActiveJobId;
-        bool matchesTerminal = activeJobId.HasValue &&
-            terminalJobs.Any(j => j.Id == activeJobId.Value);
-
-        if (!matchesTerminal)
+        PrintJob? owner = terminalJobs.FirstOrDefault(j => j.Id == activeJobId);
+        if (owner is null)
         {
             return;
+        }
+
+        if (owner.Status == PrintJobStatus.Queued && terminalOutcome == DispatchAttemptOutcome.Accepted)
+        {
+            dispatchState.InvalidateBedClearance(owner.UpdatedAt);
         }
 
         Guid attemptId = dispatchState.ActiveDispatchAttemptId.Value;

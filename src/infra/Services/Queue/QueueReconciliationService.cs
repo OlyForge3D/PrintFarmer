@@ -596,6 +596,7 @@ public sealed class QueueReconciliationService(
 
                     if (appliedStatus == PrintJobStatus.Queued)
                     {
+                        activeState.InvalidateBedClearance(reconciledAt);
                         attempt.PrintJob.ActualStartTime = null;
                     }
                     else

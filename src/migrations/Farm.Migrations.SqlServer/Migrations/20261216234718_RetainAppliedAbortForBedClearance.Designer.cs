@@ -6359,7 +6359,7 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<bool>("BedPreConfirmed")
                         .HasColumnType("bit");
 
-                    b.Property<DateTime?>("LastAppliedAbortAtUtc")
+                    b.Property<DateTime?>("LastBedClearInvalidationAtUtc")
                         .HasColumnType("datetime2");
 
                     b.Property<string>("PhysicalControlActorSubject")

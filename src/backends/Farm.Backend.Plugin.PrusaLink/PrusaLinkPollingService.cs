@@ -100,6 +100,8 @@ public sealed class PrusaLinkPollingService(
 
         public Guid? UncommittedStopAttemptId { get; set; }
 
+        public DateTime? OfflineStopObservedAtUtc { get; set; }
+
         public bool LastKnownIsOnline { get; set; }
 
         public DateTime LastPollTime { get; set; }
@@ -596,15 +598,30 @@ public sealed class PrusaLinkPollingService(
                         };
                     }
 
+                    // An unhealthy STOPPED poll cannot write a receipt. Retain only negative
+                    // evidence for work already claimed, never a completion baseline.
+                    DateTime? offlineStop = state.OfflineStopObservedAtUtc;
+                    if (stopped && !status.IsOnline)
+                    {
+                        offlineStop ??= observationStartedAtUtc;
+                    }
+                    else if (status.IsOnline && !stopped &&
+                        (PrintJobCompletionService.IsPrintingState(status.State) || cacheUpdate.State == "Complete"))
+                    {
+                        offlineStop = null;
+                    }
+
                     await PublishAsync(
                         cacheUpdate with
                         {
                             RawActivityState = status.State,
                             ObservationStartedAtUtc = observationStartedAtUtc,
                             UncommittedStopAttemptId = stopped || cacheUpdate.State == "Idle" ? state.UncommittedStopAttemptId : null,
+                            OfflineStopObservedAtUtc = stopped || cacheUpdate.State == "Idle" ? offlineStop : null,
                         },
                         originWatermark, signalRUpdate, () =>
                         {
+                            state.OfflineStopObservedAtUtc = offlineStop;
                             state.PreviousState = previousState;
                             state.LastPollSource = source;
                             state.LastKnownIsOnline = status.IsOnline;

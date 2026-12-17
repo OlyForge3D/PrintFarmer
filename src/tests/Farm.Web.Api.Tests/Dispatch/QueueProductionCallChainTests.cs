@@ -2468,7 +2468,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
             await migrator.MigrateAsync();
             (await upgrade.PrinterDispatchStates.Where(s => s.PrinterId == printerId)
-                .Select(s => s.LastAppliedAbortAtUtc).SingleAsync()).Should().Be(appliedAbort);
+                .Select(s => s.LastBedClearInvalidationAtUtc).SingleAsync()).Should().Be(appliedAbort);
         }
 
         if (order is "applied-only" or "applied-newest")
@@ -7351,7 +7351,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         PrinterStatusCacheSnapshot current = FreshPrinterSnapshot(fixture.PrinterId, "idle");
         if (previousAttemptStopped)
         {
-            current = current with { Status = current.Status with { UncommittedStopAttemptId = Guid.NewGuid() } };
+            current = current with
+            {
+                Status = current.Status with
+                {
+                    UncommittedStopAttemptId = Guid.NewGuid(),
+                    OfflineStopObservedAtUtc = claim.Attempt.ClaimedAtUtc.AddSeconds(-1),
+                },
+            };
         }
 
         await using AppDbContext syncContext = CreateContext();
@@ -9843,6 +9850,151 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         result.Success.Should().BeTrue(result.ErrorDetail);
     }
 
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_ReadyPreflightSpanningAbort_CannotRestoreClearance()
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: false);
+        Guid id = fixture.PrinterId;
+        (await db.Printers.SingleAsync()).AutoDispatchEnabled = true;
+        (await db.PrintJobs.SingleAsync()).Status = PrintJobStatus.Queued;
+        IPrinterStatusSnapshotReader reader = CompleteReader(id, DateTime.UtcNow.AddMinutes(-5));
+        await SeedBedClearEvaluationAsync(db, fixture, "operator-1", DateTime.UtcNow.AddMinutes(-1), null);
+        byte[] reviewed = (await db.PrinterDispatchStates.SingleAsync()).RowVersion!;
+        var preflight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var spool = new TaskCompletionSource<SpoolmanSpoolDto?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var spoolman = new Mock<ISpoolmanService>();
+        spoolman.Setup(s => s.GetSpoolByIdAsync(SpoolId, It.IsAny<CancellationToken>()))
+            .Callback(() => preflight.SetResult()).Returns(spool.Task);
+        var sender = new Mock<IJobDispatchService>(MockBehavior.Strict);
+        await using AppDbContext readyDb = CreateContext();
+        var ready = new AutoDispatchService(readyDb, CreateHubContext(), NullLogger<AutoDispatchService>.Instance,
+            spoolmanService: spoolman.Object, jobDispatchService: sender.Object, statusReader: reader);
+        Task<AutoDispatchReadyResult> pending = ready.MarkReadyAsync(id, reviewed, false, "operator-2", null);
+        Task first = await Task.WhenAny(preflight.Task, pending).WaitAsync(TimeSpan.FromSeconds(5));
+        if (first == pending)
+        {
+            await pending;
+            Assert.Fail("The Ready call did not reach filament preflight.");
+        }
+
+        var request = new DispatchClaimRequest(fixture.JobId, id, "operator-1", "Manual", null, null, null);
+        DispatchClaimService claims = CreateClaim(db, reader);
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(request);
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        (await claims.RecordBackendAcceptedAsync(claim.Attempt!.Id, "short-print")).Should().BeTrue();
+        var printers = new Mock<IPrintersService>(MockBehavior.Strict);
+        printers.Setup(p => p.ExecuteControlAsync(id, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+        JobQueueController controller = CreateJobQueueController(
+            CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+            controls: CreateOperatorControls(id, printers.Object, TimeProvider.System));
+        (await controller.AbortPrintAsync(fixture.JobId)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+        spool.SetResult(null);
+        try
+        {
+            await pending;
+            Assert.Fail("The earlier readiness review must be rejected.");
+        }
+        catch (QueueRevisionConflictException)
+        {
+            (await db.BedClearEvaluations.AnyAsync(e => e.AcknowledgedBySubject == "operator-2")).Should().BeFalse();
+        }
+        db.ChangeTracker.Clear();
+        await AssertNeedsFreshClearanceAsync(db, fixture, reader);
+        sender.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("history")]
+    [InlineData("callback")]
+    [InlineData("orphan")]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_IntermediateCopyBetweenPolls_InvalidatesClearance(string completion)
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: false, copies: 2);
+        Guid id = fixture.PrinterId;
+        (await db.Printers.SingleAsync()).AutoDispatchEnabled = true;
+        IPrinterStatusSnapshotReader reader = CompleteReader(id, DateTime.UtcNow.AddMinutes(-5));
+        await SeedBedClearEvaluationAsync(db, fixture, "operator-1", DateTime.UtcNow.AddMinutes(-1), null);
+        DispatchClaimService claims = CreateClaim(db, reader);
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, id, "operator-1", "Manual", null, null, null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        QueueDispatchAttempt attempt = claim.Attempt!;
+        attempt.BackendJobId = "first-copy";
+        await db.SaveChangesAsync();
+        (await claims.RecordBackendCallStartedAsync(attempt.Id)).Should().BeTrue();
+        if (completion == "history")
+        {
+            (await claims.RecordUnknownOutcomeAsync(attempt.Id, "response lost")).Should().BeTrue();
+            var history = new HistoryJob
+            {
+                JobId = "first-copy",
+                Filename = attempt.BackendFileName!,
+                Status = "completed",
+                StartTime = new DateTimeOffset(DateTime.SpecifyKind(attempt.ClaimedAtUtc, DateTimeKind.Utc)).ToUnixTimeSeconds(),
+            };
+            var printers = CreateQuiescentHistoryProbe(id, history.JobId, null);
+            printers.Setup(p => p.ProbeHistoryJobAsync(id, history.JobId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(HistoryJobProbeResult.Found(history));
+            printers.Setup(p => p.ExecuteControlAsync(id, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(BackendControlOutcome.Accepted());
+            JobQueueController controller = CreateJobQueueController(
+                CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+                controls: CreateOperatorControls(id, printers.Object, TimeProvider.System));
+            ObjectResult response = (await controller.AbortPrintAsync(fixture.JobId)).Should().BeAssignableTo<ObjectResult>().Subject;
+            ReadResponseProperty(response, "warningCode").Should().Be("start_in_progress");
+            await RunReconciliationAsync(printers.Object);
+            printers.Verify(p => p.ExecuteControlAsync(id, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+        }
+        else
+        {
+            (await claims.RecordBackendAcceptedAsync(attempt.Id, "first-copy", "model.gcode")).Should().BeTrue();
+            db.ChangeTracker.Clear();
+            if (completion == "callback")
+            {
+                (await CreateCompletionService(db).MarkCurrentJobAsCompletedAsync(id, "finished",
+                    new PrinterTerminalObservation("model.gcode", attempt.Id))).Should().BeTrue();
+            }
+            else
+            {
+                (await db.PrintJobs.SingleAsync()).ActualStartTime = DateTime.UtcNow.AddMinutes(-10);
+                await db.SaveChangesAsync();
+                (await CreateCompletionService(db).SyncOrphanedPrintingJobsAsync(
+                    printerId => FreshPrinterSnapshot(printerId, "Complete"), QueueActorIdentity.Scheduler)).Should().Be(1);
+            }
+        }
+
+        db.ChangeTracker.Clear();
+        PrintJob requeued = await db.PrintJobs.SingleAsync();
+        requeued.Status.Should().Be(PrintJobStatus.Queued);
+        requeued.CompletedCopies.Should().Be(1);
+        (await db.JobStateHistories.AnyAsync(h => h.AbortedPrinterId == id)).Should().BeFalse();
+        (await db.QueueDispatchOutbox.AnyAsync(e => e.EventType == QueueLifecycleEventWriter.EventTypeJobAborted)).Should().BeFalse();
+        await AssertNeedsFreshClearanceAsync(db, fixture, reader);
+    }
+
+    private static async Task AssertNeedsFreshClearanceAsync(AppDbContext db, Fixture fixture, IPrinterStatusSnapshotReader reader)
+    {
+        Guid id = fixture.PrinterId;
+        var dispatch = new AutoDispatchService(db, CreateHubContext(), NullLogger<AutoDispatchService>.Instance, statusReader: reader);
+        (await dispatch.GetStatusAsync(id)).State.Should().Be(nameof(AutoDispatchState.PendingReady));
+        (await dispatch.GetAllStatusAsync()).Printers.Single().State.Should().Be(nameof(AutoDispatchState.PendingReady));
+        (await dispatch.GetPrinterBedClearStatusAsync(id)).Confirmed.Should().BeFalse();
+        var request = new DispatchClaimRequest(fixture.JobId, id, "operator-1", "Manual", null, null, null);
+        DispatchClaimService claims = CreateClaim(db, reader);
+        (await claims.AcquireClaimAsync(request)).ErrorCode.Should().Be("printer_busy_telemetry");
+        (await db.QueueDispatchAttempts.CountAsync()).Should().Be(1);
+        await SeedBedClearEvaluationAsync(db, fixture, "operator-1", DateTime.UtcNow, null);
+        (await dispatch.GetPrinterBedClearStatusAsync(id)).Confirmed.Should().BeTrue();
+        DispatchClaimResult next = await claims.AcquireClaimAsync(request);
+        next.Success.Should().BeTrue(next.ErrorDetail);
+        next.Attempt!.PrintJobId.Should().Be(fixture.JobId);
+    }
+
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -10852,9 +11004,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("control_unsupported", "IDLE", false, 2, true)]
     [InlineData("control_unsupported", "READY", false, 1, false, true)]
     [InlineData("abort_not_sent", "IDLE", true, 1, false, true)]
+    [InlineData("control_unsupported", "READY", false, 1, true, false, true)]
+    [InlineData("abort_not_sent", "IDLE", false, 2, false, false, true)]
+    [InlineData(null, "READY", false, 1, false, false, true)]
     [Trait("Category", "DbHeavy")]
     public async Task TerminalEvent_PrusaStoppedRollback_DoesNotCreditIdleAfterFenceRetires(
-        string? rejection, string idle, bool invalidateDuringWrite, int copies, bool scanAtStop = false, bool timedOut = false)
+        string? rejection, string idle, bool invalidateDuringWrite, int copies, bool scanAtStop = false, bool timedOut = false,
+        bool offlineStop = false)
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: true, backend: PrinterBackend.PrusaLink, copies: copies);
@@ -10875,7 +11031,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         async Task ScanAsync(string? raw, string? normalized)
         {
             PrinterStatusDto cached = poller.Cache.GetSnapshot(id)!.Status;
-            cached.IsOnline.Should().Be(raw is not null);
+            cached.IsOnline.Should().Be(raw is not null && !(offlineStop && raw == "STOPPED"));
             cached.RawActivityState.Should().Be(raw);
             cached.State.Should().Be(normalized);
             JsonSerializer.Serialize(cached, JsonSerializerOptions.Web).Should().NotContain(claim.Attempt.Id.ToString());
@@ -10917,14 +11073,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         var printers = new Mock<IPrintersService>(MockBehavior.Strict);
         if (rejection is null)
         {
-            await poller.TickAsync("STOPPED");
+            await poller.TickAsync("STOPPED", offline: offlineStop);
         }
         else
         {
             printers.Setup(p => p.ExecuteControlAsync(id, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
                 .Returns(async () =>
                 {
-                    await poller.TickAsync("STOPPED");
+                    await poller.TickAsync("STOPPED", offline: offlineStop);
                     return BackendControlOutcome.Rejected(rejection, "Rejected");
                 });
             JobQueueController controller = CreateJobQueueController(
@@ -10940,7 +11096,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             BackendControlCommandConsumerService.ReadAbort(receipt.PayloadJson, claim.Attempt)!.CancellationObserved.Should().BeFalse();
         }
 
-        rolledBack.Should().BeTrue();
+        rolledBack.Should().Be(!offlineStop);
         (await seed.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
         if (scanAtStop)
         {
@@ -10954,7 +11110,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         await poller.TickAsync(idle);
-        if (rejection is not null)
+        if (rejection is not null || offlineStop)
         {
             await ScanAsync(idle, "Idle");
             await poller.TickAsync(idle);
@@ -10984,8 +11140,51 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         (await successes.SingleAsync()).EventType.Should().Be(copies == 1
             ? QueueLifecycleEventWriter.EventTypeJobCompleted
             : QueueLifecycleEventWriter.EventTypeJobCopyCompleted);
-        poller.VerifyPolls((rejection is null ? 5 : 6) + (timedOut ? 1 : 0));
+        poller.VerifyPolls((rejection is null && !offlineStop ? 5 : 6) + (timedOut ? 1 : 0));
         printers.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("STOPPED")]
+    [InlineData("FINISHED")]
+    [InlineData(null)]
+    [Trait("Category", "DbHeavy")]
+    public async Task TerminalEvent_PrusaOfflineGap_OnlyFreshFinishedCreditsThePrint(string? offline)
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true, backend: PrinterBackend.PrusaLink);
+        Guid id = fixture.PrinterId;
+        DispatchClaimService claims = CreateClaim(seed, DispatchTestDoubles.OnlineIdleReader(id));
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, id, "operator-1", "Manual", fixture.AckKey, null, null));
+        (await claims.RecordBackendCallStartedAsync(claim.Attempt!.Id)).Should().BeTrue();
+        (await claims.RecordBackendAcceptedAsync(claim.Attempt.Id, "uid", "model.gcode")).Should().BeTrue();
+        seed.ChangeTracker.Clear();
+        (await seed.PrintJobs.SingleAsync()).ActualStartTime = DateTime.UtcNow.AddMinutes(-10);
+        await seed.SaveChangesAsync();
+        var completion = new Mock<IPrintJobCompletionService>(MockBehavior.Strict);
+        await using var poller = new PrusaTerminalPolls(seed, id, completion.Object);
+        async Task<int> ScanAsync()
+        {
+            await using AppDbContext worker = CreateContext();
+            return await CreateCompletionService(worker).SyncOrphanedPrintingJobsAsync(
+                poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler);
+        }
+
+        await poller.TickAsync("PRINTING");
+        await poller.TickAsync(offline, offline: true);
+        (await ScanAsync()).Should().Be(0);
+        (await seed.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(claim.Attempt.Id);
+        await poller.TickAsync("FINISHED");
+        (await ScanAsync()).Should().Be(1);
+        (await ScanAsync()).Should().Be(0);
+        PrintJob job = await seed.PrintJobs.AsNoTracking().SingleAsync();
+        job.Status.Should().Be(PrintJobStatus.Completed);
+        job.CompletedCopies.Should().Be(1);
+        (await seed.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().BeNull();
+        (await seed.QueueDispatchOutbox.CountAsync(e => e.AggregateId == fixture.JobId &&
+            e.EventType == QueueLifecycleEventWriter.EventTypeJobCompleted)).Should().Be(1);
+        completion.VerifyNoOtherCalls();
     }
 
     private sealed class PrusaTerminalPolls : IAsyncDisposable
@@ -11026,7 +11225,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             _endTick?.Invoke();
         }
 
-        public async Task TickAsync(string? state, string? printingUrl = null)
+        public async Task TickAsync(string? state, string? printingUrl = null, bool offline = false)
         {
             using var end = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             _endTick = end.Cancel;
@@ -11035,7 +11234,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 {
                     string? actual = url == printingUrl ? "PRINTING" : state;
                     // Vary progress so even consecutive STOPPED ticks reach the hub callback.
-                    return Task.FromResult(new PrusaCompositeStatus(actual is not null, actual, actual is null ? null : ++_tick,
+                    return Task.FromResult(new PrusaCompositeStatus(!offline && actual is not null, actual, actual is null ? null : ++_tick,
                         actual is "PRINTING" or "PAUSED" ? "model.gcode" : null, null, null, null));
                 });
             Mock.Get(_hub.Clients.Group("test")).Setup(proxy => proxy.SendCoreAsync("printerupdated", It.IsAny<object?[]>(), end.Token))

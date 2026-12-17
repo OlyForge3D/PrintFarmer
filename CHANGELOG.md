@@ -10,7 +10,9 @@
 
 - Requeue the same print when Abort overlaps Pause or a Moonraker or
   PrusaLink cancellation arrives before exact Abort history. Preserve that
-  outcome across history sync without hiding later prints (#4100).
+  outcome across history sync without hiding later prints. Don't count an
+  offline PrusaLink stop as success or reuse bed clearance after an Abort
+  or a completed copy (#4100).
 
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without

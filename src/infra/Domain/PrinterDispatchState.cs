@@ -32,10 +32,18 @@ public class PrinterDispatchState : IRevisionedEntity
     public bool BedPreConfirmed { get; set; }
 
     /// <summary>
-    /// Most recent applied Abort. A requeued job can be deleted along with its history,
-    /// but an earlier bed-clear acknowledgement must never authorize another print.
+    /// Applied Abort or completed copy that requeued the job without leaving a terminal
+    /// print. The cutoff must survive deletion of the job and its history.
     /// </summary>
-    internal DateTime? LastAppliedAbortAtUtc { get; set; }
+    internal DateTime? LastBedClearInvalidationAtUtc { get; private set; }
+
+    internal void InvalidateBedClearance(DateTime atUtc)
+    {
+        if (LastBedClearInvalidationAtUtc is null || LastBedClearInvalidationAtUtc < atUtc)
+        {
+            LastBedClearInvalidationAtUtc = atUtc;
+        }
+    }
 
     /// <summary>
     /// Opaque compatibility token derived from <see cref="Revision"/>.

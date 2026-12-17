@@ -262,11 +262,12 @@ state epoch (`StateEpochStartedAtUtc`) began at or before the confirmation; and
 it names the printer's current latest terminal print (or none, when the printer
 has no terminal print) and post-dates that print's end. Going offline, a
 state/file change, or a newer terminal print invalidates it. Accepted dispatch
-recovery and an applied Abort also require fresh clearance, even if the job
-returns to the queue between two `Complete` polls. Dispatch compares the
-original acknowledgement time to the printer's last applied Abort, not
-the time the camera sample was saved. Removing the requeued job does not
-restore clearance.
+recovery, an applied Abort and a completed intermediate copy also require
+fresh clearance, even if the job returns to the queue between two `Complete`
+polls. Ready rechecks the dispatch revision after preflight. Dispatch compares
+the original acknowledgement time, not the time the camera sample was saved,
+to the printer's last clearance invalidation. Removing the requeued job does
+not restore clearance.
 
 When printer auto-dispatch is off, the print-complete overlay's confirm action
 uses the same printer-level bed-clear endpoint as "Mark bed clear". It records
@@ -831,7 +832,12 @@ prevents publication. Its cached STOPPED and idle updates cannot give
 that attempt orphan completion credit after a rejected or unsent Abort.
 This in-memory evidence does not survive poller teardown, authorize a
 requeue, or block explicit terminal results or a replacement attempt.
-The generic orphan fallback without an Abort marker is unchanged (#4140).
+An offline poll cannot prove completion. If PrusaLink reports `STOPPED`
+while offline, the poller retains the poll start time. Cached `STOPPED`
+and subsequent idle readings cannot credit work already claimed then.
+An online `PRINTING` restores the active baseline. A fresh online `FINISHED`
+can still settle an aged print through orphan recovery after an offline gap.
+The separate online rollback case without an Abort marker is unchanged (#4140).
 A committed receipt cannot replay. If a broadcast
 is invalidated in flight, the next current status
 is sent even if it matches the last confirmed frame.
@@ -868,9 +874,10 @@ its external import key so a later run, including an OctoPrint filename
 reuse, can be imported without changing the queued job.
 The `PreserveAbortedPrintIdentity` migration backfills older transitions
 when the matching attempt, terminal timestamp and success audit remain.
-`RetainAppliedAbortForBedClearance` copies each printer's latest recorded
-Abort time into its dispatch state, independently of job retention.
-Already-pruned evidence cannot be reconstructed.
+`RetainAppliedAbortForBedClearance` seeds the dispatch state's clearance
+cutoff from each printer's latest recorded Abort, independently of job
+retention. New intermediate-copy completions also advance the cutoff.
+Already-pruned evidence and prior copy boundaries are not reconstructed.
 
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to

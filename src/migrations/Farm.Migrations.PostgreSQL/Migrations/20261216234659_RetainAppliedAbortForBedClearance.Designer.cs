@@ -6336,7 +6336,7 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<bool>("BedPreConfirmed")
                         .HasColumnType("boolean");
 
-                    b.Property<DateTime?>("LastAppliedAbortAtUtc")
+                    b.Property<DateTime?>("LastBedClearInvalidationAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("PhysicalControlActorSubject")

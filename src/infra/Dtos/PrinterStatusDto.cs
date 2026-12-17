@@ -52,6 +52,10 @@ public record PrinterStatusDto(
     [JsonIgnore]
     public Guid? UncommittedStopAttemptId { get; init; }
 
+    /// <summary>Offline STOPPED makes subsequent idle ambiguous only for work claimed before the poll.</summary>
+    [JsonIgnore]
+    public DateTime? OfflineStopObservedAtUtc { get; init; }
+
     /// <summary>Producer evidence captured before a live backend observation, never on cache replay.</summary>
     [JsonIgnore]
     public DateTime? ObservationStartedAtUtc { get; init; }

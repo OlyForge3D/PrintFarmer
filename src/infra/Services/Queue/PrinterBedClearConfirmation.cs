@@ -92,7 +92,7 @@ public static class PrinterBedClearConfirmation
     /// (so any intervening offline period, stale gap, or state/file change invalidates it) and
     /// not in the future; and it names the printer's current latest terminal print (or none when
     /// no terminal print exists) and post-dates that print's end, any accepted dispatch
-    /// recovery and any applied Abort. Caller still applies freshness.
+    /// recovery and any requeue after Abort or a completed copy. Caller still applies freshness.
     /// </remarks>
     public static async Task<BedClearEvaluation?> FindValidAsync(
         AppDbContext db,
@@ -118,7 +118,7 @@ public static class PrinterBedClearConfirmation
             ? terminal.EndedAtUtc
             : epochStartedAtUtc;
 
-        // Recovery and Abort can return a job to Queued without changing the latest
+        // Recovery, Abort and intermediate copies can requeue a job without changing the latest
         // terminal print. Check the acknowledgement time even for samples saved later.
         List<BedClearEvaluation> candidates = await db.BedClearEvaluations
             .AsNoTracking()
@@ -134,7 +134,7 @@ public static class PrinterBedClearConfirmation
                     entry.ServerRecordedAtUtc >= evaluation.AcknowledgedAtUtc) &&
                 !db.PrinterDispatchStates.Any(state =>
                     state.PrinterId == printerId &&
-                    state.LastAppliedAbortAtUtc >= evaluation.AcknowledgedAtUtc))
+                    state.LastBedClearInvalidationAtUtc >= evaluation.AcknowledgedAtUtc))
             .OrderByDescending(evaluation => evaluation.AcknowledgedAtUtc)
             .Take(8)
             .ToListAsync(ct);

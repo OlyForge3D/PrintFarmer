@@ -675,13 +675,18 @@ public class AutoDispatchService(
         byte[]? expectedOverrideJobVersion,
         CancellationToken ct)
     {
+        DateTime acknowledgedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         Printer? printer = await db.Printers.Include(p => p.DispatchState).FirstOrDefaultAsync(p => p.Id == printerId, ct);
         if (printer is null)
         {
             throw new InvalidOperationException($"Printer {printerId} not found");
         }
 
-        BindDispatchStateVersion(printer.DispatchState, expectedDispatchStateVersion);
+        if (expectedDispatchStateVersion is not null &&
+            printer.DispatchState?.Revision != RevisionETag.Decode(expectedDispatchStateVersion))
+        {
+            throw new QueueRevisionConflictException("The reviewed printer dispatch state changed.");
+        }
 
         if (!printer.AutoDispatchEnabled)
         {
@@ -717,7 +722,7 @@ public class AutoDispatchService(
             dsEmpty.AutoDispatchState = AutoDispatchState.None;
             dsEmpty.BedPreConfirmed = false;
             await db.SaveChangesAsync(ct);
-            await TryRecordBedClearEvaluationAsync(printer, null, actorSubject, ct);
+            await TryRecordBedClearEvaluationAsync(printer, null, actorSubject, acknowledgedAtUtc, ct);
 
             var emptyStatus = await BuildStatusDtoAsync(printer, ct);
             await hub.Clients.Group(AuthorizedHubGroups.Printer(printerId)).SendAsync(AutoDispatchStateChangedEventName, emptyStatus, ct);
@@ -783,7 +788,7 @@ public class AutoDispatchService(
                 filamentCheck.Message);
         }
 
-        await TryRecordBedClearEvaluationAsync(printer, nextJob.Id, actorSubject, ct);
+        await TryRecordBedClearEvaluationAsync(printer, nextJob.Id, actorSubject, acknowledgedAtUtc, ct);
 
         byte[] reviewedPrinterVersion =
             printer.RowVersion?.ToArray() ??
@@ -1060,10 +1065,11 @@ public class AutoDispatchService(
         Printer printer,
         Guid? printJobId,
         string actorSubject,
+        DateTime acknowledgedAtUtc,
         CancellationToken ct)
     {
-        DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         bool hasCamera = await HasCameraLinkAsync(printer.Id, ct);
+        await EnsureCurrentClearanceReviewAsync(printer, acknowledgedAtUtc, ct);
         var sample = new BedClearEvaluation
         {
             Id = Guid.NewGuid(),
@@ -1072,8 +1078,8 @@ public class AutoDispatchService(
             BedTypeId = printer.BedTypeId,
             SourceAcknowledgementId = Guid.NewGuid(),
             AcknowledgedBySubject = actorSubject,
-            AcknowledgedAtUtc = now,
-            CreatedAtUtc = now,
+            AcknowledgedAtUtc = acknowledgedAtUtc,
+            CreatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime,
             State = hasCamera ? BedClearEvaluationState.Pending : BedClearEvaluationState.Complete,
             ReasonCode = hasCamera ? null : BedClearEvaluationReasons.NoCameraAttached,
         };
@@ -1090,6 +1096,21 @@ public class AutoDispatchService(
                 "Could not persist shadow bed-clear evaluation for printer {PrinterId}; readiness and dispatch will continue.",
                 printer.Id);
             db.Entry(sample).State = EntityState.Detached;
+        }
+    }
+
+    // Inserting a sample alone doesn't exercise the dispatch state's concurrency token.
+    // Fence slow preflight, and keep the original action time for races after this read.
+    private async Task EnsureCurrentClearanceReviewAsync(Printer printer, DateTime acknowledgedAtUtc, CancellationToken ct)
+    {
+        long? reviewed = printer.DispatchState?.Revision;
+        if (printer.DispatchState?.LastBedClearInvalidationAtUtc >= acknowledgedAtUtc ||
+            await db.PrinterDispatchStates.AsNoTracking()
+                .Where(state => state.PrinterId == printer.Id)
+                .Select(state => (long?)state.Revision)
+                .SingleOrDefaultAsync(ct) != reviewed)
+        {
+            throw new QueueRevisionConflictException("The printer dispatch state changed during bed clearance.");
         }
     }
 
@@ -1240,6 +1261,7 @@ public class AutoDispatchService(
         string actorSubject,
         CancellationToken ct = default)
     {
+        DateTime acknowledgedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         Printer printer = await db.Printers
             .Include(p => p.DispatchState)
             .FirstOrDefaultAsync(p => p.Id == printerId, ct)
@@ -1277,12 +1299,13 @@ public class AutoDispatchService(
             BedTypeId = printer.BedTypeId,
             SourceAcknowledgementId = Guid.NewGuid(),
             AcknowledgedBySubject = actorSubject,
-            AcknowledgedAtUtc = now,
+            AcknowledgedAtUtc = acknowledgedAtUtc,
             CreatedAtUtc = now,
             State = hasCamera ? BedClearEvaluationState.Pending : BedClearEvaluationState.Complete,
             ReasonCode = hasCamera ? null : BedClearEvaluationReasons.NoCameraAttached,
         };
         await PrinterBedClearConfirmation.StampAsync(db, confirmation, ct);
+        await EnsureCurrentClearanceReviewAsync(printer, acknowledgedAtUtc, ct);
         db.BedClearEvaluations.Add(confirmation);
         _ = QueueAuditWriter.Add(
             db,

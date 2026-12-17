@@ -245,9 +245,10 @@ If the queue is empty when you confirm, a job added later (including a
 History rerun) waits for **Start**. The card keeps showing **Complete**
 without asking again while fresh, online telemetry still identifies the
 same uninterrupted completion. A new print, offline period, stale telemetry
-or state/file change invalidates that clearance. An accepted dispatch recovery
-or an Abort that returns a print to the queue also requires fresh clearance
-before **Start**, even if more copies remain queued. A clearance does not
+or state/file change invalidates that clearance. An accepted dispatch recovery,
+an applied Abort or a completed copy with more copies queued requires fresh
+clearance before **Start**, even between two **Complete** polls. A delayed
+Ready check cannot confirm the bed for a later print. A clearance does not
 grant auto-start permission or bypass other dispatch checks.
 
 ### 3. Auto-Print (Future Hardware Feature — Bed Clearing)

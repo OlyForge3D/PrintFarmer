@@ -11,14 +11,14 @@ namespace Farm.Migrations.Sqlite.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.AddColumn<DateTime>(
-                name: "LastAppliedAbortAtUtc",
+                name: "LastBedClearInvalidationAtUtc",
                 table: "PrinterDispatchStates",
                 type: "TEXT",
                 nullable: true);
 
             migrationBuilder.Sql("""
                 UPDATE PrinterDispatchStates AS s
-                SET LastAppliedAbortAtUtc = a.LastAbort
+                SET LastBedClearInvalidationAtUtc = a.LastAbort
                 FROM (SELECT AbortedPrinterId, MAX(TransitionedAtUtc) AS LastAbort
                       FROM JobStateHistories WHERE AbortedPrinterId IS NOT NULL GROUP BY AbortedPrinterId) AS a
                 WHERE a.AbortedPrinterId = s.PrinterId;
@@ -29,7 +29,7 @@ namespace Farm.Migrations.Sqlite.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.DropColumn(
-                name: "LastAppliedAbortAtUtc",
+                name: "LastBedClearInvalidationAtUtc",
                 table: "PrinterDispatchStates");
         }
     }
