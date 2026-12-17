@@ -14,7 +14,7 @@ public static class BroadcastService
     public static async Task NotifyStatusUpdateAsync(PrinterAggregate printer)
     {
         Dictionary<string, object> snapshot = printer.BuildObjectsSnapshot();
-        double eventTime = printer.Clock.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+        double? eventTime = null;
 
         foreach (WsSubscription sub in printer.Connections.Values.ToArray())
         {
@@ -68,7 +68,8 @@ public static class BroadcastService
                 continue;
             }
 
-            string payload = MoonrakerJson.BuildNotification("notify_status_update", new object?[] { delta, eventTime });
+            eventTime ??= printer.Clock.NextEventTime();
+            string payload = MoonrakerJson.BuildNotification("notify_status_update", new object?[] { delta, eventTime.Value });
             await SendAsync(sub, payload);
         }
     }

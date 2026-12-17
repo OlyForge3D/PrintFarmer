@@ -15,13 +15,13 @@ public static class MoonrakerWebSocketEndpoint
 
     public static IEndpointRouteBuilder MapMoonrakerWebSocket(this IEndpointRouteBuilder app)
     {
-        app.Map("/websocket", async (HttpContext ctx, PrinterRegistry registry) =>
+        app.Map("/websocket", async (HttpContext ctx, PrinterRegistry registry, VirtualTimeCoordinator coordinator) =>
         {
             var printer = (PrinterAggregate)ctx.Items["printer"]!;
 
             if (ctx.WebSockets.IsWebSocketRequest)
             {
-                await HandleWebSocketAsync(ctx, printer, registry);
+                await HandleWebSocketAsync(ctx, printer, registry, coordinator);
                 return;
             }
 
@@ -54,7 +54,11 @@ public static class MoonrakerWebSocketEndpoint
         }
     }
 
-    private static async Task HandleWebSocketAsync(HttpContext ctx, PrinterAggregate printer, PrinterRegistry registry)
+    private static async Task HandleWebSocketAsync(
+        HttpContext ctx,
+        PrinterAggregate printer,
+        PrinterRegistry registry,
+        VirtualTimeCoordinator coordinator)
     {
         using WebSocket socket = await ctx.WebSockets.AcceptWebSocketAsync();
         var subscription = new WsSubscription { Socket = socket };
@@ -109,21 +113,36 @@ public static class MoonrakerWebSocketEndpoint
                     continue;
                 }
 
-                string responseText;
                 bool shouldDisconnect = false;
                 try
                 {
                     using JsonDocument doc = JsonDocument.Parse(requestText);
-                    RpcResult dispatched = await RpcDispatcher.DispatchAsync(printer, registry, doc.RootElement, subscription);
-                    responseText = dispatched.Payload;
-                    shouldDisconnect = dispatched.ShouldDisconnect;
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("method", out JsonElement method) &&
+                        method.ValueKind == JsonValueKind.String &&
+                        method.ValueEquals("printer.objects.subscribe"))
+                    {
+                        // Keep the baseline and its acknowledgement ahead of any subsequent
+                        // virtual-time or sensor-control delta on this connection.
+                        shouldDisconnect = await coordinator.ExecuteExclusiveAsync(
+                            DispatchAndSendAsync, ctx.RequestAborted);
+                    }
+                    else
+                    {
+                        shouldDisconnect = await DispatchAndSendAsync();
+                    }
+
+                    async Task<bool> DispatchAndSendAsync()
+                    {
+                        RpcResult dispatched = await RpcDispatcher.DispatchAsync(printer, registry, doc.RootElement, subscription);
+                        await SendAsync(subscription, dispatched.Payload, ctx.RequestAborted);
+                        return dispatched.ShouldDisconnect;
+                    }
                 }
                 catch (JsonException)
                 {
-                    responseText = Json.MoonrakerJson.BuildRpcError(null, -32700, "Parse error");
+                    await SendAsync(subscription, Json.MoonrakerJson.BuildRpcError(null, -32700, "Parse error"), ctx.RequestAborted);
                 }
-
-                await SendAsync(subscription, responseText, ctx.RequestAborted);
 
                 if (shouldDisconnect)
                 {

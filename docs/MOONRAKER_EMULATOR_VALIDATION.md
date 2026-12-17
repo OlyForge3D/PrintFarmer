@@ -529,7 +529,10 @@ validation stack. This does not establish physical print-head behaviour.
 | Offline | No emulator process or listener; the real backend receives a connection failure |
 
 `Emulator__TimeScale=0` is the deterministic default. Tests advance virtual time
-explicitly; a positive value enables accelerated demo progress.
+explicitly; a positive value enables accelerated demo progress. Moonraker
+subscription snapshots and changed-field notifications still get increasing
+`eventtime` values when virtual time is frozen or reset. These protocol
+timestamps do not advance simulated print progress.
 
 The validation-only control API is available only when
 `Emulator__EnableControlApi=true`:

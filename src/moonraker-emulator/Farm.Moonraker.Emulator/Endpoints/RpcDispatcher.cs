@@ -114,7 +114,7 @@ public static class RpcDispatcher
         return MoonrakerJson.BuildRpcResult(id, new Dictionary<string, object?>
         {
             ["status"] = status,
-            ["eventtime"] = printer.Clock.UtcNow.ToUnixTimeMilliseconds() / 1000.0,
+            ["eventtime"] = subscription is null ? printer.Clock.EventTime : printer.Clock.NextEventTime(),
         });
     }
 
@@ -142,7 +142,7 @@ public static class RpcDispatcher
         return MoonrakerJson.BuildRpcResult(id, new Dictionary<string, object?>
         {
             ["status"] = status,
-            ["eventtime"] = printer.Clock.UtcNow.ToUnixTimeMilliseconds() / 1000.0,
+            ["eventtime"] = printer.Clock.EventTime,
         });
     }
 

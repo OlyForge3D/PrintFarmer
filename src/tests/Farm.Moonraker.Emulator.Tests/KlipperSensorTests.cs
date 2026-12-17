@@ -224,6 +224,66 @@ public sealed class KlipperSensorTests : IClassFixture<ReadyPrinterFactory>
         { "filament_motion_sensor encoder", """{"enabled":true,"filament_detected":true}""", """{"filament_detected":false}""" },
     };
 
+    [Fact]
+    public async Task ObjectsSubscribe_SensorOnlyDeltasAndReset_KeepEventTimeIncreasingWithoutAdvancingVirtualTime()
+    {
+        const string sensor = "temperature_sensor endstop";
+        const string fan = "fan_generic auxiliary";
+        using HttpClient client = factory.CreateClient();
+        await ResetAsync(client);
+        string frozenTime = await client.GetStringAsync("/__emulator/time");
+        using WebSocket socket = await ConnectAsync();
+        await SendAsync(socket, JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            method = "printer.objects.subscribe",
+            id = 1,
+            @params = new { objects = new Dictionary<string, string[]?> { [sensor] = null, [fan] = null } },
+        }));
+        using JsonDocument subscribed = await ReceiveAsync(socket);
+        double initialTime = subscribed.RootElement.GetProperty("result").GetProperty("eventtime").GetDouble();
+
+        using HttpResponseMessage changed = await InjectAsync(client, sensor, """{"temperature":31.5,"humidity":45.6}""");
+        changed.EnsureSuccessStatusCode();
+        using JsonDocument sensorNotification = await ReceiveAsync(socket);
+        JsonElement sensorParams = sensorNotification.RootElement.GetProperty("params");
+        sensorParams[0].EnumerateObject().Select(property => property.Name).Should().Equal(sensor);
+        AssertJson("""{"temperature":31.5,"humidity":45.6,"measured_max_temp":31.5}""", sensorParams[0].GetProperty(sensor));
+        sensorParams[1].GetDouble().Should().BeGreaterThan(initialTime);
+
+        using HttpResponseMessage fanChange = await InjectAsync(client, fan, """{"speed":0.42}""");
+        fanChange.EnsureSuccessStatusCode();
+        using JsonDocument fanNotification = await ReceiveAsync(socket);
+        JsonElement fanParams = fanNotification.RootElement.GetProperty("params");
+        AssertJson("""{"fan_generic auxiliary":{"speed":0.42}}""", fanParams[0]);
+        fanParams[1].GetDouble().Should().BeGreaterThan(sensorParams[1].GetDouble());
+        using JsonDocument currentVirtualTime = JsonDocument.Parse(await client.GetStringAsync("/__emulator/time"));
+        AssertJson(frozenTime, currentVirtualTime.RootElement);
+
+        using HttpResponseMessage advance = await client.PostAsync("/__emulator/time/advance", TestRequests.Json("""{"seconds":10}"""));
+        advance.EnsureSuccessStatusCode();
+        await SendAsync(socket, Request("printer.objects.query", sensor));
+        using JsonDocument query = await ReceiveAsync(socket);
+        double advancedTime = query.RootElement.GetProperty("result").GetProperty("eventtime").GetDouble();
+
+        await ResetAsync(client);
+        using JsonDocument resetNotification = await ReceiveAsync(socket);
+        JsonElement resetParams = resetNotification.RootElement.GetProperty("params");
+        resetParams[1].GetDouble().Should().BeGreaterThan(advancedTime);
+        resetParams[0].GetProperty(sensor).GetProperty("humidity").GetDouble().Should().Be(42);
+
+        await SendAsync(socket, Request("printer.objects.subscribe", sensor));
+        using JsonDocument resubscribed = await ReceiveAsync(socket);
+        double replacementTime = resubscribed.RootElement.GetProperty("result").GetProperty("eventtime").GetDouble();
+        replacementTime.Should().BeGreaterThan(resetParams[1].GetDouble());
+        using HttpResponseMessage resumed = await InjectAsync(client, sensor, """{"humidity":53.1}""");
+        resumed.EnsureSuccessStatusCode();
+        using JsonDocument resumedNotification = await ReceiveAsync(socket);
+        JsonElement resumedParams = resumedNotification.RootElement.GetProperty("params");
+        resumedParams[1].GetDouble().Should().BeGreaterThan(replacementTime);
+        AssertJson("""{"temperature_sensor endstop":{"humidity":53.1}}""", resumedParams[0]);
+    }
+
     [Theory]
     [MemberData(nameof(SensorCases))]
     public async Task ObjectsQuery_StandardObject_ReportsExactInitialFieldsAndTypes(string name, string expected, string unusedUpdate)

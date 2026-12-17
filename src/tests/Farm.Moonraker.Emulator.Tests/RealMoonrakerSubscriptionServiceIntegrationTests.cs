@@ -200,8 +200,7 @@ public sealed class RealMoonrakerSubscriptionServiceIntegrationTests : IClassFix
                     sensorUpdate.TrySetResult(dto);
                 }
             });
-        // Give the sensor a new event time without broadcasting a progress tick at that same time.
-        _host.Clock.Advance(TimeSpan.FromSeconds(1));
+        // A sensor-only notification must arrive without a virtual progress tick.
         using HttpResponseMessage sensorReading = await _host.ControlClient.PostAsync(
             "/__emulator/printer/sensor",
             TestRequests.Json("""{"objectName":"temperature_sensor endstop","fields":{"temperature":31.5}}"""));

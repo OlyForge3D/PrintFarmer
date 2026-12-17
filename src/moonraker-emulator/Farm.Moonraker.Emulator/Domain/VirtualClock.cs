@@ -14,6 +14,36 @@ public sealed class VirtualClock
     private readonly object _gate = new();
     private double _manualOffsetSeconds;
     private double _autoOffsetSeconds;
+    private long _eventEpochMilliseconds = Epoch.ToUnixTimeMilliseconds();
+    private long _lastEventMilliseconds;
+
+    private long EventClockMilliseconds =>
+        _eventEpochMilliseconds + (long)Math.Floor((_manualOffsetSeconds + _autoOffsetSeconds) * 1000);
+
+    /// <summary>The latest Moonraker event time in seconds, distinct from resettable simulation time.</summary>
+    public double EventTime
+    {
+        get
+        {
+            lock (_gate)
+            {
+                _lastEventMilliseconds = Math.Max(EventClockMilliseconds, _lastEventMilliseconds);
+                return _lastEventMilliseconds / 1000.0;
+            }
+        }
+    }
+
+    /// <summary>Assigns a strictly newer timestamp to a subscription frame, even when simulation is frozen.</summary>
+    public double NextEventTime()
+    {
+        lock (_gate)
+        {
+            long eventMilliseconds = EventClockMilliseconds;
+            _lastEventMilliseconds = Math.Max(eventMilliseconds, _lastEventMilliseconds + 1);
+            _eventEpochMilliseconds += _lastEventMilliseconds - eventMilliseconds;
+            return _lastEventMilliseconds / 1000.0;
+        }
+    }
 
     /// <summary>The current deterministic virtual time.</summary>
     public DateTimeOffset UtcNow
@@ -50,6 +80,7 @@ public sealed class VirtualClock
     {
         lock (_gate)
         {
+            _eventEpochMilliseconds = Math.Max(EventClockMilliseconds, _lastEventMilliseconds);
             _manualOffsetSeconds = 0;
             _autoOffsetSeconds = 0;
         }
