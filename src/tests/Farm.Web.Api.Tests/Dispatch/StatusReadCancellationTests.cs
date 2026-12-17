@@ -5,6 +5,8 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.WebSockets;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Farm.Backend.Plugin.Moonraker;
@@ -500,17 +502,18 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     [InlineData(SdcpStall.Receive, true)]
     public async Task Sdcp_ClientDeadlineBeforeCallerCancellation_CountsAsTimeout(SdcpStall stage, bool dtoRead)
     {
+        var serverSawAbort = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using SdcpServer server = await SdcpServer.StartAsync(async context =>
         {
             CancellationToken aborted = context.RequestAborted;
             if (stage == SdcpStall.Connect)
             {
-                await WaitForAbortAsync(aborted);
+                serverSawAbort.TrySetResult(await ObserveAbortAsync(aborted));
                 return;
             }
 
             using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
-            await DrainUntilClosedAsync(socket, aborted);
+            serverSawAbort.TrySetResult(await ObserveSocketAbortAsync(socket, aborted));
         });
         Printer printer = BuildPrinter(PrinterBackend.SDCP, server.BaseUrl);
         using var http = new HttpClient();
@@ -520,19 +523,67 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         var status = new SdcpStatusClient(client, breakers, CreateSpoolHelper(), NullLogger<SdcpStatusClient>.Instance);
         using var caller = new CancellationTokenSource();
 
-        // The stalled await is the only continuation its client method can produce, so holding it defers the
-        // client's handling of its own deadline while the caller cancels.
-        string stalledMethod = stage == SdcpStall.Connect ? "<ConnectWebSocketAsync>" : "<ReceiveTextMessageAsync>";
-        using var pump = new HoldingSynchronizationContext(post => post.Contains(stalledMethod, StringComparison.Ordinal));
+        // The stalled socket operation is the first await in its client method, and the server never completes
+        // it, so that method's first continuation is posted only once the client's deadline has cancelled it.
+        // Holding that continuation defers the client's handling of its own deadline while the caller cancels.
+        string stalledMethod = stage == SdcpStall.Connect ? "ConnectWebSocketAsync" : "ReceiveTextMessageAsync";
+        using var pump = new HoldingSynchronizationContext(
+            HoldingSynchronizationContext.ContinuationOf(typeof(SdcpClient), stalledMethod));
         Task read = pump.RunAsync(() => ReadAsync(status, printer, dtoRead, caller.Token));
         await pump.FirstHeld.Task.WaitAsync(TestWait);
         bool callerCancelledAtDeadline = caller.IsCancellationRequested;
+        (await serverSawAbort.Task.WaitAsync(TestWait)).Should()
+            .BeTrue("the held continuation resumes a socket operation the client's deadline already aborted");
         await caller.CancelAsync();
         pump.Release();
 
         await AssertClientDeadlineCountedAsync(read, dtoRead, caller, breaker);
         callerCancelledAtDeadline.Should().BeFalse();
         server.Calls().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task HoldingPump_TeardownIsBoundedAndKeepsTheQueueWhileThePumpIsBlocked()
+    {
+        using var gate = new ManualResetEventSlim();
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pump = new HoldingSynchronizationContext((_, _) => false, joinTimeout: TimeSpan.FromMilliseconds(50));
+        Task blocked = pump.RunAsync(() =>
+        {
+            blocking.SetResult();
+            gate.Wait(TestWait);
+            return Task.CompletedTask;
+        });
+        await blocking.Task.WaitAsync(TestWait);
+
+        // Disposed explicitly mid-test: the behaviour after teardown is what this test observes.
+#pragma warning disable IDISP017
+        pump.Dispose();
+#pragma warning restore IDISP017
+        bool stoppedWhileBlocked = pump.Stopped;
+        var late = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        pump.Post(_ => late.SetResult(), null);
+        await late.Task.WaitAsync(TestWait);
+        gate.Set();
+
+        stoppedWhileBlocked.Should().BeFalse("the gate still blocks the pump");
+        pump.WaitForStop(TestWait).Should().BeTrue();
+        await blocked.WaitAsync(TestWait);
+        pump.Faults.Should().BeEmpty("teardown must not dispose a queue the blocked pump is still draining");
+    }
+
+    [Fact]
+    public async Task HoldingPump_FailsLoudlyOnAMissingMethodAndSurfacesSynchronousFaults()
+    {
+        Action missing = () => HoldingSynchronizationContext.ContinuationOf(typeof(SdcpClient), "NoSuchStalledMethodAsync");
+        missing.Should().Throw<InvalidOperationException>().WithMessage("*NoSuchStalledMethodAsync was not found*");
+
+        using var pump = new HoldingSynchronizationContext((_, _) => false);
+        Func<Task> faulted = async () =>
+            await pump.RunAsync(() => throw new InvalidOperationException("synchronous fault")).WaitAsync(TestWait);
+
+        await faulted.Should().ThrowAsync<InvalidOperationException>().WithMessage("synchronous fault");
+        pump.Faults.Should().BeEmpty();
     }
 
     [Theory]
@@ -902,6 +953,41 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         }
     }
 
+    private static async Task<bool> ObserveAbortAsync(CancellationToken aborted)
+    {
+        try
+        {
+            await Task.Delay(TestWait, aborted);
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return true;
+        }
+    }
+
+    private static async Task<bool> ObserveSocketAbortAsync(WebSocket socket, CancellationToken aborted)
+    {
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(aborted);
+        bounded.CancelAfter(TestWait);
+        try
+        {
+            while (true)
+            {
+                WebSocketReceiveResult result = await socket.ReceiveAsync(new byte[4096], bounded.Token);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException)
+        {
+            // Only the test's own bound expiring without a client abort means the client never gave up.
+            return aborted.IsCancellationRequested || ex is WebSocketException;
+        }
+    }
+
     private static async Task DrainUntilClosedAsync(WebSocket socket, CancellationToken aborted)
     {
         try
@@ -944,19 +1030,31 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     {
         private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = [];
         private readonly List<(SendOrPostCallback Callback, object? State)> _held = [];
-        private readonly Func<string, bool> _hold;
+        private readonly ConcurrentQueue<Exception> _faults = new();
+        private readonly Func<SendOrPostCallback, object?, bool> _hold;
+        private readonly TimeSpan _joinTimeout;
         private readonly Thread _pump;
         private bool _released;
+        private bool _closed;
 
-        public HoldingSynchronizationContext(Func<string, bool> hold)
+        public HoldingSynchronizationContext(Func<SendOrPostCallback, object?, bool> hold, TimeSpan? joinTimeout = null)
         {
             _hold = hold;
+            _joinTimeout = joinTimeout ?? TestWait;
             _pump = new Thread(() =>
             {
                 SetSynchronizationContext(this);
                 foreach ((SendOrPostCallback callback, object? state) in _queue.GetConsumingEnumerable())
                 {
-                    callback(state);
+                    try
+                    {
+                        callback(state);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Recorded rather than rethrown: an exception escaping a dedicated thread ends the test host.
+                        _faults.Enqueue(ex);
+                    }
                 }
             })
             {
@@ -968,10 +1066,52 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
 
         public TaskCompletionSource FirstHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public IReadOnlyCollection<Exception> Faults => _faults;
+
+        public bool Stopped { get; private set; }
+
+        /// <summary>
+        /// Matches continuations that resume <paramref name="asyncMethod"/>. The state machine type comes from the
+        /// compiler's <see cref="AsyncStateMachineAttribute"/> rather than its generated name, and a missing or
+        /// renamed method fails here instead of leaving <see cref="FirstHeld"/> to time out.
+        /// </summary>
+        public static Func<SendOrPostCallback, object?, bool> ContinuationOf(Type owner, string asyncMethod)
+        {
+            Type[] stateMachines = owner
+                .GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                .Where(method => method.Name == asyncMethod)
+                .Select(method => method.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType)
+                .OfType<Type>()
+                .ToArray();
+            if (stateMachines.Length != 1)
+            {
+                throw new InvalidOperationException(
+                    $"{owner.Name}.{asyncMethod} was not found as exactly one async method ({stateMachines.Length} found); update the held continuation.");
+            }
+
+            Type stateMachine = stateMachines[0];
+            return (callback, state) =>
+                Resumes(callback.Target, stateMachine)
+                || Resumes(state, stateMachine)
+                || Resumes((state as Delegate)?.Target, stateMachine);
+        }
+
         public Task RunAsync(Func<Task> operation)
         {
             var started = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _queue.Add((_ => started.SetResult(operation()), null));
+            Post(
+                _ =>
+                {
+                    try
+                    {
+                        started.SetResult(operation());
+                    }
+                    catch (Exception ex)
+                    {
+                        started.SetException(ex);
+                    }
+                },
+                null);
             return started.Task.Unwrap();
         }
 
@@ -979,15 +1119,22 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         {
             lock (_held)
             {
-                if (!_released && _hold(Describe(d, state)))
+                if (!_released && _hold(d, state))
                 {
                     _held.Add((d, state));
                     FirstHeld.TrySetResult();
                     return;
                 }
+
+                if (!_closed)
+                {
+                    _queue.Add((d, state));
+                    return;
+                }
             }
 
-            _queue.Add((d, state));
+            // A late continuation after teardown still runs, so it cannot fault the poster or be lost.
+            ThreadPool.UnsafeQueueUserWorkItem(static item => item.Callback(item.State), (Callback: d, State: state), preferLocal: false);
         }
 
         public override void Send(SendOrPostCallback d, object? state) => throw new NotSupportedException();
@@ -1008,16 +1155,30 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             }
         }
 
+        public bool WaitForStop(TimeSpan timeout) => Stopped = _pump.Join(timeout);
+
         public void Dispose()
         {
             Release();
-            _queue.CompleteAdding();
-            _pump.Join(TestWait);
-            _queue.Dispose();
+            lock (_held)
+            {
+                _closed = true;
+                _queue.CompleteAdding();
+            }
+
+            // Bounded: a pump still blocked keeps draining an undisposed queue instead of failing with an
+            // ObjectDisposedException that would hide the test's own failure. It is a background thread.
+            if (WaitForStop(_joinTimeout))
+            {
+                _queue.Dispose();
+            }
         }
 
-        private static string Describe(SendOrPostCallback callback, object? state) =>
-            $"{callback.Target?.GetType().FullName}|{(state as Delegate)?.Target?.GetType().FullName}|{state?.GetType().FullName}";
+        private static bool Resumes(object? target, Type stateMachine)
+        {
+            Type? type = target?.GetType();
+            return type is not null && (type == stateMachine || type.GetGenericArguments().Contains(stateMachine));
+        }
     }
 
     private sealed class StartPrintSpy : ISupportsStartPrint
