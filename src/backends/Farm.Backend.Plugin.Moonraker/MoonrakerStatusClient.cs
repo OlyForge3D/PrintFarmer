@@ -54,9 +54,7 @@ public class MoonrakerStatusClient : IPrinterStatusClient, IManagedSpoolProvider
 
             // Captured before the live read so ActiveJobElapsedSeconds can only make a job look older.
             DateTime observationStartedAtUtc = DateTime.UtcNow;
-            PrinterCompositeStatus status = await breaker.ExecuteAsync(
-                async ct => await _client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, ct),
-                ct);
+            PrinterCompositeStatus status = await ReadCompositeStatusAsync(breaker, printer, ct);
             if (!status.IsOnline)
             {
                 return CreateOfflineStatus(printer.Id);
@@ -123,9 +121,7 @@ public class MoonrakerStatusClient : IPrinterStatusClient, IManagedSpoolProvider
 
             CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"moonraker-{printer.Id}");
 
-            PrinterCompositeStatus status = await breaker.ExecuteAsync(
-                async ct => await _client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, ct),
-                ct);
+            PrinterCompositeStatus status = await ReadCompositeStatusAsync(breaker, printer, ct);
 
             // Get Spoolman integration info — try native Moonraker first, fall back to DB
             PrinterSpoolInfoDto? spoolInfo = await GetSpoolInfoAsync(printer.BackendUrl, ct);
@@ -144,6 +140,22 @@ public class MoonrakerStatusClient : IPrinterStatusClient, IManagedSpoolProvider
             throw;
         }
     }
+
+    private Task<PrinterCompositeStatus> ReadCompositeStatusAsync(CircuitBreaker breaker, Printer printer, CancellationToken ct) =>
+        breaker.ExecuteAsync(
+            async token =>
+            {
+                try
+                {
+                    return await _client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, token);
+                }
+                catch (TaskCanceledException ex) when (ct.IsCancellationRequested && ex.InnerException is not TimeoutException)
+                {
+                    // The breaker counts HTTP TaskCanceledException as a fault, but a caller abort isn't one.
+                    throw new OperationCanceledException("Moonraker status read cancelled by caller.", ex, ct);
+                }
+            },
+            ct);
 
     private async Task<PrinterSpoolInfoDto?> GetSpoolInfoAsync(string serverUrl, CancellationToken ct)
     {

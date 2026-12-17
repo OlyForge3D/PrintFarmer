@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- Keep cancelled Moonraker and SDCP status checks from making a healthy
+  printer appear offline and changing an accepted ad-hoc print to an unknown
+  outcome (#4158).
+
 - Keep cancelled OctoPrint status checks from making a healthy printer appear
   offline and changing an accepted ad-hoc print to an unknown outcome (#4156).
 
