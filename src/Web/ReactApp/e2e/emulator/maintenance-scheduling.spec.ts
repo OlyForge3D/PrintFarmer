@@ -229,7 +229,7 @@ test.describe('Maintenance & Scheduling — Emulator', () => {
 });
 
 test.describe('Scheduling wall time — Chromium', () => {
-  test.use({ timezoneId: 'Pacific/Honolulu' });
+  test.use({ locale: 'en-US', timezoneId: 'Pacific/Honolulu' });
 
   test('renders and buckets reviewed time in the schedule zone across DST', async ({
     page,
@@ -276,31 +276,39 @@ test.describe('Scheduling wall time — Chromium', () => {
               status: 'Completed',
               message: 'The backend confirmed the scheduled start.',
             },
+            {
+              id: '00000000-0000-0000-0000-000000000207',
+              occurrenceJobId: '00000000-0000-0000-0000-000000000208',
+              dispatchAttemptId: '00000000-0000-0000-0000-000000000209',
+              scheduledExecutionTime: '2026-10-31T07:30:00Z',
+              actualStartTime: '2026-10-31T07:30:05Z',
+              status: 'Completed',
+              message: 'The backend confirmed the scheduled start.',
+            },
           ]),
         });
       }
     );
 
+    // Reproduce the original entry month without depending on the runner clock.
+    await page.clock.setFixedTime(new Date('2026-12-05T12:00:00Z'));
     await page.goto('/scheduling');
-    await expect(
-      page.getByText(/Nov 1, 2026, 3:30 AM \(America\/New_York\)/)
-    ).toBeVisible();
+    const scheduleRow = page.getByRole('row', { name: /DST validation cube/ });
+    await expect(scheduleRow).toContainText('Nov 1, 2026, 3:30 AM (America/New_York)');
 
-    const monthHeading = page.locator('h3').first();
-    for (let index = 0; index < 6; index++) {
-      if ((await monthHeading.textContent())?.includes('November 2026')) break;
-      await page.getByRole('button', { name: 'Next month' }).click();
-    }
-    await expect(monthHeading).toHaveText('November 2026');
-    const novemberFirst = page.getByRole('button').filter({
-      has: page.getByText('DST validation cube'),
-    });
+    await expect(page.getByRole('heading', { name: 'December 2026', exact: true })).toBeVisible();
+    await page.getByRole('group', { name: 'Calendar navigation', exact: true })
+      .getByRole('button', { name: 'Previous month' }).click();
+    await expect(page.getByRole('heading', { name: 'November 2026', exact: true })).toBeVisible();
+    const novemberFirst = page.getByRole('button', { name: /^1 DST validation cube\b/ });
     await expect(novemberFirst).toContainText('3:30 America/New_York');
 
-    await page.getByRole('button', { name: 'History' }).click();
-    await expect(page.getByText('Completed')).toBeVisible();
-    await expect(
-      page.getByText(/Nov 2, 2026, 3:30 AM \(America\/New_York\)/)
-    ).toBeVisible();
+    await scheduleRow.getByRole('button', { name: 'History' }).click();
+    const history = page.getByRole('list', { name: 'Scheduled execution history' });
+    for (const date of ['Oct 31', 'Nov 2']) {
+      await expect(history.getByRole('listitem').filter({
+        hasText: `${date}, 2026, 3:30 AM (America/New_York)`,
+      })).toContainText('Completed');
+    }
   });
 });
