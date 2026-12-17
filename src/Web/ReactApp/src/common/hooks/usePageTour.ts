@@ -23,6 +23,7 @@ interface UsePageTourOptions {
 
 interface UsePageTourReturn {
   startTour: () => void;
+  stopTour: () => void;
 }
 
 interface PageTourClaimResponse {
@@ -111,12 +112,13 @@ export function usePageTour({
       }));
   }, [steps]);
 
-  const startTour = useCallback(() => {
-    // Destroy any existing instance
-    if (driverRef.current) {
-      driverRef.current.destroy();
-    }
+  const stopTour = useCallback(() => {
+    driverRef.current?.destroy();
+    driverRef.current = null;
+  }, []);
 
+  const startTour = useCallback(() => {
+    stopTour();
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const targetsWithoutExpanded = new WeakSet<Element>();
 
@@ -142,7 +144,7 @@ export function usePageTour({
 
     driverRef.current = driver(config);
     driverRef.current.drive();
-  }, [buildDriverSteps]);
+  }, [buildDriverSteps, stopTour]);
 
   // An explicit replay supersedes any pending first-visit auto-open, even without a
   // pointer or key event (e.g. a programmatic call), so a late claim cannot restart it.
@@ -225,14 +227,7 @@ export function usePageTour({
   }, [shouldAutoStart, tourId, accountId]);
 
   // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (driverRef.current) {
-        driverRef.current.destroy();
-        driverRef.current = null;
-      }
-    };
-  }, []);
+  useEffect(() => stopTour, [stopTour]);
 
-  return { startTour: replayTour };
+  return { startTour: replayTour, stopTour };
 }
