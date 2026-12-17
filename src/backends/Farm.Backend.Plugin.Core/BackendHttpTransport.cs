@@ -122,10 +122,11 @@ public sealed class BackendHttpTransport
 
         // HttpClient refuses to resend a message it has already sent, so replay a clone.
         using HttpRequestMessage retryRequest = await DigestAuthenticator
-            .CloneRequestAsync(request)
+            .CloneRequestAsync(request, ct)
             .ConfigureAwait(false);
         _authenticator.ApplyAuthorization(retryRequest);
 
+        ct.ThrowIfCancellationRequested();
         beforeSend?.Invoke();
         return await _httpClient.SendAsync(retryRequest, completionOption, ct).ConfigureAwait(false);
     }
