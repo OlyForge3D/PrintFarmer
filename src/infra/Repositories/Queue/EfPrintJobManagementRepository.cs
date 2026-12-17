@@ -821,6 +821,31 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             return null;
         }
 
+        // Even an exact second can identify the wrong run when the provider clock is skewed.
+        List<PrintJob> candidates = await BuildHistoryMatchQuery(printerId, filename, startTimeUtc, endTimeUtc)
+            .Include(pj => pj.GcodeFile)
+            .Take(2)
+            .ToListAsync(ct);
+        return candidates is [PrintJob candidate] ? candidate : null;
+    }
+
+    public async Task<bool> HasCompetingHistoryMatchesAsync(
+        Guid printerId,
+        string filename,
+        DateTime startTimeUtc,
+        DateTime? endTimeUtc,
+        CancellationToken ct = default)
+    {
+        return startTimeUtc > DateTime.UnixEpoch
+            && await BuildHistoryMatchQuery(printerId, filename, startTimeUtc, endTimeUtc).Take(2).CountAsync(ct) > 1;
+    }
+
+    private IQueryable<PrintJob> BuildHistoryMatchQuery(
+        Guid printerId,
+        string filename,
+        DateTime startTimeUtc,
+        DateTime? endTimeUtc)
+    {
         string fileNameOnly = Path.GetFileName(filename);
         string fileStem = Path.GetFileNameWithoutExtension(filename);
 
@@ -830,7 +855,6 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
         DateTime startMaxUtc = ShiftHistoryTimeWithinBounds(startTimeUtc, toleranceTicks);
 
         IQueryable<PrintJob> query = _context.PrintJobs
-            .Include(pj => pj.GcodeFile)
             .Where(pj => pj.AssignedPrinterId == printerId)
 
             // If ExternalJobId is already set, it will be deduped by GetExternalJobIdsForPrinterAsync.
@@ -854,9 +878,7 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             query = query.Where(pj => (pj.ActualEndTime ?? pj.UpdatedAt) >= endMinUtc && (pj.ActualEndTime ?? pj.UpdatedAt) <= endMaxUtc);
         }
 
-        // Even an exact second can identify the wrong run when the provider clock is skewed.
-        List<PrintJob> candidates = await query.Take(2).ToListAsync(ct);
-        return candidates is [PrintJob { ExternalJobId: null, SourcePrinterId: null } candidate] ? candidate : null;
+        return query;
     }
 
     private static DateTime ShiftHistoryTimeWithinBounds(DateTime timestamp, long ticks)

@@ -293,6 +293,17 @@ public interface IPrintJobManagementRepository
         CancellationToken ct = default);
 
     /// <summary>
+    /// Returns whether more than one unlinked local job plausibly matches a history record,
+    /// so the caller can keep the record without linking or discarding it.
+    /// </summary>
+    Task<bool> HasCompetingHistoryMatchesAsync(
+        Guid printerId,
+        string filename,
+        DateTime startTimeUtc,
+        DateTime? endTimeUtc,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Find a GCode file by filename (for history seeding).
     /// </summary>
     Task<GcodeFile?> FindGcodeFileByFilenameAsync(string filename, CancellationToken ct = default);

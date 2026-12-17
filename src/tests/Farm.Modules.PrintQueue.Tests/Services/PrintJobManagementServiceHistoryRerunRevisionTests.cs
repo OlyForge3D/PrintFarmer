@@ -467,11 +467,119 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             await importer.SeedHistoryFromPrintersAsync();
         }
 
-        PrintJob stored = await db.PrintJobs.AsNoTracking().SingleAsync();
-        Assert.Equal(known.Id, stored.Id);
+        PrintJob stored = await db.PrintJobs.AsNoTracking().SingleAsync(job => job.Id == known.Id);
         Assert.Equal(seeded ? PrintJobStatus.Printing : PrintJobStatus.Queued, stored.Status);
         Assert.Equal(currentStart, stored.ActualStartTime);
         Assert.Null(stored.ActualEndTime);
+        Assert.Equal("reused.gcode", stored.ExternalJobId);
+
+        // A full sync retains the newer run under an occurrence-qualified ID; replays do not add it again.
+        if (!activeOnly)
+        {
+            db.ChangeTracker.Clear();
+            await importer.SeedHistoryFromPrintersAsync();
+        }
+
+        List<PrintJob> others = await db.PrintJobs.AsNoTracking().Where(job => job.Id != known.Id).ToListAsync();
+        if (activeOnly)
+        {
+            Assert.Empty(others);
+            return;
+        }
+
+        PrintJob occurrence = Assert.Single(others);
+        Assert.Equal($"reused.gcode@{start.ToUnixTimeSeconds()}", occurrence.ExternalJobId);
+        Assert.Equal(PrintJobStatus.Completed, occurrence.Status);
+        Assert.Equal(start.UtcDateTime, occurrence.ActualStartTime);
+        Assert.True(occurrence.WasSeededFromHistory);
+    }
+
+    [Fact]
+    public async Task SeedHistoryFromPrinters_DeferredRecoveryRow_DoesNotCompleteALaterRerunAsync()
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        DateTimeOffset start = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds());
+        DateTime rerunStart = start.AddMinutes(2).UtcDateTime;
+        PrintJob rerun = await SeedJobAsync(db, job =>
+        {
+            job.AssignedPrinter!.ServiceState = new PrinterServiceState { LastHistorySeedUtc = DateTime.MaxValue };
+            job.Status = PrintJobStatus.Printing;
+            job.ActualStartTime = rerunStart;
+            job.ActualEndTime = null;
+            job.UpdatedAt = rerunStart;
+        });
+        HistoryJob older = HistoryCompletion("history-benchy", start, double.MaxValue);
+        HistoryJob neighbor = HistoryCompletion("neighbor", start.AddSeconds(30));
+        PrintJobManagementService importer = CreateService(db, printers: HistoryProvider(older, neighbor).Object);
+
+        await importer.SeedHistoryFromPrintersAsync();
+        Assert.True(await db.PrintJobs.AnyAsync(job => job.ExternalJobId == "neighbor"));
+        Assert.Equal(DateTime.UnixEpoch, (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
+
+        older.EndTime = start.AddSeconds(15).ToUnixTimeSeconds();
+        for (int pass = 0; pass < 2; pass++)
+        {
+            db.ChangeTracker.Clear();
+            await importer.SeedHistoryFromPrintersAsync();
+        }
+
+        PrintJob storedRerun = await db.PrintJobs.AsNoTracking().SingleAsync(job => job.Id == rerun.Id);
+        Assert.Equal(PrintJobStatus.Printing, storedRerun.Status);
+        Assert.Null(storedRerun.ExternalJobId);
+        Assert.Null(storedRerun.ActualEndTime);
+        PrintJob imported = await db.PrintJobs.AsNoTracking().SingleAsync(job => job.ExternalJobId == "history-benchy");
+        Assert.True(imported.WasSeededFromHistory);
+        Assert.Equal(PrintJobStatus.Completed, imported.Status);
+        Assert.Equal(1, await db.PrintJobs.CountAsync(job => job.ExternalJobId == "neighbor"));
+        Assert.Equal(start.AddSeconds(30).UtcDateTime,
+            (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
+    }
+
+    [Fact]
+    public async Task SeedHistoryFromPrinters_AmbiguousExactStart_KeepsProviderRecordUnlinkedAsync()
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        DateTimeOffset start = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds());
+        DateTime end = start.AddSeconds(10).UtcDateTime;
+        PrintJob exact = await SeedJobAsync(db, job =>
+        {
+            job.AssignedPrinter!.ServiceState = new PrinterServiceState { LastHistorySeedUtc = start.AddMinutes(-1).UtcDateTime };
+            job.ActualStartTime = start.UtcDateTime.AddMilliseconds(600);
+            job.ActualEndTime = end;
+            job.UpdatedAt = end;
+        });
+        Guid competingId = Guid.NewGuid();
+        DateTime competingStart = start.AddMinutes(1).UtcDateTime;
+        db.PrintJobs.Add(new PrintJob
+        {
+            Id = competingId,
+            Name = exact.Name,
+            AssignedPrinterId = exact.AssignedPrinterId,
+            Status = PrintJobStatus.Completed,
+            CreatedAt = competingStart,
+            QueuedAt = competingStart,
+            UpdatedAt = competingStart.AddSeconds(10),
+            ActualStartTime = competingStart,
+            ActualEndTime = competingStart.AddSeconds(10),
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        PrintJobManagementService importer = CreateService(db, printers: HistoryProvider(
+            HistoryCompletion("history-benchy", start)).Object);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            db.ChangeTracker.Clear();
+            await importer.SeedHistoryFromPrintersAsync();
+        }
+
+        PrintJob provider = await db.PrintJobs.AsNoTracking().SingleAsync(job => job.ExternalJobId == "history-benchy");
+        Assert.True(provider.WasSeededFromHistory);
+        Assert.Null((await db.PrintJobs.AsNoTracking().SingleAsync(job => job.Id == exact.Id)).ExternalJobId);
+        Assert.Null((await db.PrintJobs.AsNoTracking().SingleAsync(job => job.Id == competingId)).ExternalJobId);
+        Assert.Equal(3, await db.PrintJobs.CountAsync());
     }
 
     private static HistoryJob HistoryCompletion(string id, DateTimeOffset start, double? end = null) =>

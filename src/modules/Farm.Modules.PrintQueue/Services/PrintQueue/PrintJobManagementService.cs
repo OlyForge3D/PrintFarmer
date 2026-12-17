@@ -3497,12 +3497,20 @@ public class PrintJobManagementService(
                     continue;
                 }
 
+                string externalJobId = await ResolveHistoryOccurrenceIdAsync(
+                    printer.Id, backend, historyJob.JobId, startTimeUtc, existingExternalJobIds, cancellationToken);
+                if (externalJobId.Length > MaxExternalJobIdLength)
+                {
+                    skipped++;
+                    continue;
+                }
+
                 bool isTerminalHistoryStatus = IsTerminalStatus(mappedStatus.Value);
                 if (options.ActiveOnly && isTerminalHistoryStatus)
                 {
                     PrintJob? knownExternalJob = await _repository.GetByExternalIdAsync(
                         printer.Id,
-                        historyJob.JobId,
+                        externalJobId,
                         cancellationToken);
                     if (knownExternalJob is null || !CanRefreshHistoryOccurrence(knownExternalJob, backend, startTimeUtc))
                     {
@@ -3512,7 +3520,7 @@ public class PrintJobManagementService(
 
                     UpdatePrintJobFromHistory(knownExternalJob, historyJob, startTimeUtc, endTimeUtc);
                     knownExternalJob.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
-                    existingExternalJobIds.Add(historyJob.JobId);
+                    existingExternalJobIds.Add(externalJobId);
                     if (hasValidStartTime)
                     {
                         existingActualStartTimes.Add(startTimeUtc);
@@ -3542,10 +3550,10 @@ public class PrintJobManagementService(
 
                 try
                 {
-                    if (existingExternalJobIds.Contains(historyJob.JobId))
+                    if (existingExternalJobIds.Contains(externalJobId))
                     {
                         PrintJob? knownJob = await _repository.GetByExternalIdAsync(
-                            printer.Id, historyJob.JobId, cancellationToken);
+                            printer.Id, externalJobId, cancellationToken);
 
                         // Only a history-seeded duplicate can give up its identity to a native job.
                         // Replaying history must not transfer a native job's established link.
@@ -3568,7 +3576,7 @@ public class PrintJobManagementService(
                             if (matchingExisting != null && knownJob.Id != matchingExisting.Id
                                 && HasSameHistoryStart(matchingExisting, startTimeUtc))
                             {
-                                matchingExisting.ExternalJobId = historyJob.JobId;
+                                matchingExisting.ExternalJobId = externalJobId;
                                 matchingExisting.SourcePrinterId = printer.Id;
                                 UpdatePrintJobFromHistory(matchingExisting, historyJob, startTimeUtc, endTimeUtc);
                                 matchingExisting.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
@@ -3604,12 +3612,12 @@ public class PrintJobManagementService(
                         // Snapshot dedupe can go stale under overlapping runs. Re-check external id before insert.
                         PrintJob? existingByExternalId = await _repository.GetByExternalIdAsync(
                             printer.Id,
-                            historyJob.JobId,
+                            externalJobId,
                             cancellationToken);
 
                         if (existingByExternalId != null)
                         {
-                            existingExternalJobIds.Add(historyJob.JobId);
+                            existingExternalJobIds.Add(externalJobId);
                             if ((isInitialSeed || options.UpdateKnownJobsOnIncremental)
                                 && CanRefreshHistoryOccurrence(existingByExternalId, backend, startTimeUtc))
                             {
@@ -3642,11 +3650,11 @@ public class PrintJobManagementService(
                         if (matchingExisting != null
                             && (!recoveringWatermark || HasSameHistoryStart(matchingExisting, startTimeUtc)))
                         {
-                            matchingExisting.ExternalJobId = historyJob.JobId;
+                            matchingExisting.ExternalJobId = externalJobId;
                             matchingExisting.SourcePrinterId = printer.Id;
                             UpdatePrintJobFromHistory(matchingExisting, historyJob, startTimeUtc, endTimeUtc);
                             matchingExisting.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
-                            existingExternalJobIds.Add(historyJob.JobId); // Track for this batch
+                            existingExternalJobIds.Add(externalJobId); // Track for this batch
                             if (hasValidStartTime)
                             {
                                 existingActualStartTimes.Add(startTimeUtc);
@@ -3656,7 +3664,9 @@ public class PrintJobManagementService(
                             continue;
                         }
 
-                        if (hasValidStartTime && existingActualStartTimes.Contains(startTimeUtc))
+                        if (hasValidStartTime && existingActualStartTimes.Contains(startTimeUtc)
+                            && !await _repository.HasCompetingHistoryMatchesAsync(
+                                printer.Id, historyJob.Filename, startTimeUtc, endTimeUtc, cancellationToken))
                         {
                             skipped++;
                             continue;
@@ -3664,14 +3674,14 @@ public class PrintJobManagementService(
 
                         // New job - create it
                         PrintJob newJob = await CreatePrintJobFromHistoryAsync(
-                            historyJob, printer.Id, startTimeUtc, endTimeUtc, cancellationToken);
+                            historyJob, externalJobId, printer.Id, startTimeUtc, endTimeUtc, cancellationToken);
 
                         // Using sync Add() is intentional - we're batching multiple entities and calling SaveChangesAsync at the end.
                         // AddAsync() is only needed when the entity has value-generated properties requiring DB interaction.
 #pragma warning disable CA1849 // Call async methods when in an async method
                         _repository.Add(newJob);
 #pragma warning restore CA1849
-                        existingExternalJobIds.Add(historyJob.JobId); // Track for this batch
+                        existingExternalJobIds.Add(externalJobId); // Track for this batch
                         if (hasValidStartTime)
                         {
                             existingActualStartTimes.Add(startTimeUtc);
@@ -3682,7 +3692,7 @@ public class PrintJobManagementService(
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "[{LogPrefix}] Failed to process history job {JobId}", options.LogPrefix, historyJob.JobId);
+                    _logger.LogWarning(ex, "[{LogPrefix}] Failed to process history job {JobId}", options.LogPrefix, externalJobId);
                     skipped++;
                 }
             }
@@ -3721,8 +3731,10 @@ public class PrintJobManagementService(
             }
 
             // Update the printer's last seed timestamp only when this sync mode owns the shared watermark.
+            // Recovery stays active until a deferred row imports, so it keeps exact-only linking.
             if (saveSucceeded
                 && options.PersistHistoryWatermark
+                && !(recoveringWatermark && retryBeforeUtc.HasValue)
                 && latestJobTimestamp > (seedSinceUtc ?? DateTime.MinValue))
             {
                 await _repository.UpdatePrinterLastHistorySeedAsync(printer.Id, latestJobTimestamp, cancellationToken);
@@ -3897,6 +3909,33 @@ public class PrintJobManagementService(
             && (job.WasSeededFromHistory || job.Status != PrintJobStatus.Queued);
     }
 
+    private const int MaxExternalJobIdLength = 255;
+
+    /// <summary>
+    /// OctoPrint reports the file name as its history ID, so a later run of the same file
+    /// gets a start-qualified ID instead of overwriting or discarding the stored occurrence.
+    /// </summary>
+    private async Task<string> ResolveHistoryOccurrenceIdAsync(
+        Guid printerId,
+        PrinterBackend backend,
+        string providerJobId,
+        DateTime historyStartUtc,
+        HashSet<string> existingExternalJobIds,
+        CancellationToken cancellationToken)
+    {
+        if (backend != PrinterBackend.OctoPrint
+            || historyStartUtc <= DateTime.UnixEpoch
+            || !existingExternalJobIds.Contains(providerJobId))
+        {
+            return providerJobId;
+        }
+
+        PrintJob? stored = await _repository.GetByExternalIdAsync(printerId, providerJobId, cancellationToken);
+        return stored is null || HasSameHistoryStart(stored, historyStartUtc)
+            ? providerJobId
+            : $"{providerJobId}@{new DateTimeOffset(historyStartUtc, TimeSpan.Zero).ToUnixTimeSeconds()}";
+    }
+
     private static bool TryConvertHistoryTimestamp(double unixSeconds, out DateTime utc)
     {
         double wholeSeconds = Math.Truncate(unixSeconds);
@@ -3916,6 +3955,7 @@ public class PrintJobManagementService(
     /// </summary>
     private async Task<PrintJob> CreatePrintJobFromHistoryAsync(
         HistoryJob historyJob,
+        string externalJobId,
         Guid printerId,
         DateTime startTime,
         DateTime? endTime,
@@ -3953,7 +3993,7 @@ public class PrintJobManagementService(
             EstimatedFilamentUsage = estimatedFilamentUsage,
 
             // History seeding tracking
-            ExternalJobId = historyJob.JobId,
+            ExternalJobId = externalJobId,
             SourcePrinterId = printerId,
             WasSeededFromHistory = true,
 

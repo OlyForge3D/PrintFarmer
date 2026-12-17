@@ -124,12 +124,15 @@ a recorded start and is the sole plausible match. Queue time is not evidence
 that a rerun printed, and a matching clock second cannot break a tie between
 competing runs. Replaying a record does not move an established link between
 local jobs or apply an old completion to a requeued job. OctoPrint reuses
-filename-based IDs, so a different start is not treated as an update to the
-stored occurrence.
+filename-based IDs, so a later run of the same file is stored under an ID
+qualified with its start second instead of overwriting or discarding the stored
+occurrence. When competing local runs make a record ambiguous, sync keeps the
+provider record as its own history row instead of linking or dropping it.
 
 History sync logs and skips records with unrepresentable timestamps without
 dropping valid neighbors. When the start is valid but the end is not, full sync
-keeps its watermark before that start so a corrected record can be picked up.
+keeps its watermark before that start so a corrected record can be picked up;
+during recovery it keeps the recovery checkpoint until the record imports.
 Future starts do not advance the watermark. Full sync conditionally replaces a
 future watermark with a recovery checkpoint before fetching, so an empty page
 does not end recovery. Linking during recovery or replacing a seeded record
