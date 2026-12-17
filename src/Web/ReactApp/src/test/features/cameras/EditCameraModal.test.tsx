@@ -666,23 +666,26 @@ describe('EditCameraModal printer links and location', () => {
   });
 
   it.each([
-    { edit: 'choosing a second primary', expected: { printerIds: ['p1', 'p2', 'p3'], representativePrinterId: 'p1' } },
-    { edit: 'unlinking and relinking a printer', expected: { printerIds: ['p2', 'p1', 'p3'] } },
-  ])('keeps the opening order of links the user did not move after $edit', async ({ edit, expected }) => {
+    { edit: 'choosing a second primary', relink: null, expected: { printerIds: ['p1', 'p2', 'p3'], representativePrinterId: 'p1' } },
+    { edit: 'unlinking and relinking a printer', relink: 'Voron', expected: { printerIds: ['p2', 'p1', 'p3'] } },
+    // A relinked printer is listed last, so relinking the primary shows and saves the next printer as primary.
+    { edit: 'unlinking and relinking the primary printer', relink: 'Bambu', expected: { printerIds: ['p1', 'p2', 'p3'] } },
+  ])('keeps the opening order of links the user did not move after $edit', async ({ relink, expected }) => {
     printersState.data = [...printers, { id: 'p3', name: 'Prusa' }];
     await loadModal({
       ...multiPrinterCamera,
       printerIds: ['p2', 'p1', 'p3'],
       printers: [...multiPrinterCamera.printers!, { id: 'p3', name: 'Prusa', isPrimary: false }],
     });
-    if (edit === 'choosing a second primary') {
+    if (relink) {
+      fireEvent.click(screen.getByLabelText(relink));
+      fireEvent.click(screen.getByLabelText(relink));
+    } else {
       fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p3' } });
       fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p1' } });
-    } else {
-      fireEvent.click(screen.getByLabelText('Voron'));
-      fireEvent.click(screen.getByLabelText('Voron'));
     }
 
+    expect(screen.getByLabelText('Primary Printer')).toHaveValue(expected.printerIds[0]);
     fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
     await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, {
       originalPrinterIds: ['p2', 'p1', 'p3'],

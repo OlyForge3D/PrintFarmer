@@ -90,7 +90,10 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   `camera_printer_access_required` and its validation error keyed
   `PrinterIds`. The camera editor then asks you to keep a printer you can
   access linked. Unlinking every printer is still allowed when no hidden
-  printer remains.
+  printer remains. Whether you can view the result is decided when the edit
+  is applied. A printer hidden from you when the server first checked the
+  edit is still kept, with its place, rank and flags, but if you can view it
+  by the time the edit is applied, the camera may stay linked only to it.
   An update may include `representativePrinterId` alongside `printerIds` to
   explicitly select the representative printer; it must be in that submitted
   link set, or the edit is rejected with a validation error keyed
@@ -100,6 +103,11 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   including the original printer chosen again, clears that choice and any
   earlier one: the printers you kept return to their opening order, followed
   by printers you checked while editing in the order you checked them.
+  If nothing changed concurrently, unchecking the original **Primary
+  Printer** and checking it again while another printer stays checked makes
+  the next printer primary, as the field then shows, and keeps the others in
+  opening order: a camera that opened linked to A, B and C, with A as
+  **Primary Printer**, saves B, A, C.
   Selecting a printer removed while you edited has no effect.
   Omit `representativePrinterId` to preserve the representative implied by
   the submitted order and concurrent changes. Choosing a representative, or

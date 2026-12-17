@@ -410,7 +410,10 @@ public class CameraService : ICameraService
                         representativePrinterId, restricted)
                     : requested;
                 List<Guid> linked = [.. order.Union(printersBefore.Where(preserved.Contains))];
-                if (linked.Count > 0 && linked.All(restricted.Contains))
+
+                // Earlier restrictions decide what this edit must keep; access now decides whether the caller can see the result.
+                HashSet<Guid> hiddenNow = [.. checkAccess is null ? preservedPrinterIds : hidden];
+                if (linked.Count > 0 && linked.All(hiddenNow.Contains))
                 {
                     // Rejected before anything is staged: the caller could not see the camera it saved.
                     throw new CameraPrinterAccessRequiredException();

@@ -583,6 +583,108 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         }
     }
 
+    [Theory]
+    [InlineData("granted")]
+    [InlineData("partlyGranted")]
+    [InlineData("swapped")]
+    [InlineData("stillHidden")]
+    public async Task CameraUpdate_HiddenPrinterVisibleBeforeWrite_ChecksResultAgainstCurrentAccess(string change)
+    {
+        Printer visible = await CreatePrinterAsync("Visible");
+        Printer hidden = await CreatePrinterAsync("Hidden");
+        Printer other = await CreatePrinterAsync("Still hidden");
+        CameraDto camera = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = "Shared",
+            StreamUrl = "http://example.com/stream",
+            PrinterIds = change == "partlyGranted" ? [visible.Id, hidden.Id, other.Id] : [visible.Id, hidden.Id]
+        });
+        Dictionary<Guid, (int SortOrder, bool IsPrimary)> before;
+        await using (AsyncServiceScope setup = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext setupDb = setup.ServiceProvider.GetRequiredService<AppDbContext>();
+            List<CameraPrinter> links = await setupDb.Set<CameraPrinter>().Where(l => l.CameraId == camera.Id).ToListAsync();
+            links.Single(l => l.PrinterId == hidden.Id).SortOrder = 40;
+            links.Single(l => l.PrinterId == hidden.Id).IsPrimary = false;
+            if (links.SingleOrDefault(l => l.PrinterId == other.Id) is { } otherLink)
+            {
+                otherLink.SortOrder = 50;
+            }
+            await setupDb.SaveChangesAsync();
+            before = links.ToDictionary(l => l.PrinterId, l => (l.SortOrder, l.IsPrimary));
+        }
+
+        IReadOnlySet<Guid> allowed = new HashSet<Guid> { visible.Id };
+        var access = new Mock<IQueueResourceAuthorizationService>();
+        access.Setup(a => a.CanAccessPrinterAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<Guid>(), PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ClaimsPrincipal _, Guid id, PrinterGroupAccessLevel _, CancellationToken _) => allowed.Contains(id));
+        access.Setup(a => a.FilterAccessiblePrinterIdsAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<IReadOnlyCollection<Guid>>(),
+                PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ClaimsPrincipal _, IReadOnlyCollection<Guid> ids, PrinterGroupAccessLevel _, CancellationToken _) =>
+                ids.Where(allowed.Contains).ToHashSet());
+
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        CamerasController controller = ActivatorUtilities.CreateInstance<CamerasController>(scope.ServiceProvider, access.Object);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        CancellationToken ct = timeout.Token;
+
+        // The editor opened with only the visible printer and unlinks it; access changes while the PUT waits.
+        Task<ActionResult<CameraDto>> pending;
+        using (await CameraRelayWrites.Gate.AcquireAsync(camera.Id, ct))
+        {
+            pending = controller.UpdateCameraAsync(camera.Id, new UpdateCameraDto
+            {
+                Name = "Edited",
+                OriginalPrinterIds = [visible.Id],
+                PrinterIds = []
+            }, ct);
+            while (CameraRelayWrites.Gate.ReferenceCount(camera.Id) < 2 && !pending.IsCompleted)
+            {
+                ct.ThrowIfCancellationRequested();
+                await Task.Yield();
+            }
+            pending.IsCompleted.Should().BeFalse();
+            allowed = change switch
+            {
+                "granted" or "partlyGranted" => new HashSet<Guid> { visible.Id, hidden.Id },
+                "swapped" => new HashSet<Guid> { hidden.Id },
+                _ => allowed
+            };
+        }
+
+        ActionResult<CameraDto> result = await pending.WaitAsync(ct);
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Camera saved = await db.Cameras.AsNoTracking().Include(c => c.PrinterLinks).SingleAsync(c => c.Id == camera.Id, ct);
+        Guid[] expected = change switch
+        {
+            "granted" => [hidden.Id],
+            "partlyGranted" => [hidden.Id, other.Id],
+            // A printer hidden by the time of the write is never unlinked by an edit made without it.
+            _ => [visible.Id, hidden.Id]
+        };
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        saved.OrderedPrinterLinks().Select(l => l.PrinterId).Should().Equal(expected);
+        saved.PrinterLinks.Select(l => (l.PrinterId, l.SortOrder, l.IsPrimary))
+            .Should().BeEquivalentTo(saved.PrinterLinks.Select(l => (l.PrinterId, before[l.PrinterId].SortOrder, before[l.PrinterId].IsPrimary)));
+        if (change == "stillHidden")
+        {
+            saved.Name.Should().Be("Shared");
+            ValidationProblemDetails problem = result.Result.Should().BeOfType<ObjectResult>().Which.Value.Should().BeOfType<ValidationProblemDetails>().Subject;
+            problem.Errors.Keys.Should().Equal("PrinterIds");
+            problem.Extensions.Should().ContainKey("code").WhoseValue.Should().Be("camera_printer_access_required");
+            JsonSerializer.Serialize(problem).Should().NotContain(hidden.Id.ToString());
+        }
+        else
+        {
+            saved.Name.Should().Be("Edited");
+            CameraDto returned = result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CameraDto>().Subject;
+            returned.PrinterIds.Should().Equal(hidden.Id);
+            returned.PrinterId.Should().Be(hidden.Id);
+            returned.Printers.Select(p => p.Id).Should().Equal(hidden.Id);
+        }
+    }
+
     [Fact]
     public async Task Update_DiscoveredCamera_SetsUserModified_StandaloneDoesNot()
     {

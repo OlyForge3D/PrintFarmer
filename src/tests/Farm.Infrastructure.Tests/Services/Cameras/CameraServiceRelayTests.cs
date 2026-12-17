@@ -2433,6 +2433,42 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_RestrictedLinkVisibleAtWriteTime_KeepsItAndAllowsResult(bool visibleAtWrite)
+    {
+        Printer visible = await AddPrinterAsync("prusa");
+        Printer restricted = await AddPrinterAsync("bambu");
+        Camera camera = await AddCameraAsync(RtspUrl, visible, restricted);
+        CameraPrinter before = await _db.Set<CameraPrinter>().AsNoTracking()
+            .SingleAsync(link => link.CameraId == camera.Id && link.PrinterId == restricted.Id);
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        IReadOnlyCollection<Guid> hiddenAtWrite = visibleAtWrite ? [] : [restricted.Id];
+
+        // The editor opened without the restricted printer and unlinks the only printer it showed.
+        Func<Task<CameraDto?>> act = () => pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { Name = "Renamed", OriginalPrinterIds = [visible.Id], PrinterIds = [] },
+            [restricted.Id],
+            CancellationToken.None,
+            (_, _) => Task.FromResult<IReadOnlyCollection<Guid>?>(hiddenAtWrite));
+
+        if (!visibleAtWrite)
+        {
+            await act.Should().ThrowAsync<CameraPrinterAccessRequiredException>();
+            (await PersistedPrinterIdsAsync(camera.Id)).Should().BeEquivalentTo([visible.Id, restricted.Id]);
+            return;
+        }
+
+        CameraDto? saved = await act();
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        saved!.PrinterIds.Should().Equal(restricted.Id);
+        CameraPrinter after = await _db.Set<CameraPrinter>().AsNoTracking().SingleAsync(link => link.CameraId == camera.Id);
+        after.PrinterId.Should().Be(restricted.Id);
+        after.SortOrder.Should().Be(before.SortOrder);
+        after.IsPrimary.Should().Be(before.IsPrimary);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task UpdateAsync_RemovingLastShownLink_AllowsStandaloneOrConcurrentVisibleResult(bool concurrentVisible)
